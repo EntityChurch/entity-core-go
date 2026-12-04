@@ -19,13 +19,14 @@
 // Ed25519, then:
 //
 //   - compares it to the stored `canonical`, and
+//
 //   - independently verifies the stored signature against the content_hash
 //     message with the seed's public key (a second, construction-independent
 //     arm — a matching-but-invalid signature cannot pass both).
 //
-//	go run ./cmd/corpus-sig-verify              # print stored vs recomputed
-//	go run ./cmd/corpus-sig-verify -verify      # exit 1 on any mismatch (gate)
-//	go run ./cmd/corpus-sig-verify -diag <path> # a corrected copy, e.g. pre-land
+//     go run ./cmd/corpus-sig-verify              # print stored vs recomputed
+//     go run ./cmd/corpus-sig-verify -verify      # exit 1 on any mismatch (gate)
+//     go run ./cmd/corpus-sig-verify -diag <path> # a corrected copy, e.g. pre-land
 package main
 
 import (

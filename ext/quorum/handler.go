@@ -60,8 +60,61 @@ func (h *Handler) SetupStore(cs store.ContentStore, li store.LocationIndex, peer
 // be called before any :update / :publish / CurrentSignerSet call.
 func (h *Handler) SetupAttestation(att *attestation.Handler) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.att = att
+	h.mu.Unlock()
+	// An attestation whose attesting party is a quorum is signed by the
+	// signer set in effect for it, so that set is what its creating
+	// operation keeps, and what every reader of this peer's attestation
+	// graph verifies it against (companion DRAFT 3 §0, items 15–16).
+	if att != nil {
+		att.SetEntitledSigners(h.entitledSigners)
+		att.Index().SetPartyVerifier(h.verifiedAs)
+	}
+}
+
+// entitledSigners maps an attestation to the signers its attesting party
+// entitles: for a quorum, the signer set in effect for this statement
+// (signerSetInEffect); otherwise the party itself.
+func (h *Handler) entitledSigners(att types.AttestationData) []hash.Hash {
+	h.mu.RLock()
+	cs, li := h.cs, h.li
+	h.mu.RUnlock()
+	if cs == nil || li == nil || !IsQuorumID(cs, li, att.Attesting) {
+		return []hash.Hash{att.Attesting}
+	}
+	signers, _, err := h.signerSetInEffect(cs, li, att.Attesting, att)
+	if err != nil {
+		return nil
+	}
+	return signers
+}
+
+// verifiedAs is the attestation index's PartyVerifier: a statement is a
+// quorum's when K of the signer set in effect for it signed it. A party that
+// is not a quorum is not ours to judge (handled = false).
+func (h *Handler) verifiedAs(cs store.ContentStore, li store.LocationIndex, ref attestation.AttestationRef, party hash.Hash) (bool, bool) {
+	if !IsQuorumID(cs, li, party) {
+		return false, false
+	}
+	signers, threshold, err := h.signerSetInEffect(cs, li, party, ref.Data)
+	if err != nil {
+		return false, true
+	}
+	_, ok := VerifyKOfNSignatures(cs, li, ref.Hash, signers, threshold)
+	return ok, true
+}
+
+// signerSetInEffect is the set that validates att as quorumID's statement
+// (companion DRAFT 3 §0, G-C-8): for the quorum's own update and publish
+// events, the set before the event (QUORUM §3.2, §3.3 — a superseding
+// quorum-publish is checked against the PREVIOUS publish's
+// properties.signers, never the current set); for anything else the
+// quorum attests, its current set.
+func (h *Handler) signerSetInEffect(cs store.ContentStore, li store.LocationIndex, quorumID hash.Hash, att types.AttestationData) ([]hash.Hash, uint64, error) {
+	if k := att.Kind(); (k == types.KindQuorumUpdate || k == types.KindQuorumPublish) && att.Attested == quorumID {
+		return h.signerSetForValidationIn(cs, li, quorumID, att)
+	}
+	return h.CurrentSignerSet(quorumID)
 }
 
 // RegisterResolver registers a signer-resolution mode handler against the
@@ -144,6 +197,52 @@ func (h *Handler) Handle(ctx context.Context, req *handler.Request) (*handler.Re
 	}
 }
 
+// KeepBeforeBind is quorum's pre-bind hook (store.NamedPreBindHook): for a
+// sync-arrived quorum-update or quorum-publish, the receiving side keeps the
+// signatures by the set in effect that the binding request carries BEFORE the
+// binding that makes the attestation reachable, holding it under a retention
+// until then (companion DRAFT 9 items 6 and 22: retain, keep, bind, release).
+// The keep in OnTreeChange stays, idempotent, for a tree with no pre-bind
+// hook wired.
+func (h *Handler) KeepBeforeBind(evt store.TreeChangeEvent) func() {
+	if evt.Hash.IsZero() || evt.Context == nil || evt.Context.KeepCarried == nil {
+		return nil
+	}
+	h.mu.RLock()
+	cs := h.cs
+	att := h.att
+	h.mu.RUnlock()
+	if cs == nil || att == nil {
+		return nil
+	}
+	ent, ok := cs.Get(evt.Hash)
+	if !ok || ent.Type != types.TypeAttestation {
+		return nil
+	}
+	a, err := types.AttestationDataFromEntity(ent)
+	if err != nil {
+		return nil
+	}
+	if kind := a.Kind(); kind != types.KindQuorumUpdate && kind != types.KindQuorumPublish {
+		return nil
+	}
+	if a.Attesting != a.Attested {
+		return nil
+	}
+	prevSigners, _, err := h.signerSetForValidation(a.Attesting, a)
+	if err != nil {
+		return nil
+	}
+	release, err := handler.RetainAhead(store.DurableContent(cs), evt.Hash)
+	if err != nil {
+		return release
+	}
+	for _, s := range prevSigners {
+		_, _ = evt.Context.KeepCarried(evt.Hash, s)
+	}
+	return release
+}
+
 // OnTreeChange is the sync-hook for the quorum handler. Per §4.2.1
 // invalidation contract: when a validated quorum-update or quorum-publish
 // attestation enters the local tree (regardless of source — local op,
@@ -201,6 +300,14 @@ func (h *Handler) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult 
 		// Cannot validate — fail closed; do NOT invalidate cache (TV-QF14).
 		return nil
 	}
+	// The receiving side keeps what it relies on (companion DRAFT 4 item
+	// 22): the signatures by the set in effect that the binding request
+	// carries, through keep, before K-of-N is counted on them.
+	if evt.Context != nil && evt.Context.KeepCarried != nil {
+		for _, s := range prevSigners {
+			_, _ = evt.Context.KeepCarried(evt.Hash, s)
+		}
+	}
 	if _, ok := VerifyKOfNSignatures(cs, li, evt.Hash, prevSigners, prevThreshold); !ok {
 		// K-of-N failed — TV-QF14 mandates the cache MUST NOT be invalidated.
 		return nil
@@ -220,8 +327,13 @@ func (h *Handler) signerSetForValidation(quorumID hash.Hash, newAtt types.Attest
 	h.mu.RLock()
 	cs := h.cs
 	li := h.li
-	att := h.att
 	h.mu.RUnlock()
+	return h.signerSetForValidationIn(cs, li, quorumID, newAtt)
+}
+
+// signerSetForValidationIn is signerSetForValidation over the given stores
+// (a request's overlay, when a reader verifies inside a request).
+func (h *Handler) signerSetForValidationIn(cs store.ContentStore, li store.LocationIndex, quorumID hash.Hash, newAtt types.AttestationData) ([]hash.Hash, uint64, error) {
 	if newAtt.Supersedes != nil {
 		prev, err := loadAttestationFromStore(cs, *newAtt.Supersedes)
 		if err != nil {
@@ -249,7 +361,6 @@ func (h *Handler) signerSetForValidation(quorumID hash.Hash, newAtt types.Attest
 	// No predecessor (initial publish, or first update). Validate against
 	// the quorum entity's signer set, excluding any already-known updates
 	// for this quorum (otherwise we'd validate against the post-state).
-	_ = att
 	path := QuorumPath(quorumID)
 	entHash, ok := li.Get(path)
 	if !ok {

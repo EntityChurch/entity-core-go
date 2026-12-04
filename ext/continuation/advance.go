@@ -911,6 +911,14 @@ func (h *Handler) handleRemainingExecutions(hctx *handler.HandlerContext, path s
 		if oldHash, ok, _ := hctx.TreeRemove(path, "advance"); ok {
 			hctx.Store.Remove(oldHash)
 		}
+		// Its last execution ends its authority (companion DRAFT 8 item 20):
+		// every generation, and the pre-generation effect.
+		if err := hctx.ReleaseBound(path); err != nil {
+			debugLog("continuation: release %s on exhaustion failed: %v", path, err)
+		}
+		if err := hctx.ReleaseEffect(continuationEffect(hctx, path)); err != nil {
+			debugLog("continuation: release %s on exhaustion failed: %v", path, err)
+		}
 		return 0
 	}
 

@@ -28,9 +28,9 @@ func publishManifest(t *testing.T, r *fakeReader, signer crypto.Keypair, m types
 		t.Fatalf("encode manifest: %v", err)
 	}
 	sigEnt, err := types.SignatureData{
-		Target:    ent.ContentHash,
-		Signer:    signerIdentityHash(t, signer),
-		Algorithm: crypto.KeyTypeString(signer.KeyType),
+		Target: ent.ContentHash,
+		Signer: signerIdentityHash(t, signer),
+
 		Signature: signer.Sign(ent.ContentHash.Bytes()),
 	}.ToEntity()
 	if err != nil {

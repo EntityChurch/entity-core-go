@@ -56,19 +56,14 @@ func runBehavioralV33(ctx context.Context, client *PeerClient) []CheckResult {
 	_ = identityPeerID
 
 	// putSignedAttestation builds an attestation, signs it with the local
-	// keypair, and binds both at the receiving peer. The attestation goes
-	// at treePath via tree:put. The signature is delivered via
-	// envelope.included on the same tree:put — per SI-11, the receiving
-	// peer's dispatcher ingests system/signature entities from
-	// envelope.included and binds them at the V7 invariant pointer path
-	// /{signer_peer_id}/system/signature/{target_hash_hex} BEFORE the
-	// handler's main body executes.
-	//
-	// Cross-impl note: this exercises the SI-11 dispatcher-level
-	// ingestion. Implementations that wire ingestion only at specific
-	// handlers (e.g., only at identity ops) instead of at the
-	// dispatcher's envelope-unwrap step will fail this test — that
-	// failure is intentional and signals an SI-11 conformance gap.
+	// keypair, and binds both at the receiving peer: the attestation at
+	// treePath, then the signature at the attester's invariant pointer
+	// /{signer_peer_id}/system/signature/{target_hash_hex}, each by its own
+	// tree:put. The later :verify carries nothing, so the signature must be
+	// stored, and carrying it would store nothing: post-0.8.3.30 C DRAFT 2
+	// item 3 removed the auto-binding (SI-11's dispatcher ingestion) this
+	// fixture used to rely on. A party that needs a signature later keeps
+	// it as its own effect; here that party is the fixture.
 	putSignedAttestation := func(att types.AttestationData, treePath string) (hash.Hash, error) {
 		ent, err := att.ToEntity()
 		if err != nil {
@@ -77,9 +72,9 @@ func runBehavioralV33(ctx context.Context, client *PeerClient) []CheckResult {
 		// Build the signature.
 		sigBytes := ed25519.Sign(client.Keypair().PrivateKey, ent.ContentHash.Bytes())
 		sigData := types.SignatureData{
-			Target:    ent.ContentHash,
-			Signer:    identityHash,
-			Algorithm: "ed25519",
+			Target: ent.ContentHash,
+			Signer: identityHash,
+
 			Signature: sigBytes,
 		}
 		sigEnt, err := sigData.ToEntity()
@@ -108,6 +103,10 @@ func runBehavioralV33(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		if respData.Status != 200 {
 			return hash.Hash{}, fmt.Errorf("tree put status %d at %s", respData.Status, treePath)
+		}
+		sigPath := signerSlot(client.LocalPeerID(), ent.ContentHash)
+		if st, err := putSignatureAt(ctx, client, sigPath, sigEnt, client.IdentityEntity()); err != nil || st != 200 {
+			return hash.Hash{}, fmt.Errorf("put the attestation's signature at %s: status %d, %v", sigPath, st, err)
 		}
 		return ent.ContentHash, nil
 	}

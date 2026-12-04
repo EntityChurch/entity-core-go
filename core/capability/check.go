@@ -436,42 +436,43 @@ func IsCoveredBy(target string, patternSet []string, localPeerID, granterPeerID 
 	return false
 }
 
-// base58 alphabet (§8.5) — omits 0, O, I, l.
-const base58Alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+// NoPeer is §5.2 extract_peer's NO_PEER (post-0.8.3.30 D): the target of a
+// locator that dispatch_path refuses. It is not a peer-id, so it satisfies no
+// grant (§3.6, crypto.IsCanonicalPeerID) and is never the local peer.
+const NoPeer crypto.PeerID = ""
 
-// isPeerID reports whether a path segment is a syntactic peer_id per §5.2
-// is_peer_id: Base58 alphabet, length ≥ 46 (the Ed25519 + SHA-256 floor of
-// 34 bytes → 46 Base58 chars; longer algorithms only add bytes, so 46 is the
-// minimum, not an equality — §5.2 `is_peer_id`). This is a SYNTACTIC check,
-// deliberately NOT crypto validation: extract_peer runs on every dispatch and
-// must not turn on whether the segment decodes to a currently-supported key.
-func isPeerID(segment string) bool {
-	if len(segment) < 46 {
-		return false
+// DispatchPath is §1.4 dispatch_path: normalize, canonicalize against the
+// local peer, then validate_absolute_path, whose verdict is consumed. A
+// peer-relative locator is qualified with localPeerID. An `entity://X/…` whose
+// X is not a peer_id, a reserved or unmatchable form, and any path that breaks
+// §1.4's rules are refused (callers answer 400 invalid_path).
+func DispatchPath(locator string, localPeerID crypto.PeerID) (string, error) {
+	c := Canonicalize(locator, localPeerID)
+	if IsUnmatchablePattern(c) {
+		return "", fmt.Errorf("dispatch_path: %q canonicalizes to NEVER_MATCH (§5.4)", locator)
 	}
-	for _, r := range segment {
-		if !strings.ContainsRune(base58Alphabet, r) {
-			return false
-		}
+	if err := store.ValidateAbsolutePath(c); err != nil {
+		return "", fmt.Errorf("dispatch_path: %q: %w", locator, err)
 	}
-	return true
+	return c, nil
 }
 
-// extractPeer resolves the target peer of a request locator per §5.2
-// extract_peer: the first path segment when it is a syntactic peer_id, else
-// the local peer (short-form / peer-relative paths belong to the local peer).
-// Accepts entity:// URIs and absolute /{peer}/rest paths alike; a bare handler
-// pattern ("system/tree") has a non-peer first segment and resolves to local.
+// extractPeer is §5.2 extract_peer (post-0.8.3.30 D): the first segment of
+// the locator's dispatch_path. One parser, so the peer a check tests and the
+// peer dispatch routes to cannot disagree. A peer-relative locator, a bare
+// handler pattern included, targets the local peer because canonicalization
+// qualifies it. A locator dispatch_path refuses targets NoPeer: it is never
+// read as the local peer, which an unscoped grant would cover (F195).
 func extractPeer(locator string, localPeerID crypto.PeerID) crypto.PeerID {
-	norm := strings.TrimPrefix(entity.NormalizePath(locator), "/")
-	first := norm
-	if idx := strings.IndexByte(norm, '/'); idx >= 0 {
-		first = norm[:idx]
+	c, err := DispatchPath(locator, localPeerID)
+	if err != nil {
+		return NoPeer
 	}
-	if isPeerID(first) {
-		return crypto.PeerID(first)
+	first := c[1:]
+	if idx := strings.IndexByte(first, '/'); idx >= 0 {
+		first = first[:idx]
 	}
-	return localPeerID
+	return crypto.PeerID(first)
 }
 
 // ExtractPeer is the exported §5.2 extract_peer, for the one caller outside
@@ -486,26 +487,23 @@ func ExtractPeer(locator string, localPeerID crypto.PeerID) crypto.PeerID {
 
 // ExtractPeerStrict returns the target peer id of a locator ONLY when the
 // locator actually carries a peer segment (an absolute `/{peer}/...` or an
-// `entity://{peer}/...` URI); it returns ("", false) for a bare handler path
-// like "system/network". Unlike ExtractPeer it never substitutes the local
-// peer — the caller wants "which foreign machine", not "default to me". Same
-// parse as extractPeer so the two do not diverge on what a peer segment is
-// (the DAG-fork hazard extractPeer's own comment names).
+// `entity://{peer}/...` URI) that dispatch_path accepts; it returns ("", false)
+// for a bare handler path like "system/network" and for a refused locator.
+// Unlike ExtractPeer it never substitutes the local peer — the caller wants
+// "which foreign machine", not "default to me". It is extractPeer on the
+// absolute form, so the two cannot diverge on what a peer segment is.
 //
 // Used by the chain-error `lost` marker binders to fill §3.10.6 TargetPeerID:
 // a marker for a dispatch aimed at `entity://{peer}/...` records that peer, and
 // a marker for a bare-path failure records nothing (the field stays absent, and
 // a consumer says "unknown" rather than inventing a peer).
 func ExtractPeerStrict(locator string) (crypto.PeerID, bool) {
-	norm := strings.TrimPrefix(entity.NormalizePath(locator), "/")
-	first := norm
-	if idx := strings.IndexByte(norm, '/'); idx >= 0 {
-		first = norm[:idx]
+	if !strings.HasPrefix(entity.NormalizePath(locator), "/") {
+		return "", false
 	}
-	if isPeerID(first) {
-		return crypto.PeerID(first), true
-	}
-	return "", false
+	// An absolute path canonicalizes without consulting the local peer.
+	p := extractPeer(locator, NoPeer)
+	return p, p != NoPeer
 }
 
 // idScopeMatches implements the §5.2 id-scope pattern grammar — the id-scope

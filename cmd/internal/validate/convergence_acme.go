@@ -701,9 +701,9 @@ func addAcmePublishAttestation(r *CheckRunner, ctx context.Context, a *PeerClien
 		// {att_hex} per the V7 invariant pointer pattern.
 		sigBytes := controllerKp.Sign(attHash.Bytes())
 		sigData := types.SignatureData{
-			Target:    attHash,
-			Signer:    controllerIdentity.ContentHash,
-			Algorithm: "ed25519",
+			Target: attHash,
+			Signer: controllerIdentity.ContentHash,
+
 			Signature: sigBytes,
 		}
 		sigEnt, err := sigData.ToEntity()
@@ -817,9 +817,9 @@ func addAcmePublishAttestationPerRelationship(r *CheckRunner, ctx context.Contex
 		// Step 3 — single-sig sign.
 		sigBytes := controllerKp.Sign(attHash.Bytes())
 		sigData := types.SignatureData{
-			Target:    attHash,
-			Signer:    controllerIdentity.ContentHash,
-			Algorithm: "ed25519",
+			Target: attHash,
+			Signer: controllerIdentity.ContentHash,
+
 			Signature: sigBytes,
 		}
 		sigEnt, err := sigData.ToEntity()
@@ -1170,9 +1170,9 @@ func mintAndSignSubCert(ctx context.Context, a *PeerClient, idClient *identitysd
 	// Single-sig sign by the controller.
 	sigBytes := controllerKp.Sign(attHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    attHash,
-		Signer:    controllerIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: attHash,
+		Signer: controllerIdentity.ContentHash,
+
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()
@@ -1289,9 +1289,9 @@ func addAcmeControllerRevocation(r *CheckRunner, ctx context.Context, a *PeerCli
 		for _, s := range signers {
 			sigBytes := s.kp.Sign(revHash.Bytes())
 			sigData := types.SignatureData{
-				Target:    revHash,
-				Signer:    s.identity.ContentHash,
-				Algorithm: "ed25519",
+				Target: revHash,
+				Signer: s.identity.ContentHash,
+
 				Signature: sigBytes,
 			}
 			sigEnt, err := sigData.ToEntity()
@@ -1425,9 +1425,9 @@ func runTimeBoundedCert(ctx context.Context, a *PeerClient, suffix, label string
 	for _, s := range signers {
 		sigBytes := s.kp.Sign(attHash.Bytes())
 		sigData := types.SignatureData{
-			Target:    attHash,
-			Signer:    s.identity.ContentHash,
-			Algorithm: "ed25519",
+			Target: attHash,
+			Signer: s.identity.ContentHash,
+
 			Signature: sigBytes,
 		}
 		sigEnt, err := sigData.ToEntity()
@@ -1813,9 +1813,9 @@ func addAcmeControllerRotation(r *CheckRunner, ctx context.Context, a *PeerClien
 		for _, s := range signers {
 			sigBytes := s.kp.Sign(newAttHash.Bytes())
 			sigData := types.SignatureData{
-				Target:    newAttHash,
-				Signer:    s.identity.ContentHash,
-				Algorithm: "ed25519",
+				Target: newAttHash,
+				Signer: s.identity.ContentHash,
+
 				Signature: sigBytes,
 			}
 			sigEnt, err := sigData.ToEntity()
@@ -1903,9 +1903,9 @@ func mintAndSignControllerCert(ctx context.Context, a *PeerClient, idClient *ide
 	for _, s := range signers {
 		sigBytes := s.kp.Sign(attResult.AttestationHash.Bytes())
 		sigData := types.SignatureData{
-			Target:    attResult.AttestationHash,
-			Signer:    s.identity.ContentHash,
-			Algorithm: "ed25519",
+			Target: attResult.AttestationHash,
+			Signer: s.identity.ContentHash,
+
 			Signature: sigBytes,
 		}
 		sigEnt, err := sigData.ToEntity()

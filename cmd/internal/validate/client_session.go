@@ -252,7 +252,6 @@ func sessionInitiateWith(conn net.Conn, tlsCfg *tls.Config) (net.Conn, session.C
 // one by itself, so it never guesses.
 var ExpectPlainRefused bool
 
-
 // EnableSessionDefaults switches every PeerClient to the session.
 // UseSession calls it.
 func EnableSessionDefaults() {

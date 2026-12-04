@@ -28,9 +28,9 @@ func WrapCarried(kp crypto.Keypair, identity entity.Entity, exec entity.Envelope
 		return entity.Entity{}, err
 	}
 	sig, err := types.SignatureData{
-		Target:    carried.ContentHash,
-		Signer:    identity.ContentHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
+		Target: carried.ContentHash,
+		Signer: identity.ContentHash,
+
 		Signature: kp.Sign(carried.ContentHash.Bytes()),
 	}.ToEntity()
 	if err != nil {

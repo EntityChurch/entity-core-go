@@ -82,9 +82,9 @@ func MakeSignedCapability(t *testing.T, grants []types.GrantEntry, granterKP cry
 
 	sig := granterKP.Sign(capEntity.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    capEntity.ContentHash,
-		Signer:    granterIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: capEntity.ContentHash,
+		Signer: granterIdentity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEntity, err := sigData.ToEntity()

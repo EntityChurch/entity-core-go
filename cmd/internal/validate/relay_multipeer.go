@@ -332,12 +332,11 @@ func runRelayMultiPeer(ctx context.Context, clients []*PeerClient, httpURLs, wsU
 		}
 
 		// Publish the forged decl at B, and a stranger's VALID signature over
-		// it. Under S-10 that signature is refused at the destination's slot
-		// and binds only at the stranger's own; the resolver reads the
-		// destination's slot and checks the signer is the destination, two
-		// independent fences, both fail-closed. (This row signed with the
-		// validator's key and garbage bytes at B's own slot until 2026-10-15,
-		// which S-10 refuses before the resolver is ever consulted.)
+		// it at the destination's pointer. Under post-0.8.3.30 C the tree
+		// binds it (no write rule), so the resolver reads it there and must
+		// find its signer is not the destination: the reader is the fence,
+		// fail-closed. (Until C the tree refused it with 400, and the
+		// resolver was never shown it.)
 		declPath := types.InboxRelayStoragePath(destPeerID)
 		if _, err := b.TreePut(ctx, declPath, declEnt); err != nil {
 			return FailCheck(fmt.Sprintf("publish forged decl at B/%s: %v", declPath, err))

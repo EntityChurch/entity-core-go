@@ -109,9 +109,9 @@ func main() {
 	// Include the capability token and signature
 	capSig := kp.Sign(capEntity.ContentHash.Bytes())
 	capSigData := types.SignatureData{
-		Target:    capEntity.ContentHash,
-		Signer:    identity.ContentHash,
-		Algorithm: "ed25519",
+		Target: capEntity.ContentHash,
+		Signer: identity.ContentHash,
+
 		Signature: capSig,
 	}
 	capSigEntity, _ := capSigData.ToEntity()
@@ -227,7 +227,6 @@ func renderEntity(e entity.Entity, depth int, _ bool) {
 		fmt.Printf("%s  data: (system/signature)\n", indent)
 		fmt.Printf("%s    target:    %s  ← system/hash\n", indent, shortHash(d.Target))
 		fmt.Printf("%s    signer:    %s  ← system/hash (identity entity hash)\n", indent, shortHash(d.Signer))
-		fmt.Printf("%s    algorithm: %q            ← primitive/string\n", indent, d.Algorithm)
 		fmt.Printf("%s    signature: %s...  ← primitive/bytes (64 bytes)\n", indent, hex.EncodeToString(d.Signature[:12]))
 
 	case types.TypeCapToken:

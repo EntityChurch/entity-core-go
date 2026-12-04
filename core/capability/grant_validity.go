@@ -38,7 +38,8 @@ func grantInvalid(code, message string) error {
 //     parent is normative per §S1 but not yet implemented; this is the
 //     direct-grant case sufficient to reject cross-peer grant transfer).
 //  3. A system/signature entity exists at signaturePath.
-//  4. The signature entity's Target == grant.ContentHash and Signer == granter.
+//  4. (No field of the signature is compared: at a pointer the math judges,
+//     post-0.8.3.30 C DRAFT 3 item 2.)
 //  5. The granter's identity entity is resolvable from the content store.
 //  6. The signature verifies against the granter's public key.
 //  7. Temporal validity holds (NotBefore/ExpiresAt).
@@ -99,24 +100,14 @@ func VerifyHandlerGrant(
 		return grantInvalid("missing_signature_entity",
 			"signature path bound but content store has no entity")
 	}
-	if sigEnt.Type != types.TypeSignature {
-		return grantInvalid("wrong_signature_type",
-			fmt.Sprintf("expected %s, got %s", types.TypeSignature, sigEnt.Type))
-	}
 	sig, err := types.SignatureDataFromEntity(sigEnt)
 	if err != nil {
 		return grantInvalid("signature_decode_failed", err.Error())
 	}
-	if sig.Target != grantEnt.ContentHash {
-		return grantInvalid("signature_target_mismatch",
-			fmt.Sprintf("signature targets %s, grant content_hash is %s",
-				sig.Target, grantEnt.ContentHash))
-	}
-	if sig.Signer != granterHash {
-		return grantInvalid("signature_signer_mismatch",
-			fmt.Sprintf("signature signer %s != grant granter %s",
-				sig.Signer, granterHash))
-	}
+	// At a pointer no field is compared, the entity's type included (§3.5,
+	// post-0.8.3.30 C DRAFT 7 item 2, F189): the key is the granter's and
+	// the bytes must verify over this grant (step 6). A relabel of the
+	// granter's signature is the granter's.
 
 	// (5) granter identity entity (carries public key) must be resolvable.
 	idEnt, ok := cs.Get(granterHash)
@@ -140,11 +131,8 @@ func VerifyHandlerGrant(
 		return grantInvalid("unsupported_key_type",
 			"granter key type "+idData.KeyType+" is not supported")
 	}
-	if sig.Algorithm != "" && sig.Algorithm != idData.KeyType {
-		return grantInvalid("unsupported_signature_algorithm",
-			fmt.Sprintf("signature algorithm %q does not match granter key_type %q",
-				sig.Algorithm, idData.KeyType))
-	}
+	// The verifier is the granter's key_type; system/signature has no
+	// `algorithm` member (§3.5, post-0.8.3.30 C DRAFT 3 item 7a, F174).
 	expectedPubLen := 0
 	switch ktByte {
 	case crypto.KeyTypeEd25519:

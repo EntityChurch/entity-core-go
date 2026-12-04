@@ -208,9 +208,9 @@ func TestSessionHelloKeepsTheDerivedIdentityWhenTheDecoySigns(t *testing.T) {
 		t.Fatal("fixture: the hello carries no session-proof")
 	}
 	decoySig, err := types.SignatureData{
-		Target:    proof.ContentHash,
-		Signer:    decoy.ContentHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
+		Target: proof.ContentHash,
+		Signer: decoy.ContentHash,
+
 		Signature: kp.Sign(proof.ContentHash.Bytes()),
 	}.ToEntity()
 	if err != nil {

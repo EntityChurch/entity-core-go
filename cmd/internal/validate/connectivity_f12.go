@@ -642,9 +642,9 @@ func buildAuthenticateCustom(peerID string, publicKey []byte, signKP crypto.Keyp
 	}
 	sig := signKP.Sign(authEntity.ContentHash.Bytes())
 	sigEntity, err := types.SignatureData{
-		Target:    authEntity.ContentHash,
-		Signer:    signIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: authEntity.ContentHash,
+		Signer: signIdentity.ContentHash,
+
 		Signature: sig,
 	}.ToEntity()
 	if err != nil {
@@ -688,9 +688,9 @@ func buildAuthenticateBadSig(kp crypto.Keypair, nonce []byte) (entity.Envelope, 
 	// authenticate the authenticate entity.
 	badSig := kp.Sign([]byte("not-the-authenticate-content-hash"))
 	sigEntity, err := types.SignatureData{
-		Target:    authEntity.ContentHash,
-		Signer:    identity.ContentHash,
-		Algorithm: "ed25519",
+		Target: authEntity.ContentHash,
+		Signer: identity.ContentHash,
+
 		Signature: badSig,
 	}.ToEntity()
 	if err != nil {

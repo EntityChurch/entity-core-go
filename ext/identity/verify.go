@@ -30,9 +30,92 @@ func IdentityVerifyCert(
 	attHash hash.Hash,
 	att types.AttestationData,
 ) error {
-	kind := att.Kind()
+	// Step 1: identity-specific structural validation.
+	if err := identityStructure(att); err != nil {
+		return err
+	}
+	pol := identityPolicy(cs, li, q)
 
-	// Identity-specific structural validation.
+	// Step 2: liveness (expiration / supersession / self-revocation), under
+	// identity's admissible — a successor or revocation counts only if it
+	// passes steps 1 and 4 itself (companion DRAFT 3 item 18).
+	if !attestation.IsAttestationLiveWith(cs, li, ix, attHash, att, 0, pol) {
+		return fmt.Errorf("not_live")
+	}
+
+	// Step 3: authority revocation. A revocation counts only if it is
+	// verified as its revoker's statement AND its revoker is authorized; an
+	// unsigned one naming the authorized revoker's hash decides nothing.
+	//
+	// go's reading of companion DRAFT 3 item 18, routed to arch: the item
+	// applies steps 1 and 4 to the revocation, but step 1 refuses every
+	// kind that is not an identity kind and identity_topology_for names no
+	// topology for `revocation`, so read literally no revocation would ever
+	// count. A revocation is verified as its attesting party's (k-of-n when
+	// that party is a quorum — the authorized revoker of a top-level cert).
+	for _, revHash := range attestation.FindRevocationsFor(ix, attHash) {
+		revRef, err := loadAttestationRef(cs, revHash)
+		if err != nil {
+			continue
+		}
+		if !attestation.VerifiedAs(cs, li, ix, revRef, revRef.Data.Attesting) {
+			continue
+		}
+		if !attestation.IsAttestationLiveWith(cs, li, ix, revRef.Hash, revRef.Data, 0, pol) {
+			continue
+		}
+		if IdentityIsAuthorizedRevoker(cs, li, ix, q, revRef.Data.Attesting, attHash, att) {
+			return fmt.Errorf("authority_revoked")
+		}
+	}
+
+	// Step 4: topology dispatch + signature verification.
+	if err := identityTopologySignature(cs, li, q, attHash, att); err != nil {
+		return err
+	}
+
+	// Step 5: chain walk back to quorum (for non-top-level certs), through
+	// links identity would accept.
+	if !quorum.IsQuorumID(cs, li, att.Attesting) {
+		terminate := IdentityIsQuorumLink(cs, li)
+		find := attestation.DefaultFindAuthorizingWith(cs, li, ix, 0, pol)
+		chain, ok := attestation.WalkAttestingChain(attHash, att, terminate, find, 0)
+		if !ok {
+			return fmt.Errorf("chain_to_quorum_not_found")
+		}
+		// Validate each link in the chain (excluding self).
+		for i := 1; i < len(chain); i++ {
+			link := chain[i]
+			if err := IdentityVerifyCert(cs, li, ix, q, link.Hash, link.Data); err != nil {
+				return fmt.Errorf("chain_link_invalid: %w", err)
+			}
+		}
+	}
+
+	return nil
+}
+
+// identityPolicy is identity's authority over liveness and the walk
+// (companion DRAFT 3 item 18): a statement counts only if it passes
+// identity_verify_cert's steps 1 and 4.
+func identityPolicy(cs store.ContentStore, li store.LocationIndex, q *quorum.Handler) attestation.Policy {
+	return attestation.Policy{Admissible: func(ref attestation.AttestationRef) bool {
+		return identityAdmissible(cs, li, q, ref)
+	}}
+}
+
+func identityAdmissible(cs store.ContentStore, li store.LocationIndex, q *quorum.Handler, ref attestation.AttestationRef) bool {
+	if ref.Data.Kind() == types.KindRevocation {
+		// The substrate's default check (verified as its attesting party's)
+		// already ran; identity adds no topology for a revocation.
+		return true
+	}
+	return identityStructure(ref.Data) == nil && identityTopologySignature(cs, li, q, ref.Hash, ref.Data) == nil
+}
+
+// identityStructure is §3.6 step 1.
+func identityStructure(att types.AttestationData) error {
+	kind := att.Kind()
 	if !isIdentityKind(kind) {
 		return fmt.Errorf("not_identity_attestation: kind=%q", kind)
 	}
@@ -48,28 +131,12 @@ func IdentityVerifyCert(
 			return fmt.Errorf("invalid_mode: %q", props.Mode)
 		}
 	}
+	return nil
+}
 
-	// Generic liveness check (expiration / supersession / self-revocation).
-	if !attestation.IsAttestationLive(cs, li, ix, attHash, att, 0) {
-		return fmt.Errorf("not_live")
-	}
-
-	// Authority-revocation check (identity-specific).
-	revocations := attestation.FindRevocationsFor(ix, attHash)
-	for _, revHash := range revocations {
-		revRef, err := loadAttestationRef(cs, revHash)
-		if err != nil {
-			continue
-		}
-		if !attestation.IsAttestationLive(cs, li, ix, revRef.Hash, revRef.Data, 0) {
-			continue
-		}
-		if IdentityIsAuthorizedRevoker(cs, li, ix, q, revRef.Data.Attesting, attHash, att) {
-			return fmt.Errorf("authority_revoked")
-		}
-	}
-
-	// Topology dispatch + signature verification.
+// identityTopologySignature is §3.6 step 4: the signature the attestation's
+// topology requires.
+func identityTopologySignature(cs store.ContentStore, li store.LocationIndex, q *quorum.Handler, attHash hash.Hash, att types.AttestationData) error {
 	topology, err := IdentityTopologyFor(cs, li, q, att)
 	if err != nil {
 		return fmt.Errorf("topology: %w", err)
@@ -93,24 +160,6 @@ func IdentityVerifyCert(
 			}
 		}
 	}
-
-	// Chain walk back to quorum (for non-top-level certs).
-	if !quorum.IsQuorumID(cs, li, att.Attesting) {
-		terminate := IdentityIsQuorumLink(cs, li)
-		find := attestation.DefaultFindAuthorizing(cs, li, ix, 0)
-		chain, ok := attestation.WalkAttestingChain(attHash, att, terminate, find, 0)
-		if !ok {
-			return fmt.Errorf("chain_to_quorum_not_found")
-		}
-		// Validate each link in the chain (excluding self).
-		for i := 1; i < len(chain); i++ {
-			link := chain[i]
-			if err := IdentityVerifyCert(cs, li, ix, q, link.Hash, link.Data); err != nil {
-				return fmt.Errorf("chain_link_invalid: %w", err)
-			}
-		}
-	}
-
 	return nil
 }
 

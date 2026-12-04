@@ -30,7 +30,7 @@ func plantNonVerifying(t *testing.T, kp crypto.Keypair, signer, target hash.Hash
 		if _, err := rand.Read(msg); err != nil {
 			t.Fatal(err)
 		}
-		ent, err := types.SignatureData{Target: target, Signer: signer, Algorithm: "ed25519", Signature: kp.Sign(msg)}.ToEntity()
+		ent, err := types.SignatureData{Target: target, Signer: signer, Signature: kp.Sign(msg)}.ToEntity()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -121,7 +121,7 @@ func TestF159_NonceAuthenticatePlantedSignaturesDoNotDeny(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ent, err := types.SignatureData{Target: target, Signer: someoneID.ContentHash, Algorithm: "ed25519", Signature: someone.Sign(target.Bytes())}.ToEntity()
+			ent, err := types.SignatureData{Target: target, Signer: someoneID.ContentHash, Signature: someone.Sign(target.Bytes())}.ToEntity()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -149,7 +149,7 @@ func TestNonceAuthenticateSignerFieldIsBoundToTheKey(t *testing.T) {
 	cstate := f12Hello(t, d, dialerKP)
 	env := buildAuthenticate(t, dialerKP, dialerKP, cstate.OurNonce, false)
 	target := authenticateTarget(t, dialerKP, cstate.OurNonce)
-	ent, err := types.SignatureData{Target: target, Signer: victimID.ContentHash, Algorithm: "ed25519", Signature: dialerKP.Sign(target.Bytes())}.ToEntity()
+	ent, err := types.SignatureData{Target: target, Signer: victimID.ContentHash, Signature: dialerKP.Sign(target.Bytes())}.ToEntity()
 	if err != nil {
 		t.Fatal(err)
 	}

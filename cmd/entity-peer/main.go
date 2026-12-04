@@ -442,6 +442,12 @@ func main() {
 		peer.WithNamedSyncHook("attestation/index-maintainer", attH.OnTreeChange),
 		peer.WithNamedSyncHook("quorum/cache-invalidator", quorumH.OnTreeChange),
 		peer.WithNamedSyncHook("identity/process-attestation", identityH.OnTreeChange),
+		peer.WithNamedSyncHook("substitute/keep-source-signature", storagesubstitutesources.KeepHook(cs)),
+		// The receiving side keeps a synced statement's signatures before the
+		// binding that makes it reachable (companion DRAFT 9 items 6 and 22).
+		peer.WithPreBindHook("quorum/keep-before-bind", quorumH.KeepBeforeBind),
+		peer.WithPreBindHook("identity/keep-before-bind", identityH.KeepBeforeBind),
+		peer.WithPreBindHook("substitute/keep-before-bind", storagesubstitutesources.KeepBeforeBindHook(cs)),
 		peer.WithNamedSyncHook("role/exclusion-sweep", roleH.OnTreeChange),
 		peer.WithHandler("system/query", queryHandler),
 		peer.WithHandler("system/history", historyHandler),
@@ -475,6 +481,9 @@ func main() {
 			)),
 		peer.WithHandler("system/handler", handlersH),
 		peer.WithHandler("system/capability", capabilityH),
+		// Core §6.2 (C DRAFT 4 item 3c): this peer hosts handlers that keep
+		// signatures, so it hosts system/signature:keep.
+		peer.WithHandler(protocol.SignatureHandlerPattern, protocol.NewSignatureHandler()),
 		peer.WithHandler("system/attestation", attH),
 		peer.WithHandler("system/quorum", quorumH),
 		peer.WithHandler("system/identity", identityH),

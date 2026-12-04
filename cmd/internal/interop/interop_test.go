@@ -268,7 +268,6 @@ func TestInteropConnect(t *testing.T) {
 	sigData := types.SignatureData{
 		Target:    execEntity.ContentHash,
 		Signer:    ourIdentity.ContentHash,
-		Algorithm: "ed25519",
 		Signature: sig,
 	}
 	sigEntity, err := sigData.ToEntity()

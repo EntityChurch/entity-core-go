@@ -206,7 +206,7 @@ func narrowCapFromLocal(t *testing.T, localKP crypto.Keypair, grantee entity.Ent
 	}
 	sig, err := types.SignatureData{
 		Target: capEnt.ContentHash, Signer: localID.ContentHash,
-		Algorithm: crypto.KeyTypeString(localKP.KeyType), Signature: localKP.Sign(capEnt.ContentHash.Bytes()),
+		Signature: localKP.Sign(capEnt.ContentHash.Bytes()),
 	}.ToEntity()
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +230,7 @@ func signExecuteAs(t *testing.T, signer crypto.Keypair, authorID entity.Entity, 
 	}
 	sig, err := types.SignatureData{
 		Target: ent.ContentHash, Signer: authorID.ContentHash,
-		Algorithm: crypto.KeyTypeString(signer.KeyType), Signature: signer.Sign(ent.ContentHash.Bytes()),
+		Signature: signer.Sign(ent.ContentHash.Bytes()),
 	}.ToEntity()
 	if err != nil {
 		t.Fatal(err)

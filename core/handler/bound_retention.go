@@ -1,0 +1,229 @@
+package handler
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+	"sync/atomic"
+
+	"go.entitychurch.org/entity-core-go/core/capability"
+	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
+	"go.entitychurch.org/entity-core-go/core/types"
+)
+
+// A retention ends when the authority it serves is no longer bound
+// (companion DRAFT 9 item 6): by the extension's own ending operation, by a
+// plain removal of the authority's binding, or by a write that replaces it.
+// The release follows the write that ends the binding, never precedes it, so a
+// write that fails leaves the bound authority holding what it held, and a
+// target the replacing authority also retains stays held.
+//
+// go names each retention by the path that binds the authority AND the
+// authority itself (store.BoundEffect): one generation per authority bound at
+// a path. An installer retains its chain under the new generation BEFORE it
+// binds (BeginBoundRetention), and then:
+//
+//   - the write commits → every other generation at the path ends (Bound,
+//     and RetentionEndObserver on the committed change);
+//   - the write fails → the new generation ends, unless the path already
+//     binds that same authority (Abandon); the old generation is untouched;
+//   - any later committed change at the path — a plain tree:put removal, a
+//     replacement by anything — ends every generation but the one naming the
+//     authority the path now binds (RetentionEndObserver).
+//
+// The authority is not the bound entity's hash: an installation is rebound
+// with a new status (a frozen COMPUTE subgraph, a CONTINUATION's decremented
+// remaining_executions, a SUBSCRIPTION renewal that changes only its limits)
+// and stays the same authority. BoundAuthority says what it is, per type.
+
+// InstallationAuthority names a COMPUTE installation's authority: its grant,
+// and the expression whose embedded capabilities it keeps.
+func InstallationAuthority(grant, expression hash.Hash) string {
+	return "compute:" + grant.String() + "/" + expression.String()
+}
+
+// DeliveryAuthority names a SUBSCRIPTION's authority: its deliver_token.
+func DeliveryAuthority(token hash.Hash) string {
+	return "subscription:" + token.String()
+}
+
+// DispatchAuthority names a CONTINUATION's authority: its
+// dispatch_capability.
+func DispatchAuthority(cap hash.Hash) string {
+	return "continuation:" + cap.String()
+}
+
+// BoundAuthority reports the authority e binds, for an entity whose binding
+// is a stored authority a retention serves; ok is false for any other entity.
+func BoundAuthority(e entity.Entity) (string, bool) {
+	switch e.Type {
+	case types.TypeComputeSubgraph:
+		var d types.ComputeSubgraphData
+		if ecf.Decode(e.Data, &d) != nil || d.InstallationGrant.IsZero() {
+			return "", false
+		}
+		return InstallationAuthority(d.InstallationGrant, d.RootExpression), true
+	case types.TypeSubscription:
+		d, err := types.SubscriptionDataFromEntity(e)
+		if err != nil || d.DeliverToken.IsZero() {
+			return "", false
+		}
+		return DeliveryAuthority(d.DeliverToken), true
+	case types.TypeContinuation, types.TypeContinuationJoin:
+		var d struct {
+			DispatchCapability hash.Hash `cbor:"dispatch_capability,omitzero"`
+		}
+		if ecf.Decode(e.Data, &d) != nil || d.DispatchCapability.IsZero() {
+			return "", false
+		}
+		return DispatchAuthority(d.DispatchCapability), true
+	}
+	return "", false
+}
+
+// RetentionEndObserver is the commit observer that ends a bound authority's
+// retention at the write that unbinds it (store.NotifyingLocationIndex
+// AddCommitObserver; the peer wires it). On a committed change at a path with
+// any retention generation, every generation ends except the one naming the
+// authority the path now binds: a removal, or a replacement by an entity that
+// binds no authority, ends them all. durable is the peer's own content store.
+func RetentionEndObserver(durable store.ContentStore) func(store.TreeChangeEvent) {
+	return func(evt store.TreeChangeEvent) {
+		prefix := store.BoundPrefix(evt.Path)
+		if !store.RetainsUnder(durable, prefix) {
+			return
+		}
+		_ = store.ReleaseExcept(durable, prefix, boundEffectOf(durable, evt.Path, evt.Hash))
+	}
+}
+
+// boundEffectOf is the generation the entity h binds at path, or "" when h
+// is zero or binds no authority.
+func boundEffectOf(durable store.ContentStore, path string, h hash.Hash) string {
+	if h.IsZero() {
+		return ""
+	}
+	e, ok := durable.Get(h)
+	if !ok {
+		return ""
+	}
+	a, ok := BoundAuthority(e)
+	if !ok {
+		return ""
+	}
+	return store.BoundEffect(path, a)
+}
+
+// BoundRetention is one generation of a stored authority's retention, begun
+// before the binding that stores the authority (BeginBoundRetention).
+type BoundRetention struct {
+	durable store.ContentStore
+	idx     store.LocationIndex
+	path    string // canonical, /{peer_id}/rest: the effect's name
+	written string // as the binding site writes it, to read it back the same way
+	effect  string
+	settled bool
+}
+
+// BeginBoundRetention begins the retention generation for authority, about
+// to be bound at path (peer-relative or absolute). Retain under Effect() — a
+// KeepChain or KeepCapability — then bind, then call Bound; call Abandon on
+// every path that does not reach Bound (a deferred Abandon after Bound is a
+// no-op).
+func (hctx *HandlerContext) BeginBoundRetention(path, authority string) (*BoundRetention, error) {
+	if hctx.Store == nil || hctx.LocationIndex == nil {
+		return nil, errors.New("bound retention: no store or tree in this context")
+	}
+	if authority == "" {
+		return nil, errors.New("bound retention: no authority")
+	}
+	abs := capability.Canonicalize(path, hctx.LocalPeerID)
+	return &BoundRetention{
+		durable: store.DurableContent(hctx.Store),
+		idx:     store.DurableIndex(hctx.LocationIndex),
+		path:    abs,
+		written: path,
+		effect:  store.BoundEffect(abs, authority),
+	}, nil
+}
+
+// Effect is the generation's effect name, to retain under.
+func (b *BoundRetention) Effect() string { return b.effect }
+
+// Bound is called once the binding has committed: the authority it replaced,
+// if any, is no longer bound, and every other generation at the path ends. A
+// link this generation also retains stays held. RetentionEndObserver does the
+// same on the committed change; this is the binding site's own half, so a
+// store with no observer wired ends them too.
+//
+// The path is read, not trusted: a write refused without an error (a cascade
+// depth refusal commits nothing and returns none) leaves the path binding
+// something else, and then this is Abandon — the old generation is not
+// released for a binding that never happened.
+func (b *BoundRetention) Bound() error {
+	if cur, ok := b.idx.Get(b.written); !ok || boundEffectOf(b.durable, b.path, cur) != b.effect {
+		b.Abandon()
+		return nil
+	}
+	b.settled = true
+	return store.ReleaseExcept(b.durable, store.BoundPrefix(b.path), b.effect)
+}
+
+// Abandon is called when the binding did not commit: this generation ends,
+// unless the path already binds the same authority (a re-install of what is
+// installed, whose generation this is). The generation the path binds is
+// untouched, so the bound authority holds what it held.
+func (b *BoundRetention) Abandon() {
+	if b.settled {
+		return
+	}
+	b.settled = true
+	if cur, ok := b.idx.Get(b.written); ok && boundEffectOf(b.durable, b.path, cur) == b.effect {
+		return
+	}
+	_ = store.Release(b.durable, b.effect)
+}
+
+// ReleaseBound ends every retention generation of the authority bound at path
+// (peer-relative or absolute): an extension's own ending operation (uninstall,
+// unsubscribe, a continuation's last execution).
+func (hctx *HandlerContext) ReleaseBound(path string) error {
+	if hctx.Store == nil {
+		return errors.New("release: no store in this context")
+	}
+	return store.ReleaseExcept(store.DurableContent(hctx.Store), store.BoundPrefix(capability.Canonicalize(path, hctx.LocalPeerID)), "")
+}
+
+var aheadSeq atomic.Uint64
+
+// RetainAhead retains h until the binding that makes it reachable has
+// committed or failed, for a keeper that keeps a statement's signature
+// before that binding (companion DRAFT 9 item 6: retain, keep, bind,
+// release). keep refuses a target that is not held, and the statement is not
+// held until it is bound. The caller calls release once the binding has
+// committed or failed; release is never nil. Each call is its own effect, so
+// two keepers ahead of one statement do not release each other's.
+func RetainAhead(durable store.ContentStore, h hash.Hash) (release func(), err error) {
+	effect := store.EffectAt("keep-ahead", h.String()+"#"+strconv.FormatUint(aheadSeq.Add(1), 10))
+	if err := store.Retain(durable, h, effect); err != nil {
+		return func() {}, fmt.Errorf("retain %s until it is bound: %w", h, err)
+	}
+	return func() { _ = store.Release(durable, effect) }, nil
+}
+
+// KeepSignatureAhead is KeepSignature for a statement this handler has stored
+// and is about to bind (KeepAhead): the statement is retained until the caller
+// calls release, after the binding that makes it reachable. release is never
+// nil.
+func (hctx *HandlerContext) KeepSignatureAhead(sig, identity entity.Entity) (KeptSignature, func(), error) {
+	if hctx.Store == nil || hctx.LocationIndex == nil {
+		return KeptSignature{}, func() {}, errors.New("keep signature: no store or tree in this context")
+	}
+	return KeepAhead(store.DurableContent(hctx.Store), store.DurableIndex(hctx.LocationIndex), func(path string, h hash.Hash) error {
+		_, err := hctx.TreeSet(path, h, "signature-keep")
+		return err
+	}, sig, identity)
+}

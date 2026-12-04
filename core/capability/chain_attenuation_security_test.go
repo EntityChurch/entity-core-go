@@ -130,9 +130,9 @@ func signCap(t *testing.T, kp crypto.Keypair, capEntity entity.Entity, signer ha
 	t.Helper()
 	sig := kp.Sign(capEntity.ContentHash.Bytes())
 	sigEntity, err := types.SignatureData{
-		Target:    capEntity.ContentHash,
-		Signer:    signer,
-		Algorithm: "ed25519",
+		Target: capEntity.ContentHash,
+		Signer: signer,
+
 		Signature: sig,
 	}.ToEntity()
 	if err != nil {

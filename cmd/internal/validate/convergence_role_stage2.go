@@ -810,9 +810,9 @@ func addRoleStage2_RecognizeOnAttest(r *CheckRunner, ctx context.Context, a *Pee
 		// Single-sig sign with controller's keypair.
 		sigBytes := controllerKp.Sign(agentCertHash.Bytes())
 		sigData := types.SignatureData{
-			Target:    agentCertHash,
-			Signer:    controllerHash,
-			Algorithm: "ed25519",
+			Target: agentCertHash,
+			Signer: controllerHash,
+
 			Signature: sigBytes,
 		}
 		sigEnt, err := sigData.ToEntity()
@@ -950,9 +950,9 @@ func addRoleStage2_RecognizeOnAttest(r *CheckRunner, ctx context.Context, a *Pee
 		// Sign with the rogue controller's keypair.
 		sigBytes := rogueCtrlKp.Sign(rogueAgentCertHash.Bytes())
 		sigData := types.SignatureData{
-			Target:    rogueAgentCertHash,
-			Signer:    rogueCtrlIdentity.ContentHash,
-			Algorithm: "ed25519",
+			Target: rogueAgentCertHash,
+			Signer: rogueCtrlIdentity.ContentHash,
+
 			Signature: sigBytes,
 		}
 		sigEnt, err := sigData.ToEntity()
@@ -1081,9 +1081,9 @@ func signAttestationKofN(ctx context.Context, a *PeerClient, attHash hash.Hash, 
 	for _, s := range signers {
 		sigBytes := s.kp.Sign(attHash.Bytes())
 		sigData := types.SignatureData{
-			Target:    attHash,
-			Signer:    s.identity.ContentHash,
-			Algorithm: "ed25519",
+			Target: attHash,
+			Signer: s.identity.ContentHash,
+
 			Signature: sigBytes,
 		}
 		sigEnt, err := sigData.ToEntity()

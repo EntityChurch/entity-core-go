@@ -38,6 +38,11 @@ func (h *Handler) Create(hctx *handler.HandlerContext, path string, att types.At
 	if _, err := hctx.Store.Put(ent); err != nil {
 		return hash.Hash{}, err
 	}
+	release, err := h.keepEntitledAhead(hctx, ent.ContentHash, att)
+	defer release()
+	if err != nil {
+		return hash.Hash{}, err
+	}
 	if _, err := hctx.TreeSet(path, ent.ContentHash, "attestation-create"); err != nil {
 		return hash.Hash{}, fmt.Errorf("bind attestation: %w", err)
 	}
@@ -116,6 +121,11 @@ func (h *Handler) handleSupersede(ctx context.Context, req *handler.Request) (*h
 	if _, err := hctx.Store.Put(ent); err != nil {
 		return handler.NewErrorResponse(500, "store_put_failed", err.Error())
 	}
+	release, err := h.keepEntitledAhead(hctx, ent.ContentHash, att)
+	defer release()
+	if err != nil {
+		return handler.NewErrorResponse(500, "storage_error", err.Error())
+	}
 	if _, err := hctx.TreeSet(path, ent.ContentHash, "attestation-supersede"); err != nil {
 		return handler.NewErrorResponse(500, "storage_error", "bind attestation: "+err.Error())
 	}
@@ -166,6 +176,11 @@ func (h *Handler) handleRevoke(ctx context.Context, req *handler.Request) (*hand
 	}
 	if _, err := hctx.Store.Put(ent); err != nil {
 		return handler.NewErrorResponse(500, "store_put_failed", err.Error())
+	}
+	release, err := h.keepEntitledAhead(hctx, ent.ContentHash, att)
+	defer release()
+	if err != nil {
+		return handler.NewErrorResponse(500, "storage_error", err.Error())
 	}
 	if _, err := hctx.TreeSet(path, ent.ContentHash, "attestation-revoke"); err != nil {
 		return handler.NewErrorResponse(500, "storage_error", "bind revocation: "+err.Error())

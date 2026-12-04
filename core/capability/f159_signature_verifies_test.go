@@ -36,9 +36,9 @@ func plantBadSignatures(t *testing.T, target hash.Hash, s signer, n int, include
 			t.Fatal(err)
 		}
 		sigData := types.SignatureData{
-			Target:    target,
-			Signer:    s.identity.ContentHash,
-			Algorithm: "ed25519",
+			Target: target,
+			Signer: s.identity.ContentHash,
+
 			Signature: s.kp.Sign(msg),
 		}
 		ent, err := sigData.ToEntity()

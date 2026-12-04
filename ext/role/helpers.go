@@ -319,44 +319,33 @@ func issueRoleDerivedCap(
 		return issuedCap{}, err
 	}
 	capPath := RoleDerivedTokenPath(context, granteeHash, capEnt.ContentHash)
-	if _, err := hctx.TreeSet(capPath, capEnt.ContentHash, "role-derived-cap"); err != nil {
-		return issuedCap{}, fmt.Errorf("bind role-derived cap %s: %w", capPath, err)
-	}
 
-	// Sign the cap and bind the signature at the V7 §3.5 invariant
-	// pointer path only (v7.44 MUST for chain-participating caps; ROLE
-	// keeps no sibling copy — see the function doc, step 4).
+	// Sign the cap, and keep the signature at the V7 §3.5 invariant pointer
+	// through system/signature:keep (companion DRAFT 8 item 25: ROLE §5.1's
+	// local peer keeps through keep) before the cap is bound: a statement is
+	// not reachable before it is verifiable, so the cap is retained until its
+	// binding (DRAFT 9 item 6). ROLE keeps no sibling copy — see the function
+	// doc, step 4.
 	sig := kp.Sign(capEnt.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    capEnt.ContentHash,
-		Signer:    localIdentity.ContentHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
+		Target: capEnt.ContentHash,
+		Signer: localIdentity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEnt, err := sigData.ToEntity()
 	if err != nil {
 		return issuedCap{}, err
 	}
-	if _, err := hctx.Store.Put(sigEnt); err != nil {
-		return issuedCap{}, err
-	}
-	idData, err := types.PeerDataFromEntity(localIdentity)
+	kept, release, err := hctx.KeepSignatureAhead(sigEnt, localIdentity)
+	defer release()
 	if err != nil {
-		return issuedCap{}, fmt.Errorf("resolve local peer_id for invariant signature path: %w", err)
+		return issuedCap{}, fmt.Errorf("keep role-derived cap signature: %w", err)
 	}
-	// v7.65 §1.5: peer_id derives from (public_key, key_type).
-	ktByte, ktOK := idData.KeyTypeByte()
-	if !ktOK {
-		return issuedCap{}, fmt.Errorf("resolve local peer_id: unsupported key_type %q", idData.KeyType)
+	if _, err := hctx.TreeSet(capPath, capEnt.ContentHash, "role-derived-cap"); err != nil {
+		return issuedCap{}, fmt.Errorf("bind role-derived cap %s: %w", capPath, err)
 	}
-	localPID, err := crypto.PeerIDFromPublicKey(idData.PublicKey, ktByte)
-	if err != nil {
-		return issuedCap{}, fmt.Errorf("derive local peer_id: %w", err)
-	}
-	sigInvariantPath := types.InvariantSignaturePath(string(localPID), capEnt.ContentHash)
-	if _, err := hctx.TreeSet(sigInvariantPath, sigEnt.ContentHash, "role-derived-cap-sig"); err != nil {
-		return issuedCap{}, fmt.Errorf("bind role-derived cap signature (invariant path): %w", err)
-	}
+	sigInvariantPath := kept.Path
 
 	return issuedCap{
 		CapHash:          capEnt.ContentHash,

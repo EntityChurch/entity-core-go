@@ -146,21 +146,12 @@ func (b *Backend) verifyManifestSignature(ctx context.Context, manifestHash hash
 	if err != nil {
 		return fmt.Errorf("%w: signature body unreachable: %v", ErrManifestSignatureInvalid, err)
 	}
-	if sigEnt.Type != types.TypeSignature {
-		return fmt.Errorf("%w: signature entity has type %q", ErrManifestSignatureInvalid, sigEnt.Type)
-	}
 	sd, err := types.SignatureDataFromEntity(sigEnt)
 	if err != nil {
 		return fmt.Errorf("%w: decode signature: %v", ErrManifestSignatureInvalid, err)
 	}
-	if sd.Target != manifestHash {
-		return fmt.Errorf("%w: signature target %s ≠ manifest hash %s",
-			ErrManifestSignatureInvalid, sd.Target, manifestHash)
-	}
-	if sd.Signer != b.registryPeerHash {
-		return fmt.Errorf("%w: signature signer %s ≠ pinned registry identity %s",
-			ErrManifestSignatureInvalid, sd.Signer, b.registryPeerHash)
-	}
+	// No field is compared at the pointer, its type included (§3.5,
+	// post-0.8.3.30 C DRAFT 7 item 2, F189): the key is the pinned registry's, over the manifest hash.
 	if !crypto.Verify(b.keyType, b.publicKey, manifestHash.Bytes(), sd.Signature) {
 		return fmt.Errorf("%w: signature does not verify under the pinned registry key",
 			ErrManifestSignatureInvalid)

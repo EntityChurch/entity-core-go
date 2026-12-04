@@ -98,9 +98,9 @@ func buildAuthenticate(t *testing.T, claimKP, signKP crypto.Keypair, nonce []byt
 		}
 		sig := signKP.Sign(authEntity.ContentHash.Bytes())
 		sigEntity, err := types.SignatureData{
-			Target:    authEntity.ContentHash,
-			Signer:    signIdentity.ContentHash,
-			Algorithm: "ed25519",
+			Target: authEntity.ContentHash,
+			Signer: signIdentity.ContentHash,
+
 			Signature: sig,
 		}.ToEntity()
 		if err != nil {

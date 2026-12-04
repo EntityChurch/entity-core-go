@@ -85,7 +85,6 @@ func main() {
 	sigData := types.SignatureData{
 		Target:    bindingEnt.ContentHash,
 		Signer:    signerEnt.ContentHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()

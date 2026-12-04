@@ -58,9 +58,9 @@ func sessionProof(kp crypto.Keypair, identity entity.Entity, role, channel strin
 		return entity.Entity{}, entity.Entity{}, err
 	}
 	sig, err := types.SignatureData{
-		Target:    proof.ContentHash,
-		Signer:    identity.ContentHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
+		Target: proof.ContentHash,
+		Signer: identity.ContentHash,
+
 		Signature: kp.Sign(proof.ContentHash.Bytes()),
 	}.ToEntity()
 	if err != nil {

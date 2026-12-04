@@ -46,6 +46,13 @@ _Moved verbatim from `AGENTS.md` during the 2026-09 memory split; content unchan
 
 ## A first-writer-wins slot that does not verify is a suppression primitive
 
+> **Superseded 2026-10-25 by post-0.8.3.30 C DRAFT 2.** There is no write rule at a pointer, and
+> nothing is permanent there. The choke-point check below (`refuseUnverifiedSignatureSet`) and the slot predicate
+> are deleted, and so is the auto-binding of carried signatures. What survives is the lesson: **presence is not
+> validity.** It moved from the writer to every reader. Each reader runs §3.5's read recipe
+> (`capability.IsSignatureBy`) on whatever it finds, and a failure is *not found here*. The entries below are the
+> history of how the writer side was tried and why it kept producing findings.
+
 - **Anything bound at a constructable path by whoever arrives first MUST be verified before it is bound — otherwise
   it forges nothing and suppresses everything (candidate, 2026-10-06 (c), H-11).** `IngestEnvelopeSignatures` bound
   every `included` `system/signature` at `/{signer}/system/signature/{target}` on every authenticated EXECUTE without
@@ -243,6 +250,13 @@ A clause one has and the other lacks is a finding before any symptom is.
 
 ## `system/signature` is the one entity whose own bytes no signature covers (2026-10-22)
 
+> **Superseded 2026-10-25 by C.** `types.IsCanonicalSignature` is deleted, and `algorithm` is
+> ignored. C §3 rules that a signature entity with a further member is the signer's own signature, because only the
+> key makes the bytes. Requiring the canonical encoding was the right move for a rule that defended a permanent
+> pointer. Once nothing is permanent, nothing reads a difference between two signatures that both verify, so there
+> is nothing left for it to decide. **What still holds, as the reader's rule:** judge only the fields the math covers
+> (`target`, the signer as the identity of its key, the signature under `key_type`), and ignore every other field.
+
 A capability, a request and an identity are each signed over their own content hash, so every member they carry,
 known or unknown, is covered. A `system/signature` signs its *target*; nothing signs the signature entity. So every
 field and every encoding choice in it is free to whoever builds it, unless the invariant pointer fixes it. That is
@@ -274,3 +288,49 @@ still breaks the rule, because an upgrade is not a Flight 1 either. **The floor 
 port of the same host, always on, published as the peer's own `websocket` profile (`listenFloorWebSocket`).
 `TestAListeningPeerServesTheFloorOverWebSocketAndPublishesIt` asserts the separate port and the no-byte close.
 go `bcd4a50` (refused) → `20eec7d`.
+
+## Go's `crypto/ed25519` is not the protocol's verifier (2026-10-25)
+
+Measured: the standard library **admits** the identity point as `A` and `R` with `S = 0` (keystone's F181), an `A`
+encoded with `y = p + 1` (non-canonical), and an order-2 `A` whenever `k` is even. It does refuse `S ≥ L`, and a
+non-canonical `R` can never match the encoding it recomputes. Core §7.3 (C DRAFT 3 item 7) makes the set **exact**, so
+a lenient verifier is non-conformant. **Enforcement:** `crypto.Verify` runs `strictEd25519Points` and
+`strictEd448Points` (`core/crypto/strict.go`) before the library. `TestEd25519SmallOrderSetIsTheTorsionSubgroup`
+derives the small-order list from the curve equation, and `TestStrictEd25519RefusesTheExactSet` asserts that the
+library alone admits each case, so a library that tightens later turns that row into a visible no-op rather than a
+silent one. Wire row: `attestation.signature_strict_verification_refuses_the_exact_set`. **Never call
+`ed25519.Verify` directly for a protocol signature**; `cmd/corpus-sig-verify` is an offline tool and the only
+exception.
+
+## At a pointer the fields are not compared — and a sweep for the lookup misses the sites that read the pointer themselves (2026-10-25)
+
+**Symptom:** a relabelled genuine signature (its `signer` or `target` field rewritten) is refused at some reads and
+accepted at others. C DRAFT 3 item 2: at the invariant pointer **no field is compared**; the key is the expected
+signer's and the bytes must verify over the hash the reader asks about. In `included`, fields may still *locate* a
+candidate.
+
+**What happened:** go reported C DRAFT 3 as built after sweeping the shared lookup and `algorithm`. Eight reads that
+fetch the pointer **themselves** still compared both fields first: the substitute verifier, relay's local and remote
+resolvers, the core handler-grant check, registry binding, manifest and register-request verification, and httplive's
+outbound verify. Fail-closed, so nothing widened, but it was a conformance divergence that a relabel row would catch
+at any of them.
+
+**Do:** at a pointer use `capability.IsSignatureBy` / `IsSignatureByPeer`, or `crypto.Verify` under a pinned key
+over the hash you are asking about. **To sweep:** `grep -rn '\.Target != \|\.Signer != '` over `core/` and `ext/`, then
+open each hit and ask whether the candidate came from `included` (fine) or from a tree path (not fine). No gate:
+a grep cannot tell the two apart. **Candidate**, bit once.
+
+## Keeping a signature before the binding that makes its statement reachable (companion DRAFT 8, 2026-10-26)
+
+`keep` refuses a target that is not held. The TREE publisher and the relay advertise bind the signature **before**
+the reference (the head, the advertise path). If they bind the head first, a reader that sees the new head caches a
+snapshot with no signature: `v5_outbound_dial` measured that as two failures in two. The text said *"keep once the
+head is bound."* go uses `handler.KeepAhead` instead:
+1. Retain the statement under a transient effect.
+2. `keep` the signature.
+3. The caller binds the reference.
+4. Release.
+
+**Retentions are per effect** (`store.Retain(h, effect)` / `Release(effect)`, `EffectAt(kind, binding path)`). A
+re-install or renewal adds to its path's effect and never releases first, because a failed write would leave a bound
+authority holding nothing. The row that fails a never-releasing peer is `security.signature_keep_released_at_its_end_event`.

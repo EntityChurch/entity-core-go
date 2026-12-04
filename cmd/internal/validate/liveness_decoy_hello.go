@@ -73,7 +73,7 @@ func decoyPlant(kp crypto.Keypair, before bool) (func(proof entity.Entity) []ent
 	}
 	return func(proof entity.Entity) []entity.Entity {
 		sig, err := types.SignatureData{Target: proof.ContentHash, Signer: decoy.ContentHash,
-			Algorithm: crypto.KeyTypeString(kp.KeyType), Signature: kp.Sign(proof.ContentHash.Bytes())}.ToEntity()
+			Signature: kp.Sign(proof.ContentHash.Bytes())}.ToEntity()
 		if err != nil {
 			return []entity.Entity{decoy}
 		}

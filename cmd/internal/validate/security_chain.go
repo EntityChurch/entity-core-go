@@ -83,10 +83,8 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	r.Declare("restriction_undeclared_constraint_denied", "V7 §5.6 constraints as amended by core post-0.8.3.25 rev 3 S-13 (K-29) — a tree:get grant whose constraints carry a key the tree handler does not declare MUST be denied (positive control: the same grant without it is admitted)")
 	r.Declare("presented_capability_minted_under_403", c10Ref)
 	r.Declare("restriction_unknown_caveat_denied", "V7 §5.7 delegation_caveats as amended by core post-0.8.3.25 rev 3 S-13 (K-29) — a link carrying a delegation_caveats field the verifier does not implement MUST be denied (positive control: the same link with known caveats only is admitted)")
-	r.Declare("signature_junk_does_not_suppress_genuine", "V7 §3.5 Signature storage as amended by core post-0.8.3.25 rev 3 S-10 (K-28) — a junk signature put first at a signer's invariant-pointer slot MUST NOT suppress the genuine signature put after it, and MUST NOT displace it afterwards")
-	r.Declare(rowIngestHeldSlot, "V7 §3.5, §6.5 as amended by post-0.8.3.29 DRAFT 3 F167 — an operation whose included carries a verifying signature, by the same key under a second system/peer, over a target whose slot already holds a different verifying signature succeeds (200) and the slot is unchanged: ingestion refuses nothing, and a verified binding is never displaced; beside it, a tree:put naming that slot with the same signature → 400 signature_path_conflict, slot unchanged")
-	r.Declare(rowSlotTakesOnlyTheSignersOwn, "V7 §3.5, §6.5, §7.3 as amended by post-0.8.3.30 A DRAFT 2 (F173, F174, F175, a further member on the signature entity) — a relabel of the signer's own signature bytes (signer under a same-key system/peer with a further member; algorithm rewritten; a further member on the signature entity; Ed25519 S + L) never occupies the signer's slot: named at the slot → 400 signature_path_conflict, carried → 200 and unbound, nothing bound either way; the signer's own signature then binds 200")
-	r.Declare("signature_path_conflict_refuses_and_binds_nowhere", "V7 §3.5 Signature storage and §3.3 (400 signature_path_conflict) — a tree:put at a signature slot whose signature cannot bind there (another signer's slot; a signature over another target) is refused 400 signature_path_conflict and binds nowhere, never relocated; the same signature at the slot it binds at is admitted")
+	declareSignatureCRows(r)
+	declareSignatureKeepRows(r)
 	r.Declare("revocation_by_holder_with_own_token", "V7 §6.2 Authorization on `revoke` (K-23) — a holder whose own token covers system/capability:revoke revokes that token with it: 200, and the token no longer authorizes")
 	r.Declare("level2_path_authority_no_existence_leak", "V7 §6.5 (0.8.3.17 Level-1/Level-2 observation property [MUST]) — a caller admitted for the handler+op but with NO authority over path p gets the SAME answer whether p exists or not. No answer may depend on p's existence or content before the Level-2 check passes (a handler that 404s a missing path before its Level-2 check leaks existence)")
 	r.Declare("level2_unimplemented_op_no_existence_leak", "V7 §6.5/§6.2 (0.8.3.17 Level-2 property + 0.8.2.30) — the 501 of the three observable answers: a caller ADMITTED for a handler+op the handler does not implement gets 501, emitted after check_permission and before path resolution, so it is the SAME whether the path exists or not. The permission_denied third answer is not wire-reachable (every handler is seeded a grant, §6.9)")
@@ -244,23 +242,11 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 		}
 		return probeMintedUnderPresentedDenied(client)
 	})
-	// K-28 (S-10). Not gated on admit: it writes at the client's own
-	// signature slot, and SKIPs if the connection cap cannot tree:put there.
-	r.Run("signature_junk_does_not_suppress_genuine", func() CheckOutcome {
-		return probeJunkSignatureDoesNotSuppress(client)
-	})
-	// D-17. Same posture as K-28: the client's own slots, SKIP if uncovered.
-	r.Run("signature_path_conflict_refuses_and_binds_nowhere", func() CheckOutcome {
-		return probeSignaturePathConflict(client)
-	})
-	// F167. Same posture: the client's own slot, SKIP if uncovered.
-	r.Run(rowIngestHeldSlot, func() CheckOutcome {
-		return probeIngestHeldSlot(client)
-	})
-	// F173/F174/F175. Same posture: the client's own slots, SKIP if uncovered.
-	r.Run(rowSlotTakesOnlyTheSignersOwn, func() CheckOutcome {
-		return probeSlotTakesOnlyTheSignersOwn(client)
-	})
+	// post-0.8.3.30 C §6. Not gated on admit: each writes at the client's own
+	// signature pointer, or presents a self-minted chain, and SKIPs if the
+	// connection cap cannot.
+	runSignatureCRows(r, client)
+	runSignatureKeepRows(r, client)
 	r.Run("level2_path_authority_no_existence_leak", func() CheckOutcome {
 		return toOutcome(probeLevel2NoExistenceLeak(client))
 	})

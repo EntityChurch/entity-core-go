@@ -55,7 +55,7 @@ func signedToken(t *testing.T, granter crypto.Keypair, grantee hash.Hash, g type
 		t.Fatal(err)
 	}
 	sig, err := types.SignatureData{Target: tok.ContentHash, Signer: gid.ContentHash,
-		Algorithm: crypto.KeyTypeString(granter.KeyType), Signature: granter.Sign(tok.ContentHash.Bytes())}.ToEntity()
+		Signature: granter.Sign(tok.ContentHash.Bytes())}.ToEntity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestCarriedRequestCrossesARelayOverSessions(t *testing.T) {
 		Inbox:  "system/inbox/relayed", CarriedHorizonMs: &horizon,
 	}.ToEntity()
 	declSig, _ := types.SignatureData{Target: decl.ContentHash, Signer: dID.ContentHash,
-		Algorithm: crypto.KeyTypeString(dKP.KeyType), Signature: dKP.Sign(decl.ContentHash.Bytes())}.ToEntity()
+		Signature: dKP.Sign(decl.ContentHash.Bytes())}.ToEntity()
 	for path, e := range map[string]entity.Entity{
 		"/" + rPID + "/" + types.InboxRelayStoragePath(dPID):          decl,
 		"/" + dPID + "/" + types.LocalSignaturePath(decl.ContentHash): declSig, // the signer's slot (S-10)

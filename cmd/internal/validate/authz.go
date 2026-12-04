@@ -467,9 +467,9 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		execSig := kp.Sign(execEntity.ContentHash.Bytes())
 		execSigData := types.SignatureData{
-			Target:    execEntity.ContentHash,
-			Signer:    identity.ContentHash,
-			Algorithm: crypto.KeyTypeString(kp.KeyType),
+			Target: execEntity.ContentHash,
+			Signer: identity.ContentHash,
+
 			Signature: execSig,
 		}
 		execSigEnt, err := execSigData.ToEntity()

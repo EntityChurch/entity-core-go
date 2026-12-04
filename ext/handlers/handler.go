@@ -236,9 +236,9 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 	// Sign the grant's content hash. The signature entity references the
 	// grant by its content hash and identifies the signer (granter).
 	sigData := types.SignatureData{
-		Target:    grantEnt.ContentHash,
-		Signer:    identity.ContentHash,
-		Algorithm: crypto.KeyTypeString(keypair.KeyType),
+		Target: grantEnt.ContentHash,
+		Signer: identity.ContentHash,
+
 		Signature: keypair.Sign(grantEnt.ContentHash.Bytes()),
 	}
 	sigEnt, err := sigData.ToEntity()

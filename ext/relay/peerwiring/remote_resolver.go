@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"time"
 
-	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/tree"
@@ -112,36 +112,12 @@ func (r *RemoteTreeInboxRelayResolver) resolveFrom(registryPeerID, destinationPe
 	if err != nil {
 		return types.InboxRelayData{}, false
 	}
-	sigData, err := types.SignatureDataFromEntity(sigEnt)
-	if err != nil {
-		return types.InboxRelayData{}, false
-	}
-	if sigData.Target != declEnt.ContentHash {
-		return types.InboxRelayData{}, false
-	}
-
-	// 3) Derive the destination's (public_key, key_type) from the peer-id
-	//    multihash. Falls closed on SHA-256-form peer-ids (v7.67) without
-	//    a stashed system/peer entity — same posture as the local-tree
-	//    resolver.
-	pub, keyType, ok := crypto.DerivePeerFromPeerID(crypto.PeerID(destinationPeerID))
-	if !ok {
-		return types.InboxRelayData{}, false
-	}
-
-	// 4) Signer hash MUST equal the destination's canonical identity
-	//    hash — forged-redirection defense (the registry could have
-	//    served a decl signed by a look-alike peer).
-	destHash, err := types.ComputePeerIdentityHash(pub, keyType)
-	if err != nil {
-		return types.InboxRelayData{}, false
-	}
-	if sigData.Signer != destHash {
-		return types.InboxRelayData{}, false
-	}
-
-	// 5) V7 §5.2 fail-closed signature verification.
-	if !crypto.Verify(keyType, pub, declEnt.ContentHash.Bytes(), sigData.Signature) {
+	// The signature counts when its bytes verify over the declaration under
+	// the destination's key (§3.5's read recipe; no field is compared at a
+	// pointer, C DRAFT 3 item 2; strict, item 7). The key comes from the
+	// destination's peer_id when it is identity-form, else from the identity
+	// the signature's signer field locates, which must derive that peer_id.
+	if !capability.IsSignatureByPeer(sigEnt, nil, destinationPeerID, declEnt.ContentHash) {
 		return types.InboxRelayData{}, false
 	}
 

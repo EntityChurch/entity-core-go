@@ -64,6 +64,62 @@ type NotifyingLocationIndex struct {
 	// seed phase to avoid event-channel fill before any consumer is wired.
 	// Toggled via SetEmitSuppressed.
 	suppressEmit atomic.Bool
+
+	// commitObservers run on every committed change, before the named sync
+	// hooks and outside the cascade: no hook's halt skips one and none
+	// appears in a CascadeResult. preBindHooks run before a binding
+	// commits (AddPreBindHook).
+	commitObservers []func(TreeChangeEvent)
+	preBindHooks    []NamedPreBindHook
+}
+
+// NamedPreBindHook runs before a binding commits, with the event the write
+// will produce if it commits. It returns a function to run once the write
+// has committed or failed (nil: nothing to run). It is how a keeper keeps a
+// statement's signature before the binding that makes the statement reachable
+// (companion DRAFT 9 item 6): retain, keep, bind, release.
+type NamedPreBindHook struct {
+	Name string
+	Fn   func(TreeChangeEvent) (after func())
+}
+
+// AddCommitObserver registers fn to run on every committed change (Set,
+// Remove, CompareAndSwap, CompareAndRemove), after the commit and before the
+// sync hooks. It is infrastructure, not a consumer: it cannot halt, is not
+// skipped by a halt, and is not reported. Same lifecycle as AddNamedSyncHook.
+func (n *NotifyingLocationIndex) AddCommitObserver(fn func(TreeChangeEvent)) {
+	n.commitObservers = append(n.commitObservers, fn)
+}
+
+// AddPreBindHook registers a NamedPreBindHook. Same lifecycle as
+// AddNamedSyncHook.
+func (n *NotifyingLocationIndex) AddPreBindHook(name string, fn func(TreeChangeEvent) (after func())) {
+	n.preBindHooks = append(n.preBindHooks, NamedPreBindHook{Name: name, Fn: fn})
+}
+
+func (n *NotifyingLocationIndex) observeCommit(evt TreeChangeEvent) {
+	for _, fn := range n.commitObservers {
+		fn(evt)
+	}
+}
+
+// preBind runs the pre-bind hooks for a binding of h at path and returns
+// what to run once the write has committed or failed.
+func (n *NotifyingLocationIndex) preBind(evt TreeChangeEvent) func() {
+	if len(n.preBindHooks) == 0 {
+		return func() {}
+	}
+	var afters []func()
+	for _, hook := range n.preBindHooks {
+		if after := hook.Fn(evt); after != nil {
+			afters = append(afters, after)
+		}
+	}
+	return func() {
+		for _, after := range afters {
+			after()
+		}
+	}
 }
 
 // NewNotifyingLocationIndex wraps inner and sends mutation events to events.
@@ -180,7 +236,13 @@ func (n *NotifyingLocationIndex) setInternal(path string, h hash.Hash, ctx *Muta
 		return nil, nil
 	}
 
+	pending := TreeChangeEvent{Path: path, Hash: h, ChangeType: ChangeCreated, Context: ctx}
+	if existed {
+		pending.PreviousHash, pending.ChangeType = prev, ChangeModified
+	}
+	after := n.preBind(pending)
 	if err := n.inner.Set(path, h); err != nil {
+		after()
 		return nil, err
 	}
 
@@ -202,6 +264,8 @@ func (n *NotifyingLocationIndex) setInternal(path string, h hash.Hash, ctx *Muta
 		}
 	}
 
+	n.observeCommit(evt)
+	after()
 	cr := n.runCascade(evt, ctx)
 	// Emit AFTER sync hooks run (the cascade contract: hooks see the event
 	// before async consumers do). If emit returns ErrEventBufferFull, the
@@ -249,6 +313,7 @@ func (n *NotifyingLocationIndex) removeInternal(path string, ctx *MutationContex
 		Context:      ctx,
 	}
 
+	n.observeCommit(evt)
 	cr := n.runCascade(evt, ctx)
 	n.emit(evt)
 	return h, true, cr
@@ -311,15 +376,19 @@ func (n *NotifyingLocationIndex) LenPrefix(prefix string) int {
 // event and runs the sync-phase cascade so observers stay coherent with
 // regular Set traffic. On CAS failure no event is emitted.
 func (n *NotifyingLocationIndex) CompareAndSwap(path string, expected, new hash.Hash) error {
-	if err := n.inner.CompareAndSwap(path, expected, new); err != nil {
-		return err
-	}
 	evt := TreeChangeEvent{
 		Path:         path,
 		Hash:         new,
 		PreviousHash: expected,
 		ChangeType:   ChangeModified,
 	}
+	after := n.preBind(evt)
+	if err := n.inner.CompareAndSwap(path, expected, new); err != nil {
+		after()
+		return err
+	}
+	n.observeCommit(evt)
+	after()
 	n.runCascade(evt, nil)
 	n.emit(evt)
 	return nil
@@ -336,6 +405,7 @@ func (n *NotifyingLocationIndex) CompareAndRemove(path string, expected hash.Has
 		PreviousHash: expected,
 		ChangeType:   ChangeDeleted,
 	}
+	n.observeCommit(evt)
 	n.runCascade(evt, nil)
 	n.emit(evt)
 	return nil

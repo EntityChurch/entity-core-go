@@ -86,9 +86,9 @@ func buildIngestFixture(t *testing.T) (entity.Entity, entity.Entity, hash.Hash, 
 	sigBytes := kp.Sign(target.Bytes())
 
 	sigEnt, err := types.SignatureData{
-		Target:    target,
-		Signer:    idEnt.ContentHash,
-		Algorithm: "ed25519",
+		Target: target,
+		Signer: idEnt.ContentHash,
+
 		Signature: sigBytes,
 	}.ToEntity()
 	if err != nil {
@@ -217,9 +217,9 @@ func TestHG3_DifferentSignatureSameSignerReusesIdentity(t *testing.T) {
 		var target hash.Hash
 		target.Digest[0] = b
 		e, err := types.SignatureData{
-			Target:    target,
-			Signer:    idEnt.ContentHash,
-			Algorithm: "ed25519",
+			Target: target,
+			Signer: idEnt.ContentHash,
+
 			Signature: kp.Sign(target.Bytes()),
 		}.ToEntity()
 		if err != nil {
@@ -313,7 +313,7 @@ func TestIngestSkipsACarriedSignatureWhoseSlotHoldsAVerifiedOne(t *testing.T) {
 	sign := func(signer entity.Entity, target hash.Hash) entity.Entity {
 		t.Helper()
 		e, err := types.SignatureData{
-			Target: target, Signer: signer.ContentHash, Algorithm: "ed25519", Signature: kp.Sign(target.Bytes()),
+			Target: target, Signer: signer.ContentHash, Signature: kp.Sign(target.Bytes()),
 		}.ToEntity()
 		if err != nil {
 			t.Fatal(err)

@@ -297,19 +297,13 @@ func (o *Outbound) verifySignature(ctx context.Context, signed entity.Entity, si
 	if err != nil {
 		return fmt.Errorf("fetch signature entity: %w", err)
 	}
-	if sigEnt.Type != types.TypeSignature {
-		return fmt.Errorf("signature entity has wrong type %q", sigEnt.Type)
-	}
 	sd, err := types.SignatureDataFromEntity(sigEnt)
 	if err != nil {
 		return fmt.Errorf("decode signature: %w", err)
 	}
-	if sd.Target != signed.ContentHash {
-		return fmt.Errorf("signature target %s ≠ signed entity hash %s", sd.Target, signed.ContentHash)
-	}
-	if sd.Signer != signer.ContentHash {
-		return fmt.Errorf("signature signer %s ≠ pinned identity hash %s", sd.Signer, signer.ContentHash)
-	}
+	// No field is compared at the pointer, its type included (§3.5,
+	// post-0.8.3.30 C DRAFT 7 item 2, F189): the key is the pinned
+	// identity's, over the signed hash.
 	if !crypto.Verify(keyType, signerData.PublicKey, signed.ContentHash.Bytes(), sd.Signature) {
 		return fmt.Errorf("signature does not verify under pinned identity's public key")
 	}

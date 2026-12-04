@@ -160,3 +160,17 @@ the responder side). Teeth: `TestSessionHelloKeepsTheDerivedIdentityWhenTheDecoy
 1); wire `liveness.session_hello_decoy_identity_initiator_completes`, rebuilt so the decoy signs, sorted before and
 after, with a no-decoy control. **Our earlier unit and wire rows both planted a decoy that signed nothing, so neither
 could see this** — a decoy row must give the decoy every property except the one the rule turns on.
+
+## An ordered refusal list leaks whatever it checks before authorization (post-0.8.3.30 D, 2026-10-26)
+
+**The shape.** A spec lists an operation's refusals in order, and a check that reads the peer's state comes before
+the check that says the caller may act at all. D DRAFT 1 put `expected_hash` before the path check on `tree:put`,
+while its own §1 said the path check comes first so an unauthorized caller *"learns nothing about the tree"*. With a
+zero hash, a caller who may not write P got `409` when P was bound and `403` when it was not. go's `handlePut` was
+already path-first. **D §4's five rows passed under both orders**, so no check would have caught it.
+
+**When you review an ordered list, ask: which of these reads state the caller is not entitled to, and is every such
+read after the authorization check?** Then build the input that tells the two orders apart. Here that was the zero
+hash on an unwritable path, bound and unbound. If the text contradicts the safe order, hold that row and route the
+text (see `CONFORMANCE-GATE-AND-ORACLE-AUTHORING.md` on not gating an unruled discriminator). `keep` got this right:
+C's ruled order puts every check that reads only the request before the one that reads the peer.

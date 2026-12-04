@@ -515,9 +515,9 @@ func signEntity(target hash.Hash, kp crypto.Keypair, identity entity.Entity) (en
 	}
 	sig := kp.Sign(target.Bytes())
 	sigData := types.SignatureData{
-		Target:    target,
-		Signer:    identity.ContentHash,
-		Algorithm: "ed25519",
+		Target: target,
+		Signer: identity.ContentHash,
+
 		Signature: sig,
 	}
 	return sigData.ToEntity()
@@ -702,9 +702,9 @@ func checkSignatureWrongTarget(ctx context.Context, client *PeerClient) CheckRes
 			bogusTarget := identity.ContentHash
 			sig := kp.Sign(bogusTarget.Bytes())
 			sigData := types.SignatureData{
-				Target:    bogusTarget,
-				Signer:    identity.ContentHash,
-				Algorithm: "ed25519",
+				Target: bogusTarget,
+				Signer: identity.ContentHash,
+
 				Signature: sig,
 			}
 			sigEntity, err := sigData.ToEntity()
@@ -743,9 +743,9 @@ func checkSignerAuthorMismatch(ctx context.Context, client *PeerClient) CheckRes
 			// Add signature from other keypair (signer != author).
 			sig := otherKP.Sign(execEntity.ContentHash.Bytes())
 			sigData := types.SignatureData{
-				Target:    execEntity.ContentHash,
-				Signer:    otherIdentity.ContentHash, // different from author
-				Algorithm: "ed25519",
+				Target: execEntity.ContentHash,
+				Signer: otherIdentity.ContentHash, // different from author
+
 				Signature: sig,
 			}
 			sigEntity, err := sigData.ToEntity()

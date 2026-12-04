@@ -29,9 +29,9 @@ func signFor(signer crypto.Keypair, target hash.Hash) (sig, identity entity.Enti
 		return entity.Entity{}, entity.Entity{}, err
 	}
 	sig, err = types.SignatureData{
-		Target:    target,
-		Signer:    identity.ContentHash,
-		Algorithm: crypto.KeyTypeString(signer.KeyType),
+		Target: target,
+		Signer: identity.ContentHash,
+
 		Signature: signer.Sign(target.Bytes()),
 	}.ToEntity()
 	return sig, identity, err
@@ -80,11 +80,15 @@ func bindSignature(ctx context.Context, client *PeerClient, signer crypto.Keypai
 	return path, nil
 }
 
-// plantForgedSignature is the forgery S-10 leaves an attacker: a valid
-// signature over target by a stranger. It must be refused at the
-// destination's slot, and it binds only at the stranger's own, where a
-// resolver reading the destination's slot never finds it. Returns an error
-// naming which half did not hold.
+// plantForgedSignature puts a stranger's valid signature over target at the
+// destination's invariant pointer and requires it to be bound there: under
+// post-0.8.3.30 C a pointer is a path like any other, governed by capability,
+// and the tree refuses nothing for what it holds (C §2 item 1). The forgery
+// is then in front of the reader, which must find it is not the
+// destination's signature (§3.5's read recipe: signer is not the
+// destination's identity) and fail closed. Until C this helper required the
+// tree to refuse it with 400 signature_path_conflict, so the reader was never
+// tested against it. Returns an error naming which half did not hold.
 func plantForgedSignature(ctx context.Context, client *PeerClient, dest crypto.PeerID, target hash.Hash) error {
 	stranger, err := crypto.Generate()
 	if err != nil {
@@ -96,17 +100,12 @@ func plantForgedSignature(ctx context.Context, client *PeerClient, dest crypto.P
 	}
 	destSlot := signerSlot(dest, target)
 	if st, code, err := putSignatureAtCode(ctx, client, destSlot, sig, id); err != nil {
-		return fmt.Errorf("plant the stranger's signature at the destination's slot: %w", err)
-	} else if st == 200 {
-		return fmt.Errorf("the peer BOUND a stranger's signature at the destination's slot %s: a signature binds only at its signer's slot (S-10)", destSlot)
-	} else if st != 400 || code != "signature_path_conflict" {
-		return fmt.Errorf("the stranger's signature at the destination's slot %s was refused %d/%q, want 400/signature_path_conflict (post-0.8.3.29 DRAFT 2 D-17)", destSlot, st, code)
+		return fmt.Errorf("plant the stranger's signature at the destination's pointer: %w", err)
+	} else if st != 200 {
+		return fmt.Errorf("a stranger's signature at the destination's pointer %s answered %d/%q, want 200: there is no write rule at a pointer (post-0.8.3.30 C §2 item 1)", destSlot, st, code)
 	}
-	if exists, err := treeGetExistsClient(ctx, client, destSlot); err != nil || exists {
-		return fmt.Errorf("the refused stranger's signature: a get of %s then found a binding (err %v) — the write lands nowhere (D-17)", destSlot, err)
-	}
-	if st, err := putSignatureAt(ctx, client, signerSlot(stranger.PeerID(), target), sig, id); err != nil || st != 200 {
-		return fmt.Errorf("bind the stranger's signature at its own slot: status %d, %v", st, err)
+	if h, ok, err := treeGetHashClient(ctx, client, destSlot); err != nil || !ok || h != sig.ContentHash {
+		return fmt.Errorf("the stranger's signature was not bound at %s (bound %v, err %v): a write that names a path is never relocated (C §2 item 4)", destSlot, ok, err)
 	}
 	return nil
 }

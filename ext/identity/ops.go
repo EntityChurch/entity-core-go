@@ -238,7 +238,7 @@ func (h *Handler) handleRevokeAttestation(ctx context.Context, req *handler.Requ
 	if hctx == nil || hctx.Store == nil || hctx.LocationIndex == nil {
 		return handler.NewErrorResponse(500, "internal_error", "missing store or location index")
 	}
-	att, _, errResp := h.substrate()
+	att, q, errResp := h.substrate()
 	if errResp != nil {
 		return errResp, nil
 	}
@@ -256,7 +256,7 @@ func (h *Handler) handleRevokeAttestation(ctx context.Context, req *handler.Requ
 			"target is not an identity-context attestation")
 	}
 	terminate := IdentityIsQuorumLink(hctx.Store, hctx.LocationIndex)
-	find := attestation.DefaultFindAuthorizing(hctx.Store, hctx.LocationIndex, att.Index(), 0)
+	find := attestation.DefaultFindAuthorizingWith(hctx.Store, hctx.LocationIndex, att.Index(), 0, identityPolicy(hctx.Store, hctx.LocationIndex, q))
 	chain, ok := attestation.WalkAttestingChain(target.Hash, target.Data, terminate, find, 0)
 	if !ok || len(chain) == 0 {
 		return handler.NewErrorResponse(400, "chain_to_quorum_not_found",

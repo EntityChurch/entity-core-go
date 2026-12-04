@@ -69,9 +69,9 @@ func signedSrcSetup(t *testing.T) (entity.Entity, types.SubstituteSourceData, *h
 
 	// 4. Materialize the system/signature entity + bind at the §3.5 path.
 	sigData := types.SignatureData{
-		Target:    srcEnt.ContentHash,
-		Signer:    peerHash,
-		Algorithm: "ed25519",
+		Target: srcEnt.ContentHash,
+		Signer: peerHash,
+
 		Signature: sig,
 	}
 	sigEnt, err := sigData.ToEntity()
@@ -164,9 +164,9 @@ func TestEd25519SignatureVerifier_TargetMismatch(t *testing.T) {
 	wrongTarget.Digest[0] = 0xaa
 	sig := kp.Sign(wrongTarget.Bytes())
 	sigData := types.SignatureData{
-		Target:    wrongTarget, // mismatch — should NOT equal srcEnt.ContentHash
-		Signer:    peerHash,
-		Algorithm: "ed25519",
+		Target: wrongTarget, // mismatch — should NOT equal srcEnt.ContentHash
+		Signer: peerHash,
+
 		Signature: sig,
 	}
 	sigEnt, _ := sigData.ToEntity()
@@ -177,7 +177,7 @@ func TestEd25519SignatureVerifier_TargetMismatch(t *testing.T) {
 	hctx := &handler.HandlerContext{Store: cs, LocationIndex: li}
 	v := NewSignatureVerifier()
 	err := v(hctx, srcEnt, srcData)
-	if err == nil || !strings.Contains(err.Error(), "signature target mismatch") {
+	if err == nil || !strings.Contains(err.Error(), "is not the source's signature") {
 		t.Errorf("expected target-mismatch error, got %v", err)
 	}
 }
@@ -200,7 +200,65 @@ func TestEd25519SignatureVerifier_BadSignature(t *testing.T) {
 
 	v := NewSignatureVerifier()
 	err := v(hctx, srcEnt, srcData)
-	if err == nil || !strings.Contains(err.Error(), "signature verification failed") {
+	if err == nil || !strings.Contains(err.Error(), "is not the source's signature") {
 		t.Errorf("expected signature-verification-failed error, got %v", err)
+	}
+}
+
+// TestSignatureVerifier_RelabelIsTheSourcesSignature pins C DRAFT 3 item 2 at
+// SUBSTITUTE's pointer read: the source's genuine signature over the entry,
+// with its `target` field rewritten, is the source's signature over the
+// entry. At a pointer no field is compared; the math judges.
+func TestSignatureVerifier_RelabelIsTheSourcesSignature(t *testing.T) {
+	cs := store.NewMemoryContentStore()
+	li := store.NewMemoryLocationIndex()
+	kp, _ := crypto.Generate()
+	peerEnt, _ := types.PeerData{PublicKey: kp.PublicKey, KeyType: "ed25519"}.ToEntity()
+	peerHash, _ := cs.Put(peerEnt)
+	srcData, _ := types.NewHTTPSource("relabel", peerHash, types.TransportEndpoint{TreeURLPrefix: "https://x.example.com"}, 10)
+	srcEnt, _ := srcData.ToEntity()
+	cs.Put(srcEnt)
+	other := hash.Hash{Algorithm: hash.AlgorithmSHA256}
+	other.Digest[0] = 0xbb
+	sigEnt, _ := types.SignatureData{Target: other, Signer: peerHash, Signature: kp.Sign(srcEnt.ContentHash.Bytes())}.ToEntity()
+	sigHash, _ := cs.Put(sigEnt)
+	li.Set(types.InvariantSignaturePath(string(kp.PeerID()), srcEnt.ContentHash), sigHash)
+	if err := NewSignatureVerifier()(&handler.HandlerContext{Store: cs, LocationIndex: li}, srcEnt, srcData); err != nil {
+		t.Fatalf("a relabelled genuine signature is the source's: %v", err)
+	}
+}
+
+// TestKeepHook_ConfiguringKeepsTheSourcesSignature pins companion DRAFT 4
+// item 19 (§4 "SUBSTITUTE keeps its source's signature"): an entry bound by a
+// request carrying the source's signature over it is consulted later, with
+// nothing carried, and verifies. Control: bound with nothing carried, the
+// later consultation finds no signature.
+func TestKeepHook_ConfiguringKeepsTheSourcesSignature(t *testing.T) {
+	for _, carry := range []bool{true, false} {
+		cs := store.NewMemoryContentStore()
+		li := store.NewNotifyingLocationIndex(store.NewMemoryLocationIndex(), make(chan store.TreeChangeEvent, 16), nil)
+		li.AddNamedSyncHook("substitute/keep-source-signature", KeepHook(cs))
+		kp, _ := crypto.Generate()
+		peerEnt, _ := kp.IdentityEntity()
+		cs.Put(peerEnt) // so the control fails on the signature, not the key
+		srcData, _ := types.NewHTTPSource("kept", peerEnt.ContentHash, types.TransportEndpoint{TreeURLPrefix: "https://x.example.com"}, 10)
+		srcEnt, _ := srcData.ToEntity()
+		cs.Put(srcEnt)
+		sigEnt, _ := types.SignatureData{Target: srcEnt.ContentHash, Signer: peerEnt.ContentHash, Signature: kp.Sign(srcEnt.ContentHash.Bytes())}.ToEntity()
+		hctx := &handler.HandlerContext{Store: cs, LocationIndex: li}
+		if carry {
+			hctx.CarriedSignatures = map[hash.Hash][]handler.CarriedSignature{srcEnt.ContentHash: {{Signature: sigEnt, Signer: peerEnt}}}
+		}
+		if _, err := hctx.TreeSet(types.SubstituteSourcePathPrefix+"kept", srcEnt.ContentHash, "put"); err != nil {
+			t.Fatal(err)
+		}
+		later := &handler.HandlerContext{Store: cs, LocationIndex: li}
+		err := NewSignatureVerifier()(later, srcEnt, srcData)
+		if carry && err != nil {
+			t.Fatalf("configured with the source's signature carried: a later consultation: %v", err)
+		}
+		if !carry && (err == nil || !strings.Contains(err.Error(), "no signature bound")) {
+			t.Fatalf("control: configured with nothing carried, a later consultation: %v, want no signature bound", err)
+		}
 	}
 }

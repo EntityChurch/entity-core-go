@@ -25,7 +25,7 @@ func TestClosureScope(t *testing.T) {
 
 	// The local peer's signature over the head, at its invariant pointer, so
 	// the closure also covers it.
-	sigData := types.SignatureData{Target: f.head.ContentHash, Signer: f.identity.ContentHash, Algorithm: "ed25519", Signature: f.kp.Sign(f.head.ContentHash.Bytes())}
+	sigData := types.SignatureData{Target: f.head.ContentHash, Signer: f.identity.ContentHash, Signature: f.kp.Sign(f.head.ContentHash.Bytes())}
 	sigEnt, err := sigData.ToEntity()
 	if err != nil {
 		t.Fatalf("signature ToEntity: %v", err)
@@ -49,7 +49,7 @@ func TestClosureScope(t *testing.T) {
 // manifest's signature.
 func TestClosureScope_UnverifiedSignatureIsNotServed(t *testing.T) {
 	f := newClosureFixture(t)
-	junk := types.SignatureData{Target: f.head.ContentHash, Signer: f.identity.ContentHash, Algorithm: "ed25519", Signature: f.kp.Sign([]byte("not the head"))}
+	junk := types.SignatureData{Target: f.head.ContentHash, Signer: f.identity.ContentHash, Signature: f.kp.Sign([]byte("not the head"))}
 	junkEnt, err := junk.ToEntity()
 	if err != nil {
 		t.Fatalf("signature ToEntity: %v", err)

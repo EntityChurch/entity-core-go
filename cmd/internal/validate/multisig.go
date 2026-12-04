@@ -209,9 +209,9 @@ func buildMultiSigExecuteFull(
 	for _, s := range signWith {
 		sig := s.kp.Sign(capEntity.ContentHash.Bytes())
 		sigData := types.SignatureData{
-			Target:    capEntity.ContentHash,
-			Signer:    s.identity.ContentHash,
-			Algorithm: "ed25519",
+			Target: capEntity.ContentHash,
+			Signer: s.identity.ContentHash,
+
 			Signature: sig,
 		}
 		sigEntity, err := sigData.ToEntity()

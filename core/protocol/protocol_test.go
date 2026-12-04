@@ -39,9 +39,9 @@ func TestVerifyRequest(t *testing.T) {
 	// Sign the capability with local keypair.
 	capSig := localKP.Sign(capEntity.ContentHash.Bytes())
 	capSigData := types.SignatureData{
-		Target:    capEntity.ContentHash,
-		Signer:    localIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: capEntity.ContentHash,
+		Signer: localIdentity.ContentHash,
+
 		Signature: capSig,
 	}
 	capSigEntity, _ := capSigData.ToEntity()
@@ -65,9 +65,9 @@ func TestVerifyRequest(t *testing.T) {
 	// Sign the execute with remote keypair.
 	execSig := remoteKP.Sign(execEntity.ContentHash.Bytes())
 	execSigData := types.SignatureData{
-		Target:    execEntity.ContentHash,
-		Signer:    remoteIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: execEntity.ContentHash,
+		Signer: remoteIdentity.ContentHash,
+
 		Signature: execSig,
 	}
 	execSigEntity, _ := execSigData.ToEntity()
@@ -108,7 +108,7 @@ func TestVerifyRequestBadSignature(t *testing.T) {
 	capSig := localKP.Sign(capEntity.ContentHash.Bytes())
 	capSigEntity, _ := types.SignatureData{
 		Target: capEntity.ContentHash, Signer: localIdentity.ContentHash,
-		Algorithm: "ed25519", Signature: capSig,
+		Signature: capSig,
 	}.ToEntity()
 
 	paramsRaw, _ := ecf.Encode("test")
@@ -123,7 +123,7 @@ func TestVerifyRequestBadSignature(t *testing.T) {
 	badSig := make([]byte, 64)
 	badSigEntity, _ := types.SignatureData{
 		Target: execEntity.ContentHash, Signer: remoteIdentity.ContentHash,
-		Algorithm: "ed25519", Signature: badSig,
+		Signature: badSig,
 	}.ToEntity()
 
 	env := entity.NewEnvelope(execEntity, map[hash.Hash]entity.Entity{
@@ -301,7 +301,7 @@ func TestHandlerToHandlerExecute(t *testing.T) {
 	capSig := localKP.Sign(capEntity.ContentHash.Bytes())
 	capSigEntity, _ := types.SignatureData{
 		Target: capEntity.ContentHash, Signer: localIdentity.ContentHash,
-		Algorithm: "ed25519", Signature: capSig,
+		Signature: capSig,
 	}.ToEntity()
 
 	// Seed test/delegate's handler grant. V7 v7.49 §6.8: sub-dispatch is
@@ -346,7 +346,7 @@ func TestHandlerToHandlerExecute(t *testing.T) {
 	execSig := remoteKP.Sign(execEntity.ContentHash.Bytes())
 	execSigEntity, _ := types.SignatureData{
 		Target: execEntity.ContentHash, Signer: remoteIdentity.ContentHash,
-		Algorithm: "ed25519", Signature: execSig,
+		Signature: execSig,
 	}.ToEntity()
 
 	env := entity.NewEnvelope(execEntity, map[hash.Hash]entity.Entity{

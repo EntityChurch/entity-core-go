@@ -33,9 +33,9 @@ func putCap(t *testing.T, cs store.ContentStore, li store.LocationIndex,
 		t.Fatal(err)
 	}
 	sigEnt, err := types.SignatureData{
-		Target:    capEnt.ContentHash,
-		Signer:    signerID.ContentHash,
-		Algorithm: "ed25519",
+		Target: capEnt.ContentHash,
+		Signer: signerID.ContentHash,
+
 		Signature: signerKP.Sign(capEnt.ContentHash.Bytes()),
 	}.ToEntity()
 	if err != nil {

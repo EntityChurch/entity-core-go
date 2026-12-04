@@ -29,8 +29,10 @@ func (p *Peer) FloorWebSocketURL() string {
 // port of the stream listener's host, serves it until ctx ends, and
 // publishes its URL as this peer's own websocket profile. An ephemeral port
 // adds no option and cannot collide; a dialer learns the address from the
-// published profile. For a wildcard bind (0.0.0.0, ::) the published host
-// is not dialable, and a dialer uses the host it reached this peer at.
+// published profile. For a wildcard bind (0.0.0.0, ::) nothing is
+// published: an unspecified address is never published (B DRAFT 3 §3a item
+// 3), and with no advertise address this peer does not know a host a dialer
+// can reach. The listener is still served.
 func (p *Peer) listenFloorWebSocket(ctx context.Context, stream net.Addr) error {
 	host, _, err := net.SplitHostPort(stream.String())
 	if err != nil {
@@ -53,6 +55,10 @@ func (p *Peer) listenFloorWebSocket(ctx context.Context, stream net.Addr) error 
 	p.mu.Lock()
 	p.floorWS = url
 	p.mu.Unlock()
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		p.debugf("floor websocket listener at %s: wildcard bind, no profile published (B §3a: an unspecified address is never published)", url)
+		return nil
+	}
 	if err := p.RegisterRemoteWS(p.PeerID(), url); err != nil {
 		p.debugf("publish floor websocket profile: %v", err)
 	}

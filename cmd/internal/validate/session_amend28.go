@@ -327,7 +327,7 @@ func preEstablishment(addr string, build func(rs *rawSession, kp crypto.Keypair,
 func randomSignature(target, signer hash.Hash) (entity.Entity, error) {
 	b := make([]byte, 64)
 	_, _ = rand.Read(b)
-	return types.SignatureData{Target: target, Signer: signer, Algorithm: "ed25519", Signature: b}.ToEntity()
+	return types.SignatureData{Target: target, Signer: signer, Signature: b}.ToEntity()
 }
 
 func runSessionAmend28(r *CheckRunner, addr string) {
@@ -530,7 +530,7 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 					extra, err = randomSignature(env.Root.ContentHash, otherID.ContentHash)
 				case "valid by another signer":
 					extra, err = types.SignatureData{Target: env.Root.ContentHash, Signer: otherID.ContentHash,
-						Algorithm: crypto.KeyTypeString(other.KeyType), Signature: other.Sign(env.Root.ContentHash.Bytes())}.ToEntity()
+						Signature: other.Sign(env.Root.ContentHash.Bytes())}.ToEntity()
 				}
 				if err != nil {
 					return entity.Envelope{}, err
@@ -545,7 +545,7 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 				}
 				return env, nil
 			}
-			return entity.Envelope{}, fmt.Errorf("could not grind the order")
+			return entity.Envelope{}, fmt.Errorf("%w: could not grind the order", errOracleFixture)
 		}
 		for _, kind := range []string{"forged by the author", "forged by another signer", "valid by another signer"} {
 			for _, first := range []bool{true, false} {
@@ -553,7 +553,7 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 				for i := 0; i < amendRepeat; i++ {
 					env, err := build(kind, first)
 					if err != nil {
-						return FailCheck(err.Error())
+						return fixtureOutcome("session_amend_d5_any_author_signature_suffices", err)
 					}
 					if err := expectAnswer(a.rs, env, 200, "", fmt.Sprintf("an extra signature over the root %s, sorting %s, run %d of %d", kind, pos, i+1, amendRepeat)); err != nil {
 						return FailCheck(err.Error() + " — any verifying signature by the author suffices; a 401 lets anyone on the path deny an honest request")
@@ -1269,7 +1269,7 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 					extra, err = randomSignature(target, granter)
 				case "valid by another signer":
 					extra, err = types.SignatureData{Target: target, Signer: otherID.ContentHash,
-						Algorithm: crypto.KeyTypeString(other.KeyType), Signature: other.Sign(target.Bytes())}.ToEntity()
+						Signature: other.Sign(target.Bytes())}.ToEntity()
 				}
 				if err != nil {
 					return entity.Envelope{}, err
@@ -1283,7 +1283,7 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 				}
 				return a.request(leaf, inc, &exp)
 			}
-			return entity.Envelope{}, fmt.Errorf("could not grind the order")
+			return entity.Envelope{}, fmt.Errorf("%w: could not grind the order", errOracleFixture)
 		}
 		for _, overRoot := range []bool{false, true} {
 			where := map[bool]string{false: "the link", true: "the root"}[overRoot]
@@ -1293,7 +1293,7 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 					for i := 0; i < amendRepeat; i++ {
 						env, err := build(overRoot, kind, first)
 						if err != nil {
-							return FailCheck(err.Error())
+							return fixtureOutcome("session_amend_f159_any_link_signature_suffices", err)
 						}
 						if err := expectAnswer(a.rs, env, 200, "", fmt.Sprintf("an extra signature over %s %s, sorting %s, run %d of %d", where, kind, pos, i+1, amendRepeat)); err != nil {
 							return FailCheck(err.Error() + " — any verifying signature by a link's granter suffices; a refusal lets anyone who can add to included deny an honest chain")

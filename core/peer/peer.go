@@ -228,6 +228,14 @@ func New(opts ...Option) (*Peer, error) {
 	if cfg.maxCascadeDepth != nil {
 		notifyingLI.SetMaxCascadeDepth(*cfg.maxCascadeDepth)
 	}
+	// A stored authority's retention ends at the write that unbinds it — its
+	// own operation, a plain tree:put removal, or a replacement (companion
+	// DRAFT 9 item 6). Infrastructure, not a consumer: it runs on every
+	// committed change, before the sync hooks, so no hook's halt skips it.
+	notifyingLI.AddCommitObserver(handler.RetentionEndObserver(cs))
+	for _, hook := range cfg.preBindHooks {
+		notifyingLI.AddPreBindHook(hook.Name, hook.Fn)
+	}
 	for _, hook := range cfg.namedSyncHooks {
 		if hook.Pattern == "" {
 			notifyingLI.AddNamedSyncHook(hook.Name, hook.Fn)
@@ -1158,9 +1166,9 @@ func createHandlerGrants(reg *handler.Registry, kp crypto.Keypair, identity enti
 
 		sig := kp.Sign(capEntity.ContentHash.Bytes())
 		sigData := types.SignatureData{
-			Target:    capEntity.ContentHash,
-			Signer:    identity.ContentHash,
-			Algorithm: crypto.KeyTypeString(kp.KeyType),
+			Target: capEntity.ContentHash,
+			Signer: identity.ContentHash,
+
 			Signature: sig,
 		}
 		sigEntity, err := sigData.ToEntity()

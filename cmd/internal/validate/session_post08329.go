@@ -2,6 +2,7 @@ package validate
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
@@ -194,18 +195,39 @@ func runSessionPost08329(r *CheckRunner, addr string) {
 		}); err != nil || st != 200 {
 			return undriven(fmt.Errorf("the honest authenticate: answered %d/%q (%v), want 200", st, code, err))
 		}
+		// withDecoys runs one authenticate with planted decoys. A grind that
+		// cannot reach the order it needs is the oracle failing to build its
+		// own fixture, never a finding about the peer (keystone G-K40-2), so
+		// the whole envelope is rebuilt in a fresh session, whose hashes are
+		// new, and only a fixture that fails every time is reported — as
+		// unmeasured.
+		withDecoys := func(first, dropHonest bool) (uint, string, error) {
+			var err error
+			for attempt := 0; attempt < 4; attempt++ {
+				var st uint
+				var code string
+				st, code, err = preEstablishment(addr, func(rs *rawSession, kp crypto.Keypair, remote crypto.PeerID) (entity.Envelope, error) {
+					env, err := authenticateExec(rs, kp, remote, "", nil)
+					if err != nil {
+						return env, err
+					}
+					return plantProofDecoys(env, first, dropHonest)
+				})
+				if !errors.Is(err, errProofDecoyGrind) {
+					return st, code, err
+				}
+			}
+			return 0, "", err
+		}
 		for _, first := range []bool{true, false} {
 			order := "after"
 			if first {
 				order = "before"
 			}
-			st, code, err := preEstablishment(addr, func(rs *rawSession, kp crypto.Keypair, remote crypto.PeerID) (entity.Envelope, error) {
-				env, err := authenticateExec(rs, kp, remote, "", nil)
-				if err != nil {
-					return env, err
-				}
-				return plantProofDecoys(env, first, false)
-			})
+			st, code, err := withDecoys(first, false)
+			if errors.Is(err, errOracleFixture) {
+				return SkipCheck(fmt.Sprintf("unmeasured: the oracle could not build its fixture (planted signatures sorting %s the honest one) in four fresh sessions: %v — the peer is not scored", order, err))
+			}
 			if err != nil {
 				return FailCheck(fmt.Sprintf("planted signatures sorting %s the honest one: %v", order, err))
 			}
@@ -213,13 +235,10 @@ func runSessionPost08329(r *CheckRunner, addr string) {
 				return FailCheck(fmt.Sprintf("planted forged signatures over the proof, by the initiator's identity, sorting %s the honest one: answered %d/%q, want 200 — any candidate that verifies satisfies step 2 (F160)", order, st, code))
 			}
 		}
-		st, code, err := preEstablishment(addr, func(rs *rawSession, kp crypto.Keypair, remote crypto.PeerID) (entity.Envelope, error) {
-			env, err := authenticateExec(rs, kp, remote, "", nil)
-			if err != nil {
-				return env, err
-			}
-			return plantProofDecoys(env, true, true)
-		})
+		st, code, err := withDecoys(true, true)
+		if errors.Is(err, errOracleFixture) {
+			return SkipCheck(fmt.Sprintf("unmeasured: the oracle could not build its fixture (the forged signatures alone) in four fresh sessions: %v — the peer is not scored", err))
+		}
 		if err != nil {
 			return FailCheck("the forged signatures alone: " + err.Error())
 		}
@@ -238,6 +257,9 @@ func expectAnswerOwn(a *carriedParty, res map[string]any, st uint, code, what st
 	}
 	return expectAnswer(a.rs, env, st, code, what)
 }
+
+// errProofDecoyGrind is plantProofDecoys failing to build its fixture.
+var errProofDecoyGrind = fmt.Errorf("%w: no forged signature ground", errOracleFixture)
 
 // plantProofDecoys adds forged signatures over env's session-proof under the
 // honest signer, ground until one sorts before every included entry (first)
@@ -260,7 +282,7 @@ func plantProofDecoys(env entity.Envelope, first, dropHonest bool) (entity.Envel
 		}
 	}
 	if proof.IsZero() || honest.Type == "" {
-		return env, fmt.Errorf("fixture: the authenticate carries no proof, or no signature over it")
+		return env, fmt.Errorf("%w: the authenticate carries no proof, or no signature over it", errOracleFixture)
 	}
 	sd, _ := types.SignatureDataFromEntity(honest)
 	beats := func(h hash.Hash) bool {
@@ -277,7 +299,7 @@ func plantProofDecoys(env entity.Envelope, first, dropHonest bool) (entity.Envel
 		inc[k] = v
 	}
 	planted := 0
-	for i := 0; i < 4096 && planted < 2; i++ {
+	for i := 0; i < 1<<14 && planted < 2; i++ {
 		d, err := randomSignature(proof, sd.Signer)
 		if err != nil {
 			return env, err
@@ -289,7 +311,7 @@ func plantProofDecoys(env entity.Envelope, first, dropHonest bool) (entity.Envel
 		planted++
 	}
 	if planted == 0 {
-		return env, fmt.Errorf("fixture: no forged signature ground to sort %v", map[bool]string{true: "first", false: "last"}[first])
+		return env, fmt.Errorf("%w to sort %v among %d included keys", errProofDecoyGrind, map[bool]string{true: "first", false: "last"}[first], len(env.Included))
 	}
 	if dropHonest {
 		delete(inc, honest.ContentHash)

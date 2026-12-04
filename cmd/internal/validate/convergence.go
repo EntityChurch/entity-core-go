@@ -2774,6 +2774,10 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 	addRoleStage2_CapSurvivesRevoke(r, ctx, a, suffix)
 	addRoleStage2_EncodingConsistency(r, ctx, a, suffix)
 	addRoleStage2_RecognizeOnAttest(r, ctx, a, suffix)
+	// Companion §4 "A quorum's revocation counts at every reader" —
+	// configure, the walk to the current controller, role recognition.
+	// Last: it rewrites peer-config and the initial-grant policy.
+	addQuorumRevocationCountsAtEveryReader(r, ctx, a, suffix)
 
 	return r.Results()
 }
@@ -3048,9 +3052,9 @@ func sendCrossPeerMultiSigToOne(
 	for _, s := range signWith {
 		sig := s.kp.Sign(capEntity.ContentHash.Bytes())
 		sigData := types.SignatureData{
-			Target:    capEntity.ContentHash,
-			Signer:    s.identity.ContentHash,
-			Algorithm: "ed25519",
+			Target: capEntity.ContentHash,
+			Signer: s.identity.ContentHash,
+
 			Signature: sig,
 		}
 		sigEnt, err := sigData.ToEntity()
@@ -3230,9 +3234,9 @@ func sendMultiSigCapTo(
 		// by the multi-sig verifier (signer not in signers set).
 		sig := kp.Sign(capEntity.ContentHash.Bytes())
 		sigData := types.SignatureData{
-			Target:    capEntity.ContentHash,
-			Signer:    identity.ContentHash,
-			Algorithm: "ed25519",
+			Target: capEntity.ContentHash,
+			Signer: identity.ContentHash,
+
 			Signature: sig,
 		}
 		sigEntity, err := sigData.ToEntity()

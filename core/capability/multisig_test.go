@@ -105,9 +105,9 @@ func buildMultiSigRootAt(
 	for _, s := range signWith {
 		sig := s.kp.Sign(capEntity.ContentHash.Bytes())
 		sigData := types.SignatureData{
-			Target:    capEntity.ContentHash,
-			Signer:    s.identity.ContentHash,
-			Algorithm: "ed25519",
+			Target: capEntity.ContentHash,
+			Signer: s.identity.ContentHash,
+
 			Signature: sig,
 		}
 		sigEntity, err := sigData.ToEntity()
@@ -124,9 +124,9 @@ func signSingle(t *testing.T, target hash.Hash, s signer, included map[hash.Hash
 	t.Helper()
 	sig := s.kp.Sign(target.Bytes())
 	sigData := types.SignatureData{
-		Target:    target,
-		Signer:    s.identity.ContentHash,
-		Algorithm: "ed25519",
+		Target: target,
+		Signer: s.identity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEntity, err := sigData.ToEntity()
@@ -759,9 +759,9 @@ func TestMultiSig_V25b_M3_Beats_InvalidSigs(t *testing.T) {
 	}
 	// Attach a deliberately tampered signature claiming `a` signed.
 	sigData := types.SignatureData{
-		Target:    capEnt.ContentHash,
-		Signer:    a.identity.ContentHash,
-		Algorithm: "ed25519",
+		Target: capEnt.ContentHash,
+		Signer: a.identity.ContentHash,
+
 		Signature: make([]byte, 64), // all zeros — never verifies
 	}
 	sigEnt, _ := sigData.ToEntity()

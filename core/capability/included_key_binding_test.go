@@ -46,9 +46,9 @@ func TestVerifyChain_RejectsMisKeyedIncluded(t *testing.T) {
 	capEntity, _ := capData.ToEntity()
 	capSig := localKP.Sign(capEntity.ContentHash.Bytes())
 	capSigEntity, _ := types.SignatureData{
-		Target:    capEntity.ContentHash,
-		Signer:    localIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: capEntity.ContentHash,
+		Signer: localIdentity.ContentHash,
+
 		Signature: capSig,
 	}.ToEntity()
 

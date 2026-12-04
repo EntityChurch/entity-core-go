@@ -417,8 +417,12 @@ func (b *Backend) lookupSignature(ctx context.Context, hctx *handler.HandlerCont
 
 	// The local cache holds it at the REGISTRY's namespace, never this peer's
 	// (cacheBinding): a slot under /{local}/ claims the local peer signed it.
+	// A cached entry is returned only when it is the registry's signature
+	// over the binding (verifyBinding, §3.5's read recipe); one that is not
+	// is "not found here", and the live fetch is tried (post-0.8.3.30 C;
+	// keystone G-K38-1).
 	if sigHash, ok := hctx.LocationIndex.Get(b.cachedSignaturePath(bindingHash)); ok {
-		if ent, ok := hctx.Store.Get(sigHash); ok {
+		if ent, ok := hctx.Store.Get(sigHash); ok && b.verifyBinding(bindingHash, ent) == nil {
 			return ent, nil
 		}
 	}
@@ -438,53 +442,17 @@ func (b *Backend) lookupSignature(ctx context.Context, hctx *handler.HandlerCont
 // fetched bytes; no I/O. Identical for online / offline (proposal §2.2
 // "precedes path verify is identical").
 func (b *Backend) verifyBinding(bindingHash hash.Hash, sigEnt entity.Entity) error {
-	if sigEnt.Type != types.TypeSignature {
-		return fmt.Errorf("signature entity has wrong type %q", sigEnt.Type)
-	}
 	sd, err := types.SignatureDataFromEntity(sigEnt)
 	if err != nil {
 		return fmt.Errorf("decode signature: %w", err)
 	}
-	if sd.Target != bindingHash {
-		return fmt.Errorf("signature target %s ≠ binding hash %s", sd.Target, bindingHash)
-	}
-	if !b.signerMatchesPinned(sd.Signer) {
-		return fmt.Errorf("signature signer %s ≠ pinned registry identity %s",
-			sd.Signer, b.registryPeerHash)
-	}
+	// No field is compared at the pointer, its type included (§3.5,
+	// post-0.8.3.30 C DRAFT 7 item 2, F189): the key is the pinned registry's and the bytes must verify
+	// over the binding.
 	if !crypto.Verify(b.keyType, b.publicKey, bindingHash.Bytes(), sd.Signature) {
 		return fmt.Errorf("signature does not verify under pinned registry key")
 	}
 	return nil
-}
-
-// signerMatchesPinned reports whether `signer` references this backend's
-// pinned registry identity.
-//
-// The comparison is made under the SIGNER REFERENCE'S OWN
-// content_hash_format, not this peer's home format. The registry authored its
-// identity — and the signature pointing at it — under whatever format the
-// registry runs. A pinning peer, however, reconstructs that identity locally
-// from the pinned peer-id (`--peer-issued-registry` builds a
-// `system/peer` entity from the public key), so `registryPeer.ContentHash` is
-// computed under the LOCAL authoring format. Comparing the two directly makes
-// a SHA-384-home peer reject every SHA-256-authored registry and vice versa —
-// a home-format incompatibility reported as a trust failure, which is both
-// wrong and very hard to read from the error.
-//
-// Re-deriving the pinned identity's hash under the reference's own format is
-// what makes a pin portable across formats (SPECIFICATION-FORMAT §8.4.5). The
-// trust decision is unchanged: it still verifies that the signer names THIS
-// identity's bytes, just addressed in the format the signer used.
-func (b *Backend) signerMatchesPinned(signer hash.Hash) bool {
-	if signer == b.registryPeerHash {
-		return true
-	}
-	want, err := hash.ComputeFormat(signer.Algorithm, b.registryPeer.Type, b.registryPeer.Data)
-	if err != nil {
-		return false
-	}
-	return signer == want
 }
 
 // checkRevoked reads the registry's by-target revocation index for this
@@ -557,21 +525,20 @@ func (b *Backend) cacheBinding(hctx *handler.HandlerContext, name string, bindin
 	if _, err := hctx.Store.Put(bindingEnt); err != nil {
 		return
 	}
-	if _, err := hctx.Store.Put(sigEnt); err != nil {
+	// The registry's signature over the binding is kept through keep, with
+	// the pinned registry identity, before the binding is cached: a holder
+	// that serves a statement keeps its signature with it (companion item
+	// 21), keep is the one way a signature reaches a pointer (item 6), and a
+	// statement is not reachable before it is verifiable (DRAFT 9 item 6), so
+	// the binding is retained until it is bound. keep verifies: a signature
+	// that does not is not kept, and then the binding is not cached either.
+	_, release, err := hctx.KeepSignatureAhead(sigEnt, b.registryPeer)
+	defer release()
+	if err != nil {
 		return
-	}
-	// The pinned registry identity, so the cached signature resolves to the
-	// key it verifies against — a signature slot binds only a signature that
-	// verifies (core rev 3 S-10), and one whose signer is not held verifies
-	// for no one.
-	if !hctx.Store.Has(b.registryPeer.ContentHash) {
-		if _, err := hctx.Store.Put(b.registryPeer); err != nil {
-			return
-		}
 	}
 	_, _ = hctx.TreeSet(types.BindingStoragePath(bindingHash), bindingHash, "peer-issued-cache-body")
 	_, _ = hctx.TreeSet(types.PeerIssuedByNamePath(name), bindingHash, "peer-issued-cache-by-name")
-	_, _ = hctx.TreeSet(b.cachedSignaturePath(bindingHash), sigEnt.ContentHash, "peer-issued-cache-sig")
 }
 
 // cachedSignaturePath is where this peer caches the registry's signature over

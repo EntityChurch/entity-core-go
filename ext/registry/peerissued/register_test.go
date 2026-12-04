@@ -73,23 +73,69 @@ func stageProof(
 		t.Fatalf("signer identity: %v", err)
 	}
 	sigData := types.SignatureData{
-		Target:    reqEnt.ContentHash,
-		Signer:    signerIdentity.ContentHash,
-		Algorithm: crypto.KeyTypeString(signerKP.KeyType),
+		Target: reqEnt.ContentHash,
+		Signer: signerIdentity.ContentHash,
+
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()
 	if err != nil {
 		t.Fatalf("encode register-request signature: %v", err)
 	}
-	if _, err := hctx.Store.Put(sigEnt); err != nil {
-		t.Fatalf("store register-request signature: %v", err)
+	// The proof travels with the request, in its included, and the issuer
+	// reads it there and nowhere else (companion DRAFT 6 item 11, R-1).
+	if hctx.Included == nil {
+		hctx.Included = map[hash.Hash]entity.Entity{}
 	}
-	// The requester's slot (V7 §3.5), where the issuer reads the proof.
-	if err := hctx.LocationIndex.Set(types.InvariantSignaturePath(string(signerKP.PeerID()), reqEnt.ContentHash), sigEnt.ContentHash); err != nil {
-		t.Fatalf("set signature pointer: %v", err)
-	}
+	hctx.Included[sigEnt.ContentHash] = sigEnt
 	return reqEnt
+}
+
+// TestRegister_ProofIsReadFromIncludedOnly pins companion DRAFT 6 item 11
+// (§4 "REGISTRY's proof is carried"): the same proof written at the
+// requester's pointer for the request and not carried → 401, and nothing is
+// published; a carried relabel (its signer rewritten) is not located (core C
+// DRAFT 7 item 2, F188). Control: carried with its fields intact → 200.
+func TestRegister_ProofIsReadFromIncludedOnly(t *testing.T) {
+	run := func(t *testing.T, road string) *handler.Response {
+		registryKP, _, _ := newRegistry(t)
+		iss, hctx := newIssuer(t, registryKP, WithIssuerClock(func() uint64 { return 1_000_000 }))
+		installPolicy(t, hctx, types.IssuerPolicyData{Mode: types.IssuerPolicyModeOpen})
+		publisher, _ := crypto.Generate()
+		reqEnt := stageRequest(t, hctx, publisher, types.RegistryRegisterRequestData{
+			Name: "billslab.com", TargetPeerID: string(publisher.PeerID()), Nonce: []byte{0x42}, IssuedAt: 1_000_000,
+		})
+		for h, e := range hctx.Included {
+			if e.Type != types.TypeSignature {
+				continue
+			}
+			sd, _ := types.SignatureDataFromEntity(e)
+			switch road {
+			case "pointer only":
+				delete(hctx.Included, h)
+				_, _ = hctx.Store.Put(e)
+				_ = hctx.LocationIndex.Set(types.InvariantSignaturePath(string(publisher.PeerID()), reqEnt.ContentHash), e.ContentHash)
+			case "carried relabel":
+				delete(hctx.Included, h)
+				sd.Signer = reqEnt.ContentHash
+				relabel, _ := sd.ToEntity()
+				hctx.Included[relabel.ContentHash] = relabel
+			}
+		}
+		resp := dispatchRegister(t, iss, hctx, reqEnt)
+		if resp.Status != 200 && hctx.LocationIndex.Has(types.PeerIssuedByNamePath("billslab.com")) {
+			t.Fatalf("%s: a refused register published a binding", road)
+		}
+		return resp
+	}
+	for _, road := range []string{"pointer only", "carried relabel"} {
+		if resp := run(t, road); resp.Status != 401 {
+			t.Errorf("%s: status %d, want 401", road, resp.Status)
+		}
+	}
+	if resp := run(t, "carried intact"); resp.Status != 200 {
+		t.Fatalf("control, carried intact: status %d, want 200", resp.Status)
+	}
 }
 
 func dispatchRegister(t *testing.T, iss *Issuer, hctx *handler.HandlerContext, reqEnt entity.Entity) *handler.Response {

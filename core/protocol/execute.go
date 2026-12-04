@@ -184,7 +184,12 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 		return d.makeErrorResponse(execData.RequestID, 400, "invalid_path",
 			"EXECUTE handler uri "+execData.URI+" is not a valid absolute path (§5.4 validate_absolute_path; §4.7, §6.5, 0.8.3.24)")
 	}
-	if target := capability.ExtractPeer(execData.URI, d.LocalPeerID); target != d.LocalPeerID {
+	// post-0.8.3.30 D: a uri dispatch_path refuses targets no peer, and is
+	// answered as the address it is not, never as a foreign namespace.
+	if target := capability.ExtractPeer(execData.URI, d.LocalPeerID); target == capability.NoPeer {
+		return d.makeErrorResponse(execData.RequestID, 400, "invalid_path",
+			"EXECUTE handler uri "+execData.URI+" names no peer (§1.4 dispatch_path, §5.2 extract_peer)")
+	} else if target != d.LocalPeerID {
 		return d.makeErrorResponse(execData.RequestID, 400, "invalid_request",
 			"EXECUTE handler uri targets non-local peer_id "+string(target)+
 				": this peer dispatches only its own namespace (§1.4 dispatch routing; §9.1)")
@@ -669,13 +674,11 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// caller-serving access (CheckPathCapability) need not re-decode per path.
 	hgData, _ := types.CapabilityTokenDataFromEntity(handlerGrant)
 	serveBound := capability.ServeBound(res.handlerData.MaxScope, hgData).Grants
-	// Core rev 9 S-10: the signatures this EXECUTE carries are verified and
-	// request-scoped — visible at their pointer to this request's handlers,
-	// persisted nowhere. An operation that binds an entity binds the carried
-	// signatures over it (HandlerContext.TreeSet).
-	// A carried signature whose slot already holds a different verifying one
-	// is skipped, and the operation is not refused for it (post-0.8.3.29
-	// DRAFT 3, F167).
+	// The signatures this EXECUTE carries are verified and request-scoped —
+	// visible at their pointer to this request's handlers, persisted nowhere
+	// (post-0.8.3.30 C DRAFT 2 item 3: carrying persists nothing, without
+	// exception). A handler that relies on one later keeps it as its own
+	// effect (HandlerContext.KeepCarriedSignature).
 	sigPlan := PlanEnvelopeSignatures(d.Store, d.LocationIndex, env.Included, env.Root.ContentHash)
 
 	reqIndex := reqOverlay.Index(d.LocationIndex)

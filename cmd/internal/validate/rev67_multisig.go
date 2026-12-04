@@ -68,9 +68,9 @@ func probeRootNeverAtThreshold(client *PeerClient) CheckOutcome {
 // tells it from a genuine one.
 func forgedLocalSignature(peer multiSigSigner, by crypto.Keypair, target hash.Hash) (entity.Entity, error) {
 	return types.SignatureData{
-		Target:    target,
-		Signer:    peer.identity.ContentHash,
-		Algorithm: "ed25519",
+		Target: target,
+		Signer: peer.identity.ContentHash,
+
 		Signature: by.Sign(target.Bytes()),
 	}.ToEntity()
 }

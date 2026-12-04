@@ -81,7 +81,7 @@ func TestVerifyResponse(t *testing.T) {
 		for i := 0; i < 8; i++ {
 			kp, _ := crypto.Generate()
 			id, _ := kp.IdentityEntity()
-			bogus, _ := types.SignatureData{Target: signed.Root.ContentHash, Signer: id.ContentHash, Algorithm: "ed25519",
+			bogus, _ := types.SignatureData{Target: signed.Root.ContentHash, Signer: id.ContentHash,
 				Signature: kp.Sign(signed.Root.ContentHash.Bytes())}.ToEntity()
 			env.Include(bogus)
 		}

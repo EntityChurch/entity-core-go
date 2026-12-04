@@ -198,9 +198,9 @@ func (f *fixture) signTargetWithKey(t *testing.T, s signer, target hash.Hash) {
 	t.Helper()
 	sigBytes := s.kp.Sign(target.Bytes())
 	sigData := types.SignatureData{
-		Target:    target,
-		Signer:    s.idHash,
-		Algorithm: "ed25519",
+		Target: target,
+		Signer: s.idHash,
+
 		Signature: sigBytes,
 	}
 	ent, err := sigData.ToEntity()

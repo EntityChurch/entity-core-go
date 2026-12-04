@@ -118,9 +118,9 @@ func BuildReentryGrantEnvelope(kp crypto.Keypair, granteeHash hash.Hash, grants 
 	// granter, travels with it. Signed exactly as the acceptor signs the
 	// connection cap it mints in handleAuthenticate.
 	sigData := types.SignatureData{
-		Target:    capEntity.ContentHash,
-		Signer:    localIdentity.ContentHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
+		Target: capEntity.ContentHash,
+		Signer: localIdentity.ContentHash,
+
 		Signature: kp.Sign(capEntity.ContentHash.Bytes()),
 	}
 	sigRaw, err := ecf.Encode(sigData)

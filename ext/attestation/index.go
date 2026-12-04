@@ -47,6 +47,10 @@ type Index struct {
 	// the four field values that determine its index entries — so removal
 	// can locate the right buckets without re-decoding the entity.
 	indexed map[hash.Hash]indexedEntry
+
+	// party verifies a statement by a multi-party attesting (a quorum);
+	// nil → the single-signer read recipe (SetPartyVerifier).
+	party PartyVerifier
 }
 
 type indexedEntry struct {

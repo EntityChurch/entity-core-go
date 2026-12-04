@@ -184,9 +184,9 @@ func buildAuthenticateEnvelope(authData types.AuthenticateData, identity entity.
 		sig[0] ^= 0xFF
 	}
 	sigData := types.SignatureData{
-		Target:    authEnt.ContentHash,
-		Signer:    identity.ContentHash,
-		Algorithm: crypto.KeyTypeStringEd25519,
+		Target: authEnt.ContentHash,
+		Signer: identity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEnt, err := sigData.ToEntity()

@@ -11,7 +11,6 @@ import (
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
-	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -187,24 +186,31 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 			"writer identity not in dispatch_capability authority chain")
 	}
 
-	// Persist the collected chain to local store so advance can resolve it
-	// without requiring re-delivery (CA-12 chain-entity persistence). The
-	// chain comes from CheckCreatorAuthority — no re-walk.
-	for _, ent := range chain {
-		if _, err := hctx.Store.Put(ent); err != nil {
-			return handler.NewErrorResponse(500, "internal_error",
-				fmt.Sprintf("persist chain entity %s: %v", ent.ContentHash, err))
-		}
+	// The deferred dispatch verifies this chain long after this request, so
+	// install keeps what that verification reads (companion DRAFT 4 item 20,
+	// §3.2 step 5 is the model): every link, the system/peer entities they
+	// name, and each link's granter signatures through keep. Not on rejection
+	// (above): a refused request contributes nothing to local state.
+	//
+	// The chain is retained under this continuation's generation: its install
+	// path and its dispatch_capability (companion DRAFT 9 item 6), before the
+	// continuation is bound. Its authority ends when the continuation does —
+	// exhaustion, abandon — or when any write unbinds or replaces it. An
+	// install over a bound path ends the replaced continuation's generation
+	// once this binding commits (a link both chains hold stays held); if this
+	// install fails first, its own generation ends and the continuation
+	// already bound holds what it held.
+	authority, ok := handler.BoundAuthority(contEntity)
+	if !ok {
+		return handler.NewErrorResponse(500, "internal_error", "continuation names no dispatch_capability")
 	}
-	// Core post-0.8.3.25 rev 9 S-10 (rev 10 A-40): an inbound EXECUTE's
-	// signatures are request-scoped — carrying persists nothing — and install
-	// persists its dispatch chain as a handler that stores authority. The deferred dispatch verifies this chain long
-	// after this request — so install persists what that verification reads:
-	// each link's signatures (verified before they bind, S-10) and the
-	// system/peer entities they and the links name. Landed §6.5 bound these
-	// for every caller; CA-12 persisted only the links.
-	if err := persistChainMaterial(hctx, chain); err != nil {
-		return handler.NewErrorResponse(500, "storage_error", "persist dispatch_capability chain material: "+err.Error())
+	retention, err := hctx.BeginBoundRetention(installPath, authority)
+	if err != nil {
+		return handler.NewErrorResponse(500, "storage_error", err.Error())
+	}
+	defer retention.Abandon()
+	if err := hctx.KeepChain(chain, retention.Effect()); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "keep dispatch_capability chain: "+err.Error())
 	}
 
 	// Persist continuation entity and write to tree.
@@ -214,6 +220,9 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 	}
 	if _, err := hctx.TreeSet(installPath, contHash, "install"); err != nil {
 		return handler.NewErrorResponse(500, "storage_error", "bind continuation: "+err.Error())
+	}
+	if err := retention.Bound(); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "release the replaced continuation's chain: "+err.Error())
 	}
 	if installedJoin != nil {
 		h.noteJoinPath(installPath, *installedJoin)
@@ -232,52 +241,9 @@ func resolveCap(hctx *handler.HandlerContext, h hash.Hash) (entity.Entity, bool)
 	return hctx.Store.Get(h)
 }
 
-// persistChainMaterial binds, from the request's `included`, every
-// signature over a link of chain at its invariant pointer, and stores the
-// system/peer entities those signatures and links name. Signatures are
-// planned through §6.5's verify-before-bind path, so one that does not verify
-// is not bound.
-func persistChainMaterial(hctx *handler.HandlerContext, chain []entity.Entity) error {
-	links := make(map[hash.Hash]struct{}, len(chain))
-	material := map[hash.Hash]entity.Entity{}
-	addPeer := func(h hash.Hash) {
-		if ent, ok := hctx.Included[h]; ok && ent.ContentHash == h && ent.Type == types.TypePeer {
-			material[h] = ent
-		}
-	}
-	for _, link := range chain {
-		links[link.ContentHash] = struct{}{}
-		if data, err := types.CapabilityTokenDataFromEntity(link); err == nil {
-			addPeer(data.Grantee)
-			if g, single := data.Granter.SingleHash(); single {
-				addPeer(g)
-			} else if mg, ok := data.Granter.Multi(); ok {
-				for _, s := range mg.Signers {
-					addPeer(s)
-				}
-			}
-		}
-	}
-	for h, ent := range hctx.Included {
-		if ent.Type != types.TypeSignature || ent.ContentHash != h {
-			continue
-		}
-		if sd, err := types.SignatureDataFromEntity(ent); err == nil {
-			if _, ok := links[sd.Target]; ok {
-				material[h] = ent
-				addPeer(sd.Signer)
-			}
-		}
-	}
-	// Against the durable state, not the request overlay: through the
-	// overlay the request's own signatures already read as bound.
-	cs, li := store.DurableContent(hctx.Store), store.DurableIndex(hctx.LocationIndex)
-	for _, ent := range material {
-		if ent.Type == types.TypePeer && !cs.Has(ent.ContentHash) {
-			if _, err := cs.Put(ent); err != nil {
-				return err
-			}
-		}
-	}
-	return protocol.BindPlannedSignatures(cs, li, protocol.PlanEnvelopeSignatures(cs, li, material, hash.Hash{}))
+// continuationEffect names the declared effect that retains a continuation's
+// dispatch_capability chain: the continuation at its install path, in
+// canonical form, so install and the end event name it the same way.
+func continuationEffect(hctx *handler.HandlerContext, path string) string {
+	return store.EffectAt("continuation", capability.Canonicalize(path, hctx.LocalPeerID))
 }

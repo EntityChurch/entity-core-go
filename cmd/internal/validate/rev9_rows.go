@@ -11,8 +11,8 @@ import (
 	"fmt"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
-	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 )

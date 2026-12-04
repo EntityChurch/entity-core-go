@@ -39,7 +39,7 @@ func sigEntity(t *testing.T, d types.SignatureData) entity.Entity {
 func TestIsSignatureBy(t *testing.T) {
 	target := readRecipeTarget(t)
 	b, other := newSigner(t), newSigner(t)
-	genuine := types.SignatureData{Target: target.ContentHash, Signer: b.identity.ContentHash, Algorithm: "ed25519", Signature: b.kp.Sign(target.ContentHash.Bytes())}
+	genuine := types.SignatureData{Target: target.ContentHash, Signer: b.identity.ContentHash, Signature: b.kp.Sign(target.ContentHash.Bytes())}
 
 	cases := []struct {
 		name string
@@ -48,24 +48,26 @@ func TestIsSignatureBy(t *testing.T) {
 	}{
 		{"the signer's own signature", func(d types.SignatureData) types.SignatureData { return d }, true},
 		{"another signer's signature over the target", func(d types.SignatureData) types.SignatureData {
-			return types.SignatureData{Target: d.Target, Signer: other.identity.ContentHash, Algorithm: "ed25519", Signature: other.kp.Sign(d.Target.Bytes())}
+			return types.SignatureData{Target: d.Target, Signer: other.identity.ContentHash, Signature: other.kp.Sign(d.Target.Bytes())}
 		}, false},
+		// The fields locate; the math judges (C DRAFT 3 item 2): a relabel of
+		// the signer's bytes is the signer's signature.
 		{"the signer's bytes relabeled to another signer (F173)", func(d types.SignatureData) types.SignatureData {
 			d.Signer = other.identity.ContentHash
 			return d
-		}, false},
+		}, true},
 		{"bytes that do not verify", func(d types.SignatureData) types.SignatureData {
 			d.Signature = b.kp.Sign([]byte("something else"))
 			return d
 		}, false},
-		{"a signature over another target", func(d types.SignatureData) types.SignatureData {
+		{"the signer's bytes relabeled to another target", func(d types.SignatureData) types.SignatureData {
 			d.Target = hash.Hash{Algorithm: d.Target.Algorithm}
 			return d
-		}, false},
-		{"algorithm rewritten: the verifier is the key_type's (F174)", func(d types.SignatureData) types.SignatureData {
-			d.Algorithm = "ed448"
-			return d
 		}, true},
+		{"the signer's bytes over another target", func(d types.SignatureData) types.SignatureData {
+			d.Signature = b.kp.Sign(hash.Hash{Algorithm: d.Target.Algorithm}.Bytes())
+			return d
+		}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -95,12 +97,12 @@ func TestLocalBoundSignatureVerifiesWhatItReads(t *testing.T) {
 		}
 	}
 
-	put(sigEntity(t, types.SignatureData{Target: target.ContentHash, Signer: other.identity.ContentHash, Algorithm: "ed25519", Signature: other.kp.Sign(target.ContentHash.Bytes())}))
+	put(sigEntity(t, types.SignatureData{Target: target.ContentHash, Signer: other.identity.ContentHash, Signature: other.kp.Sign(target.ContentHash.Bytes())}))
 	if _, ok := LocalBoundSignature(cs, li, target.ContentHash, local.identity); ok {
 		t.Error("another signer's signature at the local pointer was returned as the local peer's")
 	}
 
-	own := sigEntity(t, types.SignatureData{Target: target.ContentHash, Signer: local.identity.ContentHash, Algorithm: "ed25519", Signature: local.kp.Sign(target.ContentHash.Bytes())})
+	own := sigEntity(t, types.SignatureData{Target: target.ContentHash, Signer: local.identity.ContentHash, Signature: local.kp.Sign(target.ContentHash.Bytes())})
 	put(own)
 	if got, ok := LocalBoundSignature(cs, li, target.ContentHash, local.identity); !ok || got.ContentHash != own.ContentHash {
 		t.Error("the local peer's own signature at its pointer was not found")

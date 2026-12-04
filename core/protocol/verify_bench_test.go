@@ -31,7 +31,7 @@ type benchReq struct {
 }
 
 func signedFor(t testing.TB, kp crypto.Keypair, id entity.Entity, target entity.Entity) entity.Entity {
-	sd := types.SignatureData{Target: target.ContentHash, Signer: id.ContentHash, Algorithm: "ed25519",
+	sd := types.SignatureData{Target: target.ContentHash, Signer: id.ContentHash,
 		Signature: kp.Sign(target.ContentHash.Bytes())}
 	e, err := sd.ToEntity()
 	if err != nil {

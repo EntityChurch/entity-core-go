@@ -33,7 +33,7 @@ func newCarriedFixture(t *testing.T) carriedFixture {
 
 func (f carriedFixture) sign(t *testing.T, kp crypto.Keypair, signer hash.Hash, target entity.Entity) entity.Entity {
 	t.Helper()
-	sig, err := types.SignatureData{Target: target.ContentHash, Signer: signer, Algorithm: "ed25519",
+	sig, err := types.SignatureData{Target: target.ContentHash, Signer: signer,
 		Signature: kp.Sign(target.ContentHash.Bytes())}.ToEntity()
 	if err != nil {
 		t.Fatal(err)

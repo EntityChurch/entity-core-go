@@ -149,9 +149,9 @@ func TestIdentityRoundtrip(t *testing.T) {
 
 func TestSignatureRoundtrip(t *testing.T) {
 	d := SignatureData{
-		Target:    hash.Hash{Algorithm: hash.AlgorithmSHA256},
-		Signer:    hash.Hash{Algorithm: hash.AlgorithmSHA256},
-		Algorithm: "ed25519",
+		Target: hash.Hash{Algorithm: hash.AlgorithmSHA256},
+		Signer: hash.Hash{Algorithm: hash.AlgorithmSHA256},
+
 		Signature: make([]byte, 64),
 	}
 	e, err := d.ToEntity()
@@ -166,8 +166,8 @@ func TestSignatureRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Algorithm != "ed25519" {
-		t.Fatalf("Algorithm: expected ed25519, got %s", decoded.Algorithm)
+	if len(decoded.Signature) == 0 {
+		t.Fatal("signature bytes lost in the round trip")
 	}
 }
 
@@ -514,12 +514,13 @@ func TestRegistryCoreTypes(t *testing.T) {
 	// collection primitives") — count +4 → 217.
 	// Revisions 5, 7 and 8 added system/capability/withdrawal, revoke-result
 	// and multi-granter-group (220); revision 12 deletes all three → 217.
-	if len(defs) != 217 {
+	// C DRAFT 4 item 3c adds system/signature/keep-{request,result} → 219.
+	if len(defs) != 219 {
 		names := make([]string, len(defs))
 		for i, d := range defs {
 			names[i] = d.Name
 		}
-		t.Fatalf("expected 217 core type definitions, got %d: %v", len(defs), names)
+		t.Fatalf("expected 219 core type definitions, got %d: %v", len(defs), names)
 	}
 
 	seen := make(map[string]bool)
@@ -596,14 +597,14 @@ func TestReflectedTypesMatchSpec(t *testing.T) {
 	// EXTENSION-COMPUTE v3.24 §3.5 collection-primitive args
 	// system/compute/{range,group-by,concat,assoc}-args → 222 total;
 	// withdrawal, revoke-result and the held group (revisions 5, 7, 8) made
-	// 225; revision 12 deletes all three → 222.
+	// 225; revision 12 deletes all three → 222; C DRAFT 4 item 3c keep-{request,result} → 224.
 	all := r.All()
-	if len(all) != 222 {
+	if len(all) != 224 {
 		names := make([]string, len(all))
 		for i, d := range all {
 			names[i] = d.Name
 		}
-		t.Fatalf("expected 222 total type definitions, got %d: %v", len(all), names)
+		t.Fatalf("expected 224 total type definitions, got %d: %v", len(all), names)
 	}
 
 	// Verify specific types have correct fields.

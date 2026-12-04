@@ -13,41 +13,54 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// TestCarriedSignaturesBindWithTheirEntity pins core rev 9 S-10 (K-34): a
-// signature carried in `included` is bound only when an operation binds the
-// entity it is over, and then with it; binding anything else binds nothing; a
-// re-carried signature already bound is unchanged. Once bound, the signer's
-// revocation is one this peer keeps (go's G-1): its statements count here.
-func TestCarriedSignaturesBindWithTheirEntity(t *testing.T) {
+// TestCarryingPersistsNothingAndAnOperationKeepsWhatItNames pins
+// post-0.8.3.30 C DRAFT 2 items 3 and 3a: a verified signature carried in
+// `included` is bound by no TreeSet, including the bind of the very entity it
+// is over. An operation that relies on it keeps it as its own effect
+// (KeepCarriedSignature), for the signer it names and for no other: a second
+// carried signature over the same entity, by a fresh key, stays unstored.
+func TestCarryingPersistsNothingAndAnOperationKeepsWhatItNames(t *testing.T) {
 	local, _ := crypto.Generate()
+	carried := func(kp crypto.Keypair, over entity.Entity) (CarriedSignature, entity.Entity) {
+		id, _ := kp.IdentityEntity()
+		raw, _ := ecf.Encode(types.SignatureData{Target: over.ContentHash, Signer: id.ContentHash, Signature: kp.Sign(over.ContentHash.Bytes())})
+		sig, _ := entity.NewEntity(types.TypeSignature, cbor.RawMessage(raw))
+		return CarriedSignature{Path: types.InvariantSignaturePath(string(kp.PeerID()), over.ContentHash), Signature: sig, Signer: id}, id
+	}
 	signer, _ := crypto.Generate()
-	signerID, _ := signer.IdentityEntity()
+	fresh, _ := crypto.Generate()
 	doc, _ := entity.NewEntity("app/doc", cbor.RawMessage{0xa0})
-	other, _ := entity.NewEntity("app/other", cbor.RawMessage{0x01})
-	raw, _ := ecf.Encode(types.SignatureData{Target: doc.ContentHash, Signer: signerID.ContentHash, Algorithm: crypto.KeyTypeString(signer.KeyType), Signature: signer.Sign(doc.ContentHash.Bytes())})
-	sig, _ := entity.NewEntity(types.TypeSignature, cbor.RawMessage(raw))
-	slot := types.InvariantSignaturePath(string(signer.PeerID()), doc.ContentHash)
+	named, signerID := carried(signer, doc)
+	stranger, _ := carried(fresh, doc)
 
 	cs := store.NewMemoryContentStore()
 	li := store.NewNamespacedIndex(store.NewMemoryLocationIndex(), string(local.PeerID()))
 	_, _ = cs.Put(doc)
-	_, _ = cs.Put(other)
 	hctx := &HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: local.PeerID(),
-		CarriedSignatures: map[hash.Hash][]CarriedSignature{doc.ContentHash: {{Path: slot, Signature: sig, Signer: signerID}}}}
+		CarriedSignatures: map[hash.Hash][]CarriedSignature{doc.ContentHash: {stranger, named}}}
 
-	if _, err := hctx.TreeSet("app/other", other.ContentHash, "put"); err != nil {
-		t.Fatal(err)
-	}
-	if li.Has(slot) || cs.Has(sig.ContentHash) {
-		t.Fatal("binding another entity binds no carried signature: carrying persists nothing")
-	}
 	if _, err := hctx.TreeSet("app/doc", doc.ContentHash, "put"); err != nil {
 		t.Fatal(err)
 	}
-	if h, ok := li.Get(slot); !ok || h != sig.ContentHash {
-		t.Fatal("binding the signed entity binds the verified signature carried over it")
+	for _, c := range []CarriedSignature{named, stranger} {
+		if li.Has(c.Path) || cs.Has(c.Signature.ContentHash) || cs.Has(c.Signer.ContentHash) {
+			t.Fatal("binding the signed entity stored a carried signature: carrying persists nothing")
+		}
 	}
-	if _, err := hctx.TreeSet("app/doc-again", doc.ContentHash, "put"); err != nil {
-		t.Fatalf("a re-carried signature already bound is unchanged, never an error: %v", err)
+	if kept, err := hctx.KeepCarriedSignature(doc.ContentHash, signerID.ContentHash); err != nil || !kept {
+		t.Fatalf("the named signer's carried signature: kept=%v err=%v, want kept", kept, err)
+	}
+	if h, ok := li.Get(named.Path); !ok || h != named.Signature.ContentHash || !cs.Has(signerID.ContentHash) {
+		t.Fatal("a kept signature is bound at its pointer with its signer's identity")
+	}
+	if li.Has(stranger.Path) || cs.Has(stranger.Signature.ContentHash) || cs.Has(stranger.Signer.ContentHash) {
+		t.Fatal("keeping one signer's signature stored another's")
+	}
+	if kept, err := hctx.KeepCarriedSignature(doc.ContentHash, signerID.ContentHash); err != nil || !kept {
+		t.Fatalf("keeping it again is unchanged, never an error: kept=%v err=%v", kept, err)
+	}
+	other, _ := entity.NewEntity("app/other", cbor.RawMessage{0x01})
+	if kept, _ := hctx.KeepCarriedSignature(other.ContentHash, signerID.ContentHash); kept {
+		t.Fatal("nothing is carried over another entity")
 	}
 }

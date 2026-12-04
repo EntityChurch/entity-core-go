@@ -21,6 +21,8 @@ _Moved verbatim from `AGENTS.md` during the 2026-09 memory split; content unchan
 
 ## Scheduling races are invisible on a multi-core box — run the suite starved
 
+- **Removing a behaviour ripples to every consumer that relied on it, and a fixture is a consumer (2026-10-25, C DRAFT 2; no new discipline).** This is the producer-sweep rule above, run in reverse. Deleting auto-binding was unit-green, and every new row passed against a live peer. The first gate run then failed four `behavioral_v33` TV-A4 rows. Their fixture put each attestation with its signature carried, then verified it later with nothing carried, so it was asserting the removed behaviour as setup. **Enforcement:** when you delete a behaviour, `git grep` the validator for fixtures that depend on it, here *"carry it, read it back later"*. Then run the gate unpiped. A single-category run does not reach a fixture in another category.
+- **Trace the value before you keep a theory, including your own (2026-10-25).** A one-off pass-6 `400` looked like the new fixture competing in identity's lowest-hash chain walk. The hashes in the peer logs pointed opposite ways in a failing pass and a passing pass, which ruled it out in minutes, before any fix shipped as the cause. The cause stays open and is reported as open. **A1, applied to a hypothesis about your own diff.**
 - **A scheduling race is invisible on a multi-core box — the gate must run the suite STARVED (`make test-starved`, GOMAXPROCS=1, repeated), because `make race` stays green on a lost UPDATE (candidate, first bite 2026-08-23, `fb6d461`; browser-rust's release gate surfaced it, and only on a loaded machine).** `ext/publishedroot`'s undebounced publisher spawned one goroutine per tracked-root advance, each carrying a CAPTURED root hash; under contention those reorder and a late goroutine holding an OLD root could publish it LAST, stranding the published root behind the tracked root — a §6.5.6 convergence FAILURE. It passed `make test`, `make race` (it is not a data race, so the detector is green on it), all 45 curated commits, a standalone published-tree run, and a fresh clone — every one on an unstarved `--cpus=8` box, where async goroutines schedule in near-order and it converges every time. It failed exactly once, on a loaded machine during a gate run. The measured tell was `seq > writes` with `converged=false`: the work was done, the WRONG root landed last (a lost update, not the "dropped tail / lost wakeup" the test's own message theorized — trace the value, A1). **Two enforcement points, both landed: (1)** the specific regression is pinned deterministically by `TestOnTreeChangeRecordsNewestInSlot` (asserts the coalescing slot holds the NEWEST advance and the drain publishes it — 100%, runs in plain `make test` on any box); **(2)** the general class is netted by `make test-starved` — `GOMAXPROCS=1 go test -count=N` across all modules, the lever that reproduces this on demand (~3/8 at count=1 pre-fix). Run it as a release-gate step ALONGSIDE `make race` and `validate-complete.sh`; the two detectors are orthogonal — starvation exposes reorder-dependent logic races, the detector exposes memory races, and neither sees the other's bug. When you add async coalescing/debounce/hook-fanout code, add a deterministic newest-wins/convergence test AND lean on `test-starved`; a green multi-core suite is not evidence a scheduling race is absent, it is evidence the scheduler hid it.
   > **Gate-step note (2026-09-17): `make test-starved` can fail on this box with `chdir /src/ext: permission denied` — a podman rootless mount-permission artifact of the CONTAINER target's per-module `cd`, NOT a build failure, and its tell is a contradiction (a log ending `make: *** Error 1` beside a masked `exit 0`, or `[build failed]` with a `permission denied` line above it, not a compile error). When you see it, DON'T chase it as code: run the detector host-native — `GOMAXPROCS=1 go test -count=3 ./core/... ./ext/... ./cmd/...` — which is what the target runs, minus the container. Same "read the actual error/value, not the summary or the exit" family as the pipe-masks-exit rule; recorded because a container FS artifact reads exactly like a code build failure and the next seat will hit it. (No novel discipline; this whole 2026-09-17 session was a batch of workbench-routed fixes — rows 2/3/6/7/8/10/11/12/13/15/16/17/21 — each re-applying existing disciplines, verified by the routing party's own repros run against this tree via their `replace` directives, with the gate/race/starved all green.)
 
@@ -135,6 +137,10 @@ The validator numbered requests `validate-N` per client. A second client under t
 
 go bounds handshakes per source per second (§4.10(h)); rows that open many connections fill that second, and the next row's reconnect is closed with no byte — "no flight 2: EOF", "peer accept loop down?". The peer log says `§4.10(h) handshake rate reached`. Read the peer log before calling it a crash; a reconnect that matters waits out the window once (`connectPastHandshakeRate`).
 
+**Re-derived 2026-10-26, which is the reason to read this file first:** looping `-category session_layer` back to back
+to reproduce a flake put whole runs at `73 F` and `connect failed`, and it took a trip through `core/peer/session_conn.go`
+to land back here. **When you loop a category to reproduce something, space the runs a second or more apart.**
+
 ## A harness link with no `expires_at` under an expiring parent is a widening
 
 When a handshake token carries an expiry (its policy entry's `ttl_ms`), a link the harness delegates from it
@@ -226,6 +232,17 @@ gave the same hash. The grind could never flip the order, and the row failed "co
 a conformant peer. **Before grinding, name what varies per try.** If nothing does, the loop is a constant. The fix
 was a fresh signer per try. This is the same class as above (the probe failed on its own draw), now bitten twice
 in two shapes. It is a candidate for ratification, not yet claimed.
+
+**Third bite, 2026-10-26 — ratified.** keystone saw `session_post29_f160_session_proof_any_candidate` fail one run in
+six with *"fixture: no forged signature ground to sort last"* (G-K40-2). The row ground a decoy until it sorted after
+**every** `included` key, capped at 4,096 tries, and a miss reached `FailCheck`. go could not reproduce it in 52 runs,
+and reading the code does not explain the rate; the shape is the point, not the rate. **The rule: an error that says
+the oracle could not build its own input wraps `errOracleFixture` (`cmd/internal/validate/oracle_fixture.go`), and
+`fixtureOutcome` reports it as unmeasured, never as the peer's FAIL.** Redraw the whole attempt first (f160 rebuilds
+its envelope in a fresh session, four times). **Enforcement:** `TestOracleFixtureErrorsWrapTheSentinel`
+(`cmd/internal/hygiene`) refuses an error built with *"fixture:"*, *"could not grind"* or *"could not build"* that does
+not wrap the sentinel, and fails if it finds fewer than four wrapped sites. Its reach is the phrasing: a new grind that
+words its failure differently escapes it, so use the sentinel and the words together.
 
 ## A check that leaves state behind fails the next run, and reads like a peer defect (2026-10-15)
 
@@ -328,6 +345,12 @@ fingerprints `HEAD`, the diff of `*.go`/`*.mod`/`*.sum`/`go.work`, and untracked
 end (`tree_sig`). If they differ, it prints ⛔ and exits 1, whatever the passes said. It exits 2 if it cannot read git,
 so a missing input never reads as a match.
 
+**Third bite, 2026-10-25, and the enforcement held.** C DRAFT 3's gate was started at `2de78fb`, and the WebSocket
+profile-row fix (`core/peer`, `cmd/internal/validate`) was edited and committed while it ran. The gate printed ⛔ and
+exited 1 although every pass after pass 1 had said exit 0, and pass 1's 15 `serving_mode` FAILs did not reproduce on a
+probe peer. The run cost a re-run, not a false measurement. **Candidate:** a PreToolUse hook that refuses an edit to
+`*.go`/`*.mod` while a gate holds its ports would move the catch from the end of the run to the first keystroke.
+
 
 ## A refusal rule is built in two halves, and the admitted half is the one nobody drives (2026-10-18)
 
@@ -397,3 +420,35 @@ and that nothing is queued, not who said no. The row now requires only that the 
 
 **Third bite of "the tree is frozen":** a `git commit` during a gate run changes `HEAD`. `tree_sig` caught it and the
 run was discarded. Commit before starting the gate, or after it ends — never during.
+
+## Removing a field empties every test that varied it (2026-10-25, candidate)
+
+C DRAFT 3 removed `algorithm` from `types.SignatureData`. The strip was mechanical and compiler-driven: every
+`Algorithm:` the compiler flagged was deleted. It compiled and the suite was green. Three tests had **deliberately**
+varied the field (`for _, alg := range []string{"x", "", "ed448"}`, the attestation row, the tree pointer test), and
+after the strip each built the same signature on every iteration while still printing `alg` in its failure message.
+`go vet` cannot see it, because the loop variable is still used. They were found by reading, not by any check.
+
+**The rule:** before removing a field, grep the tests for the field's *values* and for loops over them, not only for
+the field's name. A test that varied a removed field is not obsolete. It still has a job, which is to carry the field
+as what it now is (here, a leftover member, encoded as a map), or to be deleted on purpose. **Second instance of a
+different shape → ratify, with a check** (a candidate: a test helper that panics when a table-driven case produces
+the same entity as another case).
+
+## A discriminating fixture puts the two readings apart (2026-10-25)
+
+The G-C-8 row (a superseding quorum-publish is checked against the **previous** signers) passed on its first draft,
+and it passed with "the current set" planted too, because without a quorum-update the current set *is* the previous
+publish's set. The fix was one live update moving the current set to `{c}`. This is the same class as *a "for every X"
+MUST is driven at a non-cheapest X* above. **Before a row is done, plant the reading it rules out and watch it go
+red.** If it stays green, the fixture has not separated the readings.
+
+**A plant that leaves a row green may be in the wrong place, not proving the row toothless (2026-10-29, first bite;
+an anti-pattern entry, not a rule).** D DRAFT 2's zero-hash row stayed green under a plant that moved the tree
+handler's `expected_hash` check above its own path check. go refuses an unwritable path at **dispatch**
+(`core/protocol/execute.go`, the handler-scope check), before the handler runs, so the handler-local reorder changed
+nothing on the wire. A plant of the precondition evaluated before the dispatch scope check turned both new rows red,
+while the 73 other `tree_operations` rows stayed green. That includes `put_remove_unwritable_403`, which sends no
+`expected_hash` and so never could tell the orders apart. **Before you read a green-under-plant as "the row has no
+teeth", trace where the refusal you planted against actually fires (the peer log names it), and plant there.** This
+is the plant-side mirror of line 108's fixture-side rule.

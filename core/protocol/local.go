@@ -184,6 +184,16 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 	return func(ctx context.Context, uri, operation string, params entity.Entity, opts ...handler.ExecuteOption) (*handler.Response, error) {
 		execOpts := handler.ApplyOpts(opts)
 
+		// §1.4 dispatch_path, before anything else (post-0.8.3.30 D, F195): a
+		// uri it refuses — `entity://X/…` with X not a peer_id among them — is
+		// 400 invalid_path and nothing is dispatched, locally or outbound. The
+		// same function gives extract_peer its answer, so the peers dimension
+		// and this routing cannot disagree about the target.
+		if _, err := capability.DispatchPath(uri, d.LocalPeerID); err != nil {
+			resp, _ := handler.NewErrorResponse(400, "invalid_path", "sub-dispatch uri "+uri+" is not a valid address (§1.4 dispatch_path): "+err.Error())
+			return resp, nil
+		}
+
 		handlerPath := entity.ExtractHandlerPath(uri)
 
 		// chain_depth + bounds are resolved once, ahead of the local/remote

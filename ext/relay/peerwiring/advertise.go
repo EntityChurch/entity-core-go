@@ -5,8 +5,8 @@ import (
 
 	cbor "github.com/fxamacker/cbor/v2"
 
-	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -64,9 +64,9 @@ func PublishSelfAdvertise(p *peer.Peer, h *relay.Handler) (entity.Entity, error)
 	kp := p.Keypair()
 	sig := kp.Sign(advEnt.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    advEnt.ContentHash,
-		Signer:    p.Identity().ContentHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
+		Target: advEnt.ContentHash,
+		Signer: p.Identity().ContentHash,
+
 		Signature: sig,
 	}
 	sigEnt, err := sigData.ToEntity()
@@ -78,9 +78,6 @@ func PublishSelfAdvertise(p *peer.Peer, h *relay.Handler) (entity.Entity, error)
 	if _, err := cs.Put(advEnt); err != nil {
 		return entity.Entity{}, fmt.Errorf("store relay advertise: %w", err)
 	}
-	if _, err := cs.Put(sigEnt); err != nil {
-		return entity.Entity{}, fmt.Errorf("store relay advertise signature: %w", err)
-	}
 
 	li := p.LocationIndex()
 	ctx := &store.MutationContext{
@@ -88,10 +85,15 @@ func PublishSelfAdvertise(p *peer.Peer, h *relay.Handler) (entity.Entity, error)
 		HandlerPattern: SelfAdvertiseHandlerPattern,
 		Operation:      relay.OpAdvertise,
 	}
-	// Signature first (referenced-before-reference), advertise second.
-	sigPath := types.LocalSignaturePath(advEnt.ContentHash)
-	if err := bind(li, sigPath, sigEnt.ContentHash, ctx); err != nil {
-		return entity.Entity{}, fmt.Errorf("bind relay advertise signature at %s: %w", sigPath, err)
+	// Signature first (referenced-before-reference), advertise second. The
+	// relay keeps its own signature through system/signature:keep (companion
+	// DRAFT 8 item 21), ahead of the advertise binding: KeepAhead retains the
+	// advertise until that binding holds it.
+	_, release, err := handler.KeepAhead(store.DurableContent(cs), store.DurableIndex(li),
+		func(path string, h hash.Hash) error { return bind(li, path, h, ctx) }, sigEnt, p.Identity())
+	defer release()
+	if err != nil {
+		return entity.Entity{}, fmt.Errorf("keep relay advertise signature: %w", err)
 	}
 	advPath := types.RelayAdvertisePath(peerID)
 	if err := bind(li, advPath, advEnt.ContentHash, ctx); err != nil {

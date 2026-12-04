@@ -35,9 +35,9 @@ func SignResponse(kp crypto.Keypair, identity hash.Hash, resp entity.Envelope, r
 		return entity.Envelope{}, fmt.Errorf("sign response: encode: %w", err)
 	}
 	sig, err := types.SignatureData{
-		Target:    root.ContentHash,
-		Signer:    identity,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
+		Target: root.ContentHash,
+		Signer: identity,
+
 		Signature: kp.Sign(root.ContentHash.Bytes()),
 	}.ToEntity()
 	if err != nil {
@@ -95,7 +95,7 @@ func VerifyResponse(resp entity.Envelope, responder entity.Entity, request hash.
 	}
 	verified := false
 	for _, sd := range sigs {
-		if sd.Signer == responder.ContentHash && (sd.Algorithm == "" || sd.Algorithm == pd.KeyType) &&
+		if sd.Signer == responder.ContentHash &&
 			crypto.Verify(kt, pd.PublicKey, resp.Root.ContentHash.Bytes(), sd.Signature) {
 			verified = true
 			break

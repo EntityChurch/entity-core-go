@@ -14,6 +14,7 @@ import (
 type MemoryContentStore struct {
 	mu       sync.RWMutex
 	entities map[hash.Hash]entity.Entity
+	retained map[hash.Hash]map[string]struct{} // declared retentions, by effect (held.go)
 }
 
 // NewMemoryContentStore creates a new in-memory content store.

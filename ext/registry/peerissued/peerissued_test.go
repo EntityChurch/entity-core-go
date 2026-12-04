@@ -73,9 +73,9 @@ func publishBinding(t *testing.T, r *fakeReader, signer crypto.Keypair, body typ
 		t.Fatalf("signer identity entity: %v", err)
 	}
 	sigData := types.SignatureData{
-		Target:    bindingEnt.ContentHash,
-		Signer:    signerEnt.ContentHash,
-		Algorithm: crypto.KeyTypeString(signer.KeyType),
+		Target: bindingEnt.ContentHash,
+		Signer: signerEnt.ContentHash,
+
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()
@@ -100,9 +100,9 @@ func publishRevocation(t *testing.T, r *fakeReader, signer crypto.Keypair, bindi
 	sigBytes := signer.Sign(revEnt.ContentHash.Bytes())
 	signerEnt, _ := signer.IdentityEntity()
 	sigData := types.SignatureData{
-		Target:    revEnt.ContentHash,
-		Signer:    signerEnt.ContentHash,
-		Algorithm: crypto.KeyTypeString(signer.KeyType),
+		Target: revEnt.ContentHash,
+		Signer: signerEnt.ContentHash,
+
 		Signature: sigBytes,
 	}
 	sigEnt, _ := sigData.ToEntity()
@@ -245,9 +245,9 @@ func TestResolve_NullTTLRefused(t *testing.T) {
 	sigBytes := registryKey.Sign(bindingEnt.ContentHash.Bytes())
 	signerEnt, _ := registryKey.IdentityEntity()
 	sigEnt, _ := types.SignatureData{
-		Target:    bindingEnt.ContentHash,
-		Signer:    signerEnt.ContentHash,
-		Algorithm: crypto.KeyTypeString(registryKey.KeyType),
+		Target: bindingEnt.ContentHash,
+		Signer: signerEnt.ContentHash,
+
 		Signature: sigBytes,
 	}.ToEntity()
 
@@ -438,9 +438,9 @@ func TestResolve_PrecedeOffline(t *testing.T) {
 	sigBytes := registryKey.Sign(bindingEnt.ContentHash.Bytes())
 	signerEnt, _ := registryKey.IdentityEntity()
 	sigEnt, _ := types.SignatureData{
-		Target:    bindingEnt.ContentHash,
-		Signer:    signerEnt.ContentHash,
-		Algorithm: crypto.KeyTypeString(registryKey.KeyType),
+		Target: bindingEnt.ContentHash,
+		Signer: signerEnt.ContentHash,
+
 		Signature: sigBytes,
 	}.ToEntity()
 

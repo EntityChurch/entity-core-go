@@ -1,7 +1,11 @@
 package attestation
 
 import (
+	"sync"
 	"testing"
+
+	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/entity"
 
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -13,18 +17,46 @@ import (
 // after revocation/supersession, and the kind-index entry-per-attestation
 // rule (with no entry for attestations lacking a "kind" key).
 
-// makeFakeHash returns a deterministic 33-byte hash with the given marker
-// byte at position 1, used to seed test attestations without computing real
-// content hashes. The first byte is the algorithm code (0x01 = blake3-256).
+// makeFakeHash returns a deterministic party hash for marker b: the identity
+// hash of the Ed25519 key seeded by b, so a fixture can sign as that party.
+// Liveness and the chain walk count only verified statements (companion
+// DRAFT 3 items 15–16), so a party that cannot sign is no longer a usable
+// attesting party.
 func makeFakeHash(b byte) hash.Hash {
-	var raw [33]byte
-	raw[0] = hash.AlgorithmSHA256
-	raw[1] = b
-	h, err := hash.FromBytes(raw[:])
+	return testParty(b).id.ContentHash
+}
+
+type party struct {
+	kp crypto.Keypair
+	id entity.Entity
+}
+
+var (
+	partiesMu sync.Mutex
+	parties   = map[hash.Hash]party{}
+)
+
+func testParty(b byte) party {
+	var seed [32]byte
+	seed[0] = b
+	seed[31] = 0xA7
+	kp := crypto.FromSeed(seed)
+	id, err := kp.IdentityEntity()
 	if err != nil {
 		panic(err)
 	}
-	return h
+	p := party{kp: kp, id: id}
+	partiesMu.Lock()
+	parties[id.ContentHash] = p
+	partiesMu.Unlock()
+	return p
+}
+
+func partyFor(h hash.Hash) (party, bool) {
+	partiesMu.Lock()
+	defer partiesMu.Unlock()
+	p, ok := parties[h]
+	return p, ok
 }
 
 // makeAttestation builds an AttestationData with the given attesting,

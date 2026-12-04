@@ -125,9 +125,9 @@ func authenticateWithPeerID(t *testing.T, signKP crypto.Keypair, nonce []byte, p
 		t.Fatal(err)
 	}
 	sigEntity, err := types.SignatureData{
-		Target:    authEntity.ContentHash,
-		Signer:    signIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: authEntity.ContentHash,
+		Signer: signIdentity.ContentHash,
+
 		Signature: signKP.Sign(authEntity.ContentHash.Bytes()),
 	}.ToEntity()
 	if err != nil {

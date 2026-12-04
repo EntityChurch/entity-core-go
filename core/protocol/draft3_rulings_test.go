@@ -46,7 +46,7 @@ func TestStatedMinimumsAreMemberTypes(t *testing.T) {
 			t.Fatal(err)
 		}
 		sig, _ := types.SignatureData{Target: root.ContentHash, Signer: callerID.ContentHash,
-			Algorithm: crypto.KeyTypeString(forgerKP.KeyType), Signature: forgerKP.Sign(root.ContentHash.Bytes())}.ToEntity()
+			Signature: forgerKP.Sign(root.ContentHash.Bytes())}.ToEntity()
 		env := entity.NewEnvelope(root, nil)
 		env.Include(callerID)
 		env.Include(sig)

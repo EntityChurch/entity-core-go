@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -1485,15 +1484,10 @@ func runBehavioralRole(ctx context.Context, client *PeerClient) []CheckResult {
 				"signature signer = %s, expected cap granter = %s — signer/granter mismatch breaks chain validation",
 				role.HashHex(sig.Signer), role.HashHex(granter)))
 		}
-		if _, ok := crypto.KeyTypeByte(sig.Algorithm); !ok {
-			return FailCheck(fmt.Sprintf(
-				"signature algorithm = %q, expected one of {\"ed25519\", \"ed448\"} (v7.67 §3 crypto-agility)",
-				sig.Algorithm))
-		}
 		if len(sig.Signature) == 0 {
 			return FailCheck("signature bytes are empty — cap not actually signed")
 		}
-		return PassCheck(fmt.Sprintf("TV-RD-21: cap signature discoverable at the V7 §3.5 invariant pointer path /{signer}/system/signature/{target_hex} (v7.44 conformant), target/signer match cap, algorithm=%q, non-empty bytes (§5.1 + V7 §5.5 + v7.44 §3.5)", sig.Algorithm))
+		return PassCheck(fmt.Sprintf("TV-RD-21: cap signature discoverable at the V7 §3.5 invariant pointer path /{signer}/system/signature/{target_hex} (v7.44 conformant), target/signer match cap, non-empty bytes (§5.1 + V7 §5.5 + v7.44 §3.5)"))
 	})
 
 	// --- TV-RD-NIL-EXPIRY ------------------------------------------------

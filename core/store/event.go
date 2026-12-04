@@ -29,6 +29,12 @@ type MutationContext struct {
 	CascadeDepth         *uint64         // Current cascade depth from bounds (G-3, SYSTEM-COMPOSITION §3.4)
 	Clock                cbor.RawMessage // Structured clock state (system/clock/state); set by clock sync hook at position 2 (F6, CLOCK v1.3)
 	ClockType            string          // Type name for Clock field (e.g., "system/clock/state"); empty when clock not installed
+	// KeepCarried keeps, through system/signature:keep, a signature by
+	// signer over target that the request making this write carries. It is
+	// how a sync hook — the receiving extension — keeps a synced statement's
+	// signatures (companion DRAFT 4 item 22). It reports whether one was
+	// carried. Nil when the write has no request (autonomous, or seed).
+	KeepCarried func(target, signer hash.Hash) (bool, error) `cbor:"-"`
 }
 
 // TreeChangeEvent describes a single mutation to the location index.

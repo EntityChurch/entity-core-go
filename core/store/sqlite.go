@@ -290,6 +290,28 @@ func (s *SqliteStore) init(opts SqliteOptions) error {
 			path TEXT PRIMARY KEY,
 			hash BLOB NOT NULL
 		)`,
+		// held (core §6.2 keep): is a hash bound at any path, and is it
+		// retained by a declared effect. Both are additive to an existing
+		// database, so the schema version does not move.
+		`CREATE INDEX IF NOT EXISTS locations_by_hash ON locations (hash)`,
+		`CREATE TABLE IF NOT EXISTS retained (
+			hash BLOB PRIMARY KEY
+		)`,
+		// A retention under the effect that declares it, so the effect's end
+		// event releases it (companion DRAFT 8 item 20). `retained` above is
+		// its predecessor, from before a retention had an end: its rows carry
+		// over under the empty effect, which nothing releases.
+		`CREATE TABLE IF NOT EXISTS retentions (
+			hash   BLOB NOT NULL,
+			effect TEXT NOT NULL,
+			PRIMARY KEY (hash, effect)
+		)`,
+		// A retention generation is released by its effect's prefix
+		// (ReleaseExcept), on every committed write at a bound authority's
+		// path, so the effect is indexed.
+		`CREATE INDEX IF NOT EXISTS retentions_by_effect ON retentions (effect)`,
+		`INSERT OR IGNORE INTO retentions (hash, effect) SELECT hash, '' FROM retained`,
+		`DELETE FROM retained`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.writeDB.Exec(stmt); err != nil {
@@ -430,6 +452,71 @@ func (s *SqliteContentStore) Has(h hash.Hash) bool {
 	return err == nil
 }
 
+// Retain records h as retained by effect (held.go).
+func (s *SqliteContentStore) Retain(h hash.Hash, effect string) error {
+	if _, err := s.writeDB.Exec(`INSERT OR IGNORE INTO retentions (hash, effect) VALUES (?, ?)`, h.Bytes(), effect); err != nil {
+		return fmt.Errorf("sqlite retain: %w", err)
+	}
+	return nil
+}
+
+// Release ends effect's retentions.
+func (s *SqliteContentStore) Release(effect string) error {
+	if _, err := s.writeDB.Exec(`DELETE FROM retentions WHERE effect = ?`, effect); err != nil {
+		return fmt.Errorf("sqlite release: %w", err)
+	}
+	return nil
+}
+
+// ReleaseExcept ends the retentions of every effect named with prefix, other
+// than the effect named except (held.go).
+func (s *SqliteContentStore) ReleaseExcept(prefix, except string) error {
+	lo, hi, ranged := effectRange(prefix)
+	var err error
+	if ranged {
+		_, err = s.writeDB.Exec(`DELETE FROM retentions WHERE effect >= ? AND effect < ? AND effect != ?`, lo, hi, except)
+	} else {
+		_, err = s.writeDB.Exec(`DELETE FROM retentions WHERE substr(effect, 1, ?) = ? AND effect != ?`, len(prefix), prefix, except)
+	}
+	if err != nil {
+		return fmt.Errorf("sqlite release except: %w", err)
+	}
+	return nil
+}
+
+// RetainsUnder reports whether any effect named with prefix retains anything.
+func (s *SqliteContentStore) RetainsUnder(prefix string) bool {
+	var one int
+	lo, hi, ranged := effectRange(prefix)
+	var err error
+	if ranged {
+		err = s.readDB.QueryRow(`SELECT 1 FROM retentions WHERE effect >= ? AND effect < ? LIMIT 1`, lo, hi).Scan(&one)
+	} else {
+		err = s.readDB.QueryRow(`SELECT 1 FROM retentions WHERE substr(effect, 1, ?) = ? LIMIT 1`, len(prefix), prefix).Scan(&one)
+	}
+	return err == nil
+}
+
+// effectRange is the half-open range of TEXT values that begin with prefix,
+// under SQLite's default BINARY collation (bytewise): [prefix, prefix with its
+// last byte incremented). A prefix that is empty or ends in 0xff has no such
+// bound, and the caller compares the prefix itself.
+func effectRange(prefix string) (lo, hi string, ok bool) {
+	if prefix == "" || prefix[len(prefix)-1] == 0xff {
+		return "", "", false
+	}
+	b := []byte(prefix)
+	b[len(b)-1]++
+	return prefix, string(b), true
+}
+
+// Retains reports whether any effect retains h.
+func (s *SqliteContentStore) Retains(h hash.Hash) bool {
+	var one int
+	err := s.readDB.QueryRow(`SELECT 1 FROM retentions WHERE hash = ? LIMIT 1`, h.Bytes()).Scan(&one)
+	return err == nil
+}
+
 // Remove deletes the entity at the given hash. Returns true if a row was deleted.
 func (s *SqliteContentStore) Remove(h hash.Hash) bool {
 	res, err := s.writeDB.Exec(`DELETE FROM entities WHERE hash = ?`, h.Bytes())
@@ -462,6 +549,13 @@ func (s *SqliteContentStore) Len() int {
 type SqliteLocationIndex struct {
 	writeDB *sql.DB
 	readDB  *sql.DB
+}
+
+// BindsHash reports whether any path binds h (locations_by_hash).
+func (i *SqliteLocationIndex) BindsHash(h hash.Hash) bool {
+	var one int
+	err := i.readDB.QueryRow(`SELECT 1 FROM locations WHERE hash = ? LIMIT 1`, h.Bytes()).Scan(&one)
+	return err == nil
 }
 
 // Set binds path to h. Idempotent at the SQL level (INSERT OR REPLACE).

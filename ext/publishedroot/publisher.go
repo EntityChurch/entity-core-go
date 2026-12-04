@@ -29,6 +29,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/tree"
@@ -434,9 +435,9 @@ func (p *Publisher) publishOnce(rootHash hash.Hash) (entity.Entity, error) {
 
 	sigBytes := kp.Sign(prEntity.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    prEntity.ContentHash,
-		Signer:    peerIDHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
+		Target: prEntity.ContentHash,
+		Signer: peerIDHash,
+
 		Signature: sigBytes,
 	}
 	sigEntity, err := sigData.ToEntity()
@@ -446,9 +447,6 @@ func (p *Publisher) publishOnce(rootHash hash.Hash) (entity.Entity, error) {
 
 	if _, err := cs.Put(prEntity); err != nil {
 		return entity.Entity{}, fmt.Errorf("store published-root: %w", err)
-	}
-	if _, err := cs.Put(sigEntity); err != nil {
-		return entity.Entity{}, fmt.Errorf("store published-root signature: %w", err)
 	}
 
 	// Self-tagging so the rootTracker can break the publish-feedback loop.
@@ -486,15 +484,33 @@ func (p *Publisher) publishOnce(rootHash hash.Hash) (entity.Entity, error) {
 	// for publishing (upload content first, the manifest that references it
 	// last): bind what is referenced before the reference that makes it
 	// reachable.
-	sigPath := types.LocalSignaturePath(prEntity.ContentHash)
-	if cw, ok := li.(store.ContextualWriter); ok {
-		if _, err := cw.SetWithContext(sigPath, sigEntity.ContentHash, publisherCtx); err != nil {
-			return entity.Entity{}, fmt.Errorf("bind published-root sig at %s: %w", sigPath, err)
+	//
+	// The publisher keeps its signature through system/signature:keep
+	// (companion DRAFT 8 item 25), ahead of the head binding by the order
+	// above: KeepAhead retains the published root until the head holds it.
+	identityEnt, err := kp.IdentityEntity()
+	if err != nil {
+		return entity.Entity{}, fmt.Errorf("published-root signer identity: %w", err)
+	}
+	bind := func(path string, h hash.Hash) error {
+		// keep names the pointer absolutely. An index that is not the peer's
+		// namespace (a harness's bare index) binds its own paths bare, as
+		// every reader of it spells them (types.LocalSignaturePath).
+		if _, namespaced := li.(*store.NamespacedIndex); !namespaced {
+			if ns, bare := store.SplitNamespace(path); ns == string(kp.PeerID()) {
+				path = bare
+			}
 		}
-	} else {
-		if err := li.Set(sigPath, sigEntity.ContentHash); err != nil {
-			return entity.Entity{}, fmt.Errorf("bind published-root sig at %s: %w", sigPath, err)
+		if cw, ok := li.(store.ContextualWriter); ok {
+			_, err := cw.SetWithContext(path, h, publisherCtx)
+			return err
 		}
+		return li.Set(path, h)
+	}
+	_, release, err := handler.KeepAhead(store.DurableContent(cs), store.DurableIndex(li), bind, sigEntity, identityEnt)
+	defer release()
+	if err != nil {
+		return entity.Entity{}, fmt.Errorf("keep published-root signature: %w", err)
 	}
 	storagePath := types.PublishedRootStoragePath()
 	if cw, ok := li.(store.ContextualWriter); ok {

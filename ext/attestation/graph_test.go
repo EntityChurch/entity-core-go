@@ -3,6 +3,8 @@ package attestation
 import (
 	"testing"
 
+	"go.entitychurch.org/entity-core-go/core/entity"
+
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -28,6 +30,14 @@ func newFixture() *fixture {
 
 func (f *fixture) putAttestation(t *testing.T, att types.AttestationData) hash.Hash {
 	t.Helper()
+	h := f.putUnsigned(t, att)
+	f.sign(t, h, att.Attesting)
+	return h
+}
+
+// putUnsigned stores and indexes att with no signature anywhere.
+func (f *fixture) putUnsigned(t *testing.T, att types.AttestationData) hash.Hash {
+	t.Helper()
 	ent, err := att.ToEntity()
 	if err != nil {
 		t.Fatalf("ToEntity: %v", err)
@@ -37,6 +47,28 @@ func (f *fixture) putAttestation(t *testing.T, att types.AttestationData) hash.H
 	}
 	f.ix.Add(ent.ContentHash, att)
 	return ent.ContentHash
+}
+
+// sign stores signer's identity and its signature over target at signer's
+// invariant pointer.
+func (f *fixture) sign(t *testing.T, target, signer hash.Hash) {
+	t.Helper()
+	p, ok := partyFor(signer)
+	if !ok {
+		t.Fatalf("no key for party %s", signer)
+	}
+	sig, err := types.SignatureData{Target: target, Signer: p.id.ContentHash, Signature: p.kp.Sign(target.Bytes())}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []entity.Entity{p.id, sig} {
+		if _, err := f.cs.Put(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.li.Set(types.InvariantSignaturePath(string(p.kp.PeerID()), target), sig.ContentHash); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // makeAttestationFor builds an AttestationData with an explicit kind value.
@@ -71,7 +103,7 @@ func TestDefaultFindAuthorizing_TV_A1_SingleLive(t *testing.T) {
 	attHash := f.putAttestation(t, att)
 
 	find := DefaultFindAuthorizing(f.cs, f.li, f.ix, 0)
-	got, ok := find(target)
+	got, ok := firstRef(find(target))
 	if !ok {
 		t.Fatalf("TV-A1: expected authorizing attestation, got none")
 	}
@@ -85,7 +117,7 @@ func TestDefaultFindAuthorizing_TV_A2_None(t *testing.T) {
 	f := newFixture()
 	target := makeFakeHash(0x20)
 	find := DefaultFindAuthorizing(f.cs, f.li, f.ix, 0)
-	if _, ok := find(target); ok {
+	if _, ok := firstRef(find(target)); ok {
 		t.Fatalf("TV-A2: expected null, got authorizing attestation")
 	}
 }
@@ -114,7 +146,7 @@ func TestDefaultFindAuthorizing_TV_A3_DeterministicTieBreak(t *testing.T) {
 	}
 
 	find := DefaultFindAuthorizing(f.cs, f.li, f.ix, 0)
-	got, ok := find(target)
+	got, ok := firstRef(find(target))
 	if !ok {
 		t.Fatalf("TV-A3: expected authorizing")
 	}
@@ -142,7 +174,7 @@ func TestDefaultFindAuthorizing_TV_A4_SupersedesChainHead(t *testing.T) {
 	hAPP := f.putAttestation(t, aDoublePrime)
 
 	find := DefaultFindAuthorizing(f.cs, f.li, f.ix, 0)
-	got, ok := find(target)
+	got, ok := firstRef(find(target))
 	if !ok {
 		t.Fatalf("TV-A4: expected authorizing")
 	}
@@ -173,7 +205,7 @@ func TestDefaultFindAuthorizing_TV_A5_TwoChainsTieBreak(t *testing.T) {
 	}
 
 	find := DefaultFindAuthorizing(f.cs, f.li, f.ix, 0)
-	got, ok := find(target)
+	got, ok := firstRef(find(target))
 	if !ok {
 		t.Fatalf("TV-A5: expected authorizing")
 	}
@@ -190,7 +222,7 @@ func TestDefaultFindAuthorizing_TV_A6_Expired(t *testing.T) {
 	f.putAttestation(t, a)
 
 	find := DefaultFindAuthorizing(f.cs, f.li, f.ix, 0)
-	if _, ok := find(target); ok {
+	if _, ok := firstRef(find(target)); ok {
 		t.Fatalf("TV-A6: expected null for expired attestation")
 	}
 }
@@ -210,7 +242,7 @@ func TestDefaultFindAuthorizing_TV_A7_SelfRevoked(t *testing.T) {
 	f.putAttestation(t, rev)
 
 	find := DefaultFindAuthorizing(f.cs, f.li, f.ix, 0)
-	if _, ok := find(target); ok {
+	if _, ok := firstRef(find(target)); ok {
 		t.Fatalf("TV-A7: expected null for self-revoked attestation")
 	}
 }
@@ -228,14 +260,14 @@ func TestDefaultFindAuthorizing_TV_A9_NotYetEffective(t *testing.T) {
 
 	asOf := uint64(500_000) // before not_before
 	find := DefaultFindAuthorizing(f.cs, f.li, f.ix, asOf)
-	if _, ok := find(target); ok {
+	if _, ok := firstRef(find(target)); ok {
 		t.Fatalf("TV-A9: expected null when as_of < not_before")
 	}
 
 	// And valid when as_of >= not_before.
 	asOf2 := uint64(2_000_000)
 	find2 := DefaultFindAuthorizing(f.cs, f.li, f.ix, asOf2)
-	if _, ok := find2(target); !ok {
+	if _, ok := firstRef(find2(target)); !ok {
 		t.Fatalf("TV-A9: expected authorizing when as_of >= not_before")
 	}
 }
@@ -250,7 +282,7 @@ func TestDefaultFindAuthorizing_TV_A10_KindAgnostic(t *testing.T) {
 	hA := f.putAttestation(t, a)
 
 	find := DefaultFindAuthorizing(f.cs, f.li, f.ix, 0)
-	got, ok := find(target)
+	got, ok := firstRef(find(target))
 	if !ok || got.Hash != hA {
 		t.Fatalf("TV-A10: expected reputation-kind A returned (default kind-agnostic)")
 	}
@@ -275,22 +307,18 @@ func TestDefaultFindAuthorizing_TV_A11_MultiContext(t *testing.T) {
 		winner = hA2
 	}
 	def := DefaultFindAuthorizing(f.cs, f.li, f.ix, 0)
-	got, ok := def(target)
+	got, ok := firstRef(def(target))
 	if !ok || got.Hash != winner {
 		t.Fatalf("TV-A11 default: returned %s, want %s", got.Hash, winner)
 	}
 
 	// Custom override that filters to A2's attesting peer specifically.
-	custom := func(peerHash hash.Hash) (AttestationRef, bool) {
-		candidates := FindAttestationsTargeting(f.cs, f.ix, peerHash, func(_ hash.Hash, att types.AttestationData) bool {
+	var custom FindAuthorizingFn = func(peerHash hash.Hash) []AttestationRef {
+		return FindAttestationsTargeting(f.cs, f.ix, peerHash, func(_ hash.Hash, att types.AttestationData) bool {
 			return att.Attesting == makeFakeHash(0xB2)
 		})
-		if len(candidates) == 0 {
-			return AttestationRef{}, false
-		}
-		return candidates[0], true
 	}
-	gotCustom, ok := custom(target)
+	gotCustom, ok := firstRef(custom(target))
 	if !ok || gotCustom.Hash != hA2 {
 		t.Fatalf("TV-A11 custom: returned %s, want A2 %s", gotCustom.Hash, hA2)
 	}
@@ -361,4 +389,12 @@ func TestWalkAttestingChain_MaxDepthExceeded(t *testing.T) {
 	if ok {
 		t.Fatalf("expected non-termination, got chain of length %d", len(chain))
 	}
+}
+
+// firstRef is the candidate the walk tries first.
+func firstRef(refs []AttestationRef) (AttestationRef, bool) {
+	if len(refs) == 0 {
+		return AttestationRef{}, false
+	}
+	return refs[0], true
 }

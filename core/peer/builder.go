@@ -39,6 +39,7 @@ type config struct {
 	grantResolver          protocol.GrantResolver
 	treeEventSinks         []chan<- store.TreeChangeEvent
 	namedSyncHooks         []store.NamedSyncHook
+	preBindHooks           []store.NamedPreBindHook
 	namedContentHooks      []store.NamedContentHook
 	dispatchHooks          []handler.NamedDispatchHook
 	wireHooks              []NamedWireHook
@@ -349,6 +350,17 @@ func WithNamedSyncHook(name string, fn func(store.TreeChangeEvent) *store.Consum
 func WithNamedSyncHookPattern(name, pattern string, fn func(store.TreeChangeEvent) *store.ConsumerResult) Option {
 	return func(c *config) {
 		c.namedSyncHooks = append(c.namedSyncHooks, store.NamedSyncHook{Name: name, Pattern: pattern, Fn: fn})
+	}
+}
+
+// WithPreBindHook registers a hook that runs before a binding commits
+// (store.NamedPreBindHook): a keeper that keeps a statement's signature
+// before the binding that makes the statement reachable (companion DRAFT 9
+// item 6). The function it returns runs once the write has committed or
+// failed.
+func WithPreBindHook(name string, fn func(store.TreeChangeEvent) (after func())) Option {
+	return func(c *config) {
+		c.preBindHooks = append(c.preBindHooks, store.NamedPreBindHook{Name: name, Fn: fn})
 	}
 }
 

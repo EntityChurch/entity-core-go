@@ -2,8 +2,8 @@ package peerwiring
 
 import (
 	"encoding/hex"
+	"go.entitychurch.org/entity-core-go/core/capability"
 
-	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -86,37 +86,12 @@ func (r *TreeInboxRelayResolver) Resolve(destinationPeerID string) (types.InboxR
 	if !ok {
 		return types.InboxRelayData{}, false
 	}
-	sigData, sigErr := types.SignatureDataFromEntity(sigEnt)
-	if sigErr != nil {
-		return types.InboxRelayData{}, false
-	}
-	if sigData.Target != declHash {
-		return types.InboxRelayData{}, false
-	}
-
-	// 4) Derive the destination's (public_key, key_type) from its peer-id.
-	//    v7.64 identity-multihash form encodes both — no out-of-band data
-	//    needed. SHA-256-form peer-ids (v7.67) would require a stashed
-	//    system/peer entity; v1 falls closed on that case (the v7.64-form
-	//    peer-ids the test fixture uses are the common case).
-	pub, keyType, ok := crypto.DerivePeerFromPeerID(crypto.PeerID(destinationPeerID))
-	if !ok {
-		return types.InboxRelayData{}, false
-	}
-
-	// 5) Cross-check: signer hash MUST equal the destination's canonical
-	//    identity hash (i.e. the destination really signed it, not a
-	//    look-alike peer).
-	destHash, ihErr := types.ComputePeerIdentityHash(pub, keyType)
-	if ihErr != nil {
-		return types.InboxRelayData{}, false
-	}
-	if sigData.Signer != destHash {
-		return types.InboxRelayData{}, false
-	}
-
-	// 6) V7 §5.2 fail-closed signature verification.
-	if !crypto.Verify(keyType, pub, declHash.Bytes(), sigData.Signature) {
+	// The signature counts when its bytes verify over the declaration under
+	// the destination's key (§3.5's read recipe; no field is compared at a
+	// pointer, C DRAFT 3 item 2; strict, item 7). The key comes from the
+	// destination's peer_id when it is identity-form, else from the identity
+	// the signature's signer field locates, which must derive that peer_id.
+	if !capability.IsSignatureByPeer(sigEnt, r.store.Get, destinationPeerID, declHash) {
 		return types.InboxRelayData{}, false
 	}
 

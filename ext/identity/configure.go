@@ -441,9 +441,9 @@ func issueLocalPeerToControllerCap(
 	// Symmetric to ROLE v2.0 Amendment 3 (CP-3).
 	sig := kp.Sign(capEnt.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    capEnt.ContentHash,
-		Signer:    localIdentity.ContentHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
+		Target: capEnt.ContentHash,
+		Signer: localIdentity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEnt, err := sigData.ToEntity()

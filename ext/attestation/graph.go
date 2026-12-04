@@ -1,6 +1,8 @@
 package attestation
 
 import (
+	"sort"
+
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -150,26 +152,44 @@ func FindLiveHead(
 	start types.AttestationData,
 	asOf uint64,
 ) (hash.Hash, types.AttestationData, bool) {
+	return FindLiveHeadWith(cs, li, ix, startHash, start, asOf, Policy{})
+}
+
+// FindLiveHeadWith is FindLiveHead under a consumer's Policy: the forward
+// walk follows only successors that count (companion DRAFT 3 item 15).
+func FindLiveHeadWith(
+	cs store.ContentStore,
+	li store.LocationIndex,
+	ix *Index,
+	startHash hash.Hash,
+	start types.AttestationData,
+	asOf uint64,
+	p Policy,
+) (hash.Hash, types.AttestationData, bool) {
 	visited := make(map[hash.Hash]struct{})
 	var liveCandidates []AttestationRef
-	var walk func(h hash.Hash, att types.AttestationData)
-	walk = func(h hash.Hash, att types.AttestationData) {
-		if _, seen := visited[h]; seen {
+	var walk func(cur AttestationRef)
+	walk = func(cur AttestationRef) {
+		if _, seen := visited[cur.Hash]; seen {
 			return
 		}
-		visited[h] = struct{}{}
-		if IsAttestationLive(cs, li, ix, h, att, asOf) {
-			liveCandidates = append(liveCandidates, AttestationRef{Hash: h, Data: att})
+		visited[cur.Hash] = struct{}{}
+		if IsAttestationLiveWith(cs, li, ix, cur.Hash, cur.Data, asOf, p) {
+			liveCandidates = append(liveCandidates, cur)
 		}
-		for _, succHash := range ix.FindBySupersedes(h) {
+		for _, succHash := range ix.FindBySupersedes(cur.Hash) {
 			succ, err := loadAttestation(cs, succHash)
 			if err != nil {
 				continue
 			}
-			walk(succHash, succ)
+			succRef := AttestationRef{Hash: succHash, Data: succ}
+			if !p.supersedes(cs, li, ix, cur, succRef) {
+				continue
+			}
+			walk(succRef)
 		}
 	}
-	walk(startHash, start)
+	walk(AttestationRef{Hash: startHash, Data: start})
 
 	if len(liveCandidates) == 0 {
 		return hash.Hash{}, types.AttestationData{}, false
@@ -214,71 +234,62 @@ func successorWins(a, b AttestationRef) bool {
 // whether the walk has reached its end. Consumer-supplied per §5.1.
 type TerminatePredicate func(att AttestationRef) bool
 
-// FindAuthorizingFn returns the attestation that authorizes the given peer
-// in the consumer's graph, or (zero, false) when none exists. Used by
-// WalkAttestingChain to walk back via attesting; consumers MAY override the
-// default implementation per §5.1 for non-standard graphs.
-type FindAuthorizingFn func(peerHash hash.Hash) (AttestationRef, bool)
+// FindAuthorizingFn returns every attestation that may authorize the given
+// peer in the consumer's graph, in the order the walk tries them; empty when
+// none exists. Consumers MAY override the default per §5.1.
+type FindAuthorizingFn func(peerHash hash.Hash) []AttestationRef
 
-// DefaultFindAuthorizing implements the normative algorithm from §5.1. Given
-// a peer hash, finds the attestation that authorizes it within the
-// attestation graph: candidates are attestations targeting the peer; live
-// ones are reduced to live heads of their supersedes chains; the lowest-
-// content_hash wins when multiple distinct live heads exist.
-//
-// This is the right default for identity, group, VC issuance, and most
-// consumers. Consumers expecting multi-context peers (the same peer
-// authorized under two unrelated identities) SHOULD pass a custom
-// FindAuthorizingFn that filters by their own context per the §5.1
-// "multi-context peers note".
+// DefaultFindAuthorizing implements §5.1 as amended by companion DRAFT 3
+// item 16: every admissible live head of an attestation targeting the peer,
+// in ascending content_hash order — not the lowest one alone.
+// WalkAttestingChain tries them depth-first and returns the first chain that
+// terminates, so a chain is valid if one exists. The case it closes: under a
+// single lowest-hash pick, any party able to bind its own correctly signed
+// attestation about a controller, with a lower hash, made the controller's
+// genuine chain fail — verification alone does not stop that. It also
+// resolves the multi-context-peers note: the walk through the wrong identity
+// does not terminate, and the walk moves to the next candidate.
 func DefaultFindAuthorizing(
 	cs store.ContentStore,
 	li store.LocationIndex,
 	ix *Index,
 	asOf uint64,
 ) FindAuthorizingFn {
-	return func(peerHash hash.Hash) (AttestationRef, bool) {
-		candidates := FindAttestationsTargeting(cs, ix, peerHash, nil)
-		var live []AttestationRef
-		for _, c := range candidates {
-			if IsAttestationLive(cs, li, ix, c.Hash, c.Data, asOf) {
-				live = append(live, c)
-			}
-		}
-		if len(live) == 0 {
-			return AttestationRef{}, false
-		}
+	return DefaultFindAuthorizingWith(cs, li, ix, asOf, Policy{})
+}
 
-		// Resolve to live heads of their supersedes chains.
+// DefaultFindAuthorizingWith is DefaultFindAuthorizing under a consumer's
+// Policy: a candidate and its head count only if admissible.
+func DefaultFindAuthorizingWith(
+	cs store.ContentStore,
+	li store.LocationIndex,
+	ix *Index,
+	asOf uint64,
+	p Policy,
+) FindAuthorizingFn {
+	return func(peerHash hash.Hash) []AttestationRef {
 		seen := make(map[hash.Hash]struct{})
 		var heads []AttestationRef
-		for _, c := range live {
-			headHash, headData, ok := FindLiveHead(cs, li, ix, c.Hash, c.Data, asOf)
+		for _, c := range FindAttestationsTargeting(cs, ix, peerHash, nil) {
+			if !p.admissible(cs, li, ix, c) || !IsAttestationLiveWith(cs, li, ix, c.Hash, c.Data, asOf, p) {
+				continue
+			}
+			headHash, headData, ok := FindLiveHeadWith(cs, li, ix, c.Hash, c.Data, asOf, p)
 			if !ok {
 				continue
 			}
 			if _, dup := seen[headHash]; dup {
 				continue
 			}
-			seen[headHash] = struct{}{}
-			heads = append(heads, AttestationRef{Hash: headHash, Data: headData})
-		}
-		if len(heads) == 0 {
-			return AttestationRef{}, false
-		}
-		if len(heads) == 1 {
-			return heads[0], true
-		}
-
-		// Multiple distinct live heads — deterministic tie-break by lowest
-		// content_hash.
-		best := heads[0]
-		for _, h := range heads[1:] {
-			if hashLess(h.Hash, best.Hash) {
-				best = h
+			head := AttestationRef{Hash: headHash, Data: headData}
+			if !p.admissible(cs, li, ix, head) {
+				continue
 			}
+			seen[headHash] = struct{}{}
+			heads = append(heads, head)
 		}
-		return best, true
+		sort.Slice(heads, func(i, j int) bool { return hashLess(heads[i].Hash, heads[j].Hash) })
+		return heads
 	}
 }
 
@@ -308,18 +319,30 @@ func WalkAttestingChain(
 	if maxDepth <= 0 {
 		maxDepth = DefaultMaxChainDepth
 	}
-	chain := []AttestationRef{{Hash: startHash, Data: start}}
-	current := AttestationRef{Hash: startHash, Data: start}
-	for depth := 0; depth < maxDepth; depth++ {
-		if terminate(current) {
-			return chain, true
+	// Existential, depth-first (companion DRAFT 3 item 16): the candidates
+	// findAuthorizing returns are tried in its order, and the first chain
+	// that reaches terminate is returned. A visited set on content_hash and
+	// maxDepth bound it.
+	visited := map[hash.Hash]struct{}{startHash: {}}
+	var walk func(cur AttestationRef, depth int) []AttestationRef
+	walk = func(cur AttestationRef, depth int) []AttestationRef {
+		if terminate(cur) {
+			return []AttestationRef{cur}
 		}
-		parent, ok := findAuthorizing(current.Data.Attesting)
-		if !ok {
-			return nil, false
+		if depth+1 >= maxDepth {
+			return nil
 		}
-		chain = append(chain, parent)
-		current = parent
+		for _, parent := range findAuthorizing(cur.Data.Attesting) {
+			if _, seen := visited[parent.Hash]; seen {
+				continue
+			}
+			visited[parent.Hash] = struct{}{}
+			if rest := walk(parent, depth+1); rest != nil {
+				return append([]AttestationRef{cur}, rest...)
+			}
+		}
+		return nil
 	}
-	return nil, false
+	chain := walk(AttestationRef{Hash: startHash, Data: start}, 0)
+	return chain, chain != nil
 }

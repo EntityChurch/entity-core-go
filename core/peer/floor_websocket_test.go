@@ -95,3 +95,27 @@ func TestAListeningPeerServesTheFloorOverWebSocketOnItsOwnPort(t *testing.T) {
 	probe("websocket", func(a *Peer) error { return a.RegisterRemoteWS(bKP.PeerID(), prof.Endpoint.URL) })
 	probe("tcp", func(a *Peer) error { return a.RegisterRemote(bKP.PeerID(), addr) })
 }
+
+// B DRAFT 3 §3a item 3: an unspecified address is never published. A peer
+// bound to the wildcard serves the WebSocket listener and publishes no
+// profile for it. Control: the loopback bind above publishes one.
+//
+// Mutation: drop the IsUnspecified guard in listenFloorWebSocket → a
+// profile naming 0.0.0.0 is published.
+func TestAWildcardBoundPeerPublishesNoUnspecifiedWebSocketAddress(t *testing.T) {
+	b, bKP := newFloorTestPeer(t, "0.0.0.0:0", WithSession(true))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ready := make(chan struct{})
+	go func() { _ = b.ListenReady(ctx, ready) }()
+	<-ready
+	defer b.Close()
+	if b.FloorWebSocketURL() == "" {
+		t.Fatal("the wildcard-bound peer serves no floor WebSocket listener")
+	}
+	if h, ok := b.LocationIndex().Get(transportProfilePrefix(bKP.PeerID()) + FloorWebSocketProfileID); ok {
+		ent, _ := b.Store().Get(h)
+		prof, _ := types.WebSocketProfileDataFromEntity(ent)
+		t.Fatalf("a wildcard-bound peer published a websocket profile %q", prof.Endpoint.URL)
+	}
+}

@@ -201,7 +201,7 @@ func TestBrokenCopysRefusalIsDiscarded(t *testing.T) {
 	exec, _ := types.ExecuteData{RequestID: rid, URI: uri, Operation: "get", Params: cbor.RawMessage{0xf6}, Author: aid.ContentHash}.ToEntity()
 	sig := func(kp crypto.Keypair) entity.Entity {
 		e, err := types.SignatureData{Target: exec.ContentHash, Signer: aid.ContentHash,
-			Algorithm: crypto.KeyTypeString(kp.KeyType), Signature: kp.Sign(exec.ContentHash.Bytes())}.ToEntity()
+			Signature: kp.Sign(exec.ContentHash.Bytes())}.ToEntity()
 		if err != nil {
 			t.Fatal(err)
 		}

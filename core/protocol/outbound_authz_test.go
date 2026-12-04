@@ -107,9 +107,9 @@ func mintTargetMintedCred(t *testing.T, targetKP crypto.Keypair, granteeHash has
 	}
 	sig := targetKP.Sign(capEnt.ContentHash.Bytes())
 	sigEnt, err := types.SignatureData{
-		Target:    capEnt.ContentHash,
-		Signer:    targetIdent.ContentHash,
-		Algorithm: "ed25519",
+		Target: capEnt.ContentHash,
+		Signer: targetIdent.ContentHash,
+
 		Signature: sig,
 	}.ToEntity()
 	if err != nil {
@@ -156,9 +156,9 @@ func mintMultiSigRootCred(t *testing.T, targetKP, coKP crypto.Keypair, granteeHa
 	mkSig := func(kp crypto.Keypair, ident entity.Entity) entity.Entity {
 		sig := kp.Sign(capEnt.ContentHash.Bytes())
 		e, serr := types.SignatureData{
-			Target:    capEnt.ContentHash,
-			Signer:    ident.ContentHash,
-			Algorithm: "ed25519",
+			Target: capEnt.ContentHash,
+			Signer: ident.ContentHash,
+
 			Signature: sig,
 		}.ToEntity()
 		if serr != nil {
@@ -204,9 +204,9 @@ func pd2PresentedDispatcher(t *testing.T, localKP crypto.Keypair, relayGrantOps,
 	localIdent, _ := localKP.IdentityEntity()
 	sig := localKP.Sign(callerCap.ContentHash.Bytes())
 	sigEnt, err := types.SignatureData{
-		Target:    callerCap.ContentHash,
-		Signer:    localIdent.ContentHash,
-		Algorithm: "ed25519",
+		Target: callerCap.ContentHash,
+		Signer: localIdent.ContentHash,
+
 		Signature: sig,
 	}.ToEntity()
 	if err != nil {

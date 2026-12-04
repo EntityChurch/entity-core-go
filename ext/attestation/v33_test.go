@@ -6,33 +6,24 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// TV-A8 (per PROPOSAL-IDENTITY-V3.2-MIGRATION-FIXES.md §3.3, SI-1 Option A):
-// Attestation A targets P. A has no valid signature bound (e.g., raw
-// tree:put bypassed :create validation). DefaultFindAuthorizing returns A.
-//
-// Per v1.1 the substrate is signature-agnostic — `is_attestation_live` and
-// `default_find_authorizing` do NOT signature-check. Consumers (identity)
-// layer signature validation per topology via IdentityVerifyCert; that
-// rejection is exercised in TV-I-A8 (in ext/identity tests).
-//
-// Pre-v1.1, TV-A8 expected null on the assumption signature-check was part
-// of liveness; the v1.1 amendment ratifies the substrate-agnostic posture
-// (Go's literal-spec behavior all along).
-func TestTV_A8_SubstrateSignatureAgnostic(t *testing.T) {
+// TV-A8 as amended by companion DRAFT 3 item 16: an attestation whose
+// signature does not verify is not a candidate (null). Before DRAFT 3 the
+// substrate was signature-agnostic and returned it.
+func TestTV_A8_UnsignedIsNotACandidate(t *testing.T) {
 	f := newFixture()
 	attesting := makeFakeHash(0x10)
 	target := makeFakeHash(0x20)
-	a := makeAttestationFor(attesting, target, "test-kind")
-	hA := f.putAttestation(t, a)
-	// No signatures bound for A. The substrate doesn't care.
+	f.putUnsigned(t, makeAttestationFor(attesting, target, "test-kind"))
 
 	find := DefaultFindAuthorizing(f.cs, f.li, f.ix, 0)
-	got, ok := find(target)
-	if !ok {
-		t.Fatalf("TV-A8 (v1.1): expected substrate to return A, got none")
+	if got, ok := firstRef(find(target)); ok {
+		t.Fatalf("TV-A8: an unsigned attestation was returned as a candidate: %s", got.Hash)
 	}
-	if got.Hash != hA {
-		t.Fatalf("TV-A8 (v1.1): returned %s, want %s", got.Hash, hA)
+	// Control: the same attestation signed is the candidate.
+	f2 := newFixture()
+	hA := f2.putAttestation(t, makeAttestationFor(attesting, target, "test-kind"))
+	if got, ok := firstRef(DefaultFindAuthorizing(f2.cs, f2.li, f2.ix, 0)(target)); !ok || got.Hash != hA {
+		t.Fatalf("TV-A8 control: signed attestation not returned (got %v, %v)", got.Hash, ok)
 	}
 }
 

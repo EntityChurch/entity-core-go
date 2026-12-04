@@ -1942,9 +1942,9 @@ func (c *PeerClient) CreateDeliveryTokenWithTTL(deliverURI, deliverOp string, tt
 	// Sign with the subscriber's keypair (we are the granter).
 	sig := c.keypair.Sign(tokenEntity.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    tokenEntity.ContentHash,
-		Signer:    c.identityEntity.ContentHash,
-		Algorithm: "ed25519",
+		Target: tokenEntity.ContentHash,
+		Signer: c.identityEntity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEntity, err := sigData.ToEntity()
@@ -2069,9 +2069,9 @@ func (c *PeerClient) ForeignCapability(handlers, resources, operations []string)
 	}
 	sig := foreignKP.Sign(tokenEntity.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    tokenEntity.ContentHash,
-		Signer:    foreignIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: tokenEntity.ContentHash,
+		Signer: foreignIdentity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEntity, err := sigData.ToEntity()
@@ -2141,9 +2141,9 @@ func (c *PeerClient) CreateDispatchCapabilityWithGrants(grants []types.GrantEntr
 	}
 	sig := c.keypair.Sign(tokenEntity.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    tokenEntity.ContentHash,
-		Signer:    c.identityEntity.ContentHash,
-		Algorithm: "ed25519",
+		Target: tokenEntity.ContentHash,
+		Signer: c.identityEntity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEntity, err := sigData.ToEntity()
@@ -2187,9 +2187,9 @@ func (c *PeerClient) CreateChainedCapGrantedTo(parentEnt entity.Entity, grants [
 	}
 	sig := c.keypair.Sign(tokenEntity.ContentHash.Bytes())
 	sigEntity, err := types.SignatureData{
-		Target:    tokenEntity.ContentHash,
-		Signer:    c.identityEntity.ContentHash,
-		Algorithm: "ed25519",
+		Target: tokenEntity.ContentHash,
+		Signer: c.identityEntity.ContentHash,
+
 		Signature: sig,
 	}.ToEntity()
 	if err != nil {
@@ -2215,9 +2215,9 @@ func (c *PeerClient) CreateChainedCap(parentEnt entity.Entity, grants []types.Gr
 	}
 	sig := c.keypair.Sign(tokenEntity.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    tokenEntity.ContentHash,
-		Signer:    c.identityEntity.ContentHash,
-		Algorithm: "ed25519",
+		Target: tokenEntity.ContentHash,
+		Signer: c.identityEntity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEntity, err := sigData.ToEntity()
@@ -2274,9 +2274,9 @@ func (c *PeerClient) CreateDispatchCapability(handlers, resources, operations []
 	}
 	sig := c.keypair.Sign(tokenEntity.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    tokenEntity.ContentHash,
-		Signer:    c.identityEntity.ContentHash,
-		Algorithm: "ed25519",
+		Target: tokenEntity.ContentHash,
+		Signer: c.identityEntity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEntity, err := sigData.ToEntity()

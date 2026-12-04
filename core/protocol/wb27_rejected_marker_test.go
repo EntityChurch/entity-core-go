@@ -70,7 +70,7 @@ func TestWB27_ChainCapDeniedBindsReceiverSideRejectedMarker(t *testing.T) {
 	capSig := localKP.Sign(capEntity.ContentHash.Bytes())
 	capSigEntity, _ := types.SignatureData{
 		Target: capEntity.ContentHash, Signer: localIdentity.ContentHash,
-		Algorithm: "ed25519", Signature: capSig,
+		Signature: capSig,
 	}.ToEntity()
 
 	if _, err := cs.Put(capEntity); err != nil {
@@ -102,7 +102,7 @@ func TestWB27_ChainCapDeniedBindsReceiverSideRejectedMarker(t *testing.T) {
 	execSig := remoteKP.Sign(execEntity.ContentHash.Bytes())
 	execSigEntity, _ := types.SignatureData{
 		Target: execEntity.ContentHash, Signer: remoteIdentity.ContentHash,
-		Algorithm: "ed25519", Signature: execSig,
+		Signature: execSig,
 	}.ToEntity()
 
 	env := entity.NewEnvelope(execEntity, map[hash.Hash]entity.Entity{
@@ -244,7 +244,7 @@ func TestWB27_OrdinaryEXECUTECapDeniedDoesNotBindRejectedMarker(t *testing.T) {
 	capSig := localKP.Sign(capEntity.ContentHash.Bytes())
 	capSigEntity, _ := types.SignatureData{
 		Target: capEntity.ContentHash, Signer: localIdentity.ContentHash,
-		Algorithm: "ed25519", Signature: capSig,
+		Signature: capSig,
 	}.ToEntity()
 	_, _ = cs.Put(capEntity)
 
@@ -265,7 +265,7 @@ func TestWB27_OrdinaryEXECUTECapDeniedDoesNotBindRejectedMarker(t *testing.T) {
 	execSig := remoteKP.Sign(execEntity.ContentHash.Bytes())
 	execSigEntity, _ := types.SignatureData{
 		Target: execEntity.ContentHash, Signer: remoteIdentity.ContentHash,
-		Algorithm: "ed25519", Signature: execSig,
+		Signature: execSig,
 	}.ToEntity()
 
 	env := entity.NewEnvelope(execEntity, map[hash.Hash]entity.Entity{

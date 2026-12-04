@@ -93,9 +93,9 @@ func TestSubscribeAndNotify(t *testing.T) {
 	// Also need the capability token signature for chain verification.
 	sig := kp.Sign(capEntity.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    capEntity.ContentHash,
-		Signer:    identity.ContentHash,
-		Algorithm: "ed25519",
+		Target: capEntity.ContentHash,
+		Signer: identity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEntity, err := sigData.ToEntity()
@@ -221,9 +221,9 @@ func TestSubscribeMaxEventsTermination(t *testing.T) {
 	// Sign the token.
 	sig := kp.Sign(capEntity.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    capEntity.ContentHash,
-		Signer:    identity.ContentHash,
-		Algorithm: "ed25519",
+		Target: capEntity.ContentHash,
+		Signer: identity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEntity, _ := sigData.ToEntity()
@@ -323,9 +323,9 @@ func TestUnsubscribeStopsNotifications(t *testing.T) {
 
 	sig := kp.Sign(capEntity.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    capEntity.ContentHash,
-		Signer:    identity.ContentHash,
-		Algorithm: "ed25519",
+		Target: capEntity.ContentHash,
+		Signer: identity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEntity, _ := sigData.ToEntity()
@@ -464,9 +464,9 @@ func TestSubscriptionNamespaceIsolation(t *testing.T) {
 
 	sig := kp.Sign(capEntity.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    capEntity.ContentHash,
-		Signer:    identity.ContentHash,
-		Algorithm: "ed25519",
+		Target: capEntity.ContentHash,
+		Signer: identity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEntity, _ := sigData.ToEntity()

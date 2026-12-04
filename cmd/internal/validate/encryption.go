@@ -561,9 +561,9 @@ func publishInvariantSig(ctx context.Context, client *PeerClient, target hash.Ha
 	identity := client.IdentityEntity()
 	sig := kp.Sign(target.Bytes())
 	sigEnt, err := types.SignatureData{
-		Target:    target,
-		Signer:    identity.ContentHash,
-		Algorithm: "ed25519",
+		Target: target,
+		Signer: identity.ContentHash,
+
 		Signature: sig,
 	}.ToEntity()
 	if err != nil {

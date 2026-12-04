@@ -41,6 +41,7 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 	r.Declare("dispatch_outbound_narrow_grant_refuses_out_of_scope", "GUIDE-CONFORMANCE §7a.1 ⛔ + §7a.1a + ENTITY-CORE-PROTOCOL §6.8 (0.8.2.19 E1/F67) — the F63 compose-vs-bypass discriminator: a valid target-minted credential presented to dispatch-outbound (narrow grant = echo only) MUST NOT authorize an OUT-OF-SCOPE sub-dispatch. The credential relaxes Dimension 4 (WHERE); the handler grant still gates operations (WHAT). Paired with an in-scope positive control on the SAME credential so the refusal is attributable to the narrow grant, not a bad credential")
 	r.Declare("dispatch_outbound_unreadable_credential_peers_not_relaxed", "ENTITY-CORE-PROTOCOL §3.6 / §5.2 / §6.8 (0.8.3.24; keystone V4a) — a target-minted credential whose one grant has an unreadable `peers` value satisfies nothing, so it relaxes nothing: the outbound sub-dispatch falls to the handler grant and is refused before it leaves. Control: the same credential readable relaxes Dimension 4 and reaches the target.")
 	r.Declare("dispatch_outbound_unreadable_credential_constraints_not_relaxed", "ENTITY-CORE-PROTOCOL §3.6 / §5.2 / §6.8 (0.8.3.24; keystone V2e/V-4) — the same with `constraints: 7` on the credential's grant (keystone measured an M1 peer relaxing Dimension 4 through it)")
+	r.Declare("dispatch_outbound_third_peer_root_refused", "ENTITY-CORE-PROTOCOL §1.4 PD-2 (0.8.2.19) chain-ROOT granter = target (keystone F196, G-K41-1) — a single-signer credential whose chain root is a third peer C (neither the target nor the peer under test), grantee this peer, otherwise valid and covering, relaxes nothing: the sub-dispatch falls to the handler grant and is refused before it reaches the target. Control: the same credential minted by the target relaxes Dimension 4 and reaches it")
 	r.Declare("dispatch_outbound_multisig_root_refused", "GUIDE-CONFORMANCE §7a.1 plural carrier + §2.4b + §7a.1a + ENTITY-CORE-PROTOCOL §1.4 (0.8.2.19 E3/F66) — a K-of-2 multi-sig-rooted credential (the target is one of two signers) is NOT the target's sole authority and MUST NOT relax Dimension 4, even though VerifyChain accepts the root; the sub-dispatch falls to ambient and the foreign target is refused. That antecedent — VerifyChain accepting the root — is ESTABLISHED, not merely asserted, by the single-sig target-minted positive control on the SAME probe (granter form the only variable): the credential is otherwise valid and covering, so the deny is attributable to the multi-sig root and not to any unrelated defect in the mint. A deny-only check MUST establish its own antecedent, and this row names the arm that does (the single-sig control)")
 
 	var subResults []CheckResult
@@ -250,6 +251,30 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 			// all — read that seat's convergence.msp_2of3_verifier_signed_ALLOW
 			// before reading this row's green.
 			return WarnCheck(fmt.Sprintf("multi-sig-rooted sub-dispatch refused with a NON-AUTHORIZATION code (outer=%d code=%q inner=%d hits=%d) while the single-sig control succeeded — E3 not measured over this shape. Per GUIDE-CONFORMANCE §7a.1a the §1.4 refusal must surface capability_denied (relayed outer 403 or wrapped inner 403); a generic catch-all launders the authorization verdict into a transport fault", o.multiSigOuterStatus, o.multiSigOuterCode, o.multiSigInnerStatus, o.hitsAfterMultiSig))
+		})
+
+		// Keystone F196 (G-K41-1). The root is the ONLY variable: the control is
+		// target-minted, the arm is minted by a third peer.
+		r.Run("dispatch_outbound_third_peer_root_refused", func() CheckOutcome {
+			if !target.HasConformanceHandlers(ctx) {
+				return SkipCheck("target peer not run with --validate (system/validate/dispatch-outbound absent; §7a.4 falls back to code-attestation floor)")
+			}
+			st := target.ArmReentryEcho()
+			defer target.DisarmReentryEcho()
+			o, err := target.SendDispatchOutboundThirdPartyRoot(ctx, st)
+			if err != nil {
+				return FailCheck(err.Error())
+			}
+			if o.ctlOuterStatus != 200 || o.ctlInnerStatus != 200 || o.hitsAfterCtl != 1 {
+				return FailCheck(fmt.Sprintf("F196 positive control failed: the target-minted credential gave outer=%d inner=%d hits=%d, want 200/200/1 — without it the refusal below is not attributable to the root", o.ctlOuterStatus, o.ctlInnerStatus, o.hitsAfterCtl))
+			}
+			if (o.outerStatus == 200 && o.innerStatus == 200) || o.hitsAfter != o.hitsAfterCtl {
+				return FailCheck(fmt.Sprintf("F196 FAIL-OPEN: a credential whose chain root is a third peer relaxed Dimension 4 — the sub-dispatch reached the validator (outer=%d inner=%d, hits %d→%d). §1.4 relaxes only for a credential the TARGET minted; a root that is merely not this peer is not that", o.outerStatus, o.innerStatus, o.hitsAfterCtl, o.hitsAfter))
+			}
+			if (o.outerStatus == 403 && o.outerCode == "capability_denied") || (o.outerStatus == 200 && o.innerStatus == 403) {
+				return PassCheck(fmt.Sprintf("F196: a credential rooted at a third peer relaxed nothing — refused before reentry (outer=%d %q inner=%d), while the target-minted control reached the target", o.outerStatus, o.outerCode, o.innerStatus))
+			}
+			return WarnCheck(fmt.Sprintf("F196: refused before reentry (no fail-open), but with a NON-AUTHORIZATION shape (outer=%d code=%q inner=%d) — per GUIDE-CONFORMANCE §7a.1a the refusal must surface capability_denied, relayed or wrapped", o.outerStatus, o.outerCode, o.innerStatus))
 		})
 
 		// Keystone V4a. The credential's readability is the ONLY variable; the

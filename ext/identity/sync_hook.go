@@ -3,6 +3,7 @@ package identity
 import (
 	"strings"
 
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -65,6 +66,12 @@ func (h *Handler) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult 
 		return nil
 	}
 
+	// The receiving side keeps what it relies on (companion DRAFT 4 item
+	// 22): the cert's entitled signatures that the request binding it
+	// carries, through keep, before the cert is judged on them.
+	if evt.Context != nil && evt.Context.KeepCarried != nil {
+		_ = att.KeepEntitledCarried(evt.Context.KeepCarried, ent.ContentHash, a)
+	}
 	if err := IdentityVerifyCert(cs, li, att.Index(), q, ent.ContentHash, a); err != nil {
 		// Fail-closed: remove the binding directly via the index. No
 		// HandlerContext is available in the hook.
@@ -74,6 +81,47 @@ func (h *Handler) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult 
 	// TODO(side-effects): cache contacts/{handle}/quorum-publish updates;
 	// cap issuance/revocation for agent certs and retirements.
 	return nil
+}
+
+// KeepBeforeBind is identity's pre-bind hook (store.NamedPreBindHook): the
+// receiving side keeps a synced cert's entitled signatures that the binding
+// request carries BEFORE the binding that makes the cert reachable, holding
+// the cert under a retention until then (companion DRAFT 9 items 6 and 22:
+// retain, keep, bind, release). Binding first made the cert reachable before
+// it verified: a reader that saw it in between found no signature. The keep
+// in OnTreeChange stays, idempotent, for a tree with no pre-bind hook wired.
+func (h *Handler) KeepBeforeBind(evt store.TreeChangeEvent) func() {
+	if evt.Hash.IsZero() || evt.Context == nil || evt.Context.KeepCarried == nil {
+		return nil
+	}
+	if evt.Context != nil && isInternalProcessAttestationOp(evt.Context.Operation) {
+		return nil
+	}
+	_, barePath := store.SplitNamespace(evt.Path)
+	if !isIdentityCertPath(barePath) {
+		return nil
+	}
+	h.mu.RLock()
+	cs := h.cs
+	att := h.att
+	h.mu.RUnlock()
+	if cs == nil || att == nil {
+		return nil
+	}
+	ent, ok := cs.Get(evt.Hash)
+	if !ok || ent.Type != types.TypeAttestation {
+		return nil
+	}
+	a, err := types.AttestationDataFromEntity(ent)
+	if err != nil || !isIdentityKind(a.Kind()) {
+		return nil
+	}
+	release, err := handler.RetainAhead(store.DurableContent(cs), ent.ContentHash)
+	if err != nil {
+		return release
+	}
+	_ = att.KeepEntitledCarried(evt.Context.KeepCarried, ent.ContentHash, a)
+	return release
 }
 
 // isIdentityCertPath returns true when the peer-relative path is one of

@@ -582,9 +582,9 @@ func attemptHandshakeWithKeyType(ctx context.Context, addr string, keyTypeByte b
 	}
 	sig := kp.Sign(authEnt.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    authEnt.ContentHash,
-		Signer:    identity.ContentHash,
-		Algorithm: "ed25519",
+		Target: authEnt.ContentHash,
+		Signer: identity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEnt, err := sigData.ToEntity()

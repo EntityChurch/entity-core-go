@@ -14,11 +14,14 @@ package storagesubstitutesources
 
 import (
 	"fmt"
+	"strings"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -78,7 +81,10 @@ func NewSignatureVerifier() SignatureVerifier {
 			return fmt.Errorf("verifier: derive signer peer_id: %w", err)
 		}
 
-		// 2. Resolve the signature entity via the invariant signature path.
+		// 2. The signature at the source's invariant pointer counts when its
+		// bytes verify over the entry under the source's key (§3.5's read
+		// recipe: no field is compared at a pointer, C DRAFT 3 item 2;
+		// strict verification, item 7; the key_type dispatches).
 		sigPath := types.InvariantSignaturePath(string(signerPID), entry.ContentHash)
 		sigHash, ok := hctx.LocationIndex.Get(sigPath)
 		if !ok {
@@ -88,37 +94,8 @@ func NewSignatureVerifier() SignatureVerifier {
 		if !ok {
 			return fmt.Errorf("verifier: signature hash %s not in store", sigHash)
 		}
-		if sigEnt.Type != types.TypeSignature {
-			return fmt.Errorf("verifier: signature path resolves to %q, not %s",
-				sigEnt.Type, types.TypeSignature)
-		}
-		sigData, err := types.SignatureDataFromEntity(sigEnt)
-		if err != nil {
-			return fmt.Errorf("verifier: decode system/signature: %w", err)
-		}
-
-		// 3. Cross-check the signature's claimed target/signer.
-		if sigData.Target != entry.ContentHash {
-			return fmt.Errorf("verifier: signature target mismatch (got %s, want %s)",
-				sigData.Target, entry.ContentHash)
-		}
-		if sigData.Signer != srcData.SourcePeerID {
-			return fmt.Errorf("verifier: signature signer mismatch (got %s, want %s)",
-				sigData.Signer, srcData.SourcePeerID)
-		}
-		if sigData.Algorithm != "" && sigData.Algorithm != peerData.KeyType {
-			return fmt.Errorf("verifier: signature algorithm %q does not match peer key_type %q",
-				sigData.Algorithm, peerData.KeyType)
-		}
-
-		// 4. Verify the signature over the entry's content_hash bytes,
-		// dispatching on the source peer's key_type. The signed message is
-		// the canonical hash wire representation (algorithm byte || digest)
-		// per ENTITY-CBOR-ENCODING — what every other signature site in the
-		// codebase signs over.
-		msg := canonicalHashBytes(entry.ContentHash)
-		if !crypto.Verify(ktByte, peerData.PublicKey, msg, sigData.Signature) {
-			return fmt.Errorf("verifier: signature verification failed (key_type=%q)", peerData.KeyType)
+		if !capability.IsSignatureBy(sigEnt, peerEnt, entry.ContentHash) {
+			return fmt.Errorf("verifier: the entity at %s is not the source's signature over the entry (key_type=%q)", sigPath, peerData.KeyType)
 		}
 		return nil
 	}
@@ -130,4 +107,60 @@ func NewSignatureVerifier() SignatureVerifier {
 // signs over.
 func canonicalHashBytes(h hash.Hash) []byte {
 	return h.Bytes()
+}
+
+// KeepBeforeBindHook returns the pre-bind hook (store.NamedPreBindHook) by
+// which the configuring side keeps a source entry's signature BEFORE the
+// binding that makes the entry reachable, the entry retained until then
+// (companion DRAFT 9 item 6: retain, keep, bind, release). KeepHook stays,
+// idempotent, for a tree with no pre-bind hook wired.
+func KeepBeforeBindHook(cs store.ContentStore) func(store.TreeChangeEvent) func() {
+	return func(evt store.TreeChangeEvent) func() {
+		if evt.Hash.IsZero() || evt.Context == nil || evt.Context.KeepCarried == nil {
+			return nil
+		}
+		if _, bare := store.SplitNamespace(evt.Path); !strings.HasPrefix(bare, types.SubstituteSourcePathPrefix) {
+			return nil
+		}
+		ent, ok := cs.Get(evt.Hash)
+		if !ok || ent.Type != types.TypeSubstituteSource {
+			return nil
+		}
+		data, err := types.SubstituteSourceDataFromEntity(ent)
+		if err != nil {
+			return nil
+		}
+		release, err := handler.RetainAhead(store.DurableContent(cs), ent.ContentHash)
+		if err != nil {
+			return release
+		}
+		_, _ = evt.Context.KeepCarried(ent.ContentHash, data.SourcePeerID)
+		return release
+	}
+}
+
+// KeepHook returns the sync hook by which the configuring side keeps a
+// source entry's signature (companion DRAFT 4 item 19): when an entry is bound
+// under system/substitute/sources/, the source's signature over it that the
+// binding request carries is kept through system/signature:keep, so a later
+// consultation — which carries nothing — finds it at the source's pointer.
+func KeepHook(cs store.ContentStore) func(store.TreeChangeEvent) *store.ConsumerResult {
+	return func(evt store.TreeChangeEvent) *store.ConsumerResult {
+		if evt.ChangeType == store.ChangeDeleted || evt.Hash.IsZero() || evt.Context == nil || evt.Context.KeepCarried == nil {
+			return nil
+		}
+		if _, bare := store.SplitNamespace(evt.Path); !strings.HasPrefix(bare, types.SubstituteSourcePathPrefix) {
+			return nil
+		}
+		ent, ok := cs.Get(evt.Hash)
+		if !ok || ent.Type != types.TypeSubstituteSource {
+			return nil
+		}
+		data, err := types.SubstituteSourceDataFromEntity(ent)
+		if err != nil {
+			return nil
+		}
+		_, _ = evt.Context.KeepCarried(ent.ContentHash, data.SourcePeerID)
+		return nil
+	}
 }

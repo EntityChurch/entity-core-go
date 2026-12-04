@@ -61,9 +61,9 @@ func TestVerifyRequest_IncludedMapKeyBindingForgery(t *testing.T) {
 	capEntity, _ := capData.ToEntity()
 	capSig := localKP.Sign(capEntity.ContentHash.Bytes())
 	capSigEntity, _ := types.SignatureData{
-		Target:    capEntity.ContentHash,
-		Signer:    localIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: capEntity.ContentHash,
+		Signer: localIdentity.ContentHash,
+
 		Signature: capSig,
 	}.ToEntity()
 
@@ -87,9 +87,9 @@ func TestVerifyRequest_IncludedMapKeyBindingForgery(t *testing.T) {
 	// signature as the victim's (Signer = victim hash).
 	forgedSig := attackerKP.Sign(execEntity.ContentHash.Bytes())
 	forgedSigEntity, _ := types.SignatureData{
-		Target:    execEntity.ContentHash,
-		Signer:    victimIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: execEntity.ContentHash,
+		Signer: victimIdentity.ContentHash,
+
 		Signature: forgedSig,
 	}.ToEntity()
 
@@ -125,9 +125,9 @@ func TestVerifyRequest_IncludedMapKeyBindingForgery(t *testing.T) {
 	// to the key substitution, not to the cap, the chain, or the harness.
 	realSig := victimKP.Sign(execEntity.ContentHash.Bytes())
 	realSigEntity, _ := types.SignatureData{
-		Target:    execEntity.ContentHash,
-		Signer:    victimIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: execEntity.ContentHash,
+		Signer: victimIdentity.ContentHash,
+
 		Signature: realSig,
 	}.ToEntity()
 	honestEnv := entity.NewEnvelope(execEntity, map[hash.Hash]entity.Entity{

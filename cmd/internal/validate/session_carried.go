@@ -842,7 +842,7 @@ func withForgedSignature(env entity.Envelope, author entity.Entity) (entity.Enve
 	}
 	sig, err := types.SignatureData{
 		Target: env.Root.ContentHash, Signer: author.ContentHash,
-		Algorithm: crypto.KeyTypeString(forger.KeyType), Signature: forger.Sign(env.Root.ContentHash.Bytes()),
+		Signature: forger.Sign(env.Root.ContentHash.Bytes()),
 	}.ToEntity()
 	if err != nil {
 		return entity.Envelope{}, err

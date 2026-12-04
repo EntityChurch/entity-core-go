@@ -262,9 +262,9 @@ func newForgedCapFixture(t *testing.T) *forgedCapFixture {
 	}
 	rootSigBytes := runtimeKp.Sign(rootCap.ContentHash.Bytes())
 	rootSigData := types.SignatureData{
-		Target:    rootCap.ContentHash,
-		Signer:    runtimeIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: rootCap.ContentHash,
+		Signer: runtimeIdentity.ContentHash,
+
 		Signature: rootSigBytes,
 	}
 	rootCapSig, _ := rootSigData.ToEntity()
@@ -305,9 +305,9 @@ func TestSEC6a_ForgedCap_AdversaryAsGranter(t *testing.T) {
 	forgedCap, _ := forgedData.ToEntity()
 	forgedSigBytes := f.adversaryKp.Sign(forgedCap.ContentHash.Bytes())
 	forgedSigData := types.SignatureData{
-		Target:    forgedCap.ContentHash,
-		Signer:    f.adversaryIdent.ContentHash,
-		Algorithm: "ed25519",
+		Target: forgedCap.ContentHash,
+		Signer: f.adversaryIdent.ContentHash,
+
 		Signature: forgedSigBytes,
 	}
 	forgedSig, _ := forgedSigData.ToEntity()
@@ -357,9 +357,9 @@ func TestSEC6b_ForgedCap_AdversarySignerMismatch(t *testing.T) {
 	// signature entity. Site 1 checks signer == granter and rejects.
 	advSig := f.adversaryKp.Sign(forgedCap.ContentHash.Bytes())
 	forgedSigData := types.SignatureData{
-		Target:    forgedCap.ContentHash,
-		Signer:    f.adversaryIdent.ContentHash, // != cap.Granter
-		Algorithm: "ed25519",
+		Target: forgedCap.ContentHash,
+		Signer: f.adversaryIdent.ContentHash, // != cap.Granter
+
 		Signature: advSig,
 	}
 	forgedSig, _ := forgedSigData.ToEntity()
@@ -413,9 +413,9 @@ func TestSEC6c_ForgedCap_InvalidSignatureBytes(t *testing.T) {
 	// don't verify. Crypto.Verify catches it.
 	zeroBytes := make([]byte, crypto.Ed25519SignatureSize)
 	forgedSigData := types.SignatureData{
-		Target:    forgedCap.ContentHash,
-		Signer:    f.runtimeIdentity.ContentHash, // matches granter
-		Algorithm: "ed25519",
+		Target: forgedCap.ContentHash,
+		Signer: f.runtimeIdentity.ContentHash, // matches granter
+
 		Signature: zeroBytes,
 	}
 	forgedSig, _ := forgedSigData.ToEntity()
@@ -469,9 +469,9 @@ func TestSEC6d_LegitimateChain_Validates(t *testing.T) {
 	derivedCap, _ := derivedData.ToEntity()
 	derivedSigBytes := f.runtimeKp.Sign(derivedCap.ContentHash.Bytes())
 	derivedSigData := types.SignatureData{
-		Target:    derivedCap.ContentHash,
-		Signer:    f.runtimeIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: derivedCap.ContentHash,
+		Signer: f.runtimeIdentity.ContentHash,
+
 		Signature: derivedSigBytes,
 	}
 	derivedSig, _ := derivedSigData.ToEntity()
@@ -635,9 +635,9 @@ func TestSEC5_PostRevocationRejection(t *testing.T) {
 	derivedCap, _ := derivedData.ToEntity()
 	derivedSigBytes := f.runtimeKp.Sign(derivedCap.ContentHash.Bytes())
 	derivedSigData := types.SignatureData{
-		Target:    derivedCap.ContentHash,
-		Signer:    f.runtimeIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: derivedCap.ContentHash,
+		Signer: f.runtimeIdentity.ContentHash,
+
 		Signature: derivedSigBytes,
 	}
 	derivedSig, _ := derivedSigData.ToEntity()
@@ -732,9 +732,9 @@ func TestSEC8_ParallelChainIsolation(t *testing.T) {
 	opRoot, _ := opRootData.ToEntity()
 	opRootSigBytes := operatorKp.Sign(opRoot.ContentHash.Bytes())
 	opRootSig, _ := types.SignatureData{
-		Target:    opRoot.ContentHash,
-		Signer:    operatorIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: opRoot.ContentHash,
+		Signer: operatorIdentity.ContentHash,
+
 		Signature: opRootSigBytes,
 	}.ToEntity()
 
@@ -758,9 +758,9 @@ func TestSEC8_ParallelChainIsolation(t *testing.T) {
 	app1Cap, _ := app1Data.ToEntity()
 	app1SigBytes := operatorKp.Sign(app1Cap.ContentHash.Bytes())
 	app1Sig, _ := types.SignatureData{
-		Target:    app1Cap.ContentHash,
-		Signer:    operatorIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: app1Cap.ContentHash,
+		Signer: operatorIdentity.ContentHash,
+
 		Signature: app1SigBytes,
 	}.ToEntity()
 
@@ -783,9 +783,9 @@ func TestSEC8_ParallelChainIsolation(t *testing.T) {
 	app2Cap, _ := app2Data.ToEntity()
 	app2SigBytes := operatorKp.Sign(app2Cap.ContentHash.Bytes())
 	app2Sig, _ := types.SignatureData{
-		Target:    app2Cap.ContentHash,
-		Signer:    operatorIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: app2Cap.ContentHash,
+		Signer: operatorIdentity.ContentHash,
+
 		Signature: app2SigBytes,
 	}.ToEntity()
 
@@ -907,9 +907,9 @@ func TestSEC13_ChainDepthExceeded(t *testing.T) {
 		capEnt, _ := capData.ToEntity()
 		sigBytes := prevKp.Sign(capEnt.ContentHash.Bytes())
 		sigData := types.SignatureData{
-			Target:    capEnt.ContentHash,
-			Signer:    prevIdent.ContentHash,
-			Algorithm: "ed25519",
+			Target: capEnt.ContentHash,
+			Signer: prevIdent.ContentHash,
+
 			Signature: sigBytes,
 		}
 		sigEnt, _ := sigData.ToEntity()
@@ -1449,9 +1449,9 @@ func TestINT1_FullLifecycleChain(t *testing.T) {
 	// 1-of-1 quorum signature: cluster signs the attestation.
 	attSigBytes := clusterKp.Sign(attEnt.ContentHash.Bytes())
 	attSigData := types.SignatureData{
-		Target:    attEnt.ContentHash,
-		Signer:    clusterIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: attEnt.ContentHash,
+		Signer: clusterIdentity.ContentHash,
+
 		Signature: attSigBytes,
 	}
 	attSigEnt, _ := attSigData.ToEntity()
@@ -1810,9 +1810,9 @@ func TestSEC_ZeroGranteeRejected(t *testing.T) {
 	bearerCap, _ := bearerData.ToEntity()
 	bearerSigBytes := runtimeKp.Sign(bearerCap.ContentHash.Bytes())
 	bearerSig, _ := types.SignatureData{
-		Target:    bearerCap.ContentHash,
-		Signer:    runtimeIdent.ContentHash,
-		Algorithm: "ed25519",
+		Target: bearerCap.ContentHash,
+		Signer: runtimeIdent.ContentHash,
+
 		Signature: bearerSigBytes,
 	}.ToEntity()
 
@@ -1857,9 +1857,9 @@ func TestSEC_ZeroGranteeRejected_SelfCapStillValidates(t *testing.T) {
 	selfCap, _ := selfCapData.ToEntity()
 	selfSigBytes := kp.Sign(selfCap.ContentHash.Bytes())
 	selfSig, _ := types.SignatureData{
-		Target:    selfCap.ContentHash,
-		Signer:    ident.ContentHash,
-		Algorithm: "ed25519",
+		Target: selfCap.ContentHash,
+		Signer: ident.ContentHash,
+
 		Signature: selfSigBytes,
 	}.ToEntity()
 
@@ -2050,9 +2050,9 @@ func TestDelegation_ChainValidatesEndToEnd(t *testing.T) {
 	}
 	parentSigBytes := f.localKp.Sign(roleDerivedEnt.ContentHash.Bytes())
 	parentSigData := types.SignatureData{
-		Target:    roleDerivedEnt.ContentHash,
-		Signer:    f.localIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: roleDerivedEnt.ContentHash,
+		Signer: f.localIdentity.ContentHash,
+
 		Signature: parentSigBytes,
 	}
 	parentSigEnt, _ := parentSigData.ToEntity()

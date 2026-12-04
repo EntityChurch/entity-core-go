@@ -444,9 +444,9 @@ func TestVerifyChainRootCapability(t *testing.T) {
 	// Sign the capability with local keypair.
 	sig := localKP.Sign(capEntity.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    capEntity.ContentHash,
-		Signer:    localIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: capEntity.ContentHash,
+		Signer: localIdentity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEntity, err := sigData.ToEntity()
@@ -486,9 +486,9 @@ func TestVerifyChainInvalidSignature(t *testing.T) {
 	// Bad signature.
 	badSig := make([]byte, 64)
 	sigData := types.SignatureData{
-		Target:    capEntity.ContentHash,
-		Signer:    localIdentity.ContentHash,
-		Algorithm: "ed25519",
+		Target: capEntity.ContentHash,
+		Signer: localIdentity.ContentHash,
+
 		Signature: badSig,
 	}
 	sigEntity, _ := sigData.ToEntity()
@@ -685,12 +685,12 @@ func TestCheckPermissionPeersFromURI(t *testing.T) {
 	}
 }
 
-// TestExtractPeer pins the §5.2 extract_peer contract: first segment when a
-// syntactic peer_id (≥46 Base58 chars), else local. Short-form handler paths
-// and sub-46 segments resolve to local.
+// TestExtractPeer pins §5.2 extract_peer (post-0.8.3.30 D): the first segment
+// of dispatch_path's result. A peer-relative locator qualifies to local; one
+// dispatch_path refuses targets NoPeer, never local (F195).
 func TestExtractPeer(t *testing.T) {
-	const local = crypto.PeerID("2KZFlocalPeerLAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")  // 46
-	const remote = crypto.PeerID("3MbGremotePeerRBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB") // 46
+	local := testPeerID
+	remote := testPeerB
 	cases := []struct {
 		in   string
 		want crypto.PeerID
@@ -698,15 +698,44 @@ func TestExtractPeer(t *testing.T) {
 		{"/" + string(remote) + "/system/tree", remote},
 		{"entity://" + string(remote) + "/system/tree", remote},
 		{"/" + string(remote), remote},
-		{"system/tree", local},        // short-form → local
-		{"", local},                   // empty → local
-		{"/short/system/tree", local}, // sub-46 first segment → local
+		{"system/tree", local}, // peer-relative → qualified with local
 		{"/" + string(local) + "/x", local},
+		{"entity://" + string(local) + "/system/tree", local},
+		// Refused by dispatch_path → NoPeer, never local.
+		{"entity://X/system/tree", NoPeer},
+		{"/short/system/tree", NoPeer},
+		{"entity://not-a-peer/system/tree", NoPeer},
+		{"./system/tree", NoPeer},
+		{"*/system/tree", NoPeer},
+		{"/" + string(remote) + "//x", NoPeer},
 	}
 	for _, c := range cases {
 		if got := extractPeer(c.in, local); got != c.want {
 			t.Errorf("extractPeer(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+// TestNoPeerSatisfiesNoGrant: D §4's check_grant_covers row. A uri whose
+// authority is not a peer_id, under a grant with no peers scope (which covers
+// the local peer), is DENY — it is not read as local.
+func TestNoPeerSatisfiesNoGrant(t *testing.T) {
+	grant := types.GrantEntry{
+		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+		Operations: types.CapabilityScope{Include: []string{"*"}},
+		Resources:  types.CapabilityScope{Include: []string{"*"}},
+	}
+	capData := types.CapabilityTokenData{Grants: []types.GrantEntry{grant}}
+	for _, uri := range []string{"entity://X/system/tree", "/X/system/tree"} {
+		exec := types.ExecuteData{URI: uri, Operation: "get"}
+		if CheckPermission(exec, capData, "system/tree", testPeerID, testPeerID) {
+			t.Errorf("%s: ALLOW under an unscoped grant; a uri naming no peer satisfies no grant", uri)
+		}
+	}
+	// Control: the local peer's own uri is covered.
+	exec := types.ExecuteData{URI: "entity://" + string(testPeerID) + "/system/tree", Operation: "get"}
+	if !CheckPermission(exec, capData, "system/tree", testPeerID, testPeerID) {
+		t.Error("control: the local uri is DENY under an unscoped grant")
 	}
 }
 

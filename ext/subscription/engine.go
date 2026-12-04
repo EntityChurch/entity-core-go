@@ -696,6 +696,25 @@ func (e *Engine) terminateSubscription(subscriptionID, reason string) {
 	// Remove subscription entity from tree.
 	path := "system/subscription/" + subscriptionID
 	e.locationIndex.Remove(path)
+
+	// Any end §3 gives a subscription ends its retention of the delivery
+	// token's chain (companion DRAFT 8 item 20): every generation at its path
+	// (the peer's commit observer ends them on the removal too), and the
+	// pre-generation effect.
+	if q, ok := e.locationIndex.(interface{ Qualify(string) string }); ok {
+		if err := store.ReleaseExcept(store.DurableContent(e.store), store.BoundPrefix(q.Qualify(path)), ""); err != nil {
+			e.debugf("terminating subscription %s: release: %v", subscriptionID, err)
+		}
+	}
+	if err := store.Release(store.DurableContent(e.store), subscriptionEffect(subscriptionID)); err != nil {
+		e.debugf("terminating subscription %s: release: %v", subscriptionID, err)
+	}
+}
+
+// subscriptionEffect names the declared effect that retains a subscription's
+// delivery token chain: the subscription, by its id.
+func subscriptionEffect(subscriptionID string) string {
+	return store.EffectAt("subscription", "system/subscription/"+subscriptionID)
 }
 
 // matchSubscriptions finds all subscription IDs whose pattern matches the qualified path.

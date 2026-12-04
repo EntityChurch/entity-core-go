@@ -77,7 +77,8 @@ func runRegistryIssuer(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("pending_decide_unknown_handle_404", "EXTENSION-REGISTRY §6a.9.3 — a pending_hash naming no stored pending-binding MUST answer 404 not_found. Probed with a well-formed body the registry never minted, not a random hash: a peer that rejects garbage but accepts a plausible unminted entity has the weaker check")
 	r.Declare("name_constraints_rejects_nonmatching", "EXTENSION-REGISTRY §6a.9.1 — a name outside the policy's name_constraints glob MUST be refused 403 not_entitled")
 	r.Declare("name_constraints_grammar", "EXTENSION-REGISTRY §6a.9.1 + §4 REG-NAME-CONSTRAINTS-GRAMMAR-1 [v1.15] — name_constraints uses §4's ONE matcher: '*' is the only metacharacter, every other byte is a literal, and NO pattern is invalid. Four discriminating rows the spec's `*.lab` example cannot: '?'/'[…]' are literals (a shell-glob inverts rows 1-2); the malformed shell-glob `a[b` is ACCEPTED by set-issuer-policy and ADMITTED on register with NO 5xx (row 4 — a path.Match impl 500s every register here); plus the `*.lab` control. Row 3 ('*' crosses '/') is unbindable — §6.3 forbids '/' in a name — so it is pinned in-tree, not on the wire")
-	r.Declare("layer1_unsigned_request_rejected", "EXTENSION-REGISTRY §6a.9 layer 1 — a register-request with no system/signature at its invariant pointer MUST be refused; ownership proof is the floor beneath every policy mode")
+	r.Declare("layer1_unsigned_request_rejected", "EXTENSION-REGISTRY §6a.9 layer 1 — a register-request that carries no ownership proof MUST be refused; ownership proof is the floor beneath every policy mode")
+	r.Declare("layer1_proof_is_read_from_included_only", "EXTENSION-REGISTRY §6a.9 layer 1 as amended by the post-0.8.3.30 C extension companion DRAFT 6 item 11 — for register-request, renew-request and revoke-request in turn: the requester's proof written at its invariant pointer for the request and not carried → 401, and nothing is published; the same proof carried in included → accepted")
 	r.Declare("revoke_request_publishes_revocation", "EXTENSION-REGISTRY §6a.9 — revoke-request MUST publish a verifying revocation at the by-target index, which is the §2.1 step-4 signal a resolver excludes the binding on. Revocation is ADDITIVE: the immutable binding and its by-name pointer stay put.")
 	r.Declare("renew_request_accepted", "EXTENSION-REGISTRY §6a.9 — renew-request extends an existing binding's expiry")
 	r.Declare("register_ttl_clamped_to_max", "EXTENSION-REGISTRY §6a.9 v1.11 REG-TTL-CLAMP-1 (register) — a register-request carrying requested_ttl above the policy max_ttl is CLAMPED not refused: 200, and the issued binding carries exactly max_ttl. Asserted on the binding's value, since a refusing peer also returns non-200 and is otherwise indistinguishable")
@@ -922,6 +923,92 @@ func runRegistryIssuer(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck("unsigned register-request refused 401/signature_invalid")
 	}))
 
+	r.Run("layer1_proof_is_read_from_included_only", gate(func() CheckOutcome {
+		if out := setIssuerPolicy(ctx, client, types.IssuerPolicyData{Mode: types.IssuerPolicyModeOpen}); out != nil {
+			return *out
+		}
+		// pointerOnly writes reqEnt's proof at the requester's pointer, does
+		// not carry it, and dispatches.
+		pointerOnly := func(op string, reqEnt entity.Entity) (uint, string, *CheckOutcome) {
+			proof, err := ownershipProof(client, reqEnt)
+			if err != nil {
+				o := FailCheck(err.Error())
+				return 0, "", &o
+			}
+			for _, sig := range proof {
+				st, code, err := putEntityAt(ctx, client, signerSlot(client.LocalPeerID(), reqEnt.ContentHash), sig, nil)
+				if err != nil || st != 200 {
+					o := FailCheck(fmt.Sprintf("%s: write the proof at the requester's pointer: %d/%q (%v) — the row needs a connection that may write there (the gate's registry posture adds --open-access)", op, st, code, err))
+					return 0, "", &o
+				}
+			}
+			st, code, err := issuerDispatch(ctx, client, uri, op, reqEnt)
+			if err != nil {
+				o := FailCheck(op + ": " + err.Error())
+				return 0, "", &o
+			}
+			return st, code, nil
+		}
+		reqEnt, err := buildRegisterRequest(client, issuerName("pointer-proof"))
+		if err != nil {
+			return FailCheck("build register-request: " + err.Error())
+		}
+		name, _ := types.RegistryRegisterRequestDataFromEntity(reqEnt)
+		st, code, o := pointerOnly(peerissued.OpRegisterRequest, reqEnt)
+		if o != nil {
+			return *o
+		}
+		if st != 401 {
+			return FailCheck(fmt.Sprintf("register-request with its proof only at the requester's pointer → %d/%q, want 401 — the proof travels with the request and the issuer reads it from included only (companion DRAFT 6 item 11)", st, code))
+		}
+		if resolves, err := issuerNameResolves(ctx, client, name.Name); err != nil || resolves {
+			return FailCheck(fmt.Sprintf("after the refused register-request, %q resolves (err %v) — nothing is published", name.Name, err))
+		}
+		st, code, bindingHash, err := issuerRegisterBound(ctx, client, uri, issuerName("carried-proof"))
+		if err != nil || st != 200 {
+			return FailCheck(fmt.Sprintf("register with the proof carried → %d/%q (%v), want 200", st, code, err))
+		}
+		// Each attempt is its own request: a fresh nonce, so the carried one
+		// cannot read as a replay of the refused one.
+		renew := func() (entity.Entity, error) {
+			return types.RegistryRenewRequestData{BindingHash: bindingHash, Nonce: issuerNonce(), IssuedAt: uint64(time.Now().UnixMilli())}.ToEntity()
+		}
+		revoke := func() (entity.Entity, error) {
+			return types.RegistryRevokeRequestData{BindingHash: bindingHash}.ToEntity()
+		}
+		for _, c := range []struct {
+			op    string
+			build func() (entity.Entity, error)
+		}{{peerissued.OpRenewRequest, renew}, {peerissued.OpRevokeRequest, revoke}} {
+			refused, err := c.build()
+			if err != nil {
+				return FailCheck(err.Error())
+			}
+			st, code, o := pointerOnly(c.op, refused)
+			if o != nil {
+				return *o
+			}
+			if st != 401 {
+				return FailCheck(fmt.Sprintf("%s with its proof only at the requester's pointer → %d/%q, want 401 (companion DRAFT 6 item 11)", c.op, st, code))
+			}
+			carried, err := c.build()
+			if err != nil {
+				return FailCheck(err.Error())
+			}
+			st, code, err = issuerDispatchProved(ctx, client, uri, c.op, carried)
+			if err != nil {
+				return FailCheck(c.op + ": " + err.Error())
+			}
+			if st != 200 && st != 202 {
+				return FailCheck(fmt.Sprintf("%s with the proof carried → %d/%q, want 200 or 202", c.op, st, code))
+			}
+		}
+		if revoked, err := issuerPathBound(ctx, client, types.PeerIssuedRevocationByTargetPath(bindingHash)); err != nil || !revoked {
+			return FailCheck(fmt.Sprintf("the carried revoke was accepted but no revocation is bound (err %v)", err))
+		}
+		return PassCheck("register, renew and revoke with the proof only at the requester's pointer: 401 each, nothing published; carried: accepted")
+	}))
+
 	// --- revoke / renew ---------------------------------------------------
 
 	r.Run("revoke_request_publishes_revocation", gate(func() CheckOutcome {
@@ -941,10 +1028,7 @@ func runRegistryIssuer(ctx context.Context, client *PeerClient) []CheckResult {
 		// This check used to dispatch with NO proof and assert 200/202,
 		// which made it a check that a peer passes by NOT authorizing —
 		// a correctly-implemented peer failed here. Prove ownership.
-		if err := publishOwnershipProof(ctx, client, revEnt); err != nil {
-			return FailCheck("publish ownership proof for revoke-request: " + err.Error())
-		}
-		revStatus, revCode, err := issuerDispatch(ctx, client, uri, peerissued.OpRevokeRequest, revEnt)
+		revStatus, revCode, err := issuerDispatchProved(ctx, client, uri, peerissued.OpRevokeRequest, revEnt)
 		if err != nil {
 			return FailCheck("revoke-request: " + err.Error())
 		}
@@ -990,10 +1074,7 @@ func runRegistryIssuer(ctx context.Context, client *PeerClient) []CheckResult {
 		// §6a.9: renew is "Signed by target_peer_id (layer-1)." Same
 		// defect as revoke above — replay defense is not authorization,
 		// and asserting acceptance without proof scored the absence of it.
-		if err := publishOwnershipProof(ctx, client, renewEnt); err != nil {
-			return FailCheck("publish ownership proof for renew-request: " + err.Error())
-		}
-		renewStatus, renewCode, err := issuerDispatch(ctx, client, uri, peerissued.OpRenewRequest, renewEnt)
+		renewStatus, renewCode, err := issuerDispatchProved(ctx, client, uri, peerissued.OpRenewRequest, renewEnt)
 		if err != nil {
 			return FailCheck("renew-request: " + err.Error())
 		}
@@ -1072,10 +1153,7 @@ func runRegistryIssuer(ctx context.Context, client *PeerClient) []CheckResult {
 		if err != nil {
 			return FailCheck("build renew-request: " + err.Error())
 		}
-		if err := publishOwnershipProof(ctx, client, renewEnt); err != nil {
-			return FailCheck("publish ownership proof: " + err.Error())
-		}
-		rStatus, rCode, rResp, err := issuerDispatchFull(ctx, client, uri, peerissued.OpRenewRequest, renewEnt)
+		rStatus, rCode, rResp, err := issuerDispatchFullProved(ctx, client, uri, peerissued.OpRenewRequest, renewEnt)
 		if err != nil {
 			return FailCheck("renew-request: " + err.Error())
 		}
@@ -1570,29 +1648,24 @@ func buildRegisterRequestTTL(client *PeerClient, name string, ttl *uint64) (enti
 	}.ToEntity()
 }
 
-// publishOwnershipProof signs `reqEnt`'s content_hash with the validator's key
-// and binds the signature at the V7 §3.5 invariant pointer in the REGISTRY's
-// tree, which is where §6a.9 layer 1 looks for it.
-func publishOwnershipProof(ctx context.Context, client *PeerClient, reqEnt entity.Entity) error {
+// ownershipProof is the validator's signature over reqEnt's content_hash, as
+// the request's `included` carries it. The proof travels with the request and
+// the issuer reads it there and nowhere else (companion DRAFT 6 item 11, R-1):
+// a proof written at a pointer is not read.
+func ownershipProof(client *PeerClient, reqEnt entity.Entity) (map[hash.Hash]entity.Entity, error) {
 	signerHash, err := types.ComputePeerIdentityHashFromPeerID(client.LocalPeerID())
 	if err != nil {
-		return fmt.Errorf("compute validator identity hash: %w", err)
+		return nil, fmt.Errorf("compute validator identity hash: %w", err)
 	}
 	sigEnt, err := types.SignatureData{
 		Target:    reqEnt.ContentHash,
 		Signer:    signerHash,
-		Algorithm: "ed25519",
 		Signature: client.Keypair().Sign(reqEnt.ContentHash.Bytes()),
 	}.ToEntity()
 	if err != nil {
-		return fmt.Errorf("build signature entity: %w", err)
+		return nil, fmt.Errorf("build signature entity: %w", err)
 	}
-	// The requester's own slot (V7 §3.5; core rev 3 S-10) — never the
-	// issuer's peer-relative one, which would claim the issuer signed it.
-	if _, err := client.TreePut(ctx, types.InvariantSignaturePath(string(client.LocalPeerID()), reqEnt.ContentHash), sigEnt); err != nil {
-		return fmt.Errorf("publish ownership proof: %w", err)
-	}
-	return nil
+	return map[hash.Hash]entity.Entity{sigEnt.ContentHash: sigEnt}, nil
 }
 
 // issuerRegister runs the full happy-path shape: build, prove ownership,
@@ -1602,10 +1675,7 @@ func issuerRegister(ctx context.Context, client *PeerClient, uri, name string) (
 	if err != nil {
 		return 0, "", fmt.Errorf("build request: %w", err)
 	}
-	if err := publishOwnershipProof(ctx, client, reqEnt); err != nil {
-		return 0, "", err
-	}
-	return issuerDispatch(ctx, client, uri, peerissued.OpRegisterRequest, reqEnt)
+	return issuerDispatchProved(ctx, client, uri, peerissued.OpRegisterRequest, reqEnt)
 }
 
 // issuerRegisterResp is issuerRegister with the full response kept, for the
@@ -1616,10 +1686,7 @@ func issuerRegisterRespTTL(ctx context.Context, client *PeerClient, uri, name st
 	if err != nil {
 		return 0, "", types.ExecuteResponseData{}, hash.Hash{}, fmt.Errorf("build request: %w", err)
 	}
-	if err := publishOwnershipProof(ctx, client, reqEnt); err != nil {
-		return 0, "", types.ExecuteResponseData{}, hash.Hash{}, err
-	}
-	status, code, resp, err := issuerDispatchFull(ctx, client, uri, peerissued.OpRegisterRequest, reqEnt)
+	status, code, resp, err := issuerDispatchFullProved(ctx, client, uri, peerissued.OpRegisterRequest, reqEnt)
 	return status, code, resp, reqEnt.ContentHash, err
 }
 
@@ -1628,10 +1695,7 @@ func issuerRegisterResp(ctx context.Context, client *PeerClient, uri, name strin
 	if err != nil {
 		return 0, "", types.ExecuteResponseData{}, hash.Hash{}, fmt.Errorf("build request: %w", err)
 	}
-	if err := publishOwnershipProof(ctx, client, reqEnt); err != nil {
-		return 0, "", types.ExecuteResponseData{}, hash.Hash{}, err
-	}
-	status, code, resp, err := issuerDispatchFull(ctx, client, uri, peerissued.OpRegisterRequest, reqEnt)
+	status, code, resp, err := issuerDispatchFullProved(ctx, client, uri, peerissued.OpRegisterRequest, reqEnt)
 	return status, code, resp, reqEnt.ContentHash, err
 }
 
@@ -1690,10 +1754,7 @@ func issuerRegisterBound(ctx context.Context, client *PeerClient, uri, name stri
 	if err != nil {
 		return 0, "", hash.Hash{}, fmt.Errorf("build request: %w", err)
 	}
-	if err := publishOwnershipProof(ctx, client, reqEnt); err != nil {
-		return 0, "", hash.Hash{}, err
-	}
-	status, code, resp, err := issuerDispatchFull(ctx, client, uri, peerissued.OpRegisterRequest, reqEnt)
+	status, code, resp, err := issuerDispatchFullProved(ctx, client, uri, peerissued.OpRegisterRequest, reqEnt)
 	if err != nil || status != 200 {
 		return status, code, hash.Hash{}, err
 	}
@@ -1755,6 +1816,26 @@ func issuerDispatch(ctx context.Context, client *PeerClient, uri, op string, par
 // read the result body (e.g. the minted binding_hash).
 func issuerDispatchFull(ctx context.Context, client *PeerClient, uri, op string, params entity.Entity) (uint, string, types.ExecuteResponseData, error) {
 	respEnv, _, err := client.SendExecute(ctx, uri, op, params, nil)
+	if err != nil {
+		return 0, "", types.ExecuteResponseData{}, err
+	}
+	return extractStatusAndCode(respEnv)
+}
+
+// issuerDispatchProved is issuerDispatch with the validator's ownership proof
+// over params carried in included.
+func issuerDispatchProved(ctx context.Context, client *PeerClient, uri, op string, params entity.Entity) (uint, string, error) {
+	status, code, _, err := issuerDispatchFullProved(ctx, client, uri, op, params)
+	return status, code, err
+}
+
+// issuerDispatchFullProved is issuerDispatchFull with the proof carried.
+func issuerDispatchFullProved(ctx context.Context, client *PeerClient, uri, op string, params entity.Entity) (uint, string, types.ExecuteResponseData, error) {
+	proof, err := ownershipProof(client, params)
+	if err != nil {
+		return 0, "", types.ExecuteResponseData{}, err
+	}
+	respEnv, _, err := client.SendExecuteWithIncluded(ctx, uri, op, params, nil, proof)
 	if err != nil {
 		return 0, "", types.ExecuteResponseData{}, err
 	}

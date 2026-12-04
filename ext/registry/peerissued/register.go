@@ -284,8 +284,10 @@ func (i *Issuer) RegisterTypes(r *types.TypeRegistry) {
 //   - allowlist — peer.SeedPolicyForPeerID(p, RequestBindingSeedGrants())
 //     for each p in the allowlist
 //
-// The grants are deliberately narrow: only the register-request op and
-// only the system/signature/* tree-put for the Layer-1 ownership proof.
+// The grants are deliberately narrow: only the register-request op. There
+// is no write under system/signature/ (companion DRAFT 6 item 11, R-1): the
+// ownership proof travels in the request's `included`, and core C item 3c
+// says a peer SHOULD NOT grant a tree write under any system/signature/ path.
 // Revoke and renew remain operator-side (the registrant uses out-of-band
 // re-registration for now; widening to a `system/capability/registry-
 // renew-binding` for registrants is a v1.3 question).
@@ -295,11 +297,6 @@ func RequestBindingSeedGrants() []types.GrantEntry {
 			Handlers:   types.CapabilityScope{Include: []string{IssuerHandlerPattern}},
 			Resources:  types.CapabilityScope{Include: []string{IssuerHandlerPattern + "/*"}},
 			Operations: types.CapabilityScope{Include: []string{OpRegisterRequest}},
-		},
-		{
-			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
-			Resources:  types.CapabilityScope{Include: []string{"system/signature/*"}},
-			Operations: types.CapabilityScope{Include: []string{"put"}},
 		},
 	}
 }
@@ -363,7 +360,7 @@ func (i *Issuer) handleRegisterRequest(_ context.Context, req *handler.Request) 
 	}
 
 	// Layer 1 — ownership-proof signature by target_peer_id, signed over
-	// request.content_hash, at the invariant pointer system/signature/{hex}.
+	// request.content_hash, carried in the request's included.
 	if status, code, msg := i.verifyOwnershipProof(hctx, req.Params, body.TargetPeerID); code != "" {
 		return handler.NewErrorResponse(status, code, msg)
 	}
@@ -512,45 +509,12 @@ func (i *Issuer) handleRegisterRequest(_ context.Context, req *handler.Request) 
 // request's content_hash. Returns ("", "", "") on success; (status, code,
 // message) on rejection.
 func (i *Issuer) verifyOwnershipProof(hctx *handler.HandlerContext, reqEnt entity.Entity, targetPeerID string) (uint, string, string) {
-	// The REQUESTER's invariant pointer, /{target_peer_id}/system/signature/{hex}
-	// (V7 §3.5: the slot is keyed by signer) — where envelope ingest binds a
-	// proof carried in `included`, and where a requester publishes one. Until
-	// 2026-10-06 this read the ISSUER's own peer-relative slot, so a proof
-	// signed by target_peer_id had to sit in a slot that says the issuer signed
-	// it; core rev 3 S-10's verify-before-bind refuses that bind.
-	sigPath := types.InvariantSignaturePath(targetPeerID, reqEnt.ContentHash)
-	sigHash, ok := hctx.LocationIndex.Get(sigPath)
-	if !ok {
-		return 401, types.RegistryErrSignatureInvalid,
-			"register-request missing system/signature at " + sigPath
-	}
-	sigEnt, ok := hctx.Store.Get(sigHash)
-	if !ok {
-		return 401, types.RegistryErrSignatureInvalid,
-			"signature entity at " + sigPath + " is dangling"
-	}
-	if sigEnt.Type != types.TypeSignature {
-		return 401, types.RegistryErrSignatureInvalid,
-			"signature entity has wrong type: " + sigEnt.Type
-	}
-	sd, err := types.SignatureDataFromEntity(sigEnt)
-	if err != nil {
-		return 401, types.RegistryErrSignatureInvalid,
-			"decode signature: " + err.Error()
-	}
-	if sd.Target != reqEnt.ContentHash {
-		return 401, types.RegistryErrSignatureInvalid,
-			"signature target does not match request content_hash"
-	}
-
-	// Reconstruct the canonical system/peer entity for target_peer_id and
-	// confirm its content_hash matches sd.Signer. The §6a.9 layer-1 floor:
-	// "signed by target_peer_id" means the signer's identity entity hashes
-	// to the same content_hash derivable from the peer-id's (public_key,
-	// key_type). V1 cohort accepts identity-form peer-ids only (the public
-	// key is recoverable from the peer-id alone); SHA-256-form peer-ids
-	// would require out-of-band pubkey delivery and are rejected here, in
-	// line with `peerissued.New`'s receiver-side stance ([P5] in the
+	// The §6a.9 layer-1 floor: "signed by target_peer_id" means the signer's
+	// identity entity hashes to the content_hash derivable from the peer-id's
+	// (public_key, key_type). V1 cohort accepts identity-form peer-ids only
+	// (the public key is recoverable from the peer-id alone); SHA-256-form
+	// peer-ids would require out-of-band pubkey delivery and are rejected
+	// here, in line with `peerissued.New`'s receiver-side stance ([P5] in the
 	// cohort-close doubts).
 	pubkey, keyType, ok := crypto.DerivePeerFromPeerID(crypto.PeerID(targetPeerID))
 	if !ok {
@@ -562,15 +526,27 @@ func (i *Issuer) verifyOwnershipProof(hctx *handler.HandlerContext, reqEnt entit
 		return 401, types.RegistryErrSignatureInvalid,
 			"compute canonical peer entity for target_peer_id: " + err.Error()
 	}
-	if sd.Signer != signerHash {
-		return 401, types.RegistryErrSignatureInvalid,
-			"signature signer does not match target_peer_id's canonical identity entity"
+	// The proof travels with the request and is read from `included` only
+	// (companion DRAFT 6 item 11, R-1): the issuer holds no request before it
+	// arrives, so nothing can have kept the proof ahead of it, and an issuer
+	// that also read a pointer would accept what another refuses. A
+	// candidate is a system/signature whose target is the request and whose
+	// signer is target_peer_id's identity, and nothing else carried is one
+	// (core C DRAFT 7 item 2, F188); each is judged by its bytes.
+	verifies := func(sigEnt entity.Entity) bool {
+		sd, err := types.SignatureDataFromEntity(sigEnt)
+		return err == nil && crypto.Verify(keyType, pubkey, reqEnt.ContentHash.Bytes(), sd.Signature)
 	}
-	if !crypto.Verify(keyType, pubkey, reqEnt.ContentHash.Bytes(), sd.Signature) {
-		return 401, types.RegistryErrSignatureInvalid,
-			"signature does not verify under target_peer_id's public key"
+	for _, ent := range hctx.Included {
+		if ent.Type != types.TypeSignature {
+			continue
+		}
+		if sd, err := types.SignatureDataFromEntity(ent); err == nil && sd.Target == reqEnt.ContentHash && sd.Signer == signerHash && verifies(ent) {
+			return 0, "", ""
+		}
 	}
-	return 0, "", ""
+	return 401, types.RegistryErrSignatureInvalid,
+		"no signature by target_peer_id over the request is carried in included that verifies"
 }
 
 // checkReplay enforces nonce uniqueness per target_peer_id within the
@@ -1153,9 +1129,9 @@ func (i *Issuer) issueBinding(hctx *handler.HandlerContext, normalizedName, targ
 		return hash.Hash{}, fmt.Errorf("identity entity: %w", err)
 	}
 	sigData := types.SignatureData{
-		Target:    bindingEnt.ContentHash,
-		Signer:    identityEnt.ContentHash,
-		Algorithm: crypto.KeyTypeString(i.keypair.KeyType),
+		Target: bindingEnt.ContentHash,
+		Signer: identityEnt.ContentHash,
+
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()
@@ -1168,14 +1144,16 @@ func (i *Issuer) issueBinding(hctx *handler.HandlerContext, normalizedName, targ
 	if err := i.storeSignerIdentity(hctx); err != nil {
 		return hash.Hash{}, fmt.Errorf("store signer identity: %w", err)
 	}
-	if _, err := hctx.Store.Put(sigEnt); err != nil {
-		return hash.Hash{}, fmt.Errorf("store signature: %w", err)
+	// The issuer keeps its own signature through keep (companion DRAFT 8
+	// item 25) before the binding that makes the statement reachable, the
+	// binding retained until then (DRAFT 9 item 6).
+	release, err := i.keepOwnSignatureAhead(hctx, sigEnt)
+	defer release()
+	if err != nil {
+		return hash.Hash{}, fmt.Errorf("publish signature: %w", err)
 	}
 	if _, err := hctx.TreeSet(types.BindingStoragePath(bindingEnt.ContentHash), bindingEnt.ContentHash, "peer-issued-register"); err != nil {
 		return hash.Hash{}, fmt.Errorf("publish binding body: %w", err)
-	}
-	if _, err := hctx.TreeSet(types.LocalSignaturePath(bindingEnt.ContentHash), sigEnt.ContentHash, "peer-issued-register"); err != nil {
-		return hash.Hash{}, fmt.Errorf("publish signature: %w", err)
 	}
 	if _, err := hctx.TreeSet(types.PeerIssuedByNamePath(normalizedName), bindingEnt.ContentHash, "peer-issued-register"); err != nil {
 		return hash.Hash{}, fmt.Errorf("publish by-name pointer: %w", err)
@@ -1238,9 +1216,9 @@ func (i *Issuer) handleRevokeRequest(_ context.Context, req *handler.Request) (*
 	}
 	sigBytes := i.keypair.Sign(revEnt.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    revEnt.ContentHash,
-		Signer:    i.signerHash,
-		Algorithm: crypto.KeyTypeString(i.keypair.KeyType),
+		Target: revEnt.ContentHash,
+		Signer: i.signerHash,
+
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()
@@ -1256,17 +1234,15 @@ func (i *Issuer) handleRevokeRequest(_ context.Context, req *handler.Request) (*
 		return handler.NewErrorResponse(500, "internal_error",
 			"store signer identity: "+err.Error())
 	}
-	if _, err := hctx.Store.Put(sigEnt); err != nil {
+	release, err := i.keepOwnSignatureAhead(hctx, sigEnt)
+	defer release()
+	if err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
-			"store revocation signature: "+err.Error())
+			"publish revocation signature: "+err.Error())
 	}
 	if _, err := hctx.TreeSet(types.RevocationStoragePath(revEnt.ContentHash), revEnt.ContentHash, "peer-issued-revoke"); err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
 			"publish revocation body: "+err.Error())
-	}
-	if _, err := hctx.TreeSet(types.LocalSignaturePath(revEnt.ContentHash), sigEnt.ContentHash, "peer-issued-revoke"); err != nil {
-		return handler.NewErrorResponse(500, "internal_error",
-			"publish revocation signature: "+err.Error())
 	}
 	if _, err := hctx.TreeSet(types.PeerIssuedRevocationByTargetPath(body.BindingHash), revEnt.ContentHash, "peer-issued-revoke"); err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
@@ -1387,9 +1363,9 @@ func (i *Issuer) handleRenewRequest(_ context.Context, req *handler.Request) (*h
 	}
 	sigBytes := i.keypair.Sign(successorEnt.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    successorEnt.ContentHash,
-		Signer:    i.signerHash,
-		Algorithm: crypto.KeyTypeString(i.keypair.KeyType),
+		Target: successorEnt.ContentHash,
+		Signer: i.signerHash,
+
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()
@@ -1405,17 +1381,15 @@ func (i *Issuer) handleRenewRequest(_ context.Context, req *handler.Request) (*h
 		return handler.NewErrorResponse(500, "internal_error",
 			"store signer identity: "+err.Error())
 	}
-	if _, err := hctx.Store.Put(sigEnt); err != nil {
+	release, err := i.keepOwnSignatureAhead(hctx, sigEnt)
+	defer release()
+	if err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
-			"store renewal signature: "+err.Error())
+			"publish renewal signature: "+err.Error())
 	}
 	if _, err := hctx.TreeSet(types.BindingStoragePath(successorEnt.ContentHash), successorEnt.ContentHash, "peer-issued-renew"); err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
 			"publish renewal body: "+err.Error())
-	}
-	if _, err := hctx.TreeSet(types.LocalSignaturePath(successorEnt.ContentHash), sigEnt.ContentHash, "peer-issued-renew"); err != nil {
-		return handler.NewErrorResponse(500, "internal_error",
-			"publish renewal signature: "+err.Error())
 	}
 	if _, err := hctx.TreeSet(types.PeerIssuedByNamePath(existing.Name), successorEnt.ContentHash, "peer-issued-renew"); err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
@@ -1450,4 +1424,22 @@ func init() {
 	// Keep the time import live regardless of which platform path the
 	// build picks (used via defaultClock from peerissued.go).
 	_ = time.Now
+}
+
+// keepOwnSignatureAhead keeps the issuer's signature over a statement it has
+// stored and is about to bind, through system/signature:keep (companion DRAFT
+// 8 item 25: REGISTRY §6a.3a's issuer keeps through keep), before the binding
+// that makes the statement reachable: the statement is retained until the
+// caller's release, after it has bound it or failed to (DRAFT 9 item 6).
+// release is never nil.
+func (i *Issuer) keepOwnSignatureAhead(hctx *handler.HandlerContext, sigEnt entity.Entity) (release func(), err error) {
+	identityEnt, err := i.keypair.IdentityEntity()
+	if err != nil {
+		return func() {}, fmt.Errorf("identity entity: %w", err)
+	}
+	_, release, err = hctx.KeepSignatureAhead(sigEnt, identityEnt)
+	if err != nil {
+		return release, fmt.Errorf("keep: %w", err)
+	}
+	return release, nil
 }

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"errors"
-	"fmt"
 	"log"
 	"strings"
 	"sync"
@@ -184,14 +183,37 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 		}
 	}
 
-	// Persist the installation grant so the reactive engine can retrieve it later.
-	hctx.Store.Put(callerCap)
+	// Keep the installation grant with its whole chain: re-evaluation
+	// dispatches through verify_request long after this request, which
+	// carries nothing then (companion DRAFT 4 item 20). Every link, the
+	// identities they name, and each link's granter signatures, through keep.
+	//
+	// The chain is retained under this installation's generation: its
+	// subgraph path and its authority, the grant and the expression whose
+	// embedded capabilities it keeps (companion DRAFT 9 item 6). It is
+	// retained before the subgraph is bound; once the binding commits, the
+	// generation of any installation it replaced ends (a link both chains
+	// hold stays held); if this install fails before then, its own
+	// generation ends and the installation already bound holds what it held.
+	// §3.4's uninstall, or any write that unbinds the subgraph, ends it.
+	retention, err := hctx.BeginBoundRetention(store.QualifyPath(e.localPeerID, subgraphPrefix+deterministicID(rootPath)),
+		handler.InstallationAuthority(callerCap.ContentHash, expression.ContentHash))
+	if err != nil {
+		return handler.NewErrorResponse(500, "storage_error", err.Error())
+	}
+	defer retention.Abandon()
+	effect := retention.Effect()
+	if err := hctx.KeepCapability(callerCap, effect); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "keep the installation grant's chain: "+err.Error())
+	}
 
 	// Persist any embedded compute/apply.capability cap entities and their
 	// authority chains so reactive re-evaluation can resolve them later
 	// (chain-entity persistence). Chains were collected end-to-end at audit
 	// time via CheckCreatorAuthority, so persistence is a flat write loop.
-	if err := persistEmbeddedCaps(hctx.Store, audit.EmbeddedCaps); err != nil {
+	// Their links' signatures are kept too (item 20), so a re-evaluation
+	// verifies with nothing carried.
+	if err := hctx.KeepChain(audit.EmbeddedCaps, effect); err != nil {
 		return handler.NewErrorResponse(500, "internal_error", err.Error())
 	}
 
@@ -243,6 +265,9 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 	if _, err := hctx.TreeSet(store.QualifyPath(e.localPeerID, subgraphPath), subgraphHash, "install"); err != nil {
 		return handler.NewErrorResponse(500, "storage_error", "bind subgraph: "+err.Error())
 	}
+	if err := retention.Bound(); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "release the replaced installation's chain: "+err.Error())
+	}
 
 	// Phase 4: Register dependencies.
 	e.registerSubgraphDependencies(subgraphPath, rootPath, expression)
@@ -289,6 +314,15 @@ func (e *Engine) HandleUninstall(ctx context.Context, req *handler.Request) (*ha
 
 	e.removeSubgraph(subgraphPath)
 	hctx.TreeRemove(qualifiedPath, "uninstall")
+	// The installation's authority ends here, and so does its retention of
+	// the chain (companion DRAFT 8 item 20): every generation at the path, and
+	// the pre-generation effect name a store written before DRAFT 9 holds.
+	if err := hctx.ReleaseBound(qualifiedPath); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "release the installation's chain: "+err.Error())
+	}
+	if err := hctx.ReleaseEffect(store.EffectAt("compute", qualifiedPath)); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "release the installation's chain: "+err.Error())
+	}
 
 	e.debugf("uninstalled subgraph %s", subgraphPath)
 	return &handler.Response{Status: 200}, nil
@@ -876,19 +910,6 @@ func checkApplyCapability(capRefHash hash.Hash, cs store.ContentStore, cfg audit
 // the cap audit fails. The caller short-circuits on it; result.Err already
 // carries the user-facing details.
 var errCapAuditRejected = errors.New("cap audit rejected")
-
-// persistEmbeddedCaps writes each cap-chain entity in the audit's EmbeddedCaps
-// list to the local content store. Store.Put is idempotent so duplicates from
-// overlapping chains are safe. Replaces the prior persistCapChain helper —
-// the chains are now collected end-to-end at audit time, no re-walk needed.
-func persistEmbeddedCaps(cs store.ContentStore, caps []entity.Entity) error {
-	for _, ent := range caps {
-		if _, err := cs.Put(ent); err != nil {
-			return fmt.Errorf("persist embedded cap %s: %w", ent.ContentHash, err)
-		}
-	}
-	return nil
-}
 
 // isPureCollectionBuiltin matches the three pure collection builtins
 // (map/filter/fold) per §3.5. These perform no tree or capability access, so

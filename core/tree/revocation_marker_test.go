@@ -30,4 +30,3 @@ func TestRevokeNeverOverwritesAMarker(t *testing.T) {
 		t.Fatalf("second revoke replaced the first marker: %+v", m2)
 	}
 }
-

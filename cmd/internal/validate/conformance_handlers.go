@@ -266,7 +266,15 @@ func (c *PeerClient) mintReentryCapForOps(ops []string) (cap, granter, sig entit
 // shapes a typed GrantEntry cannot carry (a non-map `constraints`). The chain is
 // otherwise identical, so a row's only variable is the grant's readability.
 func (c *PeerClient) mintReentryCapEdited(ops []string, edit func(g map[interface{}]interface{})) (cap, granter, sig entity.Entity, err error) {
-	if c.identityEntity.ContentHash.IsZero() {
+	return c.mintReentryCapBy(ops, edit, c.keypair, c.identityEntity)
+}
+
+// mintReentryCapBy is mintReentryCapEdited minted and signed by rootKP, whose
+// identity is rootIdentity: the chain root granter. The resource stays the
+// validator's echo path and the grantee the target, so a row whose root is a
+// third peer differs from the target-minted control in the root alone.
+func (c *PeerClient) mintReentryCapBy(ops []string, edit func(g map[interface{}]interface{}), rootKP crypto.Keypair, rootIdentity entity.Entity) (cap, granter, sig entity.Entity, err error) {
+	if c.identityEntity.ContentHash.IsZero() || rootIdentity.ContentHash.IsZero() {
 		return entity.Entity{}, entity.Entity{}, entity.Entity{},
 			fmt.Errorf("validator identity not initialized")
 	}
@@ -291,7 +299,7 @@ func (c *PeerClient) mintReentryCapEdited(ops []string, edit func(g map[interfac
 				Resources:  types.CapabilityScope{Include: []string{resourcePath}},
 			},
 		},
-		Granter:   types.SingleSigGranter(c.identityEntity.ContentHash),
+		Granter:   types.SingleSigGranter(rootIdentity.ContentHash),
 		Grantee:   c.remotePeerIdentityHash,
 		CreatedAt: now,
 		ExpiresAt: &expiresMs,
@@ -324,11 +332,11 @@ func (c *PeerClient) mintReentryCapEdited(ops []string, edit func(g map[interfac
 		}
 	}
 
-	sigBytes := c.keypair.Sign(capEnt.ContentHash.Bytes())
+	sigBytes := rootKP.Sign(capEnt.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    capEnt.ContentHash,
-		Signer:    c.identityEntity.ContentHash,
-		Algorithm: "ed25519",
+		Target: capEnt.ContentHash,
+		Signer: rootIdentity.ContentHash,
+
 		Signature: sigBytes,
 	}
 	sigEnt, encErr := sigData.ToEntity()
@@ -337,7 +345,7 @@ func (c *PeerClient) mintReentryCapEdited(ops []string, edit func(g map[interfac
 			fmt.Errorf("build reentry cap signature entity: %w", encErr)
 	}
 
-	return capEnt, c.identityEntity, sigEnt, nil
+	return capEnt, rootIdentity, sigEnt, nil
 }
 
 // identityPeerIDString returns the validator's peer-id as Base58.
@@ -774,9 +782,9 @@ func (c *PeerClient) mintMultiSigReentryCap() (cap entity.Entity, granters, sigs
 	mkSig := func(kp crypto.Keypair, signer hash.Hash) (entity.Entity, error) {
 		sigBytes := kp.Sign(capEnt.ContentHash.Bytes())
 		return types.SignatureData{
-			Target:    capEnt.ContentHash,
-			Signer:    signer,
-			Algorithm: "ed25519",
+			Target: capEnt.ContentHash,
+			Signer: signer,
+
 			Signature: sigBytes,
 		}.ToEntity()
 	}
@@ -906,6 +914,64 @@ func (c *PeerClient) SendDispatchOutboundUnreadableCredential(ctx context.Contex
 	os2, oc2, is2, err := c.sendDispatchOutboundPresented(ctx, "echo", bCap, []entity.Entity{bGranter}, []entity.Entity{bSig})
 	if err != nil {
 		return out, fmt.Errorf("unreadable arm (op=echo): %w", err)
+	}
+	out.outerStatus, out.outerCode, out.innerStatus, out.hitsAfter = os2, oc2, is2, echoSt.Hits()
+	return out, nil
+}
+
+// thirdRootOutcome carries keystone F196 (G-K41-1): the target-minted control
+// and the same credential minted by a third peer C.
+type thirdRootOutcome struct {
+	ctlOuterStatus int
+	ctlInnerStatus int
+	hitsAfterCtl   int32 // expect 1
+	outerStatus    int
+	outerCode      string
+	innerStatus    int
+	hitsAfter      int32 // expect still 1
+}
+
+// SendDispatchOutboundThirdPartyRoot drives F196: §1.4's PD-2 relaxation needs
+// the chain ROOT granter to be the target, not merely "not this peer". The
+// control is the target-minted credential (mintReentryCapForOps); the arm is
+// the same credential with its root a fresh third peer C — neither the target
+// nor the peer under test — single-signer, grantee the target's peer, valid
+// and covering. It must relax nothing, so the sub-dispatch falls to the
+// handler's grant and is refused before it reaches the validator.
+//
+// Mutation witness: a peer whose root test is "root != local" in place of
+// "root == target" relaxes Dimension 4 on C's credential, and only this row
+// reddens.
+func (c *PeerClient) SendDispatchOutboundThirdPartyRoot(ctx context.Context, echoSt *reentryEchoState) (thirdRootOutcome, error) {
+	var out thirdRootOutcome
+	if echoSt == nil {
+		return out, fmt.Errorf("reentry echo not armed (call ArmReentryEcho before this probe)")
+	}
+	ctlCap, ctlGranter, ctlSig, err := c.mintReentryCapForOps([]string{"echo"})
+	if err != nil {
+		return out, fmt.Errorf("mint target-minted control credential: %w", err)
+	}
+	os1, _, is1, err := c.sendDispatchOutboundPresented(ctx, "echo", ctlCap, []entity.Entity{ctlGranter}, []entity.Entity{ctlSig})
+	if err != nil {
+		return out, fmt.Errorf("target-minted control (op=echo): %w", err)
+	}
+	out.ctlOuterStatus, out.ctlInnerStatus, out.hitsAfterCtl = os1, is1, echoSt.Hits()
+
+	third, err := crypto.Generate()
+	if err != nil {
+		return out, fmt.Errorf("generate the third peer: %w", err)
+	}
+	thirdID, err := third.IdentityEntity()
+	if err != nil {
+		return out, fmt.Errorf("third peer identity: %w", err)
+	}
+	tCap, tGranter, tSig, err := c.mintReentryCapBy([]string{"echo"}, nil, third, thirdID)
+	if err != nil {
+		return out, fmt.Errorf("mint third-peer-rooted credential: %w", err)
+	}
+	os2, oc2, is2, err := c.sendDispatchOutboundPresented(ctx, "echo", tCap, []entity.Entity{tGranter}, []entity.Entity{tSig})
+	if err != nil {
+		return out, fmt.Errorf("third-peer-rooted arm (op=echo): %w", err)
 	}
 	out.outerStatus, out.outerCode, out.innerStatus, out.hitsAfter = os2, oc2, is2, echoSt.Hits()
 	return out, nil

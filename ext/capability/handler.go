@@ -833,9 +833,9 @@ func (h *Handler) mintAndReturn(
 	}
 	sig := keypair.Sign(capEnt.ContentHash.Bytes())
 	sigEnt, err := types.SignatureData{
-		Target:    capEnt.ContentHash,
-		Signer:    identity.ContentHash,
-		Algorithm: crypto.KeyTypeString(keypair.KeyType),
+		Target: capEnt.ContentHash,
+		Signer: identity.ContentHash,
+
 		Signature: sig,
 	}.ToEntity()
 	if err != nil {

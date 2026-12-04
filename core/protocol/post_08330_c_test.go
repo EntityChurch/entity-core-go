@@ -13,9 +13,12 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// PROPOSAL-POST-0.8.3.30-A: a signature slot holds one entity, and what the
-// signature does not cover is fixed by the slot. Each refused input sits
-// beside the admitted one (GUIDE-CONFORMANCE §2.4a).
+// PROPOSAL-POST-0.8.3.30-C DRAFT 2: a signature means what its math says.
+// Ingestion binds what passes §3.5's read recipe — target, signer (the
+// identity entity of its own key), and strict verification under key_type —
+// and nothing else is fixed: `algorithm` is ignored and the signature entity's
+// further members change nothing. Each refused input sits beside the admitted
+// one (GUIDE-CONFORMANCE §2.4a).
 
 type slotFixture struct {
 	kp     crypto.Keypair
@@ -57,7 +60,16 @@ func (f slotFixture) sig(t *testing.T, signer entity.Entity, algorithm string, m
 	if mutate != nil {
 		s = mutate(s)
 	}
-	e, err := types.SignatureData{Target: f.target, Signer: signer.ContentHash, Algorithm: algorithm, Signature: s}.ToEntity()
+	e, err := types.SignatureData{Target: f.target, Signer: signer.ContentHash, Signature: s}.ToEntity()
+	if algorithm != "" {
+		// A leftover `algorithm` member (C DRAFT 3 item 7a: the field is
+		// removed, and a received one is MUST-ignored).
+		var raw []byte
+		raw, err = ecf.Encode(map[string]any{"target": f.target, "signer": signer.ContentHash, "signature": s, "algorithm": algorithm})
+		if err == nil {
+			e, err = entity.NewEntity(types.TypeSignature, raw)
+		}
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,11 +107,13 @@ func addL(sig []byte) []byte {
 }
 
 // F173: S2, the honest signature bytes relabelled to a same-key system/peer
-// with a further member, carried first, does not take the slot; S1 then binds
-// and the read predicate answers yes. Control: S1 alone binds.
+// with a further member, is not ingested — its signer is not a floor
+// identity, and ingestion would persist it as one — so S1 then binds. The
+// read recipe answers yes for both (C DRAFT 3 item 2). Control: S1 alone
+// binds.
 //
-// Mutation: drop types.IsFloorIdentity from SignatureEntityVerifiesAtSlot →
-// S2 binds first and S1 is skipped.
+// Mutation: drop types.IsFloorIdentity from capability.IsSignatureBy → S2
+// binds.
 func TestF173RelabelledSignerDoesNotTakeTheSlot(t *testing.T) {
 	f := newSlotFixture(t)
 	s1 := f.sig(t, f.honest, "ed25519", nil)
@@ -114,8 +128,14 @@ func TestF173RelabelledSignerDoesNotTakeTheSlot(t *testing.T) {
 	if got, _ := li.Get(f.slot); got != s1.ContentHash {
 		t.Fatalf("slot holds %s, want S1", got)
 	}
-	if !capability.SignatureVerifiesAtSlot(cs, s1.ContentHash, string(f.kp.PeerID()), f.target) {
-		t.Fatal("the read predicate answers no for the signer's own signature")
+	if !capability.IsSignatureByPeer(s1, cs.Get, string(f.kp.PeerID()), f.target) {
+		t.Fatal("the read recipe answers no for the signer's own signature")
+	}
+	// C DRAFT 3 item 2: the fields locate, the math judges. S2's bytes are
+	// B's over the target, so at B's pointer it IS B's signature; what
+	// ingestion refused above was persisting S2's non-floor identity.
+	if !capability.IsSignatureByPeer(s2, cs.Get, string(f.kp.PeerID()), f.target) {
+		t.Fatal("the read recipe answers no for a relabel of the signer's own bytes")
 	}
 }
 
@@ -141,12 +161,16 @@ func TestF173AStoredRelabelIsReclaimed(t *testing.T) {
 	}
 }
 
-// F174: S3, the honest signature with `algorithm` rewritten (or omitted), is
-// not bound and does not hold the slot against S1.
+// F174 under C DRAFT 3 item 7a: `algorithm` is removed, and a leftover member
+// is MUST-ignored. S3, the honest signature with a leftover member (or none),
+// is the signer's
+// signature: it binds, and the read recipe answers yes. S1 carried after it
+// binds too — nothing is permanent at a pointer, and nothing reads a
+// difference between two that verify.
 //
-// Mutation: restore `sd.Algorithm != "" &&` in the predicate → the omitted
-// arm binds first and S1 is skipped.
-func TestF174RewrittenAlgorithmDoesNotTakeTheSlot(t *testing.T) {
+// Mutation: refuse an unknown member in SignatureDataFromEntity → S3 is not
+// bound.
+func TestF174AlgorithmIsIgnored(t *testing.T) {
 	for _, alg := range []string{"x", "", "ed448"} {
 		f := newSlotFixture(t)
 		s1 := f.sig(t, f.honest, "ed25519", nil)
@@ -154,12 +178,15 @@ func TestF174RewrittenAlgorithmDoesNotTakeTheSlot(t *testing.T) {
 
 		cs, li := store.NewMemoryContentStore(), store.NewMemoryLocationIndex()
 		ingestOrFail(t, cs, li, f.honest, s3)
-		if got, ok := li.Get(f.slot); ok {
-			t.Fatalf("algorithm %q took the slot: %s", alg, got)
+		if got, _ := li.Get(f.slot); got != s3.ContentHash {
+			t.Fatalf("algorithm %q: pointer holds %s, want S3 (algorithm is ignored)", alg, got)
+		}
+		if !capability.IsSignatureByPeer(s3, cs.Get, string(f.kp.PeerID()), f.target) {
+			t.Fatalf("algorithm %q: the read recipe answers no", alg)
 		}
 		ingestOrFail(t, cs, li, f.honest, s1)
 		if got, _ := li.Get(f.slot); got != s1.ContentHash {
-			t.Fatalf("algorithm %q: slot holds %s, want S1", alg, got)
+			t.Fatalf("algorithm %q: pointer holds %s, want S1", alg, got)
 		}
 	}
 }
@@ -185,15 +212,11 @@ func TestF175NonCanonicalSDoesNotVerify(t *testing.T) {
 	}
 }
 
-// The signature entity's own data has the same door F173 found in the
-// signer's: §2.10 ignores a further member, so S4 = S1's four fields plus
-// one more decodes to the same fields, verifies, and has another content
-// hash. Anyone can build it from public bytes. Carried first, it must not
-// take the slot; S1 then binds. Control: S1 alone binds (the F173 test).
-//
-// Mutation: drop types.IsCanonicalSignature from
-// SignatureEntityVerifiesAtSlot → S4 binds first and S1 is skipped.
-func TestASignatureWithAFurtherMemberDoesNotTakeTheSlot(t *testing.T) {
+// C §3, DRAFT 3's S4: S1's four fields plus one more decode to the same
+// fields, verify, and have another content hash. Only B's key makes the
+// bytes, so it is B's signature and nothing needs to refuse it: it binds,
+// and the read recipe answers yes.
+func TestASignatureWithAFurtherMemberIsTheSignersSignature(t *testing.T) {
 	f := newSlotFixture(t)
 	s1 := f.sig(t, f.honest, "ed25519", nil)
 	raw, err := ecf.Encode(map[string]any{
@@ -213,11 +236,10 @@ func TestASignatureWithAFurtherMemberDoesNotTakeTheSlot(t *testing.T) {
 
 	cs, li := store.NewMemoryContentStore(), store.NewMemoryLocationIndex()
 	ingestOrFail(t, cs, li, f.honest, s4)
-	if got, ok := li.Get(f.slot); ok {
-		t.Fatalf("a signature with a further member took the slot: %s", got)
+	if got, _ := li.Get(f.slot); got != s4.ContentHash {
+		t.Fatalf("pointer holds %s, want S4", got)
 	}
-	ingestOrFail(t, cs, li, f.honest, s1)
-	if got, _ := li.Get(f.slot); got != s1.ContentHash {
-		t.Fatalf("slot holds %s, want S1", got)
+	if !capability.IsSignatureByPeer(s4, cs.Get, string(f.kp.PeerID()), f.target) {
+		t.Fatal("the read recipe answers no for S4")
 	}
 }

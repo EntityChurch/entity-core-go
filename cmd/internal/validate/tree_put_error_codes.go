@@ -6,6 +6,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 
@@ -17,6 +18,16 @@ import (
 // (ENTITY-CORE-PROTOCOL §6.3); §3.3 (line 851) routes their error codes to
 // EXTENSION-TREE Appendix A, and v4.4 finally gives them rows.
 const catTreePutErr = "V7 §3.3 / EXTENSION-TREE Appendix A (v4.4)"
+
+// catTreeRemoveD cites the removal rows post-0.8.3.30 D §4 makes a check set
+// drive (F191): a removal answers for the binding it names.
+const catTreeRemoveD = "V7 §6.3, §3.9 as amended by post-0.8.3.30 D §2 item 2 — a removal of an unbound path the caller may write → 404 not_found, tree unchanged; control: bound → 200 and a get then answers 404; a removal the caller may not write → 403, bound or unbound; a non-zero expected_hash on an unbound path → 409 hash_mismatch"
+
+// catTreePathFirstD cites D DRAFT 2's order (item 2, §4): after admission, put
+// checks the path, then the expected_hash precondition, then the binding, for a
+// write and a removal alike. A caller that may not write P gets no answer that
+// depends on what is bound at P.
+const catTreePathFirstD = "V7 §6.3, §3.9 as amended by post-0.8.3.30 D DRAFT 2 item 2 — put checks the path (§5.4), then expected_hash (§3.9), then the binding, for a write and a removal; a caller that may not write P → 403 whatever expected_hash says and whatever is bound at P"
 
 // runTreePutErrorCodes gates the three `put` error rows EXTENSION-TREE v4.4 added
 // — the rows core-rust flagged as untested (tree_operations was green about a
@@ -44,6 +55,12 @@ func runTreePutErrorCodes(ctx context.Context, client *PeerClient) []CheckResult
 	r.Declare("put_unsupported_content_hash_format_400", catTreePutErr)
 	r.Declare("put_hash_mismatch_400_hash_mismatch", catTreePutErr)
 	r.Declare("put_cas_race_409_hash_mismatch", catTreePutErr)
+	r.Declare("put_remove_unbound_404_not_found", catTreeRemoveD)
+	r.Declare("put_remove_bound_200", catTreeRemoveD)
+	r.Declare("put_remove_unwritable_403", catTreeRemoveD)
+	r.Declare("put_remove_cas_unbound_409", catTreeRemoveD)
+	r.Declare("put_unwritable_zero_hash_403", catTreePathFirstD)
+	r.Declare("put_unwritable_guessed_hash_403", catTreePathFirstD)
 
 	if !client.Connected() {
 		skip := func() CheckOutcome { return SkipCheck("client not connected/handshaked") }
@@ -53,6 +70,12 @@ func runTreePutErrorCodes(ctx context.Context, client *PeerClient) []CheckResult
 		r.Run("put_unsupported_content_hash_format_400", skip)
 		r.Run("put_hash_mismatch_400_hash_mismatch", skip)
 		r.Run("put_cas_race_409_hash_mismatch", skip)
+		r.Run("put_remove_unbound_404_not_found", skip)
+		r.Run("put_remove_bound_200", skip)
+		r.Run("put_remove_unwritable_403", skip)
+		r.Run("put_remove_cas_unbound_409", skip)
+		r.Run("put_unwritable_zero_hash_403", skip)
+		r.Run("put_unwritable_guessed_hash_403", skip)
 		return r.Results()
 	}
 
@@ -235,6 +258,255 @@ func runTreePutErrorCodes(ctx context.Context, client *PeerClient) []CheckResult
 			return FailCheck(fmt.Sprintf("stale expected_hash answered %d/%q, want 409/hash_mismatch (EXTENSION-TREE Appendix A put row 3; V7 §3.6)", status, code))
 		}
 		return PassCheck("stale expected_hash → 409/hash_mismatch")
+	})
+
+	// post-0.8.3.30 D §4 (F191): a removal answers for the binding it names.
+	// The control (a bound path → 200, then 404 on get) runs first, so a 404
+	// on the unbound path is the binding test and not an unreachable handler.
+	removeAt := func(path string, expected *hash.Hash) (uint, string, error) {
+		params, resource, err := tree.CreatePutRequestCAS(path, nil, expected)
+		if err != nil {
+			return 0, "", err
+		}
+		return sendPut(params, resource)
+	}
+	marker := func(tag string) (entity.Entity, error) {
+		data, _ := ecf.Encode(map[string]string{"v": tag})
+		return entity.NewEntity("system/validate/tree-remove-d", cbor.RawMessage(data))
+	}
+	getStatus := func(path string) (uint, error) {
+		params, _ := types.GetRequestData{}.ToEntity()
+		env, _, err := client.SendExecute(ctx, uri, "get", params, &types.ResourceTarget{Targets: []string{path}})
+		if err != nil {
+			return 0, err
+		}
+		status, _, _, err := extractStatusAndCode(env)
+		return status, err
+	}
+	removeBase := base + "/remove-d"
+
+	r.Run("put_remove_bound_200", func() CheckOutcome {
+		path := removeBase + "/bound"
+		ent, err := marker("bound")
+		if err != nil {
+			return FailCheck("build marker: " + err.Error())
+		}
+		if _, err := client.TreePut(ctx, path, ent); err != nil {
+			return FailCheck("bind " + path + ": " + err.Error())
+		}
+		status, code, err := removeAt(path, nil)
+		if err != nil {
+			return FailCheck("removal send/recv: " + err.Error())
+		}
+		if status != 200 {
+			return FailCheck(fmt.Sprintf("removal of a bound path answered %d/%q, want 200 (D §2 item 2)", status, code))
+		}
+		if st, err := getStatus(path); err != nil || st != 404 {
+			return FailCheck(fmt.Sprintf("get after the removal answered %d (%v), want 404: the binding is still there", st, err))
+		}
+		return PassCheck("removal of a bound path → 200, and a get then answers 404")
+	})
+	r.Gate("put_remove_bound_200")
+
+	r.Run("put_remove_unbound_404_not_found", func() CheckOutcome {
+		path := removeBase + "/never-bound"
+		status, code, err := removeAt(path, nil)
+		if err != nil {
+			return FailCheck("removal send/recv: " + err.Error())
+		}
+		if status != 404 || code != "not_found" {
+			return FailCheck(fmt.Sprintf("removal of an unbound path the caller may write answered %d/%q, want 404/not_found (D §2 item 2: §3.3 has no success code for nothing was there)", status, code))
+		}
+		if st, err := getStatus(path); err != nil || st != 404 {
+			return FailCheck(fmt.Sprintf("get after the refused removal answered %d (%v), want 404: the tree changed", st, err))
+		}
+		return PassCheck("removal of an unbound path → 404/not_found, tree unchanged")
+	})
+
+	// A caller that may not write a path: a child cap that writes only under
+	// .../writable/, minted once on first use and shared by the path-first
+	// rows below.
+	var (
+		child, childSig entity.Entity
+		childErr        error
+		childMinted     bool
+	)
+	putAs := func(path string, ent *entity.Entity, expected *hash.Hash) (uint, string, error) {
+		if !childMinted {
+			childMinted = true
+			remote := string(client.RemotePeerID())
+			child, childSig, childErr = buildAttenuatedChildCap(client, types.GrantEntry{
+				Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+				Resources:  types.CapabilityScope{Include: []string{"/" + remote + "/" + removeBase + "/writable/*"}},
+				Operations: types.CapabilityScope{Include: []string{"put", "get"}},
+			})
+		}
+		if childErr != nil {
+			return 0, "", fmt.Errorf("mint the write-scoped child cap: %w", childErr)
+		}
+		params, resource, err := tree.CreatePutRequestCAS(path, ent, expected)
+		if err != nil {
+			return 0, "", err
+		}
+		env, err := buildDelegatedExecute(client, child, childSig, uri, "put", params, resource)
+		if err != nil {
+			return 0, "", err
+		}
+		respEnv, _, err := client.SendRawEnvelope(env)
+		if err != nil {
+			return 0, "", err
+		}
+		st, code, _, err := extractStatusAndCode(respEnv)
+		return st, code, err
+	}
+	// The control for every path-first row: the child cap reaches the handler
+	// and may remove what it covers, so a 403 is the path and not the cap.
+	childReaches := func() (CheckOutcome, bool) {
+		if st, code, err := putAs(removeBase+"/writable/never-bound", nil, nil); err != nil || st != 404 {
+			return FailCheck(fmt.Sprintf("control: a removal the child cap may write, on an unbound path, answered %d/%q (%v), want 404 — the 403 rows are unattributable", st, code, err)), false
+		}
+		return CheckOutcome{}, true
+	}
+	// bindDenied binds a path the child cap may not write, through the
+	// connection cap, and returns the bound entity and its cleanup.
+	bindDenied := func(path, tag string) (entity.Entity, func(), error) {
+		ent, err := marker(tag)
+		if err != nil {
+			return entity.Entity{}, func() {}, err
+		}
+		if _, err := client.TreePut(ctx, path, ent); err != nil {
+			return entity.Entity{}, func() {}, fmt.Errorf("bind %s: %w", path, err)
+		}
+		return ent, func() { _, _ = client.TreeRemove(ctx, path) }, nil
+	}
+	// unchanged reports whether path still binds want after a refused put.
+	unchanged := func(path string, want entity.Entity) (CheckOutcome, bool) {
+		got, _, err := client.TreeGet(ctx, path)
+		if err != nil || got.ContentHash != want.ContentHash {
+			return FailCheck(fmt.Sprintf("a refused put changed the tree at %s (%v)", path, err)), false
+		}
+		return CheckOutcome{}, true
+	}
+	// Both shapes of put, so each order row drives a write and a removal.
+	type putShape struct {
+		name string
+		ent  *entity.Entity
+	}
+
+	// The path check comes before the binding test: a caller that may not
+	// write the path gets 403 whether or not it is bound, and learns nothing
+	// about the tree.
+	r.Run("put_remove_unwritable_403", func() CheckOutcome {
+		if out, ok := childReaches(); !ok {
+			return out
+		}
+		boundDenied := removeBase + "/denied/bound"
+		ent, cleanup, err := bindDenied(boundDenied, "denied")
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		defer cleanup()
+		for _, path := range []string{removeBase + "/denied/never-bound", boundDenied} {
+			st, code, err := putAs(path, nil, nil)
+			if err != nil {
+				return FailCheck("removal send/recv: " + err.Error())
+			}
+			if st != 403 {
+				return FailCheck(fmt.Sprintf("removal at %s by a caller that may not write it answered %d/%q, want 403 bound or not (D §1: the binding test runs after the path check)", path, st, code))
+			}
+		}
+		if out, ok := unchanged(boundDenied, ent); !ok {
+			return out
+		}
+		return PassCheck("removal by a caller that may not write the path → 403, bound and unbound alike; control: unbound and writable → 404")
+	})
+
+	// D DRAFT 2 §4, the row that tells the two orders apart. The zero hash
+	// expects P unbound, so a precondition-first peer answers 409 on a bound P
+	// and has told a caller that may not write P that it is bound.
+	r.Run("put_unwritable_zero_hash_403", func() CheckOutcome {
+		if out, ok := childReaches(); !ok {
+			return out
+		}
+		boundDenied := removeBase + "/denied/zero-bound"
+		bound, cleanup, err := bindDenied(boundDenied, "zero-bound")
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		defer cleanup()
+		write, err := marker("zero-write")
+		if err != nil {
+			return FailCheck("build marker: " + err.Error())
+		}
+		zero := hash.Hash{}
+		for _, path := range []string{boundDenied, removeBase + "/denied/zero-never-bound"} {
+			for _, op := range []putShape{{"write", &write}, {"removal", nil}} {
+				st, code, err := putAs(path, op.ent, &zero)
+				if err != nil {
+					return FailCheck(op.name + " send/recv: " + err.Error())
+				}
+				if st != 403 {
+					return FailCheck(fmt.Sprintf("a %s at %s with the zero expected_hash, by a caller that may not write it, answered %d/%q, want 403 (D DRAFT 2 item 2: the path check runs before the precondition; a 409 on the bound path tells the caller it is bound)", op.name, path, st, code))
+				}
+			}
+		}
+		if out, ok := unchanged(boundDenied, bound); !ok {
+			return out
+		}
+		return PassCheck("write and removal with the zero expected_hash, by a caller that may not write P → 403, P bound and unbound alike")
+	})
+
+	// D DRAFT 2 §4: on a bound P, the right hash and a wrong one both answer
+	// 403, so the caller cannot confirm a guess at what is bound there.
+	r.Run("put_unwritable_guessed_hash_403", func() CheckOutcome {
+		if out, ok := childReaches(); !ok {
+			return out
+		}
+		boundDenied := removeBase + "/denied/guessed-bound"
+		bound, cleanup, err := bindDenied(boundDenied, "guessed-bound")
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		defer cleanup()
+		other, err := marker("guessed-other")
+		if err != nil {
+			return FailCheck("build marker: " + err.Error())
+		}
+		for _, guess := range []struct {
+			name string
+			h    hash.Hash
+		}{{"the bound entity's hash", bound.ContentHash}, {"a different hash", other.ContentHash}} {
+			for _, op := range []putShape{{"write", &other}, {"removal", nil}} {
+				h := guess.h
+				st, code, err := putAs(boundDenied, op.ent, &h)
+				if err != nil {
+					return FailCheck(op.name + " send/recv: " + err.Error())
+				}
+				if st != 403 {
+					return FailCheck(fmt.Sprintf("a %s on a bound path with %s in expected_hash, by a caller that may not write it, answered %d/%q, want 403 (D DRAFT 2 §1: an answer that varies with the guess confirms it)", op.name, guess.name, st, code))
+				}
+			}
+		}
+		if out, ok := unchanged(boundDenied, bound); !ok {
+			return out
+		}
+		return PassCheck("write and removal on a bound P with the right or a wrong expected_hash, by a caller that may not write P → 403 both times")
+	})
+
+	r.Run("put_remove_cas_unbound_409", func() CheckOutcome {
+		ent, err := marker("cas")
+		if err != nil {
+			return FailCheck("build marker: " + err.Error())
+		}
+		expected := ent.ContentHash
+		status, code, err := removeAt(removeBase+"/cas-never-bound", &expected)
+		if err != nil {
+			return FailCheck("removal send/recv: " + err.Error())
+		}
+		if status != 409 || code != "hash_mismatch" {
+			return FailCheck(fmt.Sprintf("removal with a non-zero expected_hash on an unbound path answered %d/%q, want 409/hash_mismatch (D §2 item 2: the precondition is checked before the binding test; §3.9)", status, code))
+		}
+		return PassCheck("removal with a non-zero expected_hash on an unbound path → 409/hash_mismatch")
 	})
 
 	return r.Results()

@@ -39,6 +39,26 @@ func IsAttestationLive(
 	att types.AttestationData,
 	asOf uint64,
 ) bool {
+	return IsAttestationLiveWith(cs, li, ix, attHash, att, asOf, Policy{})
+}
+
+// IsAttestationLiveWith is IsAttestationLive under a consumer's Policy
+// (companion DRAFT 3 item 15). A successor or a revocation counts toward
+// liveness only if it is admissible; a successor also only if it is the
+// statement of the party entitled to supersede, and a self-revocation only
+// if it is verified as att's attesting party's. The case it closes: an
+// unsigned entity naming `supersedes: X` killed X, and an unsigned
+// self-revocation of a successor killed it — which, through predecessor
+// revival, brought the rotated-away predecessor and its key back to life.
+func IsAttestationLiveWith(
+	cs store.ContentStore,
+	li store.LocationIndex,
+	ix *Index,
+	attHash hash.Hash,
+	att types.AttestationData,
+	asOf uint64,
+	p Policy,
+) bool {
 	now := asOf
 	if now == 0 {
 		now = uint64(time.Now().UnixMilli())
@@ -46,23 +66,24 @@ func IsAttestationLive(
 	if !shallowEffective(att, now) {
 		return false
 	}
-	// Transitive supersession: dead iff any descendant is itself
-	// effectively live (full predicate, not just shallowEffective). Walks
-	// forward through the entire supersedes graph reachable from this hash.
-	if hasEffectivelyLiveDescendant(cs, li, ix, attHash, now) {
+	self := AttestationRef{Hash: attHash, Data: att}
+	// Transitive supersession: dead iff a descendant reached through
+	// successors that count is itself effectively live.
+	if hasEffectivelyLiveDescendant(cs, li, ix, self, now, p) {
 		return false
 	}
-	// Self-revocation: dead iff att.Attesting issued a still-live
-	// revocation targeting this attestation.
+	// Self-revocation: dead iff a still-live revocation of it counts as
+	// att.Attesting's own.
 	for _, revHash := range FindRevocationsFor(ix, attHash) {
 		rev, err := loadAttestation(cs, revHash)
 		if err != nil {
 			continue
 		}
-		if rev.Attesting != att.Attesting {
+		revRef := AttestationRef{Hash: revHash, Data: rev}
+		if !p.selfRevokes(cs, li, ix, self, revRef) {
 			continue
 		}
-		if IsAttestationLive(cs, li, ix, revHash, rev, now) {
+		if IsAttestationLiveWith(cs, li, ix, revHash, rev, now, p) {
 			return false
 		}
 	}
@@ -98,13 +119,14 @@ func hasEffectivelyLiveDescendant(
 	cs store.ContentStore,
 	li store.LocationIndex,
 	ix *Index,
-	root hash.Hash,
+	root AttestationRef,
 	now uint64,
+	p Policy,
 ) bool {
 	visited := make(map[hash.Hash]struct{})
-	var walk func(h hash.Hash) bool
-	walk = func(h hash.Hash) bool {
-		for _, succHash := range ix.FindBySupersedes(h) {
+	var walk func(cur AttestationRef) bool
+	walk = func(cur AttestationRef) bool {
+		for _, succHash := range ix.FindBySupersedes(cur.Hash) {
 			if _, seen := visited[succHash]; seen {
 				continue
 			}
@@ -113,13 +135,19 @@ func hasEffectivelyLiveDescendant(
 			if err != nil {
 				continue
 			}
-			if IsAttestationLive(cs, li, ix, succHash, succ, now) {
+			succRef := AttestationRef{Hash: succHash, Data: succ}
+			// A successor that does not count supersedes nothing, and
+			// neither do its descendants through it.
+			if !p.supersedes(cs, li, ix, cur, succRef) {
+				continue
+			}
+			if IsAttestationLiveWith(cs, li, ix, succHash, succ, now, p) {
 				return true
 			}
 			// succ is dead — descend into its forward chain in case any
 			// further descendant is effectively live (the rescuing-grandchild
 			// case the spec's literal pseudocode mishandles).
-			if walk(succHash) {
+			if walk(succRef) {
 				return true
 			}
 		}

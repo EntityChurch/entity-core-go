@@ -39,78 +39,29 @@ func SignatureSlot(path, localPeerID string) (signerPeerID string, target hash.H
 	return signer, h, true
 }
 
-// SignatureVerifiesAtSlot is SignatureEntityVerifiesAtSlot for the entity
-// sigHash, with the entity and its signer read from cs. Core rev 3 S-10: this
-// is the test a signature passes before it is bound at its invariant pointer,
-// at every binding site, and the test an occupant is judged by.
-func SignatureVerifiesAtSlot(cs store.ContentStore, sigHash hash.Hash, signerPeerID string, target hash.Hash) bool {
-	if cs == nil {
-		return false
-	}
-	ent, ok := cs.Get(sigHash)
-	if !ok {
-		return false
-	}
-	return SignatureEntityVerifiesAtSlot(ent, cs.Get, signerPeerID, target)
-}
-
-// SignatureEntityVerifiesAtSlot is §3.5's signature_verifies_at_slot
-// (PROPOSAL-POST-0.8.3.30-A, F173/F174/F175): whether sig may occupy
-// /{signerPeerID}/system/signature/{hex(target)}. Every field §7.3 does not
-// sign is fixed by the slot — signer is the identity entity of a key deriving
-// signerPeerID, algorithm is that key's key_type, the signature entity is
-// those four fields and nothing more — and the signature verifies strictly.
-// A party without the key cannot build one that passes; the keyholder can
-// make more than one, since verification cannot see the nonce (keystone
-// -22-a §0 item 3). resolve reads the signer's system/peer (the store, or
-// the store then a key-bound included map).
-func SignatureEntityVerifiesAtSlot(sig entity.Entity, resolve func(hash.Hash) (entity.Entity, bool), signerPeerID string, target hash.Hash) bool {
-	if sig.Type != types.TypeSignature || resolve == nil {
-		return false
-	}
-	sd, err := types.SignatureDataFromEntity(sig)
-	if err != nil || sd.Target != target || !types.IsCanonicalSignature(sig, sd) {
-		return false
-	}
-	signerEnt, ok := resolve(sd.Signer)
-	if !ok || signerEnt.Type != types.TypePeer || signerEnt.ContentHash != sd.Signer {
-		return false
-	}
-	id, err := types.PeerDataFromEntity(signerEnt)
-	if err != nil || !types.IsFloorIdentity(signerEnt, id) { // F173
-		return false
-	}
-	kt, ok := id.KeyTypeByte()
-	if !ok {
-		return false
-	}
-	pid, err := crypto.PeerIDFromPublicKey(id.PublicKey, kt)
-	if err != nil || string(pid) != signerPeerID {
-		return false
-	}
-	if sd.Algorithm != id.KeyType { // F174: absent is not the key_type either
-		return false
-	}
-	return crypto.Verify(kt, id.PublicKey, sd.Target.Bytes(), sd.Signature) // F175: strict
-}
-
 // IsSignatureBy is §3.5's read recipe for "did signer sign target", applied
-// to an entity a reader found: sig is a system/signature whose target is
-// target and whose signer is signerIdentity's hash, signerIdentity is the
-// identity entity of its own (public_key, key_type), and the signature
-// verifies under that key, dispatched on key_type (§7.3). False means the
-// signature was not found in sig — never that signer did not sign target.
+// to an entity a reader found: sig is a system/signature whose `signature`
+// bytes verify over target under signerIdentity's key, dispatched on its
+// key_type (§7.3), and signerIdentity is the identity entity of its own
+// (public_key, key_type). False means the signature was not found in sig —
+// never that signer did not sign target.
 //
-// A reader runs it on whatever it read at a pointer. It does not lean on the
-// write side having refused a non-verifying entity there:
-// PROPOSAL-POST-0.8.3.30-C removes that refusal, and a reader that trusted it
-// would hand out whatever a covered write had put there.
+// The fields locate; the math judges (post-0.8.3.30 C DRAFT 7 items 2, 2a).
+// No field of sig is compared, its type included (F189): `type`, `target` and
+// `signer` are outside the signed bytes, so a comparison against them could
+// only refuse a genuine signature (F173's relabel) and never admit a false
+// one. An entity with no `signature` bytes is not a signature found here. The
+// key is the expected signer's — signerIdentity, which the caller names —
+// never one sig names. Verification is strict (§7.3 item 7).
+//
+// This is the pointer's test. In `included` a candidate is first LOCATED by
+// its type, `target` and `signer` (item 2, F188), and only then judged here.
 func IsSignatureBy(sig, signerIdentity entity.Entity, target hash.Hash) bool {
-	if sig.Type != types.TypeSignature || signerIdentity.Type != types.TypePeer {
+	if signerIdentity.Type != types.TypePeer {
 		return false
 	}
 	sd, err := types.SignatureDataFromEntity(sig)
-	if err != nil || sd.Target != target || sd.Signer != signerIdentity.ContentHash {
+	if err != nil {
 		return false
 	}
 	id, err := types.PeerDataFromEntity(signerIdentity)
@@ -124,15 +75,23 @@ func IsSignatureBy(sig, signerIdentity entity.Entity, target hash.Hash) bool {
 	return crypto.Verify(kt, id.PublicKey, target.Bytes(), sd.Signature)
 }
 
-// IsSignatureByPeer is IsSignatureBy for a reader that knows the signer by
-// peer_id: sig's signer is resolved through resolve and must derive
-// signerPeerID from its (public_key, key_type).
+// IsSignatureByPeer is IsSignatureBy for a reader that knows the expected
+// signer by peer_id: sig's bytes verify over target under the key of the
+// identity whose (public_key, key_type) derives signerPeerID.
+//
+// The key comes from signerPeerID itself when it is identity-form. Otherwise
+// sig's `signer` field is used only to LOCATE a candidate identity through
+// resolve, and the candidate counts only if it derives signerPeerID — the
+// field finds a key, it never decides whose signature sig is.
 func IsSignatureByPeer(sig entity.Entity, resolve func(hash.Hash) (entity.Entity, bool), signerPeerID string, target hash.Hash) bool {
-	if sig.Type != types.TypeSignature || resolve == nil {
-		return false
-	}
 	sd, err := types.SignatureDataFromEntity(sig)
 	if err != nil {
+		return false
+	}
+	if pub, kt, ok := crypto.DerivePeerFromPeerID(crypto.PeerID(signerPeerID)); ok {
+		return crypto.Verify(kt, pub, target.Bytes(), sd.Signature)
+	}
+	if resolve == nil {
 		return false
 	}
 	signerEnt, ok := resolve(sd.Signer)

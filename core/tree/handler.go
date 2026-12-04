@@ -544,15 +544,6 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 	}
 	cascadeResult, err := hctx.TreeSet(path, storedHash, "put")
 	if err != nil {
-		// Core rev 3 S-10: the tree refuses, for every caller, a binding at a
-		// signature slot of anything but a signature that verifies for that
-		// slot's signer and target. post-0.8.3.29 DRAFT 2
-		// D-17: every such refusal is 400 signature_path_conflict, and the
-		// write lands nowhere — never relocated to the slot it could bind at.
-		// 403 permission_denied is §3.3's for the handler's own grant only.
-		if errors.Is(err, handler.ErrSignatureUnverified) {
-			return handler.NewErrorResponse(400, "signature_path_conflict", err.Error())
-		}
 		return nil, fmt.Errorf("tree put: bind %q: %w", path, err)
 	}
 

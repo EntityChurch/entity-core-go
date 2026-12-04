@@ -127,9 +127,9 @@ func (d *Dispatcher) mintDeliverToken(targetPeerID crypto.PeerID, deliverTo *typ
 	}
 
 	sigEnt, err = types.SignatureData{
-		Target:    capEnt.ContentHash,
-		Signer:    localIdentity.ContentHash,
-		Algorithm: crypto.KeyTypeString(d.LocalKeypair.KeyType),
+		Target: capEnt.ContentHash,
+		Signer: localIdentity.ContentHash,
+
 		Signature: d.LocalKeypair.Sign(capEnt.ContentHash.Bytes()),
 	}.ToEntity()
 	if err != nil {

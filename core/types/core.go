@@ -170,6 +170,11 @@ func RegisterCoreTypes(r *TypeRegistry) {
 	r.OverrideField(TypePeerStatus, "peer_id", FieldSpec{TypeRef: "system/peer-id"})
 	r.OverrideField(TypePeerStatus, "connection", FieldSpec{TypeRef: "system/tree/path", Optional: true})
 	r.ReflectType("system/signature", reflect.TypeOf(SignatureData{}))
+	// Signature handler (core §6.2, C DRAFT 7 item 3c). Both depend on
+	// system/signature and system/peer above. identity is required (C DRAFT 5).
+	r.ReflectType(TypeSignatureKeepRequest, reflect.TypeOf(SignatureKeepRequestData{}))
+	r.OverrideField(TypeSignatureKeepRequest, "identity", FieldSpec{TypeRef: "system/peer"})
+	r.ReflectType(TypeSignatureKeepResult, reflect.TypeOf(SignatureKeepResultData{}))
 	// PROPOSAL-PEER-MANIFEST-STATIC-HANDSHAKE §4 — standalone signed-root
 	// pointer (NORMATIVE-LOCKED). Layer above system/peer; signature
 	// carriage via invariant-pointer at system/signature/{published_root_hash_hex}.

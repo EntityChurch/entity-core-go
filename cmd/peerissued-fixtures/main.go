@@ -582,9 +582,9 @@ func buildBindingPair(signer crypto.Keypair, body types.BindingData) (entity.Ent
 		return entity.Entity{}, entity.Entity{}, fmt.Errorf("signer identity: %w", err)
 	}
 	sigData := types.SignatureData{
-		Target:    bindEnt.ContentHash,
-		Signer:    signerEnt.ContentHash,
-		Algorithm: crypto.KeyTypeString(signer.KeyType),
+		Target: bindEnt.ContentHash,
+		Signer: signerEnt.ContentHash,
+
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()
@@ -610,9 +610,9 @@ func buildRevocationPair(signer crypto.Keypair, bindingHash hash.Hash, revokedAt
 		return entity.Entity{}, entity.Entity{}, fmt.Errorf("signer identity: %w", err)
 	}
 	sigData := types.SignatureData{
-		Target:    revEnt.ContentHash,
-		Signer:    signerEnt.ContentHash,
-		Algorithm: crypto.KeyTypeString(signer.KeyType),
+		Target: revEnt.ContentHash,
+		Signer: signerEnt.ContentHash,
+
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()

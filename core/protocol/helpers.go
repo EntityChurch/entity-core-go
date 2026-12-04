@@ -144,9 +144,9 @@ func CreateAuthenticatedExecute(
 
 	sig := kp.Sign(execEntity.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    execEntity.ContentHash,
-		Signer:    identityEntity.ContentHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
+		Target: execEntity.ContentHash,
+		Signer: identityEntity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEntity, err := sigData.ToEntity()

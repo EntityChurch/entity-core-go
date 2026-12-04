@@ -3,6 +3,7 @@ package attestation
 import (
 	"fmt"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -10,13 +11,22 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// FindSignatureBySigner returns the signature entity at the V7 invariant
-// pointer path /{signer_peer_id}/system/signature/{target_hex}, or false
-// if not bound. Signer is the content_hash of a system/peer entity;
-// the peer_id is recovered from that entity. Per EXTENSION-ATTESTATION
-// v1.1 §4.0 (SI-4: pseudocode + behavior inlined into the substrate spec).
+// FindSignatureBySigner returns signer's signature over target, looked up at
+// the V7 invariant pointer /{signer_peer_id}/system/signature/{target_hex}
+// (EXTENSION-ATTESTATION §4.0). Signer is the content_hash of a system/peer
+// entity; the peer_id is recovered from that entity.
 //
-// Returns null when no signature is bound at the path.
+// What is at the pointer is returned only when it passes core §3.5's read
+// recipe (capability.IsSignatureBy): its bytes verify over target under
+// signer's key, dispatched from key_type. No field of the entity is compared,
+// its type included (post-0.8.3.30 C DRAFT 7 item 2). Anything else there is
+// "not found here" and the result is false (PROPOSAL-A-READER-THAT-DOES-NOT-
+// FIND-A-SIGNATURE-ASKS-FOR-IT item 1, F178): P's genuine signature over X,
+// put at P's pointer for T, is not P's signature over T. Inside a request the
+// pointer reads through the request overlay, which holds the signatures
+// `included` carries that are located by their type, target and signer and
+// verify, so a carried signature is found before a stored one; a carried
+// relabel is not located (F188).
 func FindSignatureBySigner(
 	cs store.ContentStore,
 	li store.LocationIndex,
@@ -24,7 +34,7 @@ func FindSignatureBySigner(
 	signer hash.Hash,
 ) (entity.Entity, bool) {
 	idEnt, ok := cs.Get(signer)
-	if !ok || idEnt.Type != types.TypePeer {
+	if !ok || idEnt.Type != types.TypePeer || idEnt.ContentHash != signer {
 		return entity.Entity{}, false
 	}
 	idData, err := types.PeerDataFromEntity(idEnt)
@@ -41,13 +51,12 @@ func FindSignatureBySigner(
 	if err != nil {
 		return entity.Entity{}, false
 	}
-	path := types.InvariantSignaturePath(string(pid), target)
-	sigHash, ok := li.Get(path)
+	sigHash, ok := li.Get(types.InvariantSignaturePath(string(pid), target))
 	if !ok {
 		return entity.Entity{}, false
 	}
 	sigEnt, ok := cs.Get(sigHash)
-	if !ok || sigEnt.Type != types.TypeSignature {
+	if !ok || !capability.IsSignatureBy(sigEnt, idEnt, target) {
 		return entity.Entity{}, false
 	}
 	return sigEnt, true
@@ -72,44 +81,20 @@ func VerifyAttestationSignature(
 	return VerifySpecificSigner(cs, li, attHash, att.Attesting)
 }
 
-// VerifySpecificSigner verifies that attHash has a valid signature from
+// VerifySpecificSigner verifies that target has a valid signature from
 // expectedSigner specifically. Per §4.2: used by consumers for multi-sig
 // topologies (dual-sig, etc.) without baking multi-sig semantics into the
 // primitive. K-of-N callers (ext/quorum.VerifyKOfNSignatures) iterate the
-// signer set and call this per constituent.
+// signer set and call this per constituent. The verification is
+// FindSignatureBySigner's read recipe.
 func VerifySpecificSigner(
 	cs store.ContentStore,
 	li store.LocationIndex,
 	target hash.Hash,
 	expectedSigner hash.Hash,
 ) bool {
-	sigEnt, ok := FindSignatureBySigner(cs, li, target, expectedSigner)
-	if !ok {
-		return false
-	}
-	sig, err := types.SignatureDataFromEntity(sigEnt)
-	if err != nil {
-		return false
-	}
-	if sig.Target != target || sig.Signer != expectedSigner {
-		return false
-	}
-	idEnt, ok := cs.Get(expectedSigner)
-	if !ok || idEnt.Type != types.TypePeer {
-		return false
-	}
-	idData, err := types.PeerDataFromEntity(idEnt)
-	if err != nil {
-		return false
-	}
-	ktByte, ktOK := idData.KeyTypeByte()
-	if !ktOK {
-		return false
-	}
-	if sig.Algorithm != "" && sig.Algorithm != idData.KeyType {
-		return false
-	}
-	return crypto.Verify(ktByte, idData.PublicKey, target.Bytes(), sig.Signature)
+	_, ok := FindSignatureBySigner(cs, li, target, expectedSigner)
+	return ok
 }
 
 // loadAttestation fetches a system/attestation entity by hash from the

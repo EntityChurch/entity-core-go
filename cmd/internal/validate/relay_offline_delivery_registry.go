@@ -179,9 +179,9 @@ func runRelayOfflineDeliveryRegistry(ctx context.Context, clients []*PeerClient,
 
 		// Forge at the registry layer (R itself is compromised, in spirit):
 		// the forged decl at the canonical path, and a stranger's VALID
-		// signature over it. Under S-10 that signature is refused at the
-		// destination's slot and binds only at the stranger's own, where a
-		// resolver reading the destination's slot must not find it.
+		// signature over it at the destination's pointer, where the resolver
+		// reads it. Under post-0.8.3.30 C the tree binds it, and the resolver
+		// must find its signer is not the destination and fail closed.
 		declPath := types.InboxRelayStoragePath(destForged)
 		if _, err := regClient.TreePut(ctx, declPath, declEnt); err != nil {
 			return FailCheck(fmt.Sprintf("publish forged decl on R/%s: %v", declPath, err))

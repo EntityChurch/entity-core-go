@@ -86,7 +86,7 @@ func TestManagedPeerName(t *testing.T) {
 		{[]string{"/home/u/.entity/bin/c262045f0347/entity-peer", "-addr", "127.0.0.1:0", "-ready-file", "/tmp/entity-peer-vcmpb-c2400470-1792103956027299761.ready"}, "vcmpb-c2400470", true},
 		{[]string{"/home/u/.entity/bin/entity-peer", "-ready-file", "/tmp/entity-peer-bpb-pre1-17921.ready"}, "bpb-pre1", true},
 		{[]string{"/tmp/entity-peer-go", "-addr", "127.0.0.1:19805", "-open-access"}, "", false}, // started by hand
-		{[]string{"/home/u/.entity/bin/entity-peer", "-addr", "127.0.0.1:9404"}, "", false},     // no ready file
+		{[]string{"/home/u/.entity/bin/entity-peer", "-addr", "127.0.0.1:9404"}, "", false},      // no ready file
 		{[]string{"/usr/bin/vim", "-ready-file", "/tmp/entity-peer-x-1.ready"}, "", false},
 	}
 	for _, c := range cases {

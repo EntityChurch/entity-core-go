@@ -82,10 +82,8 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 		return handler.NewErrorResponse(403, "embedded_cap_unauthorized",
 			"subscriber identity not in deliver_token authority chain")
 	}
-	// Chain persistence is handled by the existing "store any other included
-	// entities" loop later in this function (line below "Store the delivery
-	// token entity"), which writes every envelope-included entity. The
-	// returned chain isn't needed separately here.
+	// The chain is kept below, once the subscription is accepted
+	// (KeepCapability).
 
 	// Resolve events (default to all three).
 	events := subReq.Events
@@ -184,21 +182,32 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 		return nil, fmt.Errorf("create subscription entity: %w", err)
 	}
 
+	// Keep the delivery token with its chain before the subscription is
+	// bound: delivery presents it long after this request, which carries
+	// nothing then (companion DRAFT 4 item 20), and the binding is what makes
+	// the subscription deliverable (companion DRAFT 9 item 6). Every link, the
+	// identities they name, and each link's granter signatures, through keep,
+	// under this subscription's generation; a bind that fails ends it.
+	subPath := "system/subscription/" + subscriptionID
+	retention, err := hctx.BeginBoundRetention(subPath, handler.DeliveryAuthority(deliverTokenEntity.ContentHash))
+	if err != nil {
+		return handler.NewErrorResponse(500, "storage_error", err.Error())
+	}
+	defer retention.Abandon()
+	if err := hctx.KeepCapability(deliverTokenEntity, retention.Effect()); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "keep deliver_token chain: "+err.Error())
+	}
+
 	// Store subscription entity in tree.
 	subHash, err := hctx.Store.Put(subEntity)
 	if err != nil {
 		return nil, fmt.Errorf("store subscription: %w", err)
 	}
-	if _, err := hctx.TreeSet("system/subscription/"+subscriptionID, subHash, "subscribe"); err != nil {
+	if _, err := hctx.TreeSet(subPath, subHash, "subscribe"); err != nil {
 		return nil, fmt.Errorf("bind subscription %s: %w", subscriptionID, err)
 	}
-
-	// Store the delivery token entity.
-	hctx.Store.Put(deliverTokenEntity)
-
-	// Store any other included entities (delegation chain).
-	for _, ent := range hctx.Included {
-		hctx.Store.Put(ent)
+	if err := retention.Bound(); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "release a replaced subscription's chain: "+err.Error())
 	}
 
 	// Register in engine.
@@ -250,6 +259,21 @@ func (e *Engine) handleRenewal(hctx *handler.HandlerContext, existingID string, 
 	// value unconditionally.
 	subData.IncludePayload = subReq.IncludePayload
 
+	// Keep the new delivery token's chain before the renewal is bound, under
+	// the generation that names it. Once the renewal commits, the token it
+	// replaced is no longer bound and its generation ends (companion DRAFT 9
+	// item 6: a renewal that replaces a token ends its retention), while a
+	// link both chains hold stays held. If the renewal fails, the bound
+	// subscription keeps the chain it had.
+	retention, err := hctx.BeginBoundRetention(subPath, handler.DeliveryAuthority(deliverTokenEntity.ContentHash))
+	if err != nil {
+		return handler.NewErrorResponse(500, "storage_error", err.Error())
+	}
+	defer retention.Abandon()
+	if err := hctx.KeepCapability(deliverTokenEntity, retention.Effect()); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "keep deliver_token chain: "+err.Error())
+	}
+
 	// Re-store updated subscription.
 	newEntity, err := subData.ToEntity()
 	if err != nil {
@@ -262,9 +286,9 @@ func (e *Engine) handleRenewal(hctx *handler.HandlerContext, existingID string, 
 	if _, err := hctx.TreeSet(subPath, newHash, "subscribe"); err != nil {
 		return nil, fmt.Errorf("bind updated subscription %s: %w", subPath, err)
 	}
-
-	// Store new delivery token.
-	hctx.Store.Put(deliverTokenEntity)
+	if err := retention.Bound(); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "release the replaced token's chain: "+err.Error())
+	}
 
 	// Update engine's in-memory state.
 	e.mu.Lock()
@@ -324,6 +348,15 @@ func (e *Engine) HandleUnsubscribe(ctx context.Context, req *handler.Request) (*
 
 	// Remove from tree.
 	hctx.TreeRemove(subPath, "unsubscribe")
+	// The subscription's authority ends, and its retention of the delivery
+	// token's chain with it (companion DRAFT 8 item 20): every generation,
+	// and the pre-generation effect a store written before DRAFT 9 holds.
+	if err := hctx.ReleaseBound(subPath); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "release the subscription's chain: "+err.Error())
+	}
+	if err := hctx.ReleaseEffect(subscriptionEffect(cancelReq.SubscriptionID)); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "release the subscription's chain: "+err.Error())
+	}
 
 	// Remove from engine index.
 	e.Remove(cancelReq.SubscriptionID)

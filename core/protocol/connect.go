@@ -965,7 +965,13 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 				if grantsMatch && live && formatMatches && notRevoked {
 					sigPath := types.InvariantSignaturePath(string(h.localPeerID), mintedCap.ContentHash)
 					if sigHash, sigOK := req.Context.LocationIndex.Get(sigPath); sigOK {
-						if sigEnt, sigStoreOK := req.Context.Store.Get(sigHash); sigStoreOK {
+						// The entity at our own pointer is handed out only when it
+						// is our signature over the cached token (§3.5's read
+						// recipe): the pointer is a path like any other, and a
+						// covered write may have put anything there (post-0.8.3.30
+						// C; keystone G-K38-2). Anything else mints fresh.
+						if sigEnt, sigStoreOK := req.Context.Store.Get(sigHash); sigStoreOK &&
+							capability.IsSignatureBy(sigEnt, h.localIdentity, mintedCap.ContentHash) {
 							capEntity = mintedCap
 							capSigEntity = sigEnt
 							// No re-derivation: under §4.5a item 1a the identity
@@ -1030,9 +1036,9 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 		// hashed under the connection's active format (v7.69 §4.5a).
 		capSig := h.localKeypair.Sign(capEntity.ContentHash.Bytes())
 		capSigData := types.SignatureData{
-			Target:    capEntity.ContentHash,
-			Signer:    localIdEntityForConn.ContentHash,
-			Algorithm: crypto.KeyTypeString(h.localKeypair.KeyType),
+			Target: capEntity.ContentHash,
+			Signer: localIdEntityForConn.ContentHash,
+
 			Signature: capSig,
 		}
 		capSigRaw, csErr := ecf.Encode(capSigData)
@@ -1285,9 +1291,9 @@ func CreateAuthenticateExecuteFormat(kp crypto.Keypair, theirNonce []byte, activ
 	// connection's active format (v7.69 §4.5a).
 	sig := kp.Sign(authenticateEntity.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    authenticateEntity.ContentHash,
-		Signer:    identity.ContentHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
+		Target: authenticateEntity.ContentHash,
+		Signer: identity.ContentHash,
+
 		Signature: sig,
 	}
 	sigRaw, err := ecf.Encode(sigData)

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
-	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -136,9 +135,9 @@ func (h *Handler) mintDeliverToken(deliverURI string) (entity.Entity, entity.Ent
 	kp := p.Keypair()
 	sig := kp.Sign(tokenEnt.ContentHash.Bytes())
 	sigData := types.SignatureData{
-		Target:    tokenEnt.ContentHash,
-		Signer:    identity.ContentHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
+		Target: tokenEnt.ContentHash,
+		Signer: identity.ContentHash,
+
 		Signature: sig,
 	}
 	sigEnt, err := sigData.ToEntity()

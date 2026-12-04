@@ -82,9 +82,9 @@ func MintReattenuated(
 
 	sig := signer.Sign(capEnt.ContentHash.Bytes())
 	sigEnt, err = types.SignatureData{
-		Target:    capEnt.ContentHash,
-		Signer:    signerIdentity.ContentHash,
-		Algorithm: crypto.KeyTypeString(signer.KeyType),
+		Target: capEnt.ContentHash,
+		Signer: signerIdentity.ContentHash,
+
 		Signature: sig,
 	}.ToEntity()
 	if err != nil {

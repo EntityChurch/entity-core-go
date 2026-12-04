@@ -12,12 +12,15 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// IngestEnvelopeSignatures is §6.5's ingestion for an envelope this peer
+// IngestEnvelopeSignatures is §6.5's third bullet for an envelope this peer
 // SOLICITED — the connect response, an EXECUTE_RESPONSE (notably
 // request/delegate's), a notification on its own subscription: what it keeps
-// is its own decision as the caller (core rev 9 S-10). An inbound EXECUTE does
-// not come here; its signatures are request-scoped (PlanEnvelopeSignatures),
-// and bound only with an entity an operation binds.
+// is its own decision as the caller. This is how the holder of a capability
+// keeps its links' signatures while it holds it (§6.5, who keeps a signature;
+// post-0.8.3.30 C DRAFT 2 items 3a, 3b). An inbound EXECUTE does not come
+// here: its signatures are request-scoped (PlanEnvelopeSignatures) and
+// persisted nowhere, unless an operation keeps one as its own effect
+// (HandlerContext.KeepCarriedSignature).
 //
 // ingestEnvelopeSignatures persists `system/signature` entities from an
 // envelope's `included` map into the content store and binds them at
@@ -40,13 +43,10 @@ import (
 //  2. Persist each `system/signature` entity.
 //  3. Bind at /{signer_peer_id}/system/signature/{target_hash_hex}.
 //
-// Conflict policy (§6.5, scoped to ingestion by post-0.8.3.29 DRAFT 3, F167):
-// the invariant pointer path is content-addressed by target_hash; identical
-// signature entities at the same path produce no-ops. A slot already holding a
-// different signature that verifies keeps it — a verified binding is never
-// displaced (§3.5) — and the carried one is skipped, never refused and never
-// relocated. A write that NAMES a signature slot is §3.5's rule and answers
-// 400 signature_path_conflict at tree:put; ingestion never does.
+// Only a signature that passes §3.5's read recipe is bound, and identical
+// signature entities at the same path produce no-ops. Nothing is permanent at
+// a pointer (post-0.8.3.30 C): a verifying signature is bound whatever the
+// pointer held, and nothing reads a difference between two that verify.
 //
 // Returns nil on success or a wrapped error describing the first persist
 // failure.
@@ -90,7 +90,7 @@ func IngestEnvelopeSignatures(
 }
 
 // PlannedSignature is one verified signature from an envelope's `included`
-// whose invariant-pointer slot does not yet hold it: where it binds, the
+// whose invariant pointer does not yet hold it: where it binds, the
 // signature, and its signer's system/peer.
 type PlannedSignature struct {
 	Path      string
@@ -98,16 +98,13 @@ type PlannedSignature struct {
 	Signer    entity.Entity
 }
 
-// PlanEnvelopeSignatures is §6.5's ingestion with no write: every
-// `system/signature` in `included`, other than the envelope's own (0.8.3.18),
-// that verifies against its signer's key (H-11, S-10: verify before bind) and
-// whose slot does not already hold it. A slot holding a different signature
-// that verifies keeps it, and the carried one is skipped — ingestion refuses
-// nothing (post-0.8.3.29 DRAFT 3, F167); one holding a signature that does not
-// verify is reclaimed. What happens next: an envelope this peer
-// solicited binds the plan (BindPlannedSignatures); an inbound EXECUTE makes
-// it visible for the request alone (addPlannedSignatures), because carrying
-// persists nothing — an operation binds what it binds (core rev 9 S-10).
+// PlanEnvelopeSignatures is every `system/signature` in `included`, other
+// than the envelope's own (0.8.3.18), that passes §3.5's read recipe for its
+// own signer and target (H-11: verify before bind), and whose pointer does not
+// already hold it. It refuses nothing. What happens next: an envelope this
+// peer solicited binds the plan (BindPlannedSignatures); an inbound EXECUTE
+// makes it visible for the request alone (addPlannedSignatures), because
+// carrying persists nothing (post-0.8.3.30 C DRAFT 2 item 3).
 //
 // A signer's system/peer resolves from the store, then from `included`.
 func PlanEnvelopeSignatures(
@@ -162,36 +159,21 @@ func PlanEnvelopeSignatures(
 		if err != nil {
 			continue
 		}
-		// H-11 (go ROUTING-2026-10-06-d §3.2): verify BEFORE binding. An
-		// unverified signature bound first-writer-wins squats the signer's slot:
-		// the genuine one then hits signature_path_conflict and every later read
-		// of that signer's signature on that target fails — suppression, and
-		// revival of a signed revocation once only signed statements count.
-		// The test is §3.5's signature_verifies_at_slot, the one TreeSet makes
-		// (PROPOSAL-POST-0.8.3.30-A): a relabel — the signer's key under a
-		// non-identity system/peer (F173), or an algorithm other than its
-		// key_type (F174) — verifies and is not bound.
-		resolve := func(h hash.Hash) (entity.Entity, bool) {
-			if h == sigData.Signer {
-				return signerEnt, true
-			}
-			return entity.Entity{}, false
-		}
-		if !capability.SignatureEntityVerifiesAtSlot(ent, resolve, string(signerPID), sigData.Target) {
+		// H-11 (go ROUTING-2026-10-06-d §3.2): verify BEFORE binding, by
+		// §3.5's read recipe. Post-0.8.3.30 C DRAFT 3 item 2a: `signer` names
+		// whose pointer to store the entity at, and it is stored only if it
+		// verifies under that identity's key. The identity is persisted with
+		// it, so it must be a floor identity of its own key (IsSignatureBy): a
+		// same-key system/peer with a further member is not stored as one.
+		if !capability.IsSignatureBy(ent, signerEnt, sigData.Target) {
 			continue
 		}
 		path := types.InvariantSignaturePath(string(signerPID), sigData.Target)
-		if existing, present := li.Get(path); present {
-			if existing == ent.ContentHash {
-				continue // identical hash — no-op (idempotent)
-			}
-			// A different entity holds the pointer, and this one verifies
-			// there: it is bound (DRAFT 2 §3a — the math decides, not who
-			// arrived first). The occupant may verify too, if its signer made
-			// a second signature; nothing reads a difference between them.
+		if existing, present := li.Get(path); present && existing == ent.ContentHash {
+			continue // identical hash — no-op (idempotent)
 		}
 		if _, dup := planned[path]; dup {
-			continue // two verifying signatures for one slot: the first planned stands
+			continue // two verifying signatures for one pointer: the first planned stands
 		}
 		planned[path] = struct{}{}
 		plan = append(plan, PlannedSignature{Path: path, Signature: ent, Signer: signerEnt})
@@ -200,7 +182,7 @@ func PlanEnvelopeSignatures(
 }
 
 // BindPlannedSignatures persists each planned signature and its signer's
-// system/peer, and binds the signature at its invariant-pointer slot.
+// system/peer, and binds the signature at its invariant pointer.
 func BindPlannedSignatures(cs store.ContentStore, li store.LocationIndex, plan []PlannedSignature) error {
 	for _, p := range plan {
 		if !cs.Has(p.Signer.ContentHash) {
@@ -222,10 +204,9 @@ func BindPlannedSignatures(cs store.ContentStore, li store.LocationIndex, plan [
 	return nil
 }
 
-// addPlannedSignatures makes each planned signature visible at its slot, and
-// its signer's system/peer by hash, for one request only (core rev 9 S-10:
-// carrying a thing persists nothing — verified, visible through ctx,
-// persisted nowhere).
+// addPlannedSignatures makes each planned signature visible at its pointer,
+// and its signer's system/peer by hash, for one request only: carrying
+// persists nothing — verified, visible through ctx, persisted nowhere.
 func addPlannedSignatures(o *store.RequestOverlay, plan []PlannedSignature) {
 	for _, p := range plan {
 		o.Bind(p.Path, p.Signature)
@@ -233,8 +214,8 @@ func addPlannedSignatures(o *store.RequestOverlay, plan []PlannedSignature) {
 	}
 }
 
-// carriedByTarget indexes a plan by the entity each signature is over, for
-// HandlerContext.TreeSet to bind with that entity (core rev 9 S-10).
+// carriedByTarget indexes a plan by the entity each signature is over, for a
+// handler that keeps one as its own effect (HandlerContext.KeepCarriedSignature).
 func carriedByTarget(plan []PlannedSignature) map[hash.Hash][]handler.CarriedSignature {
 	if len(plan) == 0 {
 		return nil

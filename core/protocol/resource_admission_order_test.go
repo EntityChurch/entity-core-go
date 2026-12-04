@@ -103,7 +103,7 @@ func capFromLocal(t *testing.T, localKP crypto.Keypair, grantee entity.Entity, h
 	}
 	sig, err := types.SignatureData{
 		Target: capEnt.ContentHash, Signer: localID.ContentHash,
-		Algorithm: crypto.KeyTypeString(localKP.KeyType), Signature: localKP.Sign(capEnt.ContentHash.Bytes()),
+		Signature: localKP.Sign(capEnt.ContentHash.Bytes()),
 	}.ToEntity()
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +131,7 @@ func TestAnyAuthorSignatureOverTheRootSuffices(t *testing.T) {
 	}{{forgerKP, authorID}, {otherKP, otherID}} {
 		sig, err := types.SignatureData{
 			Target: env.Root.ContentHash, Signer: s.signer.ContentHash,
-			Algorithm: crypto.KeyTypeString(s.kp.KeyType), Signature: s.kp.Sign(env.Root.ContentHash.Bytes()),
+			Signature: s.kp.Sign(env.Root.ContentHash.Bytes()),
 		}.ToEntity()
 		if err != nil {
 			t.Fatal(err)
@@ -266,7 +266,7 @@ func TestParamsIsAnEntityAtMemberTypes(t *testing.T) {
 				t.Fatal(err)
 			}
 			sig, _ := types.SignatureData{Target: root.ContentHash, Signer: callerID.ContentHash,
-				Algorithm: crypto.KeyTypeString(forgerKP.KeyType), Signature: forgerKP.Sign(root.ContentHash.Bytes())}.ToEntity()
+				Signature: forgerKP.Sign(root.ContentHash.Bytes())}.ToEntity()
 			env := entity.NewEnvelope(root, nil)
 			env.Include(callerID)
 			env.Include(sig)

@@ -289,9 +289,11 @@ func WithReactiveTrigger() ExecuteOption {
 // HandlerContext provides the execution environment for handlers.
 type HandlerContext struct {
 	// CarriedSignatures are the verified signatures this request's
-	// `included` carries, by target (core rev 9 S-10). They are request-scoped
-	// — visible through the overlay — until an operation binds their target:
-	// TreeSet then binds them with it.
+	// `included` carries, by target. They are request-scoped — visible
+	// through the overlay — and persisted nowhere: carrying persists nothing,
+	// without exception (post-0.8.3.30 C DRAFT 2 item 3). A handler whose
+	// operation relies on one later keeps it as its own effect
+	// (KeepCarriedSignature).
 	CarriedSignatures map[hash.Hash][]CarriedSignature
 	Author            crypto.PeerID
 	AuthorHash        hash.Hash
@@ -532,9 +534,6 @@ func (hctx *HandlerContext) CheckCallerPath(operation, path string) *Response {
 // caller MUST propagate the error and abort the enclosing operation — partial
 // ingestion state is forbidden.
 func (hctx *HandlerContext) TreeSet(path string, h hash.Hash, operation string) (*store.CascadeResult, error) {
-	if err := hctx.refuseUnverifiedSignatureSet(path, h); err != nil {
-		return nil, err
-	}
 	ctx := hctx.mutationContext(path, operation)
 	var (
 		cr  *store.CascadeResult
@@ -554,53 +553,38 @@ func (hctx *HandlerContext) TreeSet(path string, h hash.Hash, operation string) 
 	if err == nil {
 		hctx.recordCapBinding(path, h)
 		hctx.persistSignerIdentity(path, h)
-		if err2 := hctx.bindCarriedSignatures(path, h); err2 != nil {
-			return cr, err2
-		}
 	}
 	return cr, err
 }
 
-// CarriedSignature is one verified signature an envelope's `included` carries
-// (core rev 9 S-10): its invariant-pointer slot, the signature, and its
-// signer's system/peer.
+// CarriedSignature is one verified signature an envelope's `included`
+// carries: its invariant pointer, the signature, and its signer's
+// system/peer.
 type CarriedSignature struct {
 	Path      string
 	Signature entity.Entity
 	Signer    entity.Entity
 }
 
-// bindCarriedSignatures is core rev 9 S-10's "an operation that binds an
-// entity also binds the verified signatures its `included` carries over that
-// entity": the caller's capability for the operation authorizes both (keystone
-// Q-2, ruled in revision 12). Carrying alone persists nothing.
-// A signature slot bind is not itself an entity bind for this purpose.
-func (hctx *HandlerContext) bindCarriedSignatures(path string, h hash.Hash) error {
-	sigs := hctx.CarriedSignatures[h]
-	if len(sigs) == 0 {
-		return nil
-	}
-	if _, _, slot := capability.SignatureSlot(path, hctx.LocalPeerID.String()); slot {
-		return nil
-	}
-	durable := store.DurableContent(hctx.Store)
-	idx := store.DurableIndex(hctx.LocationIndex)
-	for _, c := range sigs {
-		if cur, ok := idx.Get(c.Path); ok && cur == c.Signature.ContentHash {
-			continue // a re-carried signature already bound: unchanged
+// KeepCarriedSignature keeps (KeepSignature) the signature by signer over
+// target that this request's `included` carries, with the identity it was
+// verified under. It reports whether one was carried.
+//
+// It only LOCATES: the contract is keep's. An operation that creates a signed
+// statement calls it for the signers the statement's type entitles, and for
+// nobody else (companion DRAFT 4 item 23). The target must already be held:
+// store the statement first, then keep.
+func (hctx *HandlerContext) KeepCarriedSignature(target, signer hash.Hash) (bool, error) {
+	for _, c := range hctx.CarriedSignatures[target] {
+		if c.Signer.ContentHash != signer {
+			continue
 		}
-		for _, e := range []entity.Entity{c.Signer, c.Signature} {
-			if !durable.Has(e.ContentHash) {
-				if _, err := durable.Put(e); err != nil {
-					return fmt.Errorf("bind carried signature %s: %w", c.Signature.ContentHash, err)
-				}
-			}
+		if _, err := hctx.KeepSignature(c.Signature, c.Signer); err != nil {
+			return false, err
 		}
-		if _, err := hctx.TreeSet(c.Path, c.Signature.ContentHash, "signature-bind"); err != nil {
-			return fmt.Errorf("bind carried signature at %s: %w", c.Path, err)
-		}
+		return true, nil
 	}
-	return nil
+	return false, nil
 }
 
 // TreeRemove removes a path from the location index with execution context.
@@ -676,38 +660,6 @@ func (hctx *HandlerContext) resolveEntity(h hash.Hash) (entity.Entity, bool) {
 	return entity.Entity{}, false
 }
 
-// ErrSignatureUnverified is returned by TreeSet for a binding at a V7 §3.5
-// invariant-pointer signature path of anything but a signature, by that
-// path's signer, over that path's target, that verifies (core rev 3 S-10).
-var ErrSignatureUnverified = errors.New("a signature slot binds only a signature that verifies for that signer and target")
-
-// refuseUnverifiedSignatureSet is core rev 3 S-10's verify-before-bind at
-// the one choke point every handler bind goes through — so tree:put, merge,
-// revision checkout and every handler are covered, not only envelope ingest
-// (H-11). What may sit at the pointer is decided by the math alone
-// (PROPOSAL-POST-0.8.3.30-A DRAFT 2 §3a): a signature that verifies there is
-// bound, whatever the pointer held; one that does not is refused. Arrival
-// order decides nothing. Under Ed25519 with strict verification and the
-// canonical four-field entity, only the signer can make an entity that
-// verifies at a pointer — though the signer can make more than one.
-func (hctx *HandlerContext) refuseUnverifiedSignatureSet(path string, h hash.Hash) error {
-	signer, target, ok := capability.SignatureSlot(path, hctx.LocalPeerID.String())
-	if !ok {
-		return nil
-	}
-	// What is bound is the durable index's answer, never the request
-	// overlay's (core rev 7 R-1): a request-scoped signature reads as bound
-	// through the overlay, and is not.
-	cur, bound := store.DurableIndex(hctx.LocationIndex).Get(path)
-	if bound && cur == h {
-		return nil
-	}
-	if !capability.SignatureVerifiesAtSlot(hctx.Store, h, signer, target) {
-		return ErrSignatureUnverified
-	}
-	return nil
-}
-
 // recordCapBinding registers (capHash → path) in the capability index if the
 // bound entity is a system/capability/token. Non-cap binds are ignored.
 func (hctx *HandlerContext) recordCapBinding(path string, h hash.Hash) {
@@ -746,6 +698,9 @@ func (hctx *HandlerContext) mutationContext(writePath, operation string) *store.
 		Operation:      operation,
 	}
 	ctx.CapabilityHash = hctx.selectCapability(writePath, operation)
+	if len(hctx.CarriedSignatures) > 0 {
+		ctx.KeepCarried = hctx.KeepCarriedSignature
+	}
 	// CallerCapabilityHash is only stored when it differs from CapabilityHash
 	// (W6) — i.e., handler-authorized writes within externally-triggered chains.
 	// Absent when redundant (caller-authorized, where capability IS the caller's

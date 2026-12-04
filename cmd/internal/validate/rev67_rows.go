@@ -12,7 +12,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
-	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/conformance"
 )
@@ -36,7 +35,6 @@ func runCoreRev67Security(ctx context.Context, client *PeerClient) []CheckResult
 	r := NewCheckRunner(catSecurity)
 	r.Declare("durable_write_floor_signatures_bound_nowhere", "V7 §3.5/§5.1/§6.2/§6.5 as amended by core post-0.8.3.25 rev 9 S-7/S-10 (K-34, carriage persists nothing) — a fresh identity on the floor carries signatures over targets of its choosing in a tree:get's included: none is bound at system/signature/{hex} afterwards")
 	r.Declare("carriage_operator_chain_signatures_bound_nowhere", "V7 §3.5/§5.1/§6.2/§6.5 as amended by core post-0.8.3.25 rev 9 S-7/S-10 (K-34, carriage persists nothing) — the same signature carried on a chain rooted at a policy-named grantee is not bound either: carrying persists nothing, whoever carries it (rev 7 bound it; rev 9 withdrew the distinction)")
-	r.Declare("carriage_tree_put_binds_signed_entity", "V7 §3.5/§5.1/§6.2/§6.5 as amended by core post-0.8.3.25 rev 9 S-7/S-10 (K-34, carriage persists nothing) — a tree:put of a signed entity with its signature in included binds both, and a second put re-carrying the same signature leaves its slot unchanged")
 	r.Declare("revocation_own_handshake_token_revoked", "V7 §5.1/§6.2 as amended by core post-0.8.3.25 rev 12 S-6/S-7 (K-23) — a holder whose own handshake token covers revoke revokes it: the marker is bound at system/capability/revocations/{hex} (read from the tree), the token is refused, and the next handshake mints a different token that is admitted")
 	r.Declare("revocation_by_hash_or_presented_binds_marker", "V7 §5.1/§6.2 as amended by core post-0.8.3.25 S-7 (K-23) — a revoke by bare hash of a link never seen here, and one presenting the chain, each bind the marker (read from the tree); the link is 403 capability_revoked after each")
 	r.Declare("handshake_token_lifetime_is_the_entry_s", "V7 §4.4/§3.6 as amended by core post-0.8.3.25 rev 12 S-6 (K-8) — a key an exact-match policy entry names gets a handshake token carrying that entry's ttl_ms, and none when the entry sets none")
@@ -45,7 +43,6 @@ func runCoreRev67Security(ctx context.Context, client *PeerClient) []CheckResult
 
 	r.Run("durable_write_floor_signatures_bound_nowhere", func() CheckOutcome { return probeFloorSignaturesBoundNowhere(ctx, client) })
 	r.Run("carriage_operator_chain_signatures_bound_nowhere", func() CheckOutcome { return probeOperatorChainSignaturesNotBound(ctx, client) })
-	r.Run("carriage_tree_put_binds_signed_entity", func() CheckOutcome { return probeTreePutBindsSignature(ctx, client) })
 	r.Run("revocation_own_handshake_token_revoked", func() CheckOutcome { return probeOwnHandshakeTokenRevoked(ctx, client) })
 	r.Run("revocation_by_hash_or_presented_binds_marker", func() CheckOutcome { return probeRevokeByHashOrPresented(ctx, client) })
 	r.Run("handshake_token_lifetime_is_the_entry_s", func() CheckOutcome { return probeHandshakeLifetimeIsTheEntrys(ctx, client) })
@@ -301,60 +298,6 @@ func probeOperatorChainSignaturesNotBound(ctx context.Context, client *PeerClien
 		return FailCheck("a signature carried on a tree:get by a policy-named caller is bound at its pointer: carrying persists nothing, whoever carries it (rev 9 S-10; rev 7 bound it for an operator-chosen chain, and revision 9 withdrew that)")
 	}
 	return PassCheck("carried by a policy-named caller on a read, and bound nowhere")
-}
-
-// probeTreePutBindsSignature is the positive half of K-34 (rev 9): the
-// operation that binds an entity binds the verified signatures carried over
-// it. Without it the row above cannot fail a peer that binds nothing at all.
-func probeTreePutBindsSignature(ctx context.Context, client *PeerClient) CheckOutcome {
-	kp, err := crypto.Generate()
-	if err != nil {
-		return FailCheck(err.Error())
-	}
-	id, _ := kp.IdentityEntity()
-	raw, _ := ecf.Encode(map[string]any{"k34-rev9": time.Now().UnixNano()})
-	doc, err := entity.NewEntity("test/k34-signed", cbor.RawMessage(raw))
-	if err != nil {
-		return FailCheck(err.Error())
-	}
-	sig, err := signEntity(doc.ContentHash, kp, id)
-	if err != nil {
-		return FailCheck(err.Error())
-	}
-	inc := map[hash.Hash]entity.Entity{id.ContentHash: id, sig.ContentHash: sig}
-	base := fmt.Sprintf("test/k34-rev9/%d", time.Now().UnixNano())
-	put := func(path string) error {
-		params, resource, err := tree.CreatePutRequest(path, &doc)
-		if err != nil {
-			return err
-		}
-		env, _, err := client.SendExecuteWithIncluded(ctx, serverTreeURI(client), "put", params, resource, inc)
-		if err != nil {
-			return err
-		}
-		if st, code, _, _ := extractStatusAndCode(env); st != 200 {
-			return fmt.Errorf("tree:put at %s answered %d/%q", path, st, code)
-		}
-		return nil
-	}
-	if err := put(base + "/a"); err != nil {
-		return FailCheck("the harness's tree:put of a signed entity failed, so the row cannot run: " + err.Error())
-	}
-	slot := slotPath(kp, doc.ContentHash)
-	h1, ok, err := treeGetHashClient(ctx, client, slot)
-	if err != nil {
-		return FailCheck("read slot: " + err.Error())
-	}
-	if !ok || h1 != sig.ContentHash {
-		return FailCheck(fmt.Sprintf("after a tree:put of the signed entity with its signature in included, the slot %s holds %v (bound=%v), not the carried signature: an operation that binds an entity binds the verified signatures carried over it (rev 9 S-10)", slot, h1, ok))
-	}
-	if err := put(base + "/b"); err != nil {
-		return FailCheck("the second put, re-carrying the bound signature: " + err.Error())
-	}
-	if h2, ok, err := treeGetHashClient(ctx, client, slot); err != nil || !ok || h2 != h1 {
-		return FailCheck(fmt.Sprintf("re-carrying a bound signature changed its slot (%v → %v, bound=%v, %v)", h1, h2, ok, err))
-	}
-	return PassCheck("the entity and the signature carried over it are bound together; a re-carry leaves the slot as it was")
 }
 
 // --- K-29 rev 6 ---

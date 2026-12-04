@@ -80,7 +80,7 @@ func TestAnExtensionMemberIsNotJudgedAtMemberTypes(t *testing.T) {
 		}
 		root := withMember(t, ed, key, val)
 		sig, _ := types.SignatureData{Target: root.ContentHash, Signer: callerID.ContentHash,
-			Algorithm: crypto.KeyTypeString(signer.KeyType), Signature: signer.Sign(root.ContentHash.Bytes())}.ToEntity()
+			Signature: signer.Sign(root.ContentHash.Bytes())}.ToEntity()
 		env := entity.Envelope{Root: root, Included: map[hash.Hash]entity.Entity{
 			callerID.ContentHash: callerID, sig.ContentHash: sig,
 		}}

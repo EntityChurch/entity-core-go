@@ -25,6 +25,76 @@ type Handler struct {
 	li     store.LocationIndex
 	peerID crypto.PeerID
 	ix     *Index
+	// entitled names the signers an attestation's type entitles, for the
+	// creating operation to keep (KeepEntitledSignatures). Nil: the
+	// attesting identity alone. ext/quorum sets it so an attestation by a
+	// quorum names the signer set in effect for it (for a superseding
+	// quorum-publish, the previous publish's signers — QUORUM §3.3).
+	entitled func(att types.AttestationData) []hash.Hash
+}
+
+// SetEntitledSigners installs the resolver from an attestation's attesting
+// party to the signers whose signatures the creating operation keeps. A
+// consumer whose attesting parties are not identities (ext/quorum) installs
+// it; an attesting party it does not recognise must map to itself.
+func (h *Handler) SetEntitledSigners(f func(att types.AttestationData) []hash.Hash) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.entitled = f
+}
+
+// EntitledSigners returns the signers whose signatures over att count as
+// its attesting party's: the installed resolver's answer, else attesting.
+func (h *Handler) EntitledSigners(att types.AttestationData) []hash.Hash {
+	h.mu.RLock()
+	entitled := h.entitled
+	h.mu.RUnlock()
+	if entitled != nil {
+		return entitled(att)
+	}
+	return []hash.Hash{att.Attesting}
+}
+
+// KeepEntitledSignatures is what an operation that creates an attestation
+// keeps (companion DRAFT 4 item 23): the signatures over attHash that the
+// request carries, by the signers the attestation's type entitles, and
+// nothing else from `included`, each through system/signature:keep. The
+// caller cannot add signers, so one attestation keeps a bounded set. A signer
+// whose signature is not carried is not an error: the signature can be
+// stored at its pointer, carried later, or fetched.
+func (h *Handler) KeepEntitledSignatures(hctx *handler.HandlerContext, attHash hash.Hash, att types.AttestationData) error {
+	return h.KeepEntitledCarried(hctx.KeepCarriedSignature, attHash, att)
+}
+
+// keepEntitledAhead is KeepEntitledSignatures before the binding that makes
+// the attestation reachable: the attestation, already stored, is retained
+// until the caller's release, after it has bound it or failed to (companion
+// DRAFT 9 item 6: a statement is not reachable before it is verifiable;
+// retain, keep, bind, release). release is never nil.
+func (h *Handler) keepEntitledAhead(hctx *handler.HandlerContext, attHash hash.Hash, att types.AttestationData) (func(), error) {
+	if hctx.Store == nil {
+		return func() {}, errString("missing store")
+	}
+	release, err := handler.RetainAhead(store.DurableContent(hctx.Store), attHash)
+	if err != nil {
+		return release, err
+	}
+	if err := h.KeepEntitledSignatures(hctx, attHash, att); err != nil {
+		return release, err
+	}
+	return release, nil
+}
+
+// KeepEntitledCarried is KeepEntitledSignatures for a caller that holds only
+// the writing request's keep (store.MutationContext.KeepCarried): a sync hook
+// keeping a synced statement's signatures (companion DRAFT 4 item 22).
+func (h *Handler) KeepEntitledCarried(keep func(target, signer hash.Hash) (bool, error), attHash hash.Hash, att types.AttestationData) error {
+	for _, s := range h.EntitledSigners(att) {
+		if _, err := keep(attHash, s); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // NewHandler returns a new attestation handler with an empty index. The

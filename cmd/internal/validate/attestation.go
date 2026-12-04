@@ -76,6 +76,12 @@ func runAttestation(ctx context.Context, client *PeerClient) []CheckResult {
 		return probeCarriedSignatureVisibleToHandler(ctx, client)
 	})
 
+	// post-0.8.3.30 C §6 and its extension companion §4: every reader applies
+	// the read recipe on every candidate, and create keeps only the signers
+	// the attestation entitles.
+	declareAttestationCRows(r)
+	runAttestationCRows(ctx, r, client)
+
 	// --- Type registration ---
 
 	for _, ty := range attestationTypes {

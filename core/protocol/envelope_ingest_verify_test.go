@@ -24,7 +24,7 @@ func TestIngestSignatureVerifiedBeforeBinding_H11(t *testing.T) {
 	path := types.InvariantSignaturePath(string(victimKP.PeerID()), target)
 
 	sig := func(sigBytes []byte) entity.Entity {
-		e, err := types.SignatureData{Target: target, Signer: victimID.ContentHash, Algorithm: "ed25519", Signature: sigBytes}.ToEntity()
+		e, err := types.SignatureData{Target: target, Signer: victimID.ContentHash, Signature: sigBytes}.ToEntity()
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -425,7 +425,8 @@ func runEncCertLifecycleTierC(ctx context.Context, client *PeerClient) CheckOutc
 	// Revoke the original cert under controller authority.
 	statusRev, _, err := idClient.RevokeAttestation(ctx, certResult.AttestationHash, "rotated")
 	if err != nil || statusRev != 200 {
-		return FailCheck(fmt.Sprintf("revoke encryption cert: status=%d err=%v", statusRev, err))
+		return FailCheck(fmt.Sprintf("revoke encryption cert: status=%d err=%v%s", statusRev, err,
+			revokeRefusalDetail(ctx, client, certResult.AttestationHash)))
 	}
 
 	if out := assertTierCLadder(pkEnt.ContentHash, certResult.AttestationHash,
@@ -905,4 +906,27 @@ func runEncMultiDeviceTierC(ctx context.Context, client *PeerClient) CheckOutcom
 			"path, keys tied on `created` so the §4.4 tie-break selects the device — resolver bound %s "+
 			"(the lexicographically smaller content_hash), that device's private half decrypts, and the "+
 			"other device's does NOT", res.Pubkey))
+}
+
+// revokeRefusalDetail re-sends a refused identity revoke_attestation and
+// returns its error code and message, which the identity SDK drops: a
+// refusal that names its code can be traced (A1), a bare status cannot.
+// A refused revoke wrote nothing, so the re-send asks the same question.
+func revokeRefusalDetail(ctx context.Context, client *PeerClient, target hash.Hash) string {
+	params, err := types.IdentityRevokeAttestationRequestData{TargetHash: target, Reason: "rotated"}.ToEntity()
+	if err != nil {
+		return ""
+	}
+	env, _, err := client.SendExecute(ctx, fmt.Sprintf("entity://%s/system/identity", client.RemotePeerID()), "revoke_attestation", params, nil)
+	if err != nil {
+		return " (re-send: " + err.Error() + ")"
+	}
+	st, code, rd, _ := extractStatusAndCode(env)
+	msg := ""
+	if ent, err := decodeResultData(rd, nil); err == nil {
+		if ed, err := types.ErrorDataFromEntity(ent); err == nil {
+			msg = ed.Message
+		}
+	}
+	return fmt.Sprintf(" (re-sent: %d/%q %s)", st, code, msg)
 }

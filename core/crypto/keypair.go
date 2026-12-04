@@ -358,7 +358,8 @@ func Verify(keyType byte, publicKey, message, signature []byte) bool {
 		if len(publicKey) != Ed25519PublicKeyLen {
 			return false
 		}
-		return ed25519.Verify(ed25519.PublicKey(publicKey), message, signature)
+		return strictEd25519Points(publicKey, signature) &&
+			ed25519.Verify(ed25519.PublicKey(publicKey), message, signature)
 	case KeyTypeEd448:
 		if len(publicKey) != Ed448PublicKeyLen {
 			return false
@@ -366,10 +367,20 @@ func Verify(keyType byte, publicKey, message, signature []byte) bool {
 		if len(signature) != Ed448SignatureLen {
 			return false
 		}
-		return ed448.Verify(ed448.PublicKey(publicKey), message, signature, "")
+		return strictEd448Points(publicKey, signature) &&
+			ed448.Verify(ed448.PublicKey(publicKey), message, signature, "")
 	default:
 		return false
 	}
+}
+
+// Verifies reports whether this peer verifies signatures under keyType: the
+// key types whose exact verification core §7.3 states, Ed25519 and Ed448
+// (post-0.8.3.30 C DRAFT 6 item 7). An allocated key type whose verification
+// is not stated (ML-DSA-65), a Reserved one and the experimental stub are not.
+// It is the set DefaultAdvertisedKeyTypes advertises.
+func Verifies(keyType byte) bool {
+	return keyType == KeyTypeEd25519 || keyType == KeyTypeEd448
 }
 
 // PublicKeyBytes returns the raw public key bytes (32 for Ed25519, 57 for

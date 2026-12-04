@@ -43,13 +43,25 @@ func runFloorRows(ctx context.Context, r *CheckRunner, client *PeerClient) {
 	})
 
 	r.Run("floor_websocket_listener", func() CheckOutcome {
+		// B DRAFT 3 §6: a profile row, for a peer that declares one — not a
+		// floor row. A peer that publishes no websocket profile is not
+		// measured here; one that does is dialed at the address it
+		// publishes, whose host must not be unspecified.
 		url, source := FloorWebSocketURL, "-ws-url"
 		if url == "" {
-			var why string
-			if url, why = publishedWebSocketURL(ctx, client); url == "" {
-				return FailCheck(fmt.Sprintf("the target publishes no WebSocket address: %s (%s §3, \"and publishes that address\")", why, floorRef))
+			raw, why, listErr := publishedWebSocketURL(ctx, client)
+			if listErr {
+				return FailCheck(fmt.Sprintf("could not read the target's transport profiles: %s — cannot tell a peer that declares none from one whose declaration is unreadable (%s §6)", why, floorRef))
 			}
-			source = "its published websocket profile"
+			if raw == "" {
+				return PassCheck(fmt.Sprintf("the target declares no websocket profile (%s); the WebSocket listener is a profile row for a peer that declares one, not a floor row (%s §6)", why, floorRef))
+			}
+			if u, err := neturl.Parse(raw); err != nil {
+				return FailCheck(fmt.Sprintf("the published websocket profile's URL %q does not parse: %v", raw, err))
+			} else if ip := net.ParseIP(u.Hostname()); ip != nil && ip.IsUnspecified() {
+				return FailCheck(fmt.Sprintf("the published websocket profile's host is unspecified (%s) — a dialer cannot reach it; publish the address a dialer uses (%s §6)", raw, floorRef))
+			}
+			url, source = raw, "its published websocket profile"
 		}
 		if !strings.HasPrefix(url, "ws://") && !strings.HasPrefix(url, "wss://") {
 			return FailCheck(fmt.Sprintf("-ws-url %q is not a ws:// or wss:// URL", url))
@@ -84,18 +96,18 @@ func runFloorRows(ctx context.Context, r *CheckRunner, client *PeerClient) {
 }
 
 // publishedWebSocketURL reads the websocket profile the target publishes
-// under system/peer/transport/{its identity hash}/, and returns its URL with
-// a wildcard host (0.0.0.0, ::) replaced by the host the validator reached
-// the target at. "" and the reason when there is none.
-func publishedWebSocketURL(ctx context.Context, client *PeerClient) (string, string) {
+// under system/peer/transport/{its identity hash}/ and returns its URL as
+// published. "" and the reason when there is none; listErr when the listing
+// itself could not be read (distinct from "declares none").
+func publishedWebSocketURL(ctx context.Context, client *PeerClient) (url, why string, listErr bool) {
 	own, err := types.ComputePeerIdentityHashFromPeerID(client.RemotePeerID())
 	if err != nil {
-		return "", "identity hash: " + err.Error()
+		return "", "identity hash: " + err.Error(), true
 	}
 	prefix := "system/peer/transport/" + types.PeerIdentityHashHex(own) + "/"
 	listing, _, err := client.TreeListing(ctx, prefix)
 	if err != nil {
-		return "", "listing " + prefix + ": " + err.Error()
+		return "", "listing " + prefix + ": " + err.Error(), true
 	}
 	keys := make([]string, 0, len(listing))
 	for k := range listing {
@@ -111,20 +123,7 @@ func publishedWebSocketURL(ctx context.Context, client *PeerClient) (string, str
 		if err != nil || prof.Endpoint.URL == "" {
 			continue
 		}
-		return dialableURL(prof.Endpoint.URL, client.Addr()), ""
+		return prof.Endpoint.URL, "", false
 	}
-	return "", fmt.Sprintf("no system/peer/transport/websocket entity under %s (%d profiles listed)", prefix, len(keys))
-}
-
-func dialableURL(raw, reachedAt string) string {
-	u, err := neturl.Parse(raw)
-	if err != nil {
-		return raw
-	}
-	if ip := net.ParseIP(u.Hostname()); ip != nil && ip.IsUnspecified() {
-		if h, _, err := net.SplitHostPort(reachedAt); err == nil {
-			u.Host = net.JoinHostPort(h, u.Port())
-		}
-	}
-	return u.String()
+	return "", fmt.Sprintf("no system/peer/transport/websocket entity under %s (%d profiles listed)", prefix, len(keys)), false
 }

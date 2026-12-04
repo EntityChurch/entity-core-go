@@ -172,7 +172,7 @@ func IdentityIsAuthorizedRevoker(
 ) bool {
 	// Walk targetCert's chain via attesting until we hit a quorum link.
 	terminate := IdentityIsQuorumLink(cs, li)
-	find := attestation.DefaultFindAuthorizing(cs, li, ix, 0)
+	find := attestation.DefaultFindAuthorizingWith(cs, li, ix, 0, identityPolicy(cs, li, q))
 	chain, ok := attestation.WalkAttestingChain(targetCertHash, targetCert, terminate, find, 0)
 	if !ok {
 		return false

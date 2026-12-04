@@ -124,9 +124,9 @@ func TestInboxRelayFallback_SeamFiresAndRelayStores(t *testing.T) {
 		t.Fatalf("D identity hash: %v", err)
 	}
 	sigData := types.SignatureData{
-		Target:    declEnt.ContentHash,
-		Signer:    dIdentityHash,
-		Algorithm: crypto.KeyTypeString(dKP.KeyType),
+		Target: declEnt.ContentHash,
+		Signer: dIdentityHash,
+
 		Signature: dKP.Sign(declEnt.ContentHash.Bytes()),
 	}
 	sigEnt, err := sigData.ToEntity()

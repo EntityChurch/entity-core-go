@@ -51,26 +51,26 @@ func TestEveryWholeFrameRefusalKeepsTheConnection(t *testing.T) {
 	}
 	digest := bytes.Repeat([]byte{0x11}, 32)
 	nonMinimal := cbor.ByteString(append([]byte{0x80, 0x00}, digest...)) // format 0 as a two-byte varint
-	unrun := cbor.ByteString(append([]byte{0x7e}, digest...))             // a code no format runs
+	unrun := cbor.ByteString(append([]byte{0x7e}, digest...))            // a code no format runs
 	tagged, err := cbor.Marshal(map[string]any{"root": cbor.Tag{Number: 24, Content: ent(root, root.ContentHash)}})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	frames := map[string][]byte{
-		"not well-formed CBOR":                     {0xa1, 0x64, 0x72, 0x6f},
-		"a CBOR tag (non-canonical)":               tagged,
-		"an extra envelope key":                    enc(map[string]any{"root": ent(root, root.ContentHash), "x": 1}),
-		"an extra key in the root entity":          enc(map[string]any{"root": map[string]any{"type": root.Type, "data": root.Data, "content_hash": root.ContentHash, "x": 1}}),
-		"included present and empty":               enc(map[string]any{"root": ent(root, root.ContentHash), "included": map[any]any{}}),
-		"root is not a map":                        enc(map[string]any{"root": 7}),
-		"root content_hash non-minimal varint":     enc(map[string]any{"root": ent(root, nonMinimal)}),
-		"root content_hash under an unrun format":  enc(map[string]any{"root": ent(root, unrun)}),
-		"root content_hash that does not bind":     enc(map[string]any{"root": ent(root, inc.ContentHash)}),
-		"included key under an unrun format":       enc(map[string]any{"root": ent(root, root.ContentHash), "included": map[any]any{unrun: ent(inc, inc.ContentHash)}}),
-		"included key with a non-minimal varint":   enc(map[string]any{"root": ent(root, root.ContentHash), "included": map[any]any{nonMinimal: ent(inc, inc.ContentHash)}}),
-		"included key naming another entity":       enc(map[string]any{"root": ent(root, root.ContentHash), "included": map[any]any{root.ContentHash: ent(inc, inc.ContentHash)}}),
-		"included key that is not a hash":          enc(map[string]any{"root": ent(root, root.ContentHash), "included": map[any]any{"k": ent(inc, inc.ContentHash)}}),
+		"not well-formed CBOR":                    {0xa1, 0x64, 0x72, 0x6f},
+		"a CBOR tag (non-canonical)":              tagged,
+		"an extra envelope key":                   enc(map[string]any{"root": ent(root, root.ContentHash), "x": 1}),
+		"an extra key in the root entity":         enc(map[string]any{"root": map[string]any{"type": root.Type, "data": root.Data, "content_hash": root.ContentHash, "x": 1}}),
+		"included present and empty":              enc(map[string]any{"root": ent(root, root.ContentHash), "included": map[any]any{}}),
+		"root is not a map":                       enc(map[string]any{"root": 7}),
+		"root content_hash non-minimal varint":    enc(map[string]any{"root": ent(root, nonMinimal)}),
+		"root content_hash under an unrun format": enc(map[string]any{"root": ent(root, unrun)}),
+		"root content_hash that does not bind":    enc(map[string]any{"root": ent(root, inc.ContentHash)}),
+		"included key under an unrun format":      enc(map[string]any{"root": ent(root, root.ContentHash), "included": map[any]any{unrun: ent(inc, inc.ContentHash)}}),
+		"included key with a non-minimal varint":  enc(map[string]any{"root": ent(root, root.ContentHash), "included": map[any]any{nonMinimal: ent(inc, inc.ContentHash)}}),
+		"included key naming another entity":      enc(map[string]any{"root": ent(root, root.ContentHash), "included": map[any]any{root.ContentHash: ent(inc, inc.ContentHash)}}),
+		"included key that is not a hash":         enc(map[string]any{"root": ent(root, root.ContentHash), "included": map[any]any{"k": ent(inc, inc.ContentHash)}}),
 	}
 	for name, frame := range frames {
 		_, err := wire.DecodeFrame(frame)

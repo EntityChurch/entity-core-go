@@ -33,9 +33,9 @@ func TestDecodeExecuteResponse_IngestsIncludedSignatures(t *testing.T) {
 	// signature+identity pair is enough to observe the binding.
 	targetHash := ident.ContentHash // any content hash serves as the signed target
 	sigEnt, err := types.SignatureData{
-		Target:    targetHash,
-		Signer:    ident.ContentHash,
-		Algorithm: "ed25519",
+		Target: targetHash,
+		Signer: ident.ContentHash,
+
 		Signature: kp.Sign(targetHash.Bytes()),
 	}.ToEntity()
 	if err != nil {

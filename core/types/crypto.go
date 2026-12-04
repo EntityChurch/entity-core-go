@@ -65,18 +65,6 @@ func IsFloorIdentity(e entity.Entity, d PeerData) bool {
 	return err == nil && id.ContentHash == e.ContentHash
 }
 
-// IsCanonicalSignature reports whether e is the system/signature that d's
-// four fields encode, and nothing else: §2.10 ignores a further data member
-// and a non-deterministic encoding decodes to the same fields, so either
-// gives the same signature another content hash. The signature covers none
-// of those bytes, so anyone can build one (PROPOSAL-POST-0.8.3.30-A's
-// predicate, applied to the signature entity as F173 applied it to the
-// signer).
-func IsCanonicalSignature(e entity.Entity, d SignatureData) bool {
-	c, err := d.ToEntity()
-	return err == nil && c.ContentHash == e.ContentHash
-}
-
 // KeyTypeByte returns the binary key_type byte for d.KeyType (the
 // entity-data string form). The two-layer pin per v7.66 §2.2: entity-data
 // string ("ed25519" / "ed448" / "experimental-test") ↔ binary varint byte
@@ -180,10 +168,14 @@ func LocalSignaturePath(target hash.Hash) string {
 }
 
 // SignatureData is the data payload for system/signature.
+//
+// There is no `algorithm` member (post-0.8.3.30 C DRAFT 3 item 7a): the
+// verifier is the signer's key_type, which the signer's identity binds. A
+// received signature that still carries the member decodes with it ignored
+// (MUST-ignore for unknown members); nothing reads it.
 type SignatureData struct {
 	Target    hash.Hash `cbor:"target"`
 	Signer    hash.Hash `cbor:"signer"`
-	Algorithm string    `cbor:"algorithm"`
 	Signature []byte    `cbor:"signature"`
 }
 
