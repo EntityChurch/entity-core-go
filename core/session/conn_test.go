@@ -212,3 +212,113 @@ func TestConnIgnoresCarrierBoundaries(t *testing.T) {
 		t.Fatalf("carrier boundaries changed the stream: %q %v", got, err)
 	}
 }
+
+// TestDrainEndsAtTheInitiatorsClose: a refused authenticate's drain sends
+// CLOSE, discards what still arrives, and ends at the initiator's CLOSE, not
+// at its deadline (-42-A DRAFT 6 §4.2, K-02c-3), over ecs and tls13.
+// Mutation: drain raw bytes (io.Copy) → the drain runs to its deadline.
+func TestDrainEndsAtTheInitiatorsClose(t *testing.T) {
+	const deadline = 5 * time.Second
+	ecsCli, ecsSrv, _, _ := pair(t)
+	tlsCli, tlsSrv, ce, se := tlsPair(t, Accepting{TLS13: true}, nil)
+	if ce != nil || se != nil {
+		t.Fatalf("tls13 establish: client %v server %v", ce, se)
+	}
+	for _, c := range []struct {
+		name     string
+		cli, srv *Conn
+	}{{"ecs", ecsCli, ecsSrv}, {"tls13", tlsCli, tlsSrv}} {
+		t.Run(c.name, func(t *testing.T) {
+			sent := make(chan error, 1)
+			go func() {
+				// The initiator reads the responder's CLOSE, then sends what
+				// it had pipelined, then its own CLOSE.
+				if _, err := io.ReadAll(c.cli); err != nil {
+					sent <- err
+					return
+				}
+				if !c.cli.PeerClosed() {
+					sent <- errors.New("the drain did not send CLOSE first")
+					return
+				}
+				_, err := c.cli.Write(make([]byte, 3*ECSMaxPlaintext))
+				if err == nil {
+					err = c.cli.CloseWrite()
+				}
+				sent <- err
+			}()
+			start := time.Now()
+			c.srv.Drain(deadline)
+			took := time.Since(start)
+			if err := <-sent; err != nil {
+				t.Fatal(err)
+			}
+			if took > deadline/2 {
+				t.Fatalf("the drain took %s: it ran to its deadline instead of ending at the initiator's CLOSE", took)
+			}
+		})
+	}
+}
+
+// TestDrainEndsAtItsDeadline is the drain's other declared end (-42-A DRAFT 6
+// §4.2): an initiator that reads the responder's CLOSE and keeps writing,
+// never sending its own CLOSE, does not hold the session past the deadline.
+// The transport ends then, and the initiator sees it end. No wire row drives
+// this end: its bound is declared and no wire carries it (DRAFT 6 §4).
+func TestDrainEndsAtItsDeadline(t *testing.T) {
+	const deadline = 300 * time.Millisecond
+	ecsCli, ecsSrv, _, _ := pair(t)
+	tlsCli, tlsSrv, ce, se := tlsPair(t, Accepting{TLS13: true}, nil)
+	if ce != nil || se != nil {
+		t.Fatalf("tls13 establish: client %v server %v", ce, se)
+	}
+	for _, c := range []struct {
+		name     string
+		cli, srv *Conn
+	}{{"ecs", ecsCli, ecsSrv}, {"tls13", tlsCli, tlsSrv}} {
+		t.Run(c.name, func(t *testing.T) {
+			stop := make(chan struct{})
+			done := make(chan struct{})
+			go func() {
+				// Read the responder's CLOSE (net.Pipe has no buffer, so
+				// an unread CLOSE would block the responder), then keep
+				// writing and never CLOSE, until the transport ends.
+				defer close(done)
+				if _, err := io.ReadAll(c.cli); err != nil || !c.cli.PeerClosed() {
+					t.Errorf("the drain did not send CLOSE first (read err %v)", err)
+					return
+				}
+				chunk := make([]byte, 1024)
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					if _, err := c.cli.Write(chunk); err != nil {
+						return
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			}()
+			ended := make(chan time.Duration, 1)
+			start := time.Now()
+			go func() { c.srv.Drain(deadline); ended <- time.Since(start) }()
+			select {
+			case took := <-ended:
+				if took < deadline/2 {
+					t.Fatalf("the drain ended after %s, before its %s deadline, with the initiator still writing", took, deadline)
+				}
+			case <-time.After(10 * deadline):
+				close(stop)
+				t.Fatalf("the drain did not end within %s of its %s deadline", 10*deadline, deadline)
+			}
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				close(stop)
+				t.Fatal("the initiator's writes did not fail after the drain ended: the transport was not closed")
+			}
+		})
+	}
+}

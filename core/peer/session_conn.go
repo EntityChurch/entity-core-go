@@ -20,16 +20,35 @@ import (
 
 // Pre-authentication bounds for a session-mode responder (core post-0.8.3.25
 // §4.10(e)–(g)). Past any of them the transport is closed with no byte.
+
+// sessionHandshakeDeadline is §4.10(f): time from accept to the session's
+// first authenticate. Go stops it at its decision on that authenticate, not
+// at its receipt; -42-A DRAFT 8 §3 leaves that choice to the implementation. A refused
+// one's drain replaces it with refusedDrainFor for reads; an accepted one clears it once
+// its response is written (Connection.serve). On a refusal the write deadline
+// it sets at accept is never cleared, so the refusal's write and the CLOSE's
+// are inside it: 0.8.4 §4.2's required end of a refused session, counted from
+// accept, is (f) + refusedDrainFor. A var only so a test can shorten
+// it; nothing else assigns it.
+var sessionHandshakeDeadline = 10 * time.Second
+
 const (
-	// sessionHandshakeDeadline is §4.10(f): from accept to a verified
-	// authenticate.
-	sessionHandshakeDeadline = 10 * time.Second
 	// maxUnestablished is §4.10(e): session handshakes in progress at once.
 	maxUnestablished = 256
-	// maxPreEstablishment is §4.10(g): every byte received before
-	// establishment — flight 1, the authenticate envelope, anything pipelined
-	// behind it (RECOMMENDED 64 KiB).
+	// maxPreEstablishment is §4.10(g): the bytes received before
+	// establishment, the binding's own exchange included, counted to the end
+	// of the first authenticate and the protection that follows it in the unit
+	// its binding reads whole (RECOMMENDED 64 KiB). What that unit carries
+	// past the authenticate, and what is pipelined behind it, is not counted;
+	// it is judged after the authenticate is decided (-42-A DRAFT 6 P4).
 	maxPreEstablishment = 64 << 10
+	// maxTransportMessage is the largest transport message any binding
+	// delimits (len16 ‖ up to 65,535 bytes): the message that ends a first
+	// frame within (g) can reach this far past it, and must be read whole.
+	maxTransportMessage = 2 + 65535
+	// refusedDrainFor bounds how long a refused authenticate's session reads
+	// and discards what is still arriving before it closes (§4.2).
+	refusedDrainFor = 2 * time.Second
 	// handshakesPerSecond and handshakesPerSourcePerSecond are §4.10(h):
 	// handshakes begun per second in total, and per source address (an IPv6
 	// source counts per /64).
@@ -91,8 +110,12 @@ func sourceKeyOf(addr string) string {
 }
 
 // preAuthConn counts the bytes read from a responder's transport until the
-// session is established, and fails the read that would pass §4.10(g)'s
-// bound — the session then ends and the transport closes with no byte.
+// session is established. §4.10(g) itself is judged when the first frame has
+// been read (Connection.firstFramePastG), because the transport message that
+// ends it may carry bytes past it that (g) does not count. This cap is the
+// backstop: a read past (g) by more than one transport message cannot be
+// finishing a first frame that ended within (g), so it fails, and the session
+// ends with no byte.
 type preAuthConn struct {
 	net.Conn
 	read     atomic.Int64
@@ -101,7 +124,7 @@ type preAuthConn struct {
 
 func (c *preAuthConn) Read(p []byte) (int, error) {
 	if !c.released.Load() {
-		if room := maxPreEstablishment - c.read.Load(); room <= 0 {
+		if room := maxPreEstablishment + maxTransportMessage - c.read.Load(); room <= 0 {
 			return 0, fmt.Errorf("session: §4.10(g) pre-establishment size bound (%d bytes) reached", maxPreEstablishment)
 		} else if int64(len(p)) > room {
 			p = p[:room]
@@ -225,6 +248,23 @@ func (p *Peer) newOutboundBy(ctx context.Context, raw net.Conn, channel string, 
 	c.connState.SessionSecure = session.Secure(sc.Channel())
 	c.scheduleReplacement()
 	return c, nil
+}
+
+// firstFramePastG reports, for a session responder not yet established that
+// has just read a frame, whether the bytes up to that frame's end pass
+// §4.10(g): every byte read from the transport, less the plaintext read past
+// the frame and not yet consumed (-42-A DRAFT 3 P4: (g) counts to the end of
+// the first authenticate). Over tls13, bytes crypto/tls has read ahead of
+// the record are counted; they are bounded by the cap above.
+func (c *Connection) firstFramePastG() bool {
+	if c.preAuth == nil || c.preAuth.released.Load() {
+		return false
+	}
+	n := c.preAuth.read.Load()
+	if sc, ok := c.conn.(*session.Conn); ok {
+		n -= int64(sc.Buffered())
+	}
+	return n > maxPreEstablishment
 }
 
 // establishedOrGone releases this connection's place in the §4.10(e) count,

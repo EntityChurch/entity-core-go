@@ -7103,7 +7103,7 @@
      },
      "pattern": {
       "TypeRef": "system/tree/path",
-      "Optional": false,
+      "Optional": true,
       "ArrayOf": null,
       "MapOf": null,
       "UnionOf": null,

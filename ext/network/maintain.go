@@ -21,12 +21,11 @@ import (
 // install the reconnect lifecycle continuation graph and the lifecycle
 // subscriptions, and return session info.
 //
-// Ordering nuance vs the §4.1 pseudocode (connect first, 502 with no graph
-// on failure): that holds for the FIRST imperative call. On a re-entry for
-// an existing session (the backoff continuation re-EXECUTing maintain-peer
-// after a failed reconnect), a connect failure must NOT strand the retry
-// loop — the graph is re-armed (one-shot backoff continuation re-installed,
-// next delayed advance scheduled) before the 502 returns.
+// A failed connect (M2) answers 502 connection_failed and leaves nothing
+// behind, unless a relationship already exists (M1) and reconnect is on: then
+// the retry is re-armed (backoff continuation re-installed, next delayed
+// advance scheduled) and the answer is 200. That is the backoff
+// continuation's own re-entry road, and it must not strand the retry loop.
 func (h *Handler) handleMaintainPeer(ctx context.Context, req *handler.Request) (*handler.Response, error) {
 	hctx := req.Context
 	if hctx == nil || hctx.Store == nil || hctx.LocationIndex == nil {
@@ -69,33 +68,46 @@ func (h *Handler) handleMaintainPeer(ctx context.Context, req *handler.Request) 
 		}
 	}
 
-	sess, existed := h.getOrCreateSession(peerID, remoteHash, params)
+	// 1. Connect if needed (§4.1 step 1). EnsureConnected reuses the pooled
+	// binding or dials + handshakes; the establish path writes the §3.13
+	// connected status and pool insert starts keepalive (§4.1 steps 2 and 5
+	// are ambient in core/peer — the handler adds no second write or loop).
+	// The dial runs OUTSIDE the per-peer gate below: concurrent calls coalesce
+	// onto one establishment (§10.3 obligation 5) and each answers as its own
+	// dial would have (§4.10(i)). Holding the gate across it would turn N
+	// waiters into N sequential dials, each its own bound.
+	connectErr := p.EnsureConnected(ctx, peerID)
 
-	// Row 11: `existed` from the in-memory map alone cannot tell "a peer I have
-	// never maintained" from "a peer whose session map died with the last
-	// process" — after a restart the tree-resident graph is fully alive but the
-	// map is empty, so a peer unreachable at that instant would take dropSession
-	// + 502 and tear down a live relationship. When a durable graph survives in
-	// the tree, this IS an existing relationship: adopt the fresh session as the
-	// graph's (mark graphInstalled so the reconnect path below does not create a
-	// second set of lifecycle subscriptions) and take the maintain-not-connect
-	// branch.
-	if !existed && h.hasTreeResidentGraph(hctx.LocationIndex, peerID) {
-		existed = true
+	// M3 (PROPOSAL-CONCURRENT-MAINTAIN-PEER-CALLS-ANSWER-AS-ONE-AT-A-TIME-AND-
+	// A-RELATIONSHIP-BEGINS-WHEN-IT-IS-ESTABLISHED): everything from here —
+	// deciding whether a relationship exists, the answer, and what is
+	// installed — runs one call at a time per peer.
+	unlock := h.lockMaintain(peerID)
+	defer unlock()
+
+	// M1: a relationship exists once a call has connected AND installed the
+	// graph, never because a concurrent first call created an in-memory
+	// record before its dial ended (that check-then-act answered 200 to the
+	// waiters on a failed first establishment, at all three seats). A graph
+	// that survives a restart in the tree is a relationship too (workbench-go
+	// row 11): adopt it with a session marked graphInstalled, so no second
+	// set of lifecycle subscriptions is created.
+	sess := h.getSession(peerID)
+	relationship := sess != nil && sess.isGraphInstalled()
+	if !relationship && h.hasTreeResidentGraph(hctx.LocationIndex, peerID) {
+		relationship = true
+		sess, _ = h.getOrCreateSession(peerID, remoteHash, params)
 		sess.mu.Lock()
 		sess.graphInstalled = true
 		sess.mu.Unlock()
 	}
 
-	// 1. Connect if needed (§4.1 step 1). EnsureConnected reuses the pooled
-	// binding or dials + handshakes; the establish path writes the §3.13
-	// connected status and pool insert starts keepalive (§4.1 steps 2 and 5
-	// are ambient in core/peer — the handler adds no second write or loop).
-	if err := p.EnsureConnected(ctx, peerID); err != nil {
-		if existed && sess.params.ReconnectEnabled() {
-			// Re-entry from the backoff continuation: keep the retry loop
-			// alive. Re-install the consumed one-shot and schedule the next
-			// delayed advance.
+	if connectErr != nil {
+		if relationship && sess.params.ReconnectEnabled() {
+			// M2: re-entry on an existing relationship (the backoff
+			// continuation's re-EXECUTE, or a caller's): keep the retry loop
+			// alive. Re-install the backoff continuation and schedule the
+			// next delayed advance.
 			if aerr := h.armBackoffRetry(hctx, sess); aerr != nil {
 				h.debugf("maintain-peer %s: re-arm backoff failed: %v", peerID, aerr)
 			}
@@ -105,32 +117,26 @@ func (h *Handler) handleMaintainPeer(ctx context.Context, req *handler.Request) 
 			// being unreachable this instant is the condition it exists to
 			// handle, not a failure of it. Returning 502 here also made the
 			// backoff continuation's own re-EXECUTE look like a failed chain
-			// dispatch, which bound a lost marker per retry — an error record
-			// for the retry loop working correctly. That is what kills the
-			// network-advance-* marker family at the source.
+			// dispatch, which bound a lost marker per retry.
 			//
 			// 502 is retained below for reconnect:false, where "connect now"
-			// IS the whole contract and there is no retry to succeed later.
-			// No status field on the result: that would rebuild the
+			// IS the whole contract, and for a call with no relationship. No
+			// status field on the result: that would rebuild the
 			// connected/disconnected mirror §3.13 already owns.
-			sess.mu.Lock()
-			result := types.MaintainResultData{
-				PeerID:        string(peerID),
-				SessionID:     sess.sessionID,
-				Subscriptions: append([]string(nil), sess.subscriptionIDs...),
-				ChainID:       sess.chainID,
-			}
-			sess.mu.Unlock()
-			h.debugf("maintain-peer %s: unreachable, retry armed — 200 (maintain, not connect-now): %v", peerID, err)
-			return handler.NewResponse(200, types.TypeNetworkMaintainResult, result)
+			h.debugf("maintain-peer %s: unreachable, retry armed — 200 (maintain, not connect-now): %v", peerID, connectErr)
+			return handler.NewResponse(200, types.TypeNetworkMaintainResult, sess.result())
 		}
-		if !existed {
-			// First imperative call failed — no session, no graph (§4.1).
+		if !relationship && sess != nil {
+			// A record with no graph (an install that failed after its
+			// connect) is not a relationship (M1); a failed connect leaves
+			// nothing behind (M2).
 			h.dropSession(peerID)
 		}
 		return handler.NewErrorResponse(502, "connection_failed",
-			fmt.Sprintf("connect to %s: %v", peerID, err))
+			fmt.Sprintf("connect to %s: %v", peerID, connectErr))
 	}
+
+	sess, _ = h.getOrCreateSession(peerID, remoteHash, params)
 	sess.mu.Lock()
 	// Connected: the failure episode (if any) is over. The tree's copy clears
 	// itself — the establish path's `connected` write omits failing_since.
@@ -141,7 +147,8 @@ func (h *Handler) handleMaintainPeer(ctx context.Context, req *handler.Request) 
 
 	// 2–4. Install the continuation graph + lifecycle subscriptions.
 	// Continuation re-puts are content-idempotent; subscriptions are created
-	// once per session.
+	// once per relationship: under the gate, graphNeeded's read and its set are
+	// one step, so calls that connect together install one set (M3).
 	if graphNeeded {
 		if params.ReconnectEnabled() {
 			if err := h.installReconnectContinuations(hctx, sess); err != nil {
@@ -175,15 +182,7 @@ func (h *Handler) handleMaintainPeer(ctx context.Context, req *handler.Request) 
 		sess.mu.Unlock()
 	}
 
-	sess.mu.Lock()
-	result := types.MaintainResultData{
-		PeerID:        string(peerID),
-		SessionID:     sess.sessionID,
-		Subscriptions: append([]string(nil), sess.subscriptionIDs...),
-		ChainID:       sess.chainID,
-	}
-	sess.mu.Unlock()
-	return handler.NewResponse(200, types.TypeNetworkMaintainResult, result)
+	return handler.NewResponse(200, types.TypeNetworkMaintainResult, sess.result())
 }
 
 // installReconnectContinuations writes the on-disconnect standing

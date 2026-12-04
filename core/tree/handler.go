@@ -251,10 +251,11 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 		return &handler.Response{Status: 200, Result: ent}, nil
 
 	case "hash":
-		// Return the hash as a simple entity.
-		hashRaw, err := ecf.Encode(map[string]interface{}{
-			"content_hash": contentHash.Bytes(),
-		})
+		// A system/hash is a CBOR byte string (ENTITY-NATIVE-TYPE-SYSTEM
+		// §4.5), and a result is an entity of its declared type (§3.3), so
+		// data is the bound hash itself, never a map (-41-B R28), as
+		// ext/httplive's pointer already serves it.
+		hashRaw, err := ecf.Encode(contentHash.Bytes())
 		if err != nil {
 			return nil, err
 		}

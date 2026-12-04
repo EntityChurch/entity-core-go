@@ -86,12 +86,29 @@ func dialRawSessionOnce(addr string) (*rawSession, bool, error) {
 	return &rawSession{conn: s, under: conn, tap: tap, binding: ch.Value, ch: ch, snd: session.NewSender(ch.Send), rcv: session.NewReceiver(ch.Recv)}, false, nil
 }
 
-// tapConn keeps a copy of every byte read through it: what crossed the wire,
-// whatever the binding above made of it.
+// tapConn keeps a copy of every byte read through it, and counts every byte
+// written: what crossed the wire, whatever the binding above made of it.
 type tapConn struct {
 	net.Conn
-	mu   sync.Mutex
-	read []byte
+	mu      sync.Mutex
+	read    []byte
+	written int64
+}
+
+func (t *tapConn) Write(p []byte) (int, error) {
+	n, err := t.Conn.Write(p)
+	t.mu.Lock()
+	t.written += int64(n)
+	t.mu.Unlock()
+	return n, err
+}
+
+// sent is how many bytes the probe has written to the wire so far: from the
+// session's first byte, the binding's exchange included.
+func (t *tapConn) sent() int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.written
 }
 
 func (t *tapConn) Read(p []byte) (int, error) {
@@ -187,6 +204,38 @@ func (r *rawSession) endsWithNoFrame(within time.Duration) (bool, string) {
 		return false, "the peer sent DATA before ending the session"
 	}
 	return true, err.Error()
+}
+
+// endsWithClose is a refused authenticate's close (core §4.2 as amended by
+// -42-A DRAFT 6): after the refusal the responder closes as §4.0 closes a
+// session, CLOSE first. The next transport message it sends is that CLOSE —
+// no frame before it, and not a bare end of the transport.
+func (r *rawSession) endsWithClose(within time.Duration) (bool, string) {
+	if len(r.buf) > 0 {
+		return false, fmt.Sprintf("the peer sent %d byte(s) of DATA past the refusal before its CLOSE", len(r.buf))
+	}
+	_ = r.conn.SetReadDeadline(time.Now().Add(within))
+	for {
+		ct, err := r.readCiphertext()
+		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				return false, fmt.Sprintf("no CLOSE within %s", within)
+			}
+			return false, "the transport ended with no CLOSE (" + err.Error() + ")"
+		}
+		typ, body, err := r.rcv.Open(ct)
+		if err != nil {
+			return false, "a transport message that does not open: " + err.Error()
+		}
+		if typ == session.TypeClose {
+			return true, ""
+		}
+		if len(body) > 0 {
+			r.sawData = true
+			return false, fmt.Sprintf("the peer sent DATA (%d bytes) before its CLOSE", len(body))
+		}
+	}
 }
 
 // endsWithNoByte is §4.0's whole obligation for a message that fails the
@@ -665,6 +714,8 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 	runG1cRow(r, addr)
 	// -41-B DRAFT 6 G1-d.
 	runG1dRow(r, addr, declaredMaxPayload)
+	// -42-A DRAFT 3 P1, P3, P4.
+	runSession42aRows(r, addr, declaredMaxPayload)
 	type refusalBuild = func(kp, other crypto.Keypair, sh protocol.SessionHello, b []byte) (entity.Envelope, error)
 	refusalOutcome := func(wantStatus uint, wantCode string, build refusalBuild) CheckOutcome {
 		{
@@ -688,10 +739,10 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 			if st != wantStatus || code != wantCode {
 				return FailCheck(fmt.Sprintf("answered %d/%q, want %d/%q", st, code, wantStatus, wantCode))
 			}
-			if ok, why := rs.endsWithNoFrame(5 * time.Second); !ok {
-				return FailCheck(fmt.Sprintf("answered %d/%q, but then: %s (a refused authenticate ends the session)", st, code, why))
+			if ok, why := rs.endsWithClose(5 * time.Second); !ok {
+				return FailCheck(fmt.Sprintf("answered %d/%q, but then: %s (a refused authenticate is answered, then the responder sends CLOSE and drains — core §4.2 as amended by -42-A DRAFT 6, P6-a)", st, code, why))
 			}
-			return PassCheck(fmt.Sprintf("%d/%q, then the session ended", st, code))
+			return PassCheck(fmt.Sprintf("%d/%q, then the responder's CLOSE", st, code))
 		}
 	}
 	refusal := func(name string, wantStatus uint, wantCode string, build refusalBuild) {
@@ -840,7 +891,7 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 				return out
 			}
 		}
-		return PassCheck("401/\"authentication_failed\" on all 4 attempts, both proof orders, then the session ended")
+		return PassCheck("401/\"authentication_failed\" on all 4 attempts, both proof orders, each then the responder's CLOSE")
 	})
 	refusal("session_authenticate_bad_signature_401", 401, "authentication_failed", func(kp, other crypto.Keypair, sh protocol.SessionHello, b []byte) (entity.Envelope, error) {
 		return sessionAuthEnvelope(sh.PeerID, baseAD(kp), types.SessionRoleInitiator, string(kp.PeerID()), Channel, b, other)

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -44,6 +45,10 @@ type Conn struct {
 	rcv  *Receiver
 	rbuf []byte
 	rerr error
+	// rd is what transport messages are read from: raw, or for a tls13
+	// responder raw behind a buffer that takes each TLS record's plaintext
+	// whole, so what is held past a frame is visible to Buffered.
+	rd *bufio.Reader
 
 	stop      chan struct{}
 	closeOnce sync.Once
@@ -180,7 +185,11 @@ func (c *Conn) Read(p []byte) (int, error) {
 		if c.rerr != nil {
 			return 0, c.rerr
 		}
-		msg, err := c.recv.ReadMessage(c.raw)
+		var src io.Reader = c.raw
+		if c.rd != nil {
+			src = c.rd
+		}
+		msg, err := c.recv.ReadMessage(src)
 		if err != nil {
 			c.rerr = err
 			return 0, err
@@ -201,6 +210,19 @@ func (c *Conn) Read(p []byte) (int, error) {
 	n := copy(p, c.rbuf)
 	c.rbuf = c.rbuf[n:]
 	return n, nil
+}
+
+// Buffered is the received plaintext not yet read: DATA from a transport
+// message already opened, past what Read has returned, and for a tls13
+// responder the rest of the TLS record already opened.
+func (c *Conn) Buffered() int {
+	c.rmu.Lock()
+	defer c.rmu.Unlock()
+	n := len(c.rbuf)
+	if c.rd != nil {
+		n += c.rd.Buffered()
+	}
+	return n
 }
 
 // Write seals p as DATA, split across transport messages of at most the
@@ -311,6 +333,39 @@ func (c *Conn) Close() error {
 		err = c.raw.Close()
 	})
 	return err
+}
+
+// Drain ends the session as a refused authenticate's does (core §4.2: the
+// responder answers, then closes as §4.0 closes a session): it sends CLOSE,
+// then reads and discards each transport message as it arrives, assembling
+// no frame, and closes the transport at the other end's CLOSE, at the
+// transport's end, at a message that does not open (§4.0 ends a session on
+// it), or when the deadline within passes — and at nothing else (-42-A
+// DRAFT 6, K-02c-3). Nothing read is held, so no byte count ends it (DRAFT
+// 5, K-02b-4). Closing with input unread would reset the transport, and a
+// reset can destroy the refusal already sent before the other end reads it.
+func (c *Conn) Drain(within time.Duration) {
+	c.wmu.Lock()
+	if !c.sentEnd {
+		_ = c.sealLocked(TypeClose, nil)
+		c.sentEnd = true
+	}
+	c.wmu.Unlock()
+	_ = c.raw.SetReadDeadline(time.Now().Add(within))
+	var src io.Reader = c.raw
+	if c.rd != nil {
+		src = c.rd
+	}
+	for c.rerr == nil {
+		msg, err := c.recv.ReadMessage(src)
+		if err != nil {
+			break
+		}
+		if typ, _, err := c.rcv.Open(msg); err != nil || typ == TypeClose {
+			break
+		}
+	}
+	_ = c.Close()
 }
 
 func (c *Conn) LocalAddr() net.Addr                { return c.raw.LocalAddr() }

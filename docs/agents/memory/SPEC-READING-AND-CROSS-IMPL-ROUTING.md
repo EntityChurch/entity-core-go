@@ -314,6 +314,15 @@ A-K42-4 by name, so one search found it.
   the table is the shortcut, and here the table was wrong about go.
 - **Not yet a check.** A grep for withdrawn ids is mechanical, but nothing lists withdrawn ids yet. Promote on a
   second occurrence.
+- **Second occurrence, another shape (2026-12-02).** Arch `-02-k` said a seat names the draft it built until the
+  operator tags. Go rowed it and wrote *"neither needs anything from you"*, but did not move the two things that obeyed
+  the earlier word: go's own README/STATUS/CHANGELOG line (0.8.4, which had no tag), and go's open ask G-02a-1
+  telling rust and py to declare 0.8.4. Rust complied with the stale ask. Py read `-02-k` and declined, and py
+  caught it (go `-02-g` §3–§4). **The rule, widened:** a ruling that supersedes an earlier one also moves go's own
+  outstanding asks and go's own declarations. When rowing it, search go's outbox for open asks citing the earlier
+  ruling, and go's published lines for the value it changes. **Earned, but not ratified: it still has no enforcement
+  point.** The check it needs: hygiene reads the protocol repo's tags and fails when README names a protocol version
+  with no tag and no draft.
 
 ## The seventh catch: a code comment that says a MUST runs is a build-state claim (2026-11-03)
 

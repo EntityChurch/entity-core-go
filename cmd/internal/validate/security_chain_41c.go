@@ -28,6 +28,7 @@ const (
 	f10aRef = "PROPOSAL-POST-0.8.3.41-C F10-a (DRAFT 3), §5.4/§5.5 — a link any of whose resources patterns canonicalizes to NEVER_MATCH (exclude \"*/secret\") is 403 capability_denied at verification, even on an operation with no resource"
 	g9aRef  = "PROPOSAL-POST-0.8.3.41-C G9-a (DRAFT 3), §6.3 put step 1 — a content_hash that does not decode (h'02', the format byte alone) is 400 invalid_request whatever its format code: malformed wins"
 	g12aRef = "PROPOSAL-POST-0.8.3.41-C G12-a (DRAFT 3), §5.5 Validity — a link whose created_at is later than now + S is 403 capability_not_yet_valid whatever its not_before"
+	g12bRef = "PROPOSAL-POST-0.8.3.41-C G12-b (DRAFT 6), §5.2 — a child that outlives its parent is the chain step's 403 capability_denied, emitted before validity's capability_not_yet_valid or capability_expired"
 	r10aRef = "PROPOSAL-POST-0.8.3.41-B R10-a, §6.7 Masking option (normative) — a caller whose presented capability covers the handler for operation A, sending operation B, is 403 capability_denied, never 404"
 )
 
@@ -76,6 +77,7 @@ func runDraft41CRows(r *CheckRunner, client *PeerClient, admitSkip string) {
 	r.Declare("chain_resources_never_match_exclude_no_resource_denied", "ENTITY-CORE-PROTOCOL §5.4, §5.5 as amended by core PROPOSAL-POST-0.8.3.41-C DRAFT 3 F10 — F10-a: a link whose resources exclude a pattern that canonicalizes to NEVER_MATCH, presented on an operation with no resource, is 403 capability_denied")
 	r.Declare("put_content_hash_format_byte_alone_400_invalid_request", "ENTITY-CORE-PROTOCOL §6.3 as amended by core PROPOSAL-POST-0.8.3.41-C DRAFT 3 G9 — G9-a: a put whose entity.content_hash is h'02', the format byte alone, does not decode and is 400 invalid_request whatever its code; control: a well-formed put at the same path lands 200")
 	r.Declare("validity_future_created_at_past_not_before_not_yet_valid", "ENTITY-CORE-PROTOCOL §5.5, §5.7 as amended by core PROPOSAL-POST-0.8.3.41-C DRAFT 3 G12 — G12-a: a delegated link with not_before an hour past and created_at a day ahead is 403 capability_not_yet_valid")
+	r.Declare("validity_child_outliving_parent_denied_before_validity", "ENTITY-CORE-PROTOCOL §5.2, §5.5, §5.6 as amended by core PROPOSAL-POST-0.8.3.41-C DRAFT 6 G12 — G12-b: under a parent expiring in an hour, a child future-dated and expiring in two days is 403 capability_denied; under an expired parent, an expired child expiring later is 403 capability_denied; control: the future-dated child inside its parent's expiry is 403 capability_not_yet_valid")
 	r.Declare("chain_operation_not_granted_403_not_404", "ENTITY-CORE-PROTOCOL §6.7 as amended by core PROPOSAL-POST-0.8.3.41-B DRAFT 5 R10 — R10-a: a caller whose capability covers a handler for get and sends put there is 403 capability_denied, never the masking 404; control: the get admitted")
 	r.Declare("restriction_undeclared_constraint_path_permission_and_listing", "ENTITY-CORE-PROTOCOL §5.6, §6.3 as amended by core PROPOSAL-POST-0.8.3.41-C DRAFT 3 F8 — F8-a: get of P under an entry whose constraints carry a key the tree handler does not declare is 403 capability_denied; beside an unconstrained entry covering the prefix and excluding P, the listing omits P; control: unconstrained, P served and listed")
 	r.Declare("configure_authorized_on_the_policy_path_it_writes", "ENTITY-CORE-PROTOCOL §6.2 as amended by core PROPOSAL-POST-0.8.3.41-C DRAFT 3 F2 — F2-b: a caller whose configure grant covers only policy/{X} configuring peer_pattern Y is 403 capability_denied and Y is unchanged; then 00abc* is 400 invalid_request; control: X written")
@@ -248,6 +250,68 @@ func runDraft41CRows(r *CheckRunner, client *PeerClient, admitSkip string) {
 			return FailCheck("build: " + err.Error())
 		}
 		return scoreNamed(client, env, 403, "capability_not_yet_valid", false, g12aRef)
+	})
+
+	r.Run("validity_child_outliving_parent_denied_before_validity", func() CheckOutcome {
+		if admitSkip != "" {
+			return SkipCheck(admitSkip)
+		}
+		// Two links: 0 is the parent, 1 the child. §5.2 emits the first
+		// failing step's code, and attenuation (the child outlives its
+		// parent) is the chain step, ahead of step 4's validity. The control
+		// differs from arm 1 only in the child's expires_at, so a peer that
+		// tests future-dating first answers not_yet_valid at both.
+		now := uint64(time.Now().UnixMilli())
+		const hour = 3_600_000
+		send := func(parentExp, childExp uint64, future bool) (uint, string, error) {
+			ch, err := mintEditedChain(client, 2, func(i int, m map[string]any) {
+				if i == 0 {
+					m["expires_at"] = parentExp
+					return
+				}
+				m["expires_at"] = childExp
+				if future {
+					m["not_before"] = now - hour
+					m["created_at"] = now + 24*hour
+				}
+			})
+			if err != nil {
+				return 0, "", fmt.Errorf("mint: %w", err)
+			}
+			env, err := executeWithSelfChain(client, ch, serverTreeURI(client), "get", admitResource())
+			if err != nil {
+				return 0, "", fmt.Errorf("build: %w", err)
+			}
+			st, code, _, err := statusCode(client, env)
+			return st, code, err
+		}
+		st, code, err := send(now+hour, now+hour/2, true)
+		if err != nil {
+			return FailCheck("control: " + err.Error())
+		}
+		if st != 403 || code != "capability_not_yet_valid" {
+			return FailCheck(fmt.Sprintf("control (future-dated child expiring inside its parent) answered %d/%q, want 403/\"capability_not_yet_valid\" (the arms cannot discriminate) (%s)", st, code, g12bRef))
+		}
+		arms := []struct {
+			name                string
+			parentExp, childExp uint64
+			future              bool
+		}{
+			{"future-dated child expiring a day after its parent", now + hour, now + 48*hour, true},
+			{"expired child expiring an hour after its expired parent", now - 2*hour, now - hour, false},
+		}
+		var seen []string
+		for _, a := range arms {
+			st, code, err := send(a.parentExp, a.childExp, a.future)
+			if err != nil {
+				return FailCheck(a.name + ": " + err.Error())
+			}
+			if st != 403 || code != "capability_denied" {
+				return FailCheck(fmt.Sprintf("%s: answered %d/%q, want 403/\"capability_denied\" (%s)", a.name, st, code, g12bRef))
+			}
+			seen = append(seen, a.name+" → 403/\"capability_denied\"")
+		}
+		return PassCheck(strings.Join(seen, "; ") + "; control → 403/\"capability_not_yet_valid\"")
 	})
 
 	r.Run("chain_operation_not_granted_403_not_404", func() CheckOutcome {

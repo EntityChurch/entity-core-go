@@ -577,3 +577,33 @@ member raw (decode the typed encoding to a map, set it, re-encode, re-sign what 
 `TestMaxScopePresentEmptySurvivesStorage`, `TestRegisterReadsAPresentEmptyRequestedScope`; wire rows
 `session_authenticate_empty_{hash_formats,key_types}_400_*`. **Not swept:** the class has no lint. Remaining sites
 from the 2026-11-30 audit are listed in `docs/status/HANDOFF-2026-11-30-a-…` §Open item 6.
+
+## Before establishment, every exit path is a no-byte decision — a cleanup's `Close` is a byte, and a refusal that reads on answers twice (2026-12-02, -42-A DRAFT 5)
+
+Two shapes of one defect, both found by keystone's and go's DRAFT 5 rows. **(1)** serve's deferred cleanup ended
+every session with `Connection.Close`, and `session.Conn.Close` seals a `CLOSE`: 19 bytes under ecs. Each explicit
+pre-establishment refusal called `endNoByte`, but an exit nobody had classified (a read error at the (g) cap, the
+(f) deadline, a transport error) fell through to the cleanup and sent a byte §4.10(e)–(h) forbids. Keystone measured
+it (K-02b-6). **(2)** A §4.11 refusal of an `authenticate` (non-canonical, undecodable, an unbound `included` key) was
+answered and then `continue`d, like the same refusal on a session, so a second `authenticate` behind it was answered.
+§4.2 answers the session's **first** `authenticate`.
+
+**Rule:** a responder's session ends before establishment with no byte unless it ends by a refused
+`authenticate`'s drain, and the cleanup enforces that default rather than each call site. Any refusal of the
+first `authenticate` ends in `drainRefused`, never `continue`. **When you add an exit or a refusal arm to `serve`,
+ask what it sends if the session is not established.**
+
+**Gates:** wire rows `session_42a_g_authenticate_past_g_no_byte` (fails on a `CLOSE`) and
+`session_42a_refused_authenticate_second_authenticate_unanswered`; both were checked to fail with the fix removed.
+Under tls13 the holding bound is `TestRecordConnHoldsNothingPastTheRecord`. **Not gated:** the (f) deadline exit (a
+10 s row on an undeclared value); it is covered only by the cleanup default.
+
+**Sequel (2026-12-02, -42-A DRAFT 6): a drain reads the session, not the socket.** Go's `Conn.Drain` discarded raw
+bytes, so it could not see the initiator's `CLOSE` or a message that fails to open, and every refused session ran to
+the 2 s deadline. DRAFT 6 §4.2 ends the drain at a closed list (the initiator's `CLOSE`, the transport's end, a message
+§4.0 ends a session on, the deadline, (e)), and every end but the first two is a *message*. A deadline end is as clean
+on the wire as a `CLOSE` end, so no wire row sees the difference. **Rule:** a drain reads transport messages through
+the binding's own reader (`recv.ReadMessage` over `c.rd` under tls13), opens each, holds nothing, and checks its end
+list against the spec's. **Gate:** `TestDrainEndsAtTheInitiatorsClose` (ecs, tls13), which fails with the raw-byte drain.
+The wire side is P4-b's teeth (a drain that ends **early** resets the probe's writes), and P7-a for a `CLOSE` received
+before the `authenticate` (no byte, never a `CLOSE` back).

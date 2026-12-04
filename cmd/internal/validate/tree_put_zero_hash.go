@@ -29,6 +29,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -45,7 +46,7 @@ func runTreePutZeroHash(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare(rowZaZeroHashCreates, "ENTITY-CORE-PROTOCOL §1.2, §3.9 as amended by core PROPOSAL-POST-0.8.3.41-A DRAFT 3 Z1/Z2, §5 row Z-a — put at an unbound path with expected_hash ZERO_HASH (0x00‖0x00×32) → 200, and a get answers the entity")
 	r.Declare(rowZbZeroHashRefusesBound, "ENTITY-CORE-PROTOCOL §1.2, §3.9 as amended by core PROPOSAL-POST-0.8.3.41-A DRAFT 3 Z1/Z2, §5 row Z-b — the same at a bound path → 409 hash_mismatch, and a get answers the earlier binding")
 	r.Declare(rowZcNullRefusesBound, "ENTITY-CORE-PROTOCOL §1.2, §3.9 as amended by core PROPOSAL-POST-0.8.3.41-A DRAFT 3 Z1/Z2, §5 row Z-c (Q1 ruled: null is CAS-create, §3 item 5) — put at a bound path with a present null expected_hash → 409 hash_mismatch, binding unchanged")
-	r.Declare(rowZdOtherSpellings400, "ENTITY-CORE-PROTOCOL §1.2, §3.9 as amended by core PROPOSAL-POST-0.8.3.41-A DRAFT 3 Z1/Z2, §5 row Z-d — expected_hash h'', then h'00', then 0x00‖0x00×31, at a bound path → 400 invalid_params each, binding unchanged")
+	r.Declare(rowZdOtherSpellings400, "ENTITY-CORE-PROTOCOL §1.2, §3.9 as amended by core PROPOSAL-POST-0.8.3.41-A DRAFT 3 Z1/Z2, §5 row Z-d, and PROPOSAL-POST-0.8.3.42-A DRAFT 3 P5-a — expected_hash h'', then h'00', then 0x00‖0x00×31, at a bound path → 400 invalid_params each, named by request (never an unnamed 400 invalid_request), binding unchanged")
 	r.Declare(rowZ2UnrunFormat, "ENTITY-CORE-PROTOCOL §1.2, §4.11, §3.9 as amended by core PROPOSAL-POST-0.8.3.41-A DRAFT 3 Z2 — expected_hash 0x02‖0x00×64 (a format no peer runs) at a bound path → 400 unsupported_content_hash_format, binding unchanged")
 
 	if !client.Connected() {
@@ -66,6 +67,9 @@ func runTreePutZeroHash(ctx context.Context, client *PeerClient) []CheckResult {
 		ent, _ := entity.NewEntity("system/validate/zero-hash", cbor.RawMessage(data))
 		return ent
 	}
+	// lastNamed is the request the last putRaw's answer named, and
+	// lastRequest the request it sent (-42-A DRAFT 3 P5-a).
+	var lastNamed, lastRequest hash.Hash
 	// putRaw sends a put whose expected_hash is `expected` encoded as is.
 	putRaw := func(path string, ent entity.Entity, expected interface{}) (uint, string, error) {
 		raw, err := ecf.Encode(ent)
@@ -80,11 +84,21 @@ func runTreePutZeroHash(ctx context.Context, client *PeerClient) []CheckResult {
 		if err != nil {
 			return 0, "", err
 		}
-		env, _, err := client.SendExecute(ctx, uri, "put", params, &types.ResourceTarget{Targets: []string{path}})
+		requestID := client.NextRequestID()
+		req, err := client.BuildAuthenticatedExecute(requestID, uri, "put", params, &types.ResourceTarget{Targets: []string{path}})
 		if err != nil {
 			return 0, "", err
 		}
-		status, code, _, err := extractStatusAndCode(env)
+		rawResp, err := client.sendAndReadResponse(ctx, requestID, req)
+		if err != nil {
+			return 0, "", err
+		}
+		var env entity.Envelope
+		if err := ecf.Decode(rawResp, &env); err != nil {
+			return 0, "", fmt.Errorf("decode response: %w", err)
+		}
+		status, code, rd, err := extractStatusAndCode(env)
+		lastNamed, lastRequest = rd.Request, protocol.RequestName(req)
 		return status, code, err
 	}
 	boundTo := func(path string) (hash.Hash, error) {
@@ -183,6 +197,9 @@ func runTreePutZeroHash(ctx context.Context, client *PeerClient) []CheckResult {
 		worst := Pass
 		for _, s := range spellings {
 			out, ok, _, _ := refusedAtBound(s.label, s.b, 400, "invalid_params")
+			if ok && lastNamed != lastRequest {
+				out, ok = FailCheck(fmt.Sprintf("%s: 400 invalid_params naming %s, want it named by request = the put (core PROPOSAL-POST-0.8.3.42-A DRAFT 3 P5-a: a hash in params is judged where its operation reads it, and named)", s.label, lastNamed)), false
+			}
 			if ok {
 				continue
 			}
@@ -198,7 +215,7 @@ func runTreePutZeroHash(ctx context.Context, client *PeerClient) []CheckResult {
 			}
 			return SkipCheck(msg)
 		}
-		return PassCheck("h'', h'00' and 0x00‖0x00×31 at a bound path → 400 invalid_params each, binding unchanged")
+		return PassCheck("h'', h'00' and 0x00‖0x00×31 at a bound path → 400 invalid_params each, named by request, binding unchanged")
 	})
 
 	r.Run(rowZ2UnrunFormat, func() CheckOutcome {

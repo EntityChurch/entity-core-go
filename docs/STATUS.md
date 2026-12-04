@@ -16,8 +16,9 @@ file depends on opening one.
 
 ## Where it is
 
-**Protocol text implemented: `ENTITY-CORE-PROTOCOL` 0.8.3.41** (declared
-2026-11-29).
+**Protocol text implemented: `ENTITY-CORE-PROTOCOL` 0.8.4** (`specs/ENTITY-CORE-PROTOCOL.md` sha256 `79f84bb1b76d3e05dfbba9690b745bda845f9965eab1fa6cb2d9e35157548668`;
+2026-12-03). 0.8.4 is not yet a tagged protocol release; this line is restated
+when it is.
 
 Go reference implementation of the Entity Core Protocol v7 — the third
 ground-up reference implementation (after Python and Rust), and the project's

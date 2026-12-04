@@ -1,10 +1,12 @@
 package session
 
 import (
+	"bufio"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/big"
@@ -117,7 +119,61 @@ func tls13Server(raw net.Conn) (*Conn, error) {
 		raw.Close()
 		return nil, err
 	}
-	return tls13Establish(tls.Server(raw, cfg), raw)
+	tc := tls.Server(&recordConn{Conn: raw}, cfg)
+	c, err := tls13Establish(tc, raw)
+	if err == nil {
+		c.rd = bufio.NewReaderSize(tc, tlsMaxPlaintext+tlsRecordSlack)
+	}
+	return c, err
+}
+
+const (
+	// tlsMaxPlaintext is the largest plaintext a TLS 1.3 record carries
+	// (RFC 8446 §5.1); a receiver's record_size_limit only lowers it.
+	tlsMaxPlaintext = 1 << 14
+	// tlsRecordSlack covers the content type byte and padding inside a
+	// record's protected plaintext.
+	tlsRecordSlack  = 256
+	tlsRecordHeader = 5
+)
+
+// recordConn hands crypto/tls a responder's stream one TLS record at a time:
+// no read returns a byte past the end of the record it is in. crypto/tls
+// otherwise reads whatever the socket has, so before establishment a
+// responder would hold input past the record carrying the authenticate's
+// last byte, and count it toward §4.10(g) (-42-A DRAFT 5, K-02b-2 and
+// K-02b-3). With it, the bytes read are exactly the records opened.
+type recordConn struct {
+	net.Conn
+	hdr  [tlsRecordHeader]byte
+	have int // header bytes read of the record being read
+	left int // body bytes of that record not yet read
+}
+
+func (c *recordConn) Read(p []byte) (int, error) {
+	if c.have < tlsRecordHeader {
+		if len(p) > tlsRecordHeader-c.have {
+			p = p[:tlsRecordHeader-c.have]
+		}
+		n, err := c.Conn.Read(p)
+		copy(c.hdr[c.have:], p[:n])
+		c.have += n
+		if c.have == tlsRecordHeader {
+			c.left = int(binary.BigEndian.Uint16(c.hdr[3:]))
+			if c.left == 0 {
+				c.have = 0
+			}
+		}
+		return n, err
+	}
+	if len(p) > c.left {
+		p = p[:c.left]
+	}
+	n, err := c.Conn.Read(p)
+	if c.left -= n; c.left == 0 {
+		c.have = 0
+	}
+	return n, err
 }
 
 func tls13Establish(tc *tls.Conn, raw net.Conn) (*Conn, error) {

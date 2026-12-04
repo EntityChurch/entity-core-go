@@ -54,6 +54,26 @@ fleet version. The fleet shares a cut **date**, never a number.)
 
 Development lands on `dev`; `master` carries the last release.
 
+### Changed — implements `ENTITY-CORE-PROTOCOL` 0.8.4
+
+- **The protocol text this release implements is `ENTITY-CORE-PROTOCOL` 0.8.4**
+  (`specs/ENTITY-CORE-PROTOCOL.md` sha256 `79f84bb1b76d3e05dfbba9690b745bda845f9965eab1fa6cb2d9e35157548668`). 0.8.4 is not yet a tagged protocol release; this entry is restated
+  when it is. 0.8.4 is a wire break with 0.8.3 despite its patch-level number; the
+  protocol's own changelog says what moved. The entries below that change an
+  answer on the wire are this implementation's side of it.
+- **The bounds §4.10 and §4.2 leave to the implementation are declared** in the
+  README: among them, a refused `authenticate`'s session ends within 12 s of
+  accept, its refusal and `CLOSE` writes included, even when the initiator
+  never reads.
+
+### Fixed — a local-files watcher runs one flush at a time
+
+- **A watcher's final flush no longer overlaps a debounce flush already
+  running.** On cancel or stop, the two could write through the store at once,
+  sharing one mutation context that a cascade consumer writes into, and one
+  path's writes could land out of order. Flushes now run one at a time, and each
+  write gets its own copy of the watcher's mutation context.
+
 ### Security — one live handshake token per remote
 
 - **Concurrent handshakes from one identity no longer leave more than one token

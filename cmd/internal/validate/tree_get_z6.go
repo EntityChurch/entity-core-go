@@ -27,6 +27,7 @@ import (
 const (
 	rowZkEmptyMode400  = "get_empty_mode_400_invalid_params"
 	rowZkLimitZeroNone = "get_listing_limit_zero_returns_no_entries"
+	rowR28aHashBstr    = "get_hash_mode_result_is_system_hash_byte_string"
 )
 
 func runTreeGetZ6(ctx context.Context, client *PeerClient) []CheckResult {
@@ -34,10 +35,13 @@ func runTreeGetZ6(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare(rowZkEmptyMode400, "ENTITY-CORE-PROTOCOL §1.3, EXTENSION-TREE get as amended by core PROPOSAL-POST-0.8.3.41-A DRAFT 5 Z6, row Z-k — a get whose mode is a present \"\" holds a value mode does not define → 400 invalid_params, never the absent default (entity); control: the same path with mode \"entity\" → 200")
 	r.Declare(rowZkLimitZeroNone, "ENTITY-CORE-PROTOCOL §1.3, EXTENSION-TREE get-request.limit as amended by core PROPOSAL-POST-0.8.3.41-A DRAFT 5 Z6, row Z-k — a listing get with limit: 0 → 200 with no entries, never the absent default; control: the same listing with no limit has the seeded entries")
 
+	r.Declare(rowR28aHashBstr, "ENTITY-CORE-PROTOCOL §3.3, §6.3, ENTITY-NATIVE-TYPE-SYSTEM §4.5 as amended by core PROPOSAL-POST-0.8.3.41-B DRAFT 9 R28 — R28-a: get with mode \"hash\" on a path bound to E → 200, a system/hash whose data is a CBOR byte string equal to E's content_hash, never a map")
+
 	if !client.Connected() {
 		skip := func() CheckOutcome { return SkipCheck("client not connected/handshaked") }
 		r.Run(rowZkEmptyMode400, skip)
 		r.Run(rowZkLimitZeroNone, skip)
+		r.Run(rowR28aHashBstr, skip)
 		return r.Results()
 	}
 
@@ -137,5 +141,63 @@ func runTreeGetZ6(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck(fmt.Sprintf("limit: 0 → 200 with no entries; the control, no limit → %d entries", control))
 	})
 
+	r.Run(rowR28aHashBstr, func() CheckOutcome {
+		path := base + "/hash"
+		e := marker("hash")
+		if _, err := client.TreePut(ctx, path, e); err != nil {
+			return SkipCheck("cannot bind the path the row reads, so the row is unattributable: " + err.Error())
+		}
+		data, err := ecf.Encode(map[string]interface{}{"mode": "hash"})
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		params, err := entity.NewEntity(types.TypeTreeGetRequest, cbor.RawMessage(data))
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		env, _, err := client.SendExecute(ctx, uri, "get", params, &types.ResourceTarget{Targets: []string{path}})
+		if err != nil {
+			return FailCheck("send/recv: " + err.Error())
+		}
+		st, code, _, err := extractStatusAndCode(env)
+		if err != nil {
+			return FailCheck("decode the answer: " + err.Error())
+		}
+		if st != 200 {
+			return FailCheck(fmt.Sprintf("get with mode \"hash\" on a bound path answered %d/%q, want 200", st, code))
+		}
+		respData, err := types.ExecuteResponseDataFromEntity(env.Root)
+		if err != nil {
+			return FailCheck("decode response: " + err.Error())
+		}
+		var res entity.Entity
+		if err := ecf.Decode(respData.Result, &res); err != nil {
+			return FailCheck("decode result: " + err.Error())
+		}
+		if res.Type != "system/hash" {
+			return FailCheck(fmt.Sprintf("result type %q, want \"system/hash\"", res.Type))
+		}
+		// §4.5: a system/hash is a CBOR byte string (major type 2), so a map
+		// ({content_hash: …} or {hash: …}) carrying the right bytes fails.
+		if len(res.Data) == 0 || res.Data[0]>>5 != 2 {
+			return FailCheck(fmt.Sprintf("system/hash data is not a CBOR byte string (initial byte 0x%02x), want the bound hash as a bstr, never a map", firstByte(res.Data)))
+		}
+		var got []byte
+		if err := cbor.Unmarshal(res.Data, &got); err != nil {
+			return FailCheck("decode system/hash data: " + err.Error())
+		}
+		if want := e.ContentHash.Bytes(); string(got) != string(want) {
+			return FailCheck(fmt.Sprintf("system/hash data %x, want E's content_hash %x", got, want))
+		}
+		return PassCheck(fmt.Sprintf("mode \"hash\" → system/hash, data a %d-byte bstr equal to E's content_hash", len(got)))
+	})
+
 	return r.Results()
+}
+
+func firstByte(b []byte) byte {
+	if len(b) == 0 {
+		return 0
+	}
+	return b[0]
 }

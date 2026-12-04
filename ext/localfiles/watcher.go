@@ -37,7 +37,7 @@ type watcher struct {
 	li         store.LocationIndex
 	logger     *log.Logger
 	cancel     context.CancelFunc
-	bgCtx      *store.MutationContext // background context for watcher writes
+	bgCtx      *store.MutationContext // background context for watcher writes; each write takes a copy (writeCtx)
 	cache      *statCache             // L7 fast-path; shared with handler
 
 	// Debounce buffer: relative path → latest event type.
@@ -49,6 +49,12 @@ type watcher struct {
 	// refuses a flush armed after Stop.
 	running sync.WaitGroup
 	stopped bool
+
+	// flushMu runs one flush at a time. The event loop's final flush (on
+	// cancel or Stop) and a debounce flush already fired would otherwise
+	// overlap: both write through the store's cascade, and one path's writes
+	// could land out of order (W-02b-1).
+	flushMu sync.Mutex
 }
 
 func newWatcher(root *RootMapping, debounceMs uint64, cs store.ContentStore, li store.LocationIndex, logger *log.Logger, cache *statCache) (*watcher, error) {
@@ -271,6 +277,8 @@ func coalesce(prev, next fsEventType) fsEventType {
 
 // flush processes all pending events.
 func (w *watcher) flush() {
+	w.flushMu.Lock()
+	defer w.flushMu.Unlock()
 	w.mu.Lock()
 	pending := w.pending
 	w.pending = make(map[string]fsEventType)
@@ -282,7 +290,7 @@ func (w *watcher) flush() {
 
 		if evtType == fsDeleted {
 			if cw, ok := w.li.(store.ContextualWriter); ok && w.bgCtx != nil {
-				cw.RemoveWithContext(treePath, w.bgCtx)
+				cw.RemoveWithContext(treePath, w.writeCtx())
 			} else {
 				w.li.Remove(treePath)
 			}
@@ -399,7 +407,7 @@ func (w *watcher) flush() {
 		}
 		var setErr error
 		if cw, ok := w.li.(store.ContextualWriter); ok && w.bgCtx != nil {
-			_, setErr = cw.SetWithContext(treePath, fh, w.bgCtx)
+			_, setErr = cw.SetWithContext(treePath, fh, w.writeCtx())
 		} else {
 			setErr = w.li.Set(treePath, fh)
 		}
@@ -412,6 +420,15 @@ func (w *watcher) flush() {
 			continue
 		}
 	}
+}
+
+// writeCtx is a fresh copy of the watcher's mutation context for one write.
+// A cascade consumer writes into the context it is handed (the clock hook sets
+// Clock for history, later in the same cascade); a copy keeps that state to
+// the one write's cascade, never carried into the next write's (W-02b-1).
+func (w *watcher) writeCtx() *store.MutationContext {
+	c := *w.bgCtx
+	return &c
 }
 
 func (w *watcher) logf(format string, args ...any) {

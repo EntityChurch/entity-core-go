@@ -61,7 +61,7 @@ func declareSessionAmend28(r *CheckRunner) {
 	r.Declare("session_amend_f135_zero_grantee_401", "ENTITY-CORE-PROTOCOL §3.9, §5.2, §5.5 (0.8.3.29 F135): a child capability whose grantee is the all-zero hash is not a well-formed grantee → 401 (control: the same child granted to the author, 200)")
 	r.Declare("session_amend_f159_any_link_signature_suffices", "ENTITY-CORE-PROTOCOL §5.5 (0.8.3.29 F159): any signature over a chain link by its granter that verifies suffices, and other signatures over it are ignored — under a one-link child, an extra signature over the link or over the root, forged by that link's granter or valid by another signer, sorting first and last, is 200 on every run (control: the same child, 200)")
 	r.Declare("session_zero_authenticate_grant_token_establishes", "ENTITY-CORE-PROTOCOL §4.7, §9.1 (\"an opaque system/hash … is refused only where something resolves it\"; arch ROUTING-2026-11-29-i CSF-14): an authenticate whose grant is {token: ZERO_HASH, 0x00‖0x00×32} establishes and confers nothing — nothing at authenticate resolves grant.token (control: the same authenticate with no grant establishes)")
-	r.Declare("session_malformed_authenticate_grant_token_400", "ENTITY-CORE-PROTOCOL §4.11 (\"a system/hash that does not decode\" → 400) with core PROPOSAL-POST-0.8.3.41-A DRAFT 1 Z1 (no byte string but 0x00‖0x00×32 is the zero hash): an authenticate whose grant is {token: h''} → 400 invalid_request, not established")
+	r.Declare("session_malformed_authenticate_grant_token_400", "ENTITY-CORE-PROTOCOL §4.7 step 1a / step 4 as amended by core PROPOSAL-POST-0.8.3.42-A DRAFT 3 P5 (a hash in params is judged where its operation reads it, and named) with PROPOSAL-POST-0.8.3.41-A DRAFT 1 Z1 (no byte string but 0x00‖0x00×32 is the zero hash): an authenticate whose grant is {token: h''} → 400 invalid_request naming the authenticate by request, not established")
 }
 
 // exchange writes env on rs and reads the next frame, under its own deadline.
@@ -1243,10 +1243,24 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 			return hash.Hash{}, false
 		}
 		build := func(overRoot bool, kind string, first bool) (entity.Envelope, error) {
-			for tries := 0; tries < 4096; tries++ {
-				leaf, inc, err := a.child(nil, false)
-				if err != nil {
-					return entity.Envelope{}, err
+			// Over the link, the real signature is fresh on every try, so the
+			// order is a coin flip. Over the root it is the session's, fixed
+			// for the row: a root signature whose hash sits near either end
+			// leaves one order rare, and 4096 tries failed about one run in
+			// two thousand (py's gate, 2026-12-01). Grind longer there, on
+			// one child: only the extra signature needs to vary.
+			budget := 4096
+			var leaf entity.Entity
+			var inc map[hash.Hash]entity.Entity
+			if overRoot {
+				budget = 1 << 18
+			}
+			for tries := 0; tries < budget; tries++ {
+				if !overRoot || tries == 0 {
+					var err error
+					if leaf, inc, err = a.child(nil, false); err != nil {
+						return entity.Envelope{}, err
+					}
 				}
 				target, granter := leaf.ContentHash, a.id.ContentHash
 				if overRoot {
@@ -1256,24 +1270,23 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 				if !ok {
 					return entity.Envelope{}, fmt.Errorf("the chain carries no signature over %s by its granter", target)
 				}
-				// A fresh other signer per try: a valid ed25519 signature is
-				// deterministic, and the root's own never changes, so one
-				// signer would give one hash and one order.
-				other, err := crypto.Generate()
-				if err != nil {
-					return entity.Envelope{}, err
-				}
-				otherID, err := other.IdentityEntity()
-				if err != nil {
-					return entity.Envelope{}, err
-				}
-				var extra entity.Entity
+				var extra, otherID entity.Entity
+				var err error
 				switch kind {
 				case "forged by its granter":
 					extra, err = randomSignature(target, granter)
 				case "valid by another signer":
-					extra, err = types.SignatureData{Target: target, Signer: otherID.ContentHash,
-						Signature: other.Sign(target.Bytes())}.ToEntity()
+					// A fresh other signer per try: a valid ed25519 signature
+					// is deterministic, and the root's own never changes, so
+					// one signer would give one hash and one order.
+					other, gerr := crypto.Generate()
+					if gerr != nil {
+						return entity.Envelope{}, gerr
+					}
+					if otherID, err = other.IdentityEntity(); err == nil {
+						extra, err = types.SignatureData{Target: target, Signer: otherID.ContentHash,
+							Signature: other.Sign(target.Bytes())}.ToEntity()
+					}
 				}
 				if err != nil {
 					return entity.Envelope{}, err
@@ -1287,7 +1300,8 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 				}
 				return a.request(leaf, inc, &exp)
 			}
-			return entity.Envelope{}, fmt.Errorf("%w: could not grind the order", errOracleFixture)
+			grind := fmt.Errorf("%w: could not grind the order", errOracleFixture)
+			return entity.Envelope{}, fmt.Errorf("%w (%d tries, over the root %v, %s, first %v)", grind, budget, overRoot, kind, first)
 		}
 		for _, overRoot := range []bool{false, true} {
 			where := map[bool]string{false: "the link", true: "the root"}[overRoot]
@@ -1311,8 +1325,10 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 
 	// withGrantToken authenticates with grant {token: tok}, or with no grant
 	// for tok == nil.
-	withGrantToken := func(tok []byte) (uint, string, error) {
-		return preEstablishment(addr, func(rs *rawSession, kp crypto.Keypair, remote crypto.PeerID) (entity.Envelope, error) {
+	// grantTokenAuth builds an authenticate whose grant is {token: tok}, or
+	// with no grant for tok == nil.
+	grantTokenAuth := func(rs *rawSession, kp crypto.Keypair, remote crypto.PeerID, tok []byte) (entity.Envelope, error) {
+		{
 			if tok == nil {
 				return authenticateExec(rs, kp, remote, "", nil)
 			}
@@ -1331,6 +1347,11 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 				return entity.Envelope{}, err
 			}
 			return sessionAuthEnvelopeDeclaring(remote, params, params.ContentHash, types.SessionRoleInitiator, string(kp.PeerID()), rs.ch.Name, rs.binding[:], kp)
+		}
+	}
+	withGrantToken := func(tok []byte) (uint, string, error) {
+		return preEstablishment(addr, func(rs *rawSession, kp crypto.Keypair, remote crypto.PeerID) (entity.Envelope, error) {
+			return grantTokenAuth(rs, kp, remote, tok)
 		})
 	}
 	r.Run("session_zero_authenticate_grant_token_establishes", func() CheckOutcome {
@@ -1350,13 +1371,45 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 		if st, code, err := withGrantToken(nil); err != nil || st != 200 {
 			return undriven(fmt.Errorf("an authenticate with no grant: answered %d/%q (%v), want 200", st, code, err))
 		}
-		st, code, err := withGrantToken([]byte{})
+		rs, err := dialRawSession(addr)
+		if err != nil {
+			return FailCheck("grant {token: h''}: " + err.Error())
+		}
+		defer rs.close()
+		sh, err := rs.helloAndProof()
+		if err != nil {
+			return FailCheck("grant {token: h''}: " + err.Error())
+		}
+		kp, _ := crypto.Generate()
+		auth, err := grantTokenAuth(rs, kp, sh.PeerID, []byte{})
+		if err == nil {
+			err = rs.sendFrame(auth)
+		}
+		var resp entity.Envelope
+		if err == nil {
+			resp, err = rs.readEnvelope()
+		}
+		var (
+			st   uint
+			code string
+			rd   types.ExecuteResponseData
+		)
+		if err == nil {
+			st, code, rd, err = extractStatusAndCode(resp)
+		}
 		if err != nil {
 			return FailCheck("grant {token: h''}: " + err.Error())
 		}
 		if st != 400 || code != "invalid_request" {
-			return FailCheck(fmt.Sprintf("grant {token: h''}: answered %d/%q, want 400 invalid_request — an empty byte string is not a system/hash that decodes (§4.11), and under -41-A Z1 it is not the zero hash", st, code))
+			return FailCheck(fmt.Sprintf("grant {token: h''}: answered %d/%q, want 400 invalid_request — an empty byte string is not a system/hash that decodes, and under -41-A Z1 it is not the zero hash", st, code))
 		}
-		return PassCheck("grant {token: h''}: 400 invalid_request (control: no grant establishes)")
+		if want := protocol.RequestName(auth); rd.Request != want {
+			what := "not the authenticate's envelope name"
+			if rd.Request == (hash.Hash{}) {
+				what = "nothing"
+			}
+			return FailCheck(fmt.Sprintf("grant {token: h''}: 400 invalid_request naming %s, %s; want it named by request = the authenticate's envelope name (core PROPOSAL-POST-0.8.3.42-A DRAFT 3 P5: a hash in params is judged where its operation reads it, §4.7 step 1a or 4, and named)", rd.Request, what))
+		}
+		return PassCheck("grant {token: h''}: 400 invalid_request naming the authenticate (control: no grant establishes)")
 	})
 }

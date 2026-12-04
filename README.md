@@ -32,9 +32,22 @@ Conformance to the spec is the contract — not the version number, and not a
 green unit suite. Every published number here is pinned to the commit it was
 measured at, per ADR-0012.
 
-**Protocol text implemented: `ENTITY-CORE-PROTOCOL` 0.8.3.41.** The
-measurement below predates it; the current one is in
+**Protocol text implemented: `ENTITY-CORE-PROTOCOL` 0.8.4** (`specs/ENTITY-CORE-PROTOCOL.md` sha256 `79f84bb1b76d3e05dfbba9690b745bda845f9965eab1fa6cb2d9e35157548668`).
+0.8.4 is not yet a tagged protocol release; this line is restated when it is.
+The measurement below predates it; the current one is in
 [`docs/STATUS.md`](docs/STATUS.md).
+
+**Declared bounds before a session is established** (§4.10, §4.2). The spec
+requires these bounds and leaves their values to the implementation:
+
+| Bound | This implementation |
+|---|---|
+| (e) sessions not yet established | 256; a new connection past it is closed with no byte (the newcomer is refused; none is evicted) |
+| (f) accept to the decision on the first `authenticate` | 10 s |
+| (g) bytes received before establishment | 64 KiB |
+| (h) handshakes begun | 1000 per second in total, 200 per source address (an IPv6 source counts per /64) |
+| a refused `authenticate`'s session | ends within 12 s of accept: the refusal and the `CLOSE` are written within (f)'s 10 s, then the drain runs at most 2 s |
+| a dial, start to a verified `authenticate` response | 10 s |
 
 Measured at `3cfec93` (2026-08-12), `./scripts/validate-complete.sh`:
 

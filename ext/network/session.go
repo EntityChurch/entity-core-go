@@ -60,6 +60,59 @@ type session struct {
 	graphInstalled bool
 }
 
+// isGraphInstalled reports whether this session's §4.1 graph is installed —
+// M1's test for "a relationship exists".
+func (s *session) isGraphInstalled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.graphInstalled
+}
+
+// result is the §2.1 maintain-result naming this relationship.
+func (s *session) result() types.MaintainResultData {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return types.MaintainResultData{
+		PeerID:        string(s.peerID),
+		SessionID:     s.sessionID,
+		Subscriptions: append([]string(nil), s.subscriptionIDs...),
+		ChainID:       s.chainID,
+	}
+}
+
+// maintainGate serializes maintain-peer's decide-and-install for one peer
+// (M3). Reference-counted so the map holds only peers with a call in flight.
+type maintainGate struct {
+	mu    sync.Mutex
+	users int
+}
+
+// lockMaintain takes peerID's gate and returns its release.
+func (h *Handler) lockMaintain(peerID crypto.PeerID) func() {
+	h.mu.Lock()
+	if h.maintainGates == nil {
+		h.maintainGates = make(map[crypto.PeerID]*maintainGate)
+	}
+	g := h.maintainGates[peerID]
+	if g == nil {
+		g = &maintainGate{}
+		h.maintainGates[peerID] = g
+	}
+	g.users++
+	h.mu.Unlock()
+
+	g.mu.Lock()
+	return func() {
+		g.mu.Unlock()
+		h.mu.Lock()
+		g.users--
+		if g.users == 0 {
+			delete(h.maintainGates, peerID)
+		}
+		h.mu.Unlock()
+	}
+}
+
 // getSession returns the session for peerID, if any.
 func (h *Handler) getSession(peerID crypto.PeerID) *session {
 	h.mu.Lock()

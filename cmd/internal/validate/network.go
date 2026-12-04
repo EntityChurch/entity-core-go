@@ -65,6 +65,9 @@ func runNetwork(ctx context.Context, client *PeerClient, keepaliveEnvelopeMs int
 	r.Declare("network_retry_survives_outage", "EXTENSION-NETWORK §4.1/§2.2: the reconnect retry loop survives a lasting outage (retry-forever is normative)")
 	r.Declare("network_reconnect_anchor", "EXTENSION-NETWORK §4.1 reconnect: autonomous re-establish + the §3.13 failure episode (failing_since stamped, then cleared)")
 	r.Declare(rowDialIntoSilentCounterpartEnds, dialBoundRef)
+	r.Declare(rowConcurrentMaintainFailedFirst, concurrentMaintainRef)
+	r.Declare(rowConcurrentMaintainOneSession, concurrentMaintainRef)
+	r.Declare(rowMaintainOnRelationshipAway, concurrentMaintainRef)
 
 	if client.Profile() == ProfileCore {
 		for _, name := range []string{
@@ -74,6 +77,9 @@ func runNetwork(ctx context.Context, client *PeerClient, keepaliveEnvelopeMs int
 			"network_retry_survives_outage",
 			"network_reconnect_anchor",
 			rowDialIntoSilentCounterpartEnds,
+			rowConcurrentMaintainFailedFirst,
+			rowConcurrentMaintainOneSession,
+			rowMaintainOnRelationshipAway,
 		} {
 			r.Run(name, func() CheckOutcome {
 				return SkipCheck("outside --profile core (NETWORK-extension handler, V7 §9.0)")
@@ -447,6 +453,7 @@ func runNetwork(ctx context.Context, client *PeerClient, keepaliveEnvelopeMs int
 	})
 
 	runDialIntoSilentCounterpart(ctx, r, client)
+	runConcurrentMaintainRows(ctx, r, client, keepaliveEnvelopeMs)
 
 	return r.Results()
 }

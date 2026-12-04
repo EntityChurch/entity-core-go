@@ -714,7 +714,7 @@ func RegisterCoreTypes(r *TypeRegistry) {
 	r.OverrideField("system/protocol/execute", "uri", FieldSpec{TypeRef: "system/tree/path"})
 	r.OverrideField("system/handler", "interface", FieldSpec{TypeRef: "system/tree/path"})
 	r.OverrideField("system/handler", "expression_path", FieldSpec{TypeRef: "system/tree/path", Optional: true})
-	r.OverrideField("system/handler/manifest", "pattern", FieldSpec{TypeRef: "system/tree/path"})
+	r.OverrideField("system/handler/manifest", "pattern", FieldSpec{TypeRef: "system/tree/path", Optional: true}) // optional (-41-C F4)
 	r.OverrideField("system/handler/manifest", "expression_path", FieldSpec{TypeRef: "system/tree/path", Optional: true})
 	r.OverrideField("system/handler/interface", "pattern", FieldSpec{TypeRef: "system/tree/path"})
 	r.OverrideField("system/handler/register-result", "pattern", FieldSpec{TypeRef: "system/tree/path"})

@@ -61,6 +61,9 @@ type Handler struct {
 	// In-memory per §12.4 (session bookkeeping is implementation-defined);
 	// the continuation graph itself lives in the tree.
 	sessions map[crypto.PeerID]*session
+	// maintainGates holds one gate per peer with a maintain-peer call in
+	// flight (M3: calls for one peer answer as one-at-a-time calls).
+	maintainGates map[crypto.PeerID]*maintainGate
 	// reflectLimiter / dialbackLimiter are the §6.7.4 per-requester rate
 	// limits for observe-address / check-reachability (both "always
 	// rate-limited"; dial-back the more tightly).

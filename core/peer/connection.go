@@ -145,6 +145,9 @@ type Connection struct {
 	// preAuth counts a session responder's bytes until establishment
 	// (§4.10(g)); nil otherwise.
 	preAuth *preAuthConn
+	// drained records that a refused authenticate's drain ended the session
+	// (serve's goroutine only).
+	drained bool
 }
 
 func newConnection(p *Peer, conn net.Conn) *Connection {
@@ -687,6 +690,9 @@ func (c *Connection) reader() {
 				if respEnv, berr := c.undecodableRefusal(env.Root, err); berr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
+				if c.refusedFirstAuthenticate() {
+					return
+				}
 				continue
 			}
 			exitErr = fmt.Errorf("connection read: %w", err)
@@ -820,6 +826,13 @@ func (c *Connection) serve(ctx context.Context) {
 			c.peer.unregisterInboundForReentry(c.connState.RemotePeerID, c)
 		}
 		c.debugf("[%s] connection closed", c.conn.RemoteAddr())
+		// §4.2, §4.10(e)–(h): a responder's session that ends before
+		// establishment, other than by a refused authenticate's drain, ends
+		// with no byte — Close would send a CLOSE (keystone K-02b-6: 19 bytes
+		// on an authenticate past (g)).
+		if c.preAuth != nil && !c.drained {
+			c.endBeforeEstablishment()
+		}
 		c.establishedOrGone()
 		c.Close()
 	}()
@@ -834,6 +847,13 @@ func (c *Connection) serve(ctx context.Context) {
 		}
 
 		env, err := c.RecvEnvelope()
+		if c.firstFramePastG() {
+			// §4.10(g), counted to the end of this frame: before establishment
+			// a bound reached ends the session with no byte, whatever the frame.
+			c.debugf("[%s] session: §4.10(g) pre-establishment size bound (%d bytes) passed by the first frame; ending the session with no byte", c.conn.RemoteAddr(), maxPreEstablishment)
+			c.endNoByte()
+			return
+		}
 		if err != nil {
 			c.debugf("[%s] recv error: %v", c.conn.RemoteAddr(), err)
 			// §4.11 (0.8.2.25) — the pre-admission refusal class. Each arm puts
@@ -883,6 +903,9 @@ func (c *Connection) serve(ctx context.Context) {
 				if respEnv, berr := c.undecodableRefusal(env.Root, err); berr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
+				if c.refusedFirstAuthenticate() {
+					return
+				}
 				continue
 			case dispTruncatedClose:
 				if c.silentBeforeEstablishment(entity.Envelope{}) {
@@ -914,6 +937,9 @@ func (c *Connection) serve(ctx context.Context) {
 				if respEnv, berr := c.decodeRefusal(env.Root, err); berr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
+				if c.refusedFirstAuthenticate() {
+					return
+				}
 				continue
 			default: // dispSilentClose
 				// A clean io.EOF at a frame boundary (ordinary disconnect) or a
@@ -941,6 +967,9 @@ func (c *Connection) serve(ctx context.Context) {
 			// non-conformant.
 			if respEnv, berr := c.decodeRefusal(env.Root, err); berr == nil {
 				_ = c.SendEnvelope(respEnv)
+			}
+			if c.refusedFirstAuthenticate() {
+				return
 			}
 			// 0.8.2.29 item B (ROUTING-2026-09-16-j): EVERY validateRecv failure at
 			// this point is whole-decoded — RecvEnvelope already succeeded, so
@@ -999,6 +1028,9 @@ func (c *Connection) serve(ctx context.Context) {
 					// A refused authenticate is answered, then the session
 					// closes; EXECUTEs pipelined behind it are discarded —
 					// neither admitted, recorded nor answered (S-2, rev 4).
+					// §4.2: the responder drains, then closes, so the refusal
+					// is not lost to a reset (-42-A DRAFT 3 P4-b).
+					c.drainRefused()
 					return
 				}
 				_ = c.conn.SetDeadline(time.Time{}) // §4.10(f) met
@@ -2379,6 +2411,36 @@ func (c *Connection) endNoByte() {
 	if sc, ok := c.conn.(*session.Conn); ok {
 		sc.Abort()
 	}
+}
+
+// refusedFirstAuthenticate ends a responder's session not yet established
+// whose authenticate was just refused at the receive boundary (§4.11): §4.2
+// answers one frame before establishment, the session's first authenticate,
+// so what follows is discarded and the session drains and closes. A refusal
+// that kept reading would answer a second authenticate. It reports whether
+// it ended the session.
+func (c *Connection) refusedFirstAuthenticate() bool {
+	if c.preAuth == nil || c.connState == nil || c.connState.Completed {
+		return false
+	}
+	c.drainRefused()
+	return true
+}
+
+// drainRefused ends a session whose authenticate was refused: CLOSE, then
+// what is still arriving is read and discarded until the initiator closes or
+// refusedDrainFor passes, before the transport closes. The drain holds
+// nothing, so §4.10(g) does not end it (-42-A DRAFT 5, K-02b-4).
+func (c *Connection) drainRefused() {
+	sc, ok := c.conn.(*session.Conn)
+	if !ok {
+		return
+	}
+	if c.preAuth != nil {
+		c.preAuth.released.Store(true)
+	}
+	c.drained = true
+	sc.Drain(refusedDrainFor)
 }
 
 // readsAsAuthenticate is isSessionAuthenticate over a root whose data need

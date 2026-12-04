@@ -1,6 +1,7 @@
 package tree
 
 import (
+	"bytes"
 	"context"
 	"testing"
 
@@ -97,6 +98,20 @@ func TestGetHash(t *testing.T) {
 	}
 	if resp.Status != 200 {
 		t.Fatalf("expected status 200, got %d", resp.Status)
+	}
+	// -41-B R28: a system/hash's data is the bound hash as a byte string.
+	if resp.Result.Type != "system/hash" {
+		t.Fatalf("result type %q, want system/hash", resp.Result.Type)
+	}
+	var got []byte
+	if len(resp.Result.Data) == 0 || resp.Result.Data[0]>>5 != 2 {
+		t.Fatalf("system/hash data is not a CBOR byte string: %x", resp.Result.Data)
+	}
+	if err := ecf.Decode(resp.Result.Data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, testEntity.ContentHash.Bytes()) {
+		t.Fatalf("system/hash data %x, want %x", got, testEntity.ContentHash.Bytes())
 	}
 }
 
