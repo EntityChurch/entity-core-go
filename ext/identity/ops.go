@@ -647,75 +647,20 @@ func (h *Handler) applyProcessAttestationSideEffects(
 	attHash hash.Hash,
 	a types.AttestationData,
 ) []sideEffectFailure {
-	var failures []sideEffectFailure
+	// update_handle_cache_to: the contacts entry for the target's handle
+	// follows it to the new key, only where the new key signed — a handoff's
+	// dual signature, or a recovery that also carries its attested key's
+	// signature (companion DRAFT 15 item 54). The entry for the old handle is
+	// kept (§5.1). Until DRAFT 15 go moved a recovery's entry on phase 1 alone
+	// and removed the old one.
 	switch a.Kind() {
-	case types.KindIdentityCert:
-		// Per-function dispatch (agent / controller / identifier). The
-		// real wiring for local cap issuance lives in the configure flow;
-		// process_attestation is the convergence path for cross-peer
-		// arrivals where the local peer doesn't hold the keypair to act
-		// on the cert. No phase-2 handler runs here in v2 — informational
-		// success events are out of scope, and there's no failure path
-		// without a side-effect to fail.
-
 	case types.KindIdentityRotationHandoff, types.KindIdentityRotationRecovery:
-		// update_handle_cache_to: the contacts entry for the target's
-		// handle follows it to the new key, only where the new key signed —
-		// a handoff's dual signature, or a recovery that also carries its
-		// attested key's signature (companion DRAFT 15 item 54). The entry
-		// for the old handle is kept (§5.1). Until DRAFT 15 go moved a
-		// recovery's entry on phase 1 alone and removed the old one.
 		followHandle(hctx.Store, hctx.LocationIndex, attHash, a)
-
-	case types.KindIdentityRetirement:
-		// Retirement — revoke local caps issued for the retired peer.
-		// On partial failure (target resolves but cap removal raises),
-		// emit recovery_signal: the cap-cleanup didn't complete and the
-		// controller may need to intervene.
-		var props types.IdentityRetirementProperties
-		if err := types.DecodeProperties(a.Properties, &props); err != nil {
-			failures = append(failures, sideEffectFailure{
-				subkind:   types.EventSubkindFailureObservation,
-				handlerID: HandlerIDRevokeLocalCaps,
-				errCode:   "properties_decode", errDetail: err.Error(),
-			})
-			break
-		}
-		if props.TargetCert.IsZero() {
-			break
-		}
-		targetEnt, ok := hctx.Store.Get(props.TargetCert)
-		if !ok {
-			failures = append(failures, sideEffectFailure{
-				subkind:   types.EventSubkindFailureObservation,
-				handlerID: HandlerIDRevokeLocalCaps,
-				errCode:   "target_cert_not_found",
-				errDetail: props.TargetCert.String(),
-			})
-			break
-		}
-		targetData, err := types.AttestationDataFromEntity(targetEnt)
-		if err != nil {
-			failures = append(failures, sideEffectFailure{
-				subkind:   types.EventSubkindFailureObservation,
-				handlerID: HandlerIDRevokeLocalCaps,
-				errCode:   "target_decode", errDetail: err.Error(),
-			})
-			break
-		}
-		capPath := localPeerToControllerCapPath(targetData.Attested)
-		if capHash, bound := hctx.LocationIndex.Get(capPath); bound {
-			// Core rev 3 S-7: write the marker; the unbind is housekeeping.
-			_, _ = hctx.RevokeCapability(capHash, "process_attestation-revoke-cap")
-		}
-		hctx.TreeRemove(capPath, "process_attestation-revoke-cap")
-
-	case types.KindRevocation:
-		// Authority-revocation already verified in IdentityVerifyCert.
-		// Liveness flips via FindRevocationsFor + IsAttestationLive on
-		// the next query. No phase-2 work required in v2.
 	}
-	return failures
+	// The local capability effects, shared with the arrival road
+	// (applyCapEffects). A revocation needs none: liveness flips on the next
+	// query (FindRevocationsFor + IsAttestationLive).
+	return h.applyCapEffects(hctx, attHash, a)
 }
 
 // validateIdentityCreateStructure enforces structural invariants for

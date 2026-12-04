@@ -59,6 +59,16 @@ func runAutoVersion(ctx context.Context, client *PeerClient) []CheckResult {
 	// Exclude pattern grammar (§4.4.17 V6 / §2.4 four forms). Hash-determining.
 	r.Declare("exclude_pattern_four_forms_enforced", "REVISION §2.4 §4.4.17 V6 — exclude is four closed forms; ** rejected at config write (REV-GLOB-REJECT-1)")
 
+	// REVISION 3.17 DRAFT 3 H-6 and H-2, the one-peer rows (run by
+	// addRequiredExcludeFrameRows / addConfigAddressRows, revision_kept_version.go).
+	r.Declare("rev_reqexcl_universal", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3b.3 (REV-REQEXCL-UNIVERSAL); REVISION §6.1 — under \"/\" the required excludes name the local namespace: system/* is refused 400 config/missing-required-exclude, {local}/system/* is accepted, and a put at /{local}/system/history/x does not advance the head while a control put outside it does")
+	r.Declare("rev_reqexcl_prefix_frame", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3b.3 (REV-REQEXCL-PREFIX-FRAME); REVISION §2.4 — prefix system/ with the five required excludes in its own frame is accepted; the same five root-framed are refused 400 config/missing-required-exclude")
+	r.Declare("rev_reqexcl_inside", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3b.3 (REV-REQEXCL-INSIDE); REVISION §6.1 — a prefix inside a required subtree is refused without \"*\" and accepted with [\"*\"]")
+	r.Declare("rev_reqexcl_foreign", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3b.3 (REV-REQEXCL-FOREIGN); REVISION §6.1 — a prefix in another namespace with no exclude is accepted (control: /{local}/ with no exclude is refused)")
+	r.Declare("rev_config_roundtrip", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3.4 (REV-CONFIG-ROUNDTRIP); REVISION §4.4.17 — set then delete one prefix through config, the delete addressed by prefix with a name that is only a label: 200, the config unbound, a second delete 404 config/not-found, the tracking config removed")
+	r.Declare("rev_prefix_form", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3.4 (REV-PREFIX-FORM); REVISION §3.1 — a peer-relative prefix and its absolute form address one {H}; an in-prefix write versions under it after each, and nothing is keyed by the prefix as written")
+	r.Declare("tree_prefix_slash_revision_config", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3a.4 (TREE-PREFIX-SLASH); TREE §3.4.1a — a revision config whose prefix does not end with \"/\" answers 400 invalid_params; the same prefix with \"/\" is accepted")
+
 	// --- Step 1: Enable coordinates ---
 
 	r.Run("enable_config_put", func() CheckOutcome {
@@ -361,6 +371,11 @@ func runAutoVersion(ctx context.Context, client *PeerClient) []CheckResult {
 
 	// Concurrent-burst capture: the wire detector for the last-burst-write loss.
 	addBurstConvergenceCheck(ctx, client, r)
+
+	// REVISION 3.17 DRAFT 3 H-6 and H-2, the one-peer rows
+	// (revision_kept_version.go).
+	addRequiredExcludeFrameRows(ctx, client, r)
+	addConfigAddressRows(ctx, client, r)
 
 	return r.Results()
 }

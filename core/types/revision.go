@@ -240,8 +240,14 @@ func RevisionConfigDataFromEntity(e entity.Entity) (RevisionConfigData, error) {
 // RevisionConfigParamsData is the data payload for system/revision/config-params.
 // Per PROPOSAL-REVISION-CONFIG-OPERATION §3.1.
 type RevisionConfigParamsData struct {
-	Name         string              `cbor:"name"`
-	Action       string              `cbor:"action"`
+	// Name is a label for this config. It addresses nothing; the address is
+	// the prefix (REVISION 3.17 DRAFT 3 H-2).
+	Name   string `cbor:"name"`
+	Action string `cbor:"action"`
+	// Prefix is the prefix whose config this addresses, resolved to absolute.
+	// Required on delete; on set, optional, and when present it resolves to
+	// the same absolute path as Config.Prefix (H-2, §4.4.17 D1 and V7).
+	Prefix       string              `cbor:"prefix,omitempty"`
 	Config       *RevisionConfigData `cbor:"config,omitempty"`
 	ExpectedHash *hash.Hash          `cbor:"expected_hash,omitempty"`
 }

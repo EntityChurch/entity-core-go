@@ -383,8 +383,6 @@ func runResourceEffective(ctx context.Context, client *PeerClient) []CheckResult
 		return FailCheck(fmt.Sprintf("N6 extract FAIL: got status=%d code=%q; want 400 path_required", status, code))
 	})
 
-	addRegisterCardinalityRows(r, ctx, client)
-
 	return r.Results()
 }
 

@@ -173,8 +173,9 @@ func dispatchCapOperations(handlerPattern, contOp string) []string {
 // This is the migration target for every cross-peer continuation that used
 // the legacy self-rooted `a.CapEntity()` pattern (which only ever worked via
 // the silent escalation the §6.8/§4.2-case-3 consumer now correctly closes).
-// Use ONLY for cross-peer continuations (Target = entity://<remote-peer>/…);
-// local continuations are unaffected by the consumer and need no change.
+// With a == b it is the same shape for a LOCAL continuation (Target is a's own
+// handler): rooted at a's connect cap, the installer as leaf granter, granted
+// to a, the host that dispatches it — see InstallLocalContinuation.
 func InstallCrossPeerContinuation(ctx context.Context, a, b *PeerClient, installPath string, cont types.ContinuationData) error {
 	handlerPattern := handlerFromTargetURI(cont.Target)
 	peerBID := string(b.RemotePeerID())
@@ -249,6 +250,24 @@ func InstallCrossPeerContinuation(ctx context.Context, a, b *PeerClient, install
 		return fmt.Errorf("install cross-peer continuation %s: %w", installPath, err)
 	}
 	return nil
+}
+
+// InstallLocalContinuation installs `cont`, whose target is host's own
+// handler, with a dispatch_capability re-attenuated from host's connect cap by
+// the installer and granted to host — the peer that dispatches it at advance
+// (EXTENSION-CONTINUATION §4.2 (iii)) — carrying its chain, signatures and the
+// installer's identity in the install envelope so the host keeps them.
+//
+// It replaces binding a continuation by tree:put with host.CapEntity() as its
+// dispatch_capability. That capability's grantee is the validator, not the
+// host: the fixture asserted a shape §4.2 (iii) rules out, and passed only
+// where the host does not check the grantee of a local advance's stored
+// authority (fix the fixture, not the rule). A re-attenuated capability's
+// leaf is the installer's, so its signature and the installer's identity must
+// reach the host for the advance's chain verification (G-A4) — which a
+// tree:put does not carry and an install does.
+func InstallLocalContinuation(ctx context.Context, host *PeerClient, installPath string, cont types.ContinuationData) error {
+	return InstallCrossPeerContinuation(ctx, host, host, installPath, cont)
 }
 
 // InstallCrossPeerContinuationScoped is the three-identity, scoped-grant
@@ -567,6 +586,11 @@ func runContinuations(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("r1_install_adversary_rejected", "EXTENSION-CONTINUATION §3.1a + §3.2")
 	r.Declare("r1_install_join_adversary_rejected", "EXTENSION-CONTINUATION §3.1a + §3.2 (join variant, §2.3)")
 	r.Declare("r1_install_chain_unreachable", "ENTITY-CORE-PROTOCOL §5.5 — collect_authority_chain → 404 chain_unreachable")
+
+	// B-9 (runContinuationDeliverTokenScope): the deliver_token P sends the
+	// servicing peer, read from the dispatched EXECUTE's included.
+	r.Declare("deliver_token_names_one_handler_path_operation",
+		"CONTINUATION §3.6a — the result deliver_token carried in the dispatched EXECUTE's included grants exactly one handler (handler_of(deliver_to.uri)), one path (deliver_to.uri) and one operation (deliver_to.operation)")
 
 	// --- Pre-step: Ensure the client's capability entity is stored on the remote
 	// peer's content store. Continuations reference it via dispatch_capability
@@ -2246,6 +2270,9 @@ func runContinuations(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		return PassCheck("install rejected with 404 when dispatch_capability chain not fully reachable")
 	})
+
+	// B-9: the deliver_token P sends the servicing peer (§3.6a scope MUST).
+	runContinuationDeliverTokenScope(ctx, client, r)
 
 	return r.Results()
 }

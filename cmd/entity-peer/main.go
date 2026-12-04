@@ -962,6 +962,12 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	// EXTENSION-DISCOVERY §3.0.1 rule 2: candidates the watcher stops seeing
+	// are reaped once their grace window passes. A departed peer sends
+	// nothing, so this sweep — not the observe path — is what removes it.
+	// Started after RegisterBackend above, so every reap's tree hook is wired.
+	discoveryH.StartReaper(ctx, discovery.DefaultReapInterval)
+
 	// Graceful shutdown on SIGINT/SIGTERM: drain every session first (§4.0),
 	// so a request outstanding at a caller ends as not admitted (503
 	// session_closing, then CLOSE) rather than outcome unknown, bounded by

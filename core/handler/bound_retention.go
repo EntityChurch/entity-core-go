@@ -70,6 +70,13 @@ func PolicyAuthority(mintedUnder hash.Hash) string {
 	return "configure:" + mintedUnder.String()
 }
 
+// PeerConfigAuthority names the authority IDENTITY's `configure` stores at a
+// caller's request: peer_config, minted under the caller's capability
+// (IDENTITY repair set §7.6 rule 1). Bound at system/identity/peer-config.
+func PeerConfigAuthority(mintedUnder hash.Hash) string {
+	return "identity-configure:" + mintedUnder.String()
+}
+
 // BoundAuthority reports the authority e binds, for an entity whose binding
 // is a stored authority a retention serves; ok is false for any other entity.
 // The core's own retentions end by the same rule as an extension's (core C
@@ -90,6 +97,12 @@ func BoundAuthority(e entity.Entity) (string, bool) {
 			return "", false
 		}
 		return PolicyAuthority(*d.MintedUnder), true
+	case types.TypeIdentityPeerConfig:
+		var d types.IdentityPeerConfigData
+		if ecf.Decode(e.Data, &d) != nil || d.MintedUnder == nil || d.MintedUnder.IsZero() {
+			return "", false
+		}
+		return PeerConfigAuthority(*d.MintedUnder), true
 	case types.TypeComputeSubgraph:
 		var d types.ComputeSubgraphData
 		if ecf.Decode(e.Data, &d) != nil || d.InstallationGrant.IsZero() {

@@ -207,6 +207,15 @@ type ExecuteOpts struct {
 	// Per-dispatch and NOT inherited by sub-dispatches — it marks only the one
 	// advance the delivery mechanism initiated. See WithReactiveTrigger.
 	ReactiveTrigger bool
+	// StoredCapability marks Capability as STORED authority: a capability
+	// this request did not carry and the wire-entry verify_request never saw
+	// — a continuation's dispatch_capability, accepted at install and wielded
+	// later (EXTENSION-CONTINUATION §3.6 step 5, §4.2, §4.3). The dispatcher
+	// then verifies it as ENTITY-CORE-PROTOCOL §5.2 verifies a presented
+	// capability, against IncludedChain: chain, signatures and a root this
+	// peer recognizes, scope, every link's validity, every link's revocation.
+	// See WithStoredCapability.
+	StoredCapability bool
 }
 
 // ApplyOpts processes variadic ExecuteOptions into an ExecuteOpts struct.
@@ -226,6 +235,17 @@ func WithResource(r *types.ResourceTarget) ExecuteOption {
 // WithCapability overrides the capability used for Level 1 check on the dispatched EXECUTE.
 func WithCapability(cap entity.Entity) ExecuteOption {
 	return func(o *ExecuteOpts) { o.Capability = cap }
+}
+
+// WithStoredCapability presents cap as the dispatched EXECUTE's capability
+// AND asks the dispatcher to verify it (ExecuteOpts.StoredCapability). Use it
+// for authority that outlives the request that carried it, so it can expire
+// or be revoked between being stored and being wielded; a capability the
+// current request carried was verified at entry and takes WithCapability.
+// Pair it with WithIncludedChain carrying the chain bundle
+// (capability.CollectChainBundle): the verification reads only that.
+func WithStoredCapability(cap entity.Entity) ExecuteOption {
+	return func(o *ExecuteOpts) { o.Capability = cap; o.StoredCapability = true }
 }
 
 // WithDeliverTo attaches a delivery spec to the dispatched EXECUTE.
@@ -333,7 +353,15 @@ type HandlerContext struct {
 	// built test contexts, in which case CheckPathCapability enforces the caller
 	// check alone (a nil ceiling is treated as "no narrower bound known here", not
 	// as an all-deny — the ceiling is a narrowing, and an absent one cannot narrow).
-	ServeBound    []types.GrantEntry
+	ServeBound []types.GrantEntry
+	// ServeBoundOf returns another local handler's serve bound (§6.3
+	// `serve_bound`), resolved as the Dispatcher resolves the executing
+	// handler's: its manifest's max_scope, else its validated own grant. A
+	// check that must give exactly the answer another handler's
+	// check_caller_path would (the remote keep's `get P`, post-0.8.3.31-A
+	// DRAFT 2 §2.4) reads that handler's bound here, never this one's. Nil, or
+	// an error, is "unknown" and the caller refuses: it is never "no ceiling".
+	ServeBoundOf  func(handlerPattern string) ([]types.GrantEntry, error)
 	MatchingGrant *types.GrantEntry // grant entry that passed CheckPermission (for constraints)
 	Resource      *types.ResourceTarget
 	Store         store.ContentStore
@@ -387,6 +415,12 @@ type HandlerContext struct {
 	// EXECUTE's own deliver_to, never returned to the depositor. Nil when the
 	// dispatcher wires none.
 	AdmitCarried func(ctx context.Context, env entity.Envelope) (status uint, err error)
+	// DeliverTokenGrant is the one grant this peer would mint into a result
+	// deliver_token for deliverTo (EXTENSION-CONTINUATION §3.6a), so a handler
+	// that stores a deliver_to at a caller's request can bound it by the
+	// caller's capability (§3.6a v1.27) against exactly what will be minted.
+	// Nil when the dispatcher wires none.
+	DeliverTokenGrant func(deliverTo *types.DeliverySpec) (types.GrantEntry, error)
 	// ConnectionState holds *protocol.ConnectionState for connect handlers.
 	// Typed as interface{} to avoid import cycle (handler cannot import protocol).
 	ConnectionState interface{}
@@ -426,30 +460,34 @@ func (hctx *HandlerContext) ExtractResourcePath() string {
 // ambiguity rule and carries none of the authority; the selection does. The
 // subject is effective[0], never Targets[0].
 func (hctx *HandlerContext) ResourceSubject(op string) (string, *Response) {
-	eff := hctx.EffectiveTargets()
-	if len(eff) == 0 {
-		resp, err := NewErrorResponse(400, "path_required",
-			op+" requires a resource target path")
-		if err != nil {
-			return "", &Response{Status: 400}
-		}
-		return "", resp
+	subject, err := resourceSubject(hctx.EffectiveTargets())
+	if err == nil {
+		return subject, nil
 	}
-	if len(eff) > 1 {
-		resp, err := NewErrorResponse(400, "ambiguous_resource",
-			op+" requires exactly one effective resource target")
-		if err != nil {
-			return "", &Response{Status: 400}
-		}
-		return "", resp
+	msg := map[error]string{
+		ErrPathRequired:      op + " requires a resource target path",
+		ErrAmbiguousResource: op + " requires exactly one effective resource target",
+		ErrMalformedResource: op + " requires a concrete resource path, not a pattern: " + subject,
+	}[err]
+	resp, rerr := NewErrorResponse(400, err.Error(), msg)
+	if rerr != nil {
+		return "", &Response{Status: 400}
 	}
-	if capability.IsPattern(eff[0]) {
-		resp, err := NewErrorResponse(400, "malformed_resource",
-			op+" requires a concrete resource path, not a pattern: "+eff[0])
-		if err != nil {
-			return "", &Response{Status: 400}
-		}
-		return "", resp
+	return "", resp
+}
+
+// resourceSubject is §3.3's cardinality rule on an effective target list,
+// its one statement (ResourceSubject, KeepAtCallersRequest): empty →
+// ErrPathRequired, more than one → ErrAmbiguousResource, a single pattern →
+// ErrMalformedResource (returned with the pattern, for the message).
+func resourceSubject(eff []string) (string, error) {
+	switch {
+	case len(eff) == 0:
+		return "", ErrPathRequired
+	case len(eff) > 1:
+		return "", ErrAmbiguousResource
+	case capability.IsPattern(eff[0]):
+		return eff[0], ErrMalformedResource
 	}
 	return eff[0], nil
 }

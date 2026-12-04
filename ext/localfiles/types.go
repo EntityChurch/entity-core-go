@@ -7,12 +7,30 @@
 package localfiles
 
 import (
+	"errors"
+	"fmt"
+
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 
 	"github.com/fxamacker/cbor/v2"
 )
+
+// ErrWrongType is returned by every *FromEntity helper in this package when the
+// entity's type is not the record the helper decodes. A decode alone is no
+// evidence of type: two records sharing field tags (path, size, content)
+// decode into each other cleanly, and a RootConfigData decoded from a foreign
+// entity has Prefix "" — the prefix that matches the whole tree. The helper
+// checks; callers need not (workbench-go ROUTING-2026-11-06-e, cut B B-5).
+var ErrWrongType = errors.New("localfiles: entity is not of the expected type")
+
+func requireType(e entity.Entity, want string) error {
+	if e.Type != want {
+		return fmt.Errorf("%w: got %q, want %q", ErrWrongType, e.Type, want)
+	}
+	return nil
+}
 
 // Type constants for the local files domain.
 const (
@@ -24,6 +42,7 @@ const (
 	TypeWatcherConfig  = "local/files/watcher-config"
 	TypeWriteRequest   = "local/files/write-request"
 	TypeWatchRequest   = "local/files/watch-request"
+	TypeGetRequest     = "local/files/get-request"
 )
 
 // FileData represents a file entity (v1.2 §5.1). Content is now a
@@ -48,6 +67,9 @@ func (d FileData) ToEntity() (entity.Entity, error) {
 }
 
 func FileDataFromEntity(e entity.Entity) (FileData, error) {
+	if err := requireType(e, TypeFile); err != nil {
+		return FileData{}, err
+	}
 	var d FileData
 	if err := ecf.Decode(e.Data, &d); err != nil {
 		return FileData{}, err
@@ -71,6 +93,9 @@ func (d DirectoryData) ToEntity() (entity.Entity, error) {
 }
 
 func DirectoryDataFromEntity(e entity.Entity) (DirectoryData, error) {
+	if err := requireType(e, TypeDirectory); err != nil {
+		return DirectoryData{}, err
+	}
 	var d DirectoryData
 	if err := ecf.Decode(e.Data, &d); err != nil {
 		return DirectoryData{}, err
@@ -119,6 +144,13 @@ type RootConfigData struct {
 	Exclude            []string `cbor:"exclude,omitempty"`
 	Include            []string `cbor:"include,omitempty"`
 	PublishDescriptors bool     `cbor:"publish_descriptors,omitempty"`
+	// RetainContent is DOMAIN-LOCAL-FILES v1.6 DRAFT 4 §2.2: when true the
+	// handler persists the chunks of every blob it produces for the root, and
+	// a root a version history covers MUST set it. go still persists every
+	// chunk on every read (v1.5's behaviour; v1.6's read-does-not-copy rule
+	// is cut C), so today every root retains whatever this says. The field
+	// exists so a host can declare it before the default flips.
+	RetainContent *bool `cbor:"retain_content,omitempty"`
 }
 
 func (d RootConfigData) ToEntity() (entity.Entity, error) {
@@ -130,6 +162,9 @@ func (d RootConfigData) ToEntity() (entity.Entity, error) {
 }
 
 func RootConfigDataFromEntity(e entity.Entity) (RootConfigData, error) {
+	if err := requireType(e, TypeRootConfig); err != nil {
+		return RootConfigData{}, err
+	}
 	var d RootConfigData
 	if err := ecf.Decode(e.Data, &d); err != nil {
 		return RootConfigData{}, err
@@ -175,6 +210,9 @@ func (d WriteRequestData) ToEntity() (entity.Entity, error) {
 }
 
 func WriteRequestDataFromEntity(e entity.Entity) (WriteRequestData, error) {
+	if err := requireType(e, TypeWriteRequest); err != nil {
+		return WriteRequestData{}, err
+	}
 	var d WriteRequestData
 	if err := ecf.Decode(e.Data, &d); err != nil {
 		return WriteRequestData{}, err
@@ -198,9 +236,39 @@ func (d WatchRequestData) ToEntity() (entity.Entity, error) {
 }
 
 func WatchRequestDataFromEntity(e entity.Entity) (WatchRequestData, error) {
+	if err := requireType(e, TypeWatchRequest); err != nil {
+		return WatchRequestData{}, err
+	}
 	var d WatchRequestData
 	if err := ecf.Decode(e.Data, &d); err != nil {
 		return WatchRequestData{}, err
+	}
+	return d, nil
+}
+
+// GetRequestData is local/files:get-request's input (DOMAIN-LOCAL-FILES v1.6
+// DRAFT 4 §3.2 item 1, EXTENSION-CONTENT §4.2's convention): the blob the
+// caller believes the path holds, and the chunks of it to return.
+type GetRequestData struct {
+	BlobHash hash.Hash   `cbor:"blob_hash"`
+	Hashes   []hash.Hash `cbor:"hashes"`
+}
+
+func (d GetRequestData) ToEntity() (entity.Entity, error) {
+	raw, err := ecf.Encode(d)
+	if err != nil {
+		return entity.Entity{}, err
+	}
+	return entity.NewEntity(TypeGetRequest, cbor.RawMessage(raw))
+}
+
+func GetRequestDataFromEntity(e entity.Entity) (GetRequestData, error) {
+	if err := requireType(e, TypeGetRequest); err != nil {
+		return GetRequestData{}, err
+	}
+	var d GetRequestData
+	if err := ecf.Decode(e.Data, &d); err != nil {
+		return GetRequestData{}, err
 	}
 	return d, nil
 }

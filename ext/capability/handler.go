@@ -222,9 +222,17 @@ func (h *Handler) handleRequest(ctx context.Context, req *handler.Request) (*han
 			"failed to decode caller capability: "+err.Error())
 	}
 
-	// Step 1: subset-validate against the caller's authenticated cap
-	// (attenuation floor — V7 §5.2 matches_scope).
-	if err := requireAttenuation(rr.Grants, parentCap.Grants, hctx.LocalPeerID); err != nil {
+	// Step 1: subset-validate against the caller's presented capability, each
+	// side in its own frame (proposal POST-0.8.3.31-A E5, §5.5a surface 4):
+	// the ask in this peer's frame, the presented capability in its granter's.
+	// This read both sides locally until X-12, which minted a foreign leaf's
+	// `data/*` as `/{P}/data/*` and refused the legitimate `/{X}/data/sub/*`.
+	frame, ferr := hctx.CallerGranterFrame()
+	if ferr != nil {
+		return handler.NewErrorResponse(403, "scope_exceeds_authority",
+			"the caller's capability does not resolve to a granter: "+ferr.Error())
+	}
+	if err := corecap.WithinCaller(rr.Grants, hctx.CallerCapability, frame, hctx.LocalPeerID); err != nil {
 		return handler.NewErrorResponse(403, "scope_exceeds_authority",
 			"request grants exceed caller cap: "+err.Error())
 	}
@@ -235,6 +243,8 @@ func (h *Handler) handleRequest(ctx context.Context, req *handler.Request) (*han
 	// from the caller's cap still works without policy). The lookup is
 	// hoisted out of the guard so the entry's ttl_ms is available to the
 	// temporal ceiling below.
+	// The entry is this peer's own stored authority, so both sides read in
+	// the local frame (proposal POST-0.8.3.31-A §1.3 item 6).
 	policy, policyOK, _ := h.lookupPolicy(hctx, hctx.AuthorHash, hctx.Author)
 	if policyOK {
 		if err := requireAttenuation(rr.Grants, policy.Grants, hctx.LocalPeerID); err != nil {
@@ -368,9 +378,17 @@ func (h *Handler) handleDelegate(ctx context.Context, req *handler.Request) (*ha
 			"delegate requires direct-hold: parent.grantee MUST equal caller's authenticated identity")
 	}
 
-	if err := requireAttenuation(dr.Grants, parentData.Grants, hctx.LocalPeerID); err != nil {
+	// The child is this peer's, read locally; the parent link in its own
+	// granter's frame (§5.5a surface 2 — delegate is bounded by its parent
+	// link and is not a surface-4 mint, proposal POST-0.8.3.31-A §1.3 item 5).
+	parentFrame, ferr := corecap.ResolveGranterPeerID(parentData.Granter, hctx.Store, hctx.LocalPeerID)
+	if ferr != nil {
 		return handler.NewErrorResponse(403, "scope_exceeds_authority",
-			"child grants exceed parent: "+err.Error())
+			"the parent's granter does not resolve: "+ferr.Error())
+	}
+	if !corecap.IsAttenuated(types.CapabilityTokenData{Grants: dr.Grants}, types.CapabilityTokenData{Grants: parentData.Grants}, hctx.LocalPeerID, parentFrame, hctx.LocalPeerID) {
+		return handler.NewErrorResponse(403, "scope_exceeds_authority",
+			"child grants exceed parent: requested scope is not a subset of the bounding capability")
 	}
 
 	createdAt := uint64(time.Now().UnixMilli())
@@ -1006,7 +1024,9 @@ func addChainToIncluded(
 }
 
 // requireAttenuation verifies that every entry in `child` is covered by
-// some entry in `parent` (subset-validation per V7 §5.2 matches_scope).
+// some entry in `parent`, BOTH read in the local frame. That is right only
+// when both are this peer's own (the policy ceiling); a presented capability
+// is read in its granter's frame (corecap.WithinCaller).
 func requireAttenuation(child, parent []types.GrantEntry, localPeerID crypto.PeerID) error {
 	parentToken := types.CapabilityTokenData{Grants: parent}
 	childToken := types.CapabilityTokenData{Grants: child}

@@ -260,6 +260,21 @@ func (h *Handler) handleMerge(_ context.Context, req *handler.Request) (*handler
 		var ent entity.Entity
 		if err := ecf.Decode(mergeReq.SourceEnvelope, &ent); err == nil && ent.Type != "" {
 			// It's an entity wrapping the envelope — decode entity's data as envelope.
+			// Only an envelope is one (§5.4: "the extract result entity"). A
+			// continuation step with no on_error forwards an error result
+			// (CONTINUATION §3.4), so a refused extract arrives here as a
+			// system/protocol/error; decoded as an envelope it has an empty root
+			// and surfaced as 404 snapshot_not_found, hiding the refusal that
+			// caused it (cut B B-5, workbench-go ROUTING-2026-11-06-d).
+			if ent.Type != types.TypeEnvelope {
+				msg := fmt.Sprintf("source_envelope is a %q, not a %q", ent.Type, types.TypeEnvelope)
+				if ent.Type == types.TypeError {
+					if ed, derr := types.ErrorDataFromEntity(ent); derr == nil && ed.Code != "" {
+						msg += " — the upstream step answered " + ed.Code + ": " + ed.Message
+					}
+				}
+				return handler.NewErrorResponse(400, "invalid_params", msg)
+			}
 			if err2 := ecf.Decode(ent.Data, &env); err2 != nil {
 				return handler.NewErrorResponse(400, "invalid_params",
 					fmt.Sprintf("could not decode entity data as envelope: %v", err2))
@@ -267,6 +282,10 @@ func (h *Handler) handleMerge(_ context.Context, req *handler.Request) (*handler
 		} else if err := ecf.Decode(mergeReq.SourceEnvelope, &env); err != nil || env.Root.Type == "" {
 			return handler.NewErrorResponse(400, "invalid_params",
 				"could not decode source_envelope as entity or envelope")
+		}
+		if env.Root.Type != types.TypeTreeSnapshot {
+			return handler.NewErrorResponse(400, "invalid_params",
+				fmt.Sprintf("source_envelope root is a %q, not a %q", env.Root.Type, types.TypeTreeSnapshot))
 		}
 		// §1.8 resolution integrity, applied to a surface that bypasses the receive
 		// boundary: the source_envelope arrives INSIDE params.data, so its nested

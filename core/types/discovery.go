@@ -133,11 +133,42 @@ func CandidateDataFromEntity(e entity.Entity) (CandidateData, error) {
 //
 // `candidate_id` is the lowercase-hex content_hash of the candidate entity
 // (per the standard {hash_hex} convention used by BindingStoragePath +
-// RevocationStoragePath). Live consumers subscribe to
+// RevocationStoragePath). This form is for candidates with no stable
+// backend identity (one-shot backends, §2.2 successors); a streaming backend
+// that re-observes the same service uses CandidateKeyStoragePath instead, so
+// a re-observation replaces rather than accumulates. Live consumers subscribe to
 // `system/discovery/candidate/{backend}/*` and react to add/remove per
 // §3.0.1 reap rules.
 func CandidateStoragePath(backend string, candidateHash hash.Hash) string {
 	return "system/discovery/candidate/" + backend + "/" + PeerIdentityHashHex(candidateHash)
+}
+
+// CandidateKeyStoragePath returns the watchable-prefix path for a candidate
+// identified by a BACKEND-STABLE key rather than by its content hash:
+//
+//	system/discovery/candidate/{backend}/{candidate_id}
+//
+// where `candidate_id` is the lowercase-hex (format byte included, the same
+// 66-char shape as CandidateStoragePath) SHA-256 of a domain-separated
+// encoding of (backend, key). The segment is NOT the content_hash of the
+// entity bound there: it names the observed service, so a re-observation of
+// the same service lands on the same path and REPLACES the binding.
+//
+// §3.0.1 needs this. Its rules speak of one candidate across observations —
+// a goodbye removes "the corresponding candidate entity" (rule 1), a re-scan
+// "refreshes last_seen for candidates still observed" (rule 3), and
+// `last_seen` lives outside the immutable entity. Keyed by content_hash —
+// which includes `observed_at` — every re-observation is a NEW candidate and
+// the watchable prefix grows without bound. For mDNS the key is the DNS-SD
+// service instance name (RFC 6763 §4.1), the unit a goodbye record names.
+func CandidateKeyStoragePath(backend, key string) string {
+	h, err := hash.OfBytes(hash.AlgorithmSHA256,
+		[]byte("system/discovery/candidate-key\x00"+backend+"\x00"+key))
+	if err != nil {
+		// SHA-256 is always supported; unreachable.
+		panic("CandidateKeyStoragePath: " + err.Error())
+	}
+	return CandidatePrefix(backend) + PeerIdentityHashHex(h)
 }
 
 // CandidatePrefix returns the per-backend watchable prefix per §3.0:
@@ -296,7 +327,7 @@ func ScanRequestDataFromEntity(e entity.Entity) (ScanRequestData, error) {
 // AnnounceRequestData — system/discovery:announce(backend, profile_ref).
 // `ProfileRef` is the transport-profile path-segment per NETWORK §6.5
 // (e.g. an http-poll / tcp / webrtc profile id under
-// `system/peer/transport/{peer}/{profile-id}`).
+// `system/peer/transport/{peer_id_hex}/{profile-id}`).
 type AnnounceRequestData struct {
 	Backend    string `cbor:"backend"`
 	ProfileRef string `cbor:"profile_ref"`

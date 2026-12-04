@@ -15,6 +15,35 @@ import (
 // trackingConfigPrefix is where tracking-config entities live.
 const trackingConfigPrefix = "system/tree/tracking-config/"
 
+// RootStoragePath is EXTENSION-TREE §3.4.1's storage path for a tracked
+// prefix, keyed by the ABSOLUTE prefix (REVISION 3.17 DRAFT 3 H-5 rule 3):
+// resolve to absolute, strip the leading and trailing "/" (the canonical form
+// P, which is normalize_prefix_key), then system/tree/root/P — or
+// system/tree/root for "/". Keying the prefix as written put a peer-relative
+// {X}/data/ and an absolute /{X}/data/ at one path (cut B B-4).
+func RootStoragePath(prefix, localPeerID string) string {
+	abs := prefix
+	if !strings.HasPrefix(abs, "/") {
+		abs = store.QualifyPath(localPeerID, abs)
+	}
+	if p := strings.Trim(abs, "/"); p != "" {
+		return rootStoragePrefix + p
+	}
+	return strings.TrimSuffix(rootStoragePrefix, "/")
+}
+
+// ValidTrackingPrefix is §3.4.1a's prefix rule: "/" or a non-empty path
+// ending with "/". The empty string is not a prefix.
+func ValidTrackingPrefix(prefix string) bool {
+	return strings.HasSuffix(prefix, "/")
+}
+
+// IsRootStoragePath is §3.4.1a's self-guard set, H-5 rule 5: system/tree/root
+// itself (the "/" root) and every path under it.
+func IsRootStoragePath(bare string) bool {
+	return bare == strings.TrimSuffix(rootStoragePrefix, "/") || strings.HasPrefix(bare, rootStoragePrefix)
+}
+
 // rootStoragePrefix is where the current tracked root is written per prefix.
 // Per EXTENSION-TREE v3.8 §3.4.1 the root is stored at system/tree/root/{prefix}.
 const rootStoragePrefix = "system/tree/root/"
@@ -242,7 +271,10 @@ func (t *RootTracker) reloadConfigsLocked() {
 		if err := ecf.Decode(ent.Data, &cfg); err != nil {
 			continue
 		}
-		if cfg.Prefix == "" {
+		// §3.4.1a: "/" or a non-empty path ending with "/". A config written
+		// past the put-time refusal (a sync, a raw store) is not tracked:
+		// /{p} and /{p}/ would name one root (H-5 rule 4).
+		if !ValidTrackingPrefix(cfg.Prefix) {
 			continue
 		}
 		t.tracked[cfg.Prefix] = cfg.Enabled
@@ -325,7 +357,7 @@ func (t *RootTracker) applyEventBody(prefix string, evt store.TreeChangeEvent, p
 		qualifiedPrefix = store.QualifyPath(pid, prefix)
 	}
 
-	rootPath := store.CleanPath(rootStoragePrefix + prefix)
+	rootPath := RootStoragePath(prefix, pid)
 	currentRoot, hasRoot := li.Get(rootPath)
 
 	if !hasRoot {
@@ -378,12 +410,15 @@ func (t *RootTracker) applyEventBody(prefix string, evt store.TreeChangeEvent, p
 // (li, ctx) snapshot are held by the caller. Extracted so applyEventWithDepth
 // can chain into a full rebuild without double-locking the per-prefix mutex.
 func (t *RootTracker) rebuildLocked(prefix string, parentDepth uint64, li store.LocationIndex, ctx *store.MutationContext) {
-	root, err := BuildTrieForPrefix(t.cs, li, crypto.PeerID(t.localPeerID), prefix)
+	t.mu.RLock()
+	pid := t.localPeerID
+	t.mu.RUnlock()
+	root, err := BuildTrieForPrefix(t.cs, li, crypto.PeerID(pid), prefix)
 	if err != nil {
 		t.debugf("rebuild %s: %v", prefix, err)
 		return
 	}
-	rootPath := store.CleanPath(rootStoragePrefix + prefix)
+	rootPath := RootStoragePath(prefix, pid)
 	t.writeRoot(li, ctx, rootPath, root, parentDepth, prefix)
 }
 
@@ -439,27 +474,25 @@ func (t *RootTracker) rebuildWithDepth(prefix string, parentDepth uint64) {
 // clear removes the tracked-root binding for a prefix.
 func (t *RootTracker) clear(prefix string) {
 	t.mu.RLock()
-	li := t.li
+	li, pid := t.li, t.localPeerID
 	t.mu.RUnlock()
 	if li == nil {
 		return
 	}
-	rootPath := store.CleanPath(rootStoragePrefix + prefix)
-	li.Remove(rootPath)
+	li.Remove(RootStoragePath(prefix, pid))
 }
 
 // Root returns the current tracked trie root for a prefix, if enabled and
 // built. Consumers (e.g., the snapshot op) use this for O(1) lookup.
 func (t *RootTracker) Root(prefix string) (hash.Hash, bool) {
 	t.mu.RLock()
-	li := t.li
+	li, pid := t.li, t.localPeerID
 	enabled := t.tracked[prefix]
 	t.mu.RUnlock()
 	if li == nil || !enabled {
 		return hash.Hash{}, false
 	}
-	rootPath := store.CleanPath(rootStoragePrefix + prefix)
-	return li.Get(rootPath)
+	return li.Get(RootStoragePath(prefix, pid))
 }
 
 // CurrentRoot returns the tracked root for prefix, guaranteed to reflect every
@@ -504,7 +537,7 @@ func (t *RootTracker) CurrentRoot(prefix string) (hash.Hash, bool) {
 // root output (system/tree/root/*).
 func (t *RootTracker) isSelfPath(path string) bool {
 	_, bare := store.SplitNamespace(path)
-	return strings.HasPrefix(bare, rootStoragePrefix)
+	return IsRootStoragePath(bare)
 }
 
 // isFeedbackLoopHandler reports whether a handler pattern names a sync-hook

@@ -794,12 +794,12 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 			return SkipCheck("no authenticated grants")
 		}
 		callerExp := uint64(time.Now().UnixMilli()) + 3_600_000 // 1h — tighter than any plausible policy ttl
-		childCap, childSig, err := buildChildCapWithExpiry(client, capRequestGrant(), callerExp)
+		childCap, childSig, err := buildChildCapWithExpiry(client, capRequestGrant(client), callerExp)
 		if err != nil {
 			return FailCheck("build child cap: " + err.Error())
 		}
 		tenYears := uint64(315_360_000_000)
-		status, minted, err := requestPresentingCap(client, uri, childCap, childSig, []types.GrantEntry{capRequestGrant()}, &tenYears)
+		status, minted, err := requestPresentingCap(client, uri, childCap, childSig, []types.GrantEntry{capRequestGrant(client)}, &tenYears)
 		if err != nil {
 			return FailCheck(err.Error())
 		}
@@ -837,12 +837,12 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		// 1. ttl_ms == 0 → expire immediately.
 		callerExp := uint64(time.Now().UnixMilli()) + 3_600_000
-		childCap, childSig, err := buildChildCapWithExpiry(client, capRequestGrant(), callerExp)
+		childCap, childSig, err := buildChildCapWithExpiry(client, capRequestGrant(client), callerExp)
 		if err != nil {
 			return FailCheck("build child cap (zero): " + err.Error())
 		}
 		zero := uint64(0)
-		status, minted, err := requestPresentingCap(client, uri, childCap, childSig, []types.GrantEntry{capRequestGrant()}, &zero)
+		status, minted, err := requestPresentingCap(client, uri, childCap, childSig, []types.GrantEntry{capRequestGrant(client)}, &zero)
 		nowAfter := uint64(time.Now().UnixMilli())
 		if err != nil {
 			return FailCheck("ttl_ms:0 " + err.Error())
@@ -861,12 +861,12 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		// 2. overflow term drops out.
 		callerExp2 := uint64(time.Now().UnixMilli()) + 3_600_000
-		childCap2, childSig2, err := buildChildCapWithExpiry(client, capRequestGrant(), callerExp2)
+		childCap2, childSig2, err := buildChildCapWithExpiry(client, capRequestGrant(client), callerExp2)
 		if err != nil {
 			return FailCheck("build child cap (overflow): " + err.Error())
 		}
 		overflow := ^uint64(0) - 10
-		status2, minted2, err := requestPresentingCap(client, uri, childCap2, childSig2, []types.GrantEntry{capRequestGrant()}, &overflow)
+		status2, minted2, err := requestPresentingCap(client, uri, childCap2, childSig2, []types.GrantEntry{capRequestGrant(client)}, &overflow)
 		if err != nil {
 			return FailCheck("overflow " + err.Error())
 		}
@@ -1026,11 +1026,11 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 		// here — the git boundary forbids checking out a sibling — so the teeth are
 		// carried in-check.)
 		normal := uint64(time.Now().UnixMilli()) + 3_600_000
-		ctlTok, ctlSig, err := buildTokenWithRawTemporal(client, capRequestGrant(), "expires_at", normal)
+		ctlTok, ctlSig, err := buildTokenWithRawTemporal(client, capRequestGrant(client), "expires_at", normal)
 		if err != nil {
 			return FailCheck("build control token: " + err.Error())
 		}
-		ctlParams, err := types.CapabilityRequestData{Grants: []types.GrantEntry{capRequestGrant()}}.ToEntity()
+		ctlParams, err := types.CapabilityRequestData{Grants: []types.GrantEntry{capRequestGrant(client)}}.ToEntity()
 		if err != nil {
 			return FailCheck("build control params: " + err.Error())
 		}
@@ -1069,11 +1069,11 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 				{">2^64 (bignum)", over},
 				{"negative", under},
 			} {
-				tok, sig, err := buildTokenWithRawTemporal(client, capRequestGrant(), field, tc.raw)
+				tok, sig, err := buildTokenWithRawTemporal(client, capRequestGrant(client), field, tc.raw)
 				if err != nil {
 					return FailCheck(fmt.Sprintf("build %s=%s token: %v", field, tc.name, err))
 				}
-				params, err := types.CapabilityRequestData{Grants: []types.GrantEntry{capRequestGrant()}}.ToEntity()
+				params, err := types.CapabilityRequestData{Grants: []types.GrantEntry{capRequestGrant(client)}}.ToEntity()
 				if err != nil {
 					return FailCheck("build request params: " + err.Error())
 				}
@@ -1163,10 +1163,19 @@ func buildTokenWithRawTemporal(client *PeerClient, grant types.GrantEntry, field
 // checks: authority over system/capability:request only. A client-built child
 // cap carrying it can both invoke `request` and be the attenuation floor for a
 // request asking for the same grant (a subset of itself).
-func capRequestGrant() types.GrantEntry {
+//
+// The resource is the TARGET peer's namespace, written absolute (G-K46-1,
+// F211). The child is granted by the client, so a bare `*` in it reads in the
+// client's frame as `/{client}/*`, while the same `*` asked of the peer reads
+// in the peer's frame as `/{P}/*` — not a subset, and a frame-correct peer
+// (proposal POST-0.8.3.31-A) refuses it 403. These rows test time, not the
+// resource frame: absolute on both sides, the ask is within the child under
+// every frame reading, so they pass at a local-frame peer and a frame-correct
+// one alike, and stop pinning the X-12 defect.
+func capRequestGrant(client *PeerClient) types.GrantEntry {
 	return types.GrantEntry{
 		Handlers:   types.CapabilityScope{Include: []string{"system/capability"}},
-		Resources:  types.CapabilityScope{Include: []string{"*"}},
+		Resources:  types.CapabilityScope{Include: []string{"/" + string(client.RemotePeerID()) + "/*"}},
 		Operations: types.CapabilityScope{Include: []string{"request"}},
 	}
 }

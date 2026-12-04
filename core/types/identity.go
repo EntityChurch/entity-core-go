@@ -134,6 +134,14 @@ type IdentityPeerConfigData struct {
 	ControllerGrants []GrantEntry          `cbor:"controller_grants"`
 	Bindings         []IdentityBindingData `cbor:"bindings,omitempty"`
 	Metadata         cbor.RawMessage       `cbor:"metadata,omitempty"`
+	// ExpiresAt and MintedUnder are the stored-authority link of a configure
+	// at a caller's request (IDENTITY repair set §7.6 rule 1, core §6.2 rules
+	// 2 and 3): no later than the caller's presented capability, and its
+	// content hash. A configure the peer runs as its own act records neither.
+	// Every controller-cap mint that reads this record checks the link and
+	// mints nothing when it is dead (§7.6 rule 3).
+	ExpiresAt   *uint64    `cbor:"expires_at,omitempty"`
+	MintedUnder *hash.Hash `cbor:"minted_under,omitempty"`
 }
 
 func (d IdentityPeerConfigData) ToEntity() (entity.Entity, error) {

@@ -115,6 +115,9 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("tracked_root_updates", "EXTENSION-TREE §3.4")
 	r.Declare("tracked_snapshot_matches", "EXTENSION-TREE §3.4")
 	r.Declare("tracked_root_cleared", "EXTENSION-TREE §3.4.1a")
+	// REVISION 3.17 DRAFT 3 H-5 (run by addTrackedRootKeyRows, revision_kept_version.go).
+	r.Declare("tree_root_key_absolute", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3a.4 (TREE-ROOT-KEY-ABSOLUTE); TREE §3.4.1 — a tracked root is stored by its ABSOLUTE prefix: a peer-relative P at system/tree/root/{self}/P, and {X}/d/ and /{X}/d/ at two roots")
+	r.Declare("tree_prefix_slash_tracking_config", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3a.4 (TREE-PREFIX-SLASH); TREE §3.4.1a — a tracking config whose prefix does not end with \"/\" answers 400 invalid_params and binds nothing; the same prefix with \"/\" is accepted")
 
 	// V7 v7.72 §9.5a CORE-TREE-* vector set — the six core-profile MUST
 	// vectors. All run under both --profile core and --profile full
@@ -1108,7 +1111,11 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 			return out
 		}
 		trackedPrefix := r.Load("tracked_prefix").(string)
-		rootPath := "system/tree/root/system/validate/trie-track" // no trailing slash
+		// EXTENSION-TREE §3.4.1 keyed by the ABSOLUTE prefix (REVISION 3.17
+		// DRAFT 3 H-5 rule 3, cut B B-4): the relative trackedPrefix resolves
+		// against the target, so its root is system/tree/root/{target}/…, no
+		// trailing slash. Before H-5 every seat keyed the prefix as written.
+		rootPath := "system/tree/root/" + string(client.RemotePeerID()) + "/system/validate/trie-track"
 
 		// Write one entity under the tracked prefix.
 		eData, _ := ecf.Encode(map[string]string{"seq": "1"})
@@ -1177,7 +1184,7 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		trackedPrefix := r.Load("tracked_prefix").(string)
 		configPath := r.Load("tracking_config_path").(string)
-		rootPath := "system/tree/root/system/validate/trie-track"
+		rootPath := "system/tree/root/" + string(client.RemotePeerID()) + "/system/validate/trie-track"
 
 		// Disable the config; tracked root should be cleared.
 		disabledCfg := types.TrackingConfigData{Prefix: trackedPrefix, Enabled: false}
@@ -1602,6 +1609,10 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		return WarnCheck("failed to remove test entity (non-critical)")
 	})
+
+	// REVISION 3.17 DRAFT 3 H-5: TREE-ROOT-KEY-ABSOLUTE and the tracking-config
+	// half of TREE-PREFIX-SLASH (revision_kept_version.go).
+	addTrackedRootKeyRows(ctx, client, r)
 
 	results := r.Results()
 

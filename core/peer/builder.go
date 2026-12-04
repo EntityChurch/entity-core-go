@@ -528,8 +528,8 @@ func WithCloseFunc(fn func()) Option {
 }
 
 // WithRemotePeer registers a remote peer's transport address at construction
-// time. The address is stored in the tree at system/peer/transport/{peer_id}
-// per EXTENSION-NETWORK §10. Connections are established lazily on first use.
+// time. The address is stored in the tree at system/peer/transport/{peer_id_hex}/primary
+// per EXTENSION-NETWORK §6.5.1a. Connections are established lazily on first use.
 func WithRemotePeer(peerID crypto.PeerID, addr string) Option {
 	return func(c *config) {
 		c.remotes = append(c.remotes, remoteEntry{peerID: peerID, addr: addr})

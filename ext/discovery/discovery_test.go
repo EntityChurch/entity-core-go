@@ -25,8 +25,8 @@ type stubBackend struct {
 	stopCalls     []string
 	announceErr   error
 	stopErr       error
-	observe       func(types.CandidateData)
-	reap          func(hash.Hash)
+	observe       func(Observation)
+	reap          func(string)
 }
 
 func newStubBackend(kind string, candidates []types.CandidateData) *stubBackend {
@@ -35,14 +35,18 @@ func newStubBackend(kind string, candidates []types.CandidateData) *stubBackend 
 
 func (s *stubBackend) Kind() string { return s.kind }
 
-func (s *stubBackend) Scan(ctx context.Context, filter map[string]cbor.RawMessage) ([]types.CandidateData, error) {
+// Scan reports each injected candidate as an observation with no stable key
+// (the one-shot shape, §3.0.1 rule 4).
+func (s *stubBackend) Scan(ctx context.Context, filter map[string]cbor.RawMessage) ([]Observation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.scanErr != nil {
 		return nil, s.scanErr
 	}
-	out := make([]types.CandidateData, len(s.candidates))
-	copy(out, s.candidates)
+	out := make([]Observation, len(s.candidates))
+	for i, cd := range s.candidates {
+		out[i] = Observation{Candidate: cd}
+	}
 	return out, nil
 }
 
@@ -60,28 +64,28 @@ func (s *stubBackend) AnnounceStop(ctx context.Context, profileRef string) error
 	return s.stopErr
 }
 
-func (s *stubBackend) SetObserveCallback(observe func(types.CandidateData), reap func(hash.Hash)) {
+func (s *stubBackend) SetObserveCallback(observe func(Observation), reap func(string)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.observe = observe
 	s.reap = reap
 }
 
-func (s *stubBackend) pushObserve(cd types.CandidateData) {
+func (s *stubBackend) pushObserve(obs Observation) {
 	s.mu.Lock()
 	cb := s.observe
 	s.mu.Unlock()
 	if cb != nil {
-		cb(cd)
+		cb(obs)
 	}
 }
 
-func (s *stubBackend) pushReap(h hash.Hash) {
+func (s *stubBackend) pushReap(key string) {
 	s.mu.Lock()
 	cb := s.reap
 	s.mu.Unlock()
 	if cb != nil {
-		cb(h)
+		cb(key)
 	}
 }
 
@@ -275,21 +279,23 @@ func TestObserveAndReapCallbacksPushToWatchablePrefix(t *testing.T) {
 	stub := newStubBackend("mdns", nil)
 	h.RegisterBackend(stub)
 
+	const key = "peer-a:primary._entity-core._udp.local."
 	cd := types.CandidateData{Backend: "mdns", ObservedAt: 1_730_000_000_000}
-	stub.pushObserve(cd)
+	stub.pushObserve(Observation{Key: key, Candidate: cd})
 
 	ent, _ := cd.ToEntity()
 	paths := binder.boundPaths("mdns")
 	if len(paths) != 1 {
 		t.Fatalf("observe → expected 1 watchable binding, got %d", len(paths))
 	}
-	want := types.CandidateStoragePath("mdns", ent.ContentHash)
+	want := types.CandidateKeyStoragePath("mdns", key)
 	if paths[0] != want {
 		t.Fatalf("binding path: want %q got %q", want, paths[0])
 	}
 
-	// reap removes from watchable prefix (store entity retained per §7).
-	stub.pushReap(ent.ContentHash)
+	// reap (a departure signal names the key — §3.0.1 rule 1) removes from
+	// watchable prefix (store entity retained per §7).
+	stub.pushReap(key)
 	if got := binder.boundPaths("mdns"); len(got) != 0 {
 		t.Fatalf("reap → expected 0 watchable bindings, got %d (%v)", len(got), got)
 	}
@@ -311,7 +317,7 @@ func TestPromoteSuccessorTOFUPath(t *testing.T) {
 	// Original: TOFU (no identity_hint).
 	original := types.CandidateData{Backend: "mdns", ObservedAt: 1_730_000_000_000}
 	originalEnt, _ := original.ToEntity()
-	if err := binder.Bind("mdns", originalEnt); err != nil {
+	if err := binder.Bind(types.CandidateStoragePath("mdns", originalEnt.ContentHash), originalEnt); err != nil {
 		t.Fatalf("seed original: %v", err)
 	}
 
@@ -372,7 +378,7 @@ func TestPromoteSuccessorIdentityHintMatch(t *testing.T) {
 		IdentityHint: &hint,
 	}
 	originalEnt, _ := original.ToEntity()
-	if err := binder.Bind("mdns", originalEnt); err != nil {
+	if err := binder.Bind(types.CandidateStoragePath("mdns", originalEnt.ContentHash), originalEnt); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
@@ -396,7 +402,7 @@ func TestPromoteSuccessorIdentityHintMismatchFailsClosed(t *testing.T) {
 		IdentityHint: &advertised,
 	}
 	originalEnt, _ := original.ToEntity()
-	binder.Bind("mdns", originalEnt)
+	binder.Bind(types.CandidateStoragePath("mdns", originalEnt.ContentHash), originalEnt)
 
 	actualClaim := types.IdentityClaimData{
 		PeerID:          "2KCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",

@@ -403,6 +403,19 @@ its effect; two movers onto one key are last-writer-wins. Row:
 `identity_d17_two_peer_two_statements_reading_one_entry_in_both_orders` (≥4 rounds and both path orders — go's merge
 binds in map order, so path order alone does not drive it). Red at rust `525e003` (path order) and py `39b8b46`.
 
+**Fourth bite — the residue, for the effects no verdict reads (2026-11-06, G-A2 = arch's G-R38-2, repair set §8.3).**
+go's arrival road ran none of §6.3 phase 2's cap effects (`applyArrival` carried a `TODO(side-effects)`): a retirement
+that arrived by sync left the retired controller's local peer→controller cap authorizing — dispatch re-checks no
+liveness — and an accepted controller of this agent's quorum was minted nothing until the next `configure`. Driven
+red in-process first (`TestArrivalCapEffects_ASyncedRetirementRevokesTheRetiredControllersCap`). **The rule:** an
+effect a verdict reads (the entry move) runs on first acceptance; a cap effect, which none reads, runs once per write
+AFTER the fixed point and its unbinds, only for statements still accepted and bound — because nothing un-revokes a
+cap. One function, `applyCapEffects` (`ext/identity/cap_effects.go`), serves the invoked and arrival roads; the mint
+predicate is configure's own `enumerateLiveControllerCerts`. Rust's shape is `apply_cap_effects` after its arrival
+loop; py's is the `_EFFECTS_CAPS` pass. **Gates:** `TestMergeOrder_ARetirementRefusedAtTheFixedPointRevokesNoCap`
+(red X-first with the effects moved into `applyArrival`), `TestMergeOrder_CapEffectsDoNotDependOnBindOrder`,
+`TestArrivalCapEffects_*`.
+
 ## A revocation is never unbound on arrival — and one ahead of its chain loses its carried signature (2026-11-05)
 
 **The ruling** (identity repair set §7.4): unbinding is fail-closed for a statement that grants and fail-open for one

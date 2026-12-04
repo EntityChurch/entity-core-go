@@ -112,6 +112,7 @@ var variableStatusSites = map[string]int{
 	"core/protocol/local.go":              1, // same
 	"ext/compute/engine.go":               1, // auditError: 400/403/404/500 only
 	"ext/identity/configure.go":           1, // configureErr: 400/403/404/500 only
+	"ext/localfiles/get_request.go":       1, // getRequestErr: 403 filesystem_refused, 409 hash_mismatch (TREE Appendix A, LOCAL-FILES v1.6 §3.5), 500 io_error/internal_error/storage_error only
 	"ext/identity/ops.go":                 2, // lifecycleRefusal: 400 attestation_not_verified, 404 attestation_not_found only (companion DRAFT 15 items 52, 55)
 	"ext/query/handler.go":                1, // errorResp: 400 only
 	"ext/registry/peerissued/register.go": 6, // 401 signature_invalid, 409 replay_detected (held), 403, 400

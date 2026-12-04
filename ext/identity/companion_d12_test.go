@@ -32,7 +32,7 @@ func TestCompanionD12_ConfigureIgnoresAnUnverifiedController(t *testing.T) {
 	kp, local := f.key(0xf4)
 	w := &startupWriter{cs: f.cs, li: f.li}
 	res, err := runConfigure(context.Background(), f.cs, f.li, w, f.att, f.q, kp, local,
-		types.IdentityConfigureRequestData{TrustsQuorum: qID})
+		types.IdentityConfigureRequestData{TrustsQuorum: qID}, nil)
 	if err != nil {
 		t.Fatalf("configure with one genuine and one unsigned controller → %v, want 200", err)
 	}

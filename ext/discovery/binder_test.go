@@ -24,18 +24,20 @@ func newMemBinder() *memBinder {
 	}
 }
 
-func (m *memBinder) Bind(backend string, ent entity.Entity) error {
+func (m *memBinder) Bind(path string, ent entity.Entity) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.store[ent.ContentHash] = ent
-	m.bindings[types.CandidateStoragePath(backend, ent.ContentHash)] = ent.ContentHash
+	m.bindings[path] = ent.ContentHash
 	return nil
 }
 
-func (m *memBinder) Reap(backend string, candidateHash hash.Hash) error {
+func (m *memBinder) Reap(path string, expected hash.Hash) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.bindings, types.CandidateStoragePath(backend, candidateHash))
+	if m.bindings[path] == expected {
+		delete(m.bindings, path)
+	}
 	// store entry retained per §7 historical chain history knob.
 	return nil
 }

@@ -38,7 +38,7 @@ func TestIssueLocalPeerToControllerCap_Idempotent(t *testing.T) {
 		Operations: types.CapabilityScope{Include: []string{"*"}},
 	}}
 
-	cap1, err := issueLocalPeerToControllerCap(w, kp, localIdentity, controllerKey, grants)
+	cap1, err := issueLocalPeerToControllerCap(w, kp, localIdentity, controllerKey, grants, nil)
 	if err != nil {
 		t.Fatalf("first issue: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestIssueLocalPeerToControllerCap_Idempotent(t *testing.T) {
 
 	// Re-issue with identical inputs — this is the ApplyIdentityBundle re-apply
 	// path. Must reproduce the prior cap hash and touch nothing new.
-	cap2, err := issueLocalPeerToControllerCap(w, kp, localIdentity, controllerKey, grants)
+	cap2, err := issueLocalPeerToControllerCap(w, kp, localIdentity, controllerKey, grants, nil)
 	if err != nil {
 		t.Fatalf("second issue: %v", err)
 	}

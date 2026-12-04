@@ -2,7 +2,7 @@
 //
 // These validate the spec claim that when two peers each run an HTTP-live
 // listener (httplive.Server) and publish each other's HTTP transport
-// profile (system/peer/transport/{peer_id}/primary-http → HTTPProfileData;
+// profile (system/peer/transport/{peer_id_hex}/primary-http → HTTPProfileData;
 // distinct from the TCP "primary" per G1, PROPOSAL-TRANSPORT-FAMILY-LIVE-
 // REACHABILITY §7.3),
 // they can issue cross-peer EXECUTEs in BOTH directions over independent

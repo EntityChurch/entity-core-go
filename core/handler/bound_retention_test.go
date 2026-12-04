@@ -138,6 +138,58 @@ func TestARetentionEndsWhenItsAuthorityIsNoLongerBound(t *testing.T) {
 				return err == nil
 			}
 
+			// E-14 (arch ROUTING-2026-11-07-b Q3, CONTINUATION v1.30): one hold,
+			// continuous across the bind — held before the bind commits, still
+			// held after Bound() with no second keep — and an exit without the
+			// bind, at a path that held nothing, releases it.
+			t.Run("the hold is continuous across the bind", func(t *testing.T) {
+				p := fresh(t)
+				ent, _ := types.ContinuationData{Target: "/x/app/y", Operation: "z", DispatchCapability: L.ContentHash}.ToEntity()
+				authority, _ := BoundAuthority(ent)
+				r, err := p.hctx.BeginBoundRetention(path, authority)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer r.Abandon()
+				if err := p.hctx.KeepChain([]entity.Entity{root, L}, r.Effect()); err != nil {
+					t.Fatal(err)
+				}
+				if !held(t, p, lSig) {
+					t.Fatal("before the bind: the operation's retention does not hold L")
+				}
+				_, _ = p.cs.Put(ent)
+				if _, err := p.hctx.TreeSet(path, ent.ContentHash, "install"); err != nil {
+					t.Fatal(err)
+				}
+				if !held(t, p, lSig) {
+					t.Fatal("between the bind and Bound(): L is not held — a gap")
+				}
+				if err := r.Bound(); err != nil {
+					t.Fatal(err)
+				}
+				if !held(t, p, lSig) || !held(t, p, rootSig) {
+					t.Fatal("after Bound(): the bound authority does not hold its chain")
+				}
+			})
+			t.Run("an exit without the bind releases the hold", func(t *testing.T) {
+				p := fresh(t)
+				ent, _ := types.ContinuationData{Target: "/x/app/y", Operation: "z", DispatchCapability: L.ContentHash}.ToEntity()
+				authority, _ := BoundAuthority(ent)
+				r, err := p.hctx.BeginBoundRetention(path, authority)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := p.hctx.KeepChain([]entity.Entity{root, L}, r.Effect()); err != nil {
+					t.Fatal(err)
+				}
+				if !held(t, p, lSig) {
+					t.Fatal("control: the retention did not hold L before the exit")
+				}
+				r.Abandon()
+				if held(t, p, lSig) || held(t, p, rootSig) {
+					t.Fatal("the operation exited without binding: its chain is still held (a leak)")
+				}
+			})
 			t.Run("a replacement releases the link it drops, and keeps a link both chains hold", func(t *testing.T) {
 				p := fresh(t)
 				if err := install(t, p, L, 3); err != nil {

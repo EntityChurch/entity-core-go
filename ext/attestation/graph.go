@@ -335,7 +335,7 @@ func DefaultFindAuthorizingWith(
 // DefaultFindAuthorizing(cs, li, ix, asOf) for the normative behavior, or a
 // custom function for consumer-specific topologies.
 //
-// maxDepth defaults to DefaultMaxChainDepth when zero.
+// maxDepth defaults to DefaultMaxChainDepth when zero, and never exceeds it.
 func WalkAttestingChain(
 	startHash hash.Hash,
 	start types.AttestationData,
@@ -343,27 +343,42 @@ func WalkAttestingChain(
 	findAuthorizing FindAuthorizingFn,
 	maxDepth int,
 ) ([]AttestationRef, bool) {
-	if maxDepth <= 0 {
+	// §9.1 (proposal POST-0.8.3.31-A §3): an implementation MAY lower
+	// max_depth and MUST NOT raise it above 32, so a larger argument is the
+	// default, not a wider walk.
+	if maxDepth <= 0 || maxDepth > DefaultMaxChainDepth {
 		maxDepth = DefaultMaxChainDepth
 	}
 	// Existential, depth-first (companion DRAFT 3 item 16): the candidates
 	// findAuthorizing returns are tried in its order, and the first chain
-	// that reaches terminate is returned. A visited set on content_hash and
-	// maxDepth bound it.
-	visited := map[hash.Hash]struct{}{startHash: {}}
+	// that reaches terminate is returned. maxDepth and a visited map on
+	// content_hash bound it (§5.1, v1.6): the map holds the smallest depth
+	// each attestation was explored at, and an attestation is explored again
+	// only when a path reaches it at a smaller depth. A node that failed with
+	// more steps remaining cannot succeed with fewer, so no chain within the
+	// bound is lost, and each attestation is expanded at most maxDepth times
+	// (cycles included). A set keyed on content_hash alone prunes a node first
+	// reached deep, and rejects a chain the text accepts; a path-local set is
+	// complete but exponential.
+	visited := map[hash.Hash]int{}
 	var walk func(cur AttestationRef, depth int) []AttestationRef
 	walk = func(cur AttestationRef, depth int) []AttestationRef {
+		if d, seen := visited[cur.Hash]; seen && d <= depth {
+			return nil
+		}
+		visited[cur.Hash] = depth
+		// The bound before the predicate, as §5.1 orders them: depth counts
+		// edges from start, so the chain holds at most maxDepth attestations.
+		if depth >= maxDepth {
+			return nil
+		}
 		if terminate(cur) {
 			return []AttestationRef{cur}
 		}
 		if depth+1 >= maxDepth {
-			return nil
+			return nil // no parent can be within the bound; do not ask for any
 		}
 		for _, parent := range findAuthorizing(cur.Data.Attesting) {
-			if _, seen := visited[parent.Hash]; seen {
-				continue
-			}
-			visited[parent.Hash] = struct{}{}
 			if rest := walk(parent, depth+1); rest != nil {
 				return append([]AttestationRef{cur}, rest...)
 			}

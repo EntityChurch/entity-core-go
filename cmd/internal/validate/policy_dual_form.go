@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -48,6 +49,7 @@ func runPolicyDualForm(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("poldf_c17_short_digest_base58_unsupported_key_type", "ENTITY-CORE-PROTOCOL §6.2 / §7.4 — configure classification (PROPOSAL-POST-0.8.3.24 X-7 step 4, C-17): Base58(01 00 ‖ 31 B), a 44-char value that decode_peer_id decodes in a form the canonical-form table does not admit: 400 unsupported_key_type (classified by decode_peer_id, never by is_peer_id's 46-char path floor).")
 	r.Declare("poldf_c17_floor_hex_accepted", "ENTITY-CORE-PROTOCOL §6.2 / §4.5a — \"00\" + 64 lowercase hex is the one hex form an identity hash takes on EVERY home (item 1a) (PROPOSAL-POST-0.8.3.24 X-1, C-17); it is accepted at configure whatever the peer's active content_hash_format (the gate's SHA-384 run is the non-floor home).")
 	r.Declare("poldf_configure_grant_peers_wrong_length_unsupported_key_type", "ENTITY-CORE-PROTOCOL §3.6 / §1.5 (0.8.3.24; keystone V1a, configure arm): a policy grant whose peers value is Base58(01 00 ‖ 33 B) decodes in a form §1.5 does not admit: 400 unsupported_key_type. Control: the same entry with peers naming a canonical id is written.")
+	r.Declare("poldf_default_restored", "ENTITY-CORE-PROTOCOL §6.2 (*Mints at a caller's request* rules 2 and 3 stamp a configured entry with its caller's link; check-set hygiene, rust ROUTING-2026-11-07-a §4.2): the `default` entry poldf_configure_default_accepted rewrote is restored by raw tree:put, or removed, and read back, so no later pass inherits it")
 	r.Declare("poldf_c17_hex66_without_floor_prefix_refused", "ENTITY-CORE-PROTOCOL §6.2 — configure classification (PROPOSAL-POST-0.8.3.24 X-1 / X-7 step 3, C-17): a 66-char lowercase-hex peer_pattern not starting \"00\" can never match a floor identity hash: 400 invalid_request.")
 
 	if !client.GrantsAllow("system/capability/policy/*") {
@@ -63,6 +65,7 @@ func runPolicyDualForm(ctx context.Context, client *PeerClient) []CheckResult {
 			"poldf_c17_short_digest_base58_unsupported_key_type",
 			"poldf_c17_floor_hex_accepted",
 			"poldf_c17_hex66_without_floor_prefix_refused",
+			"poldf_default_restored",
 			"poldf_configure_grant_peers_wrong_length_unsupported_key_type",
 		} {
 			r.Run(n, func() CheckOutcome { return skip })
@@ -70,6 +73,15 @@ func runPolicyDualForm(ctx context.Context, client *PeerClient) []CheckResult {
 		return r.Results()
 	}
 
+	// The "default" row below rewrites the fallback entry, and a configure at
+	// a caller's request stamps it with the caller's link (core §6.2 rules 2
+	// and 3, S-15) — so it is left carrying THIS connection's expires_at and
+	// minted_under. A later pass against the same peer then meets a ceiling
+	// no earlier pass was supposed to leave (rust ROUTING-2026-11-07-a §4.2:
+	// request_ttl_zero_and_overflow fails on a second full pass). Restore the
+	// entry as it was, by raw tree:put so nothing is stamped, or remove it.
+	const defaultPolicyPath = "system/capability/policy/default"
+	priorDefault, priorDefaultErr := treeGetEntityIfBound(ctx, client, defaultPolicyPath)
 	// Synthetic peer for the dual-form pattern; never dialed.
 	synthKP, _ := crypto.Generate()
 	synthPid := synthKP.PeerID()
@@ -192,6 +204,9 @@ func runPolicyDualForm(ctx context.Context, client *PeerClient) []CheckResult {
 	})
 
 	r.Run("poldf_configure_default_accepted", func() CheckOutcome {
+		if priorDefaultErr != nil {
+			return FailCheck("could not read " + defaultPolicyPath + " before rewriting it, so it could not be restored: " + priorDefaultErr.Error())
+		}
 		if err := configure("default"); err != nil {
 			return FailCheck(fmt.Sprintf("configure with peer_pattern=default rejected: %v", err))
 		}
@@ -299,6 +314,42 @@ func runPolicyDualForm(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck("V1a: configure refused a wrong-length Ed25519 identity-form peers value, 400 unsupported_key_type (control written)")
 	})
 
+	r.Run("poldf_default_restored", func() CheckOutcome {
+		if priorDefaultErr != nil {
+			return FailCheck("the prior default entry could not be read, so it was not rewritten and there is nothing to restore — see poldf_configure_default_accepted")
+		}
+		if priorDefault != nil {
+			if _, err := client.TreePut(ctx, defaultPolicyPath, *priorDefault); err != nil {
+				return FailCheck("re-bind the prior default entry: " + err.Error())
+			}
+		} else {
+			params, res, err := createRemoveRequest(defaultPolicyPath)
+			if err != nil {
+				return FailCheck("build the removal: " + err.Error())
+			}
+			env, _, err := client.SendExecute(ctx, fmt.Sprintf("entity://%s/system/tree", client.RemotePeerID()), "put", params, res)
+			if err != nil {
+				return FailCheck("remove the default entry: " + err.Error())
+			}
+			if st := rdStatus(env); st != 200 {
+				return FailCheck(fmt.Sprintf("remove the default entry answered %d", st))
+			}
+		}
+		now, err := treeGetEntityIfBound(ctx, client, defaultPolicyPath)
+		switch {
+		case err != nil:
+			return FailCheck("read back " + defaultPolicyPath + ": " + err.Error())
+		case priorDefault == nil && now != nil:
+			return FailCheck("the default entry is still bound after its removal")
+		case priorDefault != nil && (now == nil || now.ContentHash != priorDefault.ContentHash):
+			return FailCheck("the default entry is not the one bound before the row")
+		}
+		if priorDefault == nil {
+			return PassCheck("default was absent before the row; removed and read back absent")
+		}
+		return PassCheck("default re-bound to the entry it held before the row, by raw tree:put (nothing stamped)")
+	})
+
 	return r.Results()
 }
 
@@ -307,4 +358,18 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// treeGetEntityIfBound reads path: the entity when bound, nil when the read
+// answers 404, an error for any other failure (absence is never inferred from
+// a read that did not happen).
+func treeGetEntityIfBound(ctx context.Context, c *PeerClient, path string) (*entity.Entity, error) {
+	ent, _, err := c.TreeGet(ctx, path)
+	if err == nil {
+		return &ent, nil
+	}
+	if strings.Contains(err.Error(), "tree get status 404") {
+		return nil, nil
+	}
+	return nil, err
 }

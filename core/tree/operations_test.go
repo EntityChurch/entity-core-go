@@ -2,6 +2,7 @@ package tree
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
@@ -1416,5 +1417,68 @@ func TestMergeFinishesItsScopeAfterItsLastBinding(t *testing.T) {
 	}
 	if req.Context.WriteScope != nil {
 		t.Errorf("WriteScope outlived the merge")
+	}
+}
+
+// TestMergeRefusesASourceEnvelopeThatIsNotAnEnvelope pins cut B B-5 at
+// tree:merge (workbench-go ROUTING-2026-11-06-d). A continuation step with no
+// on_error forwards an error result (CONTINUATION §3.4), so a refused
+// tree:extract reaches merge as a system/protocol/error in source_envelope.
+// Before B-5 merge decoded its data as an envelope with an empty root, stored
+// it, and answered 404 snapshot_not_found — the extract's 403 never surfaced.
+// Each refusal sits beside the admitted extract envelope it differs from.
+func TestMergeRefusesASourceEnvelopeThatIsNotAnEnvelope(t *testing.T) {
+	src := store.NewMemoryContentStore()
+	leaf := makeEntity(t, "test/leaf", map[string]string{"k": "a"})
+	src.Put(leaf)
+	root, err := BuildTrie(src, []Binding{{Path: "a", Hash: leaf.ContentHash}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapEnt, _ := types.SnapshotData{Root: root}.ToEntity()
+	included := make(map[hash.Hash]entity.Entity)
+	CollectTrieEntitiesExcept(src, root, nil, included)
+	envEnt, _ := (entity.Envelope{Root: snapEnt, Included: included}).ToEntity()
+	errEnt, _ := types.ErrorData{Code: "capability_denied", Message: "insufficient capability for extract prefix: deep/"}.ToEntity()
+	notSnap, _ := (entity.Envelope{Root: leaf, Included: included}).ToEntity()
+
+	cases := []struct {
+		name     string
+		envelope entity.Entity
+		status   uint
+		want     string
+	}{
+		{"extract envelope (admitted)", envEnt, 200, ""},
+		{"forwarded error result", errEnt, 400, "capability_denied"},
+		{"envelope whose root is not a snapshot", notSnap, 400, types.TypeTreeSnapshot},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, _ := ecf.Encode(tc.envelope)
+			mergeEnt, _ := types.MergeRequestData{SourceEnvelope: cbor.RawMessage(raw), TargetPrefix: "mirror/"}.ToEntity()
+			h := NewHandler()
+			cs := store.NewMemoryContentStore()
+			kp, _ := crypto.Generate()
+			li := store.NewNamespacedIndex(store.NewMemoryLocationIndex(), string(kp.PeerID()))
+			req := makeRequest(cs, li, kp.PeerID(), "system/tree", "merge", mergeEnt,
+				&types.ResourceTarget{Targets: []string{"mirror/"}})
+			resp, err := h.Handle(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Status != tc.status {
+				t.Fatalf("status %d, want %d", resp.Status, tc.status)
+			}
+			if tc.status == 200 {
+				return
+			}
+			ed, _ := types.ErrorDataFromEntity(resp.Result)
+			if ed.Code != "invalid_params" || !strings.Contains(ed.Message, tc.want) {
+				t.Fatalf("got %s %q, want invalid_params naming %q", ed.Code, ed.Message, tc.want)
+			}
+			if got := li.List("mirror/"); len(got) != 0 {
+				t.Fatalf("a refused merge bound %d paths", len(got))
+			}
+		})
 	}
 }

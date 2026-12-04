@@ -11,10 +11,16 @@ import (
 // effective_targets(EXECUTE.resource, local_peer_id)[0] (core §6.2), and
 // §6.2 names the two error inputs: zero effective targets → 400
 // path_required, a single pattern target → 400 malformed_resource. Keystone
-// found all five of its generated peers answering ambiguous_resource for
-// both, and no row measured it (arch ROUTING-2026-11-03-g §7, keystone
-// ROUTING-2026-11-03-a §2): a MUST without a check is a rule nobody
+// measured its five generated peers answering ambiguous_resource for zero
+// targets and 200 — the handler installed at a pattern — for a single
+// pattern target (keystone ROUTING-2026-11-05-a §2.3, correcting its
+// -11-03-a §2, which said ambiguous_resource for both), and no row measured
+// it (arch ROUTING-2026-11-03-g §7): a MUST without a check is a rule nobody
 // measures.
+//
+// The rows run in the handlers category, which is core (§9.0): under
+// resource_effective, which §9.0 leaves out of the core profile, no core
+// census ran them (keystone F207, G-K45-1).
 const (
 	rowRegisterNoTarget      = "register_zero_effective_targets_path_required"
 	rowRegisterPatternTarget = "register_pattern_target_malformed_resource"

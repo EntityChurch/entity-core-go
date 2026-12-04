@@ -2,6 +2,7 @@ package types
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
@@ -144,6 +145,30 @@ func TestCandidateStoragePathHelpers(t *testing.T) {
 	}
 	if got := CandidatePrefix(DiscoveryBackendMDNS); got != "system/discovery/candidate/mdns/" {
 		t.Fatalf("CandidatePrefix: %q", got)
+	}
+}
+
+// The keyed path is stable per (backend, key), distinct across both, and
+// keeps the 66-char lowercase-hex segment shape of the content-hash form.
+func TestCandidateKeyStoragePath(t *testing.T) {
+	const key = "peer-a:primary._entity-core._udp.local."
+	p := CandidateKeyStoragePath(DiscoveryBackendMDNS, key)
+	if p != CandidateKeyStoragePath(DiscoveryBackendMDNS, key) {
+		t.Fatal("not stable")
+	}
+	prefix := CandidatePrefix(DiscoveryBackendMDNS)
+	if !strings.HasPrefix(p, prefix) {
+		t.Fatalf("%q not under %q", p, prefix)
+	}
+	seg := strings.TrimPrefix(p, prefix)
+	if len(seg) != 66 || strings.ToLower(seg) != seg || strings.Contains(seg, "/") {
+		t.Fatalf("segment %q: want 66-char lowercase hex", seg)
+	}
+	if p == CandidateKeyStoragePath(DiscoveryBackendMDNS, key+"x") {
+		t.Fatal("distinct keys collide")
+	}
+	if strings.TrimPrefix(CandidateKeyStoragePath("qr", key), CandidatePrefix("qr")) == seg {
+		t.Fatal("the backend is not in the derivation")
 	}
 }
 

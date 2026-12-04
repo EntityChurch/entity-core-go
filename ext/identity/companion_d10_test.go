@@ -296,7 +296,7 @@ func TestCompanionD10_ConfigureWithNoLiveControllerIs200(t *testing.T) {
 	kp, local := f.key(0xe2)
 	w := &startupWriter{cs: f.cs, li: f.li}
 	res, err := runConfigure(context.Background(), f.cs, f.li, w, f.att, f.q, kp, local,
-		types.IdentityConfigureRequestData{TrustsQuorum: qID})
+		types.IdentityConfigureRequestData{TrustsQuorum: qID}, nil)
 	if err != nil {
 		t.Fatalf("configure with no live controller → %v, want 200", err)
 	}

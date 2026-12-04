@@ -6,6 +6,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -42,7 +43,7 @@ func TestMintDeliverTokenNamesTheServicingPeerAsGrantee(t *testing.T) {
 		Operation: "receive",
 	}
 
-	capEnt, sigEnt, identEnt, err := d.mintDeliverToken(targetPeerID, deliverTo)
+	capEnt, sigEnt, identEnt, err := d.mintDeliverToken(targetPeerID, deliverTo, entity.Entity{}, nil)
 	if err != nil {
 		t.Fatalf("mint deliver_token: %v", err)
 	}
@@ -141,7 +142,7 @@ func TestMintDeliverTokenRefusesAThirdPartyDeliveryTarget(t *testing.T) {
 	_, _, _, err = d.mintDeliverToken(targetKP.PeerID(), &types.DeliverySpec{
 		URI:       "entity://" + string(otherKP.PeerID()) + "/system/inbox/result-1",
 		Operation: "receive",
-	})
+	}, entity.Entity{}, nil)
 	if err == nil {
 		t.Fatal("minted a deliver_token for a THIRD peer's inbox — we hold no authority there, and the resulting cap would fail at whoever received it")
 	}
@@ -161,7 +162,7 @@ func TestMintDeliverTokenRefusesAnUnservedDeliveryPath(t *testing.T) {
 	_, _, _, err = d.mintDeliverToken(targetKP.PeerID(), &types.DeliverySpec{
 		URI:       "entity://" + string(d.LocalPeerID) + "/system/nothing-here/result-1",
 		Operation: "receive",
-	})
+	}, entity.Entity{}, nil)
 	if err == nil {
 		t.Fatal("minted a deliver_token naming a handler pattern that does not exist")
 	}
@@ -199,7 +200,7 @@ func TestCallerHandlerGrantCannotAuthorizeTheServicingPeersDelivery(t *testing.T
 	capEnt, _, _, err := d.mintDeliverToken(targetKP.PeerID(), &types.DeliverySpec{
 		URI:       "entity://" + string(d.LocalPeerID) + "/system/inbox/result-1",
 		Operation: "receive",
-	})
+	}, entity.Entity{}, nil)
 	if err != nil {
 		t.Fatalf("mint deliver_token: %v", err)
 	}

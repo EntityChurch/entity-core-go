@@ -49,7 +49,13 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 	// itself is the params payload — no wrapper.
 	var (
 		dispatchCap hash.Hash
-		contEntity  entity.Entity
+		// staticTarget is the dispatch target when it is fixed at install
+		// (no target_extract), "" when it is resolved only at advance.
+		staticTarget string
+		// deliverTo is the continuation's deliver_to, bounded below by the
+		// installer's capability (§3.6a v1.27).
+		deliverTo  *types.DeliverySpec
+		contEntity entity.Entity
 		// installedJoin is set on the join branch so the §4 completion sweep
 		// can start tracking the path — but only AFTER the bind succeeds, so a
 		// rejected install never enters the sweep index.
@@ -93,6 +99,10 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 				"result_merge: true is mutually exclusive with result_field")
 		}
 		dispatchCap = contData.DispatchCapability
+		deliverTo = contData.DeliverTo
+		if contData.ResultTransform == nil || contData.ResultTransform.TargetExtract == "" {
+			staticTarget = contData.Target
+		}
 		var err error
 		contEntity, err = contData.ToEntity()
 		if err != nil {
@@ -132,6 +142,8 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 		joinData.ReceivedStatus = nil
 		joinData.RoundID = 0
 		dispatchCap = joinData.DispatchCapability
+		deliverTo = joinData.DeliverTo
+		staticTarget = joinData.Target
 		installedJoin = &joinData
 		var err error
 		contEntity, err = joinData.ToEntity()
@@ -186,6 +198,35 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 			"writer identity not in dispatch_capability authority chain")
 	}
 
+	// A continuation whose target is fixed at install and is this peer's own
+	// is verified here too, as its every advance will be (§3.6 step 5, §4.2:
+	// the dispatch layer's verify_request): the in-chain check above says
+	// only that the writer is a granter, not that anything this peer
+	// conferred stands behind the chain (G-A4). Refusing now is what §4.2
+	// asks of a statically-determinable target; a remote one is B's to
+	// verify, and a target resolved at advance is verified at advance. Not
+	// "not yet valid" — that heals — and never instead of the advance check,
+	// because a chain can expire or be revoked after this.
+	if staticTarget != "" && capability.ExtractPeer(staticTarget, hctx.LocalPeerID) == hctx.LocalPeerID {
+		if resp := verifyLocalDispatchAuthority(hctx, capEnt, chain); resp != nil {
+			return resp, nil
+		}
+	}
+
+	// §3.6a v1.27 [MUST]: the result deliver_token this peer will mint for
+	// deliver_to is attenuated from the installer's presented capability, and a
+	// deliver_to beyond it is refused 403 scope_exceeds_authority. The token
+	// grants a delivery into this peer's own inbox, and the inbox advances
+	// whatever continuation it finds where it receives, so without this an
+	// installer chooses any inbox path here and this peer's authority writes
+	// it (G-A5). Bounded here, where the installer's capability is presented;
+	// the mint itself runs at advance, long after.
+	if deliverTo != nil && capability.AtCallersRequest(hctx.AuthorHash, hctx.LocalIdentityHash) {
+		if resp := boundDeliverToByInstaller(hctx, deliverTo); resp != nil {
+			return resp, nil
+		}
+	}
+
 	// The deferred dispatch verifies this chain long after this request, so
 	// install keeps what that verification reads (companion DRAFT 4 item 20,
 	// §3.2 step 5 is the model): every link, the system/peer entities they
@@ -230,6 +271,95 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 
 	return handler.NewResponse(200, types.TypeContinuationInstallResult,
 		types.ContinuationInstallResultData{Path: installPath})
+}
+
+// boundDeliverToByInstaller is §6.2 Mints at a caller's request, rule 1, on
+// the deliver_token a continuation's deliver_to will have this peer mint: its
+// one grant (the dispatcher's DeliverTokenGrant, so the bound is the mint) is
+// within the installer's presented capability, by the `request` subset
+// relation (capability.WithinCaller). A deliver_to the dispatcher would not
+// mint for at all — another peer's inbox, no handler — is not bounded here:
+// the mint refuses it at advance, as before.
+func boundDeliverToByInstaller(hctx *handler.HandlerContext, deliverTo *types.DeliverySpec) *handler.Response {
+	refuse := func(msg string) *handler.Response {
+		resp, _ := handler.NewErrorResponse(403, "scope_exceeds_authority", msg)
+		return resp
+	}
+	if hctx.DeliverTokenGrant == nil {
+		return refuse("deliver_to cannot be bounded by the installer's capability here: no deliver_token scope is wired")
+	}
+	grant, err := hctx.DeliverTokenGrant(deliverTo)
+	if err != nil {
+		return nil
+	}
+	frame, err := hctx.CallerGranterFrame()
+	if err != nil {
+		return refuse("the installer's capability does not resolve to a granter: " + err.Error())
+	}
+	if err := capability.WithinCaller([]types.GrantEntry{grant}, hctx.CallerCapability, frame, hctx.LocalPeerID); err != nil {
+		return refuse("deliver_to " + deliverTo.URI + " " + deliverTo.Operation + " is beyond the installer's capability (EXTENSION-CONTINUATION §3.6a): " + err.Error())
+	}
+	return nil
+}
+
+// verifyLocalDispatchAuthority runs verify_request's steps on a
+// dispatch_capability this peer will itself verify at every advance: the
+// chain (every link's signature, attenuation, a root this peer recognizes),
+// expiry, revocation (ENTITY-CORE-PROTOCOL §5.2, §5.1). Its input is what
+// this request carries plus what this peer already holds for the chain, the
+// same entities the advance will bundle (capability.CollectChainBundle).
+func verifyLocalDispatchAuthority(hctx *handler.HandlerContext, capEnt entity.Entity, chain []entity.Entity) *handler.Response {
+	in := make(map[hash.Hash]entity.Entity, len(hctx.Included)+len(chain)*3)
+	for h, e := range hctx.Included {
+		if e.ContentHash == h {
+			in[h] = e
+		}
+	}
+	if held, err := capability.CollectChainBundle(capEnt, hctx.Store, hctx.LocationIndex); err == nil {
+		for h, e := range held {
+			in[h] = e
+		}
+	}
+	for _, link := range chain {
+		in[link.ContentHash] = link
+		data, err := types.CapabilityTokenDataFromEntity(link)
+		if err != nil {
+			continue
+		}
+		ids := []hash.Hash{data.Grantee}
+		if g, single := data.Granter.SingleHash(); single {
+			ids = append(ids, g)
+		} else if mg, ok := data.Granter.Multi(); ok {
+			ids = append(ids, mg.Signers...)
+		}
+		for _, id := range ids {
+			if _, ok := in[id]; ok || id.IsZero() {
+				continue
+			}
+			if e, ok := hctx.Store.Get(id); ok {
+				in[id] = e
+			}
+		}
+	}
+	reply := func(code string, err error) *handler.Response {
+		resp, _ := handler.NewErrorResponse(403, code, "dispatch_capability does not verify: "+err.Error())
+		return resp
+	}
+	if err := capability.VerifyChainStructure(capEnt, in, hctx.LocalPeerID); err != nil {
+		return reply("capability_denied", err)
+	}
+	if err := capability.ChainValidity(capEnt, in); err != nil && errors.Is(err, ecerrors.ErrCapabilityExpired) {
+		return reply("capability_expired", err)
+	}
+	if capability.IsRevoked(capEnt, capability.RevocationContext{
+		ContentStore:  hctx.Store,
+		LocationIndex: hctx.LocationIndex,
+		Included:      in,
+	}) {
+		resp, _ := handler.NewErrorResponse(403, "capability_revoked", "dispatch_capability revoked")
+		return resp
+	}
+	return nil
 }
 
 // resolveCap looks up a capability entity by hash, preferring the envelope's

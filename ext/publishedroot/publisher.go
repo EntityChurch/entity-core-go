@@ -25,6 +25,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
@@ -88,16 +89,20 @@ type Publisher struct {
 	prefix   string
 	debugLog *log.Logger
 
-	mu          sync.Mutex
-	li          store.LocationIndex
-	kp          *crypto.Keypair
-	identity    *entity.Entity
-	peerIDHash  hash.Hash // content_hash of the publisher's system/peer entity (for signature.signer)
-	peerID      string    // Base58 peer-id per V7 §1.5 (for published-root.peer_id, Ruling-1)
-	lastSeq     uint64
-	lastHash    *hash.Hash // content_hash of the most-recently-bound published-root
-	lastEntity  *entity.Entity
-	rootPath    string // the LI path RootTracker writes the tracked root to
+	mu         sync.Mutex
+	li         store.LocationIndex
+	kp         *crypto.Keypair
+	identity   *entity.Entity
+	peerIDHash hash.Hash // content_hash of the publisher's system/peer entity (for signature.signer)
+	peerID     string    // Base58 peer-id per V7 §1.5 (for published-root.peer_id, Ruling-1)
+	lastSeq    uint64
+	lastHash   *hash.Hash // content_hash of the most-recently-bound published-root
+	lastEntity *entity.Entity
+	// rootPath is the LI path RootTracker writes the tracked root to:
+	// tree.RootStoragePath, keyed by the absolute prefix (H-5), so it is known
+	// only once SetupAuthority names the peer. Atomic because OnTreeChange
+	// reads it on every binding before taking mu; empty matches nothing.
+	rootPath    atomic.Pointer[string]
 	authorityOK bool
 	publishing  bool // re-entry guard: exactly one publish drain runs at a time
 
@@ -179,12 +184,6 @@ func NewPublisher(cs store.ContentStore, tracker *tree.RootTracker, prefix strin
 		prefix:   prefix,
 		debugLog: debugLog,
 		debounce: DefaultDebounce,
-		// RootTracker writes its tracked root to
-		// `store.CleanPath("system/tree/root/" + prefix)` — CleanPath strips
-		// trailing slashes. We mirror the same canonicalization so the
-		// HasSuffix match against the NamespacedIndex-qualified event path
-		// (`/{peerID}/system/tree/root/<cleaned-prefix>`) actually fires.
-		rootPath: strings.TrimRight("system/tree/root/"+prefix, "/"),
 	}
 	for _, opt := range opts {
 		opt(p)
@@ -215,6 +214,8 @@ func (p *Publisher) SetupAuthority(li store.LocationIndex, kp crypto.Keypair, id
 	// the Base58 peer-id per V7 §1.5, not a hash. Derived once at authority-
 	// setup time and reused for every Publish.
 	p.peerID = string(crypto.PeerIDFromKeypair(kp))
+	rootPath := tree.RootStoragePath(p.prefix, p.peerID)
+	p.rootPath.Store(&rootPath)
 	p.authorityOK = true
 
 	// Recover seq + predecessor from the store so a restart CONTINUES the
@@ -557,7 +558,7 @@ func (p *Publisher) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResul
 	// AS the trie root, breaking v7 CONTENT_GET(root_hash) — the entity
 	// resolves to a system/history/transition instead of a snapshot-node.
 	_, bare := store.SplitNamespace(evt.Path)
-	if bare != p.rootPath {
+	if rp := p.rootPath.Load(); rp == nil || bare != *rp {
 		return nil
 	}
 	// Skip our own re-bindings (when Publish writes back the published-root

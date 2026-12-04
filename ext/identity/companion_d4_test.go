@@ -19,10 +19,10 @@ import (
 // stays bound and verifies afterwards with nothing carried. Control: the same
 // cert bound with no signature carried is unbound (fail-closed).
 //
-// The "put" arm pins go's side of a split arch has not ruled (rust A-R38-3,
-// py SA-PY-118): a remote tree:put is an arrival (repair set §7.3), and go
-// keeps its carried entitled signatures as a merge does — py's reading; rust
-// keeps nothing. No gate row drives it until arch rules.
+// The "put" arm: a remote tree:put is an arrival (repair set §7.3), and it
+// keeps its carried entitled signatures as a merge does — ruled keep (arch
+// ROUTING-2026-11-06-a §3; rust A-R38-3, py SA-PY-118). The gate row is
+// validate's identity_d17_a_put_keeps_its_carried_entitled_signatures.
 func TestCompanionD4_SyncedCertKeepsItsSignature(t *testing.T) {
 	for _, op := range []string{"merge", "put"} {
 		t.Run(op, func(t *testing.T) { companionD4SyncedCertKeepsItsSignature(t, op) })

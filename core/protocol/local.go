@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -151,6 +153,7 @@ func (d *Dispatcher) DispatchLocalExecute(ctx context.Context, req LocalExecuteR
 	rootCtx.Execute = d.makeLocalExecute(ctx, rootCtx)
 	rootCtx.GoAsync = d.submitAsync
 	rootCtx.AdmitCarried = d.AdmitCarried
+	rootCtx.DeliverTokenGrant = d.DeliverTokenGrant
 	// Entry-point dispatch (the in-process equivalent of wire EXECUTE):
 	// the caller's capability is the L1 gate, mirroring execute.go:133's
 	// FindMatchingGrant check at wire entry. V7 v7.49 §6.8's "gate on the
@@ -274,7 +277,11 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 				if uerr != nil {
 					return handler.NewErrorResponse(400, "invalid_request", "sub-dispatch uri: "+uerr.Error())
 				}
-				dtCap, dtSig, dtIdent, mintErr := d.mintDeliverToken(crypto.PeerID(targetURI.PeerID), execOpts.DeliverTo)
+				dtCap, dtSig, dtIdent, mintErr := d.mintDeliverToken(crypto.PeerID(targetURI.PeerID), execOpts.DeliverTo,
+					dispatchWindow(execOpts, callerCtx), includedByHash(execOpts.IncludedChain))
+				if errors.Is(mintErr, ecerrors.ErrCapabilityExpired) {
+					return handler.NewErrorResponse(403, "capability_expired", mintErr.Error())
+				}
 				if mintErr != nil {
 					return handler.NewErrorResponse(400, "missing_deliver_token",
 						"cannot authorize the result delivery (a stored grant is never presented, B C-10): "+mintErr.Error())
@@ -403,9 +410,31 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		// local-dispatch callers can pass URI-form resources (e.g. continuation
 		// OnError.URI), matching the wire-entry handleExecute behavior above.
 		childResource := normalizeResourceTargets(execOpts.Resource, d.LocalPeerID)
+		// Stored authority (a continuation's dispatch_capability) is verified
+		// here as verify_request verifies a presented capability: chain, then
+		// scope (CheckPermission below), then validity, then revocation — the
+		// order the wire entry pins (execute.go). EXTENSION-CONTINUATION §3.6
+		// step 5 and §4.2 put this verification in the dispatch layer. Before
+		// G-A4 the local branch ran the scope step alone, so an unsigned or
+		// installer-rooted /*/* capability reached any local handler, and a
+		// revoked or ancestor-expired one kept working (go AUDIT-2026-11-06-a §2).
+		var storedIncluded map[hash.Hash]entity.Entity
+		if execOpts.StoredCapability {
+			storedIncluded = includedByHash(execOpts.IncludedChain)
+			storedIncluded[grantToCheck.ContentHash] = grantToCheck
+			if err := capability.VerifyChainStructure(grantToCheck, storedIncluded, d.LocalPeerID); err != nil {
+				resp, _ := handler.NewErrorResponse(403, "capability_denied", "stored capability does not verify: "+err.Error())
+				return resp, nil
+			}
+		}
 		if !capability.CheckPermission(types.ExecuteData{Operation: operation, Resource: childResource}, capData, pattern, d.LocalPeerID, granterPeerID) {
 			resp, _ := handler.NewErrorResponse(403, "capability_denied", "insufficient capability for handler scope: "+pattern)
 			return resp, nil
+		}
+		if execOpts.StoredCapability {
+			if resp := d.storedCapabilityStanding(grantToCheck, storedIncluded); resp != nil {
+				return resp, nil
+			}
 		}
 
 		// Resolve and validate the child handler's grant — same V7 §6.2 / §6.8
@@ -458,6 +487,7 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			CallerCapability:  childCallerCap,
 			HandlerGrant:      childHandlerGrant,
 			ServeBound:        childServeBound,
+			ServeBoundOf:      d.serveBoundOf,
 			Resource:          childResource,
 			Store:             callerCtx.Store,
 			LocationIndex:     callerCtx.LocationIndex,
@@ -477,6 +507,7 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		childCtx.Execute = d.makeLocalExecute(ctx, childCtx)
 		childCtx.GoAsync = d.submitAsync
 		childCtx.AdmitCarried = d.AdmitCarried
+		childCtx.DeliverTokenGrant = d.DeliverTokenGrant
 
 		req := &handler.Request{
 			Path:      handlerPath,
@@ -546,7 +577,12 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			// so the token is minted for this delivery — this peer is both the
 			// inbox's owner and the deliverer, so it is the grantee. It used to
 			// be callerCtx.HandlerGrant.
-			deliverTokenEntity, dtSig, dtIdent, mintErr := d.mintDeliverToken(d.LocalPeerID, execOpts.DeliverTo)
+			deliverTokenEntity, dtSig, dtIdent, mintErr := d.mintDeliverToken(d.LocalPeerID, execOpts.DeliverTo,
+				dispatchWindow(execOpts, callerCtx), includedByHash(execOpts.IncludedChain))
+			if errors.Is(mintErr, ecerrors.ErrCapabilityExpired) {
+				resp, _ := handler.NewErrorResponse(403, "capability_expired", mintErr.Error())
+				return resp, nil
+			}
 			if mintErr != nil {
 				resp, _ := handler.NewErrorResponse(400, "missing_deliver_token",
 					"cannot authorize the local delivery: "+mintErr.Error())
@@ -601,6 +637,44 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 
 // decrementBounds creates a copy of bounds with TTL decremented by 1.
 // Returns an error if TTL is already exhausted.
+
+// dispatchWindow is the capability a dispatch runs under — the presented one
+// (a continuation's dispatch_capability), else the executing handler's grant
+// — whose chain bounds a deliver_token minted for it (EXTENSION-CONTINUATION
+// §3.6a, §4.3).
+func dispatchWindow(execOpts handler.ExecuteOpts, callerCtx *handler.HandlerContext) entity.Entity {
+	if execOpts.Capability.Type != "" {
+		return execOpts.Capability
+	}
+	return callerCtx.HandlerGrant
+}
+
+// storedCapabilityStanding is the validity and revocation half of verifying
+// stored authority (ExecuteOpts.StoredCapability): S-8's predicate on every
+// link, then is_revoked over every link (§5.1), with the codes the wire entry
+// gives the same verdicts.
+func (d *Dispatcher) storedCapabilityStanding(capEnt entity.Entity, included map[hash.Hash]entity.Entity) *handler.Response {
+	if err := capability.ChainValidity(capEnt, included); err != nil {
+		code := "capability_denied"
+		switch {
+		case errors.Is(err, ecerrors.ErrCapabilityNotYetValid):
+			code = "capability_not_yet_valid"
+		case errors.Is(err, ecerrors.ErrCapabilityExpired):
+			code = "capability_expired"
+		}
+		resp, _ := handler.NewErrorResponse(403, code, err.Error())
+		return resp
+	}
+	if capability.IsRevoked(capEnt, capability.RevocationContext{
+		ContentStore:  d.Store,
+		LocationIndex: d.LocationIndex,
+		Included:      included,
+	}) {
+		resp, _ := handler.NewErrorResponse(403, "capability_revoked", "capability revoked")
+		return resp
+	}
+	return nil
+}
 
 // includedByHash keys a carried chain by content hash, the shape the chain
 // resolver reads (it re-checks each key against the entity's own hash).

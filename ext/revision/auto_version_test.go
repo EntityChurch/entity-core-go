@@ -600,7 +600,9 @@ func TestAutoVersion_RejectsUniversalWithoutExcludes(t *testing.T) {
 // TestAutoVersion_AcceptsSystemPrefixWithExcludes verifies §6.1/§6D.4: a
 // system-encompassing prefix with required excludes is accepted and
 // coordinated. Using "system/" rather than "/" because the underlying
-// RootTracker's universal-tree ("/") support is tracked separately.
+// RootTracker's universal-tree ("/") support is tracked separately. The
+// excludes are in the prefix's frame (§2.4): this row used system/*, which
+// under system/ names system/system/… and kept no required path out.
 func TestAutoVersion_AcceptsSystemPrefixWithExcludes(t *testing.T) {
 	f := newAutoVersionFixture(t)
 
@@ -608,7 +610,7 @@ func TestAutoVersion_AcceptsSystemPrefixWithExcludes(t *testing.T) {
 	cfg := types.RevisionConfigData{
 		Prefix:      resolvePrefix("system/", f.nsID),
 		AutoVersion: &trueVal,
-		Exclude:     []string{"system/*"},
+		Exclude:     []string{"revision/*", "tree/*", "history/*", "clock/*"},
 	}
 	f.putEntity(t, configPath(f.prefixHash("system/")), types.TypeRevisionConfig, cfg)
 

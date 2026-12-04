@@ -33,7 +33,9 @@ var configureErrRE = regexp.MustCompile(`code: (\d+), kind: "([a-z_]+)"`)
 var coreCodes = map[int][]string{
 	400: {"invalid_request", "invalid_path", "invalid_params", "unexpected_params", "path_required",
 		"ambiguous_resource", "malformed_resource", "hash_mismatch", "unsupported_key_type"},
-	403: {"capability_denied", "scope_exceeds_authority", "permission_denied"},
+	// capability_expired: core §3.3 request-time row, and §6.2 *Mints at a
+	// caller's request* for a presented capability that has expired (B-7).
+	403: {"capability_denied", "capability_expired", "scope_exceeds_authority", "permission_denied"},
 	409: {"conflict", "path_exists"},
 	500: {"internal_error", "io_error", "storage_error"},
 	501: {"unsupported_operation"},

@@ -146,7 +146,7 @@ func TestCollectProfileCandidates_PriorityWinsOverDefault(t *testing.T) {
 
 	// Use a synthetic remote peer-id; we never dial it.
 	syntheticID := server.PeerID() // any valid peer-id will do
-	prefix := "system/peer/transport/" + string(syntheticID) + "/"
+	prefix := transportProfilePrefix(syntheticID)
 
 	// "primary" gets default priority 0; "cdn-mirror" gets explicit 0.
 	// Tie-breaker is lex (cdn-mirror < primary alphabetically), so

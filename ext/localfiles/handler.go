@@ -157,6 +157,9 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			"list":   {OutputType: TypeDirectory},
 			"delete": {OutputType: TypeDeleted},
 			"watch":  {InputType: TypeWatchRequest, OutputType: TypeWatcherConfig},
+			// v1.6 DRAFT 4 §3.2: a mounted file's bytes are read through
+			// the folder, under a grant on the file's path.
+			"get-request": {InputType: TypeGetRequest, OutputType: types.TypeContentGetResponse},
 		},
 		InternalScope: []types.GrantEntry{
 			{
@@ -195,6 +198,7 @@ func (h *Handler) RegisterTypes(r *types.TypeRegistry) {
 	r.ReflectType(TypeWatcherConfig, reflect.TypeOf(WatcherConfigData{}))
 	r.ReflectType(TypeWriteRequest, reflect.TypeOf(WriteRequestData{}))
 	r.ReflectType(TypeWatchRequest, reflect.TypeOf(WatchRequestData{}))
+	r.ReflectType(TypeGetRequest, reflect.TypeOf(GetRequestData{}))
 }
 
 // Handle dispatches to the appropriate operation.
@@ -210,6 +214,8 @@ func (h *Handler) Handle(ctx context.Context, req *handler.Request) (*handler.Re
 		return h.handleDelete(ctx, req)
 	case "watch":
 		return h.handleWatch(ctx, req)
+	case "get-request":
+		return h.handleGetRequest(ctx, req)
 	default:
 		resp, _ := handler.NewErrorResponse(501, "unsupported_operation",
 			"local/files handler does not support operation: "+req.Operation)

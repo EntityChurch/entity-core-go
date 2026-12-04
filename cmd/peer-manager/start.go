@@ -1292,5 +1292,23 @@ func wireRemote(state *State, localName, remoteName string) {
 	localEntry := state.Peers[localName]
 
 	fmt.Printf("Remote: %s knows about %s (addr=%s, peer_id=%s)\n", localName, remoteName, remoteEntry.Addr, remoteEntry.PeerID)
-	fmt.Printf("  To wire: PUT system/peer/transport/%s on %s\n", remoteEntry.PeerID, localEntry.Addr)
+	path, err := remoteTransportPath(remoteEntry.PeerID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v; cannot name the transport path for %s\n", err, remoteName)
+		return
+	}
+	fmt.Printf("  To wire: PUT %s on %s\n", path, localEntry.Addr)
+}
+
+// remoteTransportPath is where a peer publishes the TCP profile for peerID:
+// system/peer/transport/{peer_id_hex}/{profile-id} (EXTENSION-NETWORK
+// §6.5.1a; core §3.13 names the same path). {peer_id_hex} is the hex of the
+// peer's identity hash, never the Base58 peer_id, and "primary" is the
+// profile-id the cohort's TCP profile uses.
+func remoteTransportPath(peerID string) (string, error) {
+	h, err := types.ComputePeerIdentityHashFromPeerID(crypto.PeerID(peerID))
+	if err != nil {
+		return "", fmt.Errorf("peer_id %q: %w", peerID, err)
+	}
+	return "system/peer/transport/" + types.PeerIdentityHashHex(h) + "/primary", nil
 }

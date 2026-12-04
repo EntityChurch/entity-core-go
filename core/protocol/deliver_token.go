@@ -2,10 +2,11 @@ package protocol
 
 import (
 	"fmt"
-	"time"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -58,14 +59,16 @@ import (
 // the delivery target is not us. A peer cannot root authority over a third
 // peer's inbox, and the §4.2 table does not ask it to: the token's root and
 // the delivery's destination are the same seat by construction.
-func (d *Dispatcher) mintDeliverToken(targetPeerID crypto.PeerID, deliverTo *types.DeliverySpec) (capEnt, sigEnt, identEnt entity.Entity, err error) {
-	if deliverTo == nil || deliverTo.URI == "" {
-		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("deliver_token: no delivery spec")
-	}
-	if deliverTo.Operation == "" {
-		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("deliver_token: delivery spec names no operation")
-	}
-
+//
+// The token lives no longer than the dispatch window (§3.6a: `expires_at <=
+// the continuation's own dispatch window`; §4.3: the dispatch capability's
+// TTL bounds that window): the earliest expires_at on the chain of window,
+// the capability the dispatch that asks for this delivery runs under. A
+// window with no end gets DeliverTokenLifetimeMs, because §3.6a names no value
+// for that case and a token naming a delivery should not outlive any plausible
+// one. A window already ended mints nothing (§6.2 Mints at a caller's request,
+// rule 2): ErrCapabilityExpired.
+func (d *Dispatcher) mintDeliverToken(targetPeerID crypto.PeerID, deliverTo *types.DeliverySpec, window entity.Entity, included map[hash.Hash]entity.Entity) (capEnt, sigEnt, identEnt entity.Entity, err error) {
 	// The grantee is the SERVICING peer's identity-entity content hash —
 	// what verify resolves and compares to the author — never the peer_id
 	// string. Conflating the two mints a cap that fails `grantee_mismatch`
@@ -75,52 +78,32 @@ func (d *Dispatcher) mintDeliverToken(targetPeerID crypto.PeerID, deliverTo *typ
 		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("deliver_token: grantee hash underivable: %w", err)
 	}
 
-	parsed, err := entity.ParseURI(deliverTo.URI)
+	grant, err := d.DeliverTokenGrant(deliverTo)
 	if err != nil {
-		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("deliver_token: parse delivery URI: %w", err)
+		return entity.Entity{}, entity.Entity{}, entity.Entity{}, err
 	}
-	if parsed.PeerID != string(d.LocalPeerID) {
-		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf(
-			"deliver_token: delivery target %s is not this peer — we cannot root authority over another peer's inbox", parsed.PeerID)
-	}
-	if parsed.Path == "" {
-		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("deliver_token: delivery URI names no path")
-	}
-
-	// The handler dimension is checked against the RESOLVED handler pattern
-	// at the receiving side, not against the request path. We are that
-	// receiving side, so resolve it exactly rather than guessing a prefix —
-	// a grant naming `system/inbox/rexec-result-x` where the check compares
-	// `system/inbox` is a cap that verifies nothing.
-	if d.Registry == nil {
-		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("deliver_token: no handler registry to resolve the delivery pattern")
-	}
-	_, handlerPattern, ok := d.Registry.Resolve(parsed.Path)
-	if !ok {
-		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("deliver_token: no handler serves %s", parsed.Path)
-	}
-
-	// Resources in ABSOLUTE `/{peer_id}/rest` form. Cap resource patterns
-	// canonicalize against the GRANTER's namespace (V7 §5.5 / PR-8) and we
-	// are the granter, so the peer-relative form would resolve to the same
-	// place here — but the absolute form says so explicitly and survives the
-	// token being re-verified anywhere else in the chain.
-	deliverPath := entity.NormalizePath(deliverTo.URI)
 
 	localIdentity, err := d.LocalKeypair.IdentityEntity()
 	if err != nil {
 		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("deliver_token: local identity: %w", err)
 	}
 
+	now := capability.FreshnessNow()
+	end := now + DeliverTokenLifetimeMs
+	if w, ok := d.dispatchWindowEnd(window, included); ok && w < end {
+		end = w
+	}
+	if end <= now {
+		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf(
+			"%w: deliver_token: the dispatch window ended at %d, not later than the mint at %d", ecerrors.ErrCapabilityExpired, end, now)
+	}
+
 	capEnt, err = types.CapabilityTokenData{
-		Grants: []types.GrantEntry{{
-			Handlers:   types.CapabilityScope{Include: []string{handlerPattern}},
-			Resources:  types.CapabilityScope{Include: []string{deliverPath}},
-			Operations: types.CapabilityScope{Include: []string{deliverTo.Operation}},
-		}},
+		Grants:    []types.GrantEntry{grant},
 		Granter:   types.SingleSigGranter(localIdentity.ContentHash),
 		Grantee:   granteeHash,
-		CreatedAt: uint64(time.Now().UnixMilli()),
+		CreatedAt: now,
+		ExpiresAt: &end,
 	}.ToEntity()
 	if err != nil {
 		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("deliver_token: build cap entity: %w", err)
@@ -137,6 +120,94 @@ func (d *Dispatcher) mintDeliverToken(targetPeerID crypto.PeerID, deliverTo *typ
 	}
 
 	return capEnt, sigEnt, localIdentity, nil
+}
+
+// DeliverTokenLifetimeMs is how long a result deliver_token lives when the
+// dispatch window it is minted in has no end. EXTENSION-CONTINUATION §3.6a
+// bounds the token by that window and names no value for an unbounded one;
+// this is go's choice for that case, short enough that a token minted for one
+// delivery is not a standing grant, and long enough for the dispatched work.
+const DeliverTokenLifetimeMs uint64 = 10 * 60_000
+
+// DeliverTokenGrant is the one grant a result deliver_token carries for
+// deliverTo (§3.6a scope [MUST]: one handler, one path, one operation). It is
+// exported so that what install bounds against the installer's capability
+// (§3.6a v1.27, via HandlerContext.DeliverTokenGrant) is exactly what this
+// peer will later mint.
+func (d *Dispatcher) DeliverTokenGrant(deliverTo *types.DeliverySpec) (types.GrantEntry, error) {
+	if deliverTo == nil || deliverTo.URI == "" {
+		return types.GrantEntry{}, fmt.Errorf("deliver_token: no delivery spec")
+	}
+	if deliverTo.Operation == "" {
+		return types.GrantEntry{}, fmt.Errorf("deliver_token: delivery spec names no operation")
+	}
+	parsed, err := entity.ParseURI(deliverTo.URI)
+	if err != nil {
+		return types.GrantEntry{}, fmt.Errorf("deliver_token: parse delivery URI: %w", err)
+	}
+	if parsed.PeerID != string(d.LocalPeerID) {
+		return types.GrantEntry{}, fmt.Errorf(
+			"deliver_token: delivery target %s is not this peer — we cannot root authority over another peer's inbox", parsed.PeerID)
+	}
+	if parsed.Path == "" {
+		return types.GrantEntry{}, fmt.Errorf("deliver_token: delivery URI names no path")
+	}
+
+	// The handler dimension is checked against the RESOLVED handler pattern
+	// at the receiving side, not against the request path. We are that
+	// receiving side, so resolve it exactly rather than guessing a prefix —
+	// a grant naming `system/inbox/rexec-result-x` where the check compares
+	// `system/inbox` is a cap that verifies nothing.
+	if d.Registry == nil {
+		return types.GrantEntry{}, fmt.Errorf("deliver_token: no handler registry to resolve the delivery pattern")
+	}
+	_, handlerPattern, ok := d.Registry.Resolve(parsed.Path)
+	if !ok {
+		return types.GrantEntry{}, fmt.Errorf("deliver_token: no handler serves %s", parsed.Path)
+	}
+
+	// Resources in ABSOLUTE `/{peer_id}/rest` form. Cap resource patterns
+	// canonicalize against the GRANTER's namespace (V7 §5.5 / PR-8) and we
+	// are the granter, so the peer-relative form would resolve to the same
+	// place here — but the absolute form says so explicitly and survives the
+	// token being re-verified anywhere else in the chain.
+	return types.GrantEntry{
+		Handlers:   types.CapabilityScope{Include: []string{handlerPattern}},
+		Resources:  types.CapabilityScope{Include: []string{entity.NormalizePath(deliverTo.URI)}},
+		Operations: types.CapabilityScope{Include: []string{deliverTo.Operation}},
+	}, nil
+}
+
+// dispatchWindowEnd is the earliest expires_at on window's chain, its parents
+// resolved from included, then the store. A chain that does not resolve past
+// the leaf is read as far as it does: the window is never later than what was
+// read. false when no link read has an end, or window is not a capability.
+func (d *Dispatcher) dispatchWindowEnd(window entity.Entity, included map[hash.Hash]entity.Entity) (uint64, bool) {
+	var end uint64
+	found := false
+	seen := map[hash.Hash]bool{}
+	cur := window
+	for i := 0; i < 64 && cur.Type != "" && !seen[cur.ContentHash]; i++ {
+		seen[cur.ContentHash] = true
+		cd, err := types.CapabilityTokenDataFromEntity(cur)
+		if err != nil {
+			break
+		}
+		if cd.ExpiresAt != nil && (!found || *cd.ExpiresAt < end) {
+			end, found = *cd.ExpiresAt, true
+		}
+		if cd.Parent == nil {
+			break
+		}
+		next, ok := included[*cd.Parent]
+		if !ok || next.ContentHash != *cd.Parent {
+			if next, ok = d.Store.Get(*cd.Parent); !ok {
+				break
+			}
+		}
+		cur = next
+	}
+	return end, found
 }
 
 // deliverTokenExtras folds a minted token's three entities into an

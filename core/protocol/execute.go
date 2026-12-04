@@ -693,6 +693,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 		LocalIdentityHash: d.LocalIdentityHash,
 		HandlerGrant:      handlerGrant,
 		ServeBound:        serveBound,
+		ServeBoundOf:      d.serveBoundOf,
 		MatchingGrant:     &matchingGrant,
 		Resource:          normalizedResource,
 		Store:             reqStore,
@@ -709,6 +710,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	hctx.Execute = d.makeLocalExecute(ctx, hctx)
 	hctx.GoAsync = d.submitAsync
 	hctx.AdmitCarried = d.AdmitCarried
+	hctx.DeliverTokenGrant = d.DeliverTokenGrant
 
 	// The once step (carried-request DRAFT 3 §3, §6 items 2–3, F110), last
 	// before the handler: every refusal that could stop the handler has
@@ -949,6 +951,7 @@ func (d *Dispatcher) dispatchToHandler(ctx context.Context, handlerPath string, 
 	hctx.Execute = d.makeLocalExecute(ctx, hctx)
 	hctx.GoAsync = d.submitAsync
 	hctx.AdmitCarried = d.AdmitCarried
+	hctx.DeliverTokenGrant = d.DeliverTokenGrant
 
 	req := &handler.Request{
 		Path:      handlerPath,
@@ -1202,6 +1205,35 @@ type resolution struct {
 // "not_found" means no system/handler entity covers handlerPath. "no_impl"
 // means the tree binds a handler entity but it has neither expression_path nor
 // a compiled implementation registered for that pattern — a misconfiguration.
+// serveBoundOf is a local handler's serve bound (§6.3 serve_bound), resolved
+// as dispatch resolves the executing handler's: the manifest's max_scope when
+// declared, else the handler's validated own grant (capability.ServeBound);
+// a declared grant absence is the empty bound, as dispatch reads it. A
+// handler that does not resolve, or whose grant does not load, is an error
+// — never a nil bound, which CheckCallerPathBounded reads as "no ceiling".
+// HandlerContext.ServeBoundOf.
+func (d *Dispatcher) serveBoundOf(pattern string) ([]types.GrantEntry, error) {
+	res, code, ok := d.resolveHandler(pattern)
+	if !ok {
+		return nil, fmt.Errorf("serve bound of %s: handler %s", pattern, code)
+	}
+	var gd types.CapabilityTokenData
+	grant, gErr := d.loadValidatedGrant(res.pattern)
+	switch {
+	case gErr == nil:
+		var err error
+		if gd, err = types.CapabilityTokenDataFromEntity(grant); err != nil {
+			return nil, fmt.Errorf("serve bound of %s: %w", pattern, err)
+		}
+	case grantAbsenceDeclared(gErr, res):
+		// As dispatch: a compiled handler that declares no scope has no
+		// grant, and its bound admits nothing (or is its max_scope).
+	default:
+		return nil, fmt.Errorf("serve bound of %s: %s", pattern, gErr.message)
+	}
+	return capability.ServeBound(res.handlerData.MaxScope, gd).Grants, nil
+}
+
 func (d *Dispatcher) resolveHandler(handlerPath string) (resolution, string, bool) {
 	qualified := store.QualifyPath(string(d.LocalPeerID), handlerPath)
 	patternFull, handlerEnt, found := d.treeWalkHandler(qualified)

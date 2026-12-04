@@ -103,7 +103,8 @@ func (h *Handler) deferArrival(evt store.TreeChangeEvent) {
 // reads, and item 54's entry move changes exactly that: Q′'s recovery judged
 // against the entry for k1 before Q's recovery moved it stayed bound, and in
 // the other order was refused (TestMergeOrder_TwoStatementsReadingOneEntry).
-// A side effect runs once, on a statement's first acceptance.
+// An effect a verdict reads runs once, on a statement's first acceptance;
+// a cap effect, which none reads, runs once at the fixed point.
 func (h *Handler) convergeArrivals(events []store.TreeChangeEvent) {
 	var statements []store.TreeChangeEvent
 	for _, evt := range events {
@@ -151,6 +152,18 @@ func (h *Handler) convergeArrivals(events []store.TreeChangeEvent) {
 		}
 		_, barePath := store.SplitNamespace(evt.Path)
 		li.Remove(barePath)
+	}
+	// The cap effects, which no verdict reads, run once, here, for what the
+	// fixed point still accepts and is still bound — never for a statement a
+	// later pass refused (repair set §7.2; nothing un-revokes a cap). After
+	// the unbinds, so a mint reads the tree the write leaves.
+	for i, evt := range statements {
+		if verdict[i] || !h.stillBound(evt) {
+			continue
+		}
+		if ent, a, ok := h.arrivingStatement(evt); ok {
+			h.runArrivalCapEffects(ent.ContentHash, a)
+		}
 	}
 }
 
@@ -238,6 +251,8 @@ func (h *Handler) judgeArrival(evt store.TreeChangeEvent) (refuse bool) {
 		return true
 	}
 	h.applyArrival(ent, a)
+	// A one-binding write is its own fixed point.
+	h.runArrivalCapEffects(ent.ContentHash, a)
 	return false
 }
 
@@ -303,17 +318,16 @@ func (h *Handler) refuseArrival(evt store.TreeChangeEvent, ent entity.Entity, a 
 	return confinementRefuses(cs, li, att, evt.Path, a)
 }
 
-// applyArrival runs an accepted statement's effects. The contacts entry
-// follows its handle where the new handle signed (item 54). A handle cert
-// arriving no longer seeds: only the handle's own signature over a publish
-// does.
+// applyArrival runs an accepted statement's effects that another verdict
+// reads, on its first acceptance. The contacts entry follows its handle where
+// the new handle signed (item 54). A handle cert arriving no longer seeds:
+// only the handle's own signature over a publish does. The cap effects are
+// not here: they wait for the fixed point (runArrivalCapEffects).
 func (h *Handler) applyArrival(ent entity.Entity, a types.AttestationData) {
 	h.mu.RLock()
 	cs, li := h.cs, h.li
 	h.mu.RUnlock()
 	followHandle(cs, li, ent.ContentHash, a)
-	// TODO(side-effects): cap issuance/revocation for agent certs and
-	// retirements.
 }
 
 // KeepBeforeBind is identity's pre-bind hook (store.NamedPreBindHook): the

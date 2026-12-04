@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/fxamacker/cbor/v2"
 
@@ -24,6 +25,16 @@ var (
 	ErrSignatureUnverified = errors.New("signature_unverified")
 	ErrUnsupportedKeyType  = errors.New("unsupported_key_type")
 	ErrTargetNotHeld       = errors.New("target_not_held")
+)
+
+// The further refusals of a remote caller's keep (DRAFT 1 §2.4, X-2): the
+// resource's §3.3 cardinality codes, and 403 capability_denied when the
+// caller's presented capability does not authorize system/tree:get on P.
+var (
+	ErrPathRequired       = errors.New("path_required")
+	ErrAmbiguousResource  = errors.New("ambiguous_resource")
+	ErrMalformedResource  = errors.New("malformed_resource")
+	ErrKeepCannotReadPath = errors.New("capability_denied")
 )
 
 // KeptSignature is the outcome of a keep: the invariant pointer, and whether
@@ -72,17 +83,128 @@ func (hctx *HandlerContext) KeepSignature(sig, identity entity.Entity) (KeptSign
 	}, sig, identity)
 }
 
+// KeepAtCallersRequest is system/signature:keep for a remote caller (DRAFT
+// 2 §2.4, X-2): an EXECUTE whose author is not this peer
+// (capability.AtCallersRequest). keep answers held only at a path the caller
+// may read, so its last answer is one `get P` would already have given. In
+// order, the first failure is the answer: the request's shape →
+// ErrKeepInvalidParams; the request's resource names exactly one concrete
+// path P → ErrPathRequired / ErrAmbiguousResource / ErrMalformedResource
+// (§3.3, on the effective targets); `signer` is the request's author and P
+// is under no system/signature/ path → ErrKeepInvalidParams; identity, key
+// type and bytes as KeepSignature; the caller's presented capability
+// authorizes system/tree:get on P, its resources read in its granter's frame
+// (§5.5a surface 3), and system/tree's serve bound (DRAFT 2) →
+// ErrKeepCannotReadPath; the entity bound at P, in the durable tree, is the
+// one `target` names → ErrTargetNotHeld. Every check before the last reads
+// the request, the caller's capability and the serve bound, never the peer's
+// state. A retention does not hold a target for a remote caller, and
+// a signature pointer is never a held location, so a kept signature is never
+// itself kept at a remote caller's request. The pointer is the author's,
+// since signer is the author.
+func (hctx *HandlerContext) KeepAtCallersRequest(sig, identity entity.Entity) (KeptSignature, error) {
+	if hctx.Store == nil || hctx.LocationIndex == nil {
+		return KeptSignature{}, errors.New("keep signature: no store or tree in this context")
+	}
+	durable, idx := store.DurableContent(hctx.Store), store.DurableIndex(hctx.LocationIndex)
+	var p string
+	return keep(durable, idx, func(path string, h hash.Hash) error {
+		_, err := hctx.TreeSet(path, h, "signature-keep")
+		return err
+	}, sig, identity, keepGate{
+		afterShape: func(sd types.SignatureData) error {
+			subject, err := resourceSubject(hctx.EffectiveTargets())
+			if err != nil {
+				return err
+			}
+			p = subject
+			if hctx.AuthorHash.IsZero() || sd.Signer != hctx.AuthorHash || underSignatureSubtree(p, hctx.LocalPeerID) {
+				return ErrKeepInvalidParams
+			}
+			return nil
+		},
+		afterVerify: func() error {
+			if !hctx.callerMayGet(p) {
+				return ErrKeepCannotReadPath
+			}
+			return nil
+		},
+		held: func(t hash.Hash) bool {
+			bound, ok := idx.Get(p)
+			return ok && bound == t
+		},
+	})
+}
+
+// callerMayGet is the remote keep's reach check (post-0.8.3.31-A DRAFT 2
+// §2.4): a system/tree:get of path by this caller would pass
+// check_caller_path (§6.3) — the presented capability, its resources read in
+// its granter's frame, AND system/tree's serve bound, which is system/tree's
+// and not this handler's (ServeBoundOf). DRAFT 1 read the capability alone,
+// so a system/tree bound narrower than the caller's grant answered held where
+// `get P` refuses. No capability, one that does not decode, a granter that
+// does not resolve, or a system/tree bound this context cannot read refuses:
+// an unknown bound is never "no ceiling".
+func (hctx *HandlerContext) callerMayGet(path string) bool {
+	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	if err != nil {
+		return false
+	}
+	frame, err := hctx.callerGranterFrame(capData)
+	if err != nil {
+		return false
+	}
+	if hctx.ServeBoundOf == nil {
+		return false
+	}
+	bound, err := hctx.ServeBoundOf("system/tree")
+	if err != nil || bound == nil {
+		return false
+	}
+	return capability.CheckCallerPath("get", path, capData, types.CapabilityTokenData{Grants: bound}, "system/tree", hctx.LocalPeerID, frame)
+}
+
+// underSignatureSubtree reports whether path is under any peer's
+// system/signature/ subtree (DRAFT 1 §2.3 rule 5).
+func underSignatureSubtree(path string, localPeerID crypto.PeerID) bool {
+	rest := strings.TrimPrefix(capability.Canonicalize(path, localPeerID), "/")
+	i := strings.IndexByte(rest, '/')
+	if i < 0 {
+		return false
+	}
+	return strings.HasPrefix(rest[i+1:], "system/signature/")
+}
+
 // Keep is system/signature:keep's contract (KeepSignature) for a writer of
 // the peer's own that runs outside any request, and so has no handler
 // context: it reads durable and idx, and bind writes the pointer. The checks,
 // their order and what is stored are KeepSignature's, which calls it.
 func Keep(durable store.ContentStore, idx store.LocationIndex, bind func(path string, h hash.Hash) error, sig, identity entity.Entity) (KeptSignature, error) {
-	if durable == nil || idx == nil || bind == nil {
-		return KeptSignature{}, errors.New("keep signature: no store, tree or writer")
+	return keep(durable, idx, bind, sig, identity, keepGate{held: func(t hash.Hash) bool { return store.Held(durable, idx, t) }})
+}
+
+// keepGate is what differs between the two roads into keep (DRAFT 1 §2.3).
+// afterShape runs after the request's shape and before the identity;
+// afterVerify after the bytes verify and before held; held is the last
+// check. The peer's own keep sets only held (store.Held).
+type keepGate struct {
+	afterShape  func(sd types.SignatureData) error
+	afterVerify func() error
+	held        func(target hash.Hash) bool
+}
+
+func keep(durable store.ContentStore, idx store.LocationIndex, bind func(path string, h hash.Hash) error, sig, identity entity.Entity, gate keepGate) (KeptSignature, error) {
+	if durable == nil || idx == nil || bind == nil || gate.held == nil {
+		return KeptSignature{}, errors.New("keep signature: no store, tree, writer or held test")
 	}
 	sd, id, err := keepRequestShape(sig, identity)
 	if err != nil {
 		return KeptSignature{}, err
+	}
+	if gate.afterShape != nil {
+		if err := gate.afterShape(sd); err != nil {
+			return KeptSignature{}, err
+		}
 	}
 	idEnt, err := entity.NewEntityFormat(hash.AlgorithmSHA256, types.TypePeer, identity.Data)
 	if err != nil || idEnt.ContentHash != sd.Signer || !floorMembers(identity.Data) {
@@ -95,7 +217,12 @@ func Keep(durable store.ContentStore, idx store.LocationIndex, bind func(path st
 	if !crypto.Verify(kt, id.PublicKey, sd.Target.Bytes(), sd.Signature) {
 		return KeptSignature{}, ErrSignatureUnverified
 	}
-	if !store.Held(durable, idx, sd.Target) {
+	if gate.afterVerify != nil {
+		if err := gate.afterVerify(); err != nil {
+			return KeptSignature{}, err
+		}
+	}
+	if !gate.held(sd.Target) {
 		return KeptSignature{}, ErrTargetNotHeld
 	}
 	pid, err := crypto.PeerIDFromPublicKey(id.PublicKey, kt)

@@ -25,10 +25,20 @@ import (
 //   - the walk terminates on a statement about its own update: over Q2 (the
 //     signed update in effect), an unsigned attestation whose attesting is
 //     Q2 and which names supersedes: the update → quorum:verify still answers
-//     200 and N's statement is Q2's. Item 26 judges that successor by Q2's
+//     200 and N's statement is Q2's. Item 26 judged that successor by Q2's
 //     current signer set, which is the set being computed; go recursed until
 //     its stack overflowed and the peer process died. A peer that crashes
-//     here answers nothing to every row after it.
+//     here answers nothing to every row after it. Proposal POST-0.8.3.31-A
+//     E8 puts it there again: the statement's kind is validate-junk, not
+//     quorum-update or revocation, so §4.4 judges it by case 5 (Q2's current
+//     set), not by the update's set (case 3). What keeps that from
+//     re-entering the walk is E9: the walk reads only quorum-update
+//     statements and filters by kind before any verifier runs. The answer
+//     the row expects is unchanged. Its statement attests N, not Q2: §4.2's
+//     walk does not filter on attested, so E9's kind filter is what excludes
+//     it there, but go's chainWalk.links also requires attested == Q2, so at
+//     go this row does not isolate the kind filter (ext/quorum's
+//     TestT1b_TheWalkNeverVerifiesANonUpdateNamingAnOwnEvent does).
 
 const (
 	rowQuorumUnsignedUpdate     = "quorum_unsigned_update_changes_nothing"
@@ -48,7 +58,7 @@ type qupdObservation struct {
 
 func addQuorumUpdateRows(r *CheckRunner, ctx context.Context, a *PeerClient, suffix string) {
 	r.Declare(rowQuorumUnsignedUpdate, "EXTENSION-QUORUM §3.2, §4.2 with the post-0.8.3.30 C extension companion DRAFT 3 item 15 (a statement counts only if verified) — quorum:update over a 1-of-1 quorum Q = [F] to new_signers [N], nothing signed: quorum:verify of a statement signed by N alone → not valid, by F → valid; control: the same update over Q2 with F's signature carried in included → N's statement valid")
-	r.Declare(rowQuorumWalkTerminatesSelf, "EXTENSION-QUORUM §4.2, §5.2 with the post-0.8.3.30 C extension companion DRAFT 10 item 26 — Q2's signed update in effect; an unsigned attestation attesting Q2 that names supersedes: the update, created through attestation:create → quorum:verify on Q2 answers 200 and a statement signed by N is valid (the walk terminates; the unsigned successor counts for nothing)")
+	r.Declare(rowQuorumWalkTerminatesSelf, "EXTENSION-QUORUM §4.2, §5.2 with the post-0.8.3.30 C extension companion DRAFT 10 item 26, and proposal POST-0.8.3.31-A E8/E9 — Q2's signed update in effect; an unsigned validate-junk attestation attesting Q2 that names supersedes: the update, created through attestation:create (E8: not a quorum-update, so judged by Q2's current set, case 5; E9: the walk never verifies it) → quorum:verify on Q2 answers 200 and a statement signed by N is valid (the walk terminates; the junk statement counts for nothing)")
 
 	var (
 		built bool

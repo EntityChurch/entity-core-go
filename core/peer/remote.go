@@ -23,7 +23,7 @@ import (
 
 // defaultTCPProfileID is the profile-id Go assigns when RegisterRemote
 // stores a peer's TCP profile entity at
-// system/peer/transport/{peer_id}/{profile-id}. Per EXTENSION-NETWORK
+// system/peer/transport/{peer_id_hex}/{profile-id}. Per EXTENSION-NETWORK
 // §6.5 a peer MAY publish multiple profiles of the same transport-type
 // (primary, cdn-mirror, backup-relay); the SELECTION RULE among them
 // is undefined — flagged for arch as E1 in CROSS-IMPL-HANDOFF §10.
@@ -420,7 +420,7 @@ func seamConsultInterval(step int) time.Duration {
 
 // RegisterRemote registers a remote peer's transport address in the
 // tree as a TCPProfileData entity at
-// system/peer/transport/{peer_id}/{profile-id}, per EXTENSION-NETWORK
+// system/peer/transport/{peer_id_hex}/{profile-id}, per EXTENSION-NETWORK
 // §6.5 v1.4 Amendment 2. The Go default profile-id is "primary" (see
 // defaultTCPProfileID). The endpoint URL is `tcp://addr` per the
 // §4.1 / D-14 single-{url} endpoint shape.
@@ -469,7 +469,7 @@ func (p *Peer) RegisterRemote(peerID crypto.PeerID, addr string) error {
 // profile per EXTENSION-NETWORK §6.5 Amendment 3. url MUST carry an
 // http:// or https:// scheme and the full POST target path (e.g.
 // "https://peer.example:9003/entity"). Lives at the same
-// system/peer/transport/{peer_id}/{profile-id} prefix as the TCP
+// system/peer/transport/{peer_id_hex}/{profile-id} prefix as the TCP
 // profile; profile-id defaults to "primary-http" (see
 // defaultHTTPProfileID). A distinct default from the TCP "primary"
 // closes the G1 collision flagged in PROPOSAL-TRANSPORT-FAMILY-LIVE-
@@ -511,7 +511,7 @@ func (p *Peer) RegisterRemoteHTTP(peerID crypto.PeerID, url string) error {
 // RegisterRemoteWS registers a remote peer's WebSocket-live transport
 // profile per EXTENSION-NETWORK §6.5.2b. url MUST carry a ws:// or
 // wss:// scheme (e.g. "ws://peer.example:9004/ws"). Lives at the
-// same system/peer/transport/{peer_id}/{profile-id} prefix as the TCP
+// same system/peer/transport/{peer_id_hex}/{profile-id} prefix as the TCP
 // and HTTP profiles; profile-id defaults to "primary-ws".
 func (p *Peer) RegisterRemoteWS(peerID crypto.PeerID, url string) error {
 	if !strings.HasPrefix(url, "ws://") && !strings.HasPrefix(url, "wss://") {
@@ -543,7 +543,7 @@ func (p *Peer) RegisterRemoteWS(peerID crypto.PeerID, url string) error {
 
 // RemoveRemote unregisters a remote peer and closes any cached
 // connection. Removes all profile entries under the per-peer
-// prefix (system/peer/transport/{peer_id}/*) so secondary profiles
+// prefix (system/peer/transport/{peer_id_hex}/*) so secondary profiles
 // (cdn-mirror, backup-relay, etc.) don't linger.
 func (p *Peer) RemoveRemote(peerID crypto.PeerID) {
 	p.remote.mu.Lock()
@@ -1229,7 +1229,7 @@ func (p *Peer) closeRemoteConnections() {
 }
 
 // resolveTransportTarget walks the §6.5 transport-profile prefix for
-// the given peer (system/peer/transport/{peer_id}/*) and returns the
+// the given peer (system/peer/transport/{peer_id_hex}/*) and returns the
 // first usable target — TCP or HTTP — for outbound dispatch.
 //
 // Per D-1 of PROPOSAL-TRANSPORT-FAMILY-CHUNK-C-AMENDMENTS the
@@ -1426,8 +1426,8 @@ func effectiveProfilePriority(ent entity.Entity, profileID string) uint64 {
 // profile-id is **the final path segment**, not "the suffix after the
 // caller's prefix string." The previous TrimPrefix shape was a path-
 // resolution bug: callers pass a relative prefix
-// (system/peer/transport/{peer_id}/) but LocationIndex.List returns
-// absolute paths (/{local_peer_id}/system/peer/transport/{peer_id}/{id})
+// (system/peer/transport/{peer_id_hex}/) but LocationIndex.List returns
+// absolute paths (/{local_peer_id}/system/peer/transport/{peer_id_hex}/{id})
 // per the namespacing contract — so the trim never matched and the
 // "primary" special case never fired. Using path.Base derives the
 // profile-id directly from the path's final segment, which is the same

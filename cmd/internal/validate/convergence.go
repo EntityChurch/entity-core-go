@@ -1611,20 +1611,15 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 
 		putTemplate, _ := ecf.Encode(map[string]interface{}{"entity": nil})
 		cont2 := types.ContinuationData{
-			Target:             "system/tree",
-			Operation:          "put",
-			Resource:           &types.ResourceTarget{Targets: []string{mirrorPath}},
-			Params:             cbor.RawMessage(putTemplate),
-			ResultField:        "entity",
-			DispatchCapability: a.CapEntity().ContentHash,
+			Target:      "system/tree",
+			Operation:   "put",
+			Resource:    &types.ResourceTarget{Targets: []string{mirrorPath}},
+			Params:      cbor.RawMessage(putTemplate),
+			ResultField: "entity",
 		}
-		cont2Entity, err := cont2.ToEntity()
-		if err != nil {
-			return FailCheck(fmt.Sprintf("create continuation 2: %v", err))
-		}
-		_, err = a.TreePut(ctx, inboxPut, cont2Entity)
-		if err != nil {
-			return FailCheck(fmt.Sprintf("put continuation 2 on A: %v", err))
+		// Local hop: dispatch_capability granted to A, its host (§4.2 (iii)).
+		if err := InstallLocalContinuation(ctx, a, inboxPut, cont2); err != nil {
+			return FailCheck(fmt.Sprintf("install continuation 2 on A: %v", err))
 		}
 
 		return PassCheck(fmt.Sprintf("continuation 2 at %s -> tree.put locally", inboxPut))
@@ -1774,16 +1769,14 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 			"target_prefix":   dstPrefix,
 		})
 		cont2 := types.ContinuationData{
-			Target:             "system/tree",
-			Operation:          "merge",
-			Resource:           &types.ResourceTarget{Targets: []string{dstPrefix}},
-			Params:             cbor.RawMessage(mergeTemplate),
-			ResultField:        "source_envelope",
-			DispatchCapability: a.CapEntity().ContentHash,
+			Target:      "system/tree",
+			Operation:   "merge",
+			Resource:    &types.ResourceTarget{Targets: []string{dstPrefix}},
+			Params:      cbor.RawMessage(mergeTemplate),
+			ResultField: "source_envelope",
 		}
-		cont2Entity, _ := cont2.ToEntity()
-		if _, err := a.TreePut(ctx, inboxMerge, cont2Entity); err != nil {
-			return FailCheck(fmt.Sprintf("put continuation 2: %v", err))
+		if err := InstallLocalContinuation(ctx, a, inboxMerge, cont2); err != nil {
+			return FailCheck(fmt.Sprintf("install continuation 2: %v", err))
 		}
 
 		r.Store("psync_peerAID", peerAID)
@@ -2108,15 +2101,15 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 			"target_prefix":   dstPrefix,
 		})
 		cont2 := types.ContinuationData{
-			Target:             "system/tree",
-			Operation:          "merge",
-			Resource:           &types.ResourceTarget{Targets: []string{dstPrefix}},
-			Params:             cbor.RawMessage(mergeTemplate),
-			ResultField:        "source_envelope",
-			DispatchCapability: a.CapEntity().ContentHash,
+			Target:      "system/tree",
+			Operation:   "merge",
+			Resource:    &types.ResourceTarget{Targets: []string{dstPrefix}},
+			Params:      cbor.RawMessage(mergeTemplate),
+			ResultField: "source_envelope",
 		}
-		cont2Entity, _ := cont2.ToEntity()
-		a.TreePut(ctx, inboxMerge, cont2Entity)
+		if err := InstallLocalContinuation(ctx, a, inboxMerge, cont2); err != nil {
+			return FailCheck(fmt.Sprintf("install continuation 2: %v", err))
+		}
 
 		// Subscribe on B for local/sync/*.
 		deliverURI := "entity://" + peerAID + "/" + inboxExtract
@@ -2235,15 +2228,15 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 			"target_prefix":   srcPrefix,
 		})
 		cont2AB := types.ContinuationData{
-			Target:             "system/tree",
-			Operation:          "merge",
-			Resource:           &types.ResourceTarget{Targets: []string{srcPrefix}},
-			Params:             cbor.RawMessage(mergeTemplateAB),
-			ResultField:        "source_envelope",
-			DispatchCapability: a.CapEntity().ContentHash,
+			Target:      "system/tree",
+			Operation:   "merge",
+			Resource:    &types.ResourceTarget{Targets: []string{srcPrefix}},
+			Params:      cbor.RawMessage(mergeTemplateAB),
+			ResultField: "source_envelope",
 		}
-		cont2ABEntity, _ := cont2AB.ToEntity()
-		a.TreePut(ctx, inboxMergeAB, cont2ABEntity)
+		if err := InstallLocalContinuation(ctx, a, inboxMergeAB, cont2AB); err != nil {
+			return FailCheck(fmt.Sprintf("install bisync cont2AB: %v", err))
+		}
 
 		deliverURIAB := "entity://" + peerAID + "/" + inboxExtractAB
 		tokenAB, tokenSigAB, _ := b.CreateDeliveryToken(deliverURIAB, "receive")
@@ -2275,15 +2268,15 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 			"target_prefix":   srcPrefix,
 		})
 		cont2BA := types.ContinuationData{
-			Target:             "system/tree",
-			Operation:          "merge",
-			Resource:           &types.ResourceTarget{Targets: []string{srcPrefix}},
-			Params:             cbor.RawMessage(mergeTemplate),
-			ResultField:        "source_envelope",
-			DispatchCapability: b.CapEntity().ContentHash,
+			Target:      "system/tree",
+			Operation:   "merge",
+			Resource:    &types.ResourceTarget{Targets: []string{srcPrefix}},
+			Params:      cbor.RawMessage(mergeTemplate),
+			ResultField: "source_envelope",
 		}
-		cont2BAEntity, _ := cont2BA.ToEntity()
-		b.TreePut(ctx, inboxMergeBA, cont2BAEntity)
+		if err := InstallLocalContinuation(ctx, b, inboxMergeBA, cont2BA); err != nil {
+			return FailCheck(fmt.Sprintf("install bisync cont2BA: %v", err))
+		}
 
 		deliverURIBA := "entity://" + peerBID + "/" + inboxExtractBA
 		tokenBA, tokenSigBA, _ := a.CreateDeliveryToken(deliverURIBA, "receive")
@@ -2803,6 +2796,11 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 	// peer-config.
 	addIdentityD15Rows(r, ctx, a, suffix)
 	addIdentityD16Rows(r, ctx, a, suffix)
+	// Identity repair set §7.6: a configure at a caller's request is a stored
+	// record — a revoked caller's mints nothing on arrival, the controller cap
+	// carries no link and expires with the caller, and the bound is phase 3's.
+	// Rewrites peer-config; each row ends on a live record.
+	addIdentityCallerRecordRows(r, ctx, a, suffix)
 	// Companion DRAFT 17 §4, driven across two peers: items 49, 50, 54 and
 	// 58 at the target as the reader, every statement authored at B (the
 	// identity's peer) or C (an attacker's) and arriving by tree:merge.
@@ -2815,10 +2813,15 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 	// Recognition counts only signed certs. Rewrites peer-config and the
 	// initial-grant policy.
 	addRoleRecognitionSigned(r, ctx, a, suffix)
+	// Proposal POST-0.8.3.31-A §5 X-10′: an identity chain of 32
+	// attestations is accepted and one of 33 is refused.
+	addPost083131ADepthRow(r, ctx, a, suffix)
 	// QUORUM §4.2's walk: an unsigned update changes nothing, and a statement
-	// about the quorum's own update does not recurse. Last: a peer whose walk
-	// does not terminate stops answering.
+	// about the quorum's own update does not recurse. Then proposal
+	// POST-0.8.3.31-A §5 E9: the walk reads only quorum-updates. Last: a peer
+	// whose walk does not terminate stops answering.
 	addQuorumUpdateRows(r, ctx, a, suffix)
+	addPost083131AKindFilterRows(r, ctx, a, suffix)
 
 	return r.Results()
 }
@@ -3819,22 +3822,16 @@ func checkContinuationChainSync(ctx context.Context, a, b *PeerClient, suffix st
 
 	putTemplate, _ := ecf.Encode(map[string]interface{}{"entity": nil})
 	cont2 := types.ContinuationData{
-		Target:             "system/tree",
-		Operation:          "put",
-		Resource:           &types.ResourceTarget{Targets: []string{mirrorPath}},
-		Params:             cbor.RawMessage(putTemplate),
-		ResultField:        "entity",
-		DispatchCapability: a.CapEntity().ContentHash,
+		Target:      "system/tree",
+		Operation:   "put",
+		Resource:    &types.ResourceTarget{Targets: []string{mirrorPath}},
+		Params:      cbor.RawMessage(putTemplate),
+		ResultField: "entity",
 	}
-	cont2Entity, err := cont2.ToEntity()
-	if err != nil {
+	// Local hop: dispatch_capability granted to A, its host (§4.2 (iii)).
+	if err := InstallLocalContinuation(ctx, a, inboxPut, cont2); err != nil {
 		return append(checks, fail(catConvergence, "chain_setup_cont2", "CONTINUATION §2",
-			fmt.Sprintf("create continuation 2: %v", err)))
-	}
-	_, err = a.TreePut(ctx, inboxPut, cont2Entity)
-	if err != nil {
-		return append(checks, fail(catConvergence, "chain_setup_cont2", "CONTINUATION §2",
-			fmt.Sprintf("put continuation 2 on A: %v", err)))
+			fmt.Sprintf("install continuation 2 on A: %v", err)))
 	}
 	checks = append(checks, pass(catConvergence, "chain_setup_cont2", "CONTINUATION §2",
 		fmt.Sprintf("continuation 2 at %s → tree.put locally", inboxPut)))
@@ -3952,17 +3949,15 @@ func checkPrefixSync(ctx context.Context, a, b *PeerClient, suffix string) []Che
 		"target_prefix":   dstPrefix,
 	})
 	cont2 := types.ContinuationData{
-		Target:             "system/tree",
-		Operation:          "merge",
-		Resource:           &types.ResourceTarget{Targets: []string{dstPrefix}},
-		Params:             cbor.RawMessage(mergeTemplate),
-		ResultField:        "source_envelope",
-		DispatchCapability: a.CapEntity().ContentHash,
+		Target:      "system/tree",
+		Operation:   "merge",
+		Resource:    &types.ResourceTarget{Targets: []string{dstPrefix}},
+		Params:      cbor.RawMessage(mergeTemplate),
+		ResultField: "source_envelope",
 	}
-	cont2Entity, _ := cont2.ToEntity()
-	if _, err := a.TreePut(ctx, inboxMerge, cont2Entity); err != nil {
+	if err := InstallLocalContinuation(ctx, a, inboxMerge, cont2); err != nil {
 		return append(checks, fail(catConvergence, "psync_setup_cont2", "CONTINUATION §2",
-			fmt.Sprintf("put continuation 2: %v", err)))
+			fmt.Sprintf("install continuation 2: %v", err)))
 	}
 
 	checks = append(checks, pass(catConvergence, "psync_setup", "CONTINUATION §2",
@@ -4071,15 +4066,16 @@ func checkFileSync(ctx context.Context, a, b *PeerClient, suffix string) []Check
 		"target_prefix":   dstPrefix,
 	})
 	cont2 := types.ContinuationData{
-		Target:             "system/tree",
-		Operation:          "merge",
-		Resource:           &types.ResourceTarget{Targets: []string{dstPrefix}},
-		Params:             cbor.RawMessage(mergeTemplate),
-		ResultField:        "source_envelope",
-		DispatchCapability: a.CapEntity().ContentHash,
+		Target:      "system/tree",
+		Operation:   "merge",
+		Resource:    &types.ResourceTarget{Targets: []string{dstPrefix}},
+		Params:      cbor.RawMessage(mergeTemplate),
+		ResultField: "source_envelope",
 	}
-	cont2Entity, _ := cont2.ToEntity()
-	a.TreePut(ctx, inboxMerge, cont2Entity)
+	if err := InstallLocalContinuation(ctx, a, inboxMerge, cont2); err != nil {
+		return append(checks, fail(catConvergence, "filesync_setup", "LOCAL-FILES",
+			fmt.Sprintf("install continuation 2: %v", err)))
+	}
 
 	deliverURI := "entity://" + peerAID + "/" + inboxExtract
 	pattern := srcPrefix + "*"
@@ -4170,15 +4166,16 @@ func checkBidirectionalFileSync(ctx context.Context, a, b *PeerClient, suffix st
 		"target_prefix":   srcPrefix,
 	})
 	cont2AB := types.ContinuationData{
-		Target:             "system/tree",
-		Operation:          "merge",
-		Resource:           &types.ResourceTarget{Targets: []string{srcPrefix}},
-		Params:             cbor.RawMessage(mergeTemplateAB),
-		ResultField:        "source_envelope",
-		DispatchCapability: a.CapEntity().ContentHash,
+		Target:      "system/tree",
+		Operation:   "merge",
+		Resource:    &types.ResourceTarget{Targets: []string{srcPrefix}},
+		Params:      cbor.RawMessage(mergeTemplateAB),
+		ResultField: "source_envelope",
 	}
-	cont2ABEntity, _ := cont2AB.ToEntity()
-	a.TreePut(ctx, inboxMergeAB, cont2ABEntity)
+	if err := InstallLocalContinuation(ctx, a, inboxMergeAB, cont2AB); err != nil {
+		return append(checks, fail(catConvergence, "bisync_setup", "LOCAL-FILES",
+			fmt.Sprintf("install bisync cont2AB: %v", err)))
+	}
 
 	deliverURIAB := "entity://" + peerAID + "/" + inboxExtractAB
 	tokenAB, tokenSigAB, _ := b.CreateDeliveryToken(deliverURIAB, "receive")
@@ -4212,15 +4209,16 @@ func checkBidirectionalFileSync(ctx context.Context, a, b *PeerClient, suffix st
 		"target_prefix":   srcPrefix,
 	})
 	cont2BA := types.ContinuationData{
-		Target:             "system/tree",
-		Operation:          "merge",
-		Resource:           &types.ResourceTarget{Targets: []string{srcPrefix}},
-		Params:             cbor.RawMessage(mergeTemplate),
-		ResultField:        "source_envelope",
-		DispatchCapability: b.CapEntity().ContentHash,
+		Target:      "system/tree",
+		Operation:   "merge",
+		Resource:    &types.ResourceTarget{Targets: []string{srcPrefix}},
+		Params:      cbor.RawMessage(mergeTemplate),
+		ResultField: "source_envelope",
 	}
-	cont2BAEntity, _ := cont2BA.ToEntity()
-	b.TreePut(ctx, inboxMergeBA, cont2BAEntity)
+	if err := InstallLocalContinuation(ctx, b, inboxMergeBA, cont2BA); err != nil {
+		return append(checks, fail(catConvergence, "bisync_setup", "LOCAL-FILES",
+			fmt.Sprintf("install bisync cont2BA: %v", err)))
+	}
 
 	deliverURIBA := "entity://" + peerBID + "/" + inboxExtractBA
 	tokenBA, tokenSigBA, _ := a.CreateDeliveryToken(deliverURIBA, "receive")

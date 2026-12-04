@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/handler"
+	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -55,8 +56,22 @@ func (h *Handler) handleConfigSet(hctx *handler.HandlerContext, params types.Rev
 		return handler.NewErrorResponse(400, "config/invalid-prefix", "config prefix must not be empty")
 	}
 
+	// H-5 rule 4 (REVISION 3.17 DRAFT 3; EXTENSION-TREE §3.4.1a): a prefix
+	// that does not end with "/" is refused where it is configured, so /{p}
+	// and /{p}/ never name two configs over one subtree (TREE-PREFIX-SLASH).
+	if !tree.ValidTrackingPrefix(cfg.Prefix) {
+		return handler.NewErrorResponse(400, "invalid_params",
+			fmt.Sprintf("config prefix %q must end with \"/\"", cfg.Prefix))
+	}
+
 	// R2: resolve prefix to absolute, compute hash for storage path.
 	cfg.Prefix = resolvePrefix(cfg.Prefix, string(hctx.LocalPeerID))
+	// V7 (H-2): one request, one address — a params prefix, when present,
+	// resolves to the same absolute path as config.data.prefix.
+	if params.Prefix != "" && resolvePrefix(params.Prefix, string(hctx.LocalPeerID)) != cfg.Prefix {
+		return handler.NewErrorResponse(400, "config/invalid-prefix",
+			fmt.Sprintf("params prefix %q and config prefix %q name different configs", params.Prefix, cfg.Prefix))
+	}
 	ph := PrefixHash(cfg.Prefix)
 	configPathStr := configPath(ph)
 
@@ -81,20 +96,21 @@ func (h *Handler) handleConfigSet(hctx *handler.HandlerContext, params types.Rev
 
 	// V2: auto_version exclude enforcement (§2.4 + §6.1).
 	if cfg.AutoVersion != nil && *cfg.AutoVersion {
-		if missing := missingRequiredExcludes(cfg); len(missing) > 0 {
+		if missing := missingRequiredExcludes(cfg, string(hctx.LocalPeerID)); len(missing) > 0 {
 			return handler.NewErrorResponse(400, "config/missing-required-exclude",
 				fmt.Sprintf("auto_version: true requires exclude patterns: %s", strings.Join(missing, ", ")))
 		}
 	}
 
-	// V3: trie root exclude when prefix encompasses system/tree/root/. Form 2
-	// (<literal>/*) already crosses "/" at any depth, so the subtree pattern
-	// system/tree/root/* covers system/tree/root/{...} — no second wildcard.
+	// V3: trie root exclude when prefix encompasses system/tree/root/, judged
+	// in the prefix's frame as V2 is (requiredInFrame). V2 lists the same
+	// subtree, so V2 answers first; V3 keeps its own §V3 code for the case.
 	if cfg.AutoVersion != nil && *cfg.AutoVersion {
-		if prefixEncompasses(cfg.Prefix, "system/tree/root/") {
-			if !excludeCovers(cfg.Exclude, "system/tree/root/*") {
+		if pattern, reached := requiredInFrame(cfg.Prefix, string(hctx.LocalPeerID), "system/tree/root"); reached {
+			if !excludeCovers(cfg.Exclude, pattern) {
 				return handler.NewErrorResponse(400, "config/missing-trie-root-exclude",
-					fmt.Sprintf("auto_version with prefix %q requires system/tree/root/* in exclude", cfg.Prefix))
+					fmt.Sprintf("auto_version with prefix %q requires %s in exclude", cfg.Prefix, pattern))
+
 			}
 		}
 	}
@@ -192,12 +208,15 @@ func (h *Handler) handleConfigSet(hctx *handler.HandlerContext, params types.Rev
 }
 
 func (h *Handler) handleConfigDelete(hctx *handler.HandlerContext, params types.RevisionConfigParamsData) (*handler.Response, error) {
-	// Under v3.0, we need the prefix to compute the hash for the storage path.
-	// The config operation uses Name as the external key. To find the config,
-	// we check if Name looks like a prefix (resolve + hash) or if it's a
-	// legacy name. For v3.0, Name IS the prefix.
-	resolvedName := resolvePrefix(params.Name, string(hctx.LocalPeerID))
-	ph := PrefixHash(resolvedName)
+	// H-2 (REVISION 3.17 DRAFT 3 §4.4.17 D1–D2): a delete is addressed by its
+	// prefix, resolved to absolute. name is a label and addresses nothing; go
+	// read name as the prefix until cut B, so the section's own example (name
+	// "my-project", prefix "project/") could not be deleted.
+	if params.Prefix == "" {
+		return handler.NewErrorResponse(400, "config/invalid-prefix",
+			"prefix is required when action is \"delete\"")
+	}
+	ph := PrefixHash(resolvePrefix(params.Prefix, string(hctx.LocalPeerID)))
 	configPathStr := configPath(ph)
 
 	// CAS guard.
@@ -212,7 +231,7 @@ func (h *Handler) handleConfigDelete(hctx *handler.HandlerContext, params types.
 	previousHash, hadPrevious := hctx.LocationIndex.Get(configPathStr)
 	if !hadPrevious {
 		return handler.NewErrorResponse(404, "config/not-found",
-			fmt.Sprintf("no config at name %q", params.Name))
+			fmt.Sprintf("no config at prefix %q", params.Prefix))
 	}
 
 	// Read previous config to determine tracking-config cleanup.
@@ -288,23 +307,4 @@ func (h *Handler) writeTrackingConfig(hctx *handler.HandlerContext, trackingPath
 		return "updated", nil
 	}
 	return "created", nil
-}
-
-// prefixEncompasses returns true if prefix is a parent of the target path.
-func prefixEncompasses(prefix, target string) bool {
-	p := strings.TrimSuffix(strings.TrimPrefix(prefix, "/"), "/")
-	if p == "" {
-		return true
-	}
-	return strings.HasPrefix(target, p+"/") || target == p+"/"
-}
-
-// excludeCovers returns true if any pattern in the exclude list covers the target.
-func excludeCovers(excludes []string, target string) bool {
-	for _, e := range excludes {
-		if e == "system/*" || e == target {
-			return true
-		}
-	}
-	return false
 }

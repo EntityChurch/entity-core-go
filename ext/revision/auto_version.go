@@ -481,7 +481,7 @@ func (a *AutoVersioner) reloadConfigs() {
 			continue
 		}
 		if cfg.AutoVersion != nil && *cfg.AutoVersion {
-			if missing := missingRequiredExcludes(cfg); len(missing) > 0 {
+			if missing := missingRequiredExcludes(cfg, pid); len(missing) > 0 {
 				a.debugf("REJECT config %s: auto_version: true missing required excludes %v",
 					cfg.Prefix, missing)
 				continue
@@ -567,65 +567,111 @@ func trackingConfigKey(prefix string) string {
 	return PrefixHash(prefix)
 }
 
-// missingRequiredExcludes checks a universal-or-system-encompassing prefix
-// against the §6.1 required-exclude list. Returns patterns that are NOT
-// covered. Non-system-encompassing prefixes (the common case) pass trivially.
-func missingRequiredExcludes(cfg types.RevisionConfigData) []string {
-	p := strings.TrimSuffix(strings.TrimPrefix(cfg.Prefix, "/"), "/")
+// requiredExcludeSubtrees are §6.1's required-exclude paths as subtrees of
+// the local namespace. Each is required as <subtree>/* (§2.4 form 2 crosses
+// "/" at any depth, so system/revision/* already covers
+// system/revision/head/{H}/… — was "**" until arch 9ee84f3).
+var requiredExcludeSubtrees = []string{
+	"system/revision",
+	"system/tree/root",
+	"system/tree/tracking-config",
+	"system/history",
+	"system/clock",
+}
 
-	// The prefix encompasses required system paths iff it is a strict prefix
-	// of ANY protected path ("" == universal covers all).
-	protected := []string{
-		"system/revision/",
-		"system/tree/root/",
-		"system/tree/tracking-config/",
-		"system/history/",
-		"system/clock/",
-	}
-	encompassesProtected := false
-	for _, prot := range protected {
-		if p == "" || strings.HasPrefix(prot, p+"/") || prot == p+"/" {
-			encompassesProtected = true
-			break
-		}
-	}
-	if !encompassesProtected {
-		return nil
-	}
-
-	// §2.4 form 2 (<literal>/*) is a subtree match that crosses "/" at any
-	// depth, so system/revision/* already covers system/revision/head/{H}/… —
-	// the §6.1 Reentrancy case needs no second wildcard. (Was "**" until the
-	// glob rule was pinned to four forms, arch 9ee84f3.)
-	required := []string{
-		"system/revision/*",
-		"system/tree/root/*",
-		"system/tree/tracking-config/*",
-		"system/history/*",
-		"system/clock/*",
-	}
-	coveredBy := func(pattern string) bool {
-		// Treat "system/*" as the shorthand that covers everything under system/.
-		for _, e := range cfg.Exclude {
-			if e == "system/*" || e == pattern {
-				return true
-			}
-		}
-		return false
-	}
+// missingRequiredExcludes checks a prefix against §6.1's required-exclude
+// list. Returns the patterns, in the config's own frame, that its exclude
+// list does not cover. A prefix that reaches no protected path passes.
+//
+// The prefix is judged as THIS peer resolves it (localSystemTreePrefix): a
+// stored prefix is absolute, /{local}/…, and reading the string as written
+// sees {local} as its first segment — which encompasses no system/… path, so
+// every local prefix but "/" passed with no excludes at all. And the
+// patterns are judged in the prefix's frame (requiredInFrame): §2.4 makes
+// exclude patterns relative to the prefix, and OnTreeChange matches them that
+// way, so a system/ config's required system/history/* is history/*.
+func missingRequiredExcludes(cfg types.RevisionConfigData, localPeerID string) []string {
 	var missing []string
-	for _, r := range required {
-		if !coveredBy(r) {
-			missing = append(missing, r)
+	for _, sub := range requiredExcludeSubtrees {
+		if pattern, reached := requiredInFrame(cfg.Prefix, localPeerID, sub); reached && !excludeCovers(cfg.Exclude, pattern) {
+			missing = append(missing, pattern)
 		}
 	}
 	return missing
+}
+
+// requiredInFrame is the exclude pattern, in prefix's own frame, that keeps
+// the local subtree sub out of a version, and whether the prefix reaches sub
+// at all. A prefix above sub needs sub's remainder; a prefix at or inside sub
+// lies wholly in it and needs "*" (rust ROUTING-2026-11-07-a §2, row 8's
+// third spelling).
+//
+// "/" is the same rule (REVISION 3.17 DRAFT 3 H-6, ruled in arch
+// ROUTING-2026-11-07-b Q2, py SA-PY-120): every address begins with a peer
+// id, so under "/" the subject of a local history write is
+// {local}/system/history/x and the pattern is {local}/system/history/*.
+// excludeCovers then admits {local}/system/*, {local}/* and *. The
+// peer-relative system/* that go accepted here until cut B covers nothing.
+func requiredInFrame(prefix, localPeerID, sub string) (string, bool) {
+	if prefix == "/" {
+		return localPeerID + "/" + sub + "/*", true
+	}
+	p, local := localSystemTreePrefix(prefix, localPeerID)
+	switch {
+	case !local:
+		return "", false
+	case p == "":
+		return sub + "/*", true
+	case strings.HasPrefix(sub, p+"/"):
+		return strings.TrimPrefix(sub, p+"/") + "/*", true
+	case p == sub || strings.HasPrefix(p, sub+"/"):
+		return "*", true
+	}
+	return "", false
+}
+
+// excludeCovers reports whether an exclude list keeps pattern's subtree out:
+// the pattern itself, "*", or a <literal>/* subtree that contains it (so
+// system/* covers system/history/*, the §6.1 RECOMMENDED shorthand).
+func excludeCovers(excludes []string, pattern string) bool {
+	lit := strings.TrimSuffix(pattern, "/*")
+	for _, e := range excludes {
+		if e == pattern || e == "*" {
+			return true
+		}
+		if pattern != "*" && strings.HasSuffix(e, "/*") && strings.HasPrefix(lit+"/", strings.TrimSuffix(e, "*")) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *AutoVersioner) debugf(format string, args ...interface{}) {
 	if a.debugLog != nil {
 		a.debugLog.Printf("[auto-version] "+format, args...)
 	}
+}
+
+// localSystemTreePrefix reads a prefix in the local peer's frame for the §6.1
+// reentrancy checks, returning its peer-relative form with no surrounding
+// slashes ("" = the whole local namespace) and whether it reaches the local
+// tree at all. "/" is universal and reaches it; /{local} and /{local}/… are
+// local; a relative prefix is local; any other absolute prefix names a foreign
+// namespace, whose system/ paths are not the ones auto-version writes (it
+// writes only under the local system/revision/).
+func localSystemTreePrefix(prefix, localPeerID string) (string, bool) {
+	if !strings.HasPrefix(prefix, "/") {
+		return strings.TrimSuffix(prefix, "/"), true
+	}
+	rest := strings.TrimPrefix(prefix, "/")
+	if rest == "" {
+		return "", true
+	}
+	ns, tail, _ := strings.Cut(rest, "/")
+	if ns != localPeerID {
+		return "", false
+	}
+	return strings.TrimSuffix(tail, "/"), true
 }
 
 // isSelfManagedPath returns true for paths that auto-version MUST NOT react
@@ -635,7 +681,8 @@ func isSelfManagedPath(bare string) bool {
 	switch {
 	case strings.HasPrefix(bare, "system/revision/"):
 		return true
-	case strings.HasPrefix(bare, "system/tree/root/"):
+	case tree.IsRootStoragePath(bare):
+		// system/tree/root itself is "/"'s tracked root (H-5 rule 5).
 		return true
 	case strings.HasPrefix(bare, "system/tree/tracking-config/"):
 		return true

@@ -32,6 +32,11 @@ type Handler struct {
 	peerID    crypto.PeerID
 	att       *attestation.Handler
 	resolvers *resolverRegistry
+	// verifyTap, when set, is called with the hash of every statement
+	// verifiedAs is asked to judge. nil outside tests; it is the
+	// instrument for proposal POST-0.8.3.31-A E9 (the walk verifies no
+	// statement but a quorum-update).
+	verifyTap func(hash.Hash)
 }
 
 // NewHandler returns a new quorum handler with an empty resolver registry. The "concrete" mode is implicit and not in the registry.
@@ -184,6 +189,9 @@ func selectionIndex(ctx context.Context, li store.LocationIndex) store.LocationI
 // A quorum-publish is judged by the chain it is anchored in, not by a set
 // in effect for it (companion DRAFT 14 item 41, publishVerifies).
 func (h *Handler) verifiedAs(ctx context.Context, cs store.ContentStore, li store.LocationIndex, ref attestation.AttestationRef, party hash.Hash, asOf uint64) bool {
+	if h.verifyTap != nil {
+		h.verifyTap(ref.Hash)
+	}
 	ctx = ensureResolverState(ctx)
 	if isPublishOf(party, ref.Data) {
 		return h.publishVerifies(ctx, cs, li, ref, party, asOf)
@@ -264,16 +272,20 @@ var ErrPredecessorNotBound = errString("quorum_predecessor_not_bound")
 
 // ownEventSet reports whether att is a statement about one of quorumID's
 // own events, and if so the set that judges it (item 29) and where that set
-// came from. Under a keeper's selection (selectionKey), the event must be
+// came from. Only a successor or a revocation of the event is about it for
+// this purpose (succeedsOrRevokes, proposal POST-0.8.3.31-A E8). Under a keeper's selection (selectionKey), the event must be
 // bound or bound by the same write: selecting over a predecessor the request
 // only carries would let the caller choose the set (item 42).
 func (h *Handler) ownEventSet(ctx context.Context, cs store.ContentStore, li store.LocationIndex, quorumID hash.Hash, att types.AttestationData) ([]hash.Hash, uint64, judgingSet, error) {
+	// QUORUM §4.4: about = attested for a revocation, else supersedes. A
+	// revocation's supersedes never chooses its judge: taken first, it let a
+	// retired set revoke the event that retired it, finally (G-A1).
 	var about *hash.Hash
 	switch {
-	case att.Supersedes != nil:
-		about = att.Supersedes
 	case att.Kind() == types.KindRevocation:
 		about = &att.Attested
+	case att.Supersedes != nil:
+		about = att.Supersedes
 	case att.Kind() == types.KindQuorumUpdate && att.Attested == quorumID:
 		q, err := loadQuorum(cs, li, quorumID)
 		if err != nil {
@@ -295,7 +307,7 @@ func (h *Handler) ownEventSet(ctx context.Context, cs store.ContentStore, li sto
 		// re-enters itself to judge it.
 		return nil, 0, notOwnEvent, ErrOwnRevocationIsFinal
 	}
-	if !isOwnEvent(quorumID, e) {
+	if !isOwnEvent(quorumID, e) || !succeedsOrRevokes(att.Kind()) {
 		return nil, 0, notOwnEvent, nil
 	}
 	if sel, keeping := ctx.Value(selectionKey{}).(selection); keeping {
@@ -335,6 +347,19 @@ func isOwnRevocation(cs store.ContentStore, quorumID hash.Hash, e types.Attestat
 	}
 	target, err := loadAttestationFromStore(cs, e.Attested)
 	return err == nil && isOwnEvent(quorumID, target)
+}
+
+// succeedsOrRevokes: a statement of this kind is judged by the set of the
+// own event it is about (QUORUM §4.4 case 3). Proposal POST-0.8.3.31-A E8:
+// only a quorum-update succeeds an event and only a revocation revokes one;
+// any other kind whose supersedes names an own event is the quorum's current
+// statement (case 5) — otherwise a retired set signs anything as the quorum
+// by naming the update that installed it. Case 1 still runs first for every
+// kind. A quorum-publish is never judged here (case 2, publishVerifies); it
+// is admitted only for the keeper's selection of its predecessor's keys
+// (publishEntitled, §4.2.2 "for a publish, §3.3's entitled signers").
+func succeedsOrRevokes(kind string) bool {
+	return kind == types.KindQuorumUpdate || kind == types.KindRevocation || kind == types.KindQuorumPublish
 }
 
 // isOwnEvent: e is one of quorumID's quorum-update or quorum-publish events.

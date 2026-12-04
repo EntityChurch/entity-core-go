@@ -30,6 +30,52 @@ func IdentityVerifyCert(
 	attHash hash.Hash,
 	att types.AttestationData,
 ) error {
+	return identityVerifyCert(cs, li, ix, q, attHash, att, map[hash.Hash]error{})
+}
+
+// identityVerifyCert is IdentityVerifyCert with one top-level call's
+// verdicts on the links of step 5. §3.6 verifies every link of the chain
+// with identity_verify_cert in full, and each of those walks its own chain
+// and verifies every link of it again: read literally, an N-attestation
+// chain costs 2^N walks (measured at go: 35 s at 18, so a 32-attestation
+// chain — the one §9.1's max_depth accepts — did not finish). One
+// verification sees one state, so a link's verdict cannot change within
+// it; done holds each completed verdict, and the chain costs N walks.
+// Only completed verdicts are held, so a call that re-enters itself
+// behaves as before.
+func identityVerifyCert(
+	cs store.ContentStore,
+	li store.LocationIndex,
+	ix *attestation.Index,
+	q *quorum.Handler,
+	attHash hash.Hash,
+	att types.AttestationData,
+	done map[hash.Hash]error,
+) error {
+	if err, ok := done[attHash]; ok {
+		return err
+	}
+	if verifyCertTap != nil {
+		verifyCertTap(attHash)
+	}
+	err := identityVerifyCertSteps(cs, li, ix, q, attHash, att, done)
+	done[attHash] = err
+	return err
+}
+
+// verifyCertTap, when set, is called each time a verdict is computed
+// rather than read from done. nil outside tests.
+var verifyCertTap func(hash.Hash)
+
+func identityVerifyCertSteps(
+	cs store.ContentStore,
+	li store.LocationIndex,
+	ix *attestation.Index,
+	q *quorum.Handler,
+	attHash hash.Hash,
+	att types.AttestationData,
+	done map[hash.Hash]error,
+) error {
 	// Step 1: identity-specific structural validation.
 	if err := identityStructure(att); err != nil {
 		return err
@@ -98,7 +144,7 @@ func IdentityVerifyCert(
 		// Validate each link in the chain (excluding self).
 		for i := 1; i < len(chain); i++ {
 			link := chain[i]
-			if err := IdentityVerifyCert(cs, li, ix, q, link.Hash, link.Data); err != nil {
+			if err := identityVerifyCert(cs, li, ix, q, link.Hash, link.Data, done); err != nil {
 				return fmt.Errorf("chain_link_invalid: %w", err)
 			}
 		}

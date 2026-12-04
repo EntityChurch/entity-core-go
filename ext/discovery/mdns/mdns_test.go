@@ -3,11 +3,11 @@ package mdns
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 	"time"
 
-	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/discovery"
 
@@ -285,7 +285,7 @@ func TestSetObserveCallbackStartsWatcher(t *testing.T) {
 	if started, _ := watcherState(b); started {
 		t.Fatal("watcher started before SetObserveCallback")
 	}
-	b.SetObserveCallback(func(types.CandidateData) {}, func(h hash.Hash) {})
+	b.SetObserveCallback(func(discovery.Observation) {}, func(string) {})
 	started, done := watcherState(b)
 	if !started || done == nil {
 		t.Fatalf("watcher did not start on non-nil observe wiring (started=%v done=%v)", started, done != nil)
@@ -303,7 +303,7 @@ func TestNilObserveDoesNotStartWatcher(t *testing.T) {
 
 func TestCloseStopsWatcherNoLeak(t *testing.T) {
 	b := New("peer-local", nil)
-	b.SetObserveCallback(func(types.CandidateData) {}, func(h hash.Hash) {})
+	b.SetObserveCallback(func(discovery.Observation) {}, func(string) {})
 	_, done := watcherState(b)
 	if done == nil {
 		t.Fatal("no watcher to stop")
@@ -323,9 +323,9 @@ func TestCloseStopsWatcherNoLeak(t *testing.T) {
 
 func TestReRegistrationDoesNotStartSecondWatcher(t *testing.T) {
 	b := New("peer-local", nil)
-	b.SetObserveCallback(func(types.CandidateData) {}, func(h hash.Hash) {})
+	b.SetObserveCallback(func(discovery.Observation) {}, func(string) {})
 	_, done1 := watcherState(b)
-	b.SetObserveCallback(func(types.CandidateData) {}, func(h hash.Hash) {})
+	b.SetObserveCallback(func(discovery.Observation) {}, func(string) {})
 	_, done2 := watcherState(b)
 	if done1 != done2 {
 		t.Fatal("re-registration started a second watcher (done channel changed)")
@@ -354,7 +354,7 @@ func TestWatcherReBrowsesAndClosesCleanly(t *testing.T) {
 	b := New("peer-local", nil,
 		WithScanTimeout(15*time.Millisecond),
 		WithWatchInterval(20*time.Millisecond))
-	b.SetObserveCallback(func(types.CandidateData) {}, func(h hash.Hash) {})
+	b.SetObserveCallback(func(discovery.Observation) {}, func(string) {})
 	_, done := watcherState(b)
 	if done == nil {
 		t.Fatal("watcher did not start")
@@ -370,5 +370,41 @@ func TestWatcherReBrowsesAndClosesCleanly(t *testing.T) {
 	case <-done:
 	default:
 		t.Fatal("Close returned but watcher goroutine still running — leak")
+	}
+}
+
+// §3.0.1 — an observation is keyed by the DNS-SD service instance name, so
+// re-observing one service is one candidate; the TTL rides along for the
+// rule-2 grace window. Address order must not make an unchanged service look
+// changed.
+func TestObservationKeyedByServiceInstance(t *testing.T) {
+	mk := func(ips ...string) *zeroconf.ServiceEntry {
+		e := zeroconf.NewServiceEntry("peer-a:primary", ServiceTypeLabel, ServiceDomain)
+		e.HostName = "a.local."
+		e.Port = 9000
+		e.TTL = 120
+		for _, ip := range ips {
+			e.AddrIPv4 = append(e.AddrIPv4, net.ParseIP(ip))
+		}
+		return e
+	}
+	first := observationFromServiceEntry(mk("10.0.0.2", "10.0.0.1"))
+	time.Sleep(2 * time.Millisecond)
+	again := observationFromServiceEntry(mk("10.0.0.1", "10.0.0.2"))
+
+	if first.Key != "peer-a:primary._entity-core._udp.local." {
+		t.Fatalf("key: %q, want the full service instance name", first.Key)
+	}
+	if again.Key != first.Key {
+		t.Fatalf("re-observation changed key: %q vs %q", again.Key, first.Key)
+	}
+	if first.TTL != 120*time.Second {
+		t.Fatalf("TTL: %v, want 120s", first.TTL)
+	}
+	if string(first.Candidate.EndpointHint) != string(again.Candidate.EndpointHint) {
+		t.Fatal("endpoint_hint differs on address order alone — every re-browse would read as a change")
+	}
+	if first.Candidate.ObservedAt == again.Candidate.ObservedAt {
+		t.Fatal("test precondition: observed_at should advance between sightings")
 	}
 }

@@ -29,7 +29,8 @@ import (
 //   - an unsigned controller cert controls nothing (IDENTITY §3.6 with
 //     companion DRAFT 3 item 15; go resolved one through 77b2ab3)
 //
-// The walk-terminates row (convergence_quorum_update.go) still runs last.
+// The walk-terminates row (convergence_quorum_update.go) and the E9 rows
+// (convergence_post083131a.go) still run last.
 
 const (
 	rowQD11LateSigned      = "quorum_late_signed_update_takes_effect"

@@ -13,6 +13,7 @@ import (
 	"go.entitychurch.org/entity-core-go/cmd/internal/validate"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/discovery/mdns"
 )
@@ -66,18 +67,21 @@ func main() {
 	}
 	fmt.Printf("Target: %s (peer_id=%s)\n", *addr, client.RemotePeerID())
 	fmt.Printf("Snapshot: %d candidates, truncated=%v\n", len(sr.Candidates), sr.Truncated)
+	// A candidate's path names the observed SERVICE, not the entity's hash
+	// (§3.0.1: a re-observation replaces in place), so a snapshot hash is
+	// resolved by reading the watchable prefix, not by deriving a path.
+	var bound map[hash.Hash]entity.Entity
 	for i, ch := range sr.Candidates {
 		candEnt, ok := env.Included[ch]
 		if !ok {
-			path := fmt.Sprintf("/%s/%s",
-				client.RemotePeerID(),
-				types.CandidateStoragePath(types.DiscoveryBackendMDNS, ch))
-			fetched, _, ferr := client.TreeGet(ctx, path)
-			if ferr != nil {
-				fmt.Printf("  [%d] %s — fetch error: %v\n", i, ch, ferr)
+			if bound == nil {
+				bound = fetchWatchablePrefix(ctx, client)
+			}
+			candEnt, ok = bound[ch]
+			if !ok {
+				fmt.Printf("  [%d] %s — not bound on the watchable prefix\n", i, ch)
 				continue
 			}
-			candEnt = fetched
 		}
 		cd, _ := types.CandidateDataFromEntity(candEnt)
 		host, port, txt, _ := mdns.DecodeEndpointHint(cd.EndpointHint)
@@ -85,4 +89,25 @@ func main() {
 		fmt.Printf("       backend=%s peer_id=%q observed_at=%d\n", cd.Backend, cd.PeerID, cd.ObservedAt)
 		fmt.Printf("       host=%s port=%d txt=%v\n", host, port, txt)
 	}
+}
+
+// fetchWatchablePrefix reads every candidate bound under the mDNS watchable
+// prefix (first listing page) and indexes it by content hash.
+func fetchWatchablePrefix(ctx context.Context, client *validate.PeerClient) map[hash.Hash]entity.Entity {
+	out := make(map[hash.Hash]entity.Entity)
+	prefix := fmt.Sprintf("/%s/%s", client.RemotePeerID(), types.CandidatePrefix(types.DiscoveryBackendMDNS))
+	entries, _, err := client.TreeListing(ctx, prefix)
+	if err != nil {
+		fmt.Printf("  (listing %s failed: %v)\n", prefix, err)
+		return out
+	}
+	for name := range entries {
+		ent, _, err := client.TreeGet(ctx, prefix+name)
+		if err != nil {
+			fmt.Printf("  (fetch %s%s failed: %v)\n", prefix, name, err)
+			continue
+		}
+		out[ent.ContentHash] = ent
+	}
+	return out
 }

@@ -3,7 +3,6 @@ package publishedroot
 import (
 	"bytes"
 	"crypto/ed25519"
-	"strings"
 	"testing"
 	"time"
 
@@ -270,7 +269,7 @@ func TestOnTreeChangeFiltersUnrelatedPaths(t *testing.T) {
 func TestOnTreeChangeRecordsNewestInSlot(t *testing.T) {
 	p, kp := newTestPublisher(t)
 	p.debounce = 0 // exercise the immediate (undebounced) path
-	rootPath := "/" + string(kp.PeerID()) + "/system/tree/root/" + strings.TrimRight(PrefixForLocalPeer, "/")
+	rootPath := "/" + string(kp.PeerID()) + "/" + tree.RootStoragePath(PrefixForLocalPeer, string(kp.PeerID()))
 
 	// Hold the publish guard so no flush can drain between the two events —
 	// this is the "publish already in flight" window. With it held,
@@ -316,7 +315,7 @@ func TestOnTreeChangeTriggersPublish(t *testing.T) {
 	// Synthesize what RootTracker would emit: a binding at the cleaned
 	// tracked-root path for the publisher's prefix.
 	p.OnTreeChange(store.TreeChangeEvent{
-		Path:       "/" + string(kp.PeerID()) + "/system/tree/root/" + strings.TrimRight(PrefixForLocalPeer, "/"),
+		Path:       "/" + string(kp.PeerID()) + "/" + tree.RootStoragePath(PrefixForLocalPeer, string(kp.PeerID())),
 		Hash:       root,
 		ChangeType: store.ChangeCreated,
 	})

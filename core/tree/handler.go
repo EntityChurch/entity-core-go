@@ -504,6 +504,19 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 		}
 	}
 
+	// §3.4.1a, REVISION 3.17 DRAFT 3 H-5 rule 4: a tracking config's prefix is
+	// "/" or a path ending with "/", refused where it is configured, so /{p}
+	// and /{p}/ never both name a tracked root (TREE-PREFIX-SLASH).
+	if ent.Type == types.TypeTreeTrackingConfig {
+		if _, bare := store.SplitNamespace(path); strings.HasPrefix(bare, trackingConfigPrefix) {
+			var cfg types.TrackingConfigData
+			if err := ecf.Decode(ent.Data, &cfg); err != nil || !ValidTrackingPrefix(cfg.Prefix) {
+				return handler.NewErrorResponse(400, "invalid_params",
+					fmt.Sprintf("tracking-config prefix %q must be \"/\" or a path ending with \"/\" (§3.4.1a)", cfg.Prefix))
+			}
+		}
+	}
+
 	// CAS check (V7 §3.9, PROPOSAL-INCREMENTAL-TRIE-ROOT-TRACKING R8; v7.50
 	// CAS-create variant). Three cases when expected_hash is present:
 	//   - zero hash: CAS-create — succeed iff path is unbound.

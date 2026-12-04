@@ -609,7 +609,10 @@ func (h *Handler) executeDispatch(ctx context.Context, hctx *handler.HandlerCont
 	if !ok {
 		return nil, &errInvalidContinuation{msg: "dispatch_capability entity not in content store"}
 	}
-	opts = append(opts, handler.WithCapability(capEnt))
+	// Stored authority: verified by the dispatch layer at every advance, not
+	// only accepted at install (§3.6 step 5, §4.2, §4.3) — a dispatch_capability
+	// can expire or be revoked between the two (G-A4).
+	opts = append(opts, handler.WithStoredCapability(capEnt))
 	// §3.6b [MUST]: the dispatch_capability is the advance's CALLER capability
 	// too, not merely its level-1 gate. The advance is a new chain root; the
 	// delivery that woke it is a trigger, not a caller. Without this the

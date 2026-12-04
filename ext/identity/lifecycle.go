@@ -95,19 +95,29 @@ func lifecycleBindings(cs store.ContentStore, a types.AttestationData) (attestat
 // peer-config's trusts_quorum, the anchor resolve_controller_for_grants
 // already uses. False when this peer is not configured.
 func agentAnchor(cs store.ContentStore, li store.LocationIndex) (hash.Hash, bool) {
-	pcHash, ok := li.Get(identityPeerConfigPath)
-	if !ok {
-		return hash.Hash{}, false
-	}
-	ent, ok := cs.Get(pcHash)
-	if !ok {
-		return hash.Hash{}, false
-	}
-	var pc types.IdentityPeerConfigData
-	if err := ecf.Decode(ent.Data, &pc); err != nil || pc.TrustsQuorum.IsZero() {
+	pc, ok := loadPeerConfig(cs, li)
+	if !ok || pc.TrustsQuorum.IsZero() {
 		return hash.Hash{}, false
 	}
 	return pc.TrustsQuorum, true
+}
+
+// loadPeerConfig reads this peer's bound peer-config; false when it is not
+// configured or the binding does not decode.
+func loadPeerConfig(cs store.ContentStore, li store.LocationIndex) (types.IdentityPeerConfigData, bool) {
+	var pc types.IdentityPeerConfigData
+	pcHash, ok := li.Get(identityPeerConfigPath)
+	if !ok {
+		return pc, false
+	}
+	ent, ok := cs.Get(pcHash)
+	if !ok {
+		return pc, false
+	}
+	if err := ecf.Decode(ent.Data, &pc); err != nil {
+		return pc, false
+	}
+	return pc, true
 }
 
 // handleBearing is companion DRAFT 16 item 60: an identity-cert is

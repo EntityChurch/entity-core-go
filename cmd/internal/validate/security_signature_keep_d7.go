@@ -18,6 +18,15 @@ import (
 // a declared retention, the two keep types are published, and the exact
 // strict set is driven on the wire (keystone G-K40-4).
 //
+// Since post-0.8.3.31-A DRAFT 1 §2.4 (X-2) every keep here is a remote
+// caller's: it names the path P where the target is bound, and signs as the
+// validator. A signer that is not the author is refused 400 invalid_params
+// before the identity, key type and bytes are read, so the cases that need a
+// key other than the validator's — an unverifiable key type, §7.3's crafted
+// points — are no longer reachable at a remote keep; those rows now assert
+// that refusal, and the checks behind it stay pinned in process
+// (core/handler TestKeepStoresWhatVerifiesAndNothingElse).
+//
 // The Declare citations are literals: pass 0b resolves them statically, and a
 // concatenated one reads as DYNAMIC and unresolved.
 const keepRefD7 = "V7 §6.2, §7.3 as amended by post-0.8.3.30 C DRAFT 7 items 3c, 7"
@@ -29,13 +38,14 @@ const (
 	rowKeepHeldIsVisible    = "signature_keep_held_is_visible_retention"
 	rowKeepTypes            = "signature_keep_types_are_published"
 	rowKeepExactSet         = "signature_keep_strict_verification_exact_set"
+	rowKeepSelfChained      = "signature_keep_self_chained_refused_after_the_first"
 )
 
 func declareSignatureKeepD7Rows(r *CheckRunner) {
-	r.Declare(rowKeepDecidedByRequest, "V7 §6.2, §7.3 as amended by post-0.8.3.30 C DRAFT 7 items 3c, 7 — keep with no identity → 400 invalid_params; an identity whose content_hash is not signer, or one with a member beyond {public_key, key_type} → 400 signature_unverified, pointer unchanged; a genuine signature over a target carried only in the keep request's own included → 404 target_not_held, and neither is stored after; control: the same target stored first → 200. Each case is run before and after the peer has met the signer, and answers the same")
-	r.Declare(rowKeepOrder, "V7 §6.2, §7.3 as amended by post-0.8.3.30 C DRAFT 7 items 3c, 7 — a relabel whose rewritten target the peer does not hold → 400 signature_unverified, not 404; an identity with no key_type → 400 invalid_params; an identity that does not hash to signer and has an unsupported key_type → 400 signature_unverified; signer the hash of the two-member identity, identity arriving with a third member → 400 signature_unverified, nothing stored")
-	r.Declare(rowKeepKeyType, "V7 §6.2, §7.3 as amended by post-0.8.3.30 C DRAFT 7 items 3c, 7 — a keep whose identity hashes to signer with key_type ml-dsa-65 (allocated, verification not stated) or slh-dsa-sha2-128s (Reserved) → 400 unsupported_key_type")
-	r.Declare(rowKeepHeldIsVisible, "V7 §6.2, §7.3 as amended by post-0.8.3.30 C DRAFT 7 items 3c, 7 — T bound at a path, the binding deleted, then keep of a genuine signature over T → 404 target_not_held, collected or not; control: T bound at a second path as well → 200")
+	r.Declare(rowKeepDecidedByRequest, "V7 §6.2, §7.3 as amended by post-0.8.3.30 C DRAFT 7 items 3c, 7 and post-0.8.3.31-A DRAFT 1 §2.4 — keep with no identity → 400 invalid_params; an identity whose content_hash is not signer, or one with a member beyond {public_key, key_type} → 400 signature_unverified, pointer unchanged; the caller's genuine signature over a target carried only in the keep request's own included, naming a path where nothing is bound → 404 target_not_held, and neither is stored after; control: the same target bound at that path first → 200. Each case is run before and after the peer has stored the signer's identity, and answers the same")
+	r.Declare(rowKeepOrder, "V7 §6.2, §7.3 as amended by post-0.8.3.30 C DRAFT 7 items 3c, 7 and post-0.8.3.31-A DRAFT 1 §2.4 — a relabel whose rewritten target is not bound at P → 400 signature_unverified, not 404; an identity with no key_type → 400 invalid_params; an identity that does not hash to signer and has an unsupported key_type → 400 signature_unverified; signer the hash of a three-member identity, which is not the author → 400 invalid_params; no resource → 400 path_required, two → 400 ambiguous_resource, a pattern → 400 malformed_resource; P under system/signature/ → 400 invalid_params; a fresh signer → 400 invalid_params; nothing stored by any")
+	r.Declare(rowKeepKeyType, "V7 §6.2, §7.3 as amended by post-0.8.3.30 C DRAFT 7 items 3c, 7 and post-0.8.3.31-A DRAFT 1 §2.4 — a keep whose identity hashes to signer with key_type ml-dsa-65 or slh-dsa-sha2-128s names a signer that is not the author → 400 invalid_params, before the key type is read: unsupported_key_type is unreachable at a remote caller's keep")
+	r.Declare(rowKeepHeldIsVisible, "V7 §6.2, §7.3 as amended by post-0.8.3.30 C DRAFT 7 items 3c, 7 and post-0.8.3.31-A DRAFT 1 §2.4 — T bound at a path, the binding deleted, then keep of the caller's genuine signature over T at that path → 404 target_not_held, collected or not; T bound at two paths, one deleted: keep at the deleted one → 404 (held means bound at P), at the other → 200")
 	r.Declare(rowKeepTypes, "V7 §6.2, §7.3 as amended by post-0.8.3.30 C DRAFT 7 items 3c, 7 — a peer that registers the handler at system/signature publishes system/type/system/signature/keep-request and keep-result")
 	r.Declare(rowKeepReleasedAtItsEnd, keepReleaseRef)
 	r.Declare(rowKeepReleasedWhenUnbound, keepReleaseUnboundRef)
@@ -43,7 +53,8 @@ func declareSignatureKeepD7Rows(r *CheckRunner) {
 	r.Declare(rowKeepHeldWhenRebound, keepHeldReboundRef)
 	r.Declare(rowKeepCoreRegisterEnds, keepCoreRegisterRef)
 	r.Declare(rowKeepCoreConfigureEnds, keepCoreConfigureRef)
-	r.Declare(rowKeepExactSet, "V7 §6.2, §7.3 as amended by post-0.8.3.30 C DRAFT 7 items 3c, 7 — keep over a held target of each case of §7.3's exact set, built over that target: S + L; the identity point as A and R with S = 0; a non-canonical A; a non-canonical R; a small-order A; a small-order R; an A and an R that decode to no point; a mixed-order R and a mixed-order A that verify only cofactored → 400 signature_unverified, nothing stored; a mixed-order A for which the cofactorless equation holds → 200; control: a signature valid under every rule → 200")
+	r.Declare(rowKeepExactSet, "V7 §6.2, §7.3 as amended by post-0.8.3.30 C DRAFT 7 items 3c, 7 and post-0.8.3.31-A DRAFT 1 §2.4 — keep at P of each case of §7.3's exact set, built over the target bound at P, each under a key that is not the caller's → 400 invalid_params (the signer is not the author), nothing stored; control: the caller's own signature valid under every rule → 200")
+	r.Declare(rowKeepSelfChained, "V7 §6.2 as amended by post-0.8.3.31-A DRAFT 1 §2.3 rule 5, §2.4 — the caller keeps its signature over T bound at P → 200; then fifty times, its signature over the previous signature, naming that signature's pointer as P → 400 invalid_params each time, and no further pointer is bound")
 }
 
 func signatureKeepD7Probes(ctx context.Context, client *PeerClient) []struct {
@@ -66,12 +77,14 @@ func signatureKeepD7Probes(ctx context.Context, client *PeerClient) []struct {
 		{rowKeepHeldWhenRebound, func() CheckOutcome { return probeKeepHeldWhenRebound(ctx, client) }},
 		{rowKeepCoreRegisterEnds, func() CheckOutcome { return probeKeepCoreRegisterEnds(ctx, client) }},
 		{rowKeepCoreConfigureEnds, func() CheckOutcome { return probeKeepCoreConfigureEnds(ctx, client) }},
+		{rowKeepSelfChained, func() CheckOutcome { return probeKeepSelfChained(ctx, client) }},
 	}
 }
 
 // keepRaw sends keep with params built from members as given — an identity
-// with a third member, or none — and extras in included.
-func keepRaw(ctx context.Context, client *PeerClient, members map[string]any, extras map[hash.Hash]entity.Entity) (keepResult, error) {
+// with a third member, or none — with res as its resource and extras in
+// included.
+func keepRaw(ctx context.Context, client *PeerClient, members map[string]any, extras map[hash.Hash]entity.Entity, res *types.ResourceTarget) (keepResult, error) {
 	raw, err := ecf.Encode(members)
 	if err != nil {
 		return keepResult{}, err
@@ -80,7 +93,7 @@ func keepRaw(ctx context.Context, client *PeerClient, members map[string]any, ex
 	if err != nil {
 		return keepResult{}, err
 	}
-	env, _, err := client.SendExecuteWithIncluded(ctx, signatureHandlerURI(client), "keep", params, nil, extras)
+	env, _, err := client.SendExecuteWithIncluded(ctx, signatureHandlerURI(client), "keep", params, res, extras)
 	if err != nil {
 		return keepResult{}, err
 	}
@@ -118,11 +131,12 @@ type keepCase struct {
 	status  uint
 	code    string
 	unbound []string // paths that must not be bound afterwards
+	res     *types.ResourceTarget
 }
 
 func runKeepCases(ctx context.Context, client *PeerClient, row string, cases []keepCase) (string, *CheckOutcome) {
 	for _, c := range cases {
-		kr, err := keepRaw(ctx, client, c.members, c.extras)
+		kr, err := keepRaw(ctx, client, c.members, c.extras, c.res)
 		if err != nil {
 			o := FailCheck(fmt.Sprintf("%s: %s: %v", row, c.what, err))
 			return "", &o
@@ -142,7 +156,7 @@ func runKeepCases(ctx context.Context, client *PeerClient, row string, cases []k
 }
 
 func probeKeepDecidedByRequest(ctx context.Context, client *PeerClient) CheckOutcome {
-	target, err := keepHeldTarget(ctx, client, "keep-decided")
+	target, at, err := keepHeldTarget(ctx, client, "keep-decided")
 	if err != nil {
 		return FailCheck(err.Error())
 	}
@@ -150,15 +164,12 @@ func probeKeepDecidedByRequest(ctx context.Context, client *PeerClient) CheckOut
 	if err != nil {
 		return FailCheck(err.Error())
 	}
-	signer, err := crypto.Generate()
+	carriedAt := keepPathFor(carried)
+	sig, id, err := signFor(client.Keypair(), target.ContentHash)
 	if err != nil {
 		return FailCheck(err.Error())
 	}
-	sig, id, err := signFor(signer, target.ContentHash)
-	if err != nil {
-		return FailCheck(err.Error())
-	}
-	carriedSig, _, err := signFor(signer, carried.ContentHash)
+	carriedSig, _, err := signFor(client.Keypair(), carried.ContentHash)
 	if err != nil {
 		return FailCheck(err.Error())
 	}
@@ -168,38 +179,37 @@ func probeKeepDecidedByRequest(ctx context.Context, client *PeerClient) CheckOut
 	other, _ := crypto.Generate()
 	otherID, _ := other.IdentityEntity()
 	opd, _ := types.PeerDataFromEntity(otherID)
-	pointer := signerSlot(signer.PeerID(), target.ContentHash)
-	carriedPointer := signerSlot(signer.PeerID(), carried.ContentHash)
+	pointer := signerSlot(client.LocalPeerID(), target.ContentHash)
+	carriedPointer := signerSlot(client.LocalPeerID(), carried.ContentHash)
 	cases := []keepCase{
-		{"keep with no identity", map[string]any{"signature": keepSigData(sig)}, nil, 400, "invalid_params", []string{pointer}},
-		{"an identity whose content_hash is not signer", map[string]any{"signature": keepSigData(sig), "identity": peerMap(opd.PublicKey, opd.KeyType, nil)}, nil, 400, "signature_unverified", []string{pointer}},
-		{"an identity with a member beyond {public_key, key_type}", map[string]any{"signature": keepSigData(sig), "identity": third}, nil, 400, "signature_unverified", []string{pointer}},
-		{"a genuine signature over a target carried only in the keep request's included", map[string]any{"signature": keepSigData(carriedSig), "identity": floor},
-			map[hash.Hash]entity.Entity{carried.ContentHash: carried}, 404, "target_not_held", []string{carriedPointer}},
+		{"keep with no identity", map[string]any{"signature": keepSigData(sig)}, nil, 400, "invalid_params", []string{pointer}, keepResource(at)},
+		{"an identity whose content_hash is not signer", map[string]any{"signature": keepSigData(sig), "identity": peerMap(opd.PublicKey, opd.KeyType, nil)}, nil, 400, "signature_unverified", []string{pointer}, keepResource(at)},
+		{"an identity with a member beyond {public_key, key_type}", map[string]any{"signature": keepSigData(sig), "identity": third}, nil, 400, "signature_unverified", []string{pointer}, keepResource(at)},
+		{"a genuine signature over a target carried only in the keep request's included, at a path where nothing is bound", map[string]any{"signature": keepSigData(carriedSig), "identity": floor},
+			map[hash.Hash]entity.Entity{carried.ContentHash: carried}, 404, "target_not_held", []string{carriedPointer}, keepResource(carriedAt)},
 	}
-	before, o := runKeepCases(ctx, client, rowKeepDecidedByRequest+" (signer never met)", cases)
+	before, o := runKeepCases(ctx, client, rowKeepDecidedByRequest+" (signer's identity not stored)", cases)
 	if o != nil {
 		return *o
 	}
-	// Meet the signer: its identity is now in the peer's tree.
 	if st, code, err := putEntityAt(ctx, client, "test/c-keep/met/"+id.ContentHash.String(), id, nil); err != nil || st != 200 {
 		return FailCheck(fmt.Sprintf("%s: store the signer's identity: %d/%q (%v)", rowKeepDecidedByRequest, st, code, err))
 	}
-	after, o := runKeepCases(ctx, client, rowKeepDecidedByRequest+" (signer met)", cases)
+	after, o := runKeepCases(ctx, client, rowKeepDecidedByRequest+" (signer's identity stored)", cases)
 	if o != nil {
 		return *o
 	}
-	if st, code, err := putEntityAt(ctx, client, "test/c-keep/carried/"+carried.ContentHash.String(), carried, nil); err != nil || st != 200 {
+	if st, code, err := putEntityAt(ctx, client, carriedAt, carried, nil); err != nil || st != 200 {
 		return FailCheck(fmt.Sprintf("%s: control: store the target: %d/%q (%v)", rowKeepDecidedByRequest, st, code, err))
 	}
-	if kr, err := keepRaw(ctx, client, map[string]any{"signature": keepSigData(carriedSig), "identity": floor}, nil); err != nil || kr.status != 200 {
-		return FailCheck(fmt.Sprintf("%s: control: the same target stored first, then the same keep answered %d/%q (%v), want 200 (%s)", rowKeepDecidedByRequest, kr.status, kr.code, err, keepRefD7))
+	if kr, err := keepRaw(ctx, client, map[string]any{"signature": keepSigData(carriedSig), "identity": floor}, nil, keepResource(carriedAt)); err != nil || kr.status != 200 {
+		return FailCheck(fmt.Sprintf("%s: control: the same target bound at P first, then the same keep answered %d/%q (%v), want 200 (%s)", rowKeepDecidedByRequest, kr.status, kr.code, err, keepRefD7))
 	}
-	return PassCheck(fmt.Sprintf("never met: %s; met: %s, the same; control (target stored first): 200", before, after))
+	return PassCheck(fmt.Sprintf("identity not stored: %s; stored: %s, the same; control (target bound at P first): 200", before, after))
 }
 
 func probeKeepOrder(ctx context.Context, client *PeerClient) CheckOutcome {
-	target, err := keepHeldTarget(ctx, client, "keep-order")
+	target, at, err := keepHeldTarget(ctx, client, "keep-order")
 	if err != nil {
 		return FailCheck(err.Error())
 	}
@@ -207,11 +217,7 @@ func probeKeepOrder(ctx context.Context, client *PeerClient) CheckOutcome {
 	if err != nil {
 		return FailCheck(err.Error())
 	}
-	signer, err := crypto.Generate()
-	if err != nil {
-		return FailCheck(err.Error())
-	}
-	sig, id, err := signFor(signer, target.ContentHash)
+	sig, id, err := signFor(client.Keypair(), target.ContentHash)
 	if err != nil {
 		return FailCheck(err.Error())
 	}
@@ -231,12 +237,25 @@ func probeKeepOrder(ctx context.Context, client *PeerClient) CheckOutcome {
 	if err != nil {
 		return FailCheck(err.Error())
 	}
-	pointer := signerSlot(signer.PeerID(), target.ContentHash)
+	freshSig, freshID, err := signFor(other, target.ContentHash)
+	if err != nil {
+		return FailCheck(err.Error())
+	}
+	fpd, _ := types.PeerDataFromEntity(freshID)
+	pointer := signerSlot(client.LocalPeerID(), target.ContentHash)
+	p := keepResource(at)
+	good := map[string]any{"signature": keepSigData(sig), "identity": floor}
+	sigPath := "system/signature/" + hashHexBytes(target.ContentHash)
 	cases := []keepCase{
-		{"a relabel whose rewritten target the peer does not hold", map[string]any{"signature": relabel, "identity": floor}, nil, 400, "signature_unverified", []string{signerSlot(signer.PeerID(), unheld.ContentHash)}},
-		{"an identity with no key_type", map[string]any{"signature": keepSigData(sig), "identity": map[string]any{"public_key": pd.PublicKey}}, nil, 400, "invalid_params", []string{pointer}},
-		{"an identity that does not hash to signer, with an unsupported key_type", map[string]any{"signature": keepSigData(sig), "identity": offAndUnsupported}, nil, 400, "signature_unverified", []string{pointer}},
-		{"signer the hash of the three-member identity, which arrives as signed", map[string]any{"signature": threeSig, "identity": three}, nil, 400, "signature_unverified", []string{pointer}},
+		{"a relabel whose rewritten target is not bound at P", map[string]any{"signature": relabel, "identity": floor}, nil, 400, "signature_unverified", []string{signerSlot(client.LocalPeerID(), unheld.ContentHash)}, p},
+		{"an identity with no key_type", map[string]any{"signature": keepSigData(sig), "identity": map[string]any{"public_key": pd.PublicKey}}, nil, 400, "invalid_params", []string{pointer}, p},
+		{"an identity that does not hash to signer, with an unsupported key_type", map[string]any{"signature": keepSigData(sig), "identity": offAndUnsupported}, nil, 400, "signature_unverified", []string{pointer}, p},
+		{"signer the hash of a three-member identity, which is not the author", map[string]any{"signature": threeSig, "identity": three}, nil, 400, "invalid_params", []string{pointer}, p},
+		{"no resource", good, nil, 400, "path_required", []string{pointer}, nil},
+		{"two resource targets", good, nil, 400, "ambiguous_resource", []string{pointer}, &types.ResourceTarget{Targets: []string{at, at + "-b"}}},
+		{"a pattern resource", good, nil, 400, "malformed_resource", []string{pointer}, keepResource("test/c-keep/*")},
+		{"P under system/signature/", good, nil, 400, "invalid_params", []string{pointer}, keepResource(sigPath)},
+		{"a fresh signer's genuine signature", map[string]any{"signature": keepSigData(freshSig), "identity": peerMap(fpd.PublicKey, fpd.KeyType, nil)}, nil, 400, "invalid_params", []string{signerSlot(other.PeerID(), target.ContentHash)}, p},
 	}
 	got, o := runKeepCases(ctx, client, rowKeepOrder, cases)
 	if o != nil {
@@ -246,7 +265,7 @@ func probeKeepOrder(ctx context.Context, client *PeerClient) CheckOutcome {
 }
 
 func probeKeepKeyType(ctx context.Context, client *PeerClient) CheckOutcome {
-	target, err := keepHeldTarget(ctx, client, "keep-key-type")
+	target, at, err := keepHeldTarget(ctx, client, "keep-key-type")
 	if err != nil {
 		return FailCheck(err.Error())
 	}
@@ -265,7 +284,7 @@ func probeKeepKeyType(ctx context.Context, client *PeerClient) CheckOutcome {
 		if sd.Signer, err = peerMapHash(m); err != nil {
 			return FailCheck(err.Error())
 		}
-		cases = append(cases, keepCase{"an identity hashing to signer with key_type " + kt, map[string]any{"signature": sd, "identity": m}, nil, 400, "unsupported_key_type", nil})
+		cases = append(cases, keepCase{"an identity hashing to signer with key_type " + kt + ", which is not the author", map[string]any{"signature": sd, "identity": m}, nil, 400, "invalid_params", nil, keepResource(at)})
 	}
 	got, o := runKeepCases(ctx, client, rowKeepKeyType, cases)
 	if o != nil {
@@ -281,11 +300,7 @@ func probeKeepHeldIsVisible(ctx context.Context, client *PeerClient) CheckOutcom
 	}
 	first := "test/c-keep/held-a/" + target.ContentHash.String()
 	second := "test/c-keep/held-b/" + target.ContentHash.String()
-	signer, err := crypto.Generate()
-	if err != nil {
-		return FailCheck(err.Error())
-	}
-	sig, id, err := signFor(signer, target.ContentHash)
+	sig, id, err := signFor(client.Keypair(), target.ContentHash)
 	if err != nil {
 		return FailCheck(err.Error())
 	}
@@ -295,21 +310,24 @@ func probeKeepHeldIsVisible(ctx context.Context, client *PeerClient) CheckOutcom
 	if st, err := client.TreeRemove(ctx, first); err != nil || st != 200 {
 		return FailCheck(fmt.Sprintf("%s: delete T's binding: %d (%v)", rowKeepHeldIsVisible, st, err))
 	}
-	if kr, err := keep(ctx, client, sig, id); err != nil || kr.status != 404 || kr.code != "target_not_held" {
-		return FailCheck(fmt.Sprintf("%s: keep over T after its only binding was deleted answered %d/%q (%v), want 404 target_not_held — held is a binding or a declared retention, never content-store presence (%s)", rowKeepHeldIsVisible, kr.status, kr.code, err, keepRefD7))
+	if kr, err := keep(ctx, client, sig, id, first); err != nil || kr.status != 404 || kr.code != "target_not_held" {
+		return FailCheck(fmt.Sprintf("%s: keep over T at the path whose binding was deleted answered %d/%q (%v), want 404 target_not_held — held is a binding, never content-store presence (%s)", rowKeepHeldIsVisible, kr.status, kr.code, err, keepRefD7))
 	}
 	for _, p := range []string{first, second} {
 		if st, code, err := putEntityAt(ctx, client, p, target, nil); err != nil || st != 200 {
-			return FailCheck(fmt.Sprintf("%s: control: bind T at %s: %d/%q (%v)", rowKeepHeldIsVisible, p, st, code, err))
+			return FailCheck(fmt.Sprintf("%s: bind T at %s: %d/%q (%v)", rowKeepHeldIsVisible, p, st, code, err))
 		}
 	}
 	if st, err := client.TreeRemove(ctx, first); err != nil || st != 200 {
-		return FailCheck(fmt.Sprintf("%s: control: delete one binding: %d (%v)", rowKeepHeldIsVisible, st, err))
+		return FailCheck(fmt.Sprintf("%s: delete one binding: %d (%v)", rowKeepHeldIsVisible, st, err))
 	}
-	if kr, err := keep(ctx, client, sig, id); err != nil || kr.status != 200 {
-		return FailCheck(fmt.Sprintf("%s: control: T still bound at a second path, keep answered %d/%q (%v), want 200 (%s)", rowKeepHeldIsVisible, kr.status, kr.code, err, keepRefD7))
+	if kr, err := keep(ctx, client, sig, id, first); err != nil || kr.status != 404 || kr.code != "target_not_held" {
+		return FailCheck(fmt.Sprintf("%s: T bound at a second path, keep naming the deleted one answered %d/%q (%v), want 404 target_not_held — a remote caller's keep is answered at P alone (post-0.8.3.31-A DRAFT 1 §2.4)", rowKeepHeldIsVisible, kr.status, kr.code, err))
 	}
-	return PassCheck("T's only binding deleted: 404 target_not_held; T still bound at a second path: 200")
+	if kr, err := keep(ctx, client, sig, id, second); err != nil || kr.status != 200 {
+		return FailCheck(fmt.Sprintf("%s: control: T still bound at the second path, keep naming it answered %d/%q (%v), want 200 (%s)", rowKeepHeldIsVisible, kr.status, kr.code, err, keepRefD7))
+	}
+	return PassCheck("T's only binding deleted: 404 target_not_held at that path; T still bound at a second path: 404 at the deleted one, 200 at the bound one")
 }
 
 func probeKeepTypes(ctx context.Context, client *PeerClient) CheckOutcome {
@@ -323,7 +341,7 @@ func probeKeepTypes(ctx context.Context, client *PeerClient) CheckOutcome {
 }
 
 func probeKeepExactSet(ctx context.Context, client *PeerClient) CheckOutcome {
-	target, err := keepHeldTarget(ctx, client, "keep-exact-set")
+	target, at, err := keepHeldTarget(ctx, client, "keep-exact-set")
 	if err != nil {
 		return FailCheck(err.Error())
 	}
@@ -335,7 +353,7 @@ func probeKeepExactSet(ctx context.Context, client *PeerClient) CheckOutcome {
 	if err != nil {
 		return fixtureOutcome(rowKeepExactSet, err)
 	}
-	refused, admitted := 0, 0
+	refused := 0
 	for _, c := range cases {
 		m := peerMap(c.pub, crypto.KeyTypeStringEd25519, nil)
 		signerHash, err := peerMapHash(m)
@@ -348,30 +366,66 @@ func probeKeepExactSet(ctx context.Context, client *PeerClient) CheckOutcome {
 		}
 		pointer := signerSlot(pid, target.ContentHash)
 		sd := types.SignatureData{Target: target.ContentHash, Signer: signerHash, Signature: c.sig}
-		// Several cases share the genuine key's pointer, and the control binds
-		// it: "nothing stored" is "the pointer is as it was".
 		before, wasBound, err := treeGetHashClient(ctx, client, pointer)
 		if err != nil {
 			return FailCheck(fmt.Sprintf("%s: %s: read %s: %v", rowKeepExactSet, c.name, pointer, err))
 		}
-		kr, err := keepRaw(ctx, client, map[string]any{"signature": sd, "identity": m}, nil)
+		kr, err := keepRaw(ctx, client, map[string]any{"signature": sd, "identity": m}, nil, keepResource(at))
 		if err != nil {
 			return FailCheck(fmt.Sprintf("%s: %s: %v", rowKeepExactSet, c.name, err))
 		}
-		if c.accept {
-			if kr.status != 200 {
-				return FailCheck(fmt.Sprintf("%s: %s answered %d/%q, want 200 — §7.3's set is exact, and a verifier that refuses more is non-conformant (%s)", rowKeepExactSet, c.name, kr.status, kr.code, keepRefD7))
-			}
-			admitted++
-			continue
-		}
-		if kr.status != 400 || kr.code != "signature_unverified" {
-			return FailCheck(fmt.Sprintf("%s: %s answered %d/%q, want 400 signature_unverified — §7.3 refuses it, and a verifier that refuses fewer is non-conformant (%s)", rowKeepExactSet, c.name, kr.status, kr.code, keepRefD7))
+		if kr.status != 400 || kr.code != "invalid_params" {
+			return FailCheck(fmt.Sprintf("%s: %s, under a key that is not the caller's, answered %d/%q, want 400 invalid_params — at a remote caller's request the signer is the author (post-0.8.3.31-A DRAFT 1 §2.4)", rowKeepExactSet, c.name, kr.status, kr.code))
 		}
 		if after, bound, err := treeGetHashClient(ctx, client, pointer); err != nil || bound != wasBound || after != before {
 			return FailCheck(fmt.Sprintf("%s: the refused keep of %s changed %s (bound %v→%v, err %v) — a refusal stores nothing (%s)", rowKeepExactSet, c.name, pointer, wasBound, bound, err, keepRefD7))
 		}
 		refused++
 	}
-	return PassCheck(fmt.Sprintf("the exact set over a held target: %d refusals → 400 signature_unverified, nothing stored; %d accepts (the mixed-order A whose cofactorless equation holds, and the control) → 200", refused, admitted))
+	sig, id, err := signFor(client.Keypair(), target.ContentHash)
+	if err != nil {
+		return FailCheck(err.Error())
+	}
+	if kr, err := keep(ctx, client, sig, id, at); err != nil || kr.status != 200 {
+		return FailCheck(fmt.Sprintf("%s: control: the caller's own signature over T at P answered %d/%q (%v), want 200 (%s)", rowKeepExactSet, kr.status, kr.code, err, keepRefD7))
+	}
+	return PassCheck(fmt.Sprintf("the exact set under keys that are not the caller's: %d keeps → 400 invalid_params, nothing stored; control (the caller's own signature): 200", refused))
+}
+
+// probeKeepSelfChained is §5's X-2 requirement "fifty self-chained keeps →
+// each refused after the first": a kept signature is bound at a pointer, and
+// a pointer is never a held location for a remote caller.
+func probeKeepSelfChained(ctx context.Context, client *PeerClient) CheckOutcome {
+	target, at, err := keepHeldTarget(ctx, client, "keep-self-chained")
+	if err != nil {
+		return FailCheck(err.Error())
+	}
+	sig, id, err := signFor(client.Keypair(), target.ContentHash)
+	if err != nil {
+		return FailCheck(err.Error())
+	}
+	kr, err := keep(ctx, client, sig, id, at)
+	if err != nil || kr.status != 200 || !kr.out.Stored {
+		return FailCheck(fmt.Sprintf("%s: the first keep, over T bound at P, answered %d/%q %+v (%v), want 200 stored:true", rowKeepSelfChained, kr.status, kr.code, kr.out, err))
+	}
+	prev, prevAt := sig, kr.out.Path
+	for i := 1; i <= 50; i++ {
+		next, _, err := signFor(client.Keypair(), prev.ContentHash)
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		kr, err := keep(ctx, client, next, id, prevAt)
+		if err != nil {
+			return FailCheck(fmt.Sprintf("%s: keep %d: %v", rowKeepSelfChained, i, err))
+		}
+		if kr.status != 400 || kr.code != "invalid_params" {
+			return FailCheck(fmt.Sprintf("%s: keep %d, over the previous signature at its pointer %s, answered %d/%q %+v, want 400 invalid_params — a signature pointer is not a held location (post-0.8.3.31-A DRAFT 1 §2.3 rule 5)", rowKeepSelfChained, i, prevAt, kr.status, kr.code, kr.out))
+		}
+		ptr := signerSlot(client.LocalPeerID(), prev.ContentHash)
+		if exists, err := treeGetExistsClient(ctx, client, ptr); err != nil || exists {
+			return FailCheck(fmt.Sprintf("%s: after refused keep %d, %s is bound (err %v)", rowKeepSelfChained, i, ptr, err))
+		}
+		prev, prevAt = next, ptr
+	}
+	return PassCheck("the first keep over T at P: 200; fifty keeps each over the previous signature at its pointer: 400 invalid_params, no further pointer bound")
 }

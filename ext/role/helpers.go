@@ -38,15 +38,18 @@ func resolveGranterOrLocal(hctx *handler.HandlerContext, capData types.Capabilit
 	return capability.ResolveGranterPeerID(capData.Granter, hctx.Store, hctx.LocalPeerID)
 }
 
-// attenuatedUnderGranter is IsAttenuated with child and parent framed at the
-// parent's granter (RL2: the role-derived cap inherits the caller's frame).
-// An unresolvable granter is not attenuated.
+// attenuatedUnderGranter is IsAttenuated with the child — the synthetic
+// capability this peer would sign — read in the LOCAL frame, and the caller's
+// capability in its granter's (EXTENSION-ROLE §4.3 step 5 under proposal
+// POST-0.8.3.31-A E7, core §5.5a surface 4). Framing both at the caller's
+// granter (the reading before X-12) admitted a role wider than the assigner
+// held and refused one inside it. An unresolvable granter is not attenuated.
 func attenuatedUnderGranter(hctx *handler.HandlerContext, child, parent types.CapabilityTokenData) bool {
 	frame, err := resolveGranterOrLocal(hctx, parent)
 	if err != nil {
 		return false
 	}
-	return capability.IsAttenuated(child, parent, frame, frame, hctx.LocalPeerID)
+	return capability.IsAttenuated(child, parent, hctx.LocalPeerID, frame, hctx.LocalPeerID)
 }
 
 // nowMillis returns the current Unix time in milliseconds — the timestamp

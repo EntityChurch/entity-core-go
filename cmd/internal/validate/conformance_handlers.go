@@ -27,6 +27,7 @@ package validate
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -50,6 +51,22 @@ import (
 // inbound EXECUTE — the probe reads it to assert exactly-one reentry.
 type reentryEchoState struct {
 	hits atomic.Int32
+
+	// served is every inbound EXECUTE envelope the handler answered, as it
+	// arrived: root and `included`. A row that judges what the target SENT
+	// the servicing side (a deliver_token, CONTINUATION §3.6a) reads it here.
+	mu     sync.Mutex
+	served []entity.Envelope
+}
+
+// Served returns the inbound EXECUTE envelopes served since arming.
+func (s *reentryEchoState) Served() []entity.Envelope {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]entity.Envelope(nil), s.served...)
 }
 
 // ArmReentryEcho installs the validator-side B-role echo handler. The
@@ -113,6 +130,9 @@ func (c *PeerClient) handleReentryEcho(env entity.Envelope) bool {
 	}
 
 	st.hits.Add(1)
+	st.mu.Lock()
+	st.served = append(st.served, env)
+	st.mu.Unlock()
 
 	// Build EXECUTE_RESPONSE. Per §7a.1 the echo contract is verbatim —
 	// the result entity IS the params entity. ExecuteResponseData.Result

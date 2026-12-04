@@ -6,12 +6,11 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
-	"go.entitychurch.org/entity-core-go/core/types"
 )
 
 // PeerBinder is the real OOBBinder used by entity-peer/main.go — a small
 // adapter over store.ContentStore + store.LocationIndex that materializes
-// candidates at CandidateStoragePath and reaps the watchable-prefix
+// candidates at the path the substrate chose and reaps the watchable-prefix
 // binding per §3.0 / §3.0.1. Per §7, the content-store entity is NOT
 // removed on reap — historical chain history is retained per the
 // `candidate_history_retention` knob; operator MAY evict separately.
@@ -26,23 +25,21 @@ func NewPeerBinder(cs store.ContentStore, li store.LocationIndex) *PeerBinder {
 }
 
 // Bind implements OOBBinder.
-func (p *PeerBinder) Bind(backend string, ent entity.Entity) error {
+func (p *PeerBinder) Bind(path string, ent entity.Entity) error {
 	if _, err := p.store.Put(ent); err != nil {
 		return fmt.Errorf("peerbinder: put candidate: %w", err)
 	}
-	path := types.CandidateStoragePath(backend, ent.ContentHash)
 	if err := p.locationIndex.Set(path, ent.ContentHash); err != nil {
 		return fmt.Errorf("peerbinder: set %s: %w", path, err)
 	}
 	return nil
 }
 
-// Reap implements OOBBinder. Removes the watchable-prefix binding; the
-// stored entity is retained per §7. LocationIndex.Remove returns
-// (priorHash, existed) — we ignore both: idempotent on already-reaped.
-func (p *PeerBinder) Reap(backend string, candidateHash hash.Hash) error {
-	path := types.CandidateStoragePath(backend, candidateHash)
-	_, _ = p.locationIndex.Remove(path)
+// Reap implements OOBBinder. Removes the watchable-prefix binding only if it
+// still names `expected`; the stored entity is retained per §7. Idempotent:
+// an already-reaped or since-replaced path is not an error.
+func (p *PeerBinder) Reap(path string, expected hash.Hash) error {
+	_ = p.locationIndex.CompareAndRemove(path, expected)
 	return nil
 }
 

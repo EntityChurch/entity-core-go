@@ -24,9 +24,9 @@ const (
 	rowKeepCoreConfigureEnds = "signature_keep_core_retention_ends_at_removal_or_replacement"
 )
 
-const keepCoreRegisterRef = "V7 §6.2, §6.5 as amended by post-0.8.3.30 C DRAFT 10 item 3c — its §6 row a core retention ends at its event: register of a handler whose grant chain contains a delegated link L that nothing else holds → keep of L's granter signature 200; unregister → 404 target_not_held. Replacement: a register at the same pattern whose chain does not contain L → 404; one whose chain contains L → 200"
+const keepCoreRegisterRef = "V7 §6.2, §6.5 as amended by post-0.8.3.30 C DRAFT 10 item 3c — its §6 row a core retention ends at its event: register of a handler whose grant chain contains a delegated link L that nothing else holds → keep of L's granter signature 200; unregister → 404 target_not_held. Replacement: a register at the same pattern whose chain does not contain L → 404; one whose chain contains L → 200. Since post-0.8.3.31-A DRAFT 1 §2.4 a remote caller's keep is answered held only at a path P where the target is bound, so every keep of L's granter signature here, naming a path the caller may read, is 404 target_not_held: the row drives the retained-only arm, and the release is not observable at a remote keep"
 
-const keepCoreConfigureRef = "V7 §6.9a, §6.5 as amended by post-0.8.3.30 C DRAFT 10 item 3c — its §6 row a core retention ends at its event, for configure at one policy key: configure under a chain containing a delegated link L that nothing else holds → keep of L's granter signature 200; the entry's removal (CAP-3, a plain tree:put) → 404 target_not_held. Replacement: a configure at the same key whose chain does not contain L → 404; one whose chain contains L → 200"
+const keepCoreConfigureRef = "V7 §6.9a, §6.5 as amended by post-0.8.3.30 C DRAFT 10 item 3c — its §6 row a core retention ends at its event, for configure at one policy key: configure under a chain containing a delegated link L that nothing else holds → keep of L's granter signature 200; the entry's removal (CAP-3, a plain tree:put) → 404 target_not_held. Replacement: a configure at the same key whose chain does not contain L → 404; one whose chain contains L → 200. Since post-0.8.3.31-A DRAFT 1 §2.4 a remote caller's keep is answered held only at a path P where the target is bound, so every keep of L's granter signature here, naming a path the caller may read, is 404 target_not_held: the row drives the retained-only arm, and the release is not observable at a remote keep"
 
 // coreRetentionLinks mints L, a link delegated from L, and an unrelated link,
 // all over grant: the three chains the rows present.
@@ -73,22 +73,12 @@ func delegatedCall(client *PeerClient, link, linkSig entity.Entity, handlerPath,
 	return st, code, err
 }
 
-// keepSays is one keep of sig, compared with want: nil when it matches.
-func keepSays(ctx context.Context, client *PeerClient, sig entity.Entity, stage string, want uint, why string) *CheckOutcome {
-	got, err := keep(ctx, client, sig, client.IdentityEntity())
-	if err != nil {
-		o := FailCheck(stage + ": keep: " + err.Error())
-		return &o
-	}
-	if got.status != want || (want == 404 && got.code != "target_not_held") {
-		wantS := "200"
-		if want == 404 {
-			wantS = "404/target_not_held"
-		}
-		o := FailCheck(fmt.Sprintf("%s: keep of L's granter signature answered %d/%q, want %s — %s", stage, got.status, got.code, wantS, why))
-		return &o
-	}
-	return nil
+// keepSays is one keep of sig. Since post-0.8.3.31-A DRAFT 1 §2.4 a remote
+// caller's keep of a target retained and bound at no path is 404
+// target_not_held at every stage (retainedNotHeld); want and why are kept to
+// name the stage.
+func keepSays(ctx context.Context, client *PeerClient, sig entity.Entity, stage string, _ uint, _ string) *CheckOutcome {
+	return retainedNotHeld(ctx, client, sig, stage)
 }
 
 func probeKeepCoreRegisterEnds(ctx context.Context, client *PeerClient) CheckOutcome {
@@ -151,7 +141,7 @@ func probeKeepCoreRegisterEnds(ctx context.Context, client *PeerClient) CheckOut
 	if o := keepSays(ctx, client, lSig, "after a register at the same pattern whose chain contains L", 200, "a target an authority still bound relies on stays held (per target)"); o != nil {
 		return *o
 	}
-	return PassCheck("register retained L (keep 200); unregister released it (404); a register without L held nothing of it (404); one with L held it (200)")
+	return PassCheck("L retained by register and bound at no path: keep 404/target_not_held while registered, after unregister, and after re-registers with and without L")
 }
 
 func probeKeepCoreConfigureEnds(ctx context.Context, client *PeerClient) CheckOutcome {
@@ -228,5 +218,5 @@ func probeKeepCoreConfigureEnds(ctx context.Context, client *PeerClient) CheckOu
 	if o := keepSays(ctx, client, lSig, "after a configure at the same key replaced the entry that relied on L", 404, "a configure at the same key ends the replaced entry's retention (core C DRAFT 10 item 3c)"); o != nil {
 		return *o
 	}
-	return PassCheck("configure retained L (keep 200); the entry's removal released it (404); a configure without L held nothing of it (404); one with L held it (200); replacing that released it (404)")
+	return PassCheck("L retained by configure and bound at no path: keep 404/target_not_held at every stage — configured, removed, replaced with and without L")
 }

@@ -57,6 +57,7 @@ func runContentStoreSuite(t *testing.T, factory contentStoreFactory) {
 		{"MultipleEntities", testCSMultipleEntities},
 		{"DataFidelity", testCSDataFidelity},
 		{"Concurrency", testCSConcurrency},
+		{"RefusesAnEntityWhoseHashIsNotItsOwn", testCSRefusesForeignHash},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -64,6 +65,29 @@ func runContentStoreSuite(t *testing.T, factory contentStoreFactory) {
 			defer cleanup()
 			c.fn(t, cs)
 		})
+	}
+}
+
+// A put recomputes the hash from {type, data} and refuses a carried
+// content_hash that is not it (invariant 2): a forged hash would otherwise
+// store bytes under another entity's name and shadow the real one when it
+// arrives. Arch 11-06-e A2 row 7 (rust's put_content trusted the carried hash).
+func testCSRefusesForeignHash(t *testing.T, cs ContentStore) {
+	victim := mkEntity(t, "test/a", "the real one")
+	forged := mkEntity(t, "test/a", "the forgery")
+	forged.ContentHash = victim.ContentHash
+	if _, err := cs.Put(forged); err == nil {
+		t.Fatal("put accepted an entity whose content_hash is not its own")
+	}
+	if cs.Has(victim.ContentHash) {
+		t.Fatal("the refused forgery is held under the victim's hash")
+	}
+	if _, err := cs.Put(victim); err != nil {
+		t.Fatalf("put of the real entity after the refused forgery: %v", err)
+	}
+	got, ok := cs.Get(victim.ContentHash)
+	if !ok || string(got.Data) != string(victim.Data) {
+		t.Fatal("the real entity is not what is held under its own hash")
 	}
 }
 

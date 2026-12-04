@@ -60,7 +60,7 @@ const (
 // inline (Mechanism A — bytes-on-wire ARE entity-encoded, hash-verified
 // directly, NO BRIDGE-HTTP involvement).
 //
-// Profile entities live at system/peer/transport/{peer_id}/{profile-id};
+// Profile entities live at system/peer/transport/{peer_id_hex}/{profile-id};
 // a peer MAY publish multiple http-poll profiles (e.g., primary + cdn-mirror).
 //
 // The Endpoint block matches the shared TransportEndpoint shape — same four
@@ -122,7 +122,7 @@ type TransportEndpointURL struct {
 // discoverable per the published-tree pattern + closes EXTENSION-NETWORK
 // §6.5's TCP-omission gap.
 //
-// Lives at system/peer/transport/{peer_id}/{profile-id}.
+// Lives at system/peer/transport/{peer_id_hex}/{profile-id}.
 type TCPProfileData struct {
 	PeerID        string               `cbor:"peer_id"`
 	TransportType string               `cbor:"transport_type"` // always "tcp"
@@ -158,7 +158,7 @@ func (d TCPProfileData) ToEntity() (entity.Entity, error) {
 // no path is reserved spec-side. supported_ops is [OpExecute] for the
 // live transport per the D-13 split.
 //
-// Lives at system/peer/transport/{peer_id}/{profile-id}.
+// Lives at system/peer/transport/{peer_id_hex}/{profile-id}.
 type HTTPProfileData struct {
 	PeerID        string               `cbor:"peer_id"`
 	TransportType string               `cbor:"transport_type"` // always "http"
@@ -202,7 +202,7 @@ func HTTPProfileDataFromEntity(e entity.Entity) (HTTPProfileData, error) {
 // length-prefixed binary WS messages — one V7 §1.6 length-prefixed ECF
 // envelope per binary message (§6.5.2c L864 blessing).
 //
-// Lives at system/peer/transport/{peer_id}/{profile-id}.
+// Lives at system/peer/transport/{peer_id_hex}/{profile-id}.
 type WebSocketProfileData struct {
 	PeerID        string               `cbor:"peer_id"`
 	TransportType string               `cbor:"transport_type"` // always "websocket"

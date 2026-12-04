@@ -1041,6 +1041,8 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 	// extract_peer / MatchesPeerScope tests). Not omitted silently — recorded
 	// here and reported.
 
+	runAuthzMintFrame(ctx, client, r)
+
 	return r.Results()
 }
 

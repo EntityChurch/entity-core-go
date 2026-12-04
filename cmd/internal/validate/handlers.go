@@ -272,6 +272,9 @@ func runHandlers(ctx context.Context, client *PeerClient) []CheckResult {
 	// `system/*` registration whatever else it implements.
 	runCoreRegisterNegativeHalf(ctx, client, r)
 
+	// §6.2's register cardinality, in a core category (register_cardinality.go).
+	addRegisterCardinalityRows(r, ctx, client)
+
 	return r.Results()
 }
 

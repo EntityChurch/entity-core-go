@@ -15,12 +15,12 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/discovery"
 
@@ -76,7 +76,7 @@ func announceInterfaces() []net.Interface {
 //
 // This decouples the mDNS backend from EXTENSION-NETWORK directly:
 // entity-peer/main.go wires a resolver that reads the peer's
-// `system/peer/transport/{peer}/{profile-id}` bindings. Tests pass a
+// `system/peer/transport/{peer_id_hex}/{profile-id}` bindings. Tests pass a
 // minimal in-memory resolver.
 type ProfileResolver func(profileRef string) (port int, protos []string, err error)
 
@@ -97,17 +97,12 @@ type Backend struct {
 	// (§3.0). Backends can block this long on a one-shot Browse.
 	scanTimeout time.Duration
 
-	// Observed candidates — populated by Browse during Scan AND by the
-	// persistent watcher (§3.0 reactive-default streaming). Map key =
-	// candidate.content_hash. NOTE: currently used only by Scan's snapshot
-	// path; the watcher pipes straight through observeCb (the substrate
-	// binder is the authoritative live surface), so this map is not the
-	// watcher's state.
-	observed map[hash.Hash]types.CandidateData
-
-	// Observe / reap callbacks wired by the substrate.
-	observeCb func(types.CandidateData)
-	reapCb    func(hash.Hash)
+	// Observe / reap callbacks wired by the substrate. Every observation
+	// carries the DNS-SD service instance name as its Key, so the substrate
+	// treats re-observations of one service as one candidate (§3.0.1); reap
+	// takes the same key.
+	observeCb func(discovery.Observation)
+	reapCb    func(string)
 
 	// Persistent watcher (§3.0). Started on first SetObserveCallback with a
 	// non-nil observe hook; re-browses on a fixed cadence (watchInterval),
@@ -120,18 +115,16 @@ type Backend struct {
 	// within a single Browse (client.go: `if _, ok := sentEntries[k]; ok {
 	// continue }`) — a present-and-not-departing peer is emitted exactly
 	// ONCE and never again for that Browse's lifetime. A single long-lived
-	// browse therefore provides no liveness refresh, which breaks any
-	// age-based reap on the consumer side: `CandidateData.ObservedAt` is in
-	// the candidate's content hash, so a consumer that reaps stale
-	// candidates by ObservedAt age depends on periodic RE-observation to
-	// keep a live peer's timestamp fresh. Re-browsing each watchInterval
-	// supplies that heartbeat (and surfaces new arrivals within one cycle).
+	// browse therefore provides no liveness refresh, which breaks the
+	// substrate's §3.0.1 rule-2 age reap: `last_seen` is refreshed only by a
+	// re-observation. Re-browsing each watchInterval supplies that heartbeat
+	// (and surfaces new arrivals within one cycle). A re-observation of an
+	// unchanged service is a `last_seen` refresh in the substrate, not a new
+	// candidate — it binds nothing new.
 	//
-	// CONSUMER CONSTRAINT: watchInterval MUST be shorter than the consumer's
-	// candidate-max-age, or a live peer's ObservedAt ages past the cutoff
-	// between refreshes and is false-reaped. Set WithWatchInterval to fit
-	// your reap policy before relying on the watcher to replace a manual
-	// re-scan loop.
+	// CONSUMER CONSTRAINT: watchInterval MUST be shorter than the substrate's
+	// grace window (2 × record TTL, or discovery.DefaultGraceWindow), or a
+	// live peer is false-reaped between refreshes.
 	//
 	// REAP LIMITATION (unchanged): active DEPARTURE reaping is still not
 	// provided. grandcat drops TTL==0 goodbye records (client.go: `if
@@ -179,7 +172,6 @@ func New(localPeerID string, resolver ProfileResolver, opts ...Option) *Backend 
 		localPeerID:   localPeerID,
 		resolver:      resolver,
 		announced:     make(map[string]*zeroconf.Server),
-		observed:      make(map[hash.Hash]types.CandidateData),
 		scanTimeout:   1 * time.Second,
 		watchInterval: 30 * time.Second,
 	}
@@ -200,7 +192,7 @@ func (b *Backend) Kind() string { return BackendKind }
 // keeps live peers' ObservedAt fresh for age-based reap — without
 // re-invoking :scan. Idempotent — a re-registration re-points the
 // callbacks but does not start a second watcher. Stop it with Close().
-func (b *Backend) SetObserveCallback(observe func(types.CandidateData), reap func(hash.Hash)) {
+func (b *Backend) SetObserveCallback(observe func(discovery.Observation), reap func(string)) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.observeCb = observe
@@ -289,7 +281,7 @@ func (b *Backend) browseCycle(parent context.Context) {
 			if e == nil {
 				continue
 			}
-			observeCb(candidateFromServiceEntry(e))
+			observeCb(observationFromServiceEntry(e))
 		case <-ctx.Done():
 			return
 		}
@@ -419,7 +411,7 @@ func (b *Backend) AnnounceStop(ctx context.Context, profileRef string) error {
 // (started at SetObserveCallback), so live updates no longer require a
 // consumer-side :scan loop. Departures are still not reaped (grandcat
 // drops TTL==0 goodbyes — see the watcher note on the Backend struct).
-func (b *Backend) Scan(ctx context.Context, filter map[string]cbor.RawMessage) ([]types.CandidateData, error) {
+func (b *Backend) Scan(ctx context.Context, filter map[string]cbor.RawMessage) ([]discovery.Observation, error) {
 	b.mu.Lock()
 	timeout := b.scanTimeout
 	observeCb := b.observeCb
@@ -446,7 +438,7 @@ func (b *Backend) Scan(ctx context.Context, filter map[string]cbor.RawMessage) (
 	}
 
 	// Collect until context fires.
-	var collected []types.CandidateData
+	var collected []discovery.Observation
 	for {
 		select {
 		case e, ok := <-entriesCh:
@@ -456,17 +448,37 @@ func (b *Backend) Scan(ctx context.Context, filter map[string]cbor.RawMessage) (
 			if e == nil {
 				continue
 			}
-			cd := candidateFromServiceEntry(e)
-			collected = append(collected, cd)
+			obs := observationFromServiceEntry(e)
+			collected = append(collected, obs)
 			// Also pipe through the observe callback so the watchable
 			// prefix surface reflects this arrival immediately. The
-			// substrate's binder is idempotent on equal content_hash.
+			// substrate treats a same-key observation as a refresh.
 			if observeCb != nil {
-				observeCb(cd)
+				observeCb(obs)
 			}
 		case <-browseCtx.Done():
 			return collected, nil
 		}
+	}
+}
+
+// observationFromServiceEntry is one sighting of a DNS-SD service instance.
+// The Key is the full service instance name (RFC 6763 §4.1,
+// `<Instance>.<Service>.<Domain>`) — unique on the link (RFC 6762 §9), and
+// the unit an mDNS goodbye names, so it is what §3.0.1 rule 1's "the
+// corresponding candidate" is keyed by. Not the peer_id_hint TXT key: that is
+// an unverified claim, and one peer legitimately announces one instance per
+// transport profile, each a distinct endpoint. TTL is the record lifetime the
+// resolver last saw for the instance (§3.0.1 rule 2's `last_TTL`).
+func observationFromServiceEntry(e *zeroconf.ServiceEntry) discovery.Observation {
+	key := e.ServiceInstanceName()
+	if key == "" {
+		key = e.Instance + "." + ServiceTypeLabel + "." + ServiceDomain
+	}
+	return discovery.Observation{
+		Key:       key,
+		TTL:       time.Duration(e.TTL) * time.Second,
+		Candidate: candidateFromServiceEntry(e),
 	}
 }
 
@@ -509,6 +521,11 @@ func endpointHintFromEntry(e *zeroconf.ServiceEntry) cbor.RawMessage {
 	for _, ip := range e.AddrIPv6 {
 		hint.IPv6 = append(hint.IPv6, ip.String())
 	}
+	// Address order is whatever order the A/AAAA records arrived in. Sorted,
+	// a re-observation of an unchanged service yields a byte-identical hint,
+	// so the substrate reads it as a `last_seen` refresh, not a change.
+	sort.Strings(hint.IPv4)
+	sort.Strings(hint.IPv6)
 	raw, err := cbor.Marshal(hint)
 	if err != nil {
 		return nil
@@ -572,7 +589,7 @@ func mdnsInstanceName(peerID, profileRef string) string {
 // staticResolver is a test-only ProfileResolver convenience that maps a
 // fixed table of profileRef→(port, protos). Exposed for tests + simple
 // configurations; production wiring uses the entity-peer adapter that
-// reads system/peer/transport/{peer}/{profile-id}.
+// reads system/peer/transport/{peer_id_hex}/{profile-id}.
 type staticResolver map[string]struct {
 	Port   int
 	Protos []string

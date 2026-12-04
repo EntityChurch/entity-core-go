@@ -45,13 +45,11 @@ func writeTrackingConfig(t *testing.T, cs store.ContentStore, li store.LocationI
 	li.Set(trackingConfigPrefix+name, ent.ContentHash)
 }
 
-func rootPathFor(prefix string) string {
-	// Mirrors RootTracker.rebuild.
-	p := prefix
-	for len(p) > 0 && p[len(p)-1] == '/' {
-		p = p[:len(p)-1]
-	}
-	return rootStoragePrefix + p
+// rootPathFor is the tracker's own key (RootStoragePath), not a mirror of it:
+// the mirror this replaced reproduced the as-written key, so the H-5
+// collision could not show here.
+func rootPathFor(prefix string, pid crypto.PeerID) string {
+	return RootStoragePath(prefix, string(pid))
 }
 
 func TestRootTracker_BuildsOnConfigCreation(t *testing.T) {
@@ -67,7 +65,7 @@ func TestRootTracker_BuildsOnConfigCreation(t *testing.T) {
 
 	// The config write path is what triggers tracker.handleConfigChange, which
 	// rebuilds. After the sync hook returns, the tracked root should exist.
-	got, ok := li.Get(rootPathFor("project/"))
+	got, ok := li.Get(rootPathFor("project/", pid))
 	if !ok {
 		t.Fatal("tracked root should be set after enabling config")
 	}
@@ -91,13 +89,13 @@ func TestRootTracker_UpdatesOnWritesUnderPrefix(t *testing.T) {
 	_, cs, li, pid := trackerSetup(t)
 	writeTrackingConfig(t, cs, li, "project", "project/", true)
 
-	first, _ := li.Get(rootPathFor("project/"))
+	first, _ := li.Get(rootPathFor("project/", pid))
 
 	e := makeEntity(t, "test/b", "v1")
 	cs.Put(e)
 	li.Set("project/src/x.go", e.ContentHash)
 
-	second, ok := li.Get(rootPathFor("project/"))
+	second, ok := li.Get(rootPathFor("project/", pid))
 	if !ok {
 		t.Fatal("tracked root missing after write")
 	}
@@ -115,15 +113,15 @@ func TestRootTracker_UpdatesOnWritesUnderPrefix(t *testing.T) {
 }
 
 func TestRootTracker_IgnoresWritesOutsidePrefix(t *testing.T) {
-	_, cs, li, _ := trackerSetup(t)
+	_, cs, li, pid := trackerSetup(t)
 	writeTrackingConfig(t, cs, li, "project", "project/", true)
-	before, _ := li.Get(rootPathFor("project/"))
+	before, _ := li.Get(rootPathFor("project/", pid))
 
 	e := makeEntity(t, "test/b", "v1")
 	cs.Put(e)
 	li.Set("other/stuff.txt", e.ContentHash)
 
-	after, _ := li.Get(rootPathFor("project/"))
+	after, _ := li.Get(rootPathFor("project/", pid))
 	if before != after {
 		t.Fatalf("tracked root changed for unrelated write: %s → %s",
 			before.String(), after.String())
@@ -278,16 +276,16 @@ func TestRootTracker_CurrentRootReflectsPendingAsyncApply(t *testing.T) {
 }
 
 func TestRootTracker_DisableClearsRoot(t *testing.T) {
-	_, cs, li, _ := trackerSetup(t)
+	_, cs, li, pid := trackerSetup(t)
 	writeTrackingConfig(t, cs, li, "project", "project/", true)
 
-	if _, ok := li.Get(rootPathFor("project/")); !ok {
+	if _, ok := li.Get(rootPathFor("project/", pid)); !ok {
 		t.Fatal("precondition: tracked root must exist")
 	}
 
 	writeTrackingConfig(t, cs, li, "project", "project/", false)
 
-	if _, ok := li.Get(rootPathFor("project/")); ok {
+	if _, ok := li.Get(rootPathFor("project/", pid)); ok {
 		t.Fatal("tracked root must be cleared when config disabled")
 	}
 }

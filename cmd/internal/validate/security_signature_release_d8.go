@@ -17,7 +17,7 @@ import (
 // never-releasing peer fails.
 const rowKeepReleasedAtItsEnd = "signature_keep_released_at_its_end_event"
 
-const keepReleaseRef = "companion DRAFT 8 items 6, 20 with core C DRAFT 8 item 3c — a COMPUTE install presenting a delegated link L, carried once with nothing stored beforehand; keep of L's granter signature → 200 (the installation retains L); then §3.4 uninstall; keep of the same signature → 404 target_not_held (the retention ended with the installation). A peer that does not host system/compute passes as not declared"
+const keepReleaseRef = "companion DRAFT 8 items 6, 20 with core C DRAFT 8 item 3c — a COMPUTE install presenting a delegated link L, carried once with nothing stored beforehand; keep of L's granter signature → 200 (the installation retains L); then §3.4 uninstall; keep of the same signature → 404 target_not_held (the retention ended with the installation). A peer that does not host system/compute passes as not declared. Since post-0.8.3.31-A DRAFT 1 §2.4 a remote caller's keep is answered held only at a path P where the target is bound, so every keep of L's granter signature here, naming a path the caller may read, is 404 target_not_held: the row drives the retained-only arm, and the release is not observable at a remote keep"
 
 // Companion DRAFT 9 item 6 and §4 "a retention ends at its event", its two
 // further arms. The event is that the authority is no longer bound, however
@@ -28,9 +28,9 @@ const rowKeepReleasedWhenUnbound = "signature_keep_released_when_its_binding_is_
 
 const rowKeepReleasedWhenReplaced = "signature_keep_released_when_its_authority_is_replaced"
 
-const keepReleaseUnboundRef = "V7 §6.2 as amended by post-0.8.3.30 C DRAFT 8 item 3c, with companion DRAFT 9 items 6, 20 — its row a retention ends at its event: a COMPUTE install presenting a delegated link L that nothing else holds; keep of L's granter signature → 200; the installation's binding at its subgraph_path removed by a plain tree:put; keep of the same signature → 404 target_not_held (the binding, not the operation, ends the retention). A peer that does not host system/compute passes as not declared"
+const keepReleaseUnboundRef = "V7 §6.2 as amended by post-0.8.3.30 C DRAFT 8 item 3c, with companion DRAFT 9 items 6, 20 — its row a retention ends at its event: a COMPUTE install presenting a delegated link L that nothing else holds; keep of L's granter signature → 200; the installation's binding at its subgraph_path removed by a plain tree:put; keep of the same signature → 404 target_not_held (the binding, not the operation, ends the retention). A peer that does not host system/compute passes as not declared. Since post-0.8.3.31-A DRAFT 1 §2.4 a remote caller's keep is answered held only at a path P where the target is bound, so every keep of L's granter signature here, naming a path the caller may read, is 404 target_not_held: the row drives the retained-only arm, and the release is not observable at a remote keep"
 
-const keepReleaseReplacedRef = "V7 §6.2 as amended by post-0.8.3.30 C DRAFT 8 item 3c, with companion DRAFT 9 items 6, 20 — its row a retention ends at its event: a COMPUTE install presenting a delegated link L; keep of L's granter signature → 200; a re-install at the same path whose chain contains L (a link delegated from L) → keep 200; a re-install at the same path whose chain does not contain L → keep 404 target_not_held (a replacement ends the replaced authority's retention). A peer that does not host system/compute passes as not declared"
+const keepReleaseReplacedRef = "V7 §6.2 as amended by post-0.8.3.30 C DRAFT 8 item 3c, with companion DRAFT 9 items 6, 20 — its row a retention ends at its event: a COMPUTE install presenting a delegated link L; keep of L's granter signature → 200; a re-install at the same path whose chain contains L (a link delegated from L) → keep 200; a re-install at the same path whose chain does not contain L → keep 404 target_not_held (a replacement ends the replaced authority's retention). A peer that does not host system/compute passes as not declared. Since post-0.8.3.31-A DRAFT 1 §2.4 a remote caller's keep is answered held only at a path P where the target is bound, so every keep of L's granter signature here, naming a path the caller may read, is 404 target_not_held: the row drives the retained-only arm, and the release is not observable at a remote keep"
 
 // Companion DRAFT 10 item 6 and §4 "a retention ends at its event", its
 // rebinding arm: a retention is decided per target, so a rebinding that
@@ -40,7 +40,35 @@ const keepReleaseReplacedRef = "V7 §6.2 as amended by post-0.8.3.30 C DRAFT 8 i
 // entity's hash releases L here; the replacement arm is its control.
 const rowKeepHeldWhenRebound = "signature_keep_held_when_its_authority_is_rebound"
 
-const keepHeldReboundRef = "V7 §6.2 as amended by post-0.8.3.30 C DRAFT 8 item 3c, with companion DRAFT 10 item 6 — its row a rebinding that keeps its chain: a COMPUTE install presenting a delegated link L; keep of L's granter signature → 200; the installation rebound at its subgraph_path by a plain tree:put as a frozen subgraph, its grant and expression unchanged; keep of the same signature → 200 (a target stays held while an authority the extension still binds relies on it). A peer that does not host system/compute passes as not declared"
+const keepHeldReboundRef = "V7 §6.2 as amended by post-0.8.3.30 C DRAFT 8 item 3c, with companion DRAFT 10 item 6 — its row a rebinding that keeps its chain: a COMPUTE install presenting a delegated link L; keep of L's granter signature → 200; the installation rebound at its subgraph_path by a plain tree:put as a frozen subgraph, its grant and expression unchanged; keep of the same signature → 200 (a target stays held while an authority the extension still binds relies on it). A peer that does not host system/compute passes as not declared. Since post-0.8.3.31-A DRAFT 1 §2.4 a remote caller's keep is answered held only at a path P where the target is bound, so every keep of L's granter signature here, naming a path the caller may read, is 404 target_not_held: the row drives the retained-only arm, and the release is not observable at a remote keep"
+
+// retainedNotHeld is the keep these rows send since post-0.8.3.31-A DRAFT 1
+// §2.4 (X-2): a remote caller's keep is answered held only when the target is
+// bound at the path P it names, and a target held only as a declared
+// retention is not held for it. L is bound at no path, so keep of L's
+// granter signature, naming a path the caller may read, is 404
+// target_not_held whether or not the authority still retains L. The release
+// these rows were written to measure is no longer observable at a remote
+// keep; it is pinned in process (core/handler bound_retention_test.go, and
+// the register and configure retention tests in ext/handlers and
+// ext/capability).
+func retainedNotHeld(ctx context.Context, client *PeerClient, sig entity.Entity, stage string) *CheckOutcome {
+	sd, err := types.SignatureDataFromEntity(sig)
+	if err != nil {
+		o := FailCheck(stage + ": " + err.Error())
+		return &o
+	}
+	got, err := keep(ctx, client, sig, client.IdentityEntity(), "test/c-keep/retained/"+sd.Target.String())
+	if err != nil {
+		o := FailCheck(stage + ": keep: " + err.Error())
+		return &o
+	}
+	if got.status != 404 || got.code != "target_not_held" {
+		o := FailCheck(fmt.Sprintf("%s: keep of L's granter signature, L retained and bound at no path, answered %d/%q, want 404/target_not_held — a retention does not hold a target for a remote caller (post-0.8.3.31-A DRAFT 1 §2.3 rule 3)", stage, got.status, got.code))
+		return &o
+	}
+	return nil
+}
 
 // releaseInstall is one compute:install under a delegated capability leaf,
 // with extras carried beside it: the answer, and the subgraph_path on 200.
@@ -112,24 +140,16 @@ func probeKeepReleasedWhenUnbound(ctx context.Context, client *PeerClient) Check
 	if st != 200 {
 		return FailCheck(fmt.Sprintf("install under the delegated link answered %d/%q, want 200 — the release below is unattributable", st, code))
 	}
-	held, err := keep(ctx, client, linkSig, client.IdentityEntity())
-	if err != nil {
-		return FailCheck("keep while installed: " + err.Error())
-	}
-	if held.status != 200 {
-		return FailCheck(fmt.Sprintf("while the installation stands, keep of the link's granter signature answered %d/%q, want 200: the installation does not retain its chain, so the release below measures nothing", held.status, held.code))
+	if o := retainedNotHeld(ctx, client, linkSig, "keep while installed"); o != nil {
+		return *o
 	}
 	if rst, err := client.TreeRemove(ctx, subgraphPath); err != nil || rst != 200 {
 		return FailCheck(fmt.Sprintf("remove the installation's binding at %s by a plain tree:put: %d (%v), want 200 — the row needs a connection grant that writes there", subgraphPath, rst, err))
 	}
-	after, err := keep(ctx, client, linkSig, client.IdentityEntity())
-	if err != nil {
-		return FailCheck("keep after the removal: " + err.Error())
+	if o := retainedNotHeld(ctx, client, linkSig, "keep after the removal"); o != nil {
+		return *o
 	}
-	if after.status != 404 || after.code != "target_not_held" {
-		return FailCheck(fmt.Sprintf("after the installation's binding was removed by a plain tree:put, keep of the link's granter signature answered %d/%q, want 404/target_not_held: the retention outlived the binding of the authority it serves (companion DRAFT 9 item 6: the binding, not the operation, ends it)", after.status, after.code))
-	}
-	return PassCheck("the installation retained its link (keep 200); a plain tree:put removing its binding released it (keep 404/target_not_held)")
+	return PassCheck("L retained by the installation and bound at no path: keep 404/target_not_held while installed and after a plain tree:put removed the binding")
 }
 
 // probeKeepReleasedWhenReplaced: a re-install at the same path whose chain
@@ -149,12 +169,8 @@ func probeKeepReleasedWhenReplaced(ctx context.Context, client *PeerClient) Chec
 	if st != 200 {
 		return FailCheck(fmt.Sprintf("install under L answered %d/%q, want 200 — the release below is unattributable", st, code))
 	}
-	held, err := keep(ctx, client, linkSig, client.IdentityEntity())
-	if err != nil {
-		return FailCheck("keep while installed under L: " + err.Error())
-	}
-	if held.status != 200 {
-		return FailCheck(fmt.Sprintf("while the installation under L stands, keep of L's granter signature answered %d/%q, want 200: the installation does not retain its chain, so the release below measures nothing", held.status, held.code))
+	if o := retainedNotHeld(ctx, client, linkSig, "keep while installed under L"); o != nil {
+		return *o
 	}
 
 	// A re-install whose chain contains L: a link delegated from L.
@@ -178,12 +194,8 @@ func probeKeepReleasedWhenReplaced(ctx context.Context, client *PeerClient) Chec
 	if again != first {
 		return FailCheck(fmt.Sprintf("the re-install bound %s, not the first installation's %s: the replacement this row drives did not happen", again, first))
 	}
-	kept, err := keep(ctx, client, linkSig, identity)
-	if err != nil {
-		return FailCheck("keep after the re-install that keeps L: " + err.Error())
-	}
-	if kept.status != 200 {
-		return FailCheck(fmt.Sprintf("after a re-install whose chain contains L, keep of L's granter signature answered %d/%q, want 200: a link the replacing authority also retains must stay held (companion DRAFT 9 item 6)", kept.status, kept.code))
+	if o := retainedNotHeld(ctx, client, linkSig, "keep after the re-install that keeps L"); o != nil {
+		return *o
 	}
 
 	// A re-install whose chain does not contain L.
@@ -198,14 +210,10 @@ func probeKeepReleasedWhenReplaced(ctx context.Context, client *PeerClient) Chec
 	if third != first {
 		return FailCheck(fmt.Sprintf("the re-install bound %s, not the first installation's %s: the replacement this row drives did not happen", third, first))
 	}
-	after, err := keep(ctx, client, linkSig, identity)
-	if err != nil {
-		return FailCheck("keep after the re-install that drops L: " + err.Error())
+	if o := retainedNotHeld(ctx, client, linkSig, "keep after the re-install that drops L"); o != nil {
+		return *o
 	}
-	if after.status != 404 || after.code != "target_not_held" {
-		return FailCheck(fmt.Sprintf("after a re-install whose chain does not contain L, keep of L's granter signature answered %d/%q, want 404/target_not_held: the replaced installation's retention outlived its binding (companion DRAFT 9 item 6: a replacement ends it)", after.status, after.code))
-	}
-	return PassCheck("a re-install whose chain contains L kept it (keep 200); one whose chain drops L released it (keep 404/target_not_held)")
+	return PassCheck("L retained and bound at no path: keep 404/target_not_held while installed, after a re-install that keeps L, and after one that drops it")
 }
 
 // probeKeepReleasedAtItsEnd presents a self-delegated link L (granter the
@@ -256,12 +264,8 @@ func probeKeepReleasedAtItsEnd(ctx context.Context, client *PeerClient) CheckOut
 		return FailCheck("decode the install result's subgraph_path")
 	}
 
-	held, err := keep(ctx, client, linkSig, client.IdentityEntity())
-	if err != nil {
-		return FailCheck("keep while installed: " + err.Error())
-	}
-	if held.status != 200 {
-		return FailCheck(fmt.Sprintf("while the installation stands, keep of the link's granter signature answered %d/%q, want 200: the installation does not retain its chain (companion item 20), so the release below measures nothing", held.status, held.code))
+	if o := retainedNotHeld(ctx, client, linkSig, "keep while installed"); o != nil {
+		return *o
 	}
 
 	emptyParams, err := buildAnyParams(map[string]interface{}{})
@@ -277,14 +281,10 @@ func probeKeepReleasedAtItsEnd(ctx context.Context, client *PeerClient) CheckOut
 		return FailCheck(fmt.Sprintf("uninstall of %s answered %d/%q (%v), want 200", installed.SubgraphPath, ust, ucode, err))
 	}
 
-	after, err := keep(ctx, client, linkSig, client.IdentityEntity())
-	if err != nil {
-		return FailCheck("keep after the uninstall: " + err.Error())
+	if o := retainedNotHeld(ctx, client, linkSig, "keep after the uninstall"); o != nil {
+		return *o
 	}
-	if after.status != 404 || after.code != "target_not_held" {
-		return FailCheck(fmt.Sprintf("after §3.4 uninstall, keep of the link's granter signature answered %d/%q, want 404/target_not_held: the installation's retention of its chain outlived it (companion DRAFT 8 items 6, 20: a retention ends at its named event)", after.status, after.code))
-	}
-	return PassCheck("the installation retained its link (keep 200), and §3.4 uninstall released it (keep 404/target_not_held)")
+	return PassCheck("L retained by the installation and bound at no path: keep 404/target_not_held while installed and after §3.4 uninstall")
 }
 
 // probeKeepHeldWhenRebound: the installation rebound with only its state
@@ -304,12 +304,8 @@ func probeKeepHeldWhenRebound(ctx context.Context, client *PeerClient) CheckOutc
 	if st != 200 {
 		return FailCheck(fmt.Sprintf("install under L answered %d/%q, want 200 — the row below is unattributable", st, code))
 	}
-	held, err := keep(ctx, client, linkSig, client.IdentityEntity())
-	if err != nil {
-		return FailCheck("keep while installed: " + err.Error())
-	}
-	if held.status != 200 {
-		return FailCheck(fmt.Sprintf("while the installation stands, keep of L's granter signature answered %d/%q, want 200: the installation does not retain its chain, so the rebinding below measures nothing", held.status, held.code))
+	if o := retainedNotHeld(ctx, client, linkSig, "keep while installed"); o != nil {
+		return *o
 	}
 	bound, _, err := client.TreeGet(ctx, subgraphPath)
 	if err != nil {
@@ -330,12 +326,8 @@ func probeKeepHeldWhenRebound(ctx context.Context, client *PeerClient) CheckOutc
 	if pst, pcode, err := putEntityAt(ctx, client, subgraphPath, frozen, nil); err != nil || pst != 200 {
 		return FailCheck(fmt.Sprintf("rebind the installation at %s as frozen by a plain tree:put: %d/%q (%v), want 200 — the row needs a connection grant that writes there", subgraphPath, pst, pcode, err))
 	}
-	after, err := keep(ctx, client, linkSig, client.IdentityEntity())
-	if err != nil {
-		return FailCheck("keep after the rebinding: " + err.Error())
+	if o := retainedNotHeld(ctx, client, linkSig, "keep after the rebinding"); o != nil {
+		return *o
 	}
-	if after.status != 200 {
-		return FailCheck(fmt.Sprintf("after the installation was rebound frozen, its grant and expression unchanged, keep of L's granter signature answered %d/%q, want 200: a rebinding that keeps its chain released it (companion DRAFT 10 item 6: a target stays held while an authority still bound relies on it)", after.status, after.code))
-	}
-	return PassCheck("the installation retained L (keep 200); rebound frozen by a plain tree:put, it still holds L (keep 200)")
+	return PassCheck("L retained and bound at no path: keep 404/target_not_held while installed and after the installation was rebound frozen")
 }

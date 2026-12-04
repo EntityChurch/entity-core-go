@@ -46,6 +46,7 @@ const (
 	// One peer: a create, not a contact's verdict.
 	rowID17RotationTier  = "identity_d17_an_event_of_a_rotation_binds_at_its_certs_tier"
 	rowID17CarriedCreate = "identity_d17_a_recovery_created_with_its_signature_carried_is_200"
+	rowID17PutKeeps      = "identity_d17_a_put_keeps_its_carried_entitled_signatures"
 	// Two peers: what one merge binds.
 	rowID17OneMerge = "identity_d17_two_peer_one_merge_is_judged_after_its_last_binding"
 	// Companion DRAFT 18 §0 / §4, and the repair set's §7.2 and §7.4.
@@ -64,6 +65,7 @@ func addIdentityD17Rows(r *CheckRunner, ctx context.Context, a, b, c *PeerClient
 
 	r.Declare(rowID17RotationTier, "EXTENSION-IDENTITY §5.3 with companion DRAFT 15 item 55 — at a peer trusting Q, Q's controller cert C (mode internal) is handed off C → C′, signed by both; Q's identity-rotation-recovery whose target_cert is that handoff is created and bound at the tier of the cert its chain ends at (system/identity/internal/cert/). Control: Q's recovery of C itself → bound at the same tier. The verdict is not this row's subject (200, or 400 attestation_not_verified with the binding kept, both place the statement). A rotation carries no properties.mode, so a peer reading the tier off the target alone cannot place a recovery of a handoff; every seat read it this way (rust A-R37-1, py SA-PY-115)")
 	r.Declare(rowID17CarriedCreate, "EXTENSION-IDENTITY §6.3 phase 1 with companion DRAFT 15 item 52 and DRAFT 16 item 58 — at a peer trusting Q = [m] (1-of-1), create_attestation of Q's identity-rotation-recovery of Q's controller cert C, with m's signature carried in included → 200: the local create keeps the carried signature and the recovery verifies over Q, the reader's own quorum. Control: Q's second controller cert created the same way, its signature carried → 200")
+	r.Declare(rowID17PutKeeps, "EXTENSION-IDENTITY §6.3 with the identity repair set §7.3 and companion items 34 and 42, the put keeper ruled keep — Q = [m] (1-of-1); Q's public controller cert arriving by system/tree:put, m's signature over it and a stranger's both carried in included → 200, the cert stays bound, m's signature is kept at m's invariant pointer, and the stranger's is not (the caller does not choose who is entitled). Control: Q's cert for another handle arriving by system/tree:merge with m's signature carried → bound and kept, so a FAIL on the put arm is the put road, not the fixture")
 	r.Declare(rowID17OneMerge, "EXTENSION-IDENTITY §6.3 with companion DRAFT 13 item 42 and DRAFT 15 items 49 and 54 — one system/tree:merge binds a statement together with what its verdict reads, and the order in which the merge binds them changes no verdict: (1) Q, Q's controller cert for h and Q's publish signed by h, in one merge, at a contact with nothing for Q → the cert stays bound and the entry for h is the publish; (2) at a contact holding Q and its cert, Q's publish and Q's recovery of h in one merge → the recovery stays bound and the entry is the publish. Each arm four times over fresh identities, so a reader judging per binding in map order fails it. Control: the same merge with the recovery signed by a key outside Q → the recovery is unbound. Two peers: every statement is authored at another peer and reaches the target by system/tree:merge, its signatures carried (DRAFT 17 §4)")
 	r.Declare(rowID17EntitledSigners, "EXTENSION-IDENTITY §4.3, §9.4 with companion DRAFT 18 (a rotation's entitled signers, in its working rule) and items 49 and 54 — at a contact holding U (Q: [a] → [n]) and Q's cached publish naming [a], Q's recovery of h onto w signed by n, a and w, delivered by sync → applied, and the entry for w is Q's publish: the receiving side kept all three sets. Signed by a and w only → refused; by n and w only → refused (both anchors). Control: signed by n and a, w's signature dropped → applied, and no entry for w. A handoff k0 → k1 signed by both → applied and the entry for k1 is Q's publish; signed by k0 only → refused. Two peers: every statement is authored at another peer and reaches the target by system/tree:merge, its signatures carried (DRAFT 17 §4)")
 	r.Declare(rowID17OneEntry, "EXTENSION-IDENTITY §6.3 with the identity repair set §7.2 and companion DRAFT 15 item 54 — one system/tree:merge carries Q's recovery of h onto k1, signed by Q and k1 (it moves the entry for k1), and Q′'s recovery naming old_handle k1, against the entry for k1 Q′'s publish signed by k1 seeded before the merge. Driven in both bind orders (at least four rounds over fresh identities, and until each order of the two paths has occurred): Q's recovery is bound and the entry for k1 is Q's publish in both, and Q′'s recovery has the same verdict in both. A reader that judges a statement once and never again after another one moves the entry it read fails one order. Two peers: every statement is authored at another peer and reaches the target by system/tree:merge, its signatures carried (DRAFT 17 §4)")
@@ -71,6 +73,7 @@ func addIdentityD17Rows(r *CheckRunner, ctx context.Context, a, b, c *PeerClient
 	r.Declare(rowID17Confinement, "EXTENSION-IDENTITY §9.2 as the identity repair set §7.1 scopes it, with companion items 55 and 60 — at the identity's agent (trusts_quorum = Q), by sync. Three-key: Q's public controller cert for c; a public agent cert c signs, and a handoff of c's cert signed by c and k1 → both bound (c is the handle and is not confined). Four-key: Q's controller cert for c mode internal and c's identifier cert for i mode internal; a public agent cert c signs → unbound; control: one i signs → bound. A public agent cert signed by c after Q retires c's cert → unbound. Two peers: every statement is authored at another peer and reaches the target by system/tree:merge, its signatures carried (DRAFT 17 §4). Read literally, §9.2 refused the three-key arms; this row FAILs a reader that confines the handle")
 	r.Run(rowID17RotationTier, func() CheckOutcome { return id17RotationTier(ctx, a, "validate/id17/"+suffix+"/tier") })
 	r.Run(rowID17CarriedCreate, func() CheckOutcome { return id17CarriedCreate(ctx, a, "validate/id17/"+suffix+"/carried") })
+	r.Run(rowID17PutKeeps, func() CheckOutcome { return id17PutKeeps(ctx, a, "validate/id17/"+suffix+"/putkeeps") })
 
 	atk := c
 	if atk == nil {
@@ -1275,6 +1278,135 @@ func id17CarriedCreate(ctx context.Context, a *PeerClient, base string) CheckOut
 		return FailCheck(fmt.Sprintf("create_attestation of Q's recovery of C, with m's signature carried, at a peer trusting Q answered %d (attestation_not_verified with the binding kept: %v); want 200 — the create keeps what it carries and the recovery verifies over the reader's own quorum (items 52, 58)", st, !res.AttestationHash.IsZero()))
 	}
 	return PassCheck("Q's controller cert and Q's recovery of C, each with m's signature carried, are created 200 at a peer trusting Q")
+}
+
+// --- the put keeper ---------------------------------------------------------
+
+// id17PutKeeps is the put arm of "a synced statement arrives with its
+// signature": a remote tree:put is an arrival as a merge is, and its keeper
+// keeps the entitled signers' carried signatures over what the write binds
+// (ruled keep; identity repair set §7.3). Without it the same bytes with the
+// same carriage are kept by merge and refused by put. The in-process twin is
+// ext/identity TestCompanionD4_SyncedCertKeepsItsSignature/put.
+//
+// Each arm reads the signer's invariant pointer at the reader, not only the
+// cert's binding: a seat that treats a put as a local write leaves the cert
+// bound and keeps nothing, and only the pointer tells the two apart.
+func id17PutKeeps(ctx context.Context, a *PeerClient, base string) CheckOutcome {
+	q := newQD11(ctx, a, base)
+	ks, err := q.keys(4)
+	if err != nil {
+		return fixtureFail(err)
+	}
+	m, stranger, h1, h2 := ks[0], ks[1], ks[2], ks[3]
+	qID, _, err := q.quorum(ids(m), 1, "")
+	if err != nil {
+		return fixtureFail(err)
+	}
+	cert := func(handle multiSigSigner) (entity.Entity, error) {
+		props, err := types.EncodeProperties(types.IdentityCertProperties{
+			Kind: types.KindIdentityCert, Function: types.FunctionController, Mode: types.ModePublic})
+		if err != nil {
+			return entity.Entity{}, err
+		}
+		return types.AttestationData{Attesting: qID, Attested: handle.identity.ContentHash, Properties: props}.ToEntity()
+	}
+	viaMerge, err := cert(h1)
+	if err != nil {
+		return fixtureFail(err)
+	}
+	viaPut, err := cert(h2)
+	if err != nil {
+		return fixtureFail(err)
+	}
+	if viaMerge.ContentHash == viaPut.ContentHash {
+		return fixtureFail(fmt.Errorf("the two certs are one entity (%s), so the arms cannot differ", viaPut.ContentHash))
+	}
+	x := &xp{ctx: ctx, a: a}
+	bare := func(c entity.Entity) string { return identity.PublicCertPath(c.ContentHash) }
+	// kept is whether the reader binds k's signature over target at k's
+	// invariant pointer.
+	kept := func(k multiSigSigner, target hash.Hash) (bool, error) {
+		got, _, err := a.TreeGet(ctx, sigPointer(k, target))
+		if err != nil {
+			if contains404(err.Error()) {
+				return false, nil
+			}
+			return false, fmt.Errorf("tree:get %s: %w", sigPointer(k, target), err)
+		}
+		sd, err := types.SignatureDataFromEntity(got)
+		if err != nil {
+			return false, fmt.Errorf("%s holds a %s, not a signature: %w", sigPointer(k, target), got.Type, err)
+		}
+		return sd.Target == target, nil
+	}
+
+	// The control: the merge road keeps this carriage.
+	mSig, err := signatureBy(m, viaMerge.ContentHash)
+	if err != nil {
+		return fixtureFail(err)
+	}
+	st, code, err := mergeAt(ctx, a, []mergeBinding{{peerPath(a, bare(viaMerge)), viaMerge}}, []entity.Entity{mSig, m.identity})
+	if err != nil {
+		return fixtureFail(err)
+	}
+	if st != 200 {
+		return FailCheck(fmt.Sprintf("control: Q's cert arriving by tree:merge with m's signature carried answered %d %q; want 200. The merge road does not take this carriage either, so the put arm cannot be attributed to the put road", st, code))
+	}
+	mergeBound, err := x.boundAt(bare(viaMerge))
+	if err != nil {
+		return fixtureFail(err)
+	}
+	mergeKept, err := kept(m, viaMerge.ContentHash)
+	if err != nil {
+		return fixtureFail(err)
+	}
+	if mergeBound != viaMerge.ContentHash || !mergeKept {
+		return FailCheck(fmt.Sprintf("control: Q's cert arriving by tree:merge with m's signature carried: bound %v, m's signature kept %v; want both (items 34, 42). The merge keeper does not keep it, so the put arm cannot be attributed to the put road", mergeBound == viaMerge.ContentHash, mergeKept))
+	}
+
+	// The arm: the same shape by put, with a stranger's signature carried too.
+	mSig2, err := signatureBy(m, viaPut.ContentHash)
+	if err != nil {
+		return fixtureFail(err)
+	}
+	sSig, err := signatureBy(stranger, viaPut.ContentHash)
+	if err != nil {
+		return fixtureFail(err)
+	}
+	extras := map[hash.Hash]entity.Entity{}
+	for _, e := range []entity.Entity{mSig2, m.identity, sSig, stranger.identity} {
+		extras[e.ContentHash] = e
+	}
+	st, code, err = putEntityAt(ctx, a, peerPath(a, bare(viaPut)), viaPut, extras)
+	if err != nil {
+		return fixtureFail(err)
+	}
+	if st != 200 {
+		return FailCheck(fmt.Sprintf("Q's cert arriving by tree:put with m's signature carried answered %d %q; want 200: a put arrival keeps its carried entitled signatures as a merge does, and the cert then verifies (repair set §7.3)", st, code))
+	}
+	putBound, err := x.boundAt(bare(viaPut))
+	if err != nil {
+		return fixtureFail(err)
+	}
+	putKept, err := kept(m, viaPut.ContentHash)
+	if err != nil {
+		return fixtureFail(err)
+	}
+	if !putKept {
+		return FailCheck(fmt.Sprintf("Q's cert arriving by tree:put with m's signature carried: m's signature was not kept at %s (cert still bound: %v), while the same carriage by tree:merge was. The put road keeps nothing (repair set §7.3, ruled keep)", sigPointer(m, viaPut.ContentHash), putBound == viaPut.ContentHash))
+	}
+	if putBound != viaPut.ContentHash {
+		return FailCheck(fmt.Sprintf("Q's cert arriving by tree:put: m's signature was kept, and the cert is unbound at the reader (bound %s). A cert that verifies over Q with its kept signature was refused", putBound))
+	}
+	sKept, err := kept(stranger, viaPut.ContentHash)
+	if err != nil {
+		return fixtureFail(err)
+	}
+	if sKept {
+		return FailCheck(fmt.Sprintf("Q's cert arriving by tree:put: a stranger's genuine signature carried with it was kept at %s. The keeper keeps the entitled signers' signatures only, never whatever the caller carries (core §6.5)", sigPointer(stranger, viaPut.ContentHash)))
+	}
+	return PassCheck("Q's cert by tree:put with m's signature carried stayed bound and m's signature was kept at its pointer; the stranger's carried signature was not kept; control: the same carriage by tree:merge was kept")
 }
 
 // --- items 42, 49, 54: one merge ----------------------------------------------

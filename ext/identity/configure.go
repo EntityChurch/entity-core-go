@@ -2,12 +2,14 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -94,7 +96,15 @@ func Startup(
 	req types.IdentityConfigureRequestData,
 ) (types.IdentityConfigureResultData, error) {
 	w := &startupWriter{cs: cs, li: li}
-	return runConfigure(ctx, cs, li, w, att, q, kp, localIdentity, req)
+	return runConfigure(ctx, cs, li, w, att, q, kp, localIdentity, req, nil)
+}
+
+// callerRequest marks a configure at a caller's request (core §6.2 *Mints at
+// a caller's request*): phase 3 bounds it by the caller's presented
+// capability, and peer_config records the link (IDENTITY repair set §7.6).
+// Nil for the peer's own act (Startup, §6.0f).
+type callerRequest struct {
+	hctx *handler.HandlerContext
 }
 
 // handleConfigure is the post-startup dispatch path (§6.1). The
@@ -121,24 +131,16 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 			"failed to decode configure-request: "+err.Error())
 	}
 
-	// Core post-0.8.3.25 rev 14 S-15 (EXTENSION-IDENTITY §6.0a): the
-	// controller cap is a root this peer signs at the caller's request, so
-	// controller_grants are within the caller's presented capability. Rev 14
-	// names rule 1 for this mint; whether rules 2 and 3 reach the extension
-	// mints is arch's open §3 item, so go builds rule 1 here.
+	// IDENTITY §6.0a phase 3 bounds a configure at a caller's request; the
+	// check runs there, after phases 1 and 2 (arch ROUTING-2026-11-07-b Q1:
+	// a beyond-authority configure naming a missing quorum is 404
+	// quorum_not_found). Until cut B go checked it before phase 1.
+	var caller *callerRequest
 	if capability.AtCallersRequest(hctx.AuthorHash, identityEnt.ContentHash) {
-		frame, ferr := hctx.CallerGranterFrame()
-		if ferr != nil {
-			return handler.NewErrorResponse(403, "scope_exceeds_authority",
-				"the caller's capability does not resolve to a granter (S-15): "+ferr.Error())
-		}
-		if err := capability.WithinCaller(params.ControllerGrants, hctx.CallerCapability, frame, hctx.LocalPeerID); err != nil {
-			return handler.NewErrorResponse(403, "scope_exceeds_authority",
-				"controller_grants must be within the caller's capability (S-15): "+err.Error())
-		}
+		caller = &callerRequest{hctx: hctx}
 	}
 	w := &hctxWriter{hctx: hctx, local: identityEnt.ContentHash}
-	result, err := runConfigure(ctx, hctx.Store, hctx.LocationIndex, w, att, q, kp, identityEnt, params)
+	result, err := runConfigure(ctx, hctx.Store, hctx.LocationIndex, w, att, q, kp, identityEnt, params, caller)
 	if err != nil {
 		return errorFromConfigureErr(err)
 	}
@@ -171,6 +173,7 @@ func runConfigure(
 	kp crypto.Keypair,
 	localIdentity entity.Entity,
 	params types.IdentityConfigureRequestData,
+	caller *callerRequest,
 ) (types.IdentityConfigureResultData, error) {
 	// Phase 1: validate_inputs (structural — does NOT reference phase 2 output).
 	if !quorum.IsQuorumID(cs, li, params.TrustsQuorum) {
@@ -207,6 +210,47 @@ func runConfigure(
 		}
 	}
 
+	// Phase 3 bound (§6.0a, IDENTITY repair set §7.6): at a caller's request
+	// controller_grants are within the presented capability (S-15 rule 1),
+	// and peer_config is the stored authority — it records minted_under and
+	// an expires_at no later than the caller's (rules 2 and 3). The caller's
+	// chain is kept under peer_config's retention so every later mint that
+	// reads the record can check the link (§6.3's arrival mints included).
+	// The controller caps carry neither parent nor minted_under: each is this
+	// peer's grant to its controller, expiring no later than the record.
+	var expiresAt *uint64
+	var mintedUnder *hash.Hash
+	var retention *handler.BoundRetention
+	if caller != nil {
+		hctx := caller.hctx
+		frame, ferr := hctx.CallerGranterFrame()
+		if ferr != nil {
+			return zeroResult(), &configureErr{code: 403, kind: "scope_exceeds_authority",
+				msg: "the caller's capability does not resolve to a granter (S-15): " + ferr.Error()}
+		}
+		if err := capability.WithinCaller(params.ControllerGrants, hctx.CallerCapability, frame, hctx.LocalPeerID); err != nil {
+			return zeroResult(), &configureErr{code: 403, kind: "scope_exceeds_authority",
+				msg: "controller_grants must be within the caller's capability (S-15): " + err.Error()}
+		}
+		bound, err := capability.BoundFromCaller(hctx.CallerCapability)
+		if errors.Is(err, ecerrors.ErrCapabilityExpired) {
+			return zeroResult(), &configureErr{code: 403, kind: "capability_expired", msg: err.Error()}
+		}
+		if err != nil {
+			return zeroResult(), &configureErr{code: 403, kind: "scope_exceeds_authority", msg: err.Error()}
+		}
+		retention, err = hctx.BeginBoundRetention(identityPeerConfigPath, handler.PeerConfigAuthority(bound.MintedUnder))
+		if err != nil {
+			return zeroResult(), &configureErr{code: 500, kind: "internal_error", msg: err.Error()}
+		}
+		defer retention.Abandon()
+		if err := hctx.KeepCapability(hctx.CallerCapability, retention.Effect()); err != nil {
+			return zeroResult(), &configureErr{code: 500, kind: "internal_error",
+				msg: "failed to persist the caller's capability chain (§7.6 rule 3): " + err.Error()}
+		}
+		expiresAt, mintedUnder = bound.ExpiresAt, &bound.MintedUnder
+	}
+
 	// Phase 4: issue one local peer→controller cap per distinct verified
 	// controller key (PI-9 cap path + PI-10 sibling signature). `live` carries
 	// one entry per attestation, so a K-of-N quorum produces K entries that
@@ -224,7 +268,7 @@ func runConfigure(
 			continue
 		}
 		seen[controllerKey] = struct{}{}
-		capHash, err := issueLocalPeerToControllerCap(w, kp, localIdentity, controllerKey, params.ControllerGrants)
+		capHash, err := issueLocalPeerToControllerCap(w, kp, localIdentity, controllerKey, params.ControllerGrants, expiresAt)
 		if err != nil {
 			return zeroResult(), &configureErr{code: 500, kind: "internal_error", msg: err.Error()}
 		}
@@ -236,6 +280,8 @@ func runConfigure(
 		TrustsQuorum:     params.TrustsQuorum,
 		ControllerGrants: params.ControllerGrants,
 		Bindings:         params.Bindings,
+		ExpiresAt:        expiresAt,
+		MintedUnder:      mintedUnder,
 	}
 	pcEnt, err := pc.ToEntity()
 	if err != nil {
@@ -243,6 +289,11 @@ func runConfigure(
 	}
 	if _, err := w.put(pcEnt, identityPeerConfigPath, "configure-peer-config"); err != nil {
 		return zeroResult(), &configureErr{code: 500, kind: "storage_error", msg: err.Error()}
+	}
+	if retention != nil {
+		if err := retention.Bound(); err != nil {
+			return zeroResult(), &configureErr{code: 500, kind: "internal_error", msg: err.Error()}
+		}
 	}
 
 	return types.IdentityConfigureResultData{
@@ -421,6 +472,7 @@ func issueLocalPeerToControllerCap(
 	localIdentity entity.Entity,
 	controllerKey hash.Hash,
 	grants []types.GrantEntry,
+	expiresAt *uint64,
 ) (hash.Hash, error) {
 	if controllerKey.IsZero() {
 		return hash.Hash{}, fmt.Errorf("controllerKey must be non-zero")
@@ -439,6 +491,10 @@ func issueLocalPeerToControllerCap(
 		Granter:   types.SingleSigGranter(localIdentity.ContentHash),
 		Grantee:   controllerKey,
 		CreatedAt: 0,
+		// No later than peer_config's (IDENTITY repair set §7.6 rule 2); nil
+		// when the record has none. Still content-deterministic: a re-mint
+		// from the same record is the same cap.
+		ExpiresAt: expiresAt,
 	}
 	if err := cap.ValidateStructure(); err != nil {
 		return hash.Hash{}, err
