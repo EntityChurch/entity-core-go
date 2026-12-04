@@ -57,21 +57,27 @@ func (e Envelope) ValidateAll() error {
 	if err := e.Root.Validate(); err != nil {
 		return fmt.Errorf("root: %w", err)
 	}
-	// §6.3 (0.8.2.26 DR-3): a received frame MUST NOT carry a CBOR tag at any
-	// depth. hash validation cannot see it — a tagged entity self-verifies —
-	// and the data field is captured raw for byte fidelity, so the tag is never
-	// parsed by the entity decode. One walk over the root's data reaches every
-	// nested data field it embeds (an EXECUTE root's data carries the params
-	// entity). Wide reading (any depth), matching entity-core-{rust,py}; settles
-	// SA-PY-66 toward §6.3 over row (5a)'s narrower "data-field position".
-	if err := ecf.ForbidTags(e.Root.Data); err != nil {
+	// §1.11 / §9.2 / §6.3 (0.8.2.27; corrected 0.8.3.23): a received entity's data
+	// MUST be canonical ECF — not merely tag-free. hash validation cannot see a
+	// non-canonical encoding (a non-canonical entity self-verifies over its own
+	// bytes), and the data field is captured raw for byte fidelity, so the entity
+	// decode never re-parses it. RequireCanonical walks the data and refuses a CBOR
+	// tag at any depth (§6.3; the §5(a) "data-field position" reading is superseded
+	// by 0.8.3.23's any-position reading), an indefinite length, a non-minimal
+	// integer/length, map keys out of §1.3 order, a duplicate key, or a non-shortest
+	// float. One walk over the root's data reaches every nested data field it embeds
+	// (an EXECUTE root's data carries the params entity). The receive boundary
+	// additionally runs RequireCanonical over the WHOLE raw frame (wire.ReadEnvelope
+	// / Connection.RecvEnvelope) so a tag or non-canonical encoding in the envelope
+	// wrapper itself — outside any data field — is caught too.
+	if err := ecf.RequireCanonical(e.Root.Data); err != nil {
 		return fmt.Errorf("root: %w", err)
 	}
 	if err := VerifyIncludedKeyBinding(e.Included); err != nil {
 		return err
 	}
 	for h, ent := range e.Included {
-		if err := ecf.ForbidTags(ent.Data); err != nil {
+		if err := ecf.RequireCanonical(ent.Data); err != nil {
 			return fmt.Errorf("included[%s]: %w", h, err)
 		}
 	}

@@ -3,6 +3,7 @@ package history
 import (
 	"testing"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -12,7 +13,19 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
-const testPeerID = "2gVxgnBvEwrYk4pQJBN3f87sQqhM7c6Y2cDNXSZnLgVZ3X"
+// testPeerID is a real, canonical peer-id minted from a freshly generated
+// Ed25519 keypair. Spec 0.8.3.21 made peer-ids strict: a path/dispatch target
+// is valid only if it decodes to an allocated key_type in canonical form, so
+// fabricated literals no longer pass the store / capability gates.
+var testPeerID = mustGenPeerID()
+
+func mustGenPeerID() string {
+	kp, err := crypto.Generate()
+	if err != nil {
+		panic(err)
+	}
+	return string(kp.PeerID())
+}
 
 // makeTestEntity creates a simple test entity with the given type and data string.
 func makeTestEntity(t *testing.T, typeName, data string) entity.Entity {

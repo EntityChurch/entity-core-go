@@ -5,8 +5,9 @@
 // -list-categories — and never called from ValidationSuite.Run. They ran only
 // if someone typed `-category peer_id_form`, and nothing ever did. Nine checks
 // therefore sat outside every conformance number this project has published,
-// and one of them (`pim_legacy_decode_sha256_form_canonicalizes_on_storage`)
-// was FAILING under `--hash-type sha384` the whole time.
+// and one of them (`pim_legacy_decode_sha256_form_canonicalizes_on_storage`,
+// renamed `pim_sha256_form_is_not_a_peer_id` and inverted at 0.8.3.21) was
+// FAILING under `--hash-type sha384` the whole time.
 //
 // Nothing could have caught it by reading: the category existed, its runner was
 // correct, the constant was in the list, and the CLI advertised it. The only

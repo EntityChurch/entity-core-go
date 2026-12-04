@@ -1,6 +1,6 @@
 # entity-core-go — status
 
-_Updated: 2026-09-15 · released version: the newest git tag on `master` (authoritative in `CHANGELOG.md` + `go.mod`) — deliberately not restated here, so it cannot go stale on a cut_
+_Updated: 2026-10-03 · released version: the newest git tag on `master` (authoritative in `CHANGELOG.md` + `go.mod`) — deliberately not restated here, so it cannot go stale on a cut_
 
 **This file is the canonical rolling log for this repo** — one file, re-measured
 rather than appended to, and the only status document that publishes. The dated
@@ -40,6 +40,74 @@ live-HTTP transport surfaces.
 
 ## Where we left off
 
+> **2026-10-03 — four access-control and connection-handling refinements landed together, and
+> all three reference implementations were re-measured against the suite.** (1) **A capability
+> scope the verifier cannot read now grants nothing** — in every dimension and on either side of
+> an include/exclude list. The typed decoder already refused a malformed scope on the four main
+> dimensions, but the two *narrowing* fields (which further restrict a grant) are carried as
+> opaque data, so a malformed one slipped through: a narrowing the peer could not read was
+> silently dropped, widening the grant and, in one case, leaking exactly the data the grant's
+> author had tried to restrict. An unreadable narrowing now denies instead of widening — a
+> received capability is signed and is not repaired. (2) **A peer that accepts a connection no
+> longer sends keepalive traffic to the other end until that end shows it will answer**, by
+> sending a keepalive ping of its own. A plain client that only makes requests and never serves
+> them is no longer sent unsolicited keepalive frames it may not be prepared to read; a
+> full-duplex peer's first ping opens the gate as before. (3) **The connecting side now checks
+> the responder's handshake greeting for its required timestamp** and abandons a handshake that
+> omits it, rather than trusting a greeting only the other end validated. (4) **An invalid policy
+> peer-pattern is now refused with a standard error code** — a recognizable identity in a
+> non-canonical form is distinguished from an unrecognizable shape — rather than a bespoke code
+> that appeared in no specification. The full conformance suite is a true green on every pass
+> (`1675 · 0F · 0S · 0W`); the two sibling implementations were re-measured and differ only on
+> the policy error code and one independently-tracked item.
+>
+> **2026-10-03 — the new whole-frame encoding check was hardened against a malformed frame that
+> could crash a peer.** The canonical-encoding check added at 0.8.3.23 runs over the whole frame
+> *as raw bytes, before the frame is otherwise parsed* — which is what lets it see a format marker
+> anywhere in the frame. It walked the frame's nested structure by recursion with no depth limit,
+> so a small but deeply-nested frame (which the sender controls) could drive the walk far enough to
+> exhaust the stack and crash the process — a remote denial of service, reachable before a
+> connection is even authenticated, introduced by the very check that closed a different encoding
+> hole. The normal parser already rejects a frame nested past a fixed limit; the walk now stops at
+> that same limit and lets the parser reject anything deeper as malformed, so every frame the
+> parser would accept is still checked in full while an over-deep frame is answered with the
+> ordinary bad-request error instead of crashing. This implementation's own conformance suite could
+> not see the fault — a sibling implementation on a different runtime, whose stack limit is far
+> lower, hit it first — so the fix carries a regression test and the finding was referred for a
+> shared conformance check, since a check that only reads the error code a peer returns cannot tell
+> a crash from a refusal. Full conformance suite re-run a true green on every pass
+> (`1675 · 0F · 0S · 0W`). All three reference implementations have now built and verified this
+> revision against the same suite.
+>
+> **2026-10-02 — this implementation now tracks protocol revision 0.8.3.23, with its
+> companion network and encoding revisions, and the full conformance suite is green on every
+> pass.** The headline change is that **an identity now has exactly one peer-id.** Earlier
+> revisions allowed a key to be named two ways — its direct form and a hashed form — and asked
+> every peer to recognise both and reconcile them. That reconciliation was the source of a
+> recurring class of access-control defect, and there turned out to be no implementation that
+> needed the second spelling, so the protocol removed it: a peer-id has one canonical form, every
+> comparison of peer-ids is a plain string comparison, and the hashed spelling is now refused
+> wherever a peer-id is expected — in a handshake, in a capability's peer scope, and as the first
+> segment of a path. Removing the reconciliation also closed a latent hole where a capability that
+> tried to *exclude* a peer by its hashed form silently excluded no one; with one form, an
+> exclusion that a verifier cannot read now voids the whole grant rather than quietly widening it.
+> **Two smaller protocol fixes landed alongside it:** a connection's opening message must now carry
+> a timestamp (its value is informational and is never a reason to refuse — only its absence is),
+> and an unauthenticated keepalive on a half-open connection is answered with the proper
+> out-of-order error. **And the encoding rules tightened at the front door:** a received frame must
+> be in the one canonical encoding, not merely free of the one marker previously checked — a frame
+> carrying a non-minimal integer, an out-of-order map, a duplicate key, an over-long number, or a
+> format marker *anywhere* in the frame (not only inside an entity's data) is now refused with the
+> canonical-encoding error and the connection kept alive, rather than admitted. That check is run
+> over the whole raw frame as it arrives, and building it caught one of this implementation's own
+> tests shipping a non-canonically-encoded frame. The access-control matrix the conformance anchor
+> enumerates for path-level checks was also driven in full, both the allow and deny direction of
+> every case, and every case matched this implementation's behaviour on the first run. Two
+> readings of the new text — whether the one-form rule reaches the policy-table peer reference,
+> and the exact trigger for an accepting peer to begin probing a client — were referred to the
+> protocol authors; everything else was build-and-measure. Full conformance suite a true green on
+> every pass (`1675 · 0F · 0S · 0W`), the race detector clean across all three modules.
+>
 > **2026-09-15 — the 0.8.2.25 round completed the two half-finished refusals from the
 > revision before it, and it finished both.** The protocol names a class of frame that is
 > refused *before* it is ever admitted as a request — a frame whose bytes will not decode at all

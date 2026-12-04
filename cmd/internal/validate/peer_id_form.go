@@ -19,7 +19,7 @@ import (
 // Restructure scope (v7.65 §9.2, Go-owned):
 //   - pim_canonical_form_validates — was pim_target_peer_id_validates (KEEP, reframed)
 //   - pim_canonical_form_extracts_pubkey — was pim_identity_form_extracts_pubkey (KEEP, reframed)
-//   - pim_legacy_decode_sha256_form_canonicalizes_on_storage — was pim_verify_public_key_round_trip (RESCOPED to §5 carve-out)
+//   - pim_sha256_form_is_not_a_peer_id — was pim_legacy_decode_sha256_form_canonicalizes_on_storage, INVERTED at 0.8.3.21 (the §5 decode-and-canonicalize carve-out is withdrawn; the SHA-256 form is not a peer-id)
 //   - pim_default_mint_is_canonical_form — was pim_default_is_identity_form (PROMOTED to MUST per v7.65 §9.1)
 const catPeerIDForm = "peer_id_form"
 
@@ -49,7 +49,7 @@ func runPeerIDForm(ctx context.Context, client *PeerClient) []CheckResult {
 	// labelling it is the honest floor, not the fix. The reachable half of the
 	// rule is covered by `pim_default_mint_is_canonical_form`, which does read
 	// what the peer minted.
-	r.DeclareSelf("pim_legacy_decode_sha256_form_canonicalizes_on_storage", "V7 §1.5 v7.65 §5 (wire-acceptance: MAY decode SHA-256-form + MUST canonicalize to identity-multihash before storage) — [self]: the storage half is unprobed, see the note at this declaration")
+	r.DeclareSelf("pim_sha256_form_is_not_a_peer_id", "ENTITY-CORE-PROTOCOL §1.5/§3.6 (0.8.3.21: the SHA-256 form of an Ed25519 key is NOT a peer-id — the v7.65 §5 decode-and-canonicalize-on-storage carve-out is withdrawn) — [self]: asserts the IsCanonicalPeerID predicate + content_hash wire-form round-trip locally")
 	r.Declare("pim_default_mint_is_canonical_form", "V7 §1.5 v7.65 §4 + §9.1 (canonical-form mandate; SHOULD→MUST promotion: Ed25519 peers MUST publish identity-form wire peer_id)")
 
 	targetPeerID := client.RemotePeerID()
@@ -87,24 +87,30 @@ func runPeerIDForm(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 	})
 
-	r.Run("pim_legacy_decode_sha256_form_canonicalizes_on_storage", func() CheckOutcome {
-		// v7.65 §5: SHA-256-form on the wire is decoded, but storage uses
-		// canonical content_hash. The canonical content_hash is a pure function
-		// of (public_key, key_type) per v7.65 §2.1; under v7.65 §3 invariance,
-		// this hash is the SAME whether the wire peer_id is identity-form or
-		// SHA-256-form for the same keypair.
-		//
-		// This check exercises the local-side bridge: given a canonical-form
-		// PeerID we can derive pub locally, compute canonical content_hash,
-		// then verify that the same content_hash results from computing it
-		// against a synthetic non-canonical wire form for the same pub
-		// (invariance under §5 storage-canonicalization rule).
+	r.Run("pim_sha256_form_is_not_a_peer_id", func() CheckOutcome {
+		// 0.8.3.21 withdrew the v7.65 §5 "MAY decode SHA-256-form + canonicalize on
+		// storage" carve-out: §1.5 admits ONE form per key_type, so the SHA-256 form
+		// of an Ed25519 key is not a peer-id. Assert the predicate (IsCanonicalPeerID
+		// false for the SHA-256 form, true for the identity form), then keep the
+		// content_hash wire-form round-trip the former vector carried (still valid —
+		// content_hash is a pure function of (public_key, key_type), independent of
+		// any peer-id spelling).
+		pub0, _, ok0 := crypto.DerivePeerFromPeerID(targetPeerID)
+		if ok0 {
+			shaForm := makeSHA256FormPeerID(pub0)
+			if crypto.IsCanonicalPeerID(shaForm) {
+				return FailCheck("0.8.3.21: the SHA-256 form of the target's Ed25519 key reported as a peer-id (IsCanonicalPeerID true) — the second spelling is gone")
+			}
+			if !crypto.IsCanonicalPeerID(targetPeerID) {
+				return FailCheck("the target's canonical identity-form peer-id must be a peer-id (IsCanonicalPeerID true)")
+			}
+		}
 		dec, err := targetPeerID.Decode()
 		if err != nil {
 			return FailCheck(fmt.Sprintf("decode: %v", err))
 		}
 		if dec.HashType != crypto.HashTypeIdentity {
-			return SkipCheck("target uses SHA-256-form; this canonicalize-on-storage invariance check requires an identity-form pubkey to seed the test")
+			return SkipCheck("target uses SHA-256-form; this content_hash round-trip requires an identity-form pubkey to seed the test")
 		}
 		pub, keyType, ok := crypto.DerivePeerFromPeerID(targetPeerID)
 		if !ok {
@@ -137,7 +143,7 @@ func runPeerIDForm(ctx context.Context, client *PeerClient) []CheckResult {
 		if reparsed != canonicalFromIdentity {
 			return FailCheck("canonical hex does not round-trip back to the same content_hash")
 		}
-		return PassCheck(fmt.Sprintf("v7.65 §5 canonicalize-on-storage: canonical content_hash invariant under wire-form (hash=%s, %d hex chars under format 0x%02x)",
+		return PassCheck(fmt.Sprintf("0.8.3.21: SHA-256 form is not a peer-id; canonical content_hash invariant under wire-form (hash=%s, %d hex chars under format 0x%02x)",
 			canonicalHex[:10]+"…", len(canonicalHex), canonicalFromIdentity.Algorithm))
 	})
 

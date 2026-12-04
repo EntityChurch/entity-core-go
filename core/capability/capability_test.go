@@ -9,14 +9,26 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// Test peer IDs — proper 46-char Base58 format matching real PeerID generation.
-// 46-char Base58 (the §5.4 peer-id floor). These were 45 — one short — which
-// only ever passed because check_resource_scope's concrete-target validate was
-// chars-only; wiring the full validate_absolute_path (G6, 0.8.2.20) requires a
-// real ≥46-char first segment, exactly as py warned cohort-wide 2026-09-11.
-const testPeerID = crypto.PeerID("2KZFtestpeerAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
-const testPeerB = crypto.PeerID("3MbGtargetPeerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")
-const testPeerC = crypto.PeerID("4NcHremotePeerCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC")
+// Test peer IDs — REAL generated canonical peer-ids. 0.8.3.21 removed the second
+// peer-id spelling: a value is a peer-id only if it decodes to an allocated
+// key_type in that key_type's canonical form, so the dispatch (IsCanonicalPeerID
+// target gate), peers-scope-readability, and §5.4 path gates all reject a
+// fabricated Base58 placeholder. These were hand-written 46-char strings until
+// 0.8.3.21; they are now minted from real keypairs so the fixtures exercise the
+// identities the gates actually accept.
+var (
+	testPeerID = mustTestPeerID()
+	testPeerB  = mustTestPeerID()
+	testPeerC  = mustTestPeerID()
+)
+
+func mustTestPeerID() crypto.PeerID {
+	kp, err := crypto.Generate()
+	if err != nil {
+		panic("capability_test: generate peer id: " + err.Error())
+	}
+	return kp.PeerID()
+}
 
 func TestMatchesPatternExact(t *testing.T) {
 	tests := []struct {
@@ -622,11 +634,10 @@ func TestCheckPermissionWithPeers(t *testing.T) {
 // set target == local via an empty URI. Peer IDs here are valid 46-char Base58
 // so extract_peer recognizes them (the older 45-char test constants do not).
 func TestCheckPermissionPeersFromURI(t *testing.T) {
-	const local = crypto.PeerID("2KZFlocalPeerLAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")  // 46
-	const remote = crypto.PeerID("3MbGremotePeerRBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB") // 46
-	if len(local) != 46 || len(remote) != 46 {
-		t.Fatalf("test peer ids must be 46 chars: local=%d remote=%d", len(local), len(remote))
-	}
+	// 0.8.3.21: the target (extract_peer of the uri) must be a canonical peer-id
+	// or it satisfies no grant, so these are real minted ids, not placeholders.
+	local := mustTestPeerID()
+	remote := mustTestPeerID()
 
 	mkCap := func(peers *types.CapabilityScope) types.CapabilityTokenData {
 		return types.CapabilityTokenData{

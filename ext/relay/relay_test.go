@@ -18,12 +18,26 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
-// Fixture Base58-shaped peer-ids (mirrors core/types/relay_test.go).
-const (
-	tFakeSender = "2KSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS"
-	tFakeRelay  = "2KRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR"
-	tFakeDest   = "2KDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+// Fixture peer-ids: real, canonical, Ed25519 ids minted once at init.
+// §5.4 / spec 0.8.3.21 makes peer-ids strict (a value is a valid peer-id
+// only if it decodes to an allocated key_type in canonical form), so the
+// old Base58-shaped literals no longer survive path validation. Three
+// distinct keypairs preserve the sender / relay / dest roles.
+var (
+	tFakeSender = genTestPeerID()
+	tFakeRelay  = genTestPeerID()
+	tFakeDest   = genTestPeerID()
 )
+
+// genTestPeerID mints a fresh canonical Ed25519 peer-id. Panics on failure
+// (package-level var init has no *testing.T).
+func genTestPeerID() string {
+	kp, err := crypto.Generate()
+	if err != nil {
+		panic("relay_test: crypto.Generate: " + err.Error())
+	}
+	return kp.PeerID().String()
+}
 
 // newTestHandler returns a handler with SetupStore already called + a
 // frozen clock for deterministic expires_at handling.
@@ -1555,7 +1569,7 @@ func TestForward_NoInboxRelay(t *testing.T) {
 func TestForward_FallbackDeclarationTargetsOtherRelay(t *testing.T) {
 	h := newTestHandler(t)
 	h.SetDispatcher(&fakeDispatcher{deliverErr: ErrDestinationUnreachable})
-	otherRelay := "2KOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO"
+	otherRelay := genTestPeerID() // a different, real relay (not us)
 	h.SetInboxRelayResolver(&fakeInboxResolver{
 		declarations: map[string]types.InboxRelayData{
 			tFakeDest: {

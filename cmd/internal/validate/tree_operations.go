@@ -95,7 +95,8 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 	// core-rust hit exactly this and asked why the round-trip check above missed
 	// it: that check is blind on three axes (canonical fixture · same-peer copy ·
 	// harness re-encode). This one closes all three.
-	r.Declare("merge_noncanonical_byte_fidelity", "TREE §5.2, V7 §1.8")
+	r.Declare("merge_noncanonical_ecf_refused", "ENTITY-CBOR-ENCODING §1.11/§9.2, V7 §4.11 (0.8.2.27; 0.8.3.23)")
+	r.Declare("merge_canonical_byte_fidelity", "TREE §5.2, V7 §1.8")
 
 	// Step 9: CAS semantics
 	r.Declare("cas_match", "V7 §3.9")
@@ -785,128 +786,127 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 		return FailCheck(fmt.Sprintf("entity hash mismatch: got %s, expected %s", gotEntity.ContentHash, testHash))
 	})
 
-	// --- Step 8b: non-canonical byte fidelity across merge ingest ---
+	// --- Step 8b: non-canonical ECF refused at merge ingest; canonical byte fidelity survives ---
+	//
+	// 0.8.2.27 (scope widened to the whole frame at 0.8.3.23): a received frame
+	// carrying ANY non-canonical encoding — here a non-minimal integer in a merged
+	// leaf entity's data — MUST be refused 400 non_canonical_ecf at the receive
+	// boundary. This INVERTS the former merge_noncanonical_byte_fidelity, which
+	// asserted the non-canonical leaf survived 200: the spec has refused that input
+	// since 0.8.2.27, and the fidelity teeth move to a CANONICAL fixture below.
 
-	r.Run("merge_noncanonical_byte_fidelity", func() CheckOutcome {
-		dstPrefix := "system/validate/fidelity-dst/"
+	// mergeOneFidelityEntity stages a single fresh entity (type
+	// system/validate/fidelity, with `data`) into a client-side source envelope and
+	// merges it into dstPrefix under key "e-1", splicing the RAW envelope bytes so a
+	// non-canonical leaf is never canonicalized by the harness before the peer sees
+	// it (the entity data is a cbor.RawMessage, embedded verbatim through every
+	// ecf.Encode on the way to the wire). Returns the merge response status/code and
+	// the staged entity.
+	mergeOneFidelityEntity := func(dstPrefix string, data cbor.RawMessage) (uint, string, entity.Entity, error) {
 		uri := fmt.Sprintf("entity://%s/system/tree", client.remotePeerID)
-
-		// Two fresh entities the peer has NEVER been given (defeats the same-peer
-		// masking axis: with a prior copy under the true hash, a binding resolves
-		// even if merge stored a re-encoded copy under a different hash).
-		//
-		// Control: canonical. Discriminator: {"v": 1} with 1 written non-minimally
-		// as 0x18 0x01 — valid CBOR that no canonical encoder authors, so a
-		// decode→re-encode changes the bytes and the content hash. This is the only
-		// fixture shape that separates a byte-faithful peer from one that rebuilds
-		// entity data from a decoded value.
-		canonData, _ := ecf.Encode(map[string]int{"fidelity": 1})
-		canonEnt, err := entity.NewEntity("system/validate/fidelity", cbor.RawMessage(canonData))
+		ent, err := entity.NewEntity("system/validate/fidelity", data)
 		if err != nil {
-			return FailCheck("build canonical control entity: " + err.Error())
+			return 0, "", entity.Entity{}, fmt.Errorf("build entity: %w", err)
 		}
-		nonCanonData := cbor.RawMessage([]byte{0xA1, 0x61, 0x76, 0x18, 0x01})
-		nonCanonEnt, err := entity.NewEntity("system/validate/fidelity", nonCanonData)
-		if err != nil {
-			return FailCheck("build non-canonical entity: " + err.Error())
-		}
-
-		// Assemble a source_envelope entirely client-side over a fresh store, so the
-		// peer's only copy of these entities arrives through the merge ingest.
 		cs := store.NewMemoryContentStore()
-		if _, err := cs.Put(canonEnt); err != nil {
-			return FailCheck("stage canonical entity: " + err.Error())
+		if _, err := cs.Put(ent); err != nil {
+			return 0, "", entity.Entity{}, fmt.Errorf("stage entity: %w", err)
 		}
-		if _, err := cs.Put(nonCanonEnt); err != nil {
-			return FailCheck("stage non-canonical entity: " + err.Error())
-		}
-		root, err := tree.BuildTrie(cs, []tree.Binding{
-			{Path: "canon-1", Hash: canonEnt.ContentHash},
-			{Path: "noncanon-1", Hash: nonCanonEnt.ContentHash},
-		})
+		root, err := tree.BuildTrie(cs, []tree.Binding{{Path: "e-1", Hash: ent.ContentHash}})
 		if err != nil {
-			return FailCheck("build source trie: " + err.Error())
+			return 0, "", entity.Entity{}, fmt.Errorf("build trie: %w", err)
 		}
 		snapEnt, err := types.SnapshotData{Root: root}.ToEntity()
 		if err != nil {
-			return FailCheck("build snapshot entity: " + err.Error())
+			return 0, "", entity.Entity{}, fmt.Errorf("build snapshot: %w", err)
 		}
 		included := make(map[hash.Hash]entity.Entity)
 		tree.CollectTrieEntitiesExcept(cs, root, nil, included)
 		envEnt, err := entity.Envelope{Root: snapEnt, Included: included}.ToEntity()
 		if err != nil {
-			return FailCheck("build source envelope: " + err.Error())
+			return 0, "", entity.Entity{}, fmt.Errorf("build source envelope: %w", err)
 		}
-
-		// Splice the RAW envelope-entity bytes into source_envelope. Round-tripping
-		// through interface{}/ecf.Encode here — as roundtrip_merge_execute does —
-		// would canonicalize the non-canonical leaf in the HARNESS before the peer
-		// ever saw it (the third blindness axis), making this check test nothing.
 		envRaw, err := ecf.Encode(envEnt)
 		if err != nil {
-			return FailCheck("encode source envelope entity: " + err.Error())
+			return 0, "", entity.Entity{}, fmt.Errorf("encode source envelope: %w", err)
 		}
-		mergeReq := types.MergeRequestData{
+		mergeParams, err := types.MergeRequestData{
 			SourceEnvelope: cbor.RawMessage(envRaw),
 			SourcePrefix:   "system/validate/fidelity-src/",
 			TargetPrefix:   dstPrefix,
 			Strategy:       "source-wins",
-		}
-		mergeParams, err := mergeReq.ToEntity()
+		}.ToEntity()
 		if err != nil {
-			return FailCheck("build merge params: " + err.Error())
+			return 0, "", entity.Entity{}, fmt.Errorf("build merge params: %w", err)
 		}
-
 		extras := make(map[hash.Hash]entity.Entity, len(included)+1)
 		for h, e := range included {
 			extras[h] = e
 		}
 		extras[snapEnt.ContentHash] = snapEnt
-
 		resource := &types.ResourceTarget{Targets: []string{dstPrefix}}
 		mergeEnv, _, err := client.SendExecuteWithIncluded(ctx, uri, "merge", mergeParams, resource, extras)
 		if err != nil {
+			return 0, "", entity.Entity{}, fmt.Errorf("merge send: %w", err)
+		}
+		status, code, _, err := extractStatusAndCode(mergeEnv)
+		return status, code, ent, err
+	}
+
+	r.Run("merge_noncanonical_ecf_refused", func() CheckOutcome {
+		// Leaf data {"v": 1} with 1 written non-minimally as 0x18 0x01 — valid CBOR
+		// no canonical encoder authors. The receive boundary MUST refuse the frame.
+		status, code, _, err := mergeOneFidelityEntity("system/validate/fidelity-nc/", cbor.RawMessage([]byte{0xA1, 0x61, 0x76, 0x18, 0x01}))
+		if err != nil {
 			return FailCheck("merge send failed: " + err.Error())
 		}
-		respData, err := types.ExecuteResponseDataFromEntity(mergeEnv.Root)
-		if err != nil || respData.Status != 200 {
-			st := uint(0)
-			if err == nil {
-				st = respData.Status
-			}
-			return FailCheck(fmt.Sprintf("merge returned status %d (want 200), err=%v", st, err))
+		if status != 400 || code != "non_canonical_ecf" {
+			return FailCheck(fmt.Sprintf("non-canonical merge leaf: got %d/%q, want 400/non_canonical_ecf (ENTITY-CBOR-ENCODING §1.11/§9.2 — a non-minimal integer is non-canonical ECF, refused at the receive boundary since 0.8.2.27; scope is the whole frame at 0.8.3.23)", status, code))
 		}
+		return PassCheck("non-canonical ECF leaf in a merge source_envelope refused 400 non_canonical_ecf")
+	})
 
-		// Cleanup both mirrored bindings regardless of outcome.
+	r.Run("merge_canonical_byte_fidelity", func() CheckOutcome {
+		// Carry-the-teeth, now on a CANONICAL fixture: the data is canonical ECF
+		// (ecf.Encode, sorted keys) but byte-fidelity-sensitive — a large integer
+		// (2^53+1) a float-coercing decoder rounds, plus an unknown field a typed
+		// decoder drops. A byte-faithful peer (RawMessage) round-trips it EXACTLY
+		// through extract->merge; a peer that rebuilds entity data from a decoded
+		// value changes the bytes and the content hash.
+		dstPrefix := "system/validate/fidelity-canon/"
+		fidData, err := ecf.Encode(map[string]interface{}{
+			"big":         uint64(9007199254740993), // 2^53 + 1 — lost by a float-coercing decoder
+			"known":       "v",
+			"unknown_xyz": uint64(42), // dropped by a typed-struct decoder
+		})
+		if err != nil {
+			return FailCheck("encode canonical fidelity entity: " + err.Error())
+		}
+		status, code, ent, err := mergeOneFidelityEntity(dstPrefix, cbor.RawMessage(fidData))
+		if err != nil {
+			return FailCheck("merge send failed: " + err.Error())
+		}
+		if status != 200 {
+			return FailCheck(fmt.Sprintf("canonical fidelity merge: got %d/%q, want 200 (a canonical entity must be accepted)", status, code))
+		}
 		defer func() {
-			for _, key := range []string{"canon-1", "noncanon-1"} {
-				rp, _, _ := createRemoveRequest(dstPrefix + key)
-				if rp.Type != "" {
-					client.SendExecute(ctx, uri, "put", rp, nil)
-				}
+			uri := fmt.Sprintf("entity://%s/system/tree", client.remotePeerID)
+			rp, _, _ := createRemoveRequest(dstPrefix + "e-1")
+			if rp.Type != "" {
+				client.SendExecute(ctx, uri, "put", rp, nil)
 			}
 		}()
-
-		// Positive control (carry-the-teeth): the canonical sibling MUST round-trip.
-		// If it does not, the merge/binding path itself is broken and a
-		// non-canonical failure would not be attributable to fidelity loss — SKIP.
-		gotCanon, _, err := client.TreeGet(ctx, dstPrefix+"canon-1")
-		if err != nil || gotCanon.ContentHash != canonEnt.ContentHash {
-			return SkipCheck(fmt.Sprintf("canonical control did not round-trip through merge (err=%v hash=%s) — merge path broken, fidelity not attributable", err, gotCanon.ContentHash))
-		}
-
-		// Discriminator: the non-canonical entity must return byte-identical.
-		gotNC, _, err := client.TreeGet(ctx, dstPrefix+"noncanon-1")
+		got, _, err := client.TreeGet(ctx, dstPrefix+"e-1")
 		if err != nil {
-			return FailCheck(fmt.Sprintf("non-canonical binding did not resolve after merge (%v): a re-encode stored the entity under a hash the binding does not point to — byte fidelity lost", err))
+			return FailCheck(fmt.Sprintf("canonical entity did not resolve after merge (%v): a re-encode stored it under a different hash — byte fidelity lost", err))
 		}
-		if gotNC.ContentHash != nonCanonEnt.ContentHash {
-			return FailCheck(fmt.Sprintf("non-canonical entity hash changed across merge: got %s, want %s — the peer rebuilt entity data from a decoded value (byte fidelity lost)", gotNC.ContentHash, nonCanonEnt.ContentHash))
+		if got.ContentHash != ent.ContentHash {
+			return FailCheck(fmt.Sprintf("canonical entity hash changed across merge: got %s, want %s — the peer rebuilt entity data from a decoded value (byte fidelity lost)", got.ContentHash, ent.ContentHash))
 		}
-		if !bytes.Equal(gotNC.Data, nonCanonData) {
-			return FailCheck(fmt.Sprintf("non-canonical entity bytes changed across merge: got %x, want %x (byte fidelity lost)", gotNC.Data, []byte(nonCanonData)))
+		if !bytes.Equal(got.Data, []byte(fidData)) {
+			return FailCheck(fmt.Sprintf("canonical entity bytes changed across merge: got %x, want %x (byte fidelity lost)", got.Data, fidData))
 		}
-		return PassCheck("non-canonical entity survived extract→merge byte-identical (canonical control also round-tripped)")
+		return PassCheck("canonical byte-fidelity-sensitive entity survived extract->merge byte-identical")
 	})
 
 	// --- Step 9: CAS semantics ---

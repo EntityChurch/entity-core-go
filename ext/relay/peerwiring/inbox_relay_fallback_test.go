@@ -53,6 +53,7 @@ import (
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -210,7 +211,11 @@ func TestInboxRelayFallback_SeamFiresAndRelayStores(t *testing.T) {
 		// hash / sender peer-id) to assert the seam preserved S's
 		// intent + that R stored the right shape under D's namespace.
 		paramsHashHex := hex.EncodeToString(params.ContentHash.Bytes())
-		marker, mErr := cbor.Marshal(map[string]any{
+		// 0.8.3.23: use the canonical ECF encoder (sorted keys), not the default
+		// cbor.Marshal, whose Go-map iteration order is non-deterministic and
+		// produces a non-canonical frame the receiving peer now refuses
+		// 400 non_canonical_ecf.
+		marker, mErr := ecf.Encode(map[string]any{
 			"build_test":  "INBOX-RELAY-FALLBACK-1",
 			"uri":         uri,
 			"operation":   operation,

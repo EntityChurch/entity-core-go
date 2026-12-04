@@ -163,6 +163,26 @@ func IsReentryGrant(env entity.Envelope) bool {
 	return execData.Operation == ReentryGrantOperation
 }
 
+// IsConnectPing reports whether env is an inbound keepalive ping — an EXECUTE of
+// system/protocol/connect op "ping" (EXTENSION-NETWORK §5.1). The accepting end
+// reads this on every post-handshake EXECUTE to decide when to open its §5.0
+// keepalive gate: an initiator that sends a connect:ping of its own has shown it
+// serves inbound requests on the connection, which is the one evidence §5.0 (1.16)
+// admits. Cheap: decodes the root only when the type already matches.
+func IsConnectPing(env entity.Envelope) bool {
+	if env.Root.Type != types.TypeExecute {
+		return false
+	}
+	execData, err := types.ExecuteDataFromEntity(env.Root)
+	if err != nil {
+		return false
+	}
+	if execData.Operation != "ping" {
+		return false
+	}
+	return entity.ExtractHandlerPath(execData.URI) == connectPath
+}
+
 // AcceptReentryGrant validates an inbound reciprocal grant and returns the
 // capability plus the supporting entities that must ride whenever we originate
 // under it.

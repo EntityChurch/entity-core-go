@@ -365,11 +365,18 @@ func (c *Connection) RecvEnvelope() (entity.Envelope, error) {
 	if err != nil {
 		return entity.Envelope{}, err
 	}
+	// §1.11/§9.2/§6.3 (0.8.3.23): the whole frame must be canonical ECF — a tag or
+	// non-canonical encoding anywhere (incl. the envelope wrapper) → non_canonical_ecf.
+	// Checked on the raw bytes before the struct decode; mirrors wire.ReadEnvelopeNoValidate.
+	if cerr := ecf.RequireCanonical(data); cerr != nil {
+		var env entity.Envelope
+		_ = ecf.Decode(data, &env)
+		return env, cerr
+	}
 	var env entity.Envelope
 	if err := ecf.Decode(data, &env); err != nil {
-		// §4.11 (0.8.2.25): mirror wire.ReadEnvelopeNoValidate — a whole frame
-		// that will not decode is the framing/un-parseable arm; tag it so serve()
-		// answers 400 invalid_request.
+		// §4.11 (0.8.2.25): a whole frame that will not decode is the framing/
+		// un-parseable arm; tag it so serve() answers 400 invalid_request.
 		return entity.Envelope{}, fmt.Errorf("decode envelope: %w: %w", ecerrors.ErrEnvelopeDecode, err)
 	}
 	c.fireWireHooks(WireEvent{
@@ -495,6 +502,17 @@ func (c *Connection) reader() {
 			// fail every in-flight response awaiting demux here (§4.9(c)). Emit a
 			// best-effort 400 invalid_request coded frame and keep reading. Any
 			// other read error is a genuine transport break: exit as before.
+			if errors.Is(err, ecerrors.ErrNonCanonicalECF) {
+				// §1.11/§9.2/§6.3 (0.8.3.23): well-formed but non-canonical frame
+				// (tag at any position, non-minimal/indefinite/mis-ordered/duplicate/
+				// non-shortest). 400 non_canonical_ecf; keep reading (stream
+				// synchronized). Checked before the undecodable arm — distinct code.
+				c.debugf("[%s] reader: pre-admission refusal of non-canonical frame: %v", c.conn.RemoteAddr(), err)
+				if respEnv, berr := buildDecodeRefusalResponse(bestEffortRequestID(env.Root), err); berr == nil {
+					_ = c.SendEnvelope(respEnv)
+				}
+				continue
+			}
 			if errors.Is(err, ecerrors.ErrEnvelopeDecode) {
 				c.debugf("[%s] reader: pre-admission refusal of un-decodable frame: %v", c.conn.RemoteAddr(), err)
 				if respEnv, berr := buildInvalidRequestResponse("",
@@ -719,6 +737,19 @@ func (c *Connection) serve(ctx context.Context) {
 					_ = c.SendEnvelope(respEnv)
 				}
 				return
+			case dispNonCanonicalContinue:
+				// §1.11/§9.2/§6.3 (0.8.3.23): a WHOLE frame was read that is
+				// well-formed CBOR but NOT canonical ECF — a CBOR tag at any
+				// position (envelope wrapper included), or a non-minimal / indefinite
+				// / mis-ordered / duplicate / non-shortest encoding. 400
+				// non_canonical_ecf, and KEEP the connection (the stream is
+				// synchronized on the next boundary; §4.9(c) forbids destroying
+				// admitted in-flight work over one bad frame). request_id is
+				// best-effort — a wrapper-level fault may leave the root unreadable.
+				if respEnv, berr := buildDecodeRefusalResponse(bestEffortRequestID(env.Root), err); berr == nil {
+					_ = c.SendEnvelope(respEnv)
+				}
+				continue
 			default: // dispSilentClose
 				// A clean io.EOF at a frame boundary (ordinary disconnect) or a
 				// genuine transport break (reset, broken pipe, deadline, cancel).
@@ -832,6 +863,22 @@ func (c *Connection) serve(ctx context.Context) {
 			continue
 		}
 
+		// EXTENSION-NETWORK §5.0 (1.16, PROPOSAL-THE-ACCEPTING-END-WAITS-FOR-A-PING):
+		// the accepting end opens its §5.4 keepalive gate only once the initiator
+		// has shown it serves inbound requests on this connection — by sending a
+		// connect:ping of its own. An inbound ping is that one admissible evidence
+		// ("every end that implements this extension serves pings"). Until it
+		// arrives, this end detects loss by transport failure alone, and it sends a
+		// client-style initiator (one that handshakes and never pings) NO frame —
+		// the unsolicited-request hazard core §4.1 names. startKeepalive is
+		// idempotent, so a dialer we both dialed and accepted (loop already up via
+		// remote.go) is unaffected. The earlier unconditional start at
+		// initServerSessionLocked was the struck reading: it gated on a registration
+		// made for every accepted connection, so the gate was always open.
+		if protocol.IsConnectPing(env) && c.peer != nil && c.connState != nil && c.connState.RemotePeerID != "" {
+			c.peer.startKeepalive(c.connState.RemotePeerID)
+		}
+
 		// Post-handshake: dispatch concurrently. Acquire a slot or abort on
 		// shutdown rather than queueing more reads behind a saturated pool.
 		select {
@@ -932,15 +979,14 @@ func (c *Connection) initServerSessionLocked() {
 	}
 	if c.peer != nil {
 		c.peer.registerInboundForReentry(cs.RemotePeerID, c)
-		// EXTENSION-NETWORK §5.0 [MUST]: run the §5.4 keepalive loop on this
-		// ACCEPTED full-duplex connection too — the accepting end cannot rely on
-		// a transport error to notice a silently-dead dialer. startKeepalive is
-		// idempotent per peer-id (a no-op if an outbound loop is already up), and
-		// the loop watches liveEndpoint, so it follows a later redial. Mirrors
-		// the outbound pool-insert seam (remote.go). Registration happens-before
-		// the start, so exitKeepaliveIfUnbound's both-map check cannot race it
-		// into treating this held connection as unwatched.
-		c.peer.startKeepalive(cs.RemotePeerID)
+		// EXTENSION-NETWORK §5.0 (1.16): the §5.4 keepalive loop on an ACCEPTED
+		// connection is NOT started here. Registering for §6.11 reentry happens for
+		// every accepted connection and says nothing about whether the initiator
+		// serves inbound requests — gating keepalive on it is gating on nothing (the
+		// vacuous-gate defect the proposal strikes). The accepting-end loop is opened
+		// in the serve loop when an inbound connect:ping arrives (the one admissible
+		// §5.0 evidence); until then this end relies on transport-failure detection,
+		// and a client-style initiator receives no unsolicited frame.
 	}
 }
 
@@ -1299,7 +1345,37 @@ func extractHelloResponse(env entity.Envelope) (nonce []byte, peerID crypto.Peer
 		return nil, "", nil, fmt.Errorf("decode hello data: %w", e)
 	}
 
+	// P-4 (PROPOSAL-POST-0.8.3.23 §1 P-4 / go R2): §3.8 declares `timestamp` on
+	// system/protocol/connect/hello without optional:true, and BOTH legs are hello
+	// entities, so the responder's hello is bound to carry it. The initiator MUST
+	// check — a rule only one end of a handshake enforces lets two permissive peers
+	// agree on a defect (rust↔rust passed in both directions while both omitted the
+	// member; the gap was invisible until a stricter impl dialled in — rust §1.1).
+	// `timestamp` is a non-pointer uint64 that decodes to 0 when omitted, so this
+	// tests KEY PRESENCE in the raw hello map, not the value. A response hello
+	// failing §3.8 fails the handshake; no coded frame is owed — the dialer is
+	// answering no request, so PerformConnect's error simply closes the connection.
+	if err := requireHelloTimestamp(helloResultEntity); err != nil {
+		return nil, "", nil, err
+	}
+
 	return helloData.Nonce, crypto.PeerID(helloData.PeerID), helloData.HashFormats, nil
+}
+
+// requireHelloTimestamp enforces §3.8's non-optional `timestamp` on a received
+// hello by checking the member is PRESENT in the entity's raw data map (a missing
+// uint64 decodes to a silent 0, so a typed read cannot see the omission). Used by
+// the initiator on the response hello (P-4); the responder's own §4.7 step-4
+// refusal of a request hello is separate.
+func requireHelloTimestamp(helloEnt entity.Entity) error {
+	var m map[string]cbor.RawMessage
+	if err := ecf.Decode(helloEnt.Data, &m); err != nil {
+		return fmt.Errorf("hello data is not a map (§3.8): %w", err)
+	}
+	if _, ok := m["timestamp"]; !ok {
+		return fmt.Errorf("response hello omits the §3.8-required `timestamp` member (P-4): handshake failed")
+	}
+	return nil
 }
 
 // extractCapabilityFromResponse extracts the capability entity from an authenticate response.
@@ -1798,6 +1874,14 @@ const (
 	// this split from the impl side; both siblings routed it. 400 invalid_request
 	// best-effort, then close.
 	dispTruncatedClose
+	// dispNonCanonicalContinue: a WHOLE frame was read and is well-formed CBOR but
+	// is NOT canonical ECF — a CBOR tag at any position (§6.3; 0.8.3.23), or a
+	// non-minimal/indefinite/mis-ordered/duplicate/non-shortest encoding (§1.11,
+	// §9.2). 400 non_canonical_ecf (distinct from invalid_request: the remedy is
+	// "re-encode canonically", a different caller action), KEEP the connection —
+	// the stream is synchronized on the next boundary, so §4.9(c) forbids
+	// destroying admitted in-flight work over one bad frame.
+	dispNonCanonicalContinue
 )
 
 // classifyRecvError maps a RecvEnvelope / ReadFrame error to its §4.11
@@ -1810,6 +1894,10 @@ func classifyRecvError(err error) recvDisposition {
 	switch {
 	case errors.Is(err, ecerrors.ErrFrameTooLarge):
 		return dispOversizeClose
+	case errors.Is(err, ecerrors.ErrNonCanonicalECF):
+		// Checked before ErrEnvelopeDecode: a non-canonical frame is well-formed
+		// CBOR (a whole frame was read) and carries its own code. 0.8.3.23.
+		return dispNonCanonicalContinue
 	case errors.Is(err, ecerrors.ErrEnvelopeDecode):
 		return dispUndecodableContinue
 	case errors.Is(err, io.ErrUnexpectedEOF):

@@ -370,6 +370,26 @@ func (h *ConnectHandler) handlePing(req *handler.Request) (*handler.Response, er
 	})
 }
 
+// helloTimestampIsUint reports whether the hello params carry a `timestamp`
+// member that is present AND an unsigned integer (§4.7 step 4, 0.8.3.22). It
+// decodes the params as a generic map so it can distinguish an absent member
+// (false) and a present-but-wrong-type member (false) from a present uint (true)
+// — the HelloData struct's bare uint64 field collapses "absent" and "present
+// zero". A frame that does not decode as a map at all is also false (the caller
+// returns 400 invalid_request either way).
+func helloTimestampIsUint(data []byte) bool {
+	var m map[string]cbor.RawMessage
+	if err := ecf.Decode(data, &m); err != nil {
+		return false
+	}
+	raw, ok := m["timestamp"]
+	if !ok {
+		return false
+	}
+	var ts uint64
+	return cbor.Unmarshal(raw, &ts) == nil
+}
+
 func (h *ConnectHandler) handleHello(ctx context.Context, req *handler.Request) (*handler.Response, error) {
 	var helloDataIn types.HelloData
 	helloDecoded := ecf.Decode(req.Params.Data, &helloDataIn) == nil
@@ -388,6 +408,19 @@ func (h *ConnectHandler) handleHello(ctx context.Context, req *handler.Request) 
 	if alg := req.Params.ContentHash.Algorithm; alg != hash.AlgorithmSHA256 && hash.DigestLen(alg) > 0 {
 		return handler.NewErrorResponse(400, "invalid_request",
 			fmt.Sprintf("hello MUST be authored under the floor format ECFv1-SHA-256 (0x00); got content_hash_format=0x%02x (§4.7 step 4, 0.8.3.14 §8.5)", alg))
+	}
+
+	// §4.7 step 4 (0.8.3.22) — hello.timestamp is a required member (§3.8) and
+	// MUST be an unsigned integer; absent or non-uint is a structure error → 400
+	// invalid_request. Its VALUE is informational: a responder MUST NOT refuse a
+	// hello for the timestamp's value, including for clock skew (§4.6), so there is
+	// no range/skew check here. §3.8's declarations define membership; the members
+	// validated in this handler are illustrative. (A bare uint64 struct field
+	// cannot distinguish an absent member from a present zero — both decode to 0 —
+	// so presence and type are read from the params map directly.)
+	if !helloTimestampIsUint(req.Params.Data) {
+		return handler.NewErrorResponse(400, "invalid_request",
+			"hello.timestamp is required and MUST be an unsigned integer (§4.7 step 4, §3.8, 0.8.3.22)")
 	}
 
 	// V7 §4.5 protocols negotiation — two refusals, folded into
@@ -462,24 +495,23 @@ func (h *ConnectHandler) handleHello(ctx context.Context, req *handler.Request) 
 					fmt.Sprintf("this peer supports sign/verify for key_type=0x%02x (Ed25519) and 0x%02x (Ed448) only; received hello with key_type=0x%02x (§4.7 step 7, v7.67 §3)",
 						crypto.KeyTypeEd25519, crypto.KeyTypeEd448, dec.KeyType))
 			}
-			// 0.8.3.16 §8.2 — a peer_id's hash_type is its own §1.5 registry
-			// (0x00 identity-multihash, 0x01 SHA-256-form), with no status column.
-			// A peer_id that DECODES but names an unallocated hash_type (0x02+)
-			// names a value this version does not allocate in the identity's
-			// construction. By the rule 0.8.3.10 wrote for step 4 — a field that
-			// decodes but names an unallocated value is not structure, it is a
-			// key-type fact — it is refused with the key types → 400
-			// unsupported_key_type, NOT invalid_request (kept for a peer_id that
-			// does not decode at all) and NOT unsupported_content_hash_format
-			// (a peer_id is not a content hash). An allocated-but-non-canonical
-			// hash_type is ACCEPTED here (go's lenient 0.8.2.29 policy; see the
-			// handleAuthenticate debug-log carve-out).
-			switch dec.HashType {
-			case crypto.HashTypeIdentity, crypto.HashTypeSHA256:
-				// allocated
-			default:
+			// 0.8.3.21 — §1.5 admits ONE hash_type per key_type (the canonical
+			// form): the SHA-256 form of an Ed25519 identity-canonical key is not a
+			// peer-id. A peer_id whose hash_type is unallocated (0x02+), OR allocated
+			// but not the canonical hash_type for its key_type, names a value this
+			// version does not admit in the identity's construction — a key-type
+			// fact, refused with the key types → 400 unsupported_key_type (§4.7
+			// step 7), NOT invalid_request (kept for a peer_id that does not decode
+			// at all) and NOT unsupported_content_hash_format (a peer_id is not a
+			// content hash). This retired go's lenient 0.8.2.29 accept-and-
+			// canonicalize-later policy, whose only stated purpose was backward
+			// compatibility with implementations that do not exist and which was the
+			// source of every peers defect since 0.8.2.29.
+			canonHT, chErr := crypto.CanonicalHashType(dec.KeyType)
+			if chErr != nil || dec.HashType != canonHT {
 				return handler.NewErrorResponse(400, "unsupported_key_type",
-					fmt.Sprintf("peer_id hash_type=0x%02x is not allocated (§1.5 allocates 0x00 identity-multihash and 0x01 SHA-256-form only); refused as a key-type fact (§4.7 step 7, 0.8.3.16 §8.2)", dec.HashType))
+					fmt.Sprintf("peer_id hash_type=0x%02x is not the one form §1.5 admits for key_type=0x%02x (canonical hash_type=0x%02x); the second peer-id spelling was removed in 0.8.3.21 (§4.7 step 7, §1.5)",
+						dec.HashType, dec.KeyType, canonHT))
 			}
 		}
 	}
@@ -606,36 +638,27 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 				fmt.Sprintf("this peer supports sign/verify for key_type=0x%02x (Ed25519) and 0x%02x (Ed448) only; received 0x%02x (v7.66 §4.4 surface 6 / v7.67 §3)",
 					crypto.KeyTypeEd25519, crypto.KeyTypeEd448, dec.KeyType))
 		}
-		// 0.8.3.16 §8.2 — a peer_id naming an unallocated hash_type (0x02+)
-		// names a value this version does not allocate; refused with the key
-		// types → 400 unsupported_key_type (ordered at §4.6 step 0's place, with
-		// key_type). An allocated-but-non-canonical hash_type is ACCEPTED (go's
-		// lenient 0.8.2.29 policy — the debug-log carve-out below).
-		switch dec.HashType {
-		case crypto.HashTypeIdentity, crypto.HashTypeSHA256:
-			// allocated
-		default:
+		// 0.8.3.21 — §1.5 admits ONE hash_type per key_type (the canonical form):
+		// the SHA-256 form of an Ed25519 key is not a peer-id. A peer_id whose
+		// hash_type is unallocated (0x02+), OR allocated but not the canonical form
+		// for its key_type, names a value this version does not admit — a key-type
+		// fact, refused with the key types → 400 unsupported_key_type (ordered at
+		// §4.6 step 0's place, before step 3). This retired go's lenient 0.8.2.29
+		// accept-and-canonicalize-later policy.
+		canonHT, chErr := crypto.CanonicalHashType(dec.KeyType)
+		if chErr != nil || dec.HashType != canonHT {
 			return handler.NewErrorResponse(400, "unsupported_key_type",
-				fmt.Sprintf("peer_id hash_type=0x%02x is not allocated (§1.5 allocates 0x00 and 0x01 only); refused as a key-type fact (§4.6 step 0, 0.8.3.16 §8.2)", dec.HashType))
+				fmt.Sprintf("peer_id hash_type=0x%02x is not the one form §1.5 admits for key_type=0x%02x (canonical hash_type=0x%02x); the second peer-id spelling was removed in 0.8.3.21 (§4.6 step 0, §1.5)",
+					dec.HashType, dec.KeyType, canonHT))
 		}
 	}
 	// §4.6 step 3 (the identity binding) runs AFTER step 2 (signature
 	// verification), below — the step numbering is a normative ORDER (ruled
 	// 2026-09-01-c). claimedPeerID / claimedKeyType are already decoded above.
 
-	// v7.65 §5 wire-acceptance carve-out: impls SHOULD debug-log non-canonical
-	// wire form acceptance. Canonical hash_type is per-key_type
-	// (CanonicalHashType): Ed25519 → identity-multihash (0x00),
-	// Ed448 → SHA-256-form (0x01). (An UNALLOCATED hash_type already returned
-	// 400 unsupported_key_type above; this only logs allocated-non-canonical.)
-	if dec, decErr := claimedPeerID.Decode(); decErr == nil {
-		if canon, canonErr := crypto.CanonicalHashType(dec.KeyType); canonErr == nil && dec.HashType != canon {
-			if h.debugLog != nil {
-				h.debugLog("v7.65 §5: non-canonical wire peer_id (key_type=0x%02x, hash_type=0x%02x; canonical hash_type=0x%02x) accepted (peer_id=%s)",
-					dec.KeyType, dec.HashType, canon, claimedPeerID)
-			}
-		}
-	}
+	// 0.8.3.21 retired the v7.65 §5 wire-acceptance carve-out: a non-canonical
+	// wire peer_id is no longer accepted-and-logged, it is refused 400
+	// unsupported_key_type at step 0 above. §1.5 admits one form per key_type.
 
 	// §4.6 step 1 nonce-mismatch arm, which keeps its place AFTER step 0 (spec
 	// §4.6; 0.8.3.10). A live nonce exists and the presented one differs → 401

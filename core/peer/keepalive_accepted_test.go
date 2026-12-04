@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"testing"
@@ -20,6 +21,20 @@ func keepaliveLoopRunning(p *Peer, peerID crypto.PeerID) bool {
 	return p.keepalive.loops[peerID]
 }
 
+// sendClientConnectPing sends one §5.1 connect:ping from the client side of conn
+// to serverID — the initiator's "I serve inbound requests" evidence that opens
+// the accepting end's §5.0 (1.16) keepalive gate. The response routes back through
+// the client connection's own multiplex reader.
+func sendClientConnectPing(t *testing.T, conn *Connection, serverID crypto.PeerID) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	uri := fmt.Sprintf("entity://%s/system/protocol/connect", serverID)
+	if err := conn.sendConnectPing(ctx, uri, 1); err != nil {
+		t.Fatalf("client connect:ping: %v", err)
+	}
+}
+
 // seedConnectedStatus writes the connected baseline the demotion paths demote
 // FROM, mirroring the establish write (TestLivenessConnectedOnEstablish).
 func seedConnectedStatus(t *testing.T, p *Peer, peerID crypto.PeerID) hash.Hash {
@@ -36,33 +51,77 @@ func seedConnectedStatus(t *testing.T, p *Peer, peerID crypto.PeerID) hash.Hash 
 	return remoteHash
 }
 
-// TestKeepaliveStartsOnAcceptedConnection is the EXTENSION-NETWORK §5.0 [MUST]
-// anchor: the ACCEPTING end runs the §5.4 loop on a full-duplex connection it
-// did not dial. Before this, keepalive was started only at the outbound pool
-// insert, so an accept-only peer had a `connected` status that nothing watched.
+// TestKeepaliveAcceptedGateOpensOnInboundPing is the EXTENSION-NETWORK §5.0
+// (1.16) anchor: the ACCEPTING end opens its §5.4 loop toward an initiator ONLY
+// once it receives the initiator's own connect:ping — the one signal that the
+// initiator serves inbound requests ("every end that implements this extension
+// serves pings"). Here the client runs a fast keepalive, so its ping reaches the
+// server quickly and the server's gate opens.
 //
-// Mutation (teeth): delete the `startKeepalive` call at the §6.11
-// reentry-registration seam (initServerSessionLocked, connection.go) and this
-// fails — no loop is ever registered for the dialer.
-func TestKeepaliveStartsOnAcceptedConnection(t *testing.T) {
+// Mutation (teeth): delete the `IsConnectPing` gate in the serve loop
+// (connection.go) and this fails — the server never starts a loop for the dialer,
+// because the struck unconditional start at initServerSessionLocked is gone.
+func TestKeepaliveAcceptedGateOpensOnInboundPing(t *testing.T) {
 	server := startPeer(t, WithKeepaliveConfig(fastKeepalive(40, 120, 3)))
-	client := startPeer(t)
+	client := startPeer(t, WithKeepaliveConfig(fastKeepalive(40, 120, 3)))
 
 	conn := connectClient(t, client, server)
 	defer conn.Close()
 
-	// The server accepted the connection but never dialed the client: the loop
-	// must appear anyway, keyed by the client's peer-id, watching the §6.11
-	// accepted inbound binding.
+	// The gate stays shut until the initiator shows it serves — send one
+	// connect:ping of our own (§5.0's one admissible evidence).
+	if keepaliveLoopRunning(server, client.PeerID()) {
+		t.Fatalf("§5.0 (1.16): server opened a loop before receiving any inbound ping")
+	}
+	sendClientConnectPing(t, conn, server.PeerID())
+
 	deadline := time.Now().Add(2 * time.Second)
 	for !keepaliveLoopRunning(server, client.PeerID()) {
 		if time.Now().After(deadline) {
-			t.Fatalf("§5.0: accepting end never started a keepalive loop for the dialer %s", client.PeerID())
+			t.Fatalf("§5.0 (1.16): accepting end never opened a keepalive loop after the dialer's connect:ping (%s)", client.PeerID())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	if server.inboundForReentry(client.PeerID()) == nil {
 		t.Fatalf("precondition: server holds no accepted inbound binding for the dialer")
+	}
+}
+
+// TestKeepaliveAcceptedStaysClosedForClientStyleInitiator is the §5.0 (1.16)
+// negative — the EXTENSION-NETWORK §4 conformance requirement of
+// PROPOSAL-THE-ACCEPTING-END-WAITS-FOR-A-PING: a client-style initiator (one that
+// completes the handshake and never sends a connect:ping of its own) held idle
+// MUST receive no frame from the accepting end. The struck unconditional start
+// would have pinged it — the unsolicited-request hazard core §4.1 names. The
+// client here is given a very long interval so it never pings within the window;
+// the server's loop for it must never appear (the loop is the only thing that
+// sends accepting-end pings), so a vacuous gate fails this.
+//
+// Mutation (teeth): restore an unconditional startKeepalive at
+// initServerSessionLocked and this fails — the loop appears with no ping received.
+func TestKeepaliveAcceptedStaysClosedForClientStyleInitiator(t *testing.T) {
+	server := startPeer(t, WithKeepaliveConfig(fastKeepalive(40, 120, 3)))
+	// A client that never pings within the test window: a one-hour interval.
+	client := startPeer(t, WithKeepaliveConfig(fastKeepalive(3_600_000, 10_000, 3)))
+
+	conn := connectClient(t, client, server)
+	defer conn.Close()
+
+	// Precondition: the server holds the accepted binding (handshake completed) —
+	// the registration that the struck reading mistook for "the initiator serves".
+	deadline := time.Now().Add(1 * time.Second)
+	for server.inboundForReentry(client.PeerID()) == nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("precondition: server never registered the accepted inbound binding")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Across several server intervals (§4: > 2 × interval_ms), the gate must stay
+	// shut — the client sent no ping, so it is client-style and owed no frame.
+	time.Sleep(300 * time.Millisecond) // > 2 × 40ms server interval, with slack
+	if keepaliveLoopRunning(server, client.PeerID()) {
+		t.Fatalf("§5.0 (1.16): accepting end opened a loop for a client-style initiator that never pinged — unsolicited-frame hazard")
 	}
 }
 
@@ -78,6 +137,18 @@ func TestKeepaliveAcceptedConnStaysConnectedWhileDialerAlive(t *testing.T) {
 
 	conn := connectClient(t, client, server)
 	defer conn.Close()
+
+	// Open the §5.0 (1.16) gate: the initiator sends a connect:ping, so the
+	// accepting end starts its loop. Without this the loop never runs and the
+	// assertion below would pass vacuously.
+	sendClientConnectPing(t, conn, server.PeerID())
+	deadline := time.Now().Add(2 * time.Second)
+	for !keepaliveLoopRunning(server, client.PeerID()) {
+		if time.Now().After(deadline) {
+			t.Fatalf("gate never opened after the initiator's connect:ping")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	// Server writes connected for the dialer as it grants the capability.
 	waitLivenessStatus(t, server, client, types.PeerStatusConnected)

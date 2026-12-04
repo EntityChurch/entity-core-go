@@ -186,6 +186,21 @@ func findMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData,
 			if grant.Peers != nil {
 				peersScope = *grant.Peers
 			}
+			// 0.8.3.21 (§3.6 rule 2, check_permission): §1.5 admits one form per
+			// key_type, so equal identities are equal strings. A grant whose peers
+			// scope holds a value that is neither "*" nor a canonical peer-id
+			// satisfies no dispatch, whichever position the value sits in; and a
+			// target that is not a canonical peer-id satisfies no grant. On §1.4's
+			// internal-dispatch class the target comes from a URI a handler built,
+			// which nothing received and nothing validated — so it too must be a
+			// canonical peer-id. Both gates fail closed; a received capability is
+			// signed and is not repaired.
+			if !PeersScopeReadable(peersScope) {
+				continue
+			}
+			if !crypto.IsCanonicalPeerID(targetPeer) {
+				continue
+			}
 			if !MatchesPeerScope(string(targetPeer), peersScope, localPeerID) {
 				continue
 			}
@@ -479,67 +494,55 @@ func matchesIDScope(value string, scope types.CapabilityScope) bool {
 	return true
 }
 
-// MatchesPeerScope checks if a peer ID is covered by the peers scope (an
-// id-scope dimension, §5.2). Peer IDs are explicit — there is no "self" alias
-// (R11). localPeerID is unused (peers are literal identifiers, not path
-// patterns) and retained only for signature stability with the path-scope
-// matchers.
+// MatchesPeerScope reports whether a peer-id is covered by a peers id-scope
+// (§5.2 / §3.6) under 0.8.3.21 byte equality: matched by some include value and
+// by no exclude value, where a value matches iff it is "*" or the exact same
+// string. There is no "self" alias (R11), no comparison-time canonicalization,
+// and no public-key lookup — §1.5 admits one form per key_type, so equal
+// identities are equal strings.
 //
-// Unlike the shared operations matcher, the peers dimension applies §3.6 rule 4
-// (0.8.2.29): a received pattern is canonicalized for the comparison, and a
-// value that CANNOT be canonicalized fails closed per position — this is what
-// closes the exclude fail-open where a non-canonical `peers.exclude` silently
-// failed to match the peer it named. It is a SEPARATE matcher from
-// matchesIDScope so the operations dimension (op-name strings, not peer-ids) is
-// never subjected to peer-id canonicalization.
+// The two §3.6 readability gates — a grant whose peers scope holds a value that
+// is neither "*" nor a canonical peer-id satisfies no dispatch, and a comparand
+// that is not a canonical peer-id satisfies no grant — are the caller's
+// (PeersScopeReadable and crypto.IsCanonicalPeerID, applied before this matcher;
+// see findMatchingGrant). This function assumes a readable scope and a canonical
+// comparand and does only the literal include/exclude test. localPeerID is
+// retained only for signature stability with the path-scope matchers.
 func MatchesPeerScope(peerID string, scope types.CapabilityScope, localPeerID crypto.PeerID) bool {
 	return matchesPeerScope(peerID, scope)
 }
 
-// peerMatch is the tri-state result of comparing one `peers:` pattern against
-// the peer under test, per §3.6 rule 4.
-type peerMatch int
-
-const (
-	peerMatchNo           peerMatch = iota // a canonical peer-id of a different peer
-	peerMatchYes                           // `*`, an exact literal, or a same-identity cross-form match
-	peerMatchUnresolvable                  // the value cannot be canonicalized (fail closed per position)
-)
-
-// peerPatternMatches compares one `peers:` IdScope pattern against the (canonical)
-// peer under test with §3.6 rule-4 comparison-time canonicalization.
-//
-// The exact-literal and `*` fast paths preserve the prior behaviour byte for
-// byte (the overwhelming common case: both sides already §1.5-canonical). Only a
-// non-literal, non-wildcard pattern reaches canonicalization: a same-identity
-// cross-form value matches, a different canonical peer-id does not, and a value
-// that cannot be canonicalized (SHA-256-form of an uncontacted peer, path-shaped,
-// malformed) is reported unresolvable for the caller to fail closed on.
-func peerPatternMatches(pattern, comparand string) peerMatch {
-	if pattern == "*" || pattern == comparand {
-		return peerMatchYes
+// PeersScopeReadable implements §3.6's peers_scope_readable (0.8.3.21): every
+// include and exclude value is "*" or a canonical peer-id. A grant whose peers
+// scope fails this satisfies no dispatch — WHICHEVER position the unreadable
+// value sits in: an unreadable exclude must not carve out nothing, and an
+// unreadable include must not grant. A received capability is signed and its
+// bytes are not repaired, so the verdict is "this grant authorizes nothing", not
+// "drop the offending entry". One disposition serves both positions and fails
+// closed in both.
+func PeersScopeReadable(scope types.CapabilityScope) bool {
+	for _, p := range scope.Include {
+		if p != "*" && !crypto.IsCanonicalPeerID(crypto.PeerID(p)) {
+			return false
+		}
 	}
-	cpat, ok := crypto.CanonicalizePeerID(crypto.PeerID(pattern))
-	if !ok {
-		return peerMatchUnresolvable
+	for _, p := range scope.Exclude {
+		if p != "*" && !crypto.IsCanonicalPeerID(crypto.PeerID(p)) {
+			return false
+		}
 	}
-	if ccmp, okc := crypto.CanonicalizePeerID(crypto.PeerID(comparand)); okc && cpat == ccmp {
-		return peerMatchYes
-	}
-	return peerMatchNo
+	return true
 }
 
-// matchesPeerScope implements the §5.2 peers id-scope check: matched by some
-// include AND not matched by any exclude, with the §3.6 rule-4 fail-closed
-// dispositions — an include entry that cannot be canonicalized MUST NOT match
-// (grant withheld); an exclude entry that cannot be canonicalized MUST match
-// (peer excluded). comparand is the peer under test, canonical per §5.2
-// (extract_peer + the wire-acceptance canonicalize-on-storage rule).
+// matchesPeerScope implements the §5.2 peers id-scope check under 0.8.3.21 byte
+// equality: matched by some include AND not matched by any exclude, where a
+// value matches the comparand iff it is "*" or the exact same string. The scope
+// is assumed readable (PeersScopeReadable) and the comparand canonical
+// (crypto.IsCanonicalPeerID) — the caller gates both before calling.
 func matchesPeerScope(comparand string, scope types.CapabilityScope) bool {
 	included := false
 	for _, p := range scope.Include {
-		// Only a definite match includes; an unresolvable include is withheld.
-		if peerPatternMatches(p, comparand) == peerMatchYes {
+		if p == "*" || p == comparand {
 			included = true
 			break
 		}
@@ -548,9 +551,7 @@ func matchesPeerScope(comparand string, scope types.CapabilityScope) bool {
 		return false
 	}
 	for _, p := range scope.Exclude {
-		// A definite match OR an unresolvable exclude both exclude (fail closed).
-		switch peerPatternMatches(p, comparand) {
-		case peerMatchYes, peerMatchUnresolvable:
+		if p == "*" || p == comparand {
 			return false
 		}
 	}
@@ -947,6 +948,45 @@ func FirstUnmatchableScopePattern(grants []types.GrantEntry) string {
 		}
 	}
 	return ""
+}
+
+// FirstInvalidPeersValue scans every grant's peers scope (include AND exclude)
+// for a value §1.5 does not admit (0.8.3.21 §3.6 — a peers value at mint). It
+// returns the first offending value and whether that value decodes as a peer-id
+// at all:
+//
+//   - value == "" — every peers value is "*" or a canonical peer-id: OK to mint.
+//   - decodes == true — the value is a peer-id in a non-canonical form, or names
+//     an unallocated key_type: the caller refuses 400 unsupported_key_type.
+//   - decodes == false — the value is not a peer-id at all (path-shaped, garbage,
+//     a non-Base58 string): the caller refuses 400 invalid_request.
+//
+// This is the authoring-time dual of the dispatch gate (PeersScopeReadable +
+// IsCanonicalPeerID in findMatchingGrant): a grant whose peers scope holds a
+// value §1.5 does not admit satisfies no dispatch, so minting it would produce a
+// signed, immutable credential that authorizes nothing — refuse it at the mint
+// boundary where the bytes can still be rewritten, rather than ship a dead grant.
+func FirstInvalidPeersValue(grants []types.GrantEntry) (value string, decodes bool) {
+	for _, g := range grants {
+		if g.Peers == nil {
+			continue
+		}
+		for _, p := range g.Peers.Include {
+			if p == "*" || crypto.IsCanonicalPeerID(crypto.PeerID(p)) {
+				continue
+			}
+			_, err := crypto.PeerID(p).Decode()
+			return p, err == nil
+		}
+		for _, p := range g.Peers.Exclude {
+			if p == "*" || crypto.IsCanonicalPeerID(crypto.PeerID(p)) {
+				continue
+			}
+			_, err := crypto.PeerID(p).Decode()
+			return p, err == nil
+		}
+	}
+	return "", false
 }
 
 // isExcluded checks if a target path matches any cap exclude pattern.

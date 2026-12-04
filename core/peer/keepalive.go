@@ -29,25 +29,30 @@ type keepaliveState struct {
 }
 
 // startKeepalive launches the §5 application-level keepalive loop for peerID
-// unless one is already running. Called at every seam where a full-duplex
-// connection for peerID begins to be held: the outbound pool insert
-// (getRemoteConnection dial, AddRemoteConnection) AND the §6.11
-// accepted-inbound reentry registration (initServerSessionLocked). Per
-// Amendment 12 rung 2, keepalive is MUST (§12.1) and is NOT disabled when the
-// transport carries its own pings (§5.1).
+// unless one is already running. Per Amendment 12 rung 2, keepalive is MUST
+// (§12.1) and is NOT disabled when the transport carries its own pings (§5.1).
 //
-// §5.0 [MUST]: "A peer MUST run §5.4's keepalive loop on every established
-// connection it holds open on a full-duplex transport — inbound or outbound,
-// whichever side dialed it." The earlier scope note here ("outbound only; the
-// remote's keepalive owns the inbound sockets, our serve loop sees their death
-// as a read error") was exactly the transport-error reliance §5.0 forbids: an
-// accepting end holding an idle accepted connection sees NO read error when the
-// counterpart stops silently (frozen host, dropped NAT mapping), so its
-// system/peer/status would stay `connected` forever and §9.2's "the responder
-// detects connection loss via keepalive failure" would not hold. The loop is
-// owed for HOLDING the connection, not for using it (§5.0). http accepting-end
-// and http-poll are excluded structurally — they are never *Connection and
-// never register for reentry, so liveEndpoint never returns one.
+// Two seams start it, and they are asymmetric by §5.0 (1.16,
+// PROPOSAL-THE-ACCEPTING-END-WAITS-FOR-A-PING):
+//
+//   - DIALER (initiator): the outbound pool insert (getRemoteConnection dial,
+//     AddRemoteConnection). The initiator pings freely — it chose to connect and
+//     the acceptor serves it — and that ping is the evidence the acceptor waits
+//     for below.
+//   - ACCEPTOR: NOT at the §6.11 reentry registration. The accepting end opens
+//     its loop toward the initiator only once it RECEIVES an inbound connect:ping
+//     (the serve loop, connection.go), because "every end that implements this
+//     extension serves pings" — a ping is the one signal that the initiator
+//     serves inbound requests. The earlier unconditional start gated on a
+//     registration made for every accepted connection, i.e. on nothing: it pinged
+//     client-style initiators, the unsolicited-request hazard core §4.1 names.
+//     Until a ping arrives the acceptor detects loss by transport failure alone.
+//
+// The loop watches liveEndpoint, so it follows a later redial; it is idempotent
+// per peer-id (a no-op if a loop is already up), so a peer we both dialed and
+// accepted is watched on one binding. http accepting-end and http-poll are
+// excluded structurally — they are never *Connection and never register for
+// reentry, so liveEndpoint never returns one.
 func (p *Peer) startKeepalive(peerID crypto.PeerID) {
 	if p.isClosed() || peerID == p.peerID {
 		return
@@ -94,7 +99,8 @@ func (p *Peer) markPeerActivity(peerID crypto.PeerID) time.Time {
 // successful ping `time.Since(lastActivity) < interval` is true for every draw
 // but the exact endpoint — so a check that counted our own ping would suppress
 // every other tick, pinging at ~1.75×interval and overshooting §5.4.1's
-// detection bound (interval×max_missed+timeout) by ~75%. The fixed-interval
+// detection bound (§5.4.1 / NETWORK 1.15 ③: (max_missed+1)×interval +
+// max_missed×timeout) by ~75%. The fixed-interval
 // version escaped it only because at J == interval the strict `<` was false; the
 // [SHOULD] jitter introduced the bug the [MUST] cadence rule forbids. Only
 // activity strictly newer than our own last ping (dispatch traffic, or an
@@ -142,7 +148,7 @@ func (p *Peer) liveEndpoint(peerID crypto.PeerID) remoteEndpoint {
 // (§5.0 [MUST]), two loops started together at establishment would otherwise
 // ping in lockstep forever; jitter desynchronizes them so each sees the other's
 // ping as recent activity and stays silent. Jitter only SHORTENS a sleep, so
-// the detection bound interval×max_missed+timeout (§5.4.1) is unchanged.
+// the detection bound (§5.4.1 / NETWORK 1.15 ③) is unchanged.
 func jitteredInterval(interval time.Duration) time.Duration {
 	if interval <= 0 {
 		return interval

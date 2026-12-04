@@ -426,13 +426,17 @@ func (d CapabilityDelegateRequestData) ToEntity() (entity.Entity, error) {
 // CapabilityPolicyEntryData is the data payload for system/capability/policy-entry,
 // also the input type for system/capability:configure. Per V7 v7.62 §4.
 //
-// PeerPattern is one of exactly two forms:
+// PeerPattern is one of exactly three §6.2 forms (validatePeerPattern):
 //   - A specific peer identity hash in V7 §3.5 invariant-pointer hex form
-//     (66 hex chars including format-code byte): e.g., "00abc123...".
-//   - The literal wildcard "*" (default-for-unknown-peers).
+//     (66 or 98 hex chars including the format-code byte).
+//   - A canonical Base58 peer-id (the pre-contact affordance; §1.5 admits one
+//     form per key_type).
+//   - The literal "default" segment (fallback for unknown peers).
 //
-// Partial-prefix patterns are NOT valid and MUST be rejected. The path the
-// entry is bound at is system/capability/policy/{peer_pattern}.
+// Anything else is refused at configure (P-8): a value that decodes as a peer-id
+// in a non-canonical form → 400 unsupported_key_type; any other string (partial
+// prefix, wildcard, slash, empty) → 400 invalid_request. The path the entry is
+// bound at is system/capability/policy/{peer_pattern}.
 type CapabilityPolicyEntryData struct {
 	PeerPattern string       `cbor:"peer_pattern"`
 	Grants      []GrantEntry `cbor:"grants"`

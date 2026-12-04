@@ -256,8 +256,12 @@ const (
 )
 
 // Keepalive defaults per §2.3 / §5.4 (exact values impl-defined per §12.4;
-// Go ships the spec's documented defaults). The §B consumer latency envelope
-// is interval_ms × max_missed + timeout_ms ≈ 100 s at these values.
+// Go ships the spec's documented defaults). EXTENSION-NETWORK 1.15 ③ states the
+// detection bound to `suspect` as (max_missed + 1) × interval_ms + max_missed ×
+// timeout_ms = 150 s at these defaults (then `disconnected` ~timeout later);
+// 1.11–1.14 documented it as ≈ 100 s. Go's §5.4 loop declares the miss after
+// max_missed ping+timeout cycles (≈ max_missed × (interval + timeout) ≈ 120 s at
+// defaults), which is WITHIN the 1.15 bound — go detects no later than 150 s.
 const (
 	DefaultKeepaliveIntervalMs uint64 = 30000
 	DefaultKeepaliveTimeoutMs  uint64 = 10000

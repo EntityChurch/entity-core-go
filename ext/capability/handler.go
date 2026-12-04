@@ -41,7 +41,6 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -199,6 +198,19 @@ func (h *Handler) handleRequest(ctx context.Context, req *handler.Request) (*han
 		return handler.NewErrorResponse(400, "invalid_path",
 			"grant scope pattern "+bad+" is unmatchable (§5.4 NEVER_MATCH); refuse rather than mint a grant wider than written")
 	}
+	// 0.8.3.21 §3.6 — a peers value at mint must be "*" or a canonical peer-id
+	// (§1.5's one form per key_type). A non-canonical peer-id (the SHA-256 form of
+	// an Ed25519 key, an unallocated key_type) is 400 unsupported_key_type; a value
+	// that does not decode as a peer-id at all is 400 invalid_request. Refuse here,
+	// rather than sign an immutable grant whose peers scope satisfies no dispatch.
+	if bad, decodes := corecap.FirstInvalidPeersValue(rr.Grants); bad != "" {
+		if decodes {
+			return handler.NewErrorResponse(400, "unsupported_key_type",
+				"grant peers value "+bad+" is not in the one form §1.5 admits for its key_type (0.8.3.21 §3.6); such a grant satisfies no dispatch")
+		}
+		return handler.NewErrorResponse(400, "invalid_request",
+			"grant peers value "+bad+" is not a peer-id (0.8.3.21 §3.6)")
+	}
 
 	parentCap, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
 	if err != nil {
@@ -306,6 +318,16 @@ func (h *Handler) handleDelegate(ctx context.Context, req *handler.Request) (*ha
 	if bad := corecap.FirstUnmatchableScopePattern(dr.Grants); bad != "" {
 		return handler.NewErrorResponse(400, "invalid_path",
 			"grant scope pattern "+bad+" is unmatchable (§5.4 NEVER_MATCH); refuse rather than mint a grant wider than written")
+	}
+	// 0.8.3.21 §3.6 — same peers-value gate as request (above): a delegated grant
+	// whose peers scope holds a value §1.5 does not admit satisfies no dispatch.
+	if bad, decodes := corecap.FirstInvalidPeersValue(dr.Grants); bad != "" {
+		if decodes {
+			return handler.NewErrorResponse(400, "unsupported_key_type",
+				"grant peers value "+bad+" is not in the one form §1.5 admits for its key_type (0.8.3.21 §3.6); such a grant satisfies no dispatch")
+		}
+		return handler.NewErrorResponse(400, "invalid_request",
+			"grant peers value "+bad+" is not a peer-id (0.8.3.21 §3.6)")
 	}
 
 	parentEnt, ok := hctx.Store.Get(dr.Parent)
@@ -473,8 +495,11 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 		return handler.NewErrorResponse(400, "invalid_params",
 			"failed to decode policy-entry: "+err.Error())
 	}
-	if err := validatePeerPattern(pe.PeerPattern); err != nil {
-		return handler.NewErrorResponse(400, "invalid_params", err.Error())
+	if code, err := validatePeerPattern(pe.PeerPattern); err != nil {
+		// P-8: the code is unsupported_key_type (a non-canonical Base58 peer-id) or
+		// invalid_request (none of the three §6.2 forms) — never the no-such-spec
+		// invalid_peer_pattern.
+		return handler.NewErrorResponse(400, code, err.Error())
 	}
 	// An empty `grants` array is VALID and meaningful — the *withdrawal* form
 	// (PROPOSAL-CAPABILITY-EMPTY-GRANTS-AND-POLICY-WITHDRAWAL / arch ROUTING-2026-08-17-f
@@ -708,16 +733,24 @@ func readPolicyEntry(hctx *handler.HandlerContext, pattern string) (types.Capabi
 // Base58 patterns are length-disjoint for Ed25519 (66 hex chars vs ~46
 // Base58 chars) so resolution unambiguously dispatches to one branch.
 //
-// V7.64 §2.4: this is a MUST validation — invalid peer_pattern returns
-// 400 invalid_peer_pattern at configure-time so the configure cannot
-// silently accept garbage that later breaks resolution.
-func validatePeerPattern(p string) error {
+// P-8 (PROPOSAL-POST-0.8.3.23 §1 P-8 / keystone U-2, py §2.2): the refusal code
+// is one §4.7 admits, not the no-such-spec `invalid_peer_pattern` go emitted (a
+// synonym of invalid_request, which §4.7 forbids minting). validatePeerPattern
+// returns the refusal CODE a caller passes straight to the wire ("" on success):
+//
+//   - a Base58 value that DECODES as a peer-id but is not canonical (the SHA-256
+//     spelling of an Ed25519 key, or an unallocated key_type) → unsupported_key_type.
+//     §1.5's position list now names the policy peer_pattern among the places a
+//     non-canonical peer-id is refused at that code.
+//   - anything outside the three admitted forms (partial prefix, wildcard, slash,
+//     empty, length-but-non-hex, non-Base58 garbage) → invalid_request.
+//
+// This mirrors FirstInvalidPeersValue's split in core/capability: decode-succeeds
+// ⇒ it IS a peer-id in the wrong form (unsupported_key_type); decode-fails ⇒ it is
+// not a peer-id at all (invalid_request).
+func validatePeerPattern(p string) (code string, err error) {
 	if p == policyFallbackSegment {
-		return nil
-	}
-	// Reject obvious glob attempts before the length checks.
-	if strings.ContainsRune(p, '*') {
-		return fmt.Errorf("policy-entry.peer_pattern partial-prefix wildcards are rejected per V7 §4")
+		return "", nil
 	}
 	// Hex form: V7 §3.5 invariant-pointer width — 66 hex (SHA-256) or 98
 	// hex (SHA-384). Both are valid canonical content-hash forms under
@@ -725,16 +758,24 @@ func validatePeerPattern(p string) error {
 	if len(p) == peerPatternHexLenSHA256 || len(p) == peerPatternHexLenSHA384 {
 		for _, c := range p {
 			if !isHexChar(c) {
-				return fmt.Errorf("policy-entry.peer_pattern: %d-char value contains non-hex character %q (expected canonical hex identity hash)", len(p), c)
+				return "invalid_request", fmt.Errorf("policy-entry.peer_pattern: %d-char value contains non-hex character %q (expected canonical hex identity hash) — none of the three §6.2 forms", len(p), c)
 			}
 		}
-		return nil
+		return "", nil
 	}
-	// Base58 form: must decode to a valid PeerID under v7.64.
-	if pid := crypto.PeerID(p); pid.Validate() == nil {
-		return nil
+	// Base58 form: must be a peer-id in the one form §1.5 admits for its key_type
+	// (0.8.3.21). A policy peer_pattern is a peer reference presented at configure,
+	// so the §1.5 "MUST refuse a non-canonical peer-id wherever a peer-id is
+	// presented" rule applies: a SHA-256-form spelling of an Ed25519 key names no
+	// peer and is refused.
+	if pid := crypto.PeerID(p); crypto.IsCanonicalPeerID(pid) {
+		return "", nil
 	}
-	return fmt.Errorf("policy-entry.peer_pattern MUST be one of: %q, a %d- or %d-hex-char identity hash, or a valid Base58 PeerID (got len=%d, neither valid hex nor a decodable PeerID) — invalid_peer_pattern",
+	// Not canonical. Split on whether it decodes as a peer-id at all (P-8).
+	if _, derr := crypto.PeerID(p).Decode(); derr == nil {
+		return "unsupported_key_type", fmt.Errorf("policy-entry.peer_pattern %q decodes as a peer-id but is not the one canonical form §1.5 admits for its key_type (0.8.3.21 / P-8)", p)
+	}
+	return "invalid_request", fmt.Errorf("policy-entry.peer_pattern MUST be one of the three §6.2 forms: %q, a %d- or %d-hex-char identity hash, or a canonical Base58 peer-id (got len=%d, none of the three)",
 		policyFallbackSegment, peerPatternHexLenSHA256, peerPatternHexLenSHA384, len(p))
 }
 

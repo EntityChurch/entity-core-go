@@ -20,9 +20,18 @@ import (
 )
 
 // testLocalPeerIDIntegration is the local peer id used to canonicalize
-// cap-resource patterns in integration tests (V7 §5.5 / PR-8). 46+ Base58
-// chars so it passes looksLikePeerID.
-const testLocalPeerIDIntegration = crypto.PeerID("2KZFtestZntegrationFocaPeerAAAAAAAAAAAAAAAAAAA")
+// cap-resource patterns in integration tests (V7 §5.5 / PR-8). A real
+// generated canonical peer-id — since 0.8.3.21 made peer-ids strict, the
+// capability dispatch gate denies a dispatch whose target peer (defaulting
+// to the local peer id for a bare/local dispatch) is not canonical, so this
+// MUST be a real minted id, not a fabricated literal.
+var testLocalPeerIDIntegration = func() crypto.PeerID {
+	kp, err := crypto.Generate()
+	if err != nil {
+		panic("crypto.Generate: " + err.Error())
+	}
+	return kp.PeerID()
+}()
 
 // mkConsultCapForIntegration builds a CallerCapability permitting the
 // consult gate (the public package-level constants on

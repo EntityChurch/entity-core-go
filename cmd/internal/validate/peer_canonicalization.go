@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -37,9 +38,9 @@ func runPeerCanonicalization(ctx context.Context, client *PeerClient) []CheckRes
 	r := NewCheckRunner(catPeerCanonicalization)
 
 	r.Declare("peer_canon_1_content_hash_invariance", "V7 §1.5 v7.65 §2 (PEER-CANON-1: content_hash(system/peer) is a pure function of (public_key, key_type); invariant under wire-form peer_id choice)")
-	r.Declare("peer_canon_2_canonicalize_on_storage", "V7 §1.5 v7.65 §5 (PEER-CANON-2: non-canonical wire form decodes; storage form is canonical)")
+	r.Declare("peer_canon_2_sha256_form_is_not_a_peer_id", "ENTITY-CORE-PROTOCOL §1.5/§3.6 (0.8.3.21: the SHA-256 form of an Ed25519 key is NOT a peer-id — the former PEER-CANON-2 canonicalize-on-storage vector INVERTED, per the 0.8.3.21 withdrawal of the decode-and-canonicalize carve-out)")
 	r.Declare("peer_pattern_1_canonical_match", "V7 §3.6 v7.65 (PEER-PATTERN-1: canonical-form cap pattern + canonical-form runtime peer_id match)")
-	r.Declare("peer_pattern_2_lazy_canon_mint", "V7 §3.6 v7.65 rule 3 (PEER-PATTERN-2: Base58 mint for unknown peer accepted in pending-canonicalization state)")
+	r.Declare("peer_pattern_2_lazy_canon_mint", "V7 §3.6 (PEER-PATTERN-2: a CANONICAL Base58 peer-id peer_pattern for an unknown peer is accepted at mint; 0.8.3.21 withdrew the v7.65 rule-3 'lazy-canonicalization / pending-canonicalization' framing — one form per key_type, nothing to canonicalize later)")
 	r.Declare("peer_mut_1_one_form_per_operational_window", "V7 §1.5 v7.65 norm 1 (PEER-MUT-1: peer publishes exactly one canonical-form peer_id per identity per operational moment)")
 	r.Declare("peer_mut_2_no_auto_correlation_across_forms", "V7 §1.5 v7.65 norm 5 (PEER-MUT-2: previously-unseen form treated as new route observation; NO auto-correlation pre-handshake — T1 floor)")
 	r.Declare("composition_1_interleaved_chain", "V7 §1.3 v7.65 §2.4 (COMPOSITION-1: cap chain interleaving v7.64-shape and v7.65-shape system/peer entities — both shapes verify against their referenced content_hash)")
@@ -98,14 +99,13 @@ func runPeerCanonicalization(ctx context.Context, client *PeerClient) []CheckRes
 		return PassCheck(fmt.Sprintf("PEER-CANON-1: v7.65 §2 invariance verified locally AND target's system/peer content_hash (%s) matches v7.65 canonical re-derivation — cross-impl cohort lock", hex.EncodeToString(actualHash.Bytes())[:12]+"…"))
 	})
 
-	r.Run("peer_canon_2_canonicalize_on_storage", func() CheckOutcome {
-		// v7.65 §5: a non-canonical wire peer_id (SHA-256-form for Ed25519)
-		// MAY be decoded; storage form MUST be canonical. The canonical
-		// content_hash is invariant under wire-form choice by §3.
-		//
-		// This check synthesizes both wire forms for the same keypair,
-		// confirms they're distinct strings, then confirms they map to
-		// the same canonical content_hash (the storage form).
+	r.Run("peer_canon_2_sha256_form_is_not_a_peer_id", func() CheckOutcome {
+		// 0.8.3.21 INVERTS the former PEER-CANON-2 (v7.65 §5 decode-and-canonicalize):
+		// §1.5 admits exactly ONE form per key_type. The SHA-256 form of an Ed25519
+		// key (hash_type=0x01, canonical is 0x00) is NOT a peer-id. It is not
+		// "decoded and canonicalized on storage" — it is refused wherever a peer-id
+		// is expected. This check asserts the predicate directly (the storage-
+		// canonicalization carve-out it replaced is withdrawn).
 		kp, err := crypto.Generate()
 		if err != nil {
 			return FailCheck(fmt.Sprintf("generate keypair: %v", err))
@@ -114,27 +114,22 @@ func runPeerCanonicalization(ctx context.Context, client *PeerClient) []CheckRes
 		if err != nil {
 			return FailCheck(fmt.Sprintf("identity-form mint: %v", err))
 		}
-		// v7.66 §3.4: SHA-256-form is an opaque wire input — constructed
-		// inline as bytes (no mint API). Layout per V7 §1.5 multikey:
-		// Base58(key_type=0x01 || hash_type=0x01 || sha256(pub)).
 		legacyPid := makeSHA256FormPeerID(kp.PublicKey)
 		if string(identityPid) == string(legacyPid) {
-			return FailCheck("PEER-CANON-2 setup FAIL: identity-form and SHA-256-form produced same wire string for same pub")
+			return FailCheck("setup FAIL: identity-form and SHA-256-form produced the same wire string")
 		}
-		// Both wire forms should validate (§5 decode-MAY).
-		if err := identityPid.Validate(); err != nil {
-			return FailCheck(fmt.Sprintf("identity-form failed Validate: %v", err))
+		// The canonical form IS a peer-id; the SHA-256 form is NOT (0.8.3.21).
+		if !crypto.IsCanonicalPeerID(identityPid) {
+			return FailCheck("the canonical identity-form peer-id must be a peer-id (IsCanonicalPeerID true)")
 		}
-		if err := legacyPid.Validate(); err != nil {
-			return FailCheck(fmt.Sprintf("SHA-256-form failed Validate (decode-MAY violation): %v", err))
+		if crypto.IsCanonicalPeerID(legacyPid) {
+			return FailCheck("0.8.3.21: the SHA-256 form of an Ed25519 key MUST NOT be a peer-id (IsCanonicalPeerID returned true) — the second spelling is gone")
 		}
-		// Storage form: canonical content_hash. Pure function of (pub, key_type).
-		canonical, _ := types.ComputePeerIdentityHash(kp.PublicKey, crypto.HashTypeIdentity)
-		// Verify the canonical hash is consistent regardless of which wire
-		// form the receiver was presented (v7.65 §5 storage canonicalization).
-		// In a live cross-peer scenario, the receiver computes this from the
-		// presented public_key, not the wire peer_id form.
-		return PassCheck(fmt.Sprintf("PEER-CANON-2: two distinct wire forms (%s, %s) map to single canonical storage hash %s", identityPid, legacyPid, hex.EncodeToString(canonical.Bytes())[:12]+"…"))
+		// And a peers scope holding it is unreadable — the grant satisfies nothing.
+		if capability.PeersScopeReadable(types.CapabilityScope{Include: []string{string(legacyPid)}}) {
+			return FailCheck("0.8.3.21: a peers scope holding the SHA-256 form MUST be unreadable (satisfies no dispatch)")
+		}
+		return PassCheck(fmt.Sprintf("0.8.3.21: the SHA-256 form (%s) of an Ed25519 key is not a peer-id; its canonical form (%s) is — one form per key_type", legacyPid, identityPid))
 	})
 
 	r.Run("peer_pattern_1_canonical_match", func() CheckOutcome {

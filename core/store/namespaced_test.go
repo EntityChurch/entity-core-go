@@ -1,16 +1,33 @@
 package store
 
 import (
+	"crypto/sha256"
 	"strings"
 	"testing"
 
+	"github.com/mr-tron/base58"
+
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/hash"
 )
 
-// Fake local peer ID (base58-like, >40 chars).
-const testLocalNS = "2DRjqCz9DGeHZK8NqnpZ2q1ExFVjmJMAMSn5CPRcYcBq1a"
-const testRemoteNS = "4FWkqP8mAHjZ7KNqrpR4s3GxHWkmKNCNTp7DQTdaCdSq2b"
-const testRemoteNS2 = "5GqRgvNkBpJZHnLNAY3fS9P5MqaEbTnKpv2T8Fy3MdQt6c"
+// Real generated canonical peer-ids. 0.8.3.21 made validate_absolute_path reject
+// a first segment that decodes as a peer-id of an allocated key_type but is not in
+// its canonical form, so a fabricated Base58 placeholder that happens to decode
+// non-canonically no longer passes. These were hand-written strings until then.
+var (
+	testLocalNS   = mustNS()
+	testRemoteNS  = mustNS()
+	testRemoteNS2 = mustNS()
+)
+
+func mustNS() string {
+	kp, err := crypto.Generate()
+	if err != nil {
+		panic("namespaced_test: generate peer id: " + err.Error())
+	}
+	return string(kp.PeerID())
+}
 
 func makeHash(b byte) hash.Hash {
 	h := hash.Hash{Algorithm: hash.AlgorithmSHA256}
@@ -548,6 +565,28 @@ func TestValidateAbsolutePath(t *testing.T) {
 		if (err != nil) != tt.wantErr {
 			t.Errorf("ValidateAbsolutePath(%q) error=%v, wantErr=%v", tt.path, err, tt.wantErr)
 		}
+	}
+
+	// 0.8.3.21 teeth — a first segment that DECODES as a peer-id of an allocated
+	// key_type but is not in that key_type's canonical form (the SHA-256 form of
+	// an Ed25519 key) must fail validate_absolute_path. Mutation witness: drop the
+	// decode+canonical block in ValidateAbsolutePath and this flips to ok.
+	kp, err := crypto.Generate()
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	// Canonical form (identity-form, 0x00) is accepted.
+	if err := ValidateAbsolutePath("/" + string(kp.PeerID()) + "/x"); err != nil {
+		t.Fatalf("canonical peer-id first segment must pass: %v", err)
+	}
+	// SHA-256 form (0x01) of the same Ed25519 key — not a peer-id under 0.8.3.21.
+	sum := sha256.Sum256(kp.PublicKey)
+	shaForm := base58.Encode(append([]byte{crypto.KeyTypeEd25519, crypto.HashTypeSHA256}, sum[:]...))
+	if crypto.IsCanonicalPeerID(crypto.PeerID(shaForm)) {
+		t.Fatalf("precondition: SHA-256 form must be non-canonical")
+	}
+	if err := ValidateAbsolutePath("/" + shaForm + "/x"); err == nil {
+		t.Fatal("0.8.3.21: a non-canonical peer-id first segment must fail validate_absolute_path (400 invalid_path)")
 	}
 }
 

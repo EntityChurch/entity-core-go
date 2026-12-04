@@ -90,8 +90,18 @@ func mkPayloadEntity(t *testing.T, payload string) entity.Entity {
 
 // testLocalPeerID is the local peer ID used for canonicalizing both the
 // request resource and the cap resource pattern in tests (V7 §5.5 / PR-8).
-// 46+ Base58 chars so it satisfies looksLikePeerID.
-const testLocalPeerID = crypto.PeerID("2KZFtestSubstSourcesFocaAAAAAAAAAAAAAAAAAAAAAA")
+// A real generated canonical peer-id — since 0.8.3.21 made peer-ids strict
+// (valid only if it decodes to an allocated key_type in canonical form), the
+// capability dispatch gate denies a dispatch whose target peer is not
+// canonical (for a bare/local dispatch the target defaults to the local
+// peer id), so this MUST be a real minted id, not a fabricated literal.
+var testLocalPeerID = func() crypto.PeerID {
+	kp, err := crypto.Generate()
+	if err != nil {
+		panic("crypto.Generate: " + err.Error())
+	}
+	return kp.PeerID()
+}()
 
 // testConsultResource is the namespace-shaped target the test inbound
 // content:get reads into, used as the consult gate's resource axis

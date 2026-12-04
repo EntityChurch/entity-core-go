@@ -425,53 +425,38 @@ func DerivePeerFromPeerID(p PeerID) (pub []byte, keyType byte, ok bool) {
 	return out, dec.KeyType, true
 }
 
-// CanonicalizePeerID returns the §1.5 canonical form of a peer-id string and
-// ok=true when it can be derived, or ok=false when the value CANNOT be
-// canonicalized. This is the comparison-time canonicalization ENTITY-CORE-PROTOCOL
-// §3.6 rule 4 (0.8.2.29) requires before comparing a received `peers:` IdScope
-// pattern against a peer under test.
+// IsCanonicalPeerID reports whether p is a peer-id in the one form §1.5 admits
+// for its key_type (ENTITY-CORE-PROTOCOL §1.5 / §3.6, 0.8.3.21):
 //
-// Canonicalization is form-only (§1.5), never §5.4 path canonicalization:
-//   - a value already in canonical form for its key_type (CanonicalHashType)
-//     is returned unchanged, after a well-formedness check;
-//   - a non-canonical IDENTITY-form value (digest IS the public_key) is
-//     re-derived to canonical form — computable because the pubkey is embedded
-//     (e.g. an identity-form Ed448 handle whose canonical form is SHA-256-form);
-//   - a non-canonical SHA-256-form value whose canonical form is identity, a
-//     path-shaped or otherwise malformed value, and an unknown key_type all
-//     return ok=false: the pubkey is a one-way digest away and cannot be
-//     recovered without prior contact, so the value CANNOT be canonicalized.
+//	is_canonical_peer_id(p):
+//	  (key_type, hash_type, digest) = decode_peer_id(p)
+//	  if p does not decode, or key_type is not allocated: return false
+//	  return hash_type == canonical_hash_type(key_type)
 //
-// The caller applies the §3.6 rule-4 fail-closed dispositions to ok=false: an
-// `include` entry that cannot be canonicalized MUST NOT match (grant withheld);
-// an `exclude` entry that cannot be canonicalized MUST match (peer excluded).
-func CanonicalizePeerID(p PeerID) (PeerID, bool) {
+// 0.8.3.21 removed the second peer-id spelling: the SHA-256 form of an Ed25519
+// key is no longer a peer-id. There is no comparison-time canonicalization and
+// no `recorded_public_key` lookup — every comparison of peer-ids is byte
+// equality, and a value that is not canonical "satisfies nothing" wherever a
+// peer-id is expected (a `peers` scope value, a dispatch target, a path's first
+// segment, a `peer_id` field). The well-formedness check (Validate) is folded in
+// so a value that decodes with the right key_type and canonical hash_type but a
+// wrong-length digest is not treated as canonical.
+//
+// This replaces the former CanonicalizePeerID (the 0.8.2.29 tri-state
+// comparison-time canonicalizer), whose inputs §1.5 no longer admits.
+func IsCanonicalPeerID(p PeerID) bool {
 	dec, err := p.Decode()
 	if err != nil {
-		return "", false
+		return false
 	}
 	ct, err := CanonicalHashType(dec.KeyType)
 	if err != nil {
-		return "", false // unknown / unallocated key_type
+		return false // unknown / unallocated key_type
 	}
-	if dec.HashType == ct {
-		// Already canonical for its key_type — accept iff well-formed.
-		if p.Validate() != nil {
-			return "", false
-		}
-		return p, true
+	if dec.HashType != ct {
+		return false
 	}
-	// Non-canonical form. Recoverable only from an identity-form value, where
-	// the digest is the public_key; DerivePeerFromPeerID returns ok only there.
-	pub, keyType, ok := DerivePeerFromPeerID(p)
-	if !ok {
-		return "", false
-	}
-	cp, err := PeerIDFromPublicKey(pub, keyType)
-	if err != nil {
-		return "", false
-	}
-	return cp, true
+	return p.Validate() == nil
 }
 
 // Validate checks that the PeerID is well-formed under v7.64/v7.65/v7.66

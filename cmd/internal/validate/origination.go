@@ -328,7 +328,7 @@ func runOrigination(ctx context.Context, target *PeerClient, referenceAddr strin
 		reference := r.Load("reference").(*PeerClient)
 		defer reference.Close()
 
-		// GUIDE-CONFORMANCE §3.1 item 5: when target and reference negotiate
+		// GUIDE-CONFORMANCE §3.6 item 5: when target and reference negotiate
 		// different active content_hash_formats (cross-home-format pairing),
 		// cross-peer hash-equality + content-routing tests are single-
 		// address-space by design (V7 §1.2 / §1.2a). They MUST be explicitly

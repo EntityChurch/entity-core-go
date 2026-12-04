@@ -87,38 +87,56 @@ func (h *Handler) Handle(ctx context.Context, req *handler.Request) (*handler.Re
 // resolveConstraints decodes query constraints and allowances from the matching
 // grant entry. Constraints narrow (max_results, type_scope). Allowances expand
 // (scope). Returns safe defaults if fields are absent.
-func resolveConstraints(req *handler.Request) queryConstraints {
+//
+// A PRESENT but unreadable constraints/allowances is a fail-closed verdict, not
+// a silent skip. Both fields are raw CBOR in the signed grant (GrantEntry), so an
+// ill-typed one (a non-map, a wrong-typed member) survives the receive boundary
+// that the typed scope dimensions do not — and the earlier `err == nil` skip
+// turned an unreadable NARROWING field into no narrowing at all: a grant whose
+// author wrote `type_scope: {app/user}` but whose constraints bytes are a non-map
+// leaked every type (confirmed: a non-map constraints returned app/order under a
+// user-only grant). That is the P-1 class ("an unreadable scope satisfies nothing
+// in every dimension") reached through constraints rather than include/exclude,
+// and the same "a received capability is signed and is not repaired" rule applies:
+// a verifier that cannot read the narrowing must not grant what it cannot see.
+// (Allowances expand, so a dropped allowance already failed closed; it is made an
+// error here too, uniformly — an unreadable field on a signed grant is a denial,
+// and no well-formed grant ever produces one.) Found while probing
+// PROPOSAL-POST-0.8.3.23 P-1 at go.
+func resolveConstraints(req *handler.Request) (queryConstraints, error) {
 	hctx := req.Context
 	if hctx == nil || hctx.MatchingGrant == nil {
-		return queryConstraints{Scope: "tree"}
+		return queryConstraints{Scope: "tree"}, nil
 	}
 
 	c := queryConstraints{Scope: "tree"}
 
-	// Read constraints (narrowing fields).
+	// Read constraints (narrowing fields). Present-but-unreadable fails closed.
 	if len(hctx.MatchingGrant.Constraints) > 0 {
 		var qc types.QueryConstraintsData
-		if err := ecf.Decode(hctx.MatchingGrant.Constraints, &qc); err == nil {
-			if qc.MaxResults != nil {
-				c.MaxResults = int(*qc.MaxResults)
-			}
-			if qc.TypeScope != nil {
-				c.TypeScope = qc.TypeScope
-			}
+		if err := ecf.Decode(hctx.MatchingGrant.Constraints, &qc); err != nil {
+			return queryConstraints{}, fmt.Errorf("unreadable grant constraints: %w", err)
+		}
+		if qc.MaxResults != nil {
+			c.MaxResults = int(*qc.MaxResults)
+		}
+		if qc.TypeScope != nil {
+			c.TypeScope = qc.TypeScope
 		}
 	}
 
-	// Read allowances (expanding fields).
+	// Read allowances (expanding fields). Present-but-unreadable fails closed.
 	if len(hctx.MatchingGrant.Allowances) > 0 {
 		var qa types.QueryAllowancesData
-		if err := ecf.Decode(hctx.MatchingGrant.Allowances, &qa); err == nil {
-			if qa.Scope == "content_store" {
-				c.Scope = "content_store"
-			}
+		if err := ecf.Decode(hctx.MatchingGrant.Allowances, &qa); err != nil {
+			return queryConstraints{}, fmt.Errorf("unreadable grant allowances: %w", err)
+		}
+		if qa.Scope == "content_store" {
+			c.Scope = "content_store"
 		}
 	}
 
-	return c
+	return c, nil
 }
 
 func (h *Handler) handleFind(ctx context.Context, req *handler.Request) (*handler.Response, error) {
@@ -127,7 +145,11 @@ func (h *Handler) handleFind(ctx context.Context, req *handler.Request) (*handle
 		return err.(*errorResp).response()
 	}
 
-	constraints := resolveConstraints(req)
+	constraints, cerr := resolveConstraints(req)
+	if cerr != nil {
+		return handler.NewErrorResponse(403, "capability_denied",
+			"grant constraints are unreadable and authorize nothing")
+	}
 
 	// Content store scope requires type_scope (QUERY §5.2 step 2).
 	if constraints.Scope == "content_store" && constraints.TypeScope == nil {
@@ -225,7 +247,11 @@ func (h *Handler) handleCount(ctx context.Context, req *handler.Request) (*handl
 		return err.(*errorResp).response()
 	}
 
-	constraints := resolveConstraints(req)
+	constraints, cerr := resolveConstraints(req)
+	if cerr != nil {
+		return handler.NewErrorResponse(403, "capability_denied",
+			"grant constraints are unreadable and authorize nothing")
+	}
 
 	if constraints.Scope == "content_store" && constraints.TypeScope == nil {
 		return handler.NewErrorResponse(403, "content_store_requires_type_scope",

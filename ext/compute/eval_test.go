@@ -7,6 +7,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -32,6 +33,19 @@ func mustPut(t *testing.T, cs store.ContentStore, ent entity.Entity) hash.Hash {
 		t.Fatalf("Put failed: %v", err)
 	}
 	return h
+}
+
+// mustPeerID mints a real, canonical peer-id (Ed25519, §1.5 canonical form) for
+// use where a value is treated as a REAL local/target/peer identity. Fabricated
+// literals are not canonical peer-ids and are DENIED by the dispatch gate
+// (0.8.3.21 §3.6), so tests that dispatch must use a minted id.
+func mustPeerID(t *testing.T) string {
+	t.Helper()
+	kp, err := crypto.Generate()
+	if err != nil {
+		t.Fatalf("crypto.Generate failed: %v", err)
+	}
+	return string(kp.PeerID())
 }
 
 // mustE unwraps a (entity.Entity, error) pair.
@@ -1023,15 +1037,17 @@ func TestEvalApplyDualCheckProvidedCapBlocks(t *testing.T) {
 func TestEvalApplyDualCheckBothPassDispatchesWithOverride(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 
+	peerID := mustPeerID(t)
+
 	handlerGrant := makeCapEntity(t, []string{"*"}, []string{"system/tree"}, []string{"*"})
-	callerCap := makeCapEntity(t, []string{"*"}, []string{"system/tree"}, []string{"/2Peer1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/app/public/*"})
+	callerCap := makeCapEntity(t, []string{"*"}, []string{"system/tree"}, []string{"/" + peerID + "/app/public/*"})
 	callerCapHash := mustPut(t, cs, callerCap)
 
 	lookupCapEnt := mustE(types.ComputeLookupScopeData{Name: "caller_cap"}.ToEntity())
 	lookupCapHash := mustPut(t, cs, lookupCapEnt)
 
 	resourceLit := mustE(types.ComputeLiteralData{
-		Value: types.ResourceTarget{Targets: []string{"/2Peer1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/app/public/y"}},
+		Value: types.ResourceTarget{Targets: []string{"/" + peerID + "/app/public/y"}},
 	}.ToEntity())
 	resourceLitHash := mustPut(t, cs, resourceLit)
 
@@ -1045,7 +1061,7 @@ func TestEvalApplyDualCheckBothPassDispatchesWithOverride(t *testing.T) {
 	var seenOverride *entity.Entity
 	ctx := &EvalContext{
 		ContentStore: cs,
-		LocalPeerID:  "2Peer1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		LocalPeerID:  peerID,
 		Capability:   handlerGrant,
 		Included:     map[hash.Hash]entity.Entity{callerCapHash: callerCap},
 		DispatchExecute: func(path, op string, resource *types.ResourceTarget, p entity.Entity, override *entity.Entity) (*handler.Response, error) {

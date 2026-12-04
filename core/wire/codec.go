@@ -41,6 +41,24 @@ func ReadEnvelopeNoValidate(r io.Reader) (entity.Envelope, error) {
 		return entity.Envelope{}, err
 	}
 
+	// §1.11/§9.2/§6.3 (0.8.3.23): the WHOLE frame must be canonical ECF — a CBOR
+	// tag at ANY position (the envelope wrapper, an entity wrapper, or a data
+	// field), an indefinite length, or a non-minimal / mis-ordered / duplicate /
+	// non-shortest encoding → 400 non_canonical_ecf. Checked on the RAW bytes
+	// BEFORE the struct decode, for two reasons: (1) a tag outside every data field
+	// is invisible to ValidateAll (which only walks entity data), and this is the
+	// envelope-position case; (2) a tag the strict decoder would instead reject as
+	// malformed (a semantic tag over the wrong content type) still carries the
+	// non_canonical_ecf code the spec assigns a tag, not invalid_request.
+	// RequireCanonical DEFERS on genuine malformedness, so a truly undecodable
+	// frame falls through to the §4.11 invalid_request arm below. env is returned
+	// best-effort for request_id correlation of the coded refusal.
+	if cerr := ecf.RequireCanonical(data); cerr != nil {
+		var env entity.Envelope
+		_ = ecf.Decode(data, &env)
+		return env, cerr
+	}
+
 	var env entity.Envelope
 	if err := ecf.Decode(data, &env); err != nil {
 		// §4.11 (0.8.2.25): a whole frame that will not decode is the

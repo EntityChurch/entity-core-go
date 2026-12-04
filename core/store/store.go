@@ -5,6 +5,7 @@ import (
 	"path"
 	"strings"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 )
@@ -122,6 +123,21 @@ func ValidateAbsolutePath(p string) error {
 	}
 	if !looksLikePeerID(firstSeg) {
 		return fmt.Errorf("not absolute: first segment %q is not a valid peer ID", firstSeg)
+	}
+	// 0.8.3.21 (§5.4 validate_absolute_path / §1.5): a first segment that DECODES
+	// as a peer-id of an allocated key_type but is not in that key_type's canonical
+	// form — the SHA-256 form of an Ed25519 key — names no peer and is refused
+	// (callers map this to 400 invalid_path). This mirrors the spec's narrow guard
+	// `if decode_peer_id(seg) decodes and not is_canonical_peer_id(seg)`: the shape
+	// check above is unchanged, and a Base58 segment that does not decode as a
+	// peer-id of an allocated key_type is left to it (not every tree path's first
+	// segment is a real minted peer-id in internal use). There is no second
+	// spelling of an identity, so no path can be rooted at one.
+	if dec, derr := crypto.PeerID(firstSeg).Decode(); derr == nil {
+		if _, allocErr := crypto.CanonicalHashType(dec.KeyType); allocErr == nil &&
+			!crypto.IsCanonicalPeerID(crypto.PeerID(firstSeg)) {
+			return fmt.Errorf("not absolute: first segment %q decodes as a peer-id but is not in its key_type's canonical form (§5.4, §1.5, 0.8.3.21)", firstSeg)
+		}
 	}
 	return nil
 }

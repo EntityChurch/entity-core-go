@@ -4,6 +4,16 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
+// MaxNestedLevels is the maximum CBOR nesting depth the decoder accepts (arrays,
+// maps and tags combined). It is fxamacker's own default made explicit here
+// because RequireCanonical's scanner (core/ecf/canonical.go) MUST bound its
+// recursion to the same limit: RequireCanonical runs on the RAW receive bytes
+// BEFORE Decode (0.8.3.23 moved the whole-frame check to the boundary), so the
+// decoder's cap does not protect the scanner, and an unbounded recursive scan of
+// a sender-chosen depth is a remote stack-overflow DoS. Keep the decoder and the
+// scanner coupled through this one constant.
+const MaxNestedLevels = 32
+
 // EncMode is the package-level deterministic CBOR encoder configured per
 // RFC 8949 §4.2 (Entity Canonical Form).
 var EncMode cbor.EncMode
@@ -17,7 +27,7 @@ func init() {
 	if err != nil {
 		panic("ecf: failed to create deterministic enc mode: " + err.Error())
 	}
-	DecMode, err = cbor.DecOptions{}.DecMode()
+	DecMode, err = cbor.DecOptions{MaxNestedLevels: MaxNestedLevels}.DecMode()
 	if err != nil {
 		panic("ecf: failed to create dec mode: " + err.Error())
 	}
