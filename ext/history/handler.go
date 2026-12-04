@@ -211,13 +211,26 @@ func (h *Handler) handleRollback(_ context.Context, req *handler.Request) (*hand
 		return handler.NewErrorResponse(403, "access_denied", err.Error())
 	}
 
-	// Verify target_hash appears in this path's history.
-	if !IsInHistory(hctx.Store, hctx.LocationIndex, path, params.TargetHash) {
+	notInHistory := func() (*handler.Response, error) {
 		return handler.NewErrorResponse(404, "not_in_history", "target hash not found in history for this path")
 	}
 
+	// Verify target_hash appears in this path's history.
+	if !IsInHistory(hctx.Store, hctx.LocationIndex, path, params.TargetHash) {
+		return notInHistory()
+	}
+
 	// Verify the target entity still exists in the content store.
+	//
+	// A caller that may write the path but not read it is told nothing a
+	// never-bound hash would not tell it: "once bound here, bytes gone" and
+	// "never bound here" are one answer (A-67 DRAFT 2 §6 residue, carried in
+	// DRAFT 3 §12.4's placeholder; core -L L2). Only a caller that may `get`
+	// the path learns which.
 	if !hctx.Store.Has(params.TargetHash) {
+		if checkHistoryAccess(hctx, "query", path) != nil {
+			return notInHistory()
+		}
 		return handler.NewErrorResponse(404, "entity_not_found", "target entity no longer in content store")
 	}
 
@@ -252,7 +265,9 @@ func checkHistoryAccess(hctx *handler.HandlerContext, operation, targetPath stri
 	}
 	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
 	if err != nil {
-		return nil // can't decode capability — skip path check
+		// A capability is present and does not decode: refuse, never skip
+		// the check (core/tree checkPathPerm's class, fixed 2026-11-19).
+		return &accessDeniedError{operation: operation, path: targetPath}
 	}
 
 	targetOp := "get" // query requires read access

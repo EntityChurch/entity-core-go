@@ -256,7 +256,9 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 		return resp, nil
 	}
 	mergeReq.Params = mergeEnt
-	return h.handleMerge(ctx, mergeReq)
+	// The remote's fetch envelope supplied the version this merge names, in
+	// this same operation (A-67 §1: "received by pull").
+	return h.merge(ctx, mergeReq, suppliedFrom(env))
 }
 
 // collectMissingPullHashes walks the trie rooted at `root`, identifies

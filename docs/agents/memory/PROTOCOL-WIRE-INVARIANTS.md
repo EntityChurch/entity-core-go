@@ -450,3 +450,29 @@ pointer answers 404. Kept bound, it never verifies unless the signature reaches 
 same binding is no arrival. The row binds the pointer in the later sync, and the question is routed (A-G-05i-1). **The
 lesson:** a ruling that keeps a statement *"until it verifies"* is only half built if nothing can make it verify —
 drive the *until*, not only the keep.
+
+## A read that failed is not an absence — and the error channel has to exist before a caller can use it (2026-11-20)
+
+**Symptom:** a revocation, a sweep or an admission decision answers as though nothing were there, while the store
+actually failed the read. `SqliteLocationIndex.Get` and `SqliteContentStore.Get` folded every SQL error, and every
+undecodable stored hash, into `(zero, false)`. So `markerExists` reported *not revoked* (S-2), registry
+`revocationFor` reported *no revocation*, and ROLE's exclude/unassign sweeps listed nothing, revoked nothing and
+answered `200` (G-5).
+
+**Rule (-K DRAFT 3 §3.3, Amendment 1 item 3):** a read whose answer decides authority goes through the checked
+channels:
+- `store.GetChecked` (point read on a location index);
+- `store.GetEntityChecked` (content store);
+- `store.ListChecked` (listing).
+
+A failure is `500 storage_error`, never an absent record. **A write's error is not housekeeping either when the write
+IS the act:** `revokeRoleDerived` discarded `RevokeCapability`'s error and reported the token revoked with no marker
+written.
+
+**Why it hid:** the two-value `Get` contract has no way to say "could not read". Every call site was individually
+reasonable, and the defect was in the interface. Compile-time assertions in `core/store/list_checked_test.go` now pin
+`GetReader` and `EntityReader` on every implementer, so a new index cannot silently fold failures through
+`GetChecked`.
+
+**Not yet a check:** nothing finds an authority-deciding call site that still uses plain `Get`. That is the remaining
+gap, and the next bite should make it a gate.

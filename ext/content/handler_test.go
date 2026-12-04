@@ -121,7 +121,19 @@ func (e *testEnv) putKnownEntity(t *testing.T) hash.Hash {
 	if err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+	e.bindInNamespace(t, "system/content", h)
 	return h
+}
+
+// bindInNamespace writes the §6.4.2 Hash Tree Presence binding
+// {ns}/{hex(H)} → H that ingest writes. Under the namespace-scoped
+// topology get admits only a hash bound there (A-67 / core -L): a hash
+// merely held is answered as not held.
+func (e *testEnv) bindInNamespace(t *testing.T, ns string, h hash.Hash) {
+	t.Helper()
+	if err := e.nsLI.Set(ns+"/"+hex.EncodeToString(h.Bytes()), h); err != nil {
+		t.Fatalf("bind %s: %v", ns, err)
+	}
 }
 
 // TestGetResolvesKnownHash — smoke. With a resource present, get reads
@@ -170,6 +182,7 @@ func (e *testEnv) makeBlobWithSize(t *testing.T, size uint64) hash.Hash {
 	if err != nil {
 		t.Fatalf("Put chunk: %v", err)
 	}
+	e.bindInNamespace(t, "system/content", chunkHash)
 	blobEnt, err := types.ContentBlobData{
 		TotalSize: size,
 		ChunkSize: size,
@@ -183,6 +196,7 @@ func (e *testEnv) makeBlobWithSize(t *testing.T, size uint64) hash.Hash {
 	if err != nil {
 		t.Fatalf("Put blob: %v", err)
 	}
+	e.bindInNamespace(t, "system/content", blobHash)
 	return blobHash
 }
 

@@ -548,6 +548,7 @@ func controllerCapData(localIdentity entity.Entity, controllerKey hash.Hash, gra
 		Grantee:   controllerKey,
 		CreatedAt: createdAt,
 		ExpiresAt: expiresAt,
+		Nonce:     capability.NewNonce(),
 	}
 }
 

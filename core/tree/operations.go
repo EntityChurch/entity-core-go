@@ -257,9 +257,14 @@ func (h *Handler) handleMerge(_ context.Context, req *handler.Request) (*handler
 		}
 	}
 
+	// What this operation carried, keyed by computed hash: the envelope's
+	// included map (and its root), set below when source_envelope is given.
+	var envSupplied map[hash.Hash]entity.Entity
+	fromEnvelope := len(mergeReq.SourceEnvelope) > 0
+
 	// If source_envelope is provided, ingest its entities and use the root as source.
 	// Accepts either a raw envelope or an entity wrapping an envelope (from continuation chains).
-	if len(mergeReq.SourceEnvelope) > 0 {
+	if fromEnvelope {
 		var env entity.Envelope
 
 		// Try decoding as entity first (from continuation chain: extract result entity).
@@ -317,6 +322,11 @@ func (h *Handler) handleMerge(_ context.Context, req *handler.Request) (*handler
 			return handler.NewErrorResponse(500, "internal_error", "failed to store snapshot from envelope")
 		}
 		mergeReq.Source = rootHash
+		envSupplied = make(map[hash.Hash]entity.Entity, len(env.Included)+1)
+		for h, e := range env.Included {
+			envSupplied[h] = e
+		}
+		envSupplied[rootHash] = env.Root
 	}
 
 	if mergeReq.Source.IsZero() {
@@ -339,6 +349,28 @@ func (h *Handler) handleMerge(_ context.Context, req *handler.Request) (*handler
 		return handler.NewErrorResponse(404, "snapshot_not_found", "source snapshot not found: "+mergeReq.Source.String())
 	}
 
+	// A-67 DRAFT 3 §12.3, merge `source` (core -L L1-L3): a snapshot named by
+	// hash is admitted only if supplied (the envelope's root, or carried in
+	// the request) or readable from source_prefix, its anchor — the prefix's
+	// current snapshot for this caller, or the snapshot of a version reachable
+	// from a reference of its history. Held is not admitted, and an
+	// inadmissible source answers exactly as one not held, at the same step.
+	// snapFromAnchor: admitted through the anchor, so its leaves are
+	// reachable by the structure this merge reads (core -L, Readable).
+	snapFromAnchor := false
+	if capScoped(hctx) && !fromEnvelope {
+		if _, carried := suppliedEntity(mergeReq.Source, hctx.Included); !carried {
+			readable, err := snapshotReadableAt(hctx, mergeReq.SourcePrefix, sourceSnap)
+			if err != nil {
+				return nil, ecerrors.Storage("tree merge: admit source", err)
+			}
+			if !readable {
+				return handler.NewErrorResponse(404, "snapshot_not_found", "source snapshot not found: "+mergeReq.Source.String())
+			}
+			snapFromAnchor = true
+		}
+	}
+
 	// Extract flat bindings from trie for merge iteration.
 	sourceBindings := CollectAllBindings(hctx.Store, sourceSnap.Root, "")
 
@@ -358,6 +390,40 @@ func (h *Handler) handleMerge(_ context.Context, req *handler.Request) (*handler
 			return handler.NewErrorResponse(403, "capability_denied", "insufficient capability for merge target path: "+targetPath)
 		}
 	}
+
+	// A-67 DRAFT 3 §1, merge leaves (core -L L1-L3): each leaf hash is
+	// admitted only if its entity was supplied (in the envelope or the
+	// request, keyed by the hash the peer computed), is already bound at its
+	// target, or is readable at source_prefix + its relative path. Held is
+	// not admitted. Otherwise the whole merge is 403 before anything is bound,
+	// dry_run alike — an answer that does not depend on what the peer holds.
+	if capScoped(hctx) {
+		for relPath, leaf := range sourceBindings {
+			if _, ok := suppliedEntity(leaf, envSupplied, hctx.Included); ok {
+				continue
+			}
+			targetPath := applyPrefix(relPath, mergeReq.SourcePrefix, mergeReq.TargetPrefix)
+			if bound, ok := hctx.LocationIndex.Get(targetPath); ok && bound == leaf {
+				continue
+			}
+			if mergeReq.SourcePrefix != "" {
+				srcPath := mergeReq.SourcePrefix + relPath
+				if checkPathPerm(hctx, "get", srcPath) {
+					if snapFromAnchor {
+						continue
+					}
+					if bound, ok := hctx.LocationIndex.Get(srcPath); ok && bound == leaf {
+						continue
+					}
+				}
+			}
+			return handler.NewErrorResponse(403, "capability_denied",
+				"merge binding at "+targetPath+" names an entity this request did not supply and the caller may not read at source_prefix")
+		}
+	}
+	// A-67 DRAFT 3 §3, conflict existing_hash: reported only when a `get` of
+	// the target by the caller would pass.
+	mayGet := func(p string) bool { return checkPathPerm(hctx, "get", p) }
 
 	// Apply merge, tracking cascade results.
 	applied := uint64(0)
@@ -406,7 +472,10 @@ func (h *Handler) handleMerge(_ context.Context, req *handler.Request) (*handler
 		} else if existingHash == incomingHash {
 			skipped++
 		} else {
-			// Conflict.
+			// Conflict. existing_hash only to a caller that may get the target.
+			if !mayGet(targetPath) {
+				existingHash = hash.Hash{}
+			}
 			switch strategy {
 			case "source-wins":
 				if !dryRun {
@@ -683,10 +752,34 @@ func (h *Handler) handleExtractSince(hctx *handler.HandlerContext, prefix string
 			"no tree state at prefix: "+prefix)
 	}
 
-	// §6.2a: validate `since` is resolvable in the local content store.
-	if _, ok := hctx.Store.Get(sinceRoot); !ok {
+	// A-67 DRAFT 3 §12.3, extract `since` (core -L L1-L3): `since` is
+	// admitted as a version of this prefix is — the root of a version
+	// reachable from any reference of the prefix's history, or the caller's
+	// current root here — or when the caller supplied it. Held is not
+	// admitted: an inadmissible `since` answers exactly as one not held.
+	// A root admitted by supplied alone is walked over what was supplied, so
+	// the shipped closure never depends on a node the peer holds for others.
+	sinceNotFound := func() (*handler.Response, error) {
 		return handler.NewErrorResponse(404, "since_not_found",
 			"server does not have the specified trie root; caller may retry with `since` unset (full closure)")
+	}
+	sinceGet := hctx.Store.Get
+	if capScoped(hctx) && sinceRoot != currentRoot {
+		inHistory, herr := historyReachesRoot(hctx, prefix, sinceRoot)
+		if herr != nil {
+			return nil, ecerrors.Storage("tree extract since: admit since", herr)
+		}
+		if !inHistory {
+			if _, supplied := suppliedEntity(sinceRoot, hctx.Included); !supplied {
+				return sinceNotFound()
+			}
+			sinceGet = func(h hash.Hash) (entity.Entity, bool) { return suppliedEntity(h, hctx.Included) }
+		}
+	}
+
+	// §6.2a: validate `since` is resolvable.
+	if _, ok := sinceGet(sinceRoot); !ok {
+		return sinceNotFound()
 	}
 
 	// §6.2b: scope validation. For revision-tracked prefixes, walk the
@@ -707,7 +800,7 @@ func (h *Handler) handleExtractSince(hctx *handler.HandlerContext, prefix string
 	// same hash is identical, so we skip those when collecting from
 	// current.
 	skip := make(map[hash.Hash]bool)
-	CollectReachableHashes(hctx.Store, sinceRoot, skip)
+	collectReachableFrom(sinceGet, sinceRoot, skip)
 
 	// Walk `current`, collecting only entities the receiver doesn't
 	// already have. The snapshot root entity (system/tree/snapshot
@@ -810,8 +903,10 @@ func resolveAbsolutePrefix(prefix, localPeerID string) string {
 }
 
 // revisionDAGContainsRoot is §6.2b's scope-validation mechanism for
-// revision-tracked prefixes. BFS-walks the version DAG back from
-// `currentRoot`'s owning head until either: (a) it finds a version
+// revision-tracked prefixes. BFS-walks the version DAG back from every
+// reference the prefix's history keeps — head, branches, tags,
+// remote-tracking (core -L Amendment 2 item 2; historyReachesRoot) —
+// until either: (a) it finds a version
 // whose Root equals `since` — scope matches; or (b) it exhausts the
 // bounded walk — scope_mismatch. The bound keeps the validation
 // O(history_depth ∧ maxDepth) regardless of how deep the DAG is.
@@ -825,37 +920,8 @@ func revisionDAGContainsRoot(hctx *handler.HandlerContext, prefix string, since,
 	if since == currentRoot {
 		return true
 	}
-	absPrefix := resolveAbsolutePrefix(prefix, string(hctx.LocalPeerID))
-	headHash, ok := hctx.LocationIndex.Get(revisionHeadPath(absPrefix))
-	if !ok {
-		return false
-	}
-	const maxDepth = 1000 // bounded BFS; typical follower since-lag is 1–2
-	visited := make(map[hash.Hash]bool)
-	queue := []hash.Hash{headHash}
-	for depth := 0; depth < maxDepth && len(queue) > 0; depth++ {
-		next := make([]hash.Hash, 0)
-		for _, vh := range queue {
-			if visited[vh] {
-				continue
-			}
-			visited[vh] = true
-			ent, ok := hctx.Store.Get(vh)
-			if !ok {
-				continue
-			}
-			rev, err := types.RevisionEntryDataFromEntity(ent)
-			if err != nil {
-				continue
-			}
-			if rev.Root == since {
-				return true
-			}
-			next = append(next, rev.Parents...)
-		}
-		queue = next
-	}
-	return false
+	ok, err := historyReachesRoot(hctx, prefix, since)
+	return err == nil && ok
 }
 
 // CollectReachableHashes records every trie-node hash AND its leaf
@@ -866,27 +932,7 @@ func revisionDAGContainsRoot(hctx *handler.HandlerContext, prefix string, since,
 // (whose tuples carry value_hashes — the leaf binding hashes) or link
 // entries (sub-node hashes — recurse).
 func CollectReachableHashes(cs store.ContentStore, nodeHash hash.Hash, collected map[hash.Hash]bool) {
-	if collected[nodeHash] {
-		return
-	}
-	collected[nodeHash] = true
-	ent, ok := cs.Get(nodeHash)
-	if !ok {
-		return
-	}
-	node, err := types.SnapshotNodeDataFromEntity(ent)
-	if err != nil {
-		return
-	}
-	for _, entry := range node.Data {
-		if entry.IsBucket() {
-			for _, t := range entry.Bucket {
-				collected[t.ValueHash] = true
-			}
-		} else {
-			CollectReachableHashes(cs, *entry.Link, collected)
-		}
-	}
+	collectReachableFrom(cs.Get, nodeHash, collected)
 }
 
 // CollectTrieEntitiesExcept walks the current trie collecting every

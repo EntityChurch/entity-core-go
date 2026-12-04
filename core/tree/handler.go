@@ -191,7 +191,13 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 	// Level 2 capability check: path-level permission.
 	if !hctx.CallerCapability.ContentHash.IsZero() {
 		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
-		if err == nil {
+		if err != nil {
+			// A capability is present and does not decode: refuse, never skip
+			// the check (the checkPathPerm fail-open's sibling, fixed there
+			// 2026-11-19).
+			return handler.NewErrorResponse(403, "capability_denied", "caller capability does not decode")
+		}
+		{
 			granterPeerID, gerr := capability.ResolveGranterPeerID(capData.Granter, hctx.Store, hctx.LocalPeerID)
 			if gerr != nil {
 				return handler.NewErrorResponse(403, "capability_denied", "granter unresolvable: "+gerr.Error())
@@ -426,7 +432,13 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 	// Level 2 capability check: put's path check, first (core D DRAFT 3).
 	if !hctx.CallerCapability.ContentHash.IsZero() {
 		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
-		if err == nil {
+		if err != nil {
+			// A capability is present and does not decode: refuse, never skip
+			// the check (the checkPathPerm fail-open's sibling, fixed there
+			// 2026-11-19).
+			return handler.NewErrorResponse(403, "capability_denied", "caller capability does not decode")
+		}
+		{
 			granterPeerID, gerr := capability.ResolveGranterPeerID(capData.Granter, hctx.Store, hctx.LocalPeerID)
 			if gerr != nil {
 				return handler.NewErrorResponse(403, "capability_denied", "granter unresolvable: "+gerr.Error())

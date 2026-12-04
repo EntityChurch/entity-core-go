@@ -142,17 +142,36 @@ func buildScopeBinding(v interface{}, cs store.ContentStore) (types.ComputeScope
 
 // LoadScope reconstructs a Scope from a captured compute/scope entity hash.
 //
-// v3.19b N4/N8 (§2.3): kind="entity" bindings resolve via direct content-store
-// access (the binding rides the closure's already-granted authorization; we do
-// NOT run validate_compute_resolvable — the binding entity need not be
-// is_compute_type or sealed-set). On miss, returns a *ComputeError with code
-// "scope_unreachable" so the caller surfaces it as a compute/error VALUE at
-// status 200 per F10, not a transport failure.
+// v3.19b N4/N8 (§2.3) as bounded by A-67 DRAFT 3 §12.3 (row "COMPUTE §2.3
+// compute/scope, N4") and core -L ("a hash the request names is authority to
+// nothing"):
+//
+//   - a scope THIS evaluation captured (ctx.createdScopes) keeps N4: its
+//     kind="entity" bindings resolve by direct content-store access, because
+//     the closure is an entity the peer computed from admitted values;
+//   - any other scope was reached by a hash the request names (SA-1, a
+//     pre-computed closure as an argument). Each entity binding is admitted
+//     only if supplied (carried in the request's included, under the hash the
+//     peer computes) or readable as any other reference is (resolve: the
+//     evaluation's access model). Holding it admits it for no one.
+//
+// An inadmissible binding, and an unheld one, answer the same
+// *ComputeError "scope_unreachable" (N8), which the caller surfaces as a
+// compute/error VALUE at status 200 per F10, not a transport failure.
 func LoadScope(envHash hash.Hash, ctx *EvalContext) (*Scope, error) {
 	if envHash.IsZero() {
 		return NewScope(), nil
 	}
-	ent, ok := ctx.ContentStore.Get(envHash)
+	created := ctx.createdScopes[envHash]
+	var (
+		ent entity.Entity
+		ok  bool
+	)
+	if created {
+		ent, ok = ctx.ContentStore.Get(envHash)
+	} else {
+		ent, ok = admitScopeEntity(envHash, ctx)
+	}
 	if !ok {
 		// The scope entity itself was unreachable — this is the same failure
 		// class as a binding entity being unreachable; surface as N8.
@@ -165,7 +184,7 @@ func LoadScope(envHash hash.Hash, ctx *EvalContext) (*Scope, error) {
 	}
 	s := &Scope{bindings: make(map[string]interface{}, len(d.Bindings))}
 	for name, b := range d.Bindings {
-		v, err := resolveScopeBinding(name, b, ctx)
+		v, err := resolveScopeBinding(name, b, created, ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -174,19 +193,40 @@ func LoadScope(envHash hash.Hash, ctx *EvalContext) (*Scope, error) {
 	return s, nil
 }
 
+// admitScopeEntity admits an entity a request-named scope reaches: supplied
+// (in the request's included, keyed by the hash the peer computes) or
+// readable (resolve, the evaluation's own access model). Never because the
+// content store holds it.
+func admitScopeEntity(h hash.Hash, ctx *EvalContext) (entity.Entity, bool) {
+	if ent, ok := ctx.Included[h]; ok && ent.ContentHash == h {
+		return ent, true
+	}
+	return resolve(h, ctx)
+}
+
 // resolveScopeBinding turns a kind-tagged binding back into a Go scope value.
-// Entity bindings go through direct content-store access (N4); a miss yields
+// Entity bindings of a scope this evaluation created go through direct
+// content-store access (N4); those of any other scope are admitted by
+// admitScopeEntity. A miss and an inadmissible binding both yield
 // scope_unreachable (N8).
-func resolveScopeBinding(name string, b types.ComputeScopeBinding, ctx *EvalContext) (interface{}, error) {
+func resolveScopeBinding(name string, b types.ComputeScopeBinding, created bool, ctx *EvalContext) (interface{}, error) {
 	switch b.Kind {
 	case types.ScopeBindingKindEntity:
 		if b.EntityHash == nil {
 			return nil, newComputeError(ErrInvalidExpression,
 				"scope binding "+name+": kind=entity missing entity_hash")
 		}
-		// N4: direct content_store access — the closure was already
-		// authorized; bindings inherit. NOT through validate_compute_resolvable.
-		ent, ok := ctx.ContentStore.Get(*b.EntityHash)
+		var (
+			ent entity.Entity
+			ok  bool
+		)
+		if created {
+			// N4: the closure is this evaluation's own; its bindings were
+			// admitted values when it captured them.
+			ent, ok = ctx.ContentStore.Get(*b.EntityHash)
+		} else {
+			ent, ok = admitScopeEntity(*b.EntityHash, ctx)
+		}
 		if !ok {
 			return nil, newComputeError(ErrScopeUnreachable,
 				"scope binding "+name+": entity "+b.EntityHash.String()+" not resolvable")

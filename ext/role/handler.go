@@ -220,7 +220,11 @@ func (h *Handler) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult 
 	peerID := h.peerID
 	h.mu.RUnlock()
 	hctx := &handler.HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: peerID, HandlerPattern: handlerPattern}
-	sweepRoleDerivedTokens(hctx, info.Context, info.PeerHash)
+	// A sweep the store could not complete halts the cascade (G-5): an
+	// exclusion that arrived and revoked nothing must not read as applied.
+	if _, err := sweepRoleDerivedTokens(hctx, info.Context, info.PeerHash); err != nil {
+		return &store.ConsumerResult{Status: 500, Code: "storage_error", Message: "role exclusion sweep: " + err.Error()}
+	}
 	return nil
 }
 

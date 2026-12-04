@@ -18,6 +18,42 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
+// carriedMerge is merge params that SUPPLY version v the way a cross-peer
+// fetch delivers it: a source_envelope whose root is a fetch result naming v
+// and whose included carries v's entity (A-67 §1: a version a peer's merge
+// was handed is admitted as supplied; a version merely held is not).
+func carriedMerge(t *testing.T, cs store.ContentStore, prefix string, v hash.Hash) types.RevisionMergeParamsData {
+	t.Helper()
+	vEnt, ok := cs.Get(v)
+	if !ok {
+		t.Fatalf("carriedMerge: version %s not in the store", v)
+	}
+	root, err := types.RevisionFetchResultData{Head: v}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	envEnt, err := entity.Envelope{Root: root, Included: map[hash.Hash]entity.Entity{v: vEnt}}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := ecf.Encode(envEnt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return types.RevisionMergeParamsData{Prefix: prefix, SourceEnvelope: raw}
+}
+
+// keepOnBranch binds a branch of prefix at v, so a version a test is about to
+// orphan by resetting head stays in the prefix's history (A-67 §1: a version
+// is admitted when a reference of the history reaches it, and a raw head
+// reset leaves nothing reaching it).
+func keepOnBranch(t *testing.T, hctx *handler.HandlerContext, prefix, name string, v hash.Hash) {
+	t.Helper()
+	if err := hctx.LocationIndex.Set(branchPath(testPH(hctx, prefix), name), v); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // unwrapEnvelope decodes a system/envelope entity response, returning the inner
 // root entity and included map. Used by tests to adapt to the envelope result pattern.
 func unwrapEnvelope(t *testing.T, resp *handler.Response) (entity.Entity, map[hash.Hash]entity.Entity) {
@@ -453,7 +489,8 @@ func TestMerge_FastForward(t *testing.T) {
 	resp, _ = h.Handle(context.Background(), req)
 	v2Result, _ := types.RevisionCommitResultDataFromEntity(resp.Result)
 
-	// Reset head to v1.
+	// Reset head to v1, keeping v2 on a branch.
+	keepOnBranch(t, hctx, "data/", "v2", v2Result.Version)
 	hctx.LocationIndex.Set(headPath(testPH(hctx, "data/")), v1Result.Version)
 
 	// Merge with v2 should fast-forward.
@@ -607,11 +644,10 @@ func TestMerge_FastForward_PreservesInFlightWrites(t *testing.T) {
 		t.Fatalf("setup broken: in-flight binding not present pre-merge")
 	}
 
-	// Merge V_remote. Relationship "behind" → fastForward.
-	req = makeRequest(t, hctx, "merge", types.RevisionMergeParamsData{
-		Prefix:        "data/",
-		RemoteVersion: remoteResult.Version,
-	})
+	// Merge V_remote. Relationship "behind" → fastForward. The rewind left
+	// nothing reaching V_remote, so it is supplied the way a pull delivers
+	// bob's version (A-67 §1).
+	req = makeRequest(t, hctx, "merge", carriedMerge(t, hctx.Store, "data/", remoteResult.Version))
 	resp, _ = h.Handle(context.Background(), req)
 	mergeResult, _ := types.RevisionMergeResultDataFromEntity(resp.Result)
 
@@ -653,11 +689,10 @@ func TestMerge_FastForward_NoLocalHead_PreservesLiveTree(t *testing.T) {
 		map[string]string{"content": "pre-existing live-tree binding"})
 
 	// Merge V_remote into the target prefix (no prior head → fastForward via
-	// the !hasLocalHead branch, empty-trie fallback path).
-	req = makeRequest(t, hctx, "merge", types.RevisionMergeParamsData{
-		Prefix:        "data/",
-		RemoteVersion: remoteResult.Version,
-	})
+	// the !hasLocalHead branch, empty-trie fallback path). V_remote is a
+	// version of another prefix, so it is SUPPLIED as a fetch delivers it:
+	// held alone it is not admitted (A-67 §1).
+	req = makeRequest(t, hctx, "merge", carriedMerge(t, hctx.Store, "data/", remoteResult.Version))
 	resp, err := h.Handle(context.Background(), req)
 	if err != nil {
 		t.Fatalf("merge: %v", err)
@@ -745,6 +780,7 @@ func TestMerge_Diverged_Clean(t *testing.T) {
 	localResult, _ := types.RevisionCommitResultDataFromEntity(resp.Result)
 
 	// Create "remote" branch: reset to base and add remote_file.
+	keepOnBranch(t, hctx, "data/", "local", localResult.Version)
 	hctx.LocationIndex.Set(headPath(testPH(hctx, "data/")), baseResult.Version)
 	hctx.LocationIndex.Remove("data/local_file")
 	storeEntity(t, hctx, "data/remote_file", "test/document", map[string]string{"content": "remote"})
@@ -753,6 +789,7 @@ func TestMerge_Diverged_Clean(t *testing.T) {
 	remoteResult, _ := types.RevisionCommitResultDataFromEntity(resp.Result)
 
 	// Reset head to local and restore local tree state from trie.
+	keepOnBranch(t, hctx, "data/", "remote", remoteResult.Version)
 	hctx.LocationIndex.Set(headPath(testPH(hctx, "data/")), localResult.Version)
 	localVer, _ := loadVersion(hctx, localResult.Version)
 	localBindings := trieToBindings(hctx.Store, localVer.Root)
@@ -800,8 +837,10 @@ func TestResolve(t *testing.T) {
 	conflictHash, _ := hctx.Store.Put(conflictEntity)
 	hctx.LocationIndex.Set(conflictPath(testPH(hctx, "data/"), "file1"), conflictHash)
 
-	// Create resolved entity.
-	resolvedHash := storeEntity(t, hctx, "", "test/document", map[string]string{"content": "resolved"})
+	// Create resolved entity: new content is written first (at the
+	// conflict's original path), then resolved by its hash (A-67 §1 resolve
+	// row — a hash merely held is not admitted).
+	resolvedHash := storeEntity(t, hctx, "data/file1", "test/document", map[string]string{"content": "resolved"})
 
 	req := makeRequest(t, hctx, "resolve", types.RevisionResolveParamsData{
 		Prefix:   "data/",
@@ -1272,7 +1311,9 @@ func TestCherryPick(t *testing.T) {
 	resp, _ = h.Handle(context.Background(), req)
 	featureResult, _ := types.RevisionCommitResultDataFromEntity(resp.Result)
 
-	// Reset head to base (simulate being on main branch).
+	// Reset head to base (simulate being on main branch), keeping the
+	// feature version on its branch.
+	keepOnBranch(t, hctx, "data/", "feature", featureResult.Version)
 	hctx.LocationIndex.Set(headPath(testPH(hctx, "data/")), baseResult.Version)
 	// Remove file2 from tree to match base state.
 	hctx.LocationIndex.Remove("data/file2")

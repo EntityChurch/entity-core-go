@@ -35,20 +35,21 @@ func (h *Handler) handleDiff(ctx context.Context, req *handler.Request) (*handle
 	}
 
 	params.Prefix = resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
-	_ = PrefixHash(params.Prefix)
+	ph := PrefixHash(params.Prefix)
 
 	if resp := hctx.CheckCallerPath("diff", params.Prefix); resp != nil {
 		return resp, nil
 	}
 
 	// Load both versions.
+	// A-67 §3: each version named is admitted, or answered as not held.
 	verA, ok := loadVersion(hctx, params.Base)
-	if !ok {
+	if !ok || !admitVersion(hctx, params.Prefix, ph, params.Base, nil) {
 		resp, _ := handler.NewErrorResponse(404, "not_found", "base version not found")
 		return resp, nil
 	}
 	verB, ok := loadVersion(hctx, params.Target)
-	if !ok {
+	if !ok || !admitVersion(hctx, params.Prefix, ph, params.Target, nil) {
 		resp, _ := handler.NewErrorResponse(404, "not_found", "target version not found")
 		return resp, nil
 	}

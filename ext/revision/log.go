@@ -83,7 +83,13 @@ func (h *Handler) handleLog(ctx context.Context, req *handler.Request) (*handler
 	if !params.StartAt.IsZero() {
 		walkRoot = params.StartAt
 	}
-	_, versionHashes := walkHistory(hctx.Store, walkRoot, limit+1, hash.Hash{})
+	// A-67 §3: a start_at that is not admitted (in this prefix's history,
+	// which the principal may read) walks nothing, exactly as a start_at
+	// not held does.
+	var versionHashes []hash.Hash
+	if params.StartAt.IsZero() || admitVersion(hctx, params.Prefix, ph, params.StartAt, nil) {
+		_, versionHashes = walkHistory(hctx.Store, walkRoot, limit+1, hash.Hash{})
+	}
 
 	hasMore := len(versionHashes) > limit
 	if hasMore {

@@ -665,11 +665,17 @@ func (d *Dispatcher) storedCapabilityStanding(capEnt entity.Entity, included map
 		resp, _ := handler.NewErrorResponse(403, code, err.Error())
 		return resp
 	}
-	if capability.IsRevoked(capEnt, capability.RevocationContext{
+	revoked, rerr := capability.Revocation(capEnt, capability.RevocationContext{
 		ContentStore:  d.Store,
 		LocationIndex: d.LocationIndex,
 		Included:      included,
-	}) {
+	})
+	if rerr != nil {
+		// S-2, as at the wire entry: an unreadable marker is never "not revoked".
+		resp, _ := handler.NewErrorResponse(500, "storage_error", rerr.Error())
+		return resp
+	}
+	if revoked {
 		resp, _ := handler.NewErrorResponse(403, "capability_revoked", "capability revoked")
 		return resp
 	}

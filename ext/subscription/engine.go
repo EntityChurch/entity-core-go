@@ -250,14 +250,25 @@ func (e *Engine) Load() {
 	if li == nil || cs == nil {
 		return
 	}
+	// Only what is bound at system/subscription/{subscription_id} is armed
+	// (SUBSCRIPTION §1.1, §2.1, §5.6). A subscription-typed entity bound
+	// anywhere else was written by whoever could write that path, never went
+	// through §3.1, and is not live before a restart: arming it after one is
+	// S-3 (an exfiltration plant by any caller holding tree:put somewhere).
+	// The record at a slot must also name that slot, so one slot cannot arm
+	// a second id.
 	loaded := 0
-	for _, entry := range li.List("") {
+	for _, entry := range li.List(handlerPattern + "/") {
+		id := entry.Path[strings.LastIndex(entry.Path, "/")+1:]
+		if !strings.HasSuffix(strings.TrimSuffix(entry.Path, "/"+id), handlerPattern) {
+			continue
+		}
 		ent, ok := cs.Get(entry.Hash)
 		if !ok || ent.Type != types.TypeSubscription {
 			continue
 		}
 		sub, err := types.SubscriptionDataFromEntity(ent)
-		if err != nil {
+		if err != nil || sub.SubscriptionID != id {
 			continue
 		}
 		e.Register(sub)
@@ -732,20 +743,15 @@ func (e *Engine) matchSubscriptions(path string) []string {
 	return matched
 }
 
-// matchPattern checks if a path matches a subscription pattern.
-// Exact match or subtree wildcard (pattern ends with /*).
+// matchPattern checks if a path matches a subscription pattern. SUBSCRIPTION
+// §4.3: "Subscription patterns use the same matching rules as capability
+// patterns (ENTITY-CORE-PROTOCOL.md §5.4)", so it is §5.4's matcher, not a
+// copy of it. The copy had no peer-wildcard arm, so a subscription to
+// /*/data/* was accepted and never matched (G-3). It rides with -M's fix,
+// never alone: with G-3 alone a /*/-patterned subscription starts delivering
+// through an exclude PatternsOverlap still skipped.
 func matchPattern(pattern, path string) bool {
-	if pattern == path {
-		return true
-	}
-	if strings.HasSuffix(pattern, "/*") {
-		prefix := strings.TrimSuffix(pattern, "*")
-		return strings.HasPrefix(path, prefix)
-	}
-	if pattern == "*" {
-		return true
-	}
-	return false
+	return capability.MatchesPattern(path, pattern)
 }
 
 func containsEvent(events []string, event string) bool {

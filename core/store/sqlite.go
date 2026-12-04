@@ -424,8 +424,17 @@ func (s *SqliteContentStore) Put(e entity.Entity) (hash.Hash, error) {
 	return computed, nil
 }
 
-// Get returns the entity at the given hash, or (zero, false).
+// Get returns the entity at the given hash, or (zero, false). A failed read
+// is folded into absence; a read whose answer decides authority uses GetErr
+// (through GetEntityChecked), which keeps it apart (F-6).
 func (s *SqliteContentStore) Get(h hash.Hash) (entity.Entity, bool) {
+	e, ok, _ := s.GetErr(h)
+	return e, ok
+}
+
+// GetErr is Get with absence (zero, false, nil) and a store failure (zero,
+// false, err wrapping ErrStorage) kept apart (core -K K8; F-6).
+func (s *SqliteContentStore) GetErr(h hash.Hash) (entity.Entity, bool, error) {
 	var typ string
 	var data []byte
 	err := s.readDB.QueryRow(
@@ -433,12 +442,12 @@ func (s *SqliteContentStore) Get(h hash.Hash) (entity.Entity, bool) {
 		h.Bytes(),
 	).Scan(&typ, &data)
 	if errors.Is(err, sql.ErrNoRows) {
-		return entity.Entity{}, false
+		return entity.Entity{}, false, nil
 	}
 	if err != nil {
-		return entity.Entity{}, false
+		return entity.Entity{}, false, storageErr("sqlite content read "+h.String(), err)
 	}
-	return entity.Entity{Type: typ, Data: data, ContentHash: h}, true
+	return entity.Entity{Type: typ, Data: data, ContentHash: h}, true, nil
 }
 
 // Has returns true if the store contains the given hash.

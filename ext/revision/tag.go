@@ -63,7 +63,8 @@ func (h *Handler) tagCreate(hctx *handler.HandlerContext, params types.RevisionT
 
 	var targetVersion hash.Hash
 	if !params.Version.IsZero() {
-		if !hctx.Store.Has(params.Version) {
+		// A-67 §2: as branch create's `from`.
+		if !admitVersion(hctx, params.Prefix, ph, params.Version, nil) || !hctx.Store.Has(params.Version) {
 			resp, _ := handler.NewErrorResponse(404, "not_found", "version not found")
 			return resp, nil
 		}

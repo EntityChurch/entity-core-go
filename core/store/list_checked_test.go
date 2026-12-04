@@ -10,3 +10,20 @@ var (
 	_ ListReader = (*NotifyingLocationIndex)(nil)
 	_ ListReader = (*overlayIndex)(nil)
 )
+
+// The same for a point read (core -K DRAFT 3 §3.3): GetChecked on an index
+// that is not a GetReader folds a failure into absence.
+var (
+	_ GetReader = (*MemoryLocationIndex)(nil)
+	_ GetReader = (*SqliteLocationIndex)(nil)
+	_ GetReader = (*NamespacedIndex)(nil)
+	_ GetReader = (*NotifyingLocationIndex)(nil)
+	_ GetReader = (*overlayIndex)(nil)
+)
+
+var (
+	_ EntityReader = (*MemoryContentStore)(nil)
+	_ EntityReader = (*SqliteContentStore)(nil)
+	_ EntityReader = (*NotifyingContentStore)(nil)
+	_ EntityReader = (*overlayContent)(nil)
+)

@@ -8,6 +8,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
+	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -265,6 +266,10 @@ func TestExtractSince_FiltersExcludedBindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sinceEnt, ok := cs.Get(since)
+	if !ok {
+		t.Fatal("rig: the empty trie node was not stored")
+	}
 
 	extract := func(capEntity entity.Entity) entity.Envelope {
 		params, _ := types.ExtractRequestData{Prefix: "local/files/", Since: since}.ToEntity()
@@ -277,6 +282,9 @@ func TestExtractSince_FiltersExcludedBindings(t *testing.T) {
 				HandlerPattern:   "system/tree",
 				CallerCapability: capEntity,
 				Resource:         &types.ResourceTarget{Targets: []string{"local/files/"}},
+				// The caller holds `since` and carries it: a held root named
+				// by hash alone is not admitted (A-67 DRAFT 3 §12.3).
+				Included: map[hash.Hash]entity.Entity{since: sinceEnt},
 			},
 		}
 		resp, err := h.Handle(context.Background(), req)

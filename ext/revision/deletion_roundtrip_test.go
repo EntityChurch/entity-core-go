@@ -170,10 +170,10 @@ func TestDeletionRoundtrip_MergeAppliesMarkerAsUnbind(t *testing.T) {
 	}
 
 	// Step 3: merge V_delete into local.
-	mergeReq := makeRequest(t, hctx, "merge", types.RevisionMergeParamsData{
-		Prefix:        "data/",
-		RemoteVersion: vDeleteHash,
-	})
+	// The other peer's version arrives as a fetch delivers it — supplied in
+	// the merge's source_envelope. Held in the shared store alone, it is in no
+	// local history and is not admitted (A-67 §1).
+	mergeReq := makeRequest(t, hctx, "merge", carriedMerge(t, hctx.Store, "data/", vDeleteHash))
 	mergeResp, err := h.Handle(context.Background(), mergeReq)
 	if err != nil {
 		t.Fatalf("merge: %v", err)
@@ -260,10 +260,10 @@ func TestDeletionRoundtrip_NoPhantomMarkersUnderConcurrentPut(t *testing.T) {
 		}
 	}()
 
-	mergeReq := makeRequest(t, mergeHctx, "merge", types.RevisionMergeParamsData{
-		Prefix:        "data/",
-		RemoteVersion: remoteHash,
-	})
+	// The other peer's version arrives as a fetch delivers it — supplied in
+	// the merge's source_envelope. Held in the shared store alone, it is in no
+	// local history and is not admitted (A-67 §1).
+	mergeReq := makeRequest(t, mergeHctx, "merge", carriedMerge(t, mergeHctx.Store, "data/", remoteHash))
 	mergeResp, err := mergeH.Handle(context.Background(), mergeReq)
 	if err != nil {
 		t.Fatalf("merge: %v", err)

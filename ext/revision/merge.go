@@ -15,6 +15,14 @@ import (
 
 // handleMerge implements the merge operation per EXTENSION-REVISION v2.1 §4.4.4.
 func (h *Handler) handleMerge(ctx context.Context, req *handler.Request) (*handler.Response, error) {
+	return h.merge(ctx, req, nil)
+}
+
+// merge is handleMerge with the hashes this operation was SUPPLIED (A-67 §1):
+// a pull passes what it received from the remote in the same operation, so the
+// version it just fetched is admitted as supplied. A source_envelope adds what
+// it carries.
+func (h *Handler) merge(ctx context.Context, req *handler.Request, sup supplied) (*handler.Response, error) {
 	hctx := req.Context
 	if resp := checkContext(hctx); resp != nil {
 		return resp, nil
@@ -84,6 +92,13 @@ func (h *Handler) handleMerge(ctx context.Context, req *handler.Request) (*handl
 			return resp, nil
 		}
 		params.RemoteVersion = fetchResult.Head
+		// What the envelope carried is supplied (A-67 §1), keyed by the
+		// hash the peer recomputes, never by the map key.
+		carried := suppliedFrom(env)
+		for k := range sup {
+			carried[k] = struct{}{}
+		}
+		sup = carried
 	}
 
 	if params.RemoteVersion.IsZero() {
@@ -104,9 +119,12 @@ func (h *Handler) handleMerge(ctx context.Context, req *handler.Request) (*handl
 	// Get local head.
 	localHead, hasLocalHead := hctx.LocationIndex.Get(headPath(ph))
 
-	// Validate remote version exists.
+	// Validate remote version exists, and admit it (A-67 §1): supplied in
+	// this operation, or in this prefix's history, which the principal may
+	// read. An inadmissible version answers as one not held. A fast-forward
+	// is a merge and is admitted the same way.
 	_, ok := loadVersion(hctx, params.RemoteVersion)
-	if !ok {
+	if !ok || !admitVersion(hctx, params.Prefix, ph, params.RemoteVersion, sup) {
 		resp, _ := handler.NewErrorResponse(404, "not_found", "remote version not found")
 		return resp, nil
 	}

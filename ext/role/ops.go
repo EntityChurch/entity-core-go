@@ -10,6 +10,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -327,16 +328,27 @@ func (h *Handler) handleUnassign(ctx context.Context, req *handler.Request) (*ha
 		if _, _, _, err := hctx.TreeRemove(path, "unassign"); err != nil {
 			return nil, err
 		}
-		revoked = sweepRoleDerivedTokensForRole(hctx, info.Context, info.PeerHash, info.Role)
+		var err error
+		if revoked, err = sweepRoleDerivedTokensForRole(hctx, info.Context, info.PeerHash, info.Role); err != nil {
+			return nil, err
+		}
 	} else {
 		// All roles for peer in context.
 		prefix := roleRoot + "/" + info.Context + "/" + assignmentSeg + "/" + HashHex(info.PeerHash) + "/"
-		for _, e := range hctx.LocationIndex.List(prefix) {
+		// A listing that failed is not "no assignments" (G-5): answering
+		// 200 here would revoke nothing and report success.
+		entries, err := store.ListChecked(hctx.LocationIndex, prefix)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
 			if _, _, _, err := hctx.TreeRemove(e.Path, "unassign"); err != nil {
 				return nil, err
 			}
 		}
-		revoked = sweepRoleDerivedTokens(hctx, info.Context, info.PeerHash)
+		if revoked, err = sweepRoleDerivedTokens(hctx, info.Context, info.PeerHash); err != nil {
+			return nil, err
+		}
 	}
 
 	return handler.NewResponse(200, types.TypeRoleUnassignResult,
@@ -384,7 +396,10 @@ func (h *Handler) handleExclude(ctx context.Context, req *handler.Request) (*han
 		return handler.NewErrorResponse(500, "storage_error", "bind role exclusion: "+err.Error())
 	}
 
-	revoked := sweepRoleDerivedTokens(hctx, info.Context, info.PeerHash)
+	revoked, err := sweepRoleDerivedTokens(hctx, info.Context, info.PeerHash)
+	if err != nil {
+		return nil, err
+	}
 
 	return handler.NewResponse(200, types.TypeRoleExcludeResult,
 		types.RoleExcludeResultData{

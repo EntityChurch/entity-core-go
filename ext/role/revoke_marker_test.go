@@ -1,12 +1,14 @@
 package role
 
 import (
+	"errors"
 	"testing"
 
 	corecap "go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -81,8 +83,8 @@ func assertRevokedByMarker(t *testing.T, hctx *handler.HandlerContext, tok entit
 func TestRoleSweepWritesMarker_ExcludeAll(t *testing.T) {
 	hctx, peer, c := roleMarkerFixture(t)
 	tok := bindRoleDerivedToken(t, hctx, c, peer, 100)
-	if got := sweepRoleDerivedTokens(hctx, c, peer); len(got) != 1 {
-		t.Fatalf("swept %d, want 1", len(got))
+	if got, err := sweepRoleDerivedTokens(hctx, c, peer); err != nil || len(got) != 1 {
+		t.Fatalf("swept %d (err %v), want 1", len(got), err)
 	}
 	assertRevokedByMarker(t, hctx, tok)
 }
@@ -100,8 +102,8 @@ func TestRoleSweepWritesMarker_UnassignOne(t *testing.T) {
 	if _, err := hctx.TreeSet(DerivedTokenLinkPath(c, peer, "editor"), link.ContentHash, "test-bind"); err != nil {
 		t.Fatal(err)
 	}
-	if got := sweepRoleDerivedTokensForRole(hctx, c, peer, "editor"); len(got) != 1 {
-		t.Fatalf("swept %d, want 1", len(got))
+	if got, err := sweepRoleDerivedTokensForRole(hctx, c, peer, "editor"); err != nil || len(got) != 1 {
+		t.Fatalf("swept %d (err %v), want 1", len(got), err)
 	}
 	assertRevokedByMarker(t, hctx, tok)
 }
@@ -155,4 +157,26 @@ func TestOnTreeChange_SyncedExclusionRevokesByMarker(t *testing.T) {
 		ChangeType: store.ChangeCreated,
 	})
 	assertRevokedByMarker(t, hctx, tok)
+}
+
+// listFails is a location index whose checked listing fails, as a store
+// failure would. Its unchecked List answers empty, which is the fail-open
+// the sweeps had.
+type listFails struct{ store.LocationIndex }
+
+func (listFails) ListErr(string) ([]store.LocationEntry, error) { return nil, ecerrors.ErrStorage }
+func (listFails) List(string) []store.LocationEntry             { return nil }
+
+// TestG5_ASweepThatCouldNotListRevokesNothingAndSaysSo: G-5. Exclude and
+// unassign-all sweep the peer's role-derived prefix. A listing the store
+// could not complete answered "nothing under it", so the sweep revoked
+// nothing and the operation answered 200. It must be an error.
+func TestG5_ASweepThatCouldNotListRevokesNothingAndSaysSo(t *testing.T) {
+	hctx, peer, c := roleMarkerFixture(t)
+	bindRoleDerivedToken(t, hctx, c, peer, 100)
+	hctx.LocationIndex = listFails{hctx.LocationIndex}
+	got, err := sweepRoleDerivedTokens(hctx, c, peer)
+	if !errors.Is(err, ecerrors.ErrStorage) {
+		t.Fatalf("sweep over a failed listing = (%d revoked, err %v), want an ErrStorage error", len(got), err)
+	}
 }

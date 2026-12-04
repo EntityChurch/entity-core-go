@@ -647,6 +647,12 @@ func IsPattern(s string) bool {
 }
 
 // PatternsOverlap checks if two patterns could match any common path.
+//
+// The ERROR DIRECTION is part of the contract (core -M DRAFT 2 §4): a wrong
+// true refuses more than it must; a wrong false is an authorization hole,
+// because CheckResourceScope's pattern arm continues past a grant exclude
+// this function calls disjoint. It may answer true more often than §5.2,
+// never false.
 func PatternsOverlap(a, b string) bool {
 	if a == "*" || b == "*" {
 		return true
@@ -660,10 +666,35 @@ func PatternsOverlap(a, b string) bool {
 	if !IsPattern(b) {
 		return MatchesPattern(b, a)
 	}
+	// The peer wildcard (-M): "/*/rest" matches any peer's subtree (§5.4), so
+	// when either operand carries it, compare what follows the first segment
+	// of both — the step MatchesPattern takes. Compared as characters,
+	// "/*/secret/*" and "/{P}/secret/*" share no prefix, and the exclude was
+	// skipped.
+	if strings.HasPrefix(a, "/*/") || strings.HasPrefix(b, "/*/") {
+		return PatternsOverlap(afterPeer(a), afterPeer(b))
+	}
 	// Both are subtree patterns — check if prefixes overlap.
 	aPrefix := strings.TrimSuffix(a, "/*")
 	bPrefix := strings.TrimSuffix(b, "/*")
 	return strings.HasPrefix(aPrefix, bPrefix) || strings.HasPrefix(bPrefix, aPrefix)
+}
+
+// afterPeer is -M's after_peer: p without its first segment, "/{seg}/rest"
+// -> "rest". A path of one segment has nothing after it: "". Bare "*" is
+// unchanged.
+func afterPeer(p string) string {
+	if p == "*" {
+		return "*"
+	}
+	if len(p) == 0 {
+		return ""
+	}
+	i := strings.Index(p[1:], "/")
+	if i < 0 {
+		return ""
+	}
+	return p[i+2:]
 }
 
 // CheckPathPermission performs the Level 2 path-level access check.

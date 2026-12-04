@@ -59,7 +59,9 @@ func (h *Handler) handleCheckout(ctx context.Context, req *handler.Request) (*ha
 		branchName = params.Branch
 	} else {
 		targetVersion = params.Version
-		if !hctx.Store.Has(targetVersion) {
+		// A-67 §1: a caller-named version is admitted (in this prefix's
+		// history, which the principal may read) or answered as not held.
+		if !admitVersion(hctx, params.Prefix, ph, targetVersion, nil) || !hctx.Store.Has(targetVersion) {
 			resp, _ := handler.NewErrorResponse(404, "not_found", "version not found")
 			return resp, nil
 		}

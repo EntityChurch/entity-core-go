@@ -45,8 +45,9 @@ func (h *Handler) handleRevert(ctx context.Context, req *handler.Request) (*hand
 	defer h.mu.Unlock()
 
 	// Load the version to revert.
+	// A-67 §1/§3: as cherry-pick — admitted before the parent ladder.
 	revertVer, ok := loadVersion(hctx, params.Version)
-	if !ok {
+	if !ok || !admitVersion(hctx, params.Prefix, ph, params.Version, nil) {
 		resp, _ := handler.NewErrorResponse(404, "not_found", "version not found")
 		return resp, nil
 	}

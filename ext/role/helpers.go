@@ -231,22 +231,33 @@ func loadRoleDefinition(cs store.ContentStore, li store.LocationIndex, path stri
 // linkage exists. Used by re-derive (to find T_old) and delegate (to
 // find the parent cap per SI-22).
 func loadDerivedTokenLink(cs store.ContentStore, li store.LocationIndex, context string, peerHash hash.Hash, roleName string) (types.RoleDerivedTokenLinkData, bool) {
+	link, ok, _ := loadDerivedTokenLinkChecked(cs, li, context, peerHash, roleName)
+	return link, ok
+}
+
+// loadDerivedTokenLinkChecked is loadDerivedTokenLink with a store failure
+// kept apart from "no link" (G-5): unassign revokes what the link names, so a
+// link it could not read must not read as nothing to revoke.
+func loadDerivedTokenLinkChecked(cs store.ContentStore, li store.LocationIndex, context string, peerHash hash.Hash, roleName string) (types.RoleDerivedTokenLinkData, bool, error) {
 	if cs == nil || li == nil {
-		return types.RoleDerivedTokenLinkData{}, false
+		return types.RoleDerivedTokenLinkData{}, false, nil
 	}
-	h, ok := li.Get(DerivedTokenLinkPath(context, peerHash, roleName))
-	if !ok {
-		return types.RoleDerivedTokenLinkData{}, false
+	h, ok, err := store.GetChecked(li, DerivedTokenLinkPath(context, peerHash, roleName))
+	if err != nil || !ok {
+		return types.RoleDerivedTokenLinkData{}, false, err
 	}
-	ent, ok := cs.Get(h)
+	ent, ok, err := store.GetEntityChecked(cs, h)
+	if err != nil {
+		return types.RoleDerivedTokenLinkData{}, false, err
+	}
 	if !ok || ent.Type != types.TypeRoleDerivedTokenLink {
-		return types.RoleDerivedTokenLinkData{}, false
+		return types.RoleDerivedTokenLinkData{}, false, nil
 	}
 	link, err := types.RoleDerivedTokenLinkDataFromEntity(ent)
 	if err != nil {
-		return types.RoleDerivedTokenLinkData{}, false
+		return types.RoleDerivedTokenLinkData{}, false, nil
 	}
-	return link, true
+	return link, true, nil
 }
 
 // issuedCap is the result of issueRoleDerivedCap: the cap entity, its
@@ -306,6 +317,7 @@ func issueRoleDerivedCap(
 		Grantee:   granteeHash,
 		CreatedAt: nowMillis(),
 		ExpiresAt: expiresAt,
+		Nonce:     capability.NewNonce(),
 	}
 	if !parent.IsZero() {
 		p := parent
@@ -421,16 +433,24 @@ func roleDerivedCapSigInvariantPath(hctx *handler.HandlerContext, capHash hash.H
 // pointer path (keyed by cap hash, in a different subtree — removed
 // explicitly per cap). Returned hashes are the cap entity hashes (not
 // signatures or linkage entities).
-func sweepRoleDerivedTokens(hctx *handler.HandlerContext, context string, peerHash hash.Hash) []hash.Hash {
+//
+// A listing or a revocation the store could not complete is an error (G-5):
+// the caller answers it, never 200 with what it could not revoke left live.
+func sweepRoleDerivedTokens(hctx *handler.HandlerContext, context string, peerHash hash.Hash) ([]hash.Hash, error) {
 	if hctx == nil || hctx.LocationIndex == nil {
-		return nil
+		return nil, nil
 	}
 	prefix := RoleDerivedPeerPrefix(context, peerHash)
-	entries := hctx.LocationIndex.List(prefix)
+	entries, err := store.ListChecked(hctx.LocationIndex, prefix)
+	if err != nil {
+		return nil, err
+	}
 	revoked := make([]hash.Hash, 0, len(entries))
 	for _, e := range entries {
+		if err := revokeRoleDerived(hctx, e.Hash, "role-derived-sweep"); err != nil {
+			return nil, err
+		}
 		revoked = append(revoked, e.Hash)
-		revokeRoleDerived(hctx, e.Hash, "role-derived-sweep")
 		hctx.TreeRemove(e.Path, "role-derived-sweep")
 		hctx.TreeRemove(roleDerivedCapSigInvariantPath(hctx, e.Hash), "role-derived-sweep-invariant-sig")
 	}
@@ -439,7 +459,7 @@ func sweepRoleDerivedTokens(hctx *handler.HandlerContext, context string, peerHa
 	for _, e := range hctx.LocationIndex.List(linkPrefix) {
 		hctx.TreeRemove(e.Path, "role-derived-link-sweep")
 	}
-	return revoked
+	return revoked, nil
 }
 
 // sweepRoleDerivedTokensForRole revokes role-derived caps for a specific
@@ -450,16 +470,21 @@ func sweepRoleDerivedTokens(hctx *handler.HandlerContext, context string, peerHa
 // If no linkage exists for the (peer, role) tuple, returns an empty
 // slice (no caps to revoke — assignment may have predated v1.6 linkage,
 // or the cap was already revoked).
-func sweepRoleDerivedTokensForRole(hctx *handler.HandlerContext, context string, peerHash hash.Hash, roleName string) []hash.Hash {
+func sweepRoleDerivedTokensForRole(hctx *handler.HandlerContext, context string, peerHash hash.Hash, roleName string) ([]hash.Hash, error) {
 	if hctx == nil || hctx.LocationIndex == nil || hctx.Store == nil {
-		return nil
+		return nil, nil
 	}
-	link, ok := loadDerivedTokenLink(hctx.Store, hctx.LocationIndex, context, peerHash, roleName)
+	link, ok, err := loadDerivedTokenLinkChecked(hctx.Store, hctx.LocationIndex, context, peerHash, roleName)
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	revoked := []hash.Hash{}
-	revokeRoleDerived(hctx, link.TokenHash, "unassign-revoke")
+	if err := revokeRoleDerived(hctx, link.TokenHash, "unassign-revoke"); err != nil {
+		return nil, err
+	}
 	capPath := RoleDerivedTokenPath(context, peerHash, link.TokenHash)
 	// The marker above is the revocation; the unbind is housekeeping, and a
 	// failed one is not reported as removed.
@@ -468,7 +493,7 @@ func sweepRoleDerivedTokensForRole(hctx *handler.HandlerContext, context string,
 	}
 	hctx.TreeRemove(roleDerivedCapSigInvariantPath(hctx, link.TokenHash), "unassign-revoke-invariant-sig")
 	hctx.TreeRemove(DerivedTokenLinkPath(context, peerHash, roleName), "unassign-link-remove")
-	return revoked
+	return revoked, nil
 }
 
 // revokeReDerivedOld revokes T_old after re-derive has issued T_new (§5.5
@@ -481,7 +506,11 @@ func revokeReDerivedOld(hctx *handler.HandlerContext, context string, peerHash h
 	if hctx == nil || hctx.LocationIndex == nil || old.IsZero() || old == fresh {
 		return nil
 	}
-	revokeRoleDerived(hctx, old, "re-derive-revoke")
+	if err := revokeRoleDerived(hctx, old, "re-derive-revoke"); err != nil {
+		// Not reported as revoked: T_old's marker was not written. The
+		// cascade's error channel is G-5's remainder.
+		return nil
+	}
 	hctx.TreeRemove(RoleDerivedTokenPath(context, peerHash, old), "re-derive-revoke")
 	hctx.TreeRemove(roleDerivedCapSigInvariantPath(hctx, old), "re-derive-revoke-invariant-sig")
 	return []hash.Hash{old}
@@ -491,7 +520,7 @@ func revokeReDerivedOld(hctx *handler.HandlerContext, context string, peerHash h
 // revoked by marker, then unbound as bookkeeping. It was bound and readable,
 // and anyone who fetched it in that window holds a cap only a marker ends.
 func rollBackIssuedCap(hctx *handler.HandlerContext, cap issuedCap, reason string) {
-	revokeRoleDerived(hctx, cap.CapHash, reason)
+	_ = revokeRoleDerived(hctx, cap.CapHash, reason) // best effort on a path already failing
 	hctx.TreeRemove(cap.CapPath, reason)
 	hctx.TreeRemove(cap.SigInvariantPath, reason)
 }
@@ -502,12 +531,21 @@ func rollBackIssuedCap(hctx *handler.HandlerContext, cap issuedCap, reason strin
 // the token no longer stands, so each writes a marker; the path removals that
 // follow are housekeeping of the index and revoke nothing on their own.
 // Non-capability entries under a swept prefix are skipped.
-func revokeRoleDerived(hctx *handler.HandlerContext, h hash.Hash, reason string) {
+//
+// A read or a marker write that fails is returned, never reported as a
+// revocation (G-5, S-2's class): a sweep that answers 200 having written no
+// marker leaves every token it names live.
+func revokeRoleDerived(hctx *handler.HandlerContext, h hash.Hash, reason string) error {
 	if hctx == nil || hctx.Store == nil {
-		return
+		return nil
 	}
-	if ent, ok := hctx.Store.Get(h); !ok || ent.Type != types.TypeCapToken {
-		return
+	ent, ok, err := store.GetEntityChecked(hctx.Store, h)
+	if err != nil {
+		return err
 	}
-	_, _ = hctx.RevokeCapability(h, reason)
+	if !ok || ent.Type != types.TypeCapToken {
+		return nil
+	}
+	_, err = hctx.RevokeCapability(h, reason)
+	return err
 }

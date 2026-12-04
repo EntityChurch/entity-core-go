@@ -2,6 +2,7 @@ package validate
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"math/rand"
 	"strings"
@@ -812,7 +813,7 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 
 		// Restore to v2 for subsequent tests.
-		client.RevisionExecute(ctx, "checkout", types.RevisionCheckoutParamsData{
+		checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{
 			Prefix: prefix, Version: v2Hash,
 		})
 
@@ -936,7 +937,7 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		r.Store("ff_v2", v2)
 
 		// Checkout back to v1 (local is now behind v2).
-		client.RevisionExecute(ctx, "checkout", types.RevisionCheckoutParamsData{
+		checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{
 			Prefix: ffPrefix, Version: v1,
 		})
 
@@ -1008,7 +1009,7 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		r.Store("merge_local_version", localResult.Version)
 
 		// Go back to base to create divergent version.
-		client.RevisionExecute(ctx, "checkout", types.RevisionCheckoutParamsData{
+		checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{
 			Prefix: mergePrefix, Version: baseVersion,
 		})
 
@@ -1024,7 +1025,7 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		r.Store("merge_remote_version", remoteVersion)
 
 		// Checkout local version — now local and remote are diverged.
-		client.RevisionExecute(ctx, "checkout", types.RevisionCheckoutParamsData{
+		checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{
 			Prefix: mergePrefix, Version: localResult.Version,
 		})
 
@@ -1125,12 +1126,17 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		mergeResult := r.Load("merge_diverged_result").(types.RevisionMergeResultData)
 		mergePrefix := r.Load("merge_prefix").(string)
 
-		resolvedEntity := mustCreateEntity("test/revision-doc", map[string]string{"content": "resolved"})
-		resolvedHash, _ := client.TreePut(ctx, mergePrefix+"_resolve_tmp", resolvedEntity)
-		r.Store("resolved_hash", resolvedHash)
-
 		conflictPath := mergeResult.Conflicts[0]
 		r.Store("conflict_path", conflictPath)
+
+		// New content is written first, at the conflict's own path, then
+		// resolved by its hash (A-67 DRAFT 3, the REVISION §4.4.5 row:
+		// `resolved` is admitted only as bound at the original or conflict
+		// path). A resolution bound at some other path the caller can read
+		// is refused as not held.
+		resolvedEntity := mustCreateEntity("test/revision-doc", map[string]string{"content": "resolved"})
+		resolvedHash, _ := client.TreePut(ctx, mergePrefix+conflictPath, resolvedEntity)
+		r.Store("resolved_hash", resolvedHash)
 
 		resp, err := client.RevisionExecute(ctx, "resolve", types.RevisionResolveParamsData{
 			Prefix:   mergePrefix,
@@ -1237,7 +1243,7 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		r.Store("cp_cherry_version", cherryVersion)
 
 		// Checkout back to base (removes cherry-file).
-		client.RevisionExecute(ctx, "checkout", types.RevisionCheckoutParamsData{
+		checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{
 			Prefix: cpPrefix, Version: baseVersion,
 		})
 
@@ -1708,7 +1714,7 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		decodeRevisionResult(resp, &localResult)
 
 		// Go back to base, diverge.
-		client.RevisionExecute(ctx, "checkout", types.RevisionCheckoutParamsData{
+		checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{
 			Prefix: kbPrefix, Version: baseVersion,
 		})
 		remoteMod := mustCreateEntity("test/revision-doc", map[string]string{"content": "remote-edit"})
@@ -1718,7 +1724,7 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		decodeRevisionResult(resp, &remoteResult)
 
 		// Checkout local and merge remote — should use keep-both.
-		client.RevisionExecute(ctx, "checkout", types.RevisionCheckoutParamsData{
+		checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{
 			Prefix: kbPrefix, Version: localResult.Version,
 		})
 		resp, err := client.RevisionExecute(ctx, "merge", types.RevisionMergeParamsData{
@@ -2093,7 +2099,7 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		var localResult types.RevisionCommitResultData
 		decodeRevisionResult(resp, &localResult)
 
-		client.RevisionExecute(ctx, "checkout", types.RevisionCheckoutParamsData{
+		checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{
 			Prefix: prefix, Version: baseResult.Version,
 		})
 		remoteMod := mustCreateEntity(docType, map[string]string{"content": "remote-edit"})
@@ -2102,7 +2108,7 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		var remoteResult types.RevisionCommitResultData
 		decodeRevisionResult(resp, &remoteResult)
 
-		client.RevisionExecute(ctx, "checkout", types.RevisionCheckoutParamsData{
+		checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{
 			Prefix: prefix, Version: localResult.Version,
 		})
 		resp, err := client.RevisionExecute(ctx, "merge", types.RevisionMergeParamsData{
@@ -2628,4 +2634,24 @@ func (c *PeerClient) RevisionExecuteFull(ctx context.Context, operation string, 
 	}
 
 	return respData, env, nil
+}
+
+// checkoutKeeping moves a prefix's head to p.Version, first keeping the head
+// it leaves on a branch. Under core -L Amendment 2 a version the caller names
+// is readable only if a reference of the prefix's history (head, branches,
+// tags) reaches it, so a check that commits a "remote" side, checks out the
+// local side and then merges the remote by hash names a version nothing
+// reaches, and is refused as not held. Keeping it on a branch is what a real
+// divergent history has; a peer without the rule is unaffected.
+func checkoutKeeping(ctx context.Context, client *PeerClient, p types.RevisionCheckoutParamsData) (types.ExecuteResponseData, error) {
+	if st, err := client.RevisionExecute(ctx, "status", types.RevisionStatusParamsData{Prefix: p.Prefix}); err == nil && st.Status == 200 {
+		var sr types.RevisionStatusData
+		if _, err := decodeRevisionResult(st, &sr); err == nil && !sr.Head.IsZero() {
+			name := "keep-" + hex.EncodeToString(sr.Head.Bytes())[:16]
+			_, _ = client.RevisionExecute(ctx, "branch", types.RevisionBranchParamsData{
+				Prefix: p.Prefix, Action: "create", Name: name, From: sr.Head,
+			})
+		}
+	}
+	return client.RevisionExecute(ctx, "checkout", p)
 }

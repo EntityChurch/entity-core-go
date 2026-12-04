@@ -201,6 +201,7 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 		Granter:   types.SingleSigGranter(identity.ContentHash),
 		Grantee:   identity.ContentHash, // peer is granting to itself for the handler context
 		CreatedAt: uint64(time.Now().UnixMilli()),
+		Nonce:     corecap.NewNonce(),
 	}
 	// Core post-0.8.3.25 rev 14 S-15: at a caller's request the handler's
 	// grant is attenuated from the registrant's presented capability — rule 1,

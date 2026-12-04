@@ -245,6 +245,13 @@ type CapabilityTokenData struct {
 	ExpiresAt         *uint64            `cbor:"expires_at,omitempty"`
 	NotBefore         *uint64            `cbor:"not_before,omitempty"`
 	DelegationCaveats *DelegationCaveats `cbor:"delegation_caveats,omitempty"`
+	// Nonce is core -K §3.6's optional `nonce` (Amendments 2–3): 16 bytes from
+	// a cryptographically secure source, chosen by the MINTER, never taken
+	// from a request. It gives a runtime token an identity of its own, so a
+	// root re-minted after a restart is never a revoked root's bytes again
+	// (§3.4, F280). Nothing reads or verifies it. Configured authority the
+	// peer re-issues at every start omits it (capability.NewNonce).
+	Nonce []byte `cbor:"nonce,omitempty"`
 }
 
 // MarshalCBOR writes a nil Grants as [] — the CapabilityScope hazard one

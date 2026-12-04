@@ -44,55 +44,82 @@ type RevocationContext struct {
 // the old token, and a re-bind turned into un-revocation
 // (TestIsRevokedPathIsAnIndex).
 func IsRevoked(capEntity entity.Entity, rctx RevocationContext) bool {
+	revoked, err := Revocation(capEntity, rctx)
+	return revoked || err != nil
+}
+
+// Revocation is IsRevoked with its store failures kept apart. A marker read
+// that fails is (false, err wrapping ErrStorage), never "no marker": core -K
+// DRAFT 3 §3.3, Amendment 1 item 3 — "a failure reading a marker fails the
+// operation with 500 storage_error; it is never read as a marker that is
+// absent" (S-2). A caller that answers on the wire maps err to 500
+// storage_error; IsRevoked, which has no error channel, reads it as revoked.
+func Revocation(capEntity entity.Entity, rctx RevocationContext) (bool, error) {
 	if rctx.LocationIndex == nil {
-		return true
+		return true, nil
 	}
 	current := capEntity
 	visited := make(map[hash.Hash]struct{}, 4)
 	for {
 		if _, seen := visited[current.ContentHash]; seen {
-			return true
+			return true, nil
 		}
 		visited[current.ContentHash] = struct{}{}
-		if markerExists(current.ContentHash, rctx) {
-			return true
+		marked, err := markerExists(current.ContentHash, rctx)
+		if err != nil {
+			return false, err
+		}
+		if marked {
+			return true, nil
 		}
 		capData, err := types.CapabilityTokenDataFromEntity(current)
 		if err != nil {
-			return true
+			return true, nil
 		}
 		if capData.Parent == nil {
-			return false
+			return false, nil
 		}
-		parent, ok := resolveCapAncestor(*capData.Parent, rctx)
+		parent, ok, err := resolveCapAncestor(*capData.Parent, rctx)
+		if err != nil {
+			return false, err
+		}
 		if !ok {
-			return true
+			return true, nil
 		}
 		current = parent
 	}
 }
 
 // markerExists is S-7's `marker_exists(h, ctx)`: a marker at the link's own
-// hash (the full 33-byte wire form, hex).
-func markerExists(h hash.Hash, rctx RevocationContext) bool {
-	_, marked := rctx.LocationIndex.Get(RevocationsRoot + "/" + hex.EncodeToString(h.Bytes()))
-	return marked
+// hash (the full 33-byte wire form, hex). A read that fails is an error,
+// never an absent marker (S-2).
+func markerExists(h hash.Hash, rctx RevocationContext) (bool, error) {
+	_, marked, err := store.GetChecked(rctx.LocationIndex, RevocationsRoot+"/"+hex.EncodeToString(h.Bytes()))
+	return marked, err
 }
 
 // resolveCapAncestor looks up a parent capability by hash. Tries the local
 // content store first, then the envelope's `included` map (the spec is
 // store-then-included; the included map carries cross-peer chain links the
 // receiver hasn't otherwise persisted).
-func resolveCapAncestor(h hash.Hash, rctx RevocationContext) (entity.Entity, bool) {
+//
+// A content-store read that fails is an error, never "not held" (F-6): it is
+// returned before `included` is consulted, so a failed read is not masked by
+// a carried copy either.
+func resolveCapAncestor(h hash.Hash, rctx RevocationContext) (entity.Entity, bool, error) {
 	if rctx.ContentStore != nil {
-		if ent, ok := rctx.ContentStore.Get(h); ok {
-			return ent, true
+		ent, ok, err := store.GetEntityChecked(rctx.ContentStore, h)
+		if err != nil {
+			return entity.Entity{}, false, err
+		}
+		if ok {
+			return ent, true, nil
 		}
 	}
 	if rctx.Included != nil {
 		if ent, ok := rctx.Included[h]; ok {
-			return ent, true
+			return ent, true, nil
 		}
 	}
-	return entity.Entity{}, false
+	return entity.Entity{}, false, nil
 }

@@ -156,11 +156,12 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 			"install expects system/continuation or system/continuation/join in params, got "+req.Params.Type)
 	}
 
-	// Resolve dispatch_capability — required to be in envelope's included or local store.
+	// Resolve dispatch_capability — it must be CARRIED in this request's
+	// included (core §6.5: a capability named only by hash is not presented).
 	capEnt, ok := resolveCap(hctx, dispatchCap)
 	if !ok {
 		return handler.NewErrorResponse(404, "dispatch_capability_not_found",
-			"referenced dispatch_capability not in envelope or local store")
+			"referenced dispatch_capability not carried in the request envelope")
 	}
 
 	// R1 in-chain authorization check (EXTENSION-CONTINUATION §3.1a, §3.2
@@ -374,13 +375,22 @@ func verifyLocalDispatchAuthority(hctx *handler.HandlerContext, capEnt entity.En
 	return nil
 }
 
-// resolveCap looks up a capability entity by hash, preferring the envelope's
-// Included set (in-flight cap) over the local content store (replicated cap).
+// resolveCap admits the dispatch_capability only when it is CARRIED in this
+// request: an entry of the envelope's included whose content hash the peer
+// computed is the named hash. Never the content store. Core §6.5 ("a
+// capability that is not carried and is named only by hash is not
+// presented") as restated by -L L5, and A-67 DRAFT 2 §4 row "CONTINUATION
+// §1.1, §3.2 step 4" (first pass, DRAFT 3 §12.1): a held capability that is
+// not carried answers exactly as a hash not held, 404
+// dispatch_capability_not_found, before the chain walk, so neither the
+// install (writer in its chain) nor 403 embedded_cap_unauthorized (writer
+// not in it) tells the caller what the peer holds.
 func resolveCap(hctx *handler.HandlerContext, h hash.Hash) (entity.Entity, bool) {
-	if ent, ok := hctx.Included[h]; ok {
-		return ent, true
+	ent, ok := hctx.Included[h]
+	if !ok || ent.ContentHash != h {
+		return entity.Entity{}, false
 	}
-	return hctx.Store.Get(h)
+	return ent, true
 }
 
 // continuationEffect names the declared effect that retains a continuation's

@@ -28,6 +28,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -258,6 +259,10 @@ func (h *Handler) handleResolve(_ context.Context, req *handler.Request) (*handl
 	}
 
 	result, reason := h.Resolve(hctx, body.Name, false)
+	if reason == ReasonStorageError {
+		return handler.NewErrorResponse(500, "storage_error",
+			"resolve: a revocation the store could not read")
+	}
 	h.logResolution(hctx, body.Name, result, reason, false)
 	return handler.NewResponse(200, types.TypeRegistryResolveResult, result)
 }
@@ -545,6 +550,11 @@ func (h *Handler) storedResolverConfigEntity(hctx *handler.HandlerContext) (enti
 // Returns the ResolutionResult + an optional `reason` string (logged
 // against the resolution-log entry per §11.2; empty on the resolved
 // normal path).
+// ReasonStorageError is Resolve's reason when a read it needed failed: the
+// result is empty and decides nothing (S-2's class). handleResolve answers it
+// 500 storage_error.
+const ReasonStorageError = "storage_error"
+
 func (h *Handler) Resolve(hctx *handler.HandlerContext, name string, isFallback bool) (types.ResolveResultData, string) {
 	cfg, hasCfg := h.loadResolverConfig(hctx)
 
@@ -632,8 +642,14 @@ func (h *Handler) Resolve(hctx *handler.HandlerContext, name string, isFallback 
 			// v1 honors revocations recorded under the canonical revocation
 			// path; signature-validation against the issuing authority is
 			// per-backend (local-name has no signature).
-			if r.Binding != nil && h.revocationFor(hctx, *r.Binding) {
-				continue
+			if r.Binding != nil {
+				revoked, err := h.revocationFor(hctx, *r.Binding)
+				if err != nil {
+					return types.ResolveResultData{}, ReasonStorageError
+				}
+				if revoked {
+					continue
+				}
 			}
 			return r, ""
 		case types.ResolutionStatusNotFound:
@@ -747,14 +763,26 @@ func (h *Handler) loadResolverConfig(hctx *handler.HandlerContext) (types.Resolv
 // observed revocations; signature-validation against the issuing
 // authority is per-backend (local-name carries none — revoking a local-name is
 // effectively `:unbind`).
-func (h *Handler) revocationFor(hctx *handler.HandlerContext, bindingHash interface{}) bool {
+//
+// A listing or a read the store could not complete is an error, never "not
+// revoked" (S-2's class; -K DRAFT 3 §3.3): Resolve answers it 500
+// storage_error rather than return a binding whose revocation it could not
+// read.
+func (h *Handler) revocationFor(hctx *handler.HandlerContext, bindingHash interface{}) (bool, error) {
 	bh, ok := bindingHash.(interface{ Bytes() []byte })
 	if !ok {
-		return false
+		return false, nil
 	}
 	prefix := "system/registry/revocation/"
-	for _, e := range hctx.LocationIndex.List(prefix) {
-		revEnt, ok := hctx.Store.Get(e.Hash)
+	entries, err := store.ListChecked(hctx.LocationIndex, prefix)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		revEnt, ok, err := store.GetEntityChecked(hctx.Store, e.Hash)
+		if err != nil {
+			return false, err
+		}
 		if !ok {
 			continue
 		}
@@ -763,10 +791,10 @@ func (h *Handler) revocationFor(hctx *handler.HandlerContext, bindingHash interf
 			continue
 		}
 		if string(rev.Revokes.Bytes()) == string(bh.Bytes()) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // logResolution writes a system/registry/resolution-log entry per §11.2

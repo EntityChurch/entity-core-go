@@ -85,10 +85,10 @@ func TestCRDT_ConcurrentNonConflictingMerge(t *testing.T) {
 	hctxA.LocationIndex.Set("data/config", configBase)
 	hctxA.LocationIndex.Set(headPath(phA), v2aHash)
 
-	reqA := makeRequest(t, hctxA, "merge", types.RevisionMergeParamsData{
-		Prefix:        "data/",
-		RemoteVersion: v2bHash,
-	})
+	// The other peer's version arrives as a fetch delivers it — supplied in
+	// the merge's source_envelope. Held in the shared store alone, it is in no
+	// local history and is not admitted (A-67 §1).
+	reqA := makeRequest(t, hctxA, "merge", carriedMerge(t, hctxA.Store, "data/", v2bHash))
 	respA, err := hA.Handle(context.Background(), reqA)
 	if err != nil {
 		t.Fatal(err)
@@ -115,10 +115,10 @@ func TestCRDT_ConcurrentNonConflictingMerge(t *testing.T) {
 	hctxB.LocationIndex.Set("data/config", configEdited)
 	hctxB.LocationIndex.Set(headPath(phB), v2bHash)
 
-	reqB := makeRequest(t, hctxB, "merge", types.RevisionMergeParamsData{
-		Prefix:        "data/",
-		RemoteVersion: v2aHash,
-	})
+	// The other peer's version arrives as a fetch delivers it — supplied in
+	// the merge's source_envelope. Held in the shared store alone, it is in no
+	// local history and is not admitted (A-67 §1).
+	reqB := makeRequest(t, hctxB, "merge", carriedMerge(t, hctxB.Store, "data/", v2aHash))
 	respB, err := hB.Handle(context.Background(), reqB)
 	if err != nil {
 		t.Fatal(err)
@@ -229,10 +229,10 @@ func TestCRDT_ConcurrentConflictingMerge_ForwardProgress(t *testing.T) {
 	hctxA.LocationIndex.Set("data/config", configBase)
 	hctxA.LocationIndex.Set(headPath(phA2), v2aHash)
 
-	reqA := makeRequest(t, hctxA, "merge", types.RevisionMergeParamsData{
-		Prefix:        "data/",
-		RemoteVersion: v2bHash,
-	})
+	// The other peer's version arrives as a fetch delivers it — supplied in
+	// the merge's source_envelope. Held in the shared store alone, it is in no
+	// local history and is not admitted (A-67 §1).
+	reqA := makeRequest(t, hctxA, "merge", carriedMerge(t, hctxA.Store, "data/", v2bHash))
 	respA, err := hA.Handle(context.Background(), reqA)
 	if err != nil {
 		t.Fatal(err)

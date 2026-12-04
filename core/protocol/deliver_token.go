@@ -105,6 +105,7 @@ func (d *Dispatcher) mintDeliverToken(targetPeerID crypto.PeerID, deliverTo *typ
 		Granter:   types.SingleSigGranter(localIdentity.ContentHash),
 		Grantee:   granteeHash,
 		CreatedAt: now,
+		Nonce:     capability.NewNonce(),
 		ExpiresAt: &end,
 	}.ToEntity()
 	if err != nil {

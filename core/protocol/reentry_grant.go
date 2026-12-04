@@ -102,6 +102,7 @@ func BuildReentryGrantEnvelope(kp crypto.Keypair, granteeHash hash.Hash, grants 
 		Granter:   types.SingleSigGranter(localIdentity.ContentHash),
 		Grantee:   granteeHash,
 		CreatedAt: created,
+		Nonce:     capability.NewNonce(),
 		ExpiresAt: HandshakeExpiresAt(created, lifetime),
 	}
 	capRaw, err := ecf.Encode(capToken)

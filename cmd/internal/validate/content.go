@@ -2,6 +2,7 @@ package validate
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 
@@ -13,6 +14,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/content"
+	"go.entitychurch.org/entity-core-go/ext/content/chunker"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -258,62 +260,65 @@ func runContent(ctx context.Context, client *PeerClient) []CheckResult {
 		// the 16 MiB default budget; a conformant peer chunks the
 		// response, leaving a non-empty `missing` while `found` is a
 		// strict subset; a retry with `missing` resolves to closure.
-		root, fsRoot, prefix, ok := discoverLocalFilesRoot(ctx, client)
-		if !ok {
-			return SkipCheck("no writable local/files root configured; frame-limit check needs a root to seed large content")
-		}
-		_ = root
-		_ = fsRoot
-
-		// Seed enough files that their combined chunks blow past the
-		// 16 MiB frame budget when fetched in one mega-request. Each
-		// write must fit inside the 16 MiB wire frame; we do 4 × ~5
-		// MiB files (each chunked at ~1 MiB) → ~20 MiB total chunks
-		// across ~20 chunks. The mega-request asks for ALL the chunks.
+		// Seed through system/content:ingest into the namespace the
+		// mega-get names, so every chunk is bound at
+		// system/content/{hex(H)} (§6.4.2). A get admits only a hash
+		// bound under its namespace (A-67 / core -L: a hash the caller
+		// names is authority to nothing), so chunks written through
+		// local/files are, correctly, `missing` from system/content:get
+		// and cannot seed this check. Each envelope (~4 MiB: one blob,
+		// four 1 MiB chunks) fits one 16 MiB frame; twelve of them put
+		// ~48 MiB of chunks behind one request.
 		const fileCount = 12
 		const fileSize = 4*1024*1024 + 31
+		const chunkLen = 1024 * 1024
 		contentURI := fmt.Sprintf("entity://%s/system/content", client.RemotePeerID())
+		nsTarget := &types.ResourceTarget{Targets: []string{"system/content"}}
 		allChunks := make([]hash.Hash, 0, fileCount*8)
 		for i := 0; i < fileCount; i++ {
 			body := make([]byte, fileSize)
 			for j := range body {
-				body[j] = byte(i ^ (j >> 8) ^ (j & 0xFF))
+				// j>>16 makes every 64 KiB block, and so every fixed
+				// 1 MiB chunk, distinct: without it the chunks of one
+				// file repeat and dedup below the budget.
+				body[j] = byte(i ^ (j >> 8) ^ (j >> 16) ^ (j & 0xFF))
 			}
-			rel := fmt.Sprintf("frame-limit-probe/file-%02d.bin", i)
-			// Write under the peer's advertised local/files prefix —
-			// `local/files/test/` is a stale hardcode that 404s under
-			// any --files binding whose prefix differs (and the
-			// validate-peer recipes use `validate-files/`).
-			respData, _, werr := localFilesExecuteWrite(ctx, client, body, nil, true, prefix+rel)
-			if werr != nil || respData.Status != 200 {
-				return SkipCheck(fmt.Sprintf("seed write %d failed: status=%d err=%v", i, respData.Status, werr))
+			var ranges []chunker.ChunkRange
+			for off := uint64(0); off < fileSize; off += chunkLen {
+				end := off + chunkLen
+				if end > fileSize {
+					end = fileSize
+				}
+				ranges = append(ranges, chunker.ChunkRange{Start: off, End: end})
 			}
-			resultEnt, rerr := decodeResultEntity(respData.Result)
-			if rerr != nil {
-				return FailCheck("decode write result: " + rerr.Error())
-			}
-			var fd struct {
-				Content hash.Hash `cbor:"content"`
-			}
-			if derr := ecf.Decode(resultEnt.Data, &fd); derr != nil {
-				return FailCheck("decode file data: " + derr.Error())
-			}
-			// Fetch this blob's chunk list.
-			blobGetReq, err := types.ContentGetRequestData{Hashes: []hash.Hash{fd.Content}}.ToEntity()
+			blobEnt, chunkEnts, err := content.BuildBlob(body, ranges, types.ChunkingFixed, chunkLen)
 			if err != nil {
-				return FailCheck("encode blob get: " + err.Error())
+				return FailCheck(fmt.Sprintf("build seed blob %d: %v", i, err))
 			}
-			blobEnv, _, err := client.SendExecute(ctx, contentURI, "get", blobGetReq, &types.ResourceTarget{Targets: []string{"system/content"}})
-			if err != nil {
-				return FailCheck("fetch blob entity: " + err.Error())
-			}
-			blobEnt, ok := blobEnv.Included[fd.Content]
-			if !ok {
-				return FailCheck("blob entity missing from response Included")
-			}
+			inc := make(map[hash.Hash]entity.Entity, len(chunkEnts))
 			var blob types.ContentBlobData
 			if derr := ecf.Decode(blobEnt.Data, &blob); derr != nil {
-				return FailCheck("decode blob: " + derr.Error())
+				return FailCheck("decode seed blob: " + derr.Error())
+			}
+			for k, c := range chunkEnts {
+				inc[blob.Chunks[k]] = c
+			}
+			envBytes, err := ecf.Encode(entity.NewEnvelope(blobEnt, inc))
+			if err != nil {
+				return FailCheck("encode seed envelope: " + err.Error())
+			}
+			envRaw := cbor.RawMessage(envBytes)
+			ingestReq, err := (types.ContentIngestRequestData{Envelope: &envRaw}).ToEntity()
+			if err != nil {
+				return FailCheck("encode ingest-request: " + err.Error())
+			}
+			ingEnv, _, err := client.SendExecute(ctx, contentURI, "ingest", ingestReq, nsTarget)
+			if err != nil {
+				return SkipCheck(fmt.Sprintf("seed ingest %d failed: %v", i, err))
+			}
+			ingResp, err := types.ExecuteResponseDataFromEntity(ingEnv.Root)
+			if err != nil || ingResp.Status != 200 {
+				return SkipCheck(fmt.Sprintf("seed ingest %d failed: status=%d err=%v", i, ingResp.Status, err))
 			}
 			allChunks = append(allChunks, blob.Chunks...)
 		}
@@ -438,6 +443,13 @@ func exerciseInlineInclude(totalSize uint64) (uint, int) {
 		return 0, -1
 	}
 	blobHash, _ := cs.Put(blobEnt)
+	// Bound under the namespace as ingest binds them (§6.4.2): get admits
+	// only a hash bound at {namespace}/{hex(H)} (A-67 / core -L).
+	for _, h := range []hash.Hash{chunkHash, blobHash} {
+		if err := nsLI.Set("system/content/"+hex.EncodeToString(h.Bytes()), h); err != nil {
+			return 0, -1
+		}
+	}
 
 	getReq, err := types.ContentGetRequestData{Hashes: []hash.Hash{blobHash}}.ToEntity()
 	if err != nil {

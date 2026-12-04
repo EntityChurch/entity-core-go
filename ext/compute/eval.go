@@ -44,6 +44,24 @@ type EvalContext struct {
 	HasContentStoreAccess bool
 	AuthorizedDataHashes  map[hash.Hash]bool // D5: sealed set from installed subgraph
 	SubgraphRoot          string             // v3.8 R2: root path for relative path resolution
+
+	// createdScopes is every compute/scope this evaluation captured itself
+	// (evalLambda → CaptureScope). A closure over one of them is an entity
+	// the peer computed from admitted values, so N4 holds for its bindings;
+	// any other scope was reached by a hash the request names, and its
+	// bindings are admitted one by one (LoadScope, A-67 DRAFT 3 §12.3).
+	createdScopes map[hash.Hash]bool
+}
+
+// recordCreatedScope marks h as a scope this evaluation captured.
+func (ctx *EvalContext) recordCreatedScope(h hash.Hash) {
+	if h.IsZero() {
+		return
+	}
+	if ctx.createdScopes == nil {
+		ctx.createdScopes = make(map[hash.Hash]bool)
+	}
+	ctx.createdScopes[h] = true
 }
 
 // Evaluate evaluates a compute expression entity with scope, budget, and context.
@@ -329,6 +347,7 @@ func evalLambda(ent entity.Entity, scope *Scope, ctx *EvalContext) (interface{},
 	if err != nil {
 		return nil, err
 	}
+	ctx.recordCreatedScope(envEnt.ContentHash)
 
 	closureData := types.ComputeClosureData{
 		Params: d.Params,

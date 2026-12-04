@@ -2,8 +2,10 @@ package content
 
 import (
 	"context"
+	"encoding/hex"
 	"testing"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -23,6 +25,8 @@ func (f fakeConnState) EffectiveFrameBudget() uint64 { return f.budget }
 // `missing` while the budget is honored.
 func TestHandleGet_FrameBudgetChunksResponse_AndRemainderMovesToMissing(t *testing.T) {
 	cs := store.NewMemoryContentStore()
+	kp, _ := crypto.Generate()
+	li := store.NewNamespacedIndex(store.NewMemoryLocationIndex(), string(kp.PeerID()))
 
 	// Seed 8 chunks of ~1 MiB each = ~8 MiB total. With a 4 MiB
 	// budget (minus 64 KiB safety margin → ~3.94 MiB), only ~3
@@ -44,6 +48,13 @@ func TestHandleGet_FrameBudgetChunksResponse_AndRemainderMovesToMissing(t *testi
 		}
 		chunkHashes = append(chunkHashes, chunks...)
 	}
+	// Bound under the namespace as ingest binds them: get admits only a
+	// hash bound at {namespace}/{hex(H)} (A-67 / core -L).
+	for _, ch := range chunkHashes {
+		if err := li.Set("system/content/"+hex.EncodeToString(ch.Bytes()), ch); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	if len(chunkHashes) < 4 {
 		t.Fatalf("seeded too few chunks (%d) — bump fixture or check chunker", len(chunkHashes))
@@ -59,6 +70,8 @@ func TestHandleGet_FrameBudgetChunksResponse_AndRemainderMovesToMissing(t *testi
 		Params:    getReq,
 		Context: &handler.HandlerContext{
 			Store:           cs,
+			LocationIndex:   li,
+			LocalPeerID:     kp.PeerID(),
 			HandlerPattern:  "system/content",
 			Resource:        &types.ResourceTarget{Targets: []string{"system/content"}},
 			ConnectionState: fakeConnState{budget: 4 * 1024 * 1024},

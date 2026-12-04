@@ -199,6 +199,7 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 	if resp, err := requireResource(hctx, "get"); resp != nil || err != nil {
 		return resp, err
 	}
+	namespace := hctx.ExtractResourcePath()
 
 	var getReq types.ContentGetRequestData
 	if len(req.Params.Data) > 0 {
@@ -231,7 +232,7 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 	var running uint64
 
 	for i, hreq := range getReq.Hashes {
-		ent, ok := hctx.Store.Get(hreq)
+		ent, ok := getAdmitted(hctx, namespace, hreq)
 		if !ok && h.missResolver != nil {
 			// Storage-substitute miss-hook per STORAGE-SUBSTITUTE-SOURCES §6.
 			// Cap-denied propagates out of the get; a successful resolve
@@ -255,7 +256,7 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 		// or below §4.3 inline-include threshold, the chunk closure.
 		// §4.3 inline-include is MUST when it fits; either both fit
 		// or both go to `missing` so the boundary contract holds.
-		group, groupSize, gerr := buildIncludeGroup(hctx, hreq, ent, included)
+		group, groupSize, gerr := buildIncludeGroup(hctx, namespace, hreq, ent, included)
 		if gerr != nil {
 			return nil, gerr
 		}
@@ -285,12 +286,41 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 	return &handler.Response{Status: 200, Result: resultEntity, Included: included}, nil
 }
 
+// getAdmitted resolves one requested hash for system/content:get under the
+// namespace-scoped topology (§6.4.2, the production default): the entity is
+// admitted only when it is bound at {namespace}/{hex(H)}. The namespace is
+// the operation's declared anchor, and the caller's content `get` on it is
+// the read (core -L "a hash the request names is authority to nothing",
+// Amendment 1; A-67 DRAFT 2 §3 row "CONTENT §6.2 get", DRAFT 3 §12.3 row
+// "CONTENT §4.3 / §6.5"). That the store holds H admits it for no one: a
+// hash held for another namespace, or bound only at some other tree path,
+// answers false here, exactly as a hash not held, so it takes the same
+// miss branch (the substitute chain included) and lands in `missing` with
+// nothing in `included`. No other path is ever searched for.
+//
+// Go declares no single-trust arm (§6.4.1): get always names a namespace
+// (requireResource), so every get resolves through the binding.
+func getAdmitted(hctx *handler.HandlerContext, namespace string, h hash.Hash) (entity.Entity, bool) {
+	if namespace == "" || h.IsZero() || hctx.LocationIndex == nil {
+		return entity.Entity{}, false
+	}
+	bound, ok := hctx.LocationIndex.Get(strings.TrimRight(namespace, "/") + "/" + hex.EncodeToString(h.Bytes()))
+	if !ok || bound != h {
+		return entity.Entity{}, false
+	}
+	return hctx.Store.Get(h)
+}
+
 // buildIncludeGroup returns the atomic add-group for one resolved hash:
 // the entity itself plus, when the entity is a §4.3-qualifying blob,
-// every chunk it references. Returns the group as a map and its total
-// ECF-encoded size. Excludes entities already in `existing` from the
-// size calculation (each chunk is counted once).
-func buildIncludeGroup(hctx *handler.HandlerContext, h hash.Hash, ent entity.Entity, existing map[hash.Hash]entity.Entity) (map[hash.Hash]entity.Entity, uint64, error) {
+// every chunk it references that is itself admitted under the namespace
+// (getAdmitted). The chunk list is caller-authored, so a chunk rides
+// inline only as the blob's chunks are admitted (A-67 DRAFT 3 §12.3,
+// CONTENT §4.3): a chunk held for someone else is left out, exactly as a
+// chunk not held. Returns the group as a map and its total ECF-encoded
+// size. Excludes entities already in `existing` from the size calculation
+// (each chunk is counted once).
+func buildIncludeGroup(hctx *handler.HandlerContext, namespace string, h hash.Hash, ent entity.Entity, existing map[hash.Hash]entity.Entity) (map[hash.Hash]entity.Entity, uint64, error) {
 	group := make(map[hash.Hash]entity.Entity)
 	var total uint64
 	if _, dup := existing[h]; !dup {
@@ -311,7 +341,7 @@ func buildIncludeGroup(hctx *handler.HandlerContext, h hash.Hash, ent entity.Ent
 				if _, dup := group[ch]; dup {
 					continue
 				}
-				chEnt, ok := hctx.Store.Get(ch)
+				chEnt, ok := getAdmitted(hctx, namespace, ch)
 				if !ok {
 					continue
 				}
@@ -367,7 +397,10 @@ func (h *Handler) handleIngest(_ context.Context, req *handler.Request) (*handle
 	// layer already verified at Level 1.
 	if !hctx.CallerCapability.ContentHash.IsZero() {
 		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
-		if err == nil {
+		if err != nil {
+			return handler.NewErrorResponse(403, "capability_denied", "caller capability does not decode")
+		}
+		{
 			granterPeerID, gerr := capability.ResolveGranterPeerID(capData.Granter, hctx.Store, hctx.LocalPeerID)
 			if gerr != nil {
 				return handler.NewErrorResponse(403, "capability_denied", "granter unresolvable: "+gerr.Error())

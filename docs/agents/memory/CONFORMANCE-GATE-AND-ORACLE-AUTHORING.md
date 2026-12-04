@@ -801,3 +801,24 @@ only planting each one answers it.
 **Also seen today:** a row cannot restart a peer it does not run, so -K's post-restart child is in-process only at go
 (`TestKHA…`, on a clock that advances 1 ms per 100,000 reads so the collision is certain rather than lucky). The wire arm
 is keystone's k-probe.
+
+## 2026-11-20 — a pattern rule is driven with the peer wildcard on ONE side; and an open hole is a RED test under `-tags holes`
+
+**-M lived in the spec's own pseudocode at all three seats, and no vector could see it.** core §5.2
+`patterns_overlap` strips the trailing wildcard and compares prefixes, which is right only when the one `*` is last.
+Every overlap vector we had either named the same first segment on both sides or had one concrete operand. Our two
+wire checks built for exactly this attack, `exclude_matrix` and `include_payload_overlapping_exclude`, remote-qualify
+the grant **and** the exclude, and the second's comment says to. **The rule:** a matcher or overlap row is driven with
+the peer wildcard `/*/` on one operand and a concrete peer on the other, in both orders, with a both-wildcard disjoint
+control. The test is `TestHoleM_*`. The brute-force oracle in `core/capability/hole_m_review_test.go` (some concrete path
+matches both) is the instrument to reuse for any future matcher.
+
+**The convention for a hole we have proven and not fixed.** A test that asserts the rule and fails today goes in a file
+whose first line is `//go:build holes`, named `TestHole<id>_…`. The normal gate never sees it.
+`go test -tags holes -run TestHole ./core/... ./ext/... ./cmd/...` lists every open hole, and **the fix commit removes
+the tag**, so the test joins the gate in the same diff that closes it. Each one was proven to discriminate by patching
+the site, watching it go green, and reverting. The wire half, `cmd/internal/validate/holes_wire_test.go`, drives the
+same rows at any seat (`HOLES_ADDR=host:port`). It is a `_test.go`, so the conformance register and keystone's
+`check_set_digest` do not move, and it **fails** when `HOLES_ADDR` is unset, because a register pointed at nothing must
+not read as no holes. Every row carries a control that must pass first, so a peer that refuses everything reads
+`SETUP`, never `HOLDS`.

@@ -63,7 +63,9 @@ func (h *Handler) branchCreate(hctx *handler.HandlerContext, params types.Revisi
 
 	var targetVersion hash.Hash
 	if !params.From.IsZero() {
-		if !hctx.Store.Has(params.From) {
+		// A-67 §2: the pointer write is the handler's, the hash is the
+		// caller's — admitted as a version of this prefix, or not held.
+		if !admitVersion(hctx, params.Prefix, ph, params.From, nil) || !hctx.Store.Has(params.From) {
 			resp, _ := handler.NewErrorResponse(404, "not_found", "source version not found")
 			return resp, nil
 		}

@@ -389,7 +389,7 @@ func MergeResultDataFromEntity(e entity.Entity) (MergeResultData, error) {
 
 // MergeConflictData is the data payload for system/tree/merge-result/conflict.
 type MergeConflictData struct {
-	ExistingHash hash.Hash `cbor:"existing_hash"`
+	ExistingHash hash.Hash `cbor:"existing_hash,omitzero"` // absent to a caller that may not get the path (A-67 DRAFT 3 §3)
 	IncomingHash hash.Hash `cbor:"incoming_hash"`
 	Resolution   string    `cbor:"resolution"`
 }

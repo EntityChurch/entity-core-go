@@ -1283,6 +1283,11 @@ func patternCovers(pattern, target string) bool {
 	if pattern == target {
 		return true
 	}
+	// The peer wildcard (§5.4): compared as characters it covered nothing,
+	// and the oracle reported a spurious FAIL (-M sweep).
+	if strings.HasPrefix(pattern, "/*/") {
+		return resourceMatches(target, pattern)
+	}
 	if len(pattern) > 0 && pattern[len(pattern)-1] == '*' {
 		prefix := pattern[:len(pattern)-1]
 		if len(target) >= len(prefix) && target[:len(prefix)] == prefix {

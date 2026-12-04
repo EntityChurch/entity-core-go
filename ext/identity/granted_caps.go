@@ -102,6 +102,9 @@ func listGrantedCaps(cs store.ContentStore, li store.LocationIndex) []grantedCap
 // controller: everything but created_at.
 func sameTerms(a, b types.CapabilityTokenData) bool {
 	a.CreatedAt, b.CreatedAt = 0, 0
+	// The nonce is the mint's own identity, not a term (-K Amendment 3): a
+	// re-applied grant with the same terms reuses the held cap.
+	a.Nonce, b.Nonce = nil, nil
 	ea, err1 := a.ToEntity()
 	eb, err2 := b.ToEntity()
 	return err1 == nil && err2 == nil && ea.ContentHash == eb.ContentHash

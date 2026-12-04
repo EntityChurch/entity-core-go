@@ -73,6 +73,7 @@ func MintReattenuated(
 		Grantee:   grantee,
 		Parent:    &parentHash,
 		CreatedAt: createdAt,
+		Nonce:     NewNonce(),
 		ExpiresAt: expiresAt,
 	}
 	capEnt, err = tokenData.ToEntity()

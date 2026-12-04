@@ -127,6 +127,7 @@ func (h *Handler) mintDeliverToken(deliverURI string) (entity.Entity, entity.Ent
 		Granter:   types.SingleSigGranter(identity.ContentHash),
 		Grantee:   identity.ContentHash,
 		CreatedAt: uint64(time.Now().UnixMilli()),
+		Nonce:     capability.NewNonce(),
 	}
 	tokenEnt, err := tokenData.ToEntity()
 	if err != nil {

@@ -1012,6 +1012,7 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 			Granter:   types.SingleSigGranter(localIdEntityForConn.ContentHash),
 			Grantee:   remoteIdentityContentHash,
 			CreatedAt: now,
+			Nonce:     capability.NewNonce(),
 			ExpiresAt: HandshakeExpiresAt(now, lifetime),
 		}
 		capTokenRaw, ctErr := ecf.Encode(capToken)
@@ -1022,23 +1023,35 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 		if err != nil {
 			return nil, err
 		}
-		// A mint in the same millisecond as a token since revoked is
-		// byte-identical to it, and so already revoked. Step created_at (and
-		// expires_at with it) BACK until the token is one no record names:
-		// a step forward would mint a token not yet valid on F (S-8), saved
-		// only by the declared skew (py SA-PY-82 round, §5).
-		for i := 0; i < 8 && capToken.CreatedAt > 0 && req.Context != nil && req.Context.LocationIndex != nil &&
-			req.Context.LocationIndex.Has(capability.RevocationPathFor(capEntity.ContentHash)); i++ {
-			capToken.CreatedAt--
-			if capToken.ExpiresAt != nil {
-				exp := *capToken.ExpiresAt - 1
-				capToken.ExpiresAt = &exp
+		// A candidate that a marker names is already revoked. With -K's nonce
+		// (Amendment 2) a fresh draw is distinct with overwhelming
+		// probability, so a hit is redrawn, never stepped on the clock; a
+		// candidate still marked after the bound is refused, never returned
+		// (K-2: the step-back loop this replaces signed its last candidate
+		// whatever it read). A marker read that fails is an error (S-2).
+		if req.Context != nil && req.Context.LocationIndex != nil {
+			marked := func() (bool, error) {
+				_, ok, err := store.GetChecked(req.Context.LocationIndex, capability.RevocationPathFor(capEntity.ContentHash))
+				return ok, err
 			}
-			if capTokenRaw, ctErr = ecf.Encode(capToken); ctErr != nil {
-				return nil, ctErr
-			}
-			if capEntity, err = entity.NewEntityFormat(cs.ActiveHashFormat, types.TypeCapToken, cbor.RawMessage(capTokenRaw)); err != nil {
-				return nil, err
+			for i := 0; ; i++ {
+				hit, err := marked()
+				if err != nil {
+					return nil, err
+				}
+				if !hit {
+					break
+				}
+				if i == 8 {
+					return nil, fmt.Errorf("handshake: every candidate token is revoked")
+				}
+				capToken.Nonce = capability.NewNonce()
+				if capTokenRaw, ctErr = ecf.Encode(capToken); ctErr != nil {
+					return nil, ctErr
+				}
+				if capEntity, err = entity.NewEntityFormat(cs.ActiveHashFormat, types.TypeCapToken, cbor.RawMessage(capTokenRaw)); err != nil {
+					return nil, err
+				}
 			}
 		}
 

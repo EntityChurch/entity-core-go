@@ -637,6 +637,8 @@ func TestMergeCapabilityDeniedAtomic(t *testing.T) {
 			LocationIndex:    li,
 			HandlerPattern:   "system/tree",
 			CallerCapability: capEntity,
+			// Carried, so admitted (A-67): the put check is what refuses.
+			Included: map[hash.Hash]entity.Entity{snapHash: snapEntity},
 		},
 	}
 	resp, err := h.Handle(context.Background(), req)

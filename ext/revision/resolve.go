@@ -43,7 +43,7 @@ func (h *Handler) handleResolve(ctx context.Context, req *handler.Request) (*han
 	}
 
 	if params.Resolved != nil {
-		if !hctx.Store.Has(*params.Resolved) {
+		if !admitResolved(hctx, params.Prefix+params.Path, cPath, *params.Resolved) || !hctx.Store.Has(*params.Resolved) {
 			resp, _ := handler.NewErrorResponse(404, "resolved_not_found", "resolved entity hash not found in content store")
 			return resp, nil
 		}

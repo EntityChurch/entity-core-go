@@ -132,7 +132,10 @@ func chainRoot(capEntity entity.Entity, rctx RevocationContext) (entity.Entity, 
 		if data.Parent == nil {
 			return current, nil
 		}
-		parent, ok := resolveCapAncestor(*data.Parent, rctx)
+		parent, ok, err := resolveCapAncestor(*data.Parent, rctx)
+		if err != nil {
+			return entity.Entity{}, fmt.Errorf("parent %s: %w", *data.Parent, err)
+		}
 		if !ok {
 			return entity.Entity{}, fmt.Errorf("parent %s does not resolve", *data.Parent)
 		}

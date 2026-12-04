@@ -578,11 +578,17 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// ("defined code where one applies"). Core rev 4 L-18 made it the only
 	// surface: the ROLE §5.5 (401, capability_revoked) carve-out is deleted.
 	if capEntity, ok := env.FindIncluded(execData.Capability); ok {
-		if capability.IsRevoked(capEntity, capability.RevocationContext{
+		revoked, rerr := capability.Revocation(capEntity, capability.RevocationContext{
 			ContentStore:  d.Store,
 			LocationIndex: d.LocationIndex,
 			Included:      env.Included,
-		}) {
+		})
+		if rerr != nil {
+			// S-2: a marker the store could not read is 500 storage_error,
+			// never "not revoked" (-K DRAFT 3 §3.3, Amendment 1 item 3).
+			return d.makeHandlerErrorResponse(execData.RequestID, rerr)
+		}
+		if revoked {
 			return d.makeErrorResponse(execData.RequestID, 403, "capability_revoked",
 				"capability revoked")
 		}

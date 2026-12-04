@@ -268,6 +268,7 @@ func (h *Handler) handleRequest(ctx context.Context, req *handler.Request) (*han
 		Granter:   types.SingleSigGranter(identity.ContentHash),
 		Grantee:   hctx.AuthorHash,
 		CreatedAt: createdAt,
+		Nonce:     corecap.NewNonce(),
 		ExpiresAt: expiresAt,
 	}
 	return h.mintAndReturn(hctx, keypair, identity, childData)
@@ -409,6 +410,7 @@ func (h *Handler) handleDelegate(ctx context.Context, req *handler.Request) (*ha
 		Grantee:   hctx.AuthorHash,
 		Parent:    &parentH,
 		CreatedAt: createdAt,
+		Nonce:     corecap.NewNonce(),
 		ExpiresAt: expiresAt,
 	}
 	return h.mintAndReturn(hctx, keypair, identity, childData)

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -140,6 +141,12 @@ func matchHistoryPattern(pattern, path string) bool {
 	}
 	if pattern == path {
 		return true
+	}
+	// The canonical peer wildcard (§5.4): "/*/rest" matches any peer's
+	// subtree. Only the bare "*/rest" form was read, so a configuration on
+	// "/*/project/*" recorded nothing (-M sweep).
+	if strings.HasPrefix(pattern, "/*/") {
+		return capability.MatchesPattern(path, pattern)
 	}
 	// Peer wildcard: */rest or */rest/* — must check before subtree wildcard
 	// because patterns like "*/project/*" match both prefix checks.

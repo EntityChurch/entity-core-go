@@ -424,6 +424,12 @@ func scopeIncludes(scope types.CapabilityScope, value string) bool {
 		if inc == "*" || inc == value {
 			return true
 		}
+		// The peer wildcard (§5.4): "/*/system/inbox/*" covers every peer's
+		// inbox. Compared as characters it covered none, and a legitimate
+		// subscription was refused (-M, fail-closed side).
+		if strings.HasPrefix(inc, "/*/") && capability.MatchesPattern(value, inc) {
+			return true
+		}
 		// Subtree wildcard: "system/inbox/*" matches "system/inbox" and
 		// "system/inbox/anything".
 		if len(inc) > 1 && inc[len(inc)-1] == '*' {

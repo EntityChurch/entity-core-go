@@ -176,3 +176,41 @@ func testFuncs(t *testing.T, root string) map[string]bool {
 	}
 	return out
 }
+
+// nonceExempt lists mint sites that need no -K nonce, with the reason. Every
+// other site in mintSites mints at runtime and draws one (core -K §3.4,
+// Amendments 2–3).
+var nonceExempt = map[string]string{
+	"core/peer/peer.go":        "configured authority re-issued at every start (§3.4 MAY omit): a revoked one stays revoked until its configuration changes",
+	"core/protocol/execute.go": "SeedHandlersFromRegistry: test-context seed, zero granter, never verified",
+}
+
+// TestEveryRuntimeMintSiteDrawsANonce: a runtime mint without a nonce
+// reproduces a revoked token's bytes after a restart, or a same-millisecond
+// twin (F280). Each site in mintSites that is not exempt must call
+// NewNonce; a site the scan cannot read fails, never passes.
+func TestEveryRuntimeMintSiteDrawsANonce(t *testing.T) {
+	root := repoRoot(t)
+	checked := 0
+	for rel := range mintSites {
+		if _, ok := nonceExempt[rel]; ok {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("mint site %s: %v", rel, err)
+		}
+		checked++
+		if !strings.Contains(string(b), "NewNonce()") {
+			t.Errorf("%s mints at runtime and never calls NewNonce (core -K §3.4); add it, or list the site in nonceExempt with its reason", rel)
+		}
+	}
+	for rel := range nonceExempt {
+		if _, ok := mintSites[rel]; !ok {
+			t.Errorf("nonceExempt names %s, which is not a mint site", rel)
+		}
+	}
+	if checked < 5 {
+		t.Fatalf("checked %d runtime mint sites — the gate is not looking at the mint table", checked)
+	}
+}

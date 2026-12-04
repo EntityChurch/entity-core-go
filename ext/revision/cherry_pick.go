@@ -45,8 +45,10 @@ func (h *Handler) handleCherryPick(ctx context.Context, req *handler.Request) (*
 	defer h.mu.Unlock()
 
 	// Load the cherry-picked version.
+	// A-67 §1/§3: admitted first, so the parent ladder below only ever
+	// answers about a version whose history the principal may read.
 	pickedVer, ok := loadVersion(hctx, params.Version)
-	if !ok {
+	if !ok || !admitVersion(hctx, params.Prefix, ph, params.Version, nil) {
 		resp, _ := handler.NewErrorResponse(404, "not_found", "version not found")
 		return resp, nil
 	}
