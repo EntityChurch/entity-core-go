@@ -183,6 +183,14 @@ go run ./cmd/validate-peer -list-categories   # the live category set
 go run ./cmd/validate-peer -peers h1:p,h2:p -identity NAME   # multi-peer convergence
 ```
 
+Go peers and the validator run the encrypted session by default. The Rust and
+Python implementations have not built it yet, and an encrypted peer cannot talk
+to a plaintext one, so to meet or score one of them, run the Go side plaintext
+with `--temporary-plaintext` (`peer-manager start --type go`, `entity-peer`)
+and `-temporary-plaintext` (`validate-peer`). The flag is temporary: it goes
+once Rust and Python run the session. Against a plaintext peer,
+`session_layer` reports the session as not measured.
+
 `--profile core` scores the 16 core-profile categories (V7 §9.0, as folded at
 v7.75); `--profile full` is the default. The category set is re-derived from
 the spec text by a drift test rather than hand-maintained. Scripted entry

@@ -12,6 +12,12 @@ import (
 const (
 	TypeDeliverySpec  = "system/delivery-spec"
 	TypeInboxDelivery = "system/inbox/delivery"
+	// TypeInboxCarried is a signed request delivered as content by a party
+	// other than its author (EXTENSION-INBOX v5.10 §2.4).
+	TypeInboxCarried = "system/inbox/carried"
+	// InboxAdmittedPrefix is where carried admission records live
+	// (EXTENSION-INBOX §3.2a step 4): system/inbox/admitted/{hex(hash)}.
+	InboxAdmittedPrefix = "system/inbox/admitted"
 	// TypeSubscriptionNotification was `system/protocol/inbox/notification`.
 	// RATIFIED 2026-08-10 (EXTENSION-SUBSCRIPTION §2.2): the mis-homing
 	// `protocol/` prefix is stripped and the type is re-homed INBOX →
@@ -213,6 +219,31 @@ func SubscriptionRedirectDataFromEntity(e entity.Entity) (SubscriptionRedirectDa
 	var d SubscriptionRedirectData
 	if err := ecf.Decode(e.Data, &d); err != nil {
 		return SubscriptionRedirectData{}, err
+	}
+	return d, nil
+}
+
+// InboxCarriedData is system/inbox/carried (EXTENSION-INBOX v5.10 §2.4):
+// signed by the carried EXECUTE's author, who alone decides how long it may
+// be executed. Audience repeats the EXECUTE's own audience.
+type InboxCarriedData struct {
+	Audience  string    `cbor:"audience"`
+	ExpiresAt uint64    `cbor:"expires_at"`
+	Request   hash.Hash `cbor:"request"`
+}
+
+func (d InboxCarriedData) ToEntity() (entity.Entity, error) {
+	raw, err := ecf.Encode(d)
+	if err != nil {
+		return entity.Entity{}, err
+	}
+	return entity.NewEntity(TypeInboxCarried, cbor.RawMessage(raw))
+}
+
+func InboxCarriedDataFromEntity(e entity.Entity) (InboxCarriedData, error) {
+	var d InboxCarriedData
+	if err := ecf.Decode(e.Data, &d); err != nil {
+		return InboxCarriedData{}, err
 	}
 	return d, nil
 }

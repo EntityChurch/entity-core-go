@@ -138,9 +138,6 @@ func ExecuteDataFromEntity(e entity.Entity) (ExecuteData, error) {
 
 // ExecuteResponseData is the data payload for system/protocol/execute/response.
 type ExecuteResponseData struct {
-	// Request is the content hash of the EXECUTE this answers (core
-	// post-0.8.3.25 S-5): a caller matches by it, per session.
-	Request   hash.Hash       `cbor:"request,omitzero"`
 	RequestID string          `cbor:"request_id"`
 	Status    uint            `cbor:"status"`
 	Result    cbor.RawMessage `cbor:"result"`

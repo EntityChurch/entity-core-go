@@ -54,6 +54,17 @@ func ConstraintValueCheck(h Handler) func(string, cbor.RawMessage) bool {
 	return nil
 }
 
+// DeclaresNoScope reports whether h is a compiled handler that declares no
+// scope: no manifest, or a manifest with no internal_scope. Such a handler
+// receives no grant (core post-0.8.3.25 B-2). False for nil (entity-native).
+func DeclaresNoScope(h Handler) bool {
+	if h == nil {
+		return false
+	}
+	mp, ok := h.(ManifestProvider)
+	return !ok || len(mp.Manifest().InternalScope) == 0
+}
+
 // DeclaredConstraintKeys returns the constraint keys h declares, sorted, or
 // nil when it declares none (or h is nil).
 func DeclaredConstraintKeys(h Handler) []string {
@@ -378,6 +389,14 @@ type HandlerContext struct {
 	// the context (manually-built test contexts): callers fall back to a
 	// plain `go fn()` so behavior is preserved off the bounded path.
 	GoAsync func(fn func()) bool
+
+	// AdmitCarried dispatches a carried EXECUTE as its author's request
+	// (EXTENSION-INBOX §3.2a step 5): §5.2 verify_request from the address
+	// gate on, skipping only session authorship. env's root is the EXECUTE.
+	// It returns the EXECUTE_RESPONSE status; a result is delivered by the
+	// EXECUTE's own deliver_to, never returned to the depositor. Nil when the
+	// dispatcher wires none.
+	AdmitCarried func(ctx context.Context, env entity.Envelope) (status uint, err error)
 	// ConnectionState holds *protocol.ConnectionState for connect handlers.
 	// Typed as interface{} to avoid import cycle (handler cannot import protocol).
 	ConnectionState interface{}

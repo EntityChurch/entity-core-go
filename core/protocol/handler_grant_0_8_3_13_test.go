@@ -19,8 +19,9 @@ import (
 // BEFORE the handler step. A missing or invalid grant refuses dispatch with
 // 403 permission_denied for EVERY handler — language-native included. The old
 // "compiled handler with no seeded grant falls through and dispatches" carve-out
-// (handleExecute / makeLocalExecute) is gone: §6.9 seeds a grant for every
-// handler at init. A resolved handler with no runnable body is 501
+// (handleExecute / makeLocalExecute) is gone for every handler that declares a
+// scope; one that declares none receives no grant (B-2) and is dispatched with
+// a serve bound that admits nothing. A resolved handler with no runnable body is 501
 // unsupported_operation after both checks, never 404 at resolution (which leaked
 // handler existence before check_permission).
 //
@@ -112,40 +113,64 @@ func seedUnsignedGrant(t *testing.T, cs store.ContentStore, li store.LocationInd
 	}
 }
 
-// A compiled handler whose own grant is absent is refused 403 permission_denied —
-// not dispatched (the removed fall-through), and not the old undefined "missing"
-// code or 500 missing_entity.
-func TestHandlerGrant_MissingGrant_PermissionDenied(t *testing.T) {
+// grant813ScopedHandler declares an internal_scope, so it is owed a grant.
+type grant813ScopedHandler struct{ grant813OKHandler }
+
+func (h *grant813ScopedHandler) Manifest() types.HandlerManifestData {
+	return types.HandlerManifestData{Pattern: "test/scoped", Name: "grant813-scoped",
+		Operations: map[string]types.HandlerOperationSpec{"noop": {}},
+		InternalScope: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Resources:  types.CapabilityScope{Include: []string{"app/*"}},
+			Operations: types.CapabilityScope{Include: []string{"get"}},
+		}}}
+}
+
+// grant813CtxHandler records the context it was dispatched with.
+type grant813CtxHandler struct{ hctx *handler.HandlerContext }
+
+func (h *grant813CtxHandler) Handle(_ context.Context, req *handler.Request) (*handler.Response, error) {
+	h.hctx = req.Context
+	return &handler.Response{Status: 200, Result: req.Params}, nil
+}
+func (h *grant813CtxHandler) Name() string { return "grant813-ctx" }
+
+func grant813Dispatch(t *testing.T, pattern string, h handler.Handler) *handler.Response {
+	t.Helper()
 	localKP, _ := crypto.Generate()
 	localIdentity, _ := localKP.IdentityEntity()
-
-	h := &grant813OKHandler{}
 	reg := handler.NewRegistry()
-	reg.Register("test/nogrant", h)
-
+	reg.Register(pattern, h)
 	cs := store.NewMemoryContentStore()
 	li := store.NewNamespacedIndex(store.NewMemoryLocationIndex(), string(localKP.PeerID()))
-	seedHandlerEntityOnly(t, cs, li, "test/nogrant") // entity but no grant
-
+	seedHandlerEntityOnly(t, cs, li, pattern) // entity but no grant
 	d := NewDispatcher(reg, cs, li, localKP, nil)
 	if _, err := cs.Put(localIdentity); err != nil {
 		t.Fatal(err)
 	}
-	callerCap := grant813WildcardCap(t, cs, localIdentity.ContentHash)
-
 	resp, err := d.DispatchLocalExecute(context.Background(), LocalExecuteRequest{
-		URI:              "test/nogrant",
+		URI:              pattern,
 		Operation:        "noop",
 		Params:           grant813Params(t),
-		CallerCapability: callerCap,
+		CallerCapability: grant813WildcardCap(t, cs, localIdentity.ContentHash),
 		Author:           localKP.PeerID(),
 		AuthorHash:       localIdentity.ContentHash,
 	})
 	if err != nil {
 		t.Fatalf("dispatch: %v", err)
 	}
+	return resp
+}
+
+// A compiled handler that declares a scope and whose own grant is absent is
+// refused 403 permission_denied — not dispatched, and not the old undefined
+// "missing" code or 500 missing_entity (0.8.3.13 §6.8). B-2 does not reach it:
+// only a handler that declares no scope receives no grant.
+func TestHandlerGrant_MissingGrant_PermissionDenied(t *testing.T) {
+	h := &grant813ScopedHandler{}
+	resp := grant813Dispatch(t, "test/scoped", h)
 	if h.ran {
-		t.Fatal("handler ran despite a missing own grant — the compiled fall-through was not removed (0.8.3.13)")
+		t.Fatal("a handler that declares a scope ran despite a missing own grant (0.8.3.13)")
 	}
 	if resp.Status != 403 {
 		t.Fatalf("status %d, want 403 for a missing handler grant (0.8.3.13 §6.8)", resp.Status)
@@ -156,6 +181,27 @@ func TestHandlerGrant_MissingGrant_PermissionDenied(t *testing.T) {
 	}
 	if ed.Code != "permission_denied" {
 		t.Fatalf("code %q, want permission_denied — never the caller's capability_denied, and never the old undefined \"missing\"", ed.Code)
+	}
+}
+
+// Core post-0.8.3.25 B-2 (ruled 2026-10-13): a compiled handler that declares
+// no scope receives no grant, is dispatched, and its serve bound admits
+// nothing — non-nil and empty, never the nil that CheckCallerPathBounded reads
+// as "no ceiling".
+func TestHandlerGrant_NoScopeCompiledHandlerHasNoGrantAndAdmitsNothing(t *testing.T) {
+	h := &grant813CtxHandler{}
+	resp := grant813Dispatch(t, "test/noscope", h)
+	if resp.Status != 200 || h.hctx == nil {
+		t.Fatalf("a no-scope handler with no grant answered %d, want dispatched (B-2)", resp.Status)
+	}
+	if !h.hctx.HandlerGrant.ContentHash.IsZero() {
+		t.Fatal("a no-scope handler was handed a grant")
+	}
+	if h.hctx.ServeBound == nil || len(h.hctx.ServeBound) != 0 {
+		t.Fatalf("serve bound %#v, want empty and non-nil: an absent grant admits nothing", h.hctx.ServeBound)
+	}
+	if r := h.hctx.CheckCallerPath("get", "app/anything"); r == nil || r.Status != 403 {
+		t.Fatal("a wildcard caller directed a no-grant handler at a path: its serve bound admitted it")
 	}
 }
 

@@ -127,9 +127,6 @@ type Connection struct {
 	draining  atomic.Bool
 	closeSent atomic.Bool
 	inflight  atomic.Int64
-	// sentRequests maps a request_id sent on a session to its EXECUTE's
-	// content hash: a response must name that hash (S-5).
-	sentRequests sync.Map
 	// preAuth counts a session responder's bytes until establishment
 	// (§4.10(g)); nil otherwise.
 	preAuth *preAuthConn
@@ -311,11 +308,6 @@ func (c *Connection) ConnState() *protocol.ConnectionState {
 // Wire hooks (GUIDE-INSPECTABILITY v1.1 §2.1 #7) fire post-write with the
 // raw CBOR frame bytes when registered on the owning peer.
 func (c *Connection) SendEnvelope(env entity.Envelope) error {
-	if c.connState != nil && c.connState.SessionBinding != nil && env.Root.Type == types.TypeExecute {
-		if ed, err := types.ExecuteDataFromEntity(env.Root); err == nil {
-			c.sentRequests.Store(ed.RequestID, env.Root.ContentHash)
-		}
-	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
@@ -627,10 +619,6 @@ func (c *Connection) reader() {
 			// frame (the per-request deadline will fire for any caller
 			// expecting this response).
 			c.debugf("[%s] reader: response without request_id (type=%s); dropped", c.conn.RemoteAddr(), env.Root.Type)
-			continue
-		}
-		if !c.responseNamesItsRequest(env, reqID) {
-			c.debugf("[%s] response to %q does not name the request this session sent; discarded (S-5)", c.conn.RemoteAddr(), reqID)
 			continue
 		}
 		ch, found := c.pending.LoadAndDelete(reqID)
@@ -945,7 +933,7 @@ func (c *Connection) serve(ctx context.Context) {
 				continue
 			}
 			if ed, err := types.ExecuteDataFromEntity(env.Root); err == nil {
-				if resp, err := buildSessionClosingResponse(ed.RequestID, env.Root.ContentHash); err == nil {
+				if resp, err := buildSessionClosingResponse(ed.RequestID); err == nil {
 					_ = c.SendEnvelope(resp)
 				}
 			}
@@ -1073,10 +1061,6 @@ func (c *Connection) routeServerResponse(env entity.Envelope) {
 	reqID, ok := responseRequestID(env)
 	if !ok {
 		c.debugf("[%s] serve: response without request_id (type=%s); dropped", c.conn.RemoteAddr(), env.Root.Type)
-		return
-	}
-	if !c.responseNamesItsRequest(env, reqID) {
-		c.debugf("[%s] response to %q does not name the request this session sent; discarded (S-5)", c.conn.RemoteAddr(), reqID)
 		return
 	}
 	ch, found := c.pending.LoadAndDelete(reqID)
@@ -1214,12 +1198,15 @@ func (c *Connection) PerformConnect(ctx context.Context) error {
 			// surface): record how we are attached — transport + address,
 			// status "active". Write-on-transition only; the close/failure
 			// transition fires at the demotion seam (liveness.go). Soft-fail
-			// like every operational-state write here.
+			// like every operational-state write here. Keyed by a fresh
+			// session identifier (0.8.3.26 §3.13).
+			session := types.NewConnectionSession()
 			if _, connErr := protocol.WriteConnectionState(
 				c.peer.Store(),
 				c.peer.LocationIndex(),
 				string(c.peer.PeerID()),
 				remoteIdentityHash,
+				session,
 				types.ConnectionData{
 					PeerID:        string(remotePeerID),
 					Transport:     addr.Network(),
@@ -1247,7 +1234,7 @@ func (c *Connection) PerformConnect(ctx context.Context) error {
 					PeerID:      string(remotePeerID),
 					Status:      types.PeerStatusConnected,
 					ConnectedAt: grantedAt,
-					Connection:  types.ConnectionPath(string(c.peer.PeerID()), remoteIdentityHash),
+					Connection:  types.ConnectionPath(string(c.peer.PeerID()), remoteIdentityHash, session),
 				},
 			); statusErr != nil {
 				c.debugf("[%s] peer-status connected write: %v", addr, statusErr)
@@ -2103,24 +2090,3 @@ func isSessionAuthenticate(env entity.Envelope) bool {
 	return err == nil && ed.Operation == "authenticate" && entity.ExtractHandlerPath(ed.URI) == "system/protocol/connect"
 }
 
-// responseNamesItsRequest is S-5's caller rule on a session: a response
-// answers a request sent on this session, matched by `request` — the content
-// hash of the EXECUTE. One that names anything else (or nothing) is
-// discarded and the request stays outstanding. An uncorrelated refusal
-// (§4.11, no request_id) is the session's own report and is not matched.
-// Off a session, request_id alone matches, as landed.
-func (c *Connection) responseNamesItsRequest(env entity.Envelope, reqID string) bool {
-	if c.connState == nil || c.connState.SessionBinding == nil || reqID == "" {
-		return true
-	}
-	sent, ok := c.sentRequests.Load(reqID)
-	if !ok {
-		return true // not ours to judge: the orphan path reports it
-	}
-	rd, err := types.ExecuteResponseDataFromEntity(env.Root)
-	if err != nil || rd.Request != sent.(hash.Hash) {
-		return false
-	}
-	c.sentRequests.Delete(reqID)
-	return true
-}

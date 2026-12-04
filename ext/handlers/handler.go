@@ -11,6 +11,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -212,6 +214,9 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 				"the handler's grant must be within the registrant's capability (S-15): "+err.Error())
 		}
 		bound, err := corecap.BoundFromCaller(hctx.CallerCapability)
+		if errors.Is(err, ecerrors.ErrCapabilityExpired) {
+			return handler.NewErrorResponse(403, "capability_expired", err.Error())
+		}
 		if err != nil {
 			return handler.NewErrorResponse(403, "scope_exceeds_authority", err.Error())
 		}

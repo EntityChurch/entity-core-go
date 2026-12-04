@@ -116,7 +116,8 @@ type PeerStatusData struct {
 	// write-amplification rationale applied to the status entity).
 	LastSeen uint64 `cbor:"last_seen,omitempty"`
 	// Connection is the OPTIONAL §3.13 path ref to the peer's
-	// system/connection/{peer_id} entity (ruling C: that entity is MUST at
+	// system/connection/{peer_id}/{session} entity, its most recent session
+	// (0.8.3.26 §3.13; ruling C: that entity is MUST at
 	// full NETWORK conformance, not in the §A3 floor).
 	Connection string `cbor:"connection,omitempty"`
 	// FailingSince is the OPTIONAL ms-since-epoch stamp of the transition out

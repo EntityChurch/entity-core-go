@@ -101,8 +101,8 @@ func TestConfigureIsBoundedByTheCaller(t *testing.T) {
 	if err := li.Set(corecap.RevocationsRoot+"/"+hex.EncodeToString(callerCap.ContentHash.Bytes()), marker.ContentHash); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := readPolicyEntry(hctx, "default"); ok {
-		t.Fatal("after the caller's token was revoked the entry it configured still reads as live (K-38)")
+	if dead, ok := readPolicyEntry(hctx, "default"); !ok || len(dead.Grants) != 0 {
+		t.Fatalf("after the caller's token was revoked the entry it configured must still match and grant nothing (F98): ok=%v grants=%d", ok, len(dead.Grants))
 	}
 
 	if resp := configure([]types.GrantEntry{g("/*/*")}, false); resp.Status != 200 {

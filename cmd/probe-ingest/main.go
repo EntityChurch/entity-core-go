@@ -39,7 +39,9 @@ func main() {
 	identity := flag.String("identity", "", "named identity from ~/.entity/identities/ (optional)")
 	bindFallback := flag.Bool("bind-fallback", false, "if the target impl's system/content:ingest doesn't yet do CONTENT §6.4.2 Hash Tree Presence, also call system/tree:put at {namespace}/{hex(H)} so namespace-scoped serving-mode can find the entity. Go ≥ this commit binds natively; toggle for Rust/Python until they land.")
 	timeout := flag.Duration("timeout", 30*time.Second, "overall timeout")
+	temporaryPlaintext := flag.Bool("temporary-plaintext", false, validate.TemporaryPlaintextUsage)
 	flag.Parse()
+	validate.UseSession(*temporaryPlaintext)
 
 	if *addr == "" {
 		fmt.Fprintln(os.Stderr, "Error: -addr is required (peer TCP listener)")

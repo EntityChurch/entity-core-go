@@ -40,7 +40,9 @@ func main() {
 	pool := flag.String("pool", "", "comma-separated node dial addresses (host:port,host:port) — MUST be ≥2 with different advertised endpoints for a real §3.1.1 gate")
 	modeFlag := flag.String("mode", "all", "tag|secret|pair|lobby|all")
 	verbose := flag.Bool("verbose", false, "print each offer/collect step")
+	temporaryPlaintext := flag.Bool("temporary-plaintext", false, validate.TemporaryPlaintextUsage)
 	flag.Parse()
+	validate.UseSession(*temporaryPlaintext)
 
 	if *pool == "" {
 		fmt.Fprintln(os.Stderr, "usage: probe-signaling -pool host:port,host:port [-mode all] [-verbose]")

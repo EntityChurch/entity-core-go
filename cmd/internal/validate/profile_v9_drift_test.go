@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -35,6 +36,13 @@ import (
 // spec in the sibling entity-core-protocol repo (§9.0 lives here post-V8-split).
 // Override via ENTITY_CORE_V7_SPEC.
 const v7SpecPathRel = "../../../../entity-core-protocol/specs/ENTITY-CORE-PROTOCOL.md"
+
+// coreProfileRuledAheadOfSpec names the categories the map carries on a
+// ruling that §9.0's text does not yet say, each with the ruling. The test
+// fails the day §9.0 names one, so an entry here cannot outlive its fold.
+var coreProfileRuledAheadOfSpec = map[string]string{
+	catSessionLayer: "core post-0.8.3.25 B C-11, ruled 2026-10-13",
+}
 
 // TestCoreProfileCategoriesMatchSpec extracts the core-profile category
 // set from V7 §9.0 prose and asserts it equals `coreProfileCategories`.
@@ -66,16 +74,28 @@ func TestCoreProfileCategoriesMatchSpec(t *testing.T) {
 		mapSet[k] = true
 	}
 
-	var missingFromMap, extraInMap []string
+	var missingFromMap, extraInMap, folded []string
 	for k := range specSet {
 		if !mapSet[k] {
 			missingFromMap = append(missingFromMap, k)
 		}
+		if _, ahead := coreProfileRuledAheadOfSpec[k]; ahead {
+			folded = append(folded, k)
+		}
 	}
 	for k := range mapSet {
-		if !specSet[k] {
+		if _, ahead := coreProfileRuledAheadOfSpec[k]; !specSet[k] && !ahead {
 			extraInMap = append(extraInMap, k)
 		}
+	}
+	for k := range coreProfileRuledAheadOfSpec {
+		if !mapSet[k] {
+			extraInMap = append(extraInMap, k+" (ruled ahead of the spec, but missing from the map)")
+		}
+	}
+	sort.Strings(folded)
+	if len(folded) > 0 {
+		t.Fatalf("§9.0 now names %v: the ruling has folded, so delete it from coreProfileRuledAheadOfSpec", folded)
 	}
 	sort.Strings(missingFromMap)
 	sort.Strings(extraInMap)
@@ -149,10 +169,16 @@ func TestCoreTypeFloorMatchesSpec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse §9.5 from spec at %s: %v", abs, err)
 	}
-	// §9.5 states "Total: 53 types"; the map is the same floor. A count
-	// mismatch is drift before the diff even runs.
-	if len(specSet) != 53 {
-		t.Fatalf("parsed %d types from §9.5 at %s, want 53 — parser broke or §9.5 was restructured", len(specSet), abs)
+	// §9.5 states its own count ("Total: N types"); the parse must agree with
+	// it before the diff runs, or the parser broke. Read from the spec, not
+	// pinned here: the count was 53 until 0.8.3.26 added session-proof.
+	m := regexp.MustCompile(`\*\*Total: (\d+) types\.\*\*`).FindStringSubmatch(string(body))
+	if m == nil {
+		t.Fatalf("§9.5's \"Total: N types.\" line not found at %s — §9.5 was restructured", abs)
+	}
+	want, _ := strconv.Atoi(m[1])
+	if len(specSet) != want {
+		t.Fatalf("parsed %d types from §9.5 at %s, want the %d it states — parser broke or §9.5 was restructured", len(specSet), abs, want)
 	}
 
 	var missingFromMap, extraInMap []string

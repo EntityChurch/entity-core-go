@@ -274,9 +274,8 @@ func TestObservedAddressNotPersistedAsDurableAddress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("derive A identity hash: %v", err)
 	}
-	connPath := types.ConnectionPath(string(b.p.PeerID()), aHash)
-	if h, ok := b.p.LocationIndex().Get(connPath); ok {
-		ent, ok := b.p.Store().Get(h)
+	for _, le := range b.p.LocationIndex().List(types.ConnectionPeerPrefix(string(b.p.PeerID()), aHash)) {
+		ent, ok := b.p.Store().Get(le.Hash)
 		if ok {
 			cd, err := types.ConnectionDataFromEntity(ent)
 			if err == nil && cd.Address == observed.ObservedAddress {

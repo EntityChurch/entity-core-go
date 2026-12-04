@@ -289,6 +289,10 @@ func New(opts ...Option) (*Peer, error) {
 		return nil, fmt.Errorf("seed system tree: %w", err)
 	}
 
+	// B C-2: a peer holds no system/connection entry at boot. A crash is a
+	// failure no close ran for, so a persistent store may still carry one.
+	protocol.SweepConnectionState(namespacedLI, string(kp.PeerID()))
+
 	// Create handler grants for each registered handler.
 	if err := createHandlerGrants(reg, kp, identity, cs, namespacedLI); err != nil {
 		return nil, fmt.Errorf("create handler grants: %w", err)
@@ -1025,15 +1029,14 @@ func createHandlerGrants(reg *handler.Registry, kp crypto.Keypair, identity enti
 		return fmt.Errorf("store local identity entity: %w", err)
 	}
 	for pattern, h := range reg.Handlers() {
-		// §6.8 / §6.9 (0.8.3.13): EVERY handler gets a grant installed at
-		// initialization — "a missing grant is never passed over," with no
-		// manifest-only carve-out. Core post-0.8.3.25 rev 14 S-15 deletes the
-		// default self-grant: a handler receives exactly the scope its manifest
-		// declares, and one that declares none — a plain compiled handler with
-		// no manifest included — gets an EMPTY grant. It can still be
-		// dispatched (CAP-1); it sub-dispatches nothing, and with no max_scope
-		// its serve bound admits nothing (rev 14 §5). Until rev 14 these took
-		// the whole-store /*/* grant (0.8.2.3), which is what rev 14 deletes.
+		// Core post-0.8.3.25 rev 14 S-15 deleted the default self-grant: a
+		// handler receives exactly the scope its manifest declares. B-2
+		// (ruled 2026-10-13) goes one step further: one that declares none —
+		// a plain compiled handler, or a manifest with no internal_scope —
+		// receives no grant at all (below). It can still be dispatched
+		// (CAP-1); it sub-dispatches nothing, and with no max_scope its
+		// serve bound admits nothing (§6.8). Until rev 14 these took the
+		// whole-store /*/* grant (0.8.2.3).
 		var scope []types.GrantEntry
 		var name string
 		if mp, ok := h.(handler.ManifestProvider); ok {
@@ -1060,14 +1063,25 @@ func createHandlerGrants(reg *handler.Registry, kp crypto.Keypair, identity enti
 		// persistent store minted before rev 14 keeps the /*/* default grant it
 		// was installed with; re-shaping those is a migration, not a code fix.
 		grantPath := "system/capability/grants/" + pattern
-		if _, exists := li.Get(grantPath); exists {
+		// Core post-0.8.3.25 B-2 (ruled 2026-10-13): a handler that declares
+		// no scope receives NO grant — not an empty one. Every such grant was
+		// byte-identical (SA-PY-90), so one revocation marker named all of
+		// them, and it authorized nothing. Dispatch reads the absence as
+		// admitting nothing (grantAbsenceDeclared, capability.ServeBound). A
+		// persistent store minted before B-2 holds the empty grant at the
+		// path; it is unbound here, and only when it is empty.
+		if handler.DeclaresNoScope(h) {
+			if gh, exists := li.Get(grantPath); exists {
+				if ge, ok := cs.Get(gh); ok {
+					if gd, err := types.CapabilityTokenDataFromEntity(ge); err == nil && len(gd.Grants) == 0 {
+						li.Remove(grantPath)
+					}
+				}
+			}
 			continue
 		}
-
-		// No declared InternalScope → an empty grant, never a default (rev 14
-		// S-15). Non-nil so the grant encodes `grants: []`.
-		if scope == nil {
-			scope = []types.GrantEntry{}
+		if _, exists := li.Get(grantPath); exists {
+			continue
 		}
 
 		// CreatedAt fixed at zero. Handler grants have no TTL — they live for

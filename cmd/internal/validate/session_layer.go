@@ -23,7 +23,7 @@ import (
 )
 
 // The session_layer category drives core post-0.8.3.25 S-1, S-2, S-4, S-6
-// and S-12 against a peer started with --session: the flights, the
+// and S-12 against a session peer (go's default): the flights, the
 // handshake's refusals, the transport messages, the session-proof connect
 // exchange and the authorship rule. It plays the active party the proposal's
 // §7 harness names — it reads, tampers and replays — because a peer whose
@@ -231,7 +231,7 @@ func sessionAuthEnvelope(remote crypto.PeerID, ad types.SessionAuthenticateData,
 	if err != nil {
 		return entity.Envelope{}, err
 	}
-	exec, err := types.ExecuteData{RequestID: protocol.NewRequestID(), URI: "entity://" + string(remote) + "/system/protocol/connect",
+	exec, err := types.ExecuteData{RequestID: protocol.NewRequestID(), URI: "system/protocol/connect",
 		Operation: "authenticate", Params: cbor.RawMessage(raw)}.ToEntity()
 	if err != nil {
 		return entity.Envelope{}, err
@@ -261,7 +261,15 @@ func establishedRaw(addr string) (*rawSession, crypto.Keypair, protocol.SessionH
 
 func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	if !SessionMode {
-		return nil
+		// The session is core (B C-11), so a run without it is not a clean
+		// category: it is one that was not measured, and a skip counts as a
+		// failure. Returning nothing here printed exactly what a pass prints.
+		r := NewCheckRunner(catSessionLayer)
+		r.Declare("session_layer_measured", "V7 §4.6/§4.7 (0.8.3.26) and §9.0 as amended by core post-0.8.3.25 B C-11 — the session is core; this run was made with -temporary-plaintext, so none of it was measured")
+		r.Run("session_layer_measured", func() CheckOutcome {
+			return SkipCheck("validate-peer ran -temporary-plaintext: the peer's session was not measured")
+		})
+		return r.Results()
 	}
 	addr := client.Addr()
 	r := NewCheckRunner(catSessionLayer)
@@ -278,6 +286,7 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("session_former_rekey_type_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 rev 12 (K-13): type 0x03, revision 5's REKEY, is an unknown type and ends the session with no byte")
 	r.Declare("session_frame_before_authenticate_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2: before establishment the only frame accepted is authenticate; an EXECUTE ends the session with no frame")
 	r.Declare("session_authenticate_foreign_binding_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 step 1 (K-4): an authenticate whose proof binds another session's h → 401 authentication_failed")
+	r.Declare("session_authenticate_two_proofs_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 B C-5 (ruled 2026-10-13): an authenticate carrying two session-proofs — its own, valid, and another key's, valid for that key — → 401 authentication_failed at step 1: a verifier that picks one has let the sender choose which proof is checked")
 	r.Declare("session_authenticate_reflected_role_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 step 1: a proof with role \"responder\" → 401 authentication_failed")
 	r.Declare("session_authenticate_bad_signature_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 step 2: a proof signed by a key other than authenticate.public_key → 401 authentication_failed")
 	r.Declare("session_authenticate_identity_mismatch_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 step 3: a public_key that is not the peer_id's key → 401 identity_mismatch")
@@ -287,12 +296,12 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("session_refused_authenticate_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 (rev 4): a refused authenticate is answered, then the session closes; an EXECUTE pipelined behind it is never answered")
 	r.Declare("session_second_authenticate_409", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2: a second authenticate on an established session → 409 connection_already_established")
 	r.Declare("session_not_session_author_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-12 (K-22): an EXECUTE whose author is another peer → 401 not_session_author")
-	r.Declare("session_unauthored_non_connect_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-12 rev 4: an EXECUTE with no author whose target is not system/protocol/connect → 401 not_session_author")
+	r.Declare("session_unauthored_non_connect_401", "V7 §4.6/§4.7/§6.5 as amended by core post-0.8.3.25 B C-14 (ruled 2026-10-13): an EXECUTE with no author whose target is not system/protocol/connect → 401 authentication_failed — §5.2's signature step is what an absent author fails (was not_session_author under S-12 rev 4)")
 	r.Declare("session_renew_returns_current_grant", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-6 (K-8): connect:renew on an established session returns the current grant, needing neither author nor capability, and carries its token")
 
 	r.Declare("session_request_audience_other_400", "V7 §6.5/§5.2 as amended by core post-0.8.3.25 — S-5 (K-6): a signed request whose audience is another peer → 400 invalid_request")
 	r.Declare("session_close_answers_admitted_then_closes", "V7 §4.0 as amended by core post-0.8.3.25 — S-1 Close (K-25): a request admitted before the other end's CLOSE is answered, and the peer then sends its own CLOSE")
-	r.Declare("session_response_names_its_request", "V7 §3.3 as amended by core post-0.8.3.25 — S-5 (K-7): an EXECUTE_RESPONSE names the content hash of the EXECUTE it answers")
+	r.Declare("session_response_carries_its_request_id", "V7 §4.2a / §6.11 (0.8.3.26): an EXECUTE_RESPONSE answers a request sent on that session and is correlated by its request_id (the proposal's S-5 `request` hash did not land; §3.3's response type has no such field)")
 
 	r.Run("session_malformed_flight_closed_no_byte", func() CheckOutcome {
 		for _, probe := range [][]byte{[]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"), {0, 0, 0, 5, 0xa1, 0x61, 0x61, 0x61, 0x61}} {
@@ -497,6 +506,20 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	refusal("session_authenticate_reflected_role_401", 401, "authentication_failed", func(kp, _ crypto.Keypair, sh protocol.SessionHello, b []byte) (entity.Envelope, error) {
 		return sessionAuthEnvelope(sh.PeerID, baseAD(kp), types.SessionRoleResponder, string(kp.PeerID()), b, kp)
 	})
+	refusal("session_authenticate_two_proofs_401", 401, "authentication_failed", func(kp, other crypto.Keypair, sh protocol.SessionHello, b []byte) (entity.Envelope, error) {
+		env, err := sessionAuthEnvelope(sh.PeerID, baseAD(kp), types.SessionRoleInitiator, string(kp.PeerID()), b, kp)
+		if err != nil {
+			return env, err
+		}
+		second, err := sessionAuthEnvelope(sh.PeerID, baseAD(other), types.SessionRoleInitiator, string(other.PeerID()), b, other)
+		if err != nil {
+			return env, err
+		}
+		for h, e := range second.Included {
+			env.Included[h] = e
+		}
+		return env, nil
+	})
 	refusal("session_authenticate_bad_signature_401", 401, "authentication_failed", func(kp, other crypto.Keypair, sh protocol.SessionHello, b []byte) (entity.Envelope, error) {
 		return sessionAuthEnvelope(sh.PeerID, baseAD(kp), types.SessionRoleInitiator, string(kp.PeerID()), b, other)
 	})
@@ -617,7 +640,7 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 		if err := rs.sendFrame(entity.NewEnvelope(exec, nil)); err != nil {
 			return FailCheck(err.Error())
 		}
-		return expectCode(rs, 401, "not_session_author")
+		return expectCode(rs, 401, "authentication_failed")
 	})
 	r.Run("session_renew_returns_current_grant", func() CheckOutcome {
 		rs, _, sh, err := establishedRaw(addr)
@@ -711,7 +734,7 @@ func renewEnvelope(remote crypto.PeerID) (entity.Envelope, error) {
 	if err != nil {
 		return entity.Envelope{}, err
 	}
-	exec, err := types.ExecuteData{RequestID: protocol.NewRequestID(), URI: "entity://" + string(remote) + "/system/protocol/connect",
+	exec, err := types.ExecuteData{RequestID: protocol.NewRequestID(), URI: "system/protocol/connect",
 		Operation: "renew", Params: cbor.RawMessage(raw)}.ToEntity()
 	if err != nil {
 		return entity.Envelope{}, err
@@ -912,7 +935,7 @@ func runSessionAudience(client *PeerClient, r *CheckRunner) {
 		other, _ := crypto.Generate()
 		return expect(func(e *types.ExecuteData) { e.Audience = string(other.PeerID()) }, 400, "invalid_request", nil)
 	})
-	r.Run("session_response_names_its_request", func() CheckOutcome {
+	r.Run("session_response_carries_its_request_id", func() CheckOutcome {
 		env, err := s5Request(client, func(*types.ExecuteData) {})
 		if err != nil {
 			return FailCheck(err.Error())
@@ -921,9 +944,13 @@ func runSessionAudience(client *PeerClient, r *CheckRunner) {
 		if err != nil || st != 200 {
 			return FailCheck(fmt.Sprintf("answered %d, %v", st, err))
 		}
-		if rd.Request != env.Root.ContentHash {
-			return FailCheck(fmt.Sprintf("the response names request %s, want the EXECUTE's hash %s", rd.Request, env.Root.ContentHash))
+		sent, err := types.ExecuteDataFromEntity(env.Root)
+		if err != nil {
+			return FailCheck("decode the sent EXECUTE: " + err.Error())
 		}
-		return PassCheck("the response's request is the EXECUTE's content hash")
+		if rd.RequestID != sent.RequestID {
+			return FailCheck(fmt.Sprintf("the response carries request_id %q, want the EXECUTE's %q", rd.RequestID, sent.RequestID))
+		}
+		return PassCheck("the response carries the EXECUTE's request_id")
 	})
 }

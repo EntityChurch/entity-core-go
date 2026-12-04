@@ -33,7 +33,9 @@ import (
 func main() {
 	addr := flag.String("addr", "", "peer address (host:port)")
 	pattern := flag.String("pattern", "app/probe-grant/sample", "pattern to register at")
+	temporaryPlaintext := flag.Bool("temporary-plaintext", false, validate.TemporaryPlaintextUsage)
 	flag.Parse()
+	validate.UseSession(*temporaryPlaintext)
 	if *addr == "" {
 		log.Fatal("usage: probe-grant -addr host:port [-pattern path]")
 	}

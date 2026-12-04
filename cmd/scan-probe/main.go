@@ -19,7 +19,9 @@ import (
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:9212", "peer addr to dispatch :scan against")
+	temporaryPlaintext := flag.Bool("temporary-plaintext", false, validate.TemporaryPlaintextUsage)
 	flag.Parse()
+	validate.UseSession(*temporaryPlaintext)
 
 	client, err := validate.NewPeerClient(*addr)
 	if err != nil {

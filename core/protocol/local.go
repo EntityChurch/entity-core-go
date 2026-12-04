@@ -150,6 +150,7 @@ func (d *Dispatcher) DispatchLocalExecute(ctx context.Context, req LocalExecuteR
 	}
 	rootCtx.Execute = d.makeLocalExecute(ctx, rootCtx)
 	rootCtx.GoAsync = d.submitAsync
+	rootCtx.AdmitCarried = d.AdmitCarried
 	// Entry-point dispatch (the in-process equivalent of wire EXECUTE):
 	// the caller's capability is the L1 gate, mirroring execute.go:133's
 	// FindMatchingGrant check at wire entry. V7 v7.49 §6.8's "gate on the
@@ -409,7 +410,7 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		// validation as wire-entry dispatch. A handler-internal sub-dispatch
 		// cannot use a foreign grant for the child handler.
 		childHandlerGrant, gErr := d.loadValidatedGrant(pattern)
-		if gErr != nil {
+		if gErr != nil && !grantAbsenceDeclared(gErr, res) {
 			// 0.8.3.13 / §6.8: a missing or invalid child-handler grant refuses the
 			// sub-dispatch with 403 permission_denied — compiled handlers included
 			// (the old "compiled child without a seeded grant — allow" fall-through
@@ -473,6 +474,7 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		}
 		childCtx.Execute = d.makeLocalExecute(ctx, childCtx)
 		childCtx.GoAsync = d.submitAsync
+		childCtx.AdmitCarried = d.AdmitCarried
 
 		req := &handler.Request{
 			Path:      handlerPath,

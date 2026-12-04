@@ -10,6 +10,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -26,11 +27,10 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 	types.RegisterCoreTypes(localReg)
 
 	// Also register handler-specific types the same way handlers do.
-	// Connect types.
-	localReg.ReflectType(types.TypeHello, reflect.TypeOf(types.HelloData{}))
-	localReg.ReflectType(types.TypeAuthenticate, reflect.TypeOf(types.AuthenticateData{}))
-	localReg.OverrideField(types.TypeHello, "peer_id", types.FieldSpec{TypeRef: "system/peer-id"})
-	localReg.OverrideField(types.TypeAuthenticate, "peer_id", types.FieldSpec{TypeRef: "system/peer-id"})
+	// Connect types: the connect handler's own registration (landed §3.8),
+	// not a copy of it — a copy kept the pre-session shapes after the
+	// handler moved.
+	(&protocol.ConnectHandler{}).RegisterTypes(localReg)
 	// Tree types.
 	localReg.ReflectType(types.TypeTreeGetRequest, reflect.TypeOf(types.GetRequestData{}))
 	localReg.ReflectType(types.TypeTreePutRequest, reflect.TypeOf(types.PutRequestData{}))

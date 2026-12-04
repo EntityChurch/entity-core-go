@@ -50,7 +50,7 @@ func main() {
 	// stop a hung peer hanging the suite forever, and 10 minutes does that while
 	// leaving every category room to run.
 	timeout := flag.Duration("timeout", 10*time.Minute, "overall timeout — must exceed the whole run; categories past it are recorded as untested, never silently dropped")
-	sessionMode := flag.Bool("session", false, "core post-0.8.3.25 S-1/S-2: validate a peer started with --session — every connection runs the encrypted hybrid Noise session and the session-proof connect exchange")
+	temporaryPlaintext := flag.Bool("temporary-plaintext", false, "TEMPORARY, removed once entity-core-rust and entity-core-py run the session: validate a peer that runs plaintext (go's --temporary-plaintext, or a peer that has not built the session). The session is core (0.8.3.26; B C-11), so session_layer reports not measured. Encrypted is the default.")
 	failuresOnly := flag.Bool("failures-only", false, "show only failed/skipped/warned checks (suppresses passing checks)")
 	exclude := flag.String("exclude", "", "comma-separated selectors to exclude from output — either a whole category (local_files) or a single check (serving_mode.content_get_out_of_scope_404). Prefer the check form: excluding a category to silence a handful of checks stops scoring every other check in it, which is how a peer failing all of closure-scope serving still reported 0 failures.")
 	allowSkip := flag.String("allow-skip", "", "comma-separated check names that are allowed to skip without failing the PASS/FAIL gate. Use when a skip is intentional (test requires a setup the current run isn't exercising). Default: every skip is treated as a FAIL.")
@@ -61,9 +61,7 @@ func main() {
 	declaredMaxChainDepth := flag.Int("declared-max-chain-depth", 0, "peer-declared max capability-chain depth for the resource_bounds category (V7 §4.10(b), v7.75 RESERVED). 0 = use recommended default (64).")
 	keepaliveEnvelopeMs := flag.Int("keepalive-envelope-ms", 0, "target's §2.3 keepalive envelope (interval_ms × max_missed + timeout_ms) for the liveness category's §5.4 escalation probe (EXTENSION-NETWORK Amendment 12 rung 2). 0 = the probe SKIPs (spec defaults put the envelope near 100 s; start the target with a short envelope — Go: entity-peer --keepalive-interval-ms/--keepalive-timeout-ms/--keepalive-max-missed — and pass the matching value here).")
 	flag.Parse()
-	if *sessionMode {
-		validate.EnableSessionDefaults()
-	}
+	validate.UseSession(*temporaryPlaintext)
 
 	if *listCategories {
 		for _, c := range validate.AllCategories() {

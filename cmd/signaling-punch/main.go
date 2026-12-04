@@ -460,6 +460,7 @@ func punch(o punchOpts) (map[string]any, error) {
 	// below, so the id advertised in the lobby is the id the punched path
 	// authenticates as (§7.4.1).
 	peerOpts := []peer.Option{
+		peer.WithSession(validate.SessionMode),
 		peer.WithIdentity(kp),
 		peer.WithListenAddr("127.0.0.1:0"),
 		peer.WithStore(store.NewMemoryContentStore()),
@@ -637,6 +638,7 @@ func probeNATType(o punchOpts, reflectors []string) (map[string]any, error) {
 		return nil, fmt.Errorf("generate keypair: %w", err)
 	}
 	peerOpts := []peer.Option{
+		peer.WithSession(validate.SessionMode),
 		peer.WithIdentity(kp),
 		peer.WithListenAddr("127.0.0.1:0"),
 		peer.WithStore(store.NewMemoryContentStore()),
@@ -699,7 +701,9 @@ func main() {
 	trust := flag.String("trust", "require", "§6.3 collect posture: tolerant|require. This seat always DEPOSITS sealed; --trust selects what it ACCEPTS. Defaults to `require`, matching the production posture (peerwiring.DefaultTrust) now that the §6.1 flag day is closed. `tolerant` remains for negative controls and for meeting a pre-flip build on purpose.")
 	debug := flag.Bool("debug", false, "log the peer's activity to stderr; stdout stays the JSON line")
 	timeout := flag.Float64("timeout", 20.0, "seconds to run")
+	temporaryPlaintext := flag.Bool("temporary-plaintext", false, validate.TemporaryPlaintextUsage)
 	flag.Parse()
+	validate.UseSession(*temporaryPlaintext)
 
 	fail := func(msg string) {
 		out, _ := json.Marshal(map[string]any{"ok": false, "role": *role, "error": msg})

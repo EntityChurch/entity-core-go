@@ -1,7 +1,7 @@
 // Command probe-files issues a single local/files operation against a peer for
 // diagnostics.
 //
-// Usage: probe-files <addr> <operation> <tree-path> [content].
+// Usage: probe-files [-temporary-plaintext] <addr> <operation> <tree-path> [content].
 package main
 
 import (
@@ -21,6 +21,14 @@ import (
 )
 
 func main() {
+	// Encrypted by default, like every go tool that dials a peer; a leading
+	// -temporary-plaintext dials plaintext (validate.TemporaryPlaintextUsage).
+	if len(os.Args) > 1 && os.Args[1] == "-temporary-plaintext" {
+		os.Args = append(os.Args[:1], os.Args[2:]...)
+		validate.UseSession(true)
+	} else {
+		validate.UseSession(false)
+	}
 	if len(os.Args) < 4 {
 		fmt.Fprintf(os.Stderr, "Usage: probe-files <addr> <operation> <tree-path> [content]\n")
 		fmt.Fprintf(os.Stderr, "\nOperations:\n")

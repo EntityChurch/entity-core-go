@@ -73,7 +73,7 @@ func main() {
 	name := flag.String("name", "", "peer name from ~/.entity/peers/{name}/ (persistent identity + grants)")
 	addr := flag.String("addr", "", "TCP listen address (overrides config.toml)")
 	debug := flag.Bool("debug", false, "enable debug protocol logging")
-	sessionMode := flag.Bool("session", false, "core post-0.8.3.25 S-1/S-2/S-12: run every TCP and WebSocket connection, both directions, over the encrypted hybrid Noise session and the session-proof connect exchange. OFF by default until the cohort builds it: a session peer and a plaintext peer cannot talk to each other.")
+	temporaryPlaintext := flag.Bool("temporary-plaintext", false, "TEMPORARY, removed once entity-core-rust and entity-core-py run the session: run plaintext §1.6 frames and the pre-session hello/authenticate exchange instead of the encrypted session. The spec has no plaintext mode (0.8.3.26); this exists only so go can still talk to, and validate, peers that have not built the session. Encrypted is the default.")
 	openAccess := flag.Bool("open-access", false, "[DEPRECATED in v7.74; removed in v7.75] grant full access to connecting peers (degenerate seed policy default → *). Migrate to --seed-policy / WithSeedPolicy.")
 	seedPolicyFile := flag.String("seed-policy-file", "", "path to a seed-policy JSON file in the KEYSTONE CANONICAL format ({\"version\":1,\"entries\":[{\"grantee\":\"<self|default|hex|base58>\",\"grants\":[<§3.6 grant>...]}]}) — protocol-generator/shared/seed-policy/seed-policy.schema.json, per V7 v7.74 §6.9a; the v7.75 replacement for --open-access. Seeds system/capability/policy/{grantee} entries at L0. A per-identity hex grantee grants ONLY that peer, so unknown peers stay gated by the initial-grant policy — the posture a recognize-on-attest gating check needs. `self` entries are ignored (the peer-owner cap is materialized from --name).")
 	readyFile := flag.String("ready-file", "", "write JSON {addr, peer_id} to this file when ready")
@@ -218,8 +218,11 @@ func main() {
 	if debugLog != nil {
 		opts = append(opts, peer.WithDebugLog(debugLog))
 	}
-	if *sessionMode {
-		opts = append(opts, peer.WithSession(true))
+	// Encrypted by default (operator, 2026-10-13): every TCP and WebSocket
+	// connection runs the session. Plaintext only behind the temporary flag.
+	opts = append(opts, peer.WithSession(!*temporaryPlaintext))
+	if *temporaryPlaintext {
+		log.Printf("WARNING: --temporary-plaintext: this peer runs WITHOUT the encrypted session, a mode the spec does not have; it can talk only to peers that have not built the session")
 	}
 	if *openAccess {
 		opts = append(opts, peer.WithConnectionGrants(peer.OpenAccessGrants()))

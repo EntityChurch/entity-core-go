@@ -284,7 +284,7 @@ func TestHandlerGrantsAreDeterministic(t *testing.T) {
 	}
 
 	build := func() store.LocationIndex {
-		p, err := New(WithIdentity(kp))
+		p, err := New(WithIdentity(kp), WithHandler(scopedPattern, scopedHandler{}))
 		if err != nil {
 			t.Fatalf("new peer: %v", err)
 		}
@@ -296,8 +296,9 @@ func TestHandlerGrantsAreDeterministic(t *testing.T) {
 	li2 := build()
 
 	// Compare a representative grant binding. Same keypair + deterministic
-	// seed → identical hashes at the same path.
-	const grantPath = "system/capability/grants/system/tree"
+	// seed → identical hashes at the same path. A handler that declares a
+	// scope: one that declares none has no grant (B-2).
+	const grantPath = "system/capability/grants/" + scopedPattern
 	h1, ok := li1.Get(grantPath)
 	if !ok {
 		t.Fatalf("grant missing at %s on first peer", grantPath)

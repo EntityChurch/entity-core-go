@@ -16,8 +16,16 @@ import (
 )
 
 func main() {
+	// Encrypted by default, like every go tool that dials a peer; a leading
+	// -temporary-plaintext dials plaintext (validate.TemporaryPlaintextUsage).
+	if len(os.Args) > 1 && os.Args[1] == "-temporary-plaintext" {
+		os.Args = append(os.Args[:1], os.Args[2:]...)
+		validate.UseSession(true)
+	} else {
+		validate.UseSession(false)
+	}
 	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "usage: compare-types <peer1-addr> <peer2-addr>\n")
+		fmt.Fprintf(os.Stderr, "usage: compare-types [-temporary-plaintext] <peer1-addr> <peer2-addr>\n")
 		os.Exit(1)
 	}
 	peer1Addr := os.Args[1]

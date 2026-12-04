@@ -40,6 +40,7 @@ package capability
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -49,6 +50,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -529,6 +531,9 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 				"the policy entry's grants must be within the caller's capability (S-15): "+err.Error())
 		}
 		bound, err := corecap.BoundFromCaller(hctx.CallerCapability)
+		if errors.Is(err, ecerrors.ErrCapabilityExpired) {
+			return handler.NewErrorResponse(403, "capability_expired", err.Error())
+		}
 		if err != nil {
 			return handler.NewErrorResponse(403, "scope_exceeds_authority", err.Error())
 		}
@@ -757,10 +762,12 @@ func readPolicyEntry(hctx *handler.HandlerContext, pattern string) (types.Capabi
 	if err != nil {
 		return types.CapabilityPolicyEntryData{}, false
 	}
-	// Rev 14 S-15: an expired entry, or one whose parent link fails, is no
-	// entry — read from durable state, never the request's view.
+	// An entry that is expired, or whose parent is expired or revoked, still
+	// matches and grants nothing, so it suppresses `default` (0.8.3.26 §6.2
+	// configure; F98). Liveness is read from durable state, never the
+	// request's view.
 	if !corecap.PolicyEntryLive(entry, store.DurableContent(hctx.Store), store.DurableIndex(hctx.LocationIndex)) {
-		return types.CapabilityPolicyEntryData{}, false
+		return corecap.DeadPolicyEntry(entry), true
 	}
 	return entry, true
 }

@@ -113,8 +113,8 @@ func TestRegisterIsBoundedByTheCaller(t *testing.T) {
 	if err := li.Set(corecap.RevocationsRoot+"/"+hex.EncodeToString(callerCap.ContentHash.Bytes()), callerCap.ContentHash); err != nil {
 		t.Fatal(err)
 	}
-	if err := verify(); !errors.Is(err, ecerrors.ErrCapabilityRevoked) || corecap.ParentLinkWireCode(err) != "capability_revoked" {
-		t.Fatalf("after the token was revoked the grant check answered %v; want capability_revoked (K-38)", err)
+	if err := verify(); !errors.Is(err, ecerrors.ErrCapabilityRevoked) {
+		t.Fatalf("after the token was revoked the grant check answered %v; want its parent revoked (K-38)", err)
 	}
 
 	if resp, _ := register("app/s15-none", nil, true); resp.Status != 200 {

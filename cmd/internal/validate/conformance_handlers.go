@@ -119,7 +119,6 @@ func (c *PeerClient) handleReentryEcho(env entity.Envelope) bool {
 	// is already the same encoding of the params entity, so we copy it
 	// through unchanged.
 	respData := types.ExecuteResponseData{
-		Request:   env.Root.ContentHash, // S-5: a response names the EXECUTE it answers
 		RequestID: execData.RequestID,
 		Status:    200,
 		Result:    execData.Params,
@@ -192,7 +191,6 @@ func (c *PeerClient) handleKeepalivePing(env entity.Envelope) bool {
 		return true
 	}
 	respData := types.ExecuteResponseData{
-		Request:   env.Root.ContentHash, // S-5: a response names the EXECUTE it answers
 		RequestID: execData.RequestID,
 		Status:    200,
 		Result:    cbor.RawMessage(resultRaw),

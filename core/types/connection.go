@@ -1,6 +1,7 @@
 package types
 
 import (
+	"crypto/rand"
 	"encoding/hex"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
@@ -64,13 +65,30 @@ func ConnectionDataFromEntity(e entity.Entity) (ConnectionData, error) {
 	return d, nil
 }
 
-// ConnectionPath returns the canonical connection-entity path:
+// ConnectionPath returns the canonical connection-entity path, keyed by
+// session (0.8.3.26 §3.13: two peers MAY hold more than one session):
 //
-//	/{local_peer_id}/system/connection/{remote_peer_id_hex}
+//	/{local_peer_id}/system/connection/{remote_peer_id_hex}/{session}
 //
-// Same path-encoding convention as PeerStatusPath: the non-root segment is
-// the lowercase hex of the remote peer's system/peer content_hash (v7.64
-// path-encoding alignment).
-func ConnectionPath(localPeerID string, remoteIdentityHash hash.Hash) string {
-	return "/" + localPeerID + "/" + TypeConnection + "/" + hex.EncodeToString(remoteIdentityHash.Bytes())
+// The peer segment is the lowercase hex of the remote peer's system/peer
+// content_hash, as in PeerStatusPath; {session} is this peer's own identifier
+// for one session (NewConnectionSession).
+func ConnectionPath(localPeerID string, remoteIdentityHash hash.Hash, session string) string {
+	return ConnectionPeerPrefix(localPeerID, remoteIdentityHash) + session
+}
+
+// ConnectionPeerPrefix is the prefix under which every session's connection
+// entity for one remote peer is bound, trailing slash included.
+func ConnectionPeerPrefix(localPeerID string, remoteIdentityHash hash.Hash) string {
+	return "/" + localPeerID + "/" + TypeConnection + "/" + hex.EncodeToString(remoteIdentityHash.Bytes()) + "/"
+}
+
+// NewConnectionSession returns a fresh local identifier for one session: 64
+// random bits, lowercase hex.
+func NewConnectionSession() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("crypto/rand: " + err.Error())
+	}
+	return hex.EncodeToString(b[:])
 }

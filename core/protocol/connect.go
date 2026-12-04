@@ -352,21 +352,31 @@ func (h *ConnectHandler) Manifest() types.HandlerManifestData {
 		Pattern: "system/protocol/connect",
 		Name:    "connect",
 		Operations: map[string]types.HandlerOperationSpec{
-			"hello":        {InputType: types.TypeHello, OutputType: types.TypeHello},
+			// 0.8.3.26 §9.1: authenticate and renew. hello is the responder's
+			// first frame, not an operation (§4.1); the plaintext transition
+			// still answers it, but it is not advertised. ping is
+			// EXTENSION-NETWORK's.
 			"authenticate": {InputType: types.TypeAuthenticate, OutputType: types.TypeCapGrant},
+			"renew":        {OutputType: types.TypeCapGrant},
 			"ping":         {InputType: types.TypeNetworkPing, OutputType: types.TypeNetworkPong},
 		},
 	}
 }
 
-// RegisterTypes registers connect-specific types into the registry.
+// RegisterTypes registers the connect types as landed 0.8.3.26 §3.8 defines
+// them: the session's hello, authenticate and session-proof. The pre-session
+// plaintext exchange (HelloData/AuthenticateData, with a nonce) is still
+// spoken under --temporary-plaintext, but it is not what the spec defines, so
+// it is not what this peer serves.
 func (h *ConnectHandler) RegisterTypes(r *types.TypeRegistry) {
-	r.ReflectType(types.TypeHello, reflect.TypeOf(types.HelloData{}))
-	r.ReflectType(types.TypeAuthenticate, reflect.TypeOf(types.AuthenticateData{}))
+	r.ReflectType(types.TypeHello, reflect.TypeOf(types.SessionHelloData{}))
+	r.ReflectType(types.TypeAuthenticate, reflect.TypeOf(types.SessionAuthenticateData{}))
+	r.ReflectType(types.TypeSessionProof, reflect.TypeOf(types.SessionProofData{}))
 
 	// Semantic type overrides for peer_id fields.
 	r.OverrideField(types.TypeHello, "peer_id", types.FieldSpec{TypeRef: "system/peer-id"})
 	r.OverrideField(types.TypeAuthenticate, "peer_id", types.FieldSpec{TypeRef: "system/peer-id"})
+	r.OverrideField(types.TypeSessionProof, "peer_id", types.FieldSpec{TypeRef: "system/peer-id"})
 }
 
 // Handle processes connect operations (hello, authenticate, ping).
@@ -1563,7 +1573,7 @@ const handshakePolicyFallbackSegment = "default"
 // the §6.5 (b) reciprocal mint runs the same assembly on the DIALER side, where
 // there is no inbound request and so no handler context to carry them.
 func readHandshakePolicyGrants(store store.ContentStore, index store.LocationIndex, callerIdentityHash hash.Hash, callerPeerID crypto.PeerID) (grants []types.GrantEntry, exact bool) {
-	entry, exact, ok := readHandshakePolicyFor(store, index, callerIdentityHash, callerPeerID)
+	entry, exact, ok, _ := readHandshakePolicyFor(store, index, callerIdentityHash, callerPeerID)
 	if !ok {
 		return nil, false
 	}
@@ -1574,31 +1584,35 @@ func readHandshakePolicyGrants(store store.ContentStore, index store.LocationInd
 // canonical hex or Base58 peer_id, never `default` — names the key. Core rev
 // 10 §7: a root this peer mints names system/validate/ only for such a key.
 func NamedByExactPolicyEntry(store store.ContentStore, index store.LocationIndex, identityHash hash.Hash, peerID crypto.PeerID) bool {
-	_, exact, ok := readHandshakePolicyFor(store, index, identityHash, peerID)
-	return ok && exact
+	_, exact, ok, live := readHandshakePolicyFor(store, index, identityHash, peerID)
+	return ok && exact && live
 }
 
 // readHandshakePolicyFor is the policy entry the handshake consults for a
 // caller: an exact match by canonical hex, then by Base58 peer_id, then the
 // `default` entry (exact = false). ok is false when none is bound.
-func readHandshakePolicyFor(store store.ContentStore, index store.LocationIndex, callerIdentityHash hash.Hash, callerPeerID crypto.PeerID) (entry types.CapabilityPolicyEntryData, exact, ok bool) {
+//
+// An entry that is expired, or whose parent is expired or revoked, still
+// matches: it is returned with no grants and live = false, so it suppresses
+// `default` and grants nothing (0.8.3.26 §4.6, §6.2 configure; F98).
+func readHandshakePolicyFor(store store.ContentStore, index store.LocationIndex, callerIdentityHash hash.Hash, callerPeerID crypto.PeerID) (entry types.CapabilityPolicyEntryData, exact, ok, live bool) {
 	if store == nil || index == nil {
-		return types.CapabilityPolicyEntryData{}, false, false
+		return types.CapabilityPolicyEntryData{}, false, false, false
 	}
 	if !callerIdentityHash.IsZero() {
-		if entry, ok := readHandshakePolicyEntry(store, index, hex.EncodeToString(callerIdentityHash.Bytes())); ok {
-			return entry, true, true
+		if entry, ok, live := readHandshakePolicyEntry(store, index, hex.EncodeToString(callerIdentityHash.Bytes())); ok {
+			return entry, true, true, live
 		}
 	}
 	if len(callerPeerID) > 0 {
-		if entry, ok := readHandshakePolicyEntry(store, index, string(callerPeerID)); ok {
-			return entry, true, true
+		if entry, ok, live := readHandshakePolicyEntry(store, index, string(callerPeerID)); ok {
+			return entry, true, true, live
 		}
 	}
-	if entry, ok := readHandshakePolicyEntry(store, index, handshakePolicyFallbackSegment); ok {
-		return entry, false, true
+	if entry, ok, live := readHandshakePolicyEntry(store, index, handshakePolicyFallbackSegment); ok {
+		return entry, false, true, live
 	}
-	return types.CapabilityPolicyEntryData{}, false, false
+	return types.CapabilityPolicyEntryData{}, false, false, false
 }
 
 // HandshakeLifetime is how long what the handshake and connect:renew mint for
@@ -1608,7 +1622,10 @@ func readHandshakePolicyFor(store store.ContentStore, index store.LocationIndex,
 // sets none. What the floor alone grants is minted as landed §4.4 says: no
 // expires_at.
 func (h *ConnectHandler) HandshakeLifetime(store store.ContentStore, index store.LocationIndex, callerPeerID crypto.PeerID, callerIdentityHash hash.Hash) *uint64 {
-	entry, _, ok := readHandshakePolicyFor(store, index, callerIdentityHash, callerPeerID)
+	// A dead entry still matches, so its ttl_ms still binds what the floor
+	// alone grants under it; its expires_at does not (B C-9: DeadPolicyEntry
+	// has already dropped it, so the S-15 cap below reads only a live entry's).
+	entry, _, ok, _ := readHandshakePolicyFor(store, index, callerIdentityHash, callerPeerID)
 	if !ok {
 		return nil
 	}
@@ -1633,27 +1650,24 @@ func (h *ConnectHandler) HandshakeLifetime(store store.ContentStore, index store
 	return ttl
 }
 
-func readHandshakePolicyEntry(store store.ContentStore, index store.LocationIndex, pattern string) (types.CapabilityPolicyEntryData, bool) {
+func readHandshakePolicyEntry(store store.ContentStore, index store.LocationIndex, pattern string) (entry types.CapabilityPolicyEntryData, ok, live bool) {
 	path := handshakePolicyPathPrefix + "/" + pattern
 	h, ok := index.Get(path)
 	if !ok {
-		return types.CapabilityPolicyEntryData{}, false
+		return types.CapabilityPolicyEntryData{}, false, false
 	}
 	ent, ok := store.Get(h)
 	if !ok {
-		return types.CapabilityPolicyEntryData{}, false
+		return types.CapabilityPolicyEntryData{}, false, false
 	}
 	entry, err := types.CapabilityPolicyEntryDataFromEntity(ent)
 	if err != nil {
-		return types.CapabilityPolicyEntryData{}, false
+		return types.CapabilityPolicyEntryData{}, false, false
 	}
-	// Rev 14 S-15: an expired entry, or one whose parent link fails, is no
-	// entry (keystone F98 is open on whether it should instead match and grant
-	// nothing).
 	if !capability.PolicyEntryLive(entry, store, index) {
-		return types.CapabilityPolicyEntryData{}, false
+		return capability.DeadPolicyEntry(entry), true, false
 	}
-	return entry, true
+	return entry, true, true
 }
 
 // DefaultConnectionGrants returns the default connection capability grants per §4.4.

@@ -87,11 +87,7 @@ func (h *Handler) handleReleasePeer(ctx context.Context, req *handler.Request) (
 			); werr != nil {
 				h.debugf("release-peer %s: terminal status write: %v", peerID, werr)
 			}
-			if _, cerr := protocol.MarkConnectionClosed(
-				p.Store(), p.LocationIndex(), string(p.PeerID()), remoteHash,
-			); cerr != nil {
-				h.debugf("release-peer %s: connection-state write: %v", peerID, cerr)
-			}
+			protocol.RemoveConnectionState(p.LocationIndex(), string(p.PeerID()), remoteHash)
 		}
 	}
 
@@ -200,11 +196,7 @@ func (h *Handler) handleClose(ctx context.Context, req *handler.Request) (*handl
 	// its next tick) and record the §3.13 close.
 	p.EvictRemoteConnection(peerID)
 	if remoteHash, err := protocol.ResolveRemoteIdentityHash(peerID, nil); err == nil {
-		if _, cerr := protocol.MarkConnectionClosed(
-			p.Store(), p.LocationIndex(), string(p.PeerID()), remoteHash,
-		); cerr != nil {
-			h.debugf("close %s: connection-state write: %v", peerID, cerr)
-		}
+		protocol.RemoveConnectionState(p.LocationIndex(), string(p.PeerID()), remoteHash)
 	}
 
 	raw, _ := ecf.Encode(map[string]interface{}{"closed": true, "reason": params.Reason})

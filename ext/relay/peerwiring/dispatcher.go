@@ -81,6 +81,30 @@ func (d *PeerDispatcher) DeliverInner(ctx context.Context, destinationPeerID str
 	return nil, nil
 }
 
+// DeliverCarried implements the RELAY v1.6 terminal hop (§3.1.1): an
+// inbox:receive this relay authors at the destination's declared inbox path,
+// whose content is the inner envelope, unaltered (§9: never decoded or
+// re-encoded). It rides this relay's own session with the destination, under
+// the grant the destination's policy entry gave it (§3.5).
+func (d *PeerDispatcher) DeliverCarried(ctx context.Context, destinationPeerID, inboxPath string, inner entity.Entity) (*handler.Response, error) {
+	if inner.Type != types.TypeEnvelope || len(inner.Data) == 0 {
+		return nil, fmt.Errorf("relay terminal-hop: inner entity must be a non-empty %q", types.TypeEnvelope)
+	}
+	uri := "entity://" + destinationPeerID + "/system/inbox"
+	resource := &types.ResourceTarget{Targets: []string{inboxPath}}
+	resp, err := d.peer.RemoteExecuteWithIncluded(ctx, uri, "receive", inner, resource,
+		map[hash.Hash]entity.Entity{inner.ContentHash: inner})
+	if err != nil {
+		if isUnreachable(err) {
+			return nil, relay.ErrDestinationUnreachable
+		}
+		return nil, err
+	}
+	return resp, nil
+}
+
+var _ relay.CarriedDeliverer = (*PeerDispatcher)(nil)
+
 // ForwardToNextHop implements §3.1.1 intermediate-hop forwarding.
 func (d *PeerDispatcher) ForwardToNextHop(ctx context.Context, nextHopPeerID string, req types.ForwardRequestData, inner entity.Entity) (*handler.Response, error) {
 	reqEnt, err := req.ToEntity()

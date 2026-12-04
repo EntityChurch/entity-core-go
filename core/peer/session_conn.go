@@ -346,7 +346,7 @@ func (c *Connection) scheduleReplacement() {
 
 // buildSessionClosingResponse is the 503 session_closing a draining peer
 // answers a new EXECUTE with.
-func buildSessionClosingResponse(requestID string, request hash.Hash) (entity.Envelope, error) {
+func buildSessionClosingResponse(requestID string) (entity.Envelope, error) {
 	errEnt, err := types.ErrorData{Code: "session_closing", Message: "this session is closing; the request was not admitted — resend it on another session with the same request_id (§4.0)"}.ToEntity()
 	if err != nil {
 		return entity.Envelope{}, err
@@ -355,7 +355,7 @@ func buildSessionClosingResponse(requestID string, request hash.Hash) (entity.En
 	if err != nil {
 		return entity.Envelope{}, err
 	}
-	root, err := types.ExecuteResponseData{Request: request, RequestID: requestID, Status: 503, Result: raw}.ToEntity()
+	root, err := types.ExecuteResponseData{RequestID: requestID, Status: 503, Result: raw}.ToEntity()
 	if err != nil {
 		return entity.Envelope{}, err
 	}

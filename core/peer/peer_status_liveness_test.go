@@ -3,6 +3,7 @@ package peer
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -280,17 +281,22 @@ func TestLivenessDemotionIdempotent(t *testing.T) {
 }
 
 // connectionStateOf reads the §3.13 system/connection entity `local` holds
-// for `remote`, if any.
+// for `remote`, if any. These tests establish one session per peer, so more
+// than one is a failure.
 func connectionStateOf(t *testing.T, local, remote *Peer) (types.ConnectionData, bool) {
 	t.Helper()
 	remoteHash, err := types.ComputePeerIdentityHashFromPeerID(remote.PeerID())
 	if err != nil {
 		t.Fatalf("derive remote identity hash: %v", err)
 	}
-	h, ok := local.LocationIndex().Get(types.ConnectionPath(string(local.PeerID()), remoteHash))
-	if !ok {
+	sessions := local.LocationIndex().List(types.ConnectionPeerPrefix(string(local.PeerID()), remoteHash))
+	if len(sessions) == 0 {
 		return types.ConnectionData{}, false
 	}
+	if len(sessions) > 1 {
+		t.Fatalf("%d connection entities for one session, want 1", len(sessions))
+	}
+	h, ok := sessions[0].Hash, true
 	ent, ok := local.Store().Get(h)
 	if !ok {
 		return types.ConnectionData{}, false
@@ -333,24 +339,24 @@ func TestConnectionStateTransitions(t *testing.T) {
 	// The status entity references it (§3.13 `connection` path ref).
 	sd := waitLivenessStatus(t, client, server, types.PeerStatusConnected)
 	remoteHash, _ := types.ComputePeerIdentityHashFromPeerID(server.PeerID())
-	if want := types.ConnectionPath(string(client.PeerID()), remoteHash); sd.Connection != want {
-		t.Fatalf("status connection ref = %q, want %q", sd.Connection, want)
+	// §3.13: keyed by session — the ref names the peer's prefix plus one
+	// session segment, and resolves to the record above.
+	prefix := types.ConnectionPeerPrefix(string(client.PeerID()), remoteHash)
+	if !strings.HasPrefix(sd.Connection, prefix) || len(sd.Connection) == len(prefix) || strings.Contains(sd.Connection[len(prefix):], "/") {
+		t.Fatalf("status connection ref = %q, want %s{session}", sd.Connection, prefix)
+	}
+	if !client.LocationIndex().Has(sd.Connection) {
+		t.Fatalf("status connection ref %q does not resolve", sd.Connection)
 	}
 
-	// Failure demotion → closed, attachment record preserved.
+	// Failure demotion → the record is unbound: it lives as long as its
+	// session, and no closed entry is kept (B C-2).
 	server.Close()
 	if _, err := client.remoteExecute(ctx, remoteTreeURI, "get", getReq, getResource); err == nil {
 		t.Fatalf("expected transport error dispatching over dropped server")
 	}
-	closed, ok := connectionStateOf(t, client, server)
-	if !ok {
-		t.Fatalf("connection entity vanished on close")
-	}
-	if closed.Status != types.ConnectionStatusClosed {
-		t.Fatalf("connection status after failure = %q, want %q", closed.Status, types.ConnectionStatusClosed)
-	}
-	if closed.Transport != cd.Transport || closed.Address != cd.Address || closed.EstablishedAt != cd.EstablishedAt {
-		t.Fatalf("closed transition lost the attachment record:\n active %+v\n closed %+v", cd, closed)
+	if _, ok := connectionStateOf(t, client, server); ok {
+		t.Fatalf("a closed session's system/connection entity is still bound (B C-2)")
 	}
 }
 

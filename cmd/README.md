@@ -33,6 +33,12 @@ go run ./cmd/peer-manager list
 go run ./cmd/peer-manager stop --all
 ```
 
+Go peers run the encrypted session by default. Rust and Python peers do not have
+it yet and cannot talk to an encrypted peer; to pair a Go peer with one, start it
+with `--temporary-plaintext` (and validate plaintext peers with `validate-peer
+-temporary-plaintext`). The flag is temporary, until Rust and Python build the
+session.
+
 ## Conformance & interop validation
 
 | Tool | Purpose |

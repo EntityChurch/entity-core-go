@@ -153,11 +153,17 @@ See `.claude/skills/validate-peers/SKILL.md` for category list, output format, a
 
 ### 3. Multi-peer convergence
 
-Start a Go peer alongside the target and run cross-peer tests:
+Start a Go peer alongside the target and run cross-peer tests. Go runs the
+encrypted session by default; Rust and Python have not built it yet, and an
+encrypted peer cannot talk to a plaintext one — so against either of them, start
+the Go peer with `--temporary-plaintext` and run the validator with
+`-temporary-plaintext` (temporary, until Rust and Python run the session).
+`session_layer` then reports the session as not measured, which is the accurate
+result for a plaintext peer. The scripts below choose the mode for you.
 
 ```bash
-# Start a managed Go peer
-go run ./cmd/peer-manager start --name test-go --type go --debug
+# Start a managed Go peer (plaintext, to talk to the Python peer)
+go run ./cmd/peer-manager start --name test-go --type go --debug --temporary-plaintext
 
 # Option A: start a managed Python peer too
 go run ./cmd/peer-manager start --name test-py --type python --debug
@@ -170,7 +176,7 @@ ADDRS=$(go run ./cmd/peer-manager addrs "test-go,test-py")
 # or: ADDRS="127.0.0.1:9001,$(go run ./cmd/peer-manager addr test-go)"
 
 # Run convergence
-go run ./cmd/validate-peer -peers "$ADDRS" -identity framework-admin -timeout 120s
+go run ./cmd/validate-peer -peers "$ADDRS" -identity framework-admin -timeout 120s -temporary-plaintext
 ```
 
 Or use the script for fully managed runs:
@@ -238,7 +244,7 @@ go run ./cmd/peer-manager start --name test-py --type python --debug
 **Go peers need to be rebuilt:**
 ```bash
 go run ./cmd/peer-manager stop test-go
-go run ./cmd/peer-manager start --name test-go --type go --debug
+go run ./cmd/peer-manager start --name test-go --type go --debug --temporary-plaintext   # plaintext beside python
 ```
 
 **For fast iteration, use KEEP=1 and re-run just the validator:**
@@ -248,7 +254,7 @@ KEEP=1 TYPES=go,python ./scripts/test-cross-peer.sh
 
 # Fix code, then re-test without restarting:
 ADDRS=$(go run ./cmd/peer-manager addrs "cross-go,cross-python")
-go run ./cmd/validate-peer -peers "$ADDRS" -identity framework-admin -timeout 60s
+go run ./cmd/validate-peer -peers "$ADDRS" -identity framework-admin -timeout 60s -temporary-plaintext
 
 # If you need to restart one peer to pick up changes:
 go run ./cmd/peer-manager stop cross-python

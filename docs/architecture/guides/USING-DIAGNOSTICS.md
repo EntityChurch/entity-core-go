@@ -237,10 +237,13 @@ The pattern of failure was: speculation → memo → cross-team code review → 
 
 ### Before you write a memo, run the scenario
 
-Cross-impl peers (Go, Rust, Python) all start through the same harness:
+Cross-impl peers (Go, Rust, Python) all start through the same harness. Go runs
+the encrypted session by default and Rust and Python have not built it yet, so a
+Go peer meeting them runs `--temporary-plaintext`, and `validate-peer` against
+them runs `-temporary-plaintext` (temporary, until they run the session):
 
 ```bash
-go run ./cmd/peer-manager start --name dg48  --type go     --key-type ed448 --debug
+go run ./cmd/peer-manager start --name dg48  --type go     --key-type ed448 --debug --temporary-plaintext
 go run ./cmd/peer-manager start --name drs48 --type rust   --key-type ed448 --debug
 go run ./cmd/peer-manager start --name dpy48 --type python --key-type ed448 --debug
 go run ./cmd/peer-manager list

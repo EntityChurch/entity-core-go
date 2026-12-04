@@ -620,8 +620,8 @@ func (s *ValidationSuite) Run(ctx context.Context) (*Report, error) {
 	// disjoint reject = 400 unsupported_key_type). This is the v7.69
 	// landing gate that closes the M3 seam.
 	runCat(catNegotiation, func() []CheckResult { return runNegotiation(ctx, client) })
-	// Core post-0.8.3.25 S-1/S-2/S-6/S-12: the encrypted session, driven
-	// only against a peer started with --session (validate-peer -session).
+	// Core post-0.8.3.25 S-1/S-2/S-6/S-12: the encrypted session. A
+	// -temporary-plaintext run reports it not measured (a SKIP).
 	runCat(catSessionLayer, func() []CheckResult { return runSessionLayer(ctx, client) })
 
 	// Category 33: V7 v7.71 §A4-AUTHZ authorization-denial status+code matrix.

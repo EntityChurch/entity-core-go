@@ -87,6 +87,8 @@ fi
 
 BIN="$_NATTYPE_BIN"
 PUNCH="$BIN/signaling-punch"
+PT=()
+if [ -n "$CROSSIMPL" ]; then PT=(-temporary-plaintext); fi
 PEER="$BIN/entity-peer"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nat-type-run.XXXXXX")"
 R1_PID=""; R2_PID=""
@@ -142,10 +144,13 @@ nat_symmetric() {
 }
 
 # ---- stage 3: the two reflectors on the bridge -------------------------------
-"$PEER" -addr "$R1_ADDR" -signaling-node -open-access -storage memory \
+# go's reflectors and driver run the encrypted session by default. The rust
+# driver has no session yet, so with --crossimpl every go piece runs
+# -temporary-plaintext (a session peer cannot talk to a plaintext one).
+"$PEER" -addr "$R1_ADDR" -signaling-node -open-access -storage memory "${PT[@]}" \
 	-ready-file "$WORK/r1.ready" >"$WORK/r1.log" 2>&1 &
 R1_PID=$!
-"$PEER" -addr "$R2_ADDR" -signaling-node -open-access -storage memory \
+"$PEER" -addr "$R2_ADDR" -signaling-node -open-access -storage memory "${PT[@]}" \
 	-ready-file "$WORK/r2.ready" >"$WORK/r2.log" 2>&1 &
 R2_PID=$!
 for _ in $(seq 1 60); do
@@ -159,7 +164,9 @@ echo "reflectors ready: R1=$R1_ADDR R2=$R2_ADDR"
 
 # probe_nat <driver> <port> <reflectors-csv>  -> JSON on stdout, exit code preserved
 probe_nat() {
-	ip netns exec probe "$1" --nat-type \
+	local pt=()
+	if [ "$1" = "$PUNCH" ]; then pt=("${PT[@]}"); fi
+	ip netns exec probe "$1" "${pt[@]}" --nat-type \
 		--local-addr "$PRIV:$2" --reflectors "$3" --timeout 20
 }
 

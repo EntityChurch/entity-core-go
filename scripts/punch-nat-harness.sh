@@ -103,6 +103,8 @@ fi
 
 BIN="$_PUNCH_BIN"
 PUNCH="$BIN/signaling-punch"
+PT=()
+if [ -n "$CROSSIMPL" ] || [ -n "$RUST_REFLECTOR" ]; then PT=(-temporary-plaintext); fi
 PEER="$BIN/entity-peer"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/punch-nat-run.XXXXXX")"
 NODE_PID=""
@@ -162,7 +164,10 @@ make_peer peerA 10.0.0.1 10.1.0.2
 make_peer peerB 10.0.0.2 10.2.0.2
 
 # ---- stage 3: the node (lobby + reflector) on the bridge --------------------
-"$PEER" -addr 10.0.0.254:$NODE_PORT -signaling-node -open-access -storage memory \
+# go's node and driver run the encrypted session by default. A rust driver or
+# rust reflector has no session yet, so in those modes every go piece runs
+# -temporary-plaintext (a session peer cannot talk to a plaintext one).
+"$PEER" -addr 10.0.0.254:$NODE_PORT -signaling-node -open-access -storage memory "${PT[@]}" \
 	-ready-file "$WORK/node.ready" >"$WORK/node.log" 2>&1 &
 NODE_PID=$!
 for _ in $(seq 1 50); do [ -s "$WORK/node.ready" ] && break; sleep 0.1; done
@@ -199,7 +204,7 @@ mapping_args() {
 
 run_punch() {
 	local ns="$1" role="$2" priv="$3" pub="$4" port="$5"; shift 5
-	ip netns exec "$ns" "$PUNCH" \
+	ip netns exec "$ns" "$PUNCH" "${PT[@]}" \
 		--node 10.0.0.254:$NODE_PORT --role "$role" --mode lobby --input "$INPUT" \
 		--local-addr "$priv:$port" $(mapping_args "$pub" "$port") --timeout 25 "$@"
 }

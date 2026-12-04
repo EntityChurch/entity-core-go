@@ -540,9 +540,16 @@ type InboxRelayEntry struct {
 // per §3.5); secondary holders may serve too. A resolver MUST verify the
 // signature against the resolved peer_id and reject (fail-closed) on
 // mismatch — the forged-redirection defense.
+//
+// Inbox and CarriedHorizonMs (RELAY v1.6, §3.5): the inbox path a terminal
+// relay delivers a carried request to, and the furthest ahead a carried
+// request's expires_at may lie. Absent inbox = this peer accepts no relayed
+// requests; the horizon is present whenever the inbox is.
 type InboxRelayData struct {
-	Relays    []InboxRelayEntry `cbor:"relays"`
-	ExpiresAt uint64            `cbor:"expires_at,omitempty"`
+	Relays           []InboxRelayEntry `cbor:"relays"`
+	ExpiresAt        uint64            `cbor:"expires_at,omitempty"`
+	Inbox            string            `cbor:"inbox,omitempty"`
+	CarriedHorizonMs *uint64           `cbor:"carried_horizon_ms,omitempty"`
 }
 
 func (d InboxRelayData) ToEntity() (entity.Entity, error) {

@@ -154,6 +154,23 @@ type OutboundDispatcher interface {
 	DeliverInner(ctx context.Context, destinationPeerID string, inner entity.Entity) (*handler.Response, error)
 }
 
+// CarriedDeliverer is the RELAY v1.6 terminal hop (§3.1.1): the relay authors
+// a system/inbox:receive at the destination's declared inbox path, carrying
+// the inner envelope's bytes unaltered as its content, under the capability
+// the destination granted it. The destination executes the inner request by
+// carried admission (EXTENSION-INBOX §3.2a). A dispatcher without it can only
+// deliver the inner raw, which a session refuses (§4.2a).
+type CarriedDeliverer interface {
+	DeliverCarried(ctx context.Context, destinationPeerID, inboxPath string, inner entity.Entity) (*handler.Response, error)
+}
+
+// currentResolver is the §3.5 declaration resolver, read under the lock.
+func (h *Handler) currentResolver() InboxRelayResolver {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.resolver
+}
+
 // noopDispatcher returns ErrDestinationUnreachable for every outbound
 // attempt. It's the default when SetDispatcher hasn't been called — this
 // is the conservative posture (no silent forwarding) and naturally
@@ -634,11 +651,24 @@ func (h *Handler) handleForward(ctx context.Context, req *handler.Request) (*han
 	isTerminal := next == rd.Destination
 
 	if isTerminal {
-		// §3.1.1 terminal: unwrap and dispatch the bare inner envelope to
-		// the destination. The destination needs no RELAY extension
-		// installed to receive — the inner envelope is what would have
-		// arrived on a direct connection (byte-identical per §9).
-		_, err := dispatcher.DeliverInner(ctx, rd.Destination, innerEnt)
+		// §3.1.1 terminal (v1.6): when the destination declares an inbox for
+		// relayed requests, author an inbox:receive there carrying the inner
+		// envelope. Without a declared inbox, deliver the inner raw — the
+		// pre-session exchange, which works only while the link to the
+		// destination is not a session (a session refuses a frame its peer
+		// did not author, 401 not_session_author). go keeps it for siblings
+		// that have not built the session.
+		var err error
+		cd, isCarried := dispatcher.(CarriedDeliverer)
+		if decl, ok := h.currentResolver().Resolve(rd.Destination); ok && decl.Inbox != "" && isCarried {
+			var resp *handler.Response
+			resp, err = cd.DeliverCarried(ctx, rd.Destination, decl.Inbox, innerEnt)
+			if err == nil && resp != nil && resp.Status >= 400 {
+				return resp, nil
+			}
+		} else {
+			_, err = dispatcher.DeliverInner(ctx, rd.Destination, innerEnt)
+		}
 		if err == nil {
 			return handler.NewResponse(200, types.TypeRelayForwardResult,
 				types.ForwardResultData{

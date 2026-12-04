@@ -2,16 +2,19 @@ package capability
 
 import (
 	"encoding/hex"
+	"errors"
 	"testing"
 
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
 // TestParentLinkAndEntryLiveness pins core post-0.8.3.25 rev 14 S-15 rule 3's
-// reader (K-38): a parent that is live passes; expired → capability_expired;
-// revoked → capability_revoked; unresolvable → capability_revoked. A policy
+// reader: a parent that is live passes; expired → ErrCapabilityExpired;
+// revoked or unresolvable → ErrCapabilityRevoked. (On the wire a handler
+// grant's failed parent is 403 permission_denied, §6.8; keystone F99.) A policy
 // entry is live only while its expires_at has not passed and its parent link
 // holds; an entry with neither field (the peer's own) is always live.
 func TestParentLinkAndEntryLiveness(t *testing.T) {
@@ -44,13 +47,13 @@ func TestParentLinkAndEntryLiveness(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		h    hash.Hash
-		code string
+		want error
 	}{
-		"expired": {expired, "capability_expired"}, "revoked": {revoked, "capability_revoked"}, "unresolvable": {missing, "capability_revoked"},
+		"expired": {expired, ecerrors.ErrCapabilityExpired}, "revoked": {revoked, ecerrors.ErrCapabilityRevoked}, "unresolvable": {missing, ecerrors.ErrCapabilityRevoked},
 	} {
 		err := CheckParentLink(tc.h, cs, li)
-		if err == nil || ParentLinkWireCode(err) != tc.code {
-			t.Errorf("%s parent: %v, want %s", name, err, tc.code)
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s parent: %v, want %v", name, err, tc.want)
 		}
 	}
 

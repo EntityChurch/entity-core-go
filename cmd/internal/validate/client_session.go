@@ -17,9 +17,9 @@ import (
 
 // SessionMode makes every PeerClient run the encrypted session (core
 // post-0.8.3.25 S-1) and the session-proof connect exchange (S-2) — the
-// validator's side of a peer started with --session. validate-peer -session
-// sets it. A plaintext peer cannot be validated in this mode, nor a session
-// peer without it.
+// validator's side of a go peer's default. UseSession sets it unless a tool
+// was run -temporary-plaintext. A plaintext peer cannot be validated in this
+// mode, nor a session peer without it.
 var SessionMode bool
 
 // performSessionHandshake is PerformHandshake on a session: the responder's
@@ -162,10 +162,22 @@ func sessionAuthenticateAs(ctx context.Context, addr string, kp crypto.Keypair) 
 	return status, code, true
 }
 
+// TemporaryPlaintextUsage is the help text every go tool that dials a peer
+// gives its -temporary-plaintext flag.
+const TemporaryPlaintextUsage = "TEMPORARY, removed once entity-core-rust and entity-core-py run the session: dial plaintext instead of the encrypted session, to reach a peer that has not built it (or a go peer started --temporary-plaintext). Encrypted is the default."
+
+// UseSession sets the run's transport: the encrypted session unless
+// plaintext. Every go tool that dials a peer calls it once, after parsing its
+// flags, so all of them share validate-peer's default (operator, 2026-10-13).
+func UseSession(plaintext bool) {
+	if !plaintext {
+		EnableSessionDefaults()
+	}
+}
+
 // EnableSessionDefaults stamps S-5's audience onto every
 // authored EXECUTE the validator builds, by hand or through a helper — what a
-// session peer requires of every signed request. validate-peer -session calls
-// it.
+// session peer requires of every signed request. UseSession calls it.
 func EnableSessionDefaults() {
 	SessionMode = true
 	types.ExecuteDefaults = func(d *types.ExecuteData) {
@@ -179,4 +191,3 @@ func EnableSessionDefaults() {
 		}
 	}
 }
-

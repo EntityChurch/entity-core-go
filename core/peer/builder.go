@@ -72,8 +72,9 @@ type Option func(*config)
 // WithSession runs every TCP and WebSocket connection, in both directions,
 // over an encrypted session (core post-0.8.3.25 S-1, S-2, S-12): a hybrid
 // Noise handshake, then the §1.6 frame stream inside transport messages, then
-// the session-proof connect exchange. Off by default until the cohort builds
-// it: a session peer and a plaintext peer cannot talk to each other.
+// the session-proof connect exchange. The library leaves it to the embedder;
+// go's CLIs turn it on by default (2026-10-13) and off only under
+// --temporary-plaintext. A session peer and a plaintext peer cannot talk.
 func WithSession(on bool) Option {
 	return func(c *config) { c.session = on }
 }

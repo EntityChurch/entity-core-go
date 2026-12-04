@@ -33,11 +33,7 @@ func (d *Dispatcher) DispatchEnvelope(ctx context.Context, env entity.Envelope, 
 
 	switch root.Type {
 	case types.TypeExecute:
-		resp, err := d.handleExecute(ctx, env, connState)
-		if err == nil && connState != nil && connState.SessionBinding != nil {
-			resp = nameTheRequest(resp, root.ContentHash)
-		}
-		return resp, err
+		return d.handleExecute(ctx, env, connState)
 	case types.TypeExecuteResponse:
 		// Responses are correlated by the caller, not dispatched.
 		return entity.Envelope{}, fmt.Errorf("unexpected execute response in dispatch")
@@ -117,9 +113,9 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 
 	// Core post-0.8.3.25 S-12: a session carries only frames its
 	// authenticated peer authored. After the address gate and before any
-	// signature: an EXECUTE whose author is another peer, or one with no
-	// author whose target is not system/protocol/connect, is 401
-	// not_session_author. A relay writing a stranger's envelope onto its own
+	// signature: an EXECUTE whose author is another peer is 401
+	// not_session_author; one with no author whose target is not
+	// system/protocol/connect is 401 authentication_failed (B C-14). A relay writing a stranger's envelope onto its own
 	// session is exactly the first case.
 	// Core post-0.8.3.25 S-5 (rev 13): an authored EXECUTE on a session that
 	// does not name this peer as its audience is 400 invalid_request, ahead
@@ -133,9 +129,14 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	}
 
 	if connState != nil && connState.SessionBinding != nil {
+		// Core post-0.8.3.25 B C-14 (ruled): an unauthored non-connect
+		// EXECUTE fails §5.2's signature step — there is no author to verify —
+		// so it is 401 authentication_failed (§6.5), not not_session_author.
+		// The other-author row below keeps not_session_author until the
+		// replay proposal retires it.
 		if execData.Author.IsZero() && !isConnect {
-			return d.makeErrorResponse(execData.RequestID, 401, "not_session_author",
-				"an EXECUTE with no author on a session must target system/protocol/connect (S-12)")
+			return d.makeErrorResponse(execData.RequestID, 401, "authentication_failed",
+				"an EXECUTE with no author on a session must target system/protocol/connect: there is no author for §5.2's signature step (B C-14)")
 		}
 		if !execData.Author.IsZero() && connState.Completed && execData.Author != connState.RemoteIdentityHash {
 			return d.makeErrorResponse(execData.RequestID, 401, "not_session_author",
@@ -436,10 +437,12 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// permission_denied for EVERY handler — language-native or entity-native —
 	// never the caller's capability_denied. The old "compiled handler with no
 	// seeded grant falls through and dispatches" carve-out is gone: §6.9 seeds a
-	// grant for every handler at init (createHandlerGrants / SeedHandlersFromRegistry),
-	// so a missing grant is a real refusal, not a bootstrap gap.
+	// grant for every handler that declares a scope (createHandlerGrants /
+	// SeedHandlersFromRegistry), so a missing grant is a real refusal. The one
+	// absence that is not: a compiled handler that declares no scope receives
+	// no grant (B-2, grantAbsenceDeclared).
 	handlerGrant, gErr := d.loadValidatedGrant(pattern)
-	if gErr != nil {
+	if gErr != nil && !grantAbsenceDeclared(gErr, res) {
 		status, code := gErr.status, gErr.code
 		if code == "missing" || code == "missing_entity" {
 			status, code = 403, "permission_denied"
@@ -578,6 +581,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	}
 	hctx.Execute = d.makeLocalExecute(ctx, hctx)
 	hctx.GoAsync = d.submitAsync
+	hctx.AdmitCarried = d.AdmitCarried
 
 	req := &handler.Request{
 		Path:      handlerPath,
@@ -788,6 +792,7 @@ func (d *Dispatcher) dispatchToHandler(ctx context.Context, handlerPath string, 
 	}
 	hctx.Execute = d.makeLocalExecute(ctx, hctx)
 	hctx.GoAsync = d.submitAsync
+	hctx.AdmitCarried = d.AdmitCarried
 
 	req := &handler.Request{
 		Path:      handlerPath,
@@ -825,6 +830,18 @@ type grantLoadError struct {
 	message string
 }
 
+// grantAbsenceDeclared reports whether a grant-load failure is the one absence
+// core post-0.8.3.25 B-2 makes normal: a peer's own compiled handler that
+// declares no scope receives no grant. Only "nothing bound" qualifies — a
+// bound grant that fails validation, or whose entity is gone, still refuses
+// (§6.8). A registered (entity-native) handler always has a grant: its
+// parent is how revoking the registering token reaches it (S-15 rule 3).
+// The caller proceeds with no HandlerGrant, so the serve bound admits
+// nothing (capability.ServeBound) and sub-dispatch is refused.
+func grantAbsenceDeclared(gErr *grantLoadError, res resolution) bool {
+	return gErr.code == "missing" && res.handlerData.ExpressionPath == "" && handler.DeclaresNoScope(res.compiled)
+}
+
 // loadValidatedGrant reads the handler grant entity at
 // system/capability/grants/{pattern} and verifies it per V7 §6.2 / §6.8 +
 // spec-gap-handler-grant-authority §S2. Returns the validated grant entity,
@@ -858,14 +875,15 @@ func (d *Dispatcher) loadValidatedGrant(pattern string) (entity.Entity, *grantLo
 	}
 	if err := capability.VerifyHandlerGrant(grantEnt, types.LocalSignaturePath(grantEnt.ContentHash),
 		d.LocalIdentityHash, d.Store, d.LocationIndex); err != nil {
-		// S-15 rule 3 (rev 14, K-38): the grant's parent — the token it was
-		// minted under at a caller's request — is revoked, expired or not yet
-		// valid. The caller's remedy is the token's, so the code is too.
+		// The grant's parent — the token it was minted under at a caller's
+		// request — is revoked, expired or not yet valid. That is the handler's
+		// own grant failing, so §6.8's code, not the parent's (0.8.3.26;
+		// keystone F99, arch revision 15 ruling 2).
 		var pl *capability.ErrParentLink
 		if errors.As(err, &pl) {
 			d.debugf("grant parent link failed pattern=%s: %v", pattern, err)
 			return entity.Entity{}, &grantLoadError{
-				code:    capability.ParentLinkWireCode(err),
+				code:    "permission_denied",
 				status:  403,
 				message: "handler grant's parent: " + err.Error(),
 			}
@@ -893,8 +911,9 @@ func (d *Dispatcher) loadValidatedGrant(pattern string) (entity.Entity, *grantLo
 // dispatch-resolvable shape.
 func SeedHandlersFromRegistry(cs store.ContentStore, li store.LocationIndex, reg *handler.Registry) error {
 	// Core post-0.8.3.25 rev 14 S-15: no default self-grant. A seeded handler
-	// gets the InternalScope its manifest declares, else an empty grant — the
-	// same rule core/peer's createHandlerGrants applies to production grants.
+	// gets the InternalScope its manifest declares, and one that declares none
+	// gets no grant (B-2) — the same rule core/peer's createHandlerGrants
+	// applies to production grants.
 	for pattern := range reg.Handlers() {
 		impl, _ := reg.Lookup(pattern)
 		hd := types.HandlerData{Interface: "system/handler/" + pattern, ConstraintKeys: handler.DeclaredConstraintKeys(impl)}
@@ -921,10 +940,11 @@ func SeedHandlersFromRegistry(cs store.ContentStore, li store.LocationIndex, reg
 		if _, exists := li.Get(grantPath); exists {
 			continue
 		}
-		scope := []types.GrantEntry{}
-		if mp, ok := impl.(handler.ManifestProvider); ok && mp.Manifest().InternalScope != nil {
-			scope = mp.Manifest().InternalScope
+		// B-2: a handler that declares no scope receives no grant.
+		if handler.DeclaresNoScope(impl) {
+			continue
 		}
+		scope := impl.(handler.ManifestProvider).Manifest().InternalScope
 		grantData := types.CapabilityTokenData{
 			Grants:  scope,
 			Granter: types.SingleSigGranter(hash.Hash{}),
@@ -1078,21 +1098,4 @@ func absoluteURIPathInvalid(uri string) bool {
 		return false
 	}
 	return store.ValidateAbsolutePath(p) != nil
-}
-
-// nameTheRequest sets an EXECUTE_RESPONSE's `request` to the content hash of
-// the EXECUTE it answers (core post-0.8.3.25 S-5): on a session the caller
-// matches by it. A response is unsigned — the session authenticates it — so
-// re-authoring its root is safe.
-func nameTheRequest(resp entity.Envelope, request hash.Hash) entity.Envelope {
-	rd, err := types.ExecuteResponseDataFromEntity(resp.Root)
-	if err != nil || !rd.Request.IsZero() {
-		return resp
-	}
-	rd.Request = request
-	root, err := rd.ToEntity()
-	if err != nil {
-		return resp
-	}
-	return entity.NewEnvelope(root, resp.Included)
 }

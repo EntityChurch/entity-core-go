@@ -39,7 +39,8 @@ func runEntityNative(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("multiple_operations", "PROPOSAL §2 (E1)")
 	r.Declare("hot_swap_expression", "PROPOSAL §1, §5")
 	r.Declare("dispatch_with_deliver_to", "V7 §6.6, PROPOSAL-DISPATCH-CONTRACT-SCOPE A.2")
-	r.Declare("empty_handler_grant_dispatches", "V7 §6.1/§6.8 CAP-1 (0.8.1) — a present, §6.8-valid handler grant with grants:[] dispatches (200), the deleted \"and non-empty\" clause")
+	r.Declare("empty_handler_grant_dispatches", "V7 §6.1/§6.8 CAP-1 (0.8.1) — a pure handler registered with an empty scope dispatches (200) and evaluates, the deleted \"and non-empty\" clause")
+	r.Declare("no_scope_handler_admits_nothing", "V7 §6.2 No default grant [MUST] / §6.8 serve bound, as amended by core post-0.8.3.25 B-2/B-6 (ruled 2026-10-13) — a handler registered declaring no scope (no internal_scope, requested_scope or max_scope) and directed at a path its caller can read is refused in evaluation (200 + compute/error{permission_denied}): its absence of scope admits nothing")
 
 	peerID := string(client.RemotePeerID())
 	root := "app/validate/entity-native"
@@ -517,7 +518,75 @@ func runEntityNative(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck("pure handler with a present, empty (grants:[]) grant dispatched 200 and evaluated — CAP-1 (§6.1 present-and-§6.8-valid; \"non-empty\" deleted)")
 	})
 
+	// B-6 (core post-0.8.3.25 B, ruled 2026-10-13): the check that stands for
+	// "no default grant". The handler declares no scope at all, and the path
+	// it reads is one the CALLER can read (positive control below), so only
+	// the handler's own absent scope can refuse it. Neutral between "no
+	// grant" and "an empty grant" (B-2): both must admit nothing.
+	r.Run("no_scope_handler_admits_nothing", func() CheckOutcome {
+		if out, ok := r.Require("dispatch_basic"); !ok {
+			return out
+		}
+		slot := root + "/noscope"
+		exprPath := slot + "/expr"
+		target := slot + "/data/value"
+		valEnt, _ := types.ComputeLiteralData{Value: uint64(5)}.ToEntity()
+		if _, err := client.TreePut(ctx, target, valEnt); err != nil {
+			return FailCheck("put target: " + err.Error())
+		}
+		if _, _, err := client.TreeGet(ctx, target); err != nil {
+			return FailCheck("positive control: the caller cannot read the target itself, so a refusal would prove nothing: " + err.Error())
+		}
+		lookup, _ := types.ComputeLookupTreeData{Path: fmt.Sprintf("/%s/%s", peerID, target)}.ToEntity()
+		if _, err := client.TreePut(ctx, exprPath, lookup); err != nil {
+			return FailCheck("put expression: " + err.Error())
+		}
+		if err := registerHandlerNoScope(ctx, client, peerID, slot, exprPath); err != nil {
+			return FailCheck("register a handler declaring no scope: " + err.Error())
+		}
+		defer func() { _ = unregisterHandler(ctx, client, peerID, slot) }()
+		respData, err := executeRaw(ctx, client, peerID, slot, "compute", nil)
+		if err != nil {
+			return FailCheck("dispatch: " + err.Error())
+		}
+		if err := assertInEvalPermissionDenied(respData); err != nil {
+			return FailCheck("a handler declaring no scope, directed at a path its caller can read: " + err.Error())
+		}
+		return PassCheck("the caller reads the path; the no-scope handler directed at it is refused in evaluation — absence admits nothing")
+	})
+
 	return r.Results()
+}
+
+// registerHandlerNoScope registers an entity-native handler that declares no
+// scope at all: no internal_scope, no requested_scope, no max_scope (B-6).
+func registerHandlerNoScope(ctx context.Context, client *PeerClient, peerID, pattern, expressionPath string) error {
+	_ = unregisterHandler(ctx, client, peerID, pattern)
+	req := types.RegisterRequestData{Manifest: types.HandlerManifestData{
+		Pattern: pattern,
+		Name:    pattern,
+		Operations: map[string]types.HandlerOperationSpec{
+			"compute": {InputType: "primitive/any", OutputType: "primitive/any"},
+		},
+		ExpressionPath: expressionPath,
+	}}
+	reqEnt, err := req.ToEntity()
+	if err != nil {
+		return fmt.Errorf("build register-request entity: %w", err)
+	}
+	env, _, err := client.SendExecute(ctx, fmt.Sprintf("entity://%s/system/handler", peerID), "register", reqEnt,
+		&types.ResourceTarget{Targets: []string{"system/handler/" + pattern}})
+	if err != nil {
+		return fmt.Errorf("dispatch system/handler:register: %w", err)
+	}
+	st, code, _, err := extractStatusAndCode(env)
+	if err != nil {
+		return fmt.Errorf("decode register response: %w", err)
+	}
+	if st != 200 {
+		return fmt.Errorf("register returned %d/%q", st, code)
+	}
+	return nil
 }
 
 // registerHandlerEmptyScope registers an entity-native handler with an explicitly

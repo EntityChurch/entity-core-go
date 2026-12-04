@@ -43,6 +43,23 @@ trap cleanup EXIT
 # Stop any leftover peers from previous runs.
 go run ./cmd/peer-manager stop --all 2>/dev/null || true
 
+# go runs the encrypted session by default; rust and py have not built it,
+# and a session peer cannot talk to a plaintext one. So if any peer is rust or
+# python, every go peer and the validator run --temporary-plaintext; an all-go
+# run stays encrypted. Against plaintext peers session_layer reports SKIP —
+# the session is core and was not measured; that is the honest result.
+# The flag goes when rust and py build the session.
+PT_PEER=()
+PT_VALIDATE=()
+ALL_TYPES="$TYPE"
+[ -n "${TYPES:-}" ] && ALL_TYPES="${TYPES//,/ }"
+for ptype in $ALL_TYPES; do
+    if [ "$ptype" != "go" ]; then
+        PT_PEER=(--temporary-plaintext)
+        PT_VALIDATE=(-temporary-plaintext)
+    fi
+done
+
 PEER_NAMES=()
 
 if [ -n "${TYPES:-}" ]; then
@@ -53,7 +70,9 @@ if [ -n "${TYPES:-}" ]; then
         idx=$((idx + 1))
         name="cross-${ptype}-${idx}"
         echo "Starting $ptype peer '$name'..."
-        go run ./cmd/peer-manager start --name "$name" --type "$ptype" --debug 2>&1 | sed 's/^/  /'
+        pt=()
+        if [ "$ptype" = "go" ]; then pt=("${PT_PEER[@]}"); fi
+        go run ./cmd/peer-manager start --name "$name" --type "$ptype" --debug "${pt[@]}" 2>&1 | sed 's/^/  /'
         PEER_NAMES+=("$name")
     done
 else
@@ -77,7 +96,7 @@ echo "Running convergence tests against: $ADDRS"
 echo "============================================"
 echo ""
 
-go run ./cmd/validate-peer -peers "$ADDRS" -identity framework-admin -timeout "$TIMEOUT"
+go run ./cmd/validate-peer -peers "$ADDRS" -identity framework-admin -timeout "$TIMEOUT" "${PT_VALIDATE[@]}"
 
 echo ""
 echo "Done."

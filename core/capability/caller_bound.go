@@ -54,8 +54,13 @@ type CallerBound struct {
 	Parent    hash.Hash
 }
 
-// BoundFromCaller reads S-15 rules 2 and 3 off the caller's presented
-// capability.
+// BoundFromCaller reads rules 2 and 3 of 0.8.3.26 §6.2 *Mints at a caller's
+// request* off the caller's presented capability. A presented capability whose
+// expires_at is not later than now would give the mint an empty interval: that
+// is refused with ErrCapabilityExpired (403 capability_expired), so a peer
+// never stores a grant that is already empty (arch revision 15 ruling 5). It
+// can happen to a token dispatch admitted, because dispatch allows the skew S
+// past expires_at and a mint does not.
 func BoundFromCaller(caller entity.Entity) (CallerBound, error) {
 	cd, err := types.CapabilityTokenDataFromEntity(caller)
 	if err != nil {
@@ -64,6 +69,9 @@ func BoundFromCaller(caller entity.Entity) (CallerBound, error) {
 	var exp *uint64
 	if cd.ExpiresAt != nil {
 		e := *cd.ExpiresAt
+		if now := FreshnessNow(); e <= now {
+			return CallerBound{}, fmt.Errorf("%w: the presented capability expires at %d, not later than the mint at %d", ecerrors.ErrCapabilityExpired, e, now)
+		}
 		exp = &e
 	}
 	return CallerBound{ExpiresAt: exp, Parent: caller.ContentHash}, nil
@@ -111,18 +119,6 @@ func CheckParentLink(parent hash.Hash, cs store.ContentStore, li store.LocationI
 	return nil
 }
 
-// ParentLinkWireCode maps a CheckParentLink failure to its wire code (K-38).
-func ParentLinkWireCode(err error) string {
-	switch {
-	case errors.Is(err, ecerrors.ErrCapabilityExpired):
-		return "capability_expired"
-	case errors.Is(err, ecerrors.ErrCapabilityNotYetValid):
-		return "capability_not_yet_valid"
-	default:
-		return "capability_revoked"
-	}
-}
-
 // PersistCallerChain makes S-15 rule 3's reader answerable after the request
 // that minted (S-10): the caller's presented capability and every ancestor
 // link, resolved through the request's view, are stored durably. A link the
@@ -152,15 +148,11 @@ func PersistCallerChain(caller entity.Entity, view, durable store.ContentStore) 
 	return nil
 }
 
-// PolicyEntryLive is S-15's reader for a policy entry (rev 14, `configure`
-// bullet): an entry whose expires_at has passed (S-8, on this peer's clock and
-// skew) or whose parent link fails (rule 3) is read as no entry. An entry the
-// peer wrote itself carries neither field and is always live.
-//
-// "No entry" falls through to the next form and then to `default`, as landed
-// CAP-3 reads absence. keystone F98 asks arch to make a failed entry match and
-// grant nothing instead (a restricting entry that lapses widens); held as the
-// text says until arch rules.
+// PolicyEntryLive reports whether a policy entry grants anything (0.8.3.26
+// §6.2 `configure`): not when its expires_at has passed (§5.5, on this peer's
+// clock and skew) or its parent link fails. An entry the peer wrote itself
+// carries neither field and is always live. A dead entry is not absent: see
+// DeadPolicyEntry.
 func PolicyEntryLive(e types.CapabilityPolicyEntryData, cs store.ContentStore, li store.LocationIndex) bool {
 	if e.ExpiresAt != nil && ValidityAt(0, e.ExpiresAt, FreshnessNow(), Skew()) != Valid {
 		return false
@@ -169,6 +161,21 @@ func PolicyEntryLive(e types.CapabilityPolicyEntryData, cs store.ContentStore, l
 		return false
 	}
 	return true
+}
+
+// DeadPolicyEntry is what a dead entry resolves to: it keeps its restrictions
+// and loses its allowances (core post-0.8.3.25 B C-9, DRAFT 2, ruled). It still
+// matches, so it suppresses the fallback to `default` (0.8.3.26 §6.2
+// `configure`; keystone F98), and its ttl_ms still sets the lifetime of what is
+// minted under it. Its grants contribute nothing, and its expires_at no longer
+// caps that mint: it bounded what the entry granted, and the entry now grants
+// nothing. Capping by it made a named identity's floor born expired, worse
+// than a stranger's (keystone F100). The result is not re-checked for
+// liveness; callers decide that before calling this.
+func DeadPolicyEntry(e types.CapabilityPolicyEntryData) types.CapabilityPolicyEntryData {
+	e.Grants = []types.GrantEntry{}
+	e.ExpiresAt = nil
+	return e
 }
 
 // ClampToEntry lowers a mint's expires_at to the policy entry's (rev 14

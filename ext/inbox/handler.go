@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"reflect"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -19,8 +20,13 @@ const handlerPattern = "system/inbox"
 // When a continuation exists at the inbox path, the handler delegates to the
 // continuation handler's advance operation. Otherwise it stores the message.
 type Handler struct {
-	debugLog *log.Logger
+	debugLog         *log.Logger
+	carriedHorizonMs uint64 // 0: the declaration's, else DefaultCarriedHorizonMs
 }
+
+// SetCarriedHorizon sets the carried horizon this inbox applies when its own
+// inbox-relay declaration states none (EXTENSION-INBOX §3.2a step 2).
+func (h *Handler) SetCarriedHorizon(ms uint64) { h.carriedHorizonMs = ms }
 
 // NewHandler creates a new inbox handler.
 func NewHandler() *Handler {
@@ -57,6 +63,11 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			Handlers:   types.CapabilityScope{Include: []string{"system/continuation"}},
 			Operations: types.CapabilityScope{Include: []string{"advance"}},
 			Resources:  types.CapabilityScope{Include: []string{"*"}},
+		}, {
+			// EXTENSION-INBOX §3.1 / §3.2a step 4: the admission record.
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Operations: types.CapabilityScope{Include: []string{"put"}},
+			Resources:  types.CapabilityScope{Include: []string{types.InboxAdmittedPrefix + "/*"}},
 		}},
 	}
 }
@@ -64,7 +75,10 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 // RegisterTypes registers inbox-specific types into the registry.
 // Note: system/delivery-spec is already registered in RegisterCoreTypes with
 // semantic type overrides (uri → system/tree/path). Do not re-register here.
-func (h *Handler) RegisterTypes(r *types.TypeRegistry) {}
+func (h *Handler) RegisterTypes(r *types.TypeRegistry) {
+	r.ReflectType(types.TypeInboxCarried, reflect.TypeOf(types.InboxCarriedData{}))
+	r.OverrideField(types.TypeInboxCarried, "audience", types.FieldSpec{TypeRef: "system/peer-id"})
+}
 
 // Handle dispatches to the appropriate operation.
 func (h *Handler) Handle(ctx context.Context, req *handler.Request) (*handler.Response, error) {
@@ -93,6 +107,9 @@ func (h *Handler) handleReceive(ctx context.Context, req *handler.Request) (*han
 	// Level 2 capability check.
 	if resp := hctx.CheckPathCapability("receive", path); resp != nil {
 		return resp, nil
+	}
+	if isCarried(req.Params) {
+		return h.admitCarried(ctx, req)
 	}
 
 	// Write-ahead: store message entity at {inbox_path}/{uuid}.

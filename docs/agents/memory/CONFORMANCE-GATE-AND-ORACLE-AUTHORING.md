@@ -119,7 +119,7 @@ _Moved verbatim from `AGENTS.md` during the 2026-09 memory split; content unchan
 
 ## Session mode doubles the gate, it does not fork the suite
 
-- **PASS 6 runs the SAME armed suite with `--session` on, rather than a session-only subset (2026-10-07).** The validator adapts below the probes: every client, every client it opens and every peer it embeds run the session; an EXECUTE authored by another key travels on that key's own session (`sendAs`, keyed by `signEntity`'s record of the key); S-5's fields are stamped by `types.ExecuteDefaults`; a deliberately resent envelope is re-minted under a fresh request_id. Only the nonce handshake's probes are replaced (by `session_layer`). The payoff was immediate: pass 6 found the signaling punch dialing without naming its peer, the reentry echo answering without `request`, and the records-in-the-tree serving break — none of which a session-only category would have reached.
+- **(Inverted 2026-10-13: the session is now the default, passes 1–5 run it, and PASS 6 is the same armed suite in `--temporary-plaintext`. The point below stands with the modes swapped.)** **PASS 6 runs the SAME armed suite with `--session` on, rather than a session-only subset (2026-10-07).** The validator adapts below the probes: every client, every client it opens and every peer it embeds run the session; an EXECUTE authored by another key travels on that key's own session (`sendAs`, keyed by `signEntity`'s record of the key); S-5's fields are stamped by `types.ExecuteDefaults`; a deliberately resent envelope is re-minted under a fresh request_id. Only the nonce handshake's probes are replaced (by `session_layer`). The payoff was immediate: pass 6 found the signaling punch dialing without naming its peer, the reentry echo answering without `request`, and the records-in-the-tree serving break — none of which a session-only category would have reached.
 
 ## A bound the gate's posture already satisfies is unmeasured — present a narrowed capability (2026-10-11)
 
@@ -139,3 +139,39 @@ When a handshake token carries an expiry (its policy entry's `ttl_ms`), a link t
 with no `expires_at` is refused at the verifier as wider than its parent (landed §5.6) — it surfaced as
 `origination.rexec_delivered` failing at B. Give a harness link its parent's expiry
 (`ConnectionCapExpiresAt`).
+
+## After a fold, the gate's own references are the first thing to re-derive (2026-10-13)
+
+The 0.8.3.26 fold moved three things go's gate held as constants, and go's own tree was stale on all three on the
+same day it told rust to re-derive its served types from the landed text:
+
+- **The §9.5 floor count** was pinned at 53 in `TestCoreTypeFloorMatchesSpec`; the fold made it 54. The test now
+  reads §9.5's own *"Total: N types."* line.
+- **The served `hello` / `authenticate` definitions** were the pre-session shapes. The `type_system` `_match` rows
+  did not catch it, because the validator's reference was a **hand copy** of the connect handler's registration and
+  was stale in the same way. A reference that copies the thing it checks agrees with it by construction. It now
+  calls `(*protocol.ConnectHandler).RegisterTypes`.
+- **Relay over a session** had no row at all. go's terminal hop wrote the originator's EXECUTE raw onto its own
+  session, which §4.2a refuses. It was found by reading the companion, not by a gate.
+  `TestCarriedRequestCrossesARelayOverSessions` is the in-process pin; a wire row is proposed to keystone.
+
+**The mechanism, not the rule:** a check that pins a spec-derived constant reads it from the spec, and a reference
+definition is the producer's own code path, never a copy. Owed: the check that a peer's published instances conform
+to its served types (go `ROUTING-2026-10-13-b-…` §6).
+
+**Same day, second shape — the peer's own wire fields, caught by keystone, not by go.** Go built the session from the
+*proposal* and then re-checked its *types* against the fold, but not its *behaviour*. Proposal S-5 had every response
+name its request's content hash; the fold kept `request_id` correlation and dropped S-5. Go still stamped `request`
+on every session response, and `peer.Connection` **discarded** any response without it, so a go session could not hear
+a conformant peer. Go-on-go agreed, and the oracle's raw `PeerClient` does not use `peer.Connection`, so neither the
+suite nor the gate could see it. The connect manifest was the same: it still advertised `hello` and lacked `renew`.
+**Re-deriving after a fold covers every proposal item the fold dropped or changed, not only the constants:** list
+the proposal's items and grep go's tree for each one's identifier. Gate: `TestExecuteResponseFieldsAreTheSpecs`
+derives the response's field set from §3.3. It is the "writer and reader share the wrong form" trap
+from `AGENTS.md` again, and again a peer found it. It is still a candidate rule: the enforcement covers the response type, not
+proposal residue in general.
+
+## A mode switch is one function every tool calls, and a mode that is off still reports (2026-10-13)
+
+- **Flipping go to encrypted-by-default at `entity-peer` and `validate-peer` left every other go tool plaintext.** The `probe-*` tools, `signaling-punch`, `signaling-meet`, `entity-sync` and `compare-types` built their own clients, so they could not reach a default go peer. One sweep had already worked around it by making the punch nodes plaintext, which is the default inverted. **Fix:** `validate.UseSession(plaintext)` is the one switch, and every tool that dials calls it after parsing its flags. A new tool that dials and does not call it is the same defect.
+- **`session_layer` returned `nil` when the session was off, which printed exactly like a clean category.** Once the session became core (B C-11), that was a control reporting clean while switched off. It now returns one SKIP row, `session_layer_measured`, which fails the run unless a pass allows it on purpose (PASS 6 does, and nothing else). **Any category gated on a run mode returns a row saying it was not measured, never nothing.**

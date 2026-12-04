@@ -8,7 +8,9 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/store"
+	"go.entitychurch.org/entity-core-go/core/types"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -27,18 +29,18 @@ import (
 // openSqlitePeer opens a sqlite-backed peer at dbPath with the given keypair.
 // Returns the peer and a closer that closes both the peer and the underlying
 // SqliteStore. Test callers should defer the closer.
-func openSqlitePeer(t *testing.T, dbPath string, kp crypto.Keypair) (*Peer, func()) {
+func openSqlitePeer(t *testing.T, dbPath string, kp crypto.Keypair, extra ...Option) (*Peer, func()) {
 	t.Helper()
 	s, err := store.NewSqliteStore(dbPath)
 	if err != nil {
 		t.Fatalf("open sqlite at %s: %v", dbPath, err)
 	}
-	p, err := New(
+	p, err := New(append([]Option{
 		WithIdentity(kp),
 		WithStore(s.ContentStore()),
 		WithLocationIndex(s.LocationIndex()),
 		WithCloseFunc(func() { _ = s.Close() }),
-	)
+	}, extra...)...)
 	if err != nil {
 		_ = s.Close()
 		t.Fatalf("new peer: %v", err)
@@ -148,8 +150,8 @@ func TestPeerSqliteIdentityInvariant(t *testing.T) {
 	}
 }
 
-// TestPeerSqliteHandlerGrantSurvivesRestart: handler-grant cap entity at
-// system/capability/grants/system/tree has the same content hash before
+// TestPeerSqliteHandlerGrantSurvivesRestart: a scoped handler's grant cap
+// entity at system/capability/grants/{pattern} has the same content hash before
 // and after a sqlite-backed restart cycle. Companion to the in-memory
 // TestHandlerGrantsAreDeterministic.
 func TestPeerSqliteHandlerGrantSurvivesRestart(t *testing.T) {
@@ -161,16 +163,17 @@ func TestPeerSqliteHandlerGrantSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const grantPath = "system/capability/grants/system/tree"
+	// A handler that declares a scope: one that declares none has no grant (B-2).
+	const grantPath = "system/capability/grants/" + scopedPattern
 
-	p1, c1 := openSqlitePeer(t, dbPath, kp)
+	p1, c1 := openSqlitePeer(t, dbPath, kp, WithHandler(scopedPattern, scopedHandler{}))
 	g1, ok := p1.LocationIndex().Get(grantPath)
 	if !ok {
 		t.Fatalf("grant missing on first peer at %s", grantPath)
 	}
 	c1()
 
-	p2, c2 := openSqlitePeer(t, dbPath, kp)
+	p2, c2 := openSqlitePeer(t, dbPath, kp, WithHandler(scopedPattern, scopedHandler{}))
 	defer c2()
 	g2, ok := p2.LocationIndex().Get(grantPath)
 	if !ok {
@@ -337,5 +340,37 @@ func TestPeerSqliteOverwritePersists(t *testing.T) {
 		if !p.Store().Has(secondHash) {
 			t.Fatal("second entity missing from store")
 		}
+	}
+}
+
+// TestPeerSqliteNoConnectionStateAtBoot pins B C-2 (ruled 2026-10-13): a peer
+// holds no system/connection entry at boot. A crash is a failure no close ran
+// for, so an entry bound before it must not survive the restart.
+func TestPeerSqliteNoConnectionStateAtBoot(t *testing.T) {
+	dbPath := t.TempDir() + "/peer.db"
+	kp, err := crypto.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, _ := crypto.Generate()
+	remoteHash, err := types.ComputePeerIdentityHashFromPeerID(remote.PeerID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, c1 := openSqlitePeer(t, dbPath, kp)
+	if _, err := protocol.WriteConnectionState(p1.Store(), p1.LocationIndex(), string(p1.PeerID()), remoteHash, types.NewConnectionSession(),
+		types.ConnectionData{PeerID: string(remote.PeerID()), Transport: "tcp", Address: "127.0.0.1:1", Status: types.ConnectionStatusActive, EstablishedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	prefix := "/" + string(p1.PeerID()) + "/" + types.TypeConnection + "/"
+	if len(p1.LocationIndex().List(prefix)) != 1 {
+		t.Fatal("the fixture's connection entry was not bound")
+	}
+	c1() // no close transition ran: the crash shape
+
+	p2, c2 := openSqlitePeer(t, dbPath, kp)
+	defer c2()
+	if got := p2.LocationIndex().List(prefix); len(got) != 0 {
+		t.Fatalf("%d system/connection entries at boot, want none (B C-2)", len(got))
 	}
 }

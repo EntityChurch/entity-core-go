@@ -26,7 +26,9 @@ import (
 func main() {
 	addr := flag.String("addr", "", "remote peer address (host:port)")
 	identity := flag.String("identity", "", "identity name from ~/.entity/identities/ (default: ephemeral)")
+	temporaryPlaintext := flag.Bool("temporary-plaintext", false, validate.TemporaryPlaintextUsage)
 	flag.Parse()
+	validate.UseSession(*temporaryPlaintext)
 
 	if *addr == "" {
 		fmt.Fprintf(os.Stderr, "Usage: probe-peer -addr host:port [-identity name] [paths...]\n")

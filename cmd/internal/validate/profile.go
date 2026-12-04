@@ -44,6 +44,7 @@ var coreProfileCategories = map[string]bool{
 	catSecurity:              true,
 	catConcurrency:           true, // v7.75 §9.0 fold (was a §10.2-style carve-out under v7.72)
 	catResourceBounds:        true, // v7.75 §9.0 fold (gate-landed 3-way GREEN, §4.10(a)+(b) now §9.1 floor MUSTs)
+	catSessionLayer:          true, // core post-0.8.3.25 B C-11 (ruled 2026-10-13, not yet folded): the session is core (SE-1)
 }
 
 // inCoreProfile reports whether a category runs under --profile core.
@@ -85,12 +86,13 @@ var coreTypeFloor = map[string]bool{
 	"system/signature": true,
 
 	// Protocol surface (6) — V7 §3.1, §3.2, §3.3, §3.8
-	"system/protocol/connect/authenticate": true,
-	"system/protocol/connect/hello":        true,
-	"system/protocol/error":                true,
-	"system/protocol/execute":              true,
-	"system/protocol/execute/response":     true,
-	"system/protocol/resource-target":      true,
+	"system/protocol/connect/authenticate":  true,
+	"system/protocol/connect/hello":         true,
+	"system/protocol/connect/session-proof": true,
+	"system/protocol/error":                 true,
+	"system/protocol/execute":               true,
+	"system/protocol/execute/response":      true,
+	"system/protocol/resource-target":       true,
 
 	// Capability (12) — V7 §3.6, §6.2
 	"system/capability/grant":              true,

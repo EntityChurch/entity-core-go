@@ -235,7 +235,7 @@ func CreateSessionAuthenticate(kp crypto.Keypair, remote crypto.PeerID, binding 
 	}
 	exec, err := types.ExecuteData{
 		RequestID: NewRequestID(),
-		URI:       "entity://" + string(remote) + "/" + connectPath,
+		URI:       connectPath, // §4.3: peer-relative during setup
 		Operation: "authenticate",
 		Params:    cbor.RawMessage(raw),
 	}.ToEntity()

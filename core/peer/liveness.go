@@ -231,12 +231,9 @@ func (p *Peer) writePeerDemotion(peerID crypto.PeerID, status, reason string, ca
 		p.debugf("peer-status %s write for %s: %v", status, peerID, werr)
 	}
 
-	// §3.13 close/failure transition (ruling C): the demoted connection is
-	// evicted, so its system/connection record flips to "closed". No-op when
-	// establish never recorded one (reentry bindings — the remote dialed).
-	if _, cerr := protocol.MarkConnectionClosed(
-		p.Store(), p.LocationIndex(), string(p.PeerID()), remoteHash,
-	); cerr != nil {
-		p.debugf("connection-state closed write for %s: %v", peerID, cerr)
-	}
+	// §3.13 close/failure transition: the demoted connection is evicted, so
+	// its system/connection record is unbound — it lives as long as its
+	// session (B C-2). No-op when establish never recorded one (reentry
+	// bindings — the remote dialed).
+	protocol.RemoveConnectionState(p.LocationIndex(), string(p.PeerID()), remoteHash)
 }
