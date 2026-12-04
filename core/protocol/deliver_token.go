@@ -9,6 +9,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -142,9 +143,17 @@ func (d *Dispatcher) DeliverTokenGrant(deliverTo *types.DeliverySpec) (types.Gra
 	if deliverTo.Operation == "" {
 		return types.GrantEntry{}, fmt.Errorf("deliver_token: delivery spec names no operation")
 	}
-	parsed, err := entity.ParseURI(deliverTo.URI)
+	// delivery-spec.uri is a system/tree/path (core §3.11), and §1.4 lets a
+	// path in a protocol message be fully qualified or peer-relative — a
+	// relative one is scoped to the local peer. Qualify it before the
+	// not-another-peer guard below, which a relative path satisfies by
+	// meaning. (Requiring the entity:// scheme refused every spec-legal
+	// relative deliver_to, surfacing as missing_deliver_token:
+	// entity-workbench-go ROUTING-2026-11-11-b §1.)
+	absURI := qualifyDeliveryURI(deliverTo.URI, d.LocalPeerID)
+	parsed, err := entity.ParseURI(absURI)
 	if err != nil {
-		return types.GrantEntry{}, fmt.Errorf("deliver_token: parse delivery URI: %w", err)
+		return types.GrantEntry{}, fmt.Errorf("deliver_token: parse delivery URI %q: %w", deliverTo.URI, err)
 	}
 	if parsed.PeerID != string(d.LocalPeerID) {
 		return types.GrantEntry{}, fmt.Errorf(
@@ -180,9 +189,22 @@ func (d *Dispatcher) DeliverTokenGrant(deliverTo *types.DeliverySpec) (types.Gra
 	// token being re-verified anywhere else in the chain.
 	return types.GrantEntry{
 		Handlers:   types.CapabilityScope{Include: []string{handlerPattern}},
-		Resources:  types.CapabilityScope{Include: []string{entity.NormalizePath(deliverTo.URI)}},
+		Resources:  types.CapabilityScope{Include: []string{entity.NormalizePath(absURI)}},
 		Operations: types.CapabilityScope{Include: []string{deliverTo.Operation}},
 	}, nil
+}
+
+// qualifyDeliveryURI returns uri as an entity URI: an entity URI unchanged,
+// an absolute path `/{peer_id}/rest` (§1.4: HasPrefix "/") as its URI, and a
+// peer-relative path in the local peer's namespace.
+func qualifyDeliveryURI(uri string, local crypto.PeerID) string {
+	switch {
+	case strings.HasPrefix(uri, entity.Scheme):
+		return uri
+	case strings.HasPrefix(uri, "/"):
+		return entity.PathToURI(uri)
+	}
+	return entity.PathToURI(store.QualifyPath(string(local), uri))
 }
 
 // dispatchWindowEnd is the earliest expires_at on window's chain, its parents

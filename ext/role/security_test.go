@@ -523,10 +523,12 @@ func TestSEC6d_LegitimateChain_Validates(t *testing.T) {
 // shouldn't have.
 func TestSEC2_AssignExcludeRace(t *testing.T) {
 	const iterations = 100
-	leakedCaps := 0
+	leakedCaps, excludedRuns, mintedCaps := 0, 0, 0
 
 	for i := 0; i < iterations; i++ {
 		f := newOperatorFixture(t)
+		rec := &capRecordingStore{MemoryContentStore: f.hctx.Store.(*store.MemoryContentStore)}
+		f.hctx.Store = rec
 
 		var wg sync.WaitGroup
 		wg.Add(2)
@@ -560,7 +562,7 @@ func TestSEC2_AssignExcludeRace(t *testing.T) {
 				AuthorHash:    f.localIdentity.ContentHash,
 				LocalPeerID:   f.localKp.PeerID(),
 				Resource:      &types.ResourceTarget{Targets: []string{exclPath}},
-				Store:         f.hctx.Store,
+				Store:         rec,
 				LocationIndex: f.hctx.LocationIndex,
 				Included:      make(map[hash.Hash]entity.Entity),
 			}
@@ -574,21 +576,34 @@ func TestSEC2_AssignExcludeRace(t *testing.T) {
 
 		wg.Wait()
 
-		// Post-state assertion: if exclusion bound, no role-derived cap for X.
+		// Post-state oracle (§6.6(a), N2): if the exclusion is bound, every
+		// cap minted for X — including one a rollback unbound — reads
+		// is_revoked. A bound path is not the question: an unbound cap that
+		// was readable is still valid until a marker ends it.
 		exclPath := ExclusionPath(f.contextStr, f.assigneeIdentity.ContentHash)
 		if !f.hctx.LocationIndex.Has(exclPath) {
 			continue // exclusion didn't make it; race produced no exclusion outcome
 		}
-		prefix := RoleDerivedPeerPrefix(f.contextStr, f.assigneeIdentity.ContentHash)
-		for _, e := range f.hctx.LocationIndex.List(prefix) {
-			if strings.HasSuffix(barePath(e.Path), "/signature") {
-				continue
+		excludedRuns++
+		rc := capability.RevocationContext{ContentStore: f.hctx.Store, LocationIndex: f.hctx.LocationIndex}
+		for _, tok := range rec.capsFor(f.assigneeIdentity.ContentHash) {
+			mintedCaps++
+			if !capability.IsRevoked(tok, rc) {
+				leakedCaps++
+				break
 			}
-			leakedCaps++
-			break
 		}
 	}
 
+	// The oracle must have had something to judge: an iteration set with no
+	// bound exclusion, or no recorded mint, prints the same as a pass.
+	// Whether any iteration minted before the exclusion won is the
+	// scheduler's choice; TestSEC2_RollbackRevokesByMarker drives that leg
+	// deterministically.
+	if excludedRuns == 0 {
+		t.Fatalf("SEC-2 oracle judged nothing: no iteration bound the exclusion")
+	}
+	t.Logf("SEC-2: %d/%d iterations bound the exclusion, %d caps minted for X were judged", excludedRuns, iterations, mintedCaps)
 	if leakedCaps > 0 {
 		t.Errorf("SEC-2: %d/%d iterations leaked a role-derived cap despite a bound exclusion. The check-then-act window in handleAssign is exploitable: attacker times :assign to coincide with :exclude and retains a cap. Per §4.6 layer 2 (\"block new derivation\"), this MUST be atomic. Fix: either handleAssign re-checks isExcluded immediately before TreeSet on the cap (rolling back on detection) or the assign+exclude pair takes a context-scoped lock. Logging the race exposure: this is a finding, not a wire-test regression.", leakedCaps, iterations)
 	}
@@ -2069,3 +2084,161 @@ func TestDelegation_ChainValidatesEndToEnd(t *testing.T) {
 // SEC-* tests. (Defensive — Go's import discipline is strict.)
 var _ = store.NewMemoryContentStore
 var _ = handler.NewResponse
+
+// capRecordingStore records every capability token put through it, so a race
+// test can judge each minted cap by is_revoked whether or not it is still
+// bound. It embeds the concrete store so its Retainer methods (which the
+// signature keep needs) carry through.
+type capRecordingStore struct {
+	*store.MemoryContentStore
+	mu   sync.Mutex
+	caps []entity.Entity
+}
+
+func (s *capRecordingStore) Put(e entity.Entity) (hash.Hash, error) {
+	if e.Type == types.TypeCapToken {
+		s.mu.Lock()
+		s.caps = append(s.caps, e)
+		s.mu.Unlock()
+	}
+	return s.MemoryContentStore.Put(e)
+}
+
+func (s *capRecordingStore) capsFor(grantee hash.Hash) []entity.Entity {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []entity.Entity
+	for _, e := range s.caps {
+		if d, err := types.CapabilityTokenDataFromEntity(e); err == nil && d.Grantee == grantee {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// N3 at the handler: re-deriving one role revokes that role's T_old and
+// nothing else the peer holds in the context — not its other role's cap
+// (§2.2 multi-role), not a delegation it received.
+func TestReDerive_MultiRole_OtherRoleTokenStaysLive(t *testing.T) {
+	f := newOperatorFixture(t)
+	peer := f.assigneeIdentity.ContentHash
+
+	roleB := "secret-reader"
+	roleBEnt, _ := types.RoleData{Name: roleB, Grants: []types.GrantEntry{{
+		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+		Resources:  types.CapabilityScope{Include: []string{"shared/" + f.contextStr + "/secret/*"}},
+		Operations: types.CapabilityScope{Include: []string{"get"}},
+	}}}.ToEntity()
+	if _, err := f.hctx.Store.Put(roleBEnt); err != nil {
+		t.Fatal(err)
+	}
+	f.hctx.LocationIndex.Set(RoleDefinitionPath(f.contextStr, roleB), roleBEnt.ContentHash)
+
+	respA := f.callAssign(t, peer)
+	if respA.Status != 200 {
+		t.Fatalf("assign A: %d (%s)", respA.Status, dumpResult(t, respA))
+	}
+	resultA, _ := types.RoleAssignResultDataFromEntity(respA.Result)
+	bodyB, _ := types.RoleAssignRequestData{Role: roleB}.ToEntity()
+	f.hctx.Resource = &types.ResourceTarget{Targets: []string{AssignmentPath(f.contextStr, peer, roleB)}}
+	respB, err := f.h.Handle(context.Background(), &handler.Request{Operation: "assign", Params: bodyB, Context: f.hctx})
+	if err != nil || respB.Status != 200 {
+		t.Fatalf("assign B: %v %d (%s)", err, respB.Status, dumpResult(t, respB))
+	}
+	resultB, _ := types.RoleAssignResultDataFromEntity(respB.Result)
+	received := bindRoleDerivedToken(t, f.hctx, f.contextStr, peer, 1200)
+
+	// Re-derive follows a definition change; with unchanged terms in the same
+	// millisecond T_new would be T_old byte for byte, and nothing is revoked.
+	narrowedA, _ := types.RoleData{Name: f.roleName, Grants: []types.GrantEntry{{
+		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+		Resources:  types.CapabilityScope{Include: []string{"shared/{context}/*"}},
+		Operations: types.CapabilityScope{Include: []string{"get"}},
+	}}}.ToEntity()
+	if _, err := f.hctx.Store.Put(narrowedA); err != nil {
+		t.Fatal(err)
+	}
+	f.hctx.LocationIndex.Set(RoleDefinitionPath(f.contextStr, f.roleName), narrowedA.ContentHash)
+
+	rdBody, _ := types.RoleReDeriveRequestData{Role: f.roleName}.ToEntity()
+	f.hctx.Resource = &types.ResourceTarget{Targets: []string{RoleDefinitionPath(f.contextStr, f.roleName)}}
+	resp, err := f.h.Handle(context.Background(), &handler.Request{Operation: "re-derive", Params: rdBody, Context: f.hctx})
+	if err != nil || resp.Status != 200 {
+		t.Fatalf("re-derive: %v %d (%s)", err, resp.Status, dumpResult(t, resp))
+	}
+	rd, _ := types.RoleReDeriveResultDataFromEntity(resp.Result)
+
+	rc := capability.RevocationContext{ContentStore: f.hctx.Store, LocationIndex: f.hctx.LocationIndex}
+	revoked := func(h hash.Hash) bool {
+		ent, ok := f.hctx.Store.Get(h)
+		if !ok {
+			t.Fatalf("token %s not in store", h)
+		}
+		return capability.IsRevoked(ent, rc)
+	}
+	if !revoked(resultA.DerivedTokens[0]) {
+		t.Error("role A's T_old is not revoked after re-derive of A")
+	}
+	if revoked(resultB.DerivedTokens[0]) {
+		t.Error("re-derive of role A revoked role B's token (N3: §2.2 multi-role)")
+	}
+	if capability.IsRevoked(received, rc) {
+		t.Error("re-derive of role A revoked a delegation the peer received (N3)")
+	}
+	if len(rd.RevokedTokenHashes) != 1 {
+		t.Errorf("re-derive reported %d revoked, want 1 (role A's T_old)", len(rd.RevokedTokenHashes))
+	}
+}
+
+// excludeOnBindIndex binds an exclusion the moment a role-derived cap for the
+// excluded peer is bound: an :exclude whose sweep ran just before the bind,
+// which is the SEC-2 window the post-issue re-check exists for.
+type excludeOnBindIndex struct {
+	*store.MemoryLocationIndex
+	capPrefix, exclPath string
+	exclHash            hash.Hash
+}
+
+func (x *excludeOnBindIndex) Set(path string, h hash.Hash) error {
+	err := x.MemoryLocationIndex.Set(path, h)
+	if err == nil && strings.HasPrefix(barePath(path), x.capPrefix) {
+		_ = x.MemoryLocationIndex.Set(x.exclPath, x.exclHash)
+	}
+	return err
+}
+
+// N2 / §6.6(a): a cap issued while an exclusion landed was bound and
+// readable, so the rollback revokes it by marker. Unbinding alone left a cap
+// anyone who fetched it could still present.
+func TestSEC2_RollbackRevokesByMarker(t *testing.T) {
+	f := newOperatorFixture(t)
+	peer := f.assigneeIdentity.ContentHash
+	exclEnt, _ := types.RoleExclusionData{ExcludedBy: f.localIdentity.ContentHash, ExcludedAt: 1500}.ToEntity()
+	if _, err := f.hctx.Store.Put(exclEnt); err != nil {
+		t.Fatal(err)
+	}
+	rec := &capRecordingStore{MemoryContentStore: f.hctx.Store.(*store.MemoryContentStore)}
+	f.hctx.Store = rec
+	f.hctx.LocationIndex = &excludeOnBindIndex{
+		MemoryLocationIndex: f.hctx.LocationIndex.(*store.MemoryLocationIndex),
+		capPrefix:           RoleDerivedPeerPrefix(f.contextStr, peer),
+		exclPath:            ExclusionPath(f.contextStr, peer),
+		exclHash:            exclEnt.ContentHash,
+	}
+
+	resp := f.callAssign(t, peer)
+	if resp.Status != 403 {
+		t.Fatalf("assign status = %d, want 403 assignee_excluded (%s)", resp.Status, dumpResult(t, resp))
+	}
+	caps := rec.capsFor(peer)
+	if len(caps) != 1 {
+		t.Fatalf("minted %d caps for X, want 1: the rollback leg was not driven", len(caps))
+	}
+	if f.hctx.LocationIndex.Has(RoleDerivedTokenPath(f.contextStr, peer, caps[0].ContentHash)) {
+		t.Error("rolled-back cap is still bound")
+	}
+	rc := capability.RevocationContext{ContentStore: f.hctx.Store, LocationIndex: f.hctx.LocationIndex}
+	if !capability.IsRevoked(caps[0], rc) {
+		t.Fatal("rolled-back cap is not revoked: the rollback unbound it and wrote no marker (N2)")
+	}
+}

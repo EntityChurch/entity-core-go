@@ -13,6 +13,12 @@ import (
 // handleConfig validates and writes a revision config entity plus its
 // corresponding tracking-config entity. Supports "set" and "delete" actions.
 // Per PROPOSAL-REVISION-CONFIG-OPERATION §3.1 (R1).
+//
+// The stored config's `prefix` is canonical: a peer-relative prefix is
+// qualified into the local peer's namespace on write, so `files/x/` is read
+// back as `/{local_peer_id}/files/x/`, and the config is keyed by the
+// prefix_hash of that absolute form. Normalize before comparing a prefix you
+// wrote with one read back.
 func (h *Handler) handleConfig(_ context.Context, req *handler.Request) (*handler.Response, error) {
 	hctx := req.Context
 	if resp := checkContext(hctx); resp != nil {

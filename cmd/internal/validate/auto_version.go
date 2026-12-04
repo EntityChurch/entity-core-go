@@ -67,6 +67,7 @@ func runAutoVersion(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("rev_reqexcl_foreign", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3b.3 (REV-REQEXCL-FOREIGN); REVISION §6.1 — a prefix in another namespace with no exclude is accepted (control: /{local}/ with no exclude is refused)")
 	r.Declare("rev_config_roundtrip", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3.4 (REV-CONFIG-ROUNDTRIP); REVISION §4.4.17 — set then delete one prefix through config, the delete addressed by prefix with a name that is only a label: 200, the config unbound, a second delete 404 config/not-found, the tracking config removed")
 	r.Declare("rev_prefix_form", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3.4 (REV-PREFIX-FORM); REVISION §3.1 — a peer-relative prefix and its absolute form address one {H}; an in-prefix write versions under it after each, and nothing is keyed by the prefix as written")
+	r.Declare("rev_commit_marks_delete", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3c.4 (REV-COMMIT-MARKS-DELETE); REVISION §6.1 Amendment 2 — an unbound path binds the canonical deletion marker in the next version on BOTH roads, commit and auto-version; a deletion-only commit is a new version, not a dedup")
 	r.Declare("tree_prefix_slash_revision_config", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3a.4 (TREE-PREFIX-SLASH); TREE §3.4.1a — a revision config whose prefix does not end with \"/\" answers 400 invalid_params; the same prefix with \"/\" is accepted")
 
 	// --- Step 1: Enable coordinates ---
@@ -376,6 +377,7 @@ func runAutoVersion(ctx context.Context, client *PeerClient) []CheckResult {
 	// (revision_kept_version.go).
 	addRequiredExcludeFrameRows(ctx, client, r)
 	addConfigAddressRows(ctx, client, r)
+	addCommitMarksDeleteRow(ctx, client, r)
 
 	return r.Results()
 }

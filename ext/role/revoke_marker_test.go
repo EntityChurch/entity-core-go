@@ -106,15 +106,53 @@ func TestRoleSweepWritesMarker_UnassignOne(t *testing.T) {
 	assertRevokedByMarker(t, hctx, tok)
 }
 
-func TestRoleSweepWritesMarker_ReDeriveKeepsNew(t *testing.T) {
+// N3: re-derive revokes the T_old its linkage named, by marker, and nothing
+// else under the peer's prefix: a token bound beside it (another role's cap,
+// a delegation the peer received) is not T_old.
+func TestRoleSweepWritesMarker_ReDeriveRevokesOnlyTheLinkedOld(t *testing.T) {
 	hctx, peer, c := roleMarkerFixture(t)
 	old := bindRoleDerivedToken(t, hctx, c, peer, 100)
+	beside := bindRoleDerivedToken(t, hctx, c, peer, 150)
 	fresh := bindRoleDerivedToken(t, hctx, c, peer, 200)
-	if got := sweepRoleDerivedTokensExcluding(hctx, c, peer, fresh.ContentHash); len(got) != 1 {
-		t.Fatalf("swept %d, want 1", len(got))
+	if got := revokeReDerivedOld(hctx, c, peer, old.ContentHash, fresh.ContentHash); len(got) != 1 || got[0] != old.ContentHash {
+		t.Fatalf("revoked %v, want exactly T_old", got)
 	}
 	assertRevokedByMarker(t, hctx, old)
-	if corecap.IsRevoked(fresh, corecap.RevocationContext{ContentStore: hctx.Store, LocationIndex: hctx.LocationIndex}) {
+	rc := corecap.RevocationContext{ContentStore: hctx.Store, LocationIndex: hctx.LocationIndex}
+	if corecap.IsRevoked(fresh, rc) {
 		t.Fatal("re-derive revoked T_new")
 	}
+	if corecap.IsRevoked(beside, rc) {
+		t.Fatal("re-derive revoked a token its linkage did not name (N3: the peer's other roles and received delegations)")
+	}
+	if got := revokeReDerivedOld(hctx, c, peer, hash.Hash{}, fresh.ContentHash); len(got) != 0 {
+		t.Fatalf("no prior linkage revoked %v", got)
+	}
+}
+
+// N1: an exclusion that arrives by sync revokes the excluded peer's caps by
+// marker. The hook used to unbind only, which core §5.1 says revokes nothing.
+func TestOnTreeChange_SyncedExclusionRevokesByMarker(t *testing.T) {
+	hctx, peer, c := roleMarkerFixture(t)
+	tok := bindRoleDerivedToken(t, hctx, c, peer, 100)
+	h := NewHandler()
+	h.SetupStore(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID)
+
+	excl, err := types.RoleExclusionData{ExcludedBy: makeFakeHash(0x01), ExcludedAt: 500}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hctx.Store.Put(excl); err != nil {
+		t.Fatal(err)
+	}
+	path := ExclusionPath(c, peer)
+	if err := hctx.LocationIndex.Set(path, excl.ContentHash); err != nil {
+		t.Fatal(err)
+	}
+	h.OnTreeChange(store.TreeChangeEvent{
+		Path:       "/" + hctx.LocalPeerID.String() + "/" + path,
+		Hash:       excl.ContentHash,
+		ChangeType: store.ChangeCreated,
+	})
+	assertRevokedByMarker(t, hctx, tok)
 }

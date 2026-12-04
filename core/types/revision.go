@@ -17,13 +17,14 @@ const (
 	TypeRevisionConfig      = "system/revision/config"
 	TypeRevisionStatus      = "system/revision/status"
 
-	// Param types (15).
+	// Param types (18).
 	TypeRevisionCommitParams        = "system/revision/commit-params"
 	TypeRevisionLogParams           = "system/revision/log-params"
 	TypeRevisionStatusParams        = "system/revision/status-params"
 	TypeRevisionMergeParams         = "system/revision/merge-params"
 	TypeRevisionResolveParams       = "system/revision/resolve-params"
 	TypeRevisionFetchParams         = "system/revision/fetch-params"
+	TypeRevisionPullParams          = "system/revision/pull-params"
 	TypeRevisionFetchEntitiesParams = "system/revision/fetch-entities-params"
 	TypeRevisionPushParams          = "system/revision/push-params"
 	TypeRevisionAncestorParams      = "system/revision/ancestor-params"
@@ -213,6 +214,8 @@ func (d RevisionMergeConfigResultData) ToEntity() (entity.Entity, error) {
 
 // RevisionConfigData is the data payload for system/revision/config.
 type RevisionConfigData struct {
+	// Prefix is stored absolute: system/revision:config qualifies a
+	// peer-relative prefix into the local namespace on write.
 	Prefix           string   `cbor:"prefix"`
 	Exclude          []string `cbor:"exclude,omitempty"`
 	ExcludeTypes     []string `cbor:"exclude_types,omitempty"`
@@ -417,6 +420,10 @@ type RevisionMergeParamsData struct {
 	SourceEnvelope cbor.RawMessage `cbor:"source_envelope,omitempty"`
 	Strategy       string          `cbor:"strategy,omitempty"`
 	DryRun         *bool           `cbor:"dry_run,omitempty"`
+	// DeletionResolution is the per-call delete-against-edit half of §2.3's
+	// rule (H-7, PROPOSAL-A-KEPT-VERSION-… §3c.3 item 2). Like Strategy, it
+	// outranks every step of §5.1's cascade for this merge only.
+	DeletionResolution string `cbor:"deletion_resolution,omitempty"`
 }
 
 func (d RevisionMergeParamsData) ToEntity() (entity.Entity, error) {
@@ -478,6 +485,30 @@ func (d RevisionFetchParamsData) ToEntity() (entity.Entity, error) {
 		return entity.Entity{}, err
 	}
 	return entity.NewEntity(TypeRevisionFetchParams, cbor.RawMessage(raw))
+}
+
+// RevisionPullParamsData is `system/revision/pull-params` (H-7,
+// PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX
+// §3c.3 item 1): every field of fetch-params with the same meaning, plus the
+// two halves of a per-call merge rule, forwarded unchanged to pull's merge.
+// The fetch fields share fetch-params' CBOR keys, so a fetch-params entity
+// decodes into this type with both rule fields absent.
+type RevisionPullParamsData struct {
+	Prefix             string    `cbor:"prefix"`
+	RemotePrefix       string    `cbor:"remote_prefix,omitempty"`
+	Remote             string    `cbor:"remote,omitempty"`
+	Since              hash.Hash `cbor:"since,omitzero"`
+	Depth              *uint64   `cbor:"depth,omitempty"`
+	Strategy           string    `cbor:"strategy,omitempty"`
+	DeletionResolution string    `cbor:"deletion_resolution,omitempty"`
+}
+
+func (d RevisionPullParamsData) ToEntity() (entity.Entity, error) {
+	raw, err := ecf.Encode(d)
+	if err != nil {
+		return entity.Entity{}, err
+	}
+	return entity.NewEntity(TypeRevisionPullParams, cbor.RawMessage(raw))
 }
 
 func RevisionFetchParamsDataFromEntity(e entity.Entity) (RevisionFetchParamsData, error) {

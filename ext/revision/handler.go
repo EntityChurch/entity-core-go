@@ -113,7 +113,7 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			"fetch":          {InputType: types.TypeRevisionFetchParams},
 			"fetch-entities": {InputType: types.TypeRevisionFetchEntitiesParams},
 			"fetch-diff":     {InputType: types.TypeRevisionFetchDiffParams},
-			"pull":           {InputType: types.TypeRevisionFetchParams},
+			"pull":           {InputType: types.TypeRevisionPullParams},
 			"push":           {InputType: types.TypeRevisionPushParams},
 			"find-ancestor":  {InputType: types.TypeRevisionAncestorParams},
 			"branch":         {InputType: types.TypeRevisionBranchParams},

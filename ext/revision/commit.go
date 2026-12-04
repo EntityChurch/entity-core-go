@@ -60,11 +60,28 @@ func (h *Handler) handleCommit(ctx context.Context, req *handler.Request) (*hand
 	currentHead, hasHead := hctx.LocationIndex.Get(headPath(ph))
 	if hasHead {
 		parents = []hash.Hash{currentHead}
+		currentVer, haveVer := loadVersion(hctx, currentHead)
+
+		// EXTENSION-REVISION §6.1 (v3.1 Amendment 2): "when auto-version (or
+		// explicit `commit`) emits a new version", every path bound in the
+		// parent's trie and unbound since binds the canonical deletion marker.
+		// Under §4.4.4 absence is no opinion, so a commit without this is a
+		// delete that never travels. Marker-augmentation precedes dedup (v3.3,
+		// D3): a deletion-only commit is a new version, not a no-op. One
+		// spelling of the rule — the same helper AutoVersioner.fire runs.
+		if haveVer {
+			augmented, err := emitDeletionMarkers(hctx.Store, currentVer.Root, trieRoot, hctx.LocationIndex, params.Prefix, cfg)
+			if err != nil {
+				resp, _ := handler.NewErrorResponse(500, "internal_error", "failed to emit deletion markers")
+				return resp, nil
+			}
+			trieRoot = augmented
+		}
 
 		// Dedup per EXTENSION-REVISION §6.2: if the current head already has
 		// the same trie root, return it without creating a redundant entry.
 		// Prevents trivial no-op commits, especially under auto-version ON.
-		if currentVer, ok := loadVersion(hctx, currentHead); ok && currentVer.Root == trieRoot {
+		if haveVer && currentVer.Root == trieRoot {
 			result := types.RevisionCommitResultData{
 				Version: currentHead,
 				Root:    trieRoot,

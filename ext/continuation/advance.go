@@ -321,11 +321,16 @@ func (h *Handler) bindLostErrorMarkerForJoin(hctx *handler.HandlerContext, chain
 	// everything else on this tree.
 	h.maybeCollectMarkers(hctx.Store, hctx.LocationIndex)
 
-	origCode := ""
+	// The marker body is pinned cross-impl (§3.10.6, so its content hash
+	// agrees) and carries the code only; the message goes to the log line,
+	// so the eight causes one code can have are told apart there
+	// (entity-workbench-go ROUTING-2026-11-11-b §2 — a message field on the
+	// marker is a spec change, routed to arch).
+	origCode, origMessage := "", ""
 	if len(origResult) > 0 {
 		var ed types.ErrorData
 		if err := ecf.Decode(origResult, &ed); err == nil {
-			origCode = ed.Code
+			origCode, origMessage = ed.Code, ed.Message
 		}
 	}
 
@@ -372,10 +377,10 @@ func (h *Handler) bindLostErrorMarkerForJoin(hctx *handler.HandlerContext, chain
 	// from failure so the silent-failure case is now operator-visible
 	// in the dispatcher's stderr stream.
 	if _, bindErr := hctx.TreeSet(markerPath, markerHash, "advance"); bindErr != nil {
-		debugLog("F11: lost-error marker bind FAILED at %s: %v (failed_uri=%s status=%d code=%q) — operator visibility gap; chain stalled silently from caller's perspective", markerPath, bindErr, failedURI, origStatus, origCode)
+		debugLog("F11: lost-error marker bind FAILED at %s: %v (failed_uri=%s status=%d code=%q message=%q) — operator visibility gap; chain stalled silently from caller's perspective", markerPath, bindErr, failedURI, origStatus, origCode, origMessage)
 		return
 	}
-	debugLog("bound lost-error marker at %s (failed_uri=%s status=%d code=%q)", markerPath, failedURI, origStatus, origCode)
+	debugLog("bound lost-error marker at %s (failed_uri=%s status=%d code=%q message=%q)", markerPath, failedURI, origStatus, origCode, origMessage)
 }
 
 // advancementOK returns the standard 200 response for successful continuation advancement.

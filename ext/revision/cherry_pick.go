@@ -100,7 +100,7 @@ func (h *Handler) handleCherryPick(ctx context.Context, req *handler.Request) (*
 	// Recursive three-way merge.
 	mergedBindings, deletions, conflicts := trieMergeBindings(
 		ctx,
-		hctx.Store, hctx, params.Prefix, "",
+		hctx.Store, hctx, params.Prefix, mergeOverride{},
 		ancestorRoot, localVer.Root, pickedVer.Root,
 		localHead, params.Version,
 	)

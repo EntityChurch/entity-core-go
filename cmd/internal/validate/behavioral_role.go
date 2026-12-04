@@ -1145,23 +1145,20 @@ func runBehavioralRole(ctx context.Context, client *PeerClient) []CheckResult {
 			return FailCheck("exclusion entity not bound at " + exclPath + " after tree:put — the impl may be rejecting direct writes to the exclusion subtree (which is allowed by SI-10 but surfaces here)")
 		}
 
-		// The OnTreeChange hook should now have fired and swept the
-		// local role-derived subtree. Verify the cap is gone.
-		bound, err = treeGetExists(capPath)
-		if err != nil {
-			return FailCheck("post-sync tree:get: " + err.Error())
-		}
-		if bound {
+		// The OnTreeChange hook should now have fired and revoked the
+		// cap by marker (§6.5: "revoke, by writing their revocation
+		// markers"). The oracle is core §5.1 is_revoked, which reads only
+		// the marker: a hook that unbinds the cap's path revokes nothing,
+		// and an absent path is evidence of nothing.
+		if ok, detail := roleCapRevokedByMarker(ctx, client, asn.DerivedTokens[0]); !ok {
 			return FailCheck(fmt.Sprintf(
-				"CAP STILL BOUND at %s after exclusion entity was written via tree:put. "+
-					"The IA8 sync-hook sweep did NOT run. Per §6.5 IA8: a runtime peer that "+
-					"receives an exclusion entity via tree-sync MUST sweep its local role-derived "+
-					"subtree. This is a fleet-wide enforcement gap — peer-A excluding Bob would "+
-					"leave Bob's caps live on this peer until they expire or are independently "+
-					"revoked, which is the exact attack window §13.7 + GUIDE §14.4 warn about.",
-				capPath))
+				"cap %s is NOT revoked after an exclusion entity was written via tree:put (%s). "+
+					"Per §6.5 IA8 a runtime peer that receives an exclusion entity via tree-sync "+
+					"MUST revoke its local role-derived caps for that peer by writing their markers. "+
+					"A sweep that only unbinds the path leaves the cap valid (core §5.1).",
+				capPath, detail))
 		}
-		return PassCheck("TV-RD-18: IA8 fleet-wide sweep ran on simulated sync-arrival — exclusion entity bound via tree:put triggered OnTreeChange and swept the local role-derived subtree (§6.5)")
+		return PassCheck("TV-RD-18: IA8 fleet-wide sweep ran on simulated sync-arrival — exclusion entity bound via tree:put triggered OnTreeChange, which revoked the local role-derived cap by marker (§6.5; read as core §5.1 is_revoked)")
 	})
 
 	// --- TV-RD-19 --------------------------------------------------------

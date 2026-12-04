@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"math/rand"
 	"strings"
+	"time"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/revision"
@@ -557,4 +559,249 @@ func treeBoundAt(ctx context.Context, client *PeerClient, path string) (hash.Has
 		return hash.Hash{}, false, nil
 	}
 	return hash.Hash{}, false, fmt.Errorf("tree get %s: status %d", path, st)
+}
+
+// addCommitMarksDeleteRow declares-at-caller and runs REV-COMMIT-MARKS-DELETE
+// (§3c.4; an existing MUST, EXTENSION-REVISION §6.1 Amendment 2, declared as a
+// cell because two kernels each missed one road). Unbind a path bound in the
+// head's trie and emit a version by (a) `commit` and (b) auto-version: each
+// new version binds the path to the canonical deletion marker, and the
+// deletion-only commit is a new version, not a dedup. A version that merely
+// lacks the path is a delete that never travels — a pull from it reports
+// success and keeps the file.
+func addCommitMarksDeleteRow(ctx context.Context, client *PeerClient, r *CheckRunner) {
+	r.Run("rev_commit_marks_delete", func() CheckOutcome {
+		n := rand.Intn(1000000)
+		marker := types.CanonicalDeletionMarkerHash()
+
+		// The `commit` road: no config, so no auto-version can emit for it.
+		cp := fmt.Sprintf("validate-cmd-commit-%d/", n)
+		if out := commitRoadMarksDelete(ctx, client, cp, marker); out != "" {
+			return FailCheck("commit road: " + out + kvRemovePaths(ctx, client, cp+"keep", cp+"gone"))
+		}
+		if out := kvRemovePaths(ctx, client, cp+"keep", cp+"gone"); out != "" {
+			return FailCheck("commit road held, but cleanup failed:" + out)
+		}
+
+		// The auto-version road.
+		ap := fmt.Sprintf("validate-cmd-auto-%d/", n)
+		if err := writeRevisionConfig(ctx, client, ap, true, nil); err != nil {
+			return FailCheck("auto road: rig: config: " + err.Error())
+		}
+		out := autoRoadMarksDelete(ctx, client, ap, marker)
+		cleanup := kvDeleteConfigs(ctx, client, ap) + kvRemovePaths(ctx, client, ap+"keep", ap+"gone")
+		if out != "" {
+			return FailCheck("auto-version road: " + out + cleanup)
+		}
+		if cleanup != "" {
+			return FailCheck("both roads held, but cleanup failed:" + cleanup)
+		}
+		return PassCheck("an unbound path binds the canonical deletion marker in the next version on both the commit road and the auto-version road; a deletion-only commit is a new version")
+	})
+}
+
+func commitRoadMarksDelete(ctx context.Context, client *PeerClient, prefix string, marker hash.Hash) string {
+	commit := func() (types.RevisionCommitResultData, string) {
+		resp, err := client.RevisionExecute(ctx, "commit", types.RevisionCommitParamsData{Prefix: prefix})
+		var res types.RevisionCommitResultData
+		if err != nil || resp.Status != 200 {
+			return res, fmt.Sprintf("commit: %d %v", resp.Status, err)
+		}
+		if _, err := decodeRevisionResult(resp, &res); err != nil {
+			return res, "decode commit result: " + err.Error()
+		}
+		return res, ""
+	}
+	for _, k := range []string{"keep", "gone"} {
+		if _, err := client.TreePut(ctx, prefix+k, mustCreateEntity("test/rev-commit-marks", map[string]string{"k": k})); err != nil {
+			return "rig: put " + k + ": " + err.Error()
+		}
+	}
+	v1, out := commit()
+	if out != "" {
+		return "rig: first " + out
+	}
+	if st, err := client.TreeRemove(ctx, prefix+"gone"); err != nil || st != 200 {
+		return fmt.Sprintf("rig: remove gone: %d %v", st, err)
+	}
+	v2, out := commit()
+	if out != "" {
+		return "deletion-only " + out
+	}
+	if v2.Version == v1.Version {
+		return "a deletion-only commit returned the head unchanged — marker augmentation precedes the dedup (§6.1, v3.3 D3), so it is a new version"
+	}
+	return versionBindsMarker(ctx, client, prefix, v2.Root, marker)
+}
+
+func autoRoadMarksDelete(ctx context.Context, client *PeerClient, prefix string, marker hash.Hash) string {
+	head := func() (hash.Hash, string) {
+		resp, _, err := client.RevisionExecuteFull(ctx, "log", types.RevisionLogParamsData{Prefix: prefix})
+		if err != nil || resp.Status != 200 {
+			return hash.Hash{}, fmt.Sprintf("log: %d %v", resp.Status, err)
+		}
+		var lr types.RevisionLogResultData
+		if _, err := decodeRevisionResult(resp, &lr); err != nil {
+			return hash.Hash{}, "decode log: " + err.Error()
+		}
+		if len(lr.Versions) == 0 {
+			return hash.Hash{}, ""
+		}
+		return lr.Versions[0], ""
+	}
+	// waitPast polls until the head is neither zero nor `old`.
+	waitPast := func(old hash.Hash) (hash.Hash, string) {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			h, out := head()
+			if out != "" {
+				return h, out
+			}
+			if !h.IsZero() && h != old {
+				return h, ""
+			}
+			if time.Now().After(deadline) {
+				return h, ""
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	for _, k := range []string{"keep", "gone"} {
+		if _, err := client.TreePut(ctx, prefix+k, mustCreateEntity("test/rev-commit-marks", map[string]string{"k": k, "road": "auto"})); err != nil {
+			return "rig: put " + k + ": " + err.Error()
+		}
+	}
+	// Wait for a version binding both, so the unbind below has a parent to
+	// mark against.
+	var h1 hash.Hash
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h, out := waitPast(h1)
+		if out != "" {
+			return "rig: " + out
+		}
+		if ver, ok := revVersion(ctx, client, prefix, h); ok {
+			if b, err := revTrieBindings(ctx, client, prefix, ver.Root); err == nil {
+				if _, ok1 := b["keep"]; ok1 {
+					if _, ok2 := b["gone"]; ok2 {
+						h1 = h
+						break
+					}
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return "rig: auto-version never emitted a version binding both paths within 5s"
+		}
+		h1 = h
+	}
+	if st, err := client.TreeRemove(ctx, prefix+"gone"); err != nil || st != 200 {
+		return fmt.Sprintf("rig: remove gone: %d %v", st, err)
+	}
+	h2, out := waitPast(h1)
+	if out != "" {
+		return out
+	}
+	if h2 == h1 {
+		return "no version was emitted within 5s of an unbind — the auto-version road deduped a deletion (§6.1, v3.3 D3)"
+	}
+	ver, ok := revVersion(ctx, client, prefix, h2)
+	if !ok {
+		return "could not read the post-unbind version " + h2.String()
+	}
+	return versionBindsMarker(ctx, client, prefix, ver.Root, marker)
+}
+
+// versionBindsMarker reads root's trie over the wire and returns "" when
+// `gone` binds the marker and `keep` binds something else.
+func versionBindsMarker(ctx context.Context, client *PeerClient, prefix string, root, marker hash.Hash) string {
+	b, err := revTrieBindings(ctx, client, prefix, root)
+	if err != nil {
+		return "read the version's trie: " + err.Error()
+	}
+	g, ok := b["gone"]
+	if !ok {
+		return "the new version does not bind the unbound path at all — under §4.4.4 absence is no opinion, so the delete never travels (§6.1 Amendment 2: the path binds the canonical deletion marker)"
+	}
+	if g != marker {
+		return fmt.Sprintf("the new version binds the unbound path to %s, not the canonical deletion marker %s", g, marker)
+	}
+	if k, ok := b["keep"]; !ok || k == marker {
+		return "the new version lost or marked the path that is still bound"
+	}
+	return ""
+}
+
+// revVersion returns version h when it is the prefix's current head, read
+// from fetch's included map; ok is false otherwise.
+func revVersion(ctx context.Context, client *PeerClient, prefix string, h hash.Hash) (types.RevisionEntryData, bool) {
+	resp, env, err := client.RevisionExecuteFull(ctx, "fetch", types.RevisionFetchParamsData{Prefix: prefix})
+	if err != nil || resp.Status != 200 {
+		return types.RevisionEntryData{}, false
+	}
+	included := env.Included
+	var resultEnt entity.Entity
+	if err := ecf.Decode(resp.Result, &resultEnt); err == nil {
+		if _, inc, err := unwrapResultEnvelope(resultEnt); err == nil && inc != nil {
+			included = inc
+		}
+	}
+	return revisionGetVersionDataFromIncluded(included, h)
+}
+
+// revTrieBindings mirrors the trie at root through fetch-entities (nodes
+// only; the leaves are not needed to read what each path binds) and returns
+// its path → hash bindings. Could-not-mirror is an error, never an empty map.
+func revTrieBindings(ctx context.Context, client *PeerClient, prefix string, root hash.Hash) (map[string]hash.Hash, error) {
+	mirror := store.NewMemoryContentStore()
+	want := []hash.Hash{root}
+	for round := 0; len(want) > 0; round++ {
+		if round >= 32 {
+			return nil, fmt.Errorf("trie not complete after 32 fetch-entities rounds")
+		}
+		resp, env, err := client.RevisionExecuteFull(ctx, "fetch-entities", types.RevisionFetchEntitiesParamsData{
+			Prefix: prefix, Snapshot: root, Hashes: want,
+		})
+		if err != nil || resp.Status != 200 {
+			return nil, fmt.Errorf("fetch-entities: %d %v", resp.Status, err)
+		}
+		included := env.Included
+		var resultEnt entity.Entity
+		if err := ecf.Decode(resp.Result, &resultEnt); err == nil {
+			if _, inc, err := unwrapResultEnvelope(resultEnt); err == nil && inc != nil {
+				included = inc
+			}
+		}
+		got := 0
+		for _, e := range included {
+			if _, err := mirror.Put(e); err == nil {
+				got++
+			}
+		}
+		if got == 0 {
+			return nil, fmt.Errorf("fetch-entities returned none of %d trie nodes", len(want))
+		}
+		want = missingTrieNodes(mirror, root)
+	}
+	return tree.CollectAllBindings(mirror, root, ""), nil
+}
+
+// missingTrieNodes lists the trie node hashes under root not yet in cs.
+func missingTrieNodes(cs store.ContentStore, root hash.Hash) []hash.Hash {
+	var missing []hash.Hash
+	var visit func(h hash.Hash)
+	visit = func(h hash.Hash) {
+		node, ok := tree.LoadTrieNode(cs, h)
+		if !ok {
+			missing = append(missing, h)
+			return
+		}
+		for _, e := range node.Data {
+			if !e.IsBucket() && e.Link != nil {
+				visit(*e.Link)
+			}
+		}
+	}
+	visit(root)
+	return missing
 }

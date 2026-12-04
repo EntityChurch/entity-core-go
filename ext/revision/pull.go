@@ -14,9 +14,10 @@ import (
 // handlePull implements the pull operation per EXTENSION-REVISION
 // §4.4.8: the convenience composition of cross-peer fetch +
 // incremental fetch-entities trie walk + local merge. Input type is
-// `system/revision/fetch-params` (spec line 558) with `Remote`
-// identifying the peer to pull from; output is
-// `system/revision/merge-result`.
+// `system/revision/pull-params` (H-7, PROPOSAL-A-KEPT-VERSION-… §3c.3):
+// fetch-params' fields, with `Remote` identifying the peer to pull from,
+// plus an optional per-call `strategy` and `deletion_resolution` forwarded
+// unchanged to the merge. Output is `system/revision/merge-result`.
 //
 // Dispatched on the FOLLOWER (caller-local) — the handler makes
 // outbound EXECUTEs to the remote and merges into the local DAG.
@@ -27,9 +28,11 @@ import (
 //
 // Errors:
 //   - 400 invalid_params       — prefix or remote missing/undecodable
+//   - 400 invalid_strategy     — a per-call rule outside §2.3's tables,
+//     refused before anything is fetched
 //   - 403 capability_denied    — caller lacks pull cap on prefix
 //   - 502 remote_fetch_failed  — outbound fetch to the remote errored
-//   - 500 remote_empty         — remote has no head at the prefix
+//   - 200 status "remote_empty" — remote has no head at the prefix (a result, v3.13)
 //   - 500 internal_error       — handler context lacks Execute hook
 const pullMaxRounds = 32
 
@@ -44,7 +47,7 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 		return resp, nil
 	}
 
-	var params types.RevisionFetchParamsData
+	var params types.RevisionPullParamsData
 	if len(req.Params.Data) > 0 {
 		if err := ecf.Decode(req.Params.Data, &params); err != nil {
 			resp, _ := handler.NewErrorResponse(400, "invalid_params", "could not decode pull params")
@@ -58,6 +61,10 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 	if params.Remote == "" {
 		resp, _ := handler.NewErrorResponse(400, "invalid_params",
 			"remote peer-id is required for pull")
+		return resp, nil
+	}
+	override := mergeOverride{strategy: params.Strategy, deletionResolution: params.DeletionResolution}
+	if resp := override.validate(); resp != nil {
 		return resp, nil
 	}
 	localPrefix := resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
@@ -237,8 +244,10 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 		Context:   hctx,
 	}
 	mergeParams := types.RevisionMergeParamsData{
-		Prefix:        localPrefix,
-		RemoteVersion: fetchResult.Head,
+		Prefix:             localPrefix,
+		RemoteVersion:      fetchResult.Head,
+		Strategy:           params.Strategy,
+		DeletionResolution: params.DeletionResolution,
 	}
 	mergeEnt, err := mergeParams.ToEntity()
 	if err != nil {

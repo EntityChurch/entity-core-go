@@ -1,4 +1,4 @@
-// Package role implements the system/role handler per EXTENSION-ROLE v1.5.
+// Package role implements the system/role handler per EXTENSION-ROLE v2.9.
 //
 // Roles are named bundles of capability grant entries that the role handler
 // issues as capability tokens when a peer is assigned to a role within a
@@ -27,17 +27,25 @@
 // # Invariants
 //
 //   - Role definitions, assignments, and exclusions are load-bearing
-//     (§1.3): direct tree:put to system/role/{context}/{role_name},
-//     assignment/*, or excluded/* is rejected at content validation.
-//     Runtime derivation flows through the role handler so RL2 (§4.3,
-//     §5.1) and re-derive cascade (§5.5) can be enforced.
+//     (§1.3): runtime derivation flows through the role handler so RL2
+//     (§4.3, §5.1) and the re-derive cascade (§5.5) are enforced. A raw
+//     tree:put to these paths is not refused; it bypasses the handler, and
+//     whether it is possible is the deployment's capability grant (§1.3).
+//
+//   - A role-derived token is a root. The role handler's own grant bounds
+//     its lifetime and is never its parent (§5.1, §5.3).
+//
+//   - Every revocation is a marker (§6.6(a); core §5.1): unassign, exclude,
+//     re-derive's T_old, and a SEC-2 rollback each write one, and the path
+//     unbind that follows is bookkeeping. Re-derive revokes only the token
+//     the (peer, role) linkage names (§2.2 multi-role).
 //
 //   - Bootstrap is the only other write path — L0-only per §4.5 IA13.
 //
 //   - Layer-1 token revocation (§6.1) makes exclusion fleet-wide via the
 //     OnTreeChange sweep (§6.5 IA8): a non-issuing runtime peer that
-//     receives an exclusion entity sweeps its own role-derived subtree.
+//     receives an exclusion entity revokes its own role-derived caps for
+//     that peer by marker.
 //
-// Spec: ../entity-core-architecture/docs/architecture/v7.0-core-revision/
-// core-protocol-domain/specs/extensions/EXTENSION-ROLE.md (v1.5).
+// Spec: ../entity-system-architecture/specs/extensions/EXTENSION-ROLE.md (v2.9).
 package role

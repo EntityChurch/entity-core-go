@@ -536,7 +536,7 @@ func applyThreeWayMerge(cs store.ContentStore, base, local, remote hash.Hash) me
 func mergeSnapshots(
 	ctx context.Context,
 	hctx *handler.HandlerContext,
-	prefix, strategyOverride string,
+	prefix string, override mergeOverride,
 	ancestor, local, remote map[string]hash.Hash,
 	localVersion, remoteVersion hash.Hash,
 ) (merged map[string]hash.Hash, deletions []string, conflicts []types.RevisionConflictData) {
@@ -623,7 +623,7 @@ func mergeSnapshots(
 			// equivalent branch in trieMergeBindings::mergeBindingAtNode.
 			if result := resolveDeletionVsEntity(
 				hctx.Store,
-				resolveDeletionStrategy(hctx, prefix, relPath),
+				override.deletionStrategyFor(hctx, prefix, relPath),
 				relPath, localHash, remoteHash, localVersion, remoteVersion,
 			); result.HasConflict {
 				merged[relPath] = result.ResolvedHash
@@ -633,7 +633,7 @@ func mergeSnapshots(
 				continue
 			}
 
-			choice := findMergeStrategy(hctx, prefix, relPath, strategyOverride, localHash, remoteHash)
+			choice := findMergeStrategy(hctx, prefix, relPath, override.strategy, localHash, remoteHash)
 			result := applyMergeStrategy(ctx, hctx, hctx.Store, choice, relPath, baseHash, localHash, remoteHash)
 
 			if result.resolved {

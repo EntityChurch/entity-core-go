@@ -436,3 +436,46 @@ func resolveDeletionStrategy(hctx *handler.HandlerContext, configPrefix, relPath
 	}
 	return defaultDeletionStrategy
 }
+
+// mergeOverride is a merge's per-call rule (EXTENSION-REVISION §11.2;
+// PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX
+// §3c, H-7): both halves of §2.3's rule, `strategy` for edit against edit and
+// `deletionResolution` for delete against edit. Each half, when set, decides
+// every path of that merge above every step of §5.1's cascade; a half left
+// empty is resolved by the cascade. Read for one merge and never written.
+// Validated at call time (validate) before anything is fetched or merged.
+type mergeOverride struct {
+	strategy           string
+	deletionResolution string
+}
+
+// deletionStrategyFor is the per-call deletion_resolution if set, else the
+// cascade's answer for relPath.
+func (o mergeOverride) deletionStrategyFor(hctx *handler.HandlerContext, configPrefix, relPath string) deletionStrategy {
+	if o.deletionResolution != "" {
+		return deletionStrategy(o.deletionResolution)
+	}
+	return resolveDeletionStrategy(hctx, configPrefix, relPath)
+}
+
+// validate answers §3c.3 item 4's 400 invalid_strategy: a per-call
+// deletion_resolution of keep-both or lww, or any value outside §2.3's tables,
+// and a per-call strategy outside §2.3's table — the rejection §2.3 pins at
+// config-write time, applied at the moment a per-call value is written. A
+// per-call strategy has no companion `handler` field, so the custom-dispatch
+// sentinel is refused here.
+func (o mergeOverride) validate() *handler.Response {
+	if o.strategy != "" {
+		if err := ValidateMergeStrategy(o.strategy, ""); err != nil {
+			resp, _ := handler.NewErrorResponse(400, "invalid_strategy", err.Error())
+			return resp
+		}
+	}
+	if o.deletionResolution != "" {
+		if err := ValidateDeletionResolution(o.deletionResolution); err != nil {
+			resp, _ := handler.NewErrorResponse(400, "invalid_strategy", err.Error())
+			return resp
+		}
+	}
+	return nil
+}

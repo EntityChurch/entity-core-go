@@ -28,7 +28,7 @@ func trieMergeBindings(
 	ctx context.Context,
 	cs store.ContentStore,
 	hctx *handler.HandlerContext,
-	configPrefix, strategyOverride string,
+	configPrefix string, override mergeOverride,
 	baseRoot, localRoot, remoteRoot hash.Hash,
 	localVersion, remoteVersion hash.Hash,
 ) (merged map[string]hash.Hash, deletions []string, conflicts []types.RevisionConflictData) {
@@ -45,7 +45,7 @@ func trieMergeBindings(
 	nodeRemote := loadOrEmpty(cs, remoteRoot)
 
 	mergeNodes(
-		ctx, cs, hctx, configPrefix, strategyOverride,
+		ctx, cs, hctx, configPrefix, override,
 		nodeBase, nodeLocal, nodeRemote,
 		localVersion, remoteVersion,
 		merged, &deletions, &conflicts,
@@ -75,7 +75,7 @@ func mergeNodes(
 	ctx context.Context,
 	cs store.ContentStore,
 	hctx *handler.HandlerContext,
-	configPrefix, strategyOverride string,
+	configPrefix string, override mergeOverride,
 	base, local, remote types.SnapshotNodeData,
 	localVersion, remoteVersion hash.Hash,
 	merged map[string]hash.Hash,
@@ -106,7 +106,7 @@ func mergeNodes(
 		// at this bitmap position into a per-key map; merge per key.
 		_, _, _ = hB, hL, hR
 		mergeEntries(
-			ctx, cs, hctx, configPrefix, strategyOverride,
+			ctx, cs, hctx, configPrefix, override,
 			eB, eL, eR,
 			localVersion, remoteVersion,
 			merged, deletions, conflicts,
@@ -139,7 +139,7 @@ func mergeEntries(
 	ctx context.Context,
 	cs store.ContentStore,
 	hctx *handler.HandlerContext,
-	configPrefix, strategyOverride string,
+	configPrefix string, override mergeOverride,
 	eB, eL, eR *types.NodeEntry,
 	localVersion, remoteVersion hash.Hash,
 	merged map[string]hash.Hash,
@@ -174,7 +174,7 @@ func mergeEntries(
 		lp := ptrIfPresent(tuplesL, k)
 		rp := ptrIfPresent(tuplesR, k)
 		mergeBindingAtPath(
-			ctx, cs, hctx, k, configPrefix, strategyOverride,
+			ctx, cs, hctx, k, configPrefix, override,
 			bp, lp, rp,
 			localVersion, remoteVersion,
 			merged, deletions, conflicts,
@@ -234,7 +234,7 @@ func mergeBindingAtPath(
 	ctx context.Context,
 	cs store.ContentStore,
 	hctx *handler.HandlerContext,
-	relativeKey, configPrefix, strategyOverride string,
+	relativeKey, configPrefix string, override mergeOverride,
 	bindBase, bindLocal, bindRemote *hash.Hash,
 	localVersion, remoteVersion hash.Hash,
 	merged map[string]hash.Hash,
@@ -287,7 +287,7 @@ func mergeBindingAtPath(
 		// apply the configured deletion_resolution strategy.
 		if result := resolveDeletionVsEntity(
 			cs,
-			resolveDeletionStrategy(hctx, configPrefix, relativeKey),
+			override.deletionStrategyFor(hctx, configPrefix, relativeKey),
 			relativeKey, hashLocal, hashRemote, localVersion, remoteVersion,
 		); result.HasConflict {
 			merged[relativeKey] = result.ResolvedHash
@@ -297,7 +297,7 @@ func mergeBindingAtPath(
 			return
 		}
 
-		choice := findMergeStrategy(hctx, configPrefix, relativeKey, strategyOverride, hashLocal, hashRemote)
+		choice := findMergeStrategy(hctx, configPrefix, relativeKey, override.strategy, hashLocal, hashRemote)
 		result := applyMergeStrategy(ctx, hctx, cs, choice, relativeKey, hashBase, hashLocal, hashRemote)
 
 		if result.resolved {

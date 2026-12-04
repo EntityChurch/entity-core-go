@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"time"
 
+	corecap "go.entitychurch.org/entity-core-go/core/capability"
+	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/role"
 	rolesdk "go.entitychurch.org/entity-core-go/ext/role/sdk"
@@ -87,6 +90,8 @@ func addCrossPeerRoleIA8(r *CheckRunner, ctx context.Context, a, b *PeerClient, 
 
 		r.Store("role_ia8_capPathA", capPathA)
 		r.Store("role_ia8_capPathB", capPathB)
+		r.Store("role_ia8_tokA", asnA.DerivedTokens[0])
+		r.Store("role_ia8_tokB", asnB.DerivedTokens[0])
 		r.Store("role_ia8_ctxName", ctxName)
 		return PassCheck("multi-peer setup: role + assignment on A and B; both peers hold role-derived caps for X")
 	})
@@ -96,8 +101,6 @@ func addCrossPeerRoleIA8(r *CheckRunner, ctx context.Context, a, b *PeerClient, 
 			return out
 		}
 		ctxName := r.Load("role_ia8_ctxName").(string)
-		capPathA := r.Load("role_ia8_capPathA").(string)
-		capPathB := r.Load("role_ia8_capPathB").(string)
 
 		// 1. Exclude X on A. A's local layer-1 sweep fires; A's role-
 		//    derived cap for X is removed from A's tree.
@@ -106,9 +109,10 @@ func addCrossPeerRoleIA8(r *CheckRunner, ctx context.Context, a, b *PeerClient, 
 		if err != nil || exclStatus != 200 {
 			return FailCheck(fmt.Sprintf("exclude on A: status=%d err=%v", exclStatus, err))
 		}
-		// A's cap should be gone.
-		if _, _, err := a.TreeGet(ctx, capPathA); err == nil {
-			return FailCheck("A's role-derived cap still present after :exclude — A's local layer-1 sweep failed")
+		// A's cap is revoked: a marker at revocation_path_for (core §5.1).
+		// An unbound path is evidence of nothing.
+		if ok, detail := roleCapRevokedByMarker(ctx, a, r.Load("role_ia8_tokA").(hash.Hash)); !ok {
+			return FailCheck("A's role-derived cap is not revoked after :exclude — A's layer-1 sweep wrote no marker: " + detail)
 		}
 
 		// 2. Read A's exclusion entity (the freshly-bound one).
@@ -131,24 +135,23 @@ func addCrossPeerRoleIA8(r *CheckRunner, ctx context.Context, a, b *PeerClient, 
 			return FailCheck("propagate exclusion to B via tree:put: " + err.Error())
 		}
 
-		// 4. Wait for B's IA8 sync hook to sweep its role-derived
-		//    subtree for X. The OnTreeChange hook runs synchronously
-		//    on the put, so a single subsequent TreeGet should see
-		//    the cap gone — but allow a small poll window for any
-		//    asynchronous index updates.
-		var stillBound bool
-		for i := 0; i < 25; i++ {
-			if _, _, err := b.TreeGet(ctx, capPathB); err != nil {
-				stillBound = false
-				break
+		// 4. B's IA8 sync hook MUST revoke B's role-derived cap for X by
+		//    writing its marker (§6.5; core §5.1 is_revoked reads only the
+		//    marker). Unbinding the cap's path revokes nothing, so the
+		//    oracle reads the marker, not the path. Poll briefly for any
+		//    asynchronous index update.
+		tokB := r.Load("role_ia8_tokB").(hash.Hash)
+		var detail string
+		revoked := false
+		for i := 0; i < 25 && !revoked; i++ {
+			if revoked, detail = roleCapRevokedByMarker(ctx, b, tokB); !revoked {
+				time.Sleep(40 * time.Millisecond)
 			}
-			stillBound = true
-			time.Sleep(40 * time.Millisecond)
 		}
-		if stillBound {
-			return FailCheck("§6.5 IA8 BYPASSED on B: exclusion entity propagated to B but B's role-derived cap for X was NOT swept. The OnTreeChange hook on B did not fire layer-1 cleanup; fleet-wide exclusion is broken — peers in the fleet would keep issuing/holding caps for an excluded peer.")
+		if !revoked {
+			return FailCheck("§6.5 IA8 BYPASSED on B: exclusion entity propagated to B but B's role-derived cap for X is NOT revoked (" + detail + "). A hook that only unbinds the cap revokes nothing (core §5.1): X keeps a valid cap on B.")
 		}
-		return PassCheck("TV-RD-MULTI-IA8: exclusion entity propagated A→B; B's IA8 sync hook fired layer-1 sweep on B's local role-derived subtree (§6.5 fleet-wide enforcement verified across peer boundary)")
+		return PassCheck("TV-RD-MULTI-IA8: exclusion entity propagated A→B; B's IA8 sync hook revoked B's role-derived cap for X by marker (§6.5 fleet-wide enforcement, read as core §5.1 is_revoked)")
 	})
 
 	// =====================================================================
@@ -346,4 +349,26 @@ func addCrossPeerRoleIA8(r *CheckRunner, ctx context.Context, a, b *PeerClient, 
 		}
 		return PassCheck("INT-2: assignment entity propagated A→B with content-hash identity preserved; per-peer cap independence maintained. Multi-device deployment shape (§14.1 + §3.5) verified.")
 	})
+}
+
+// roleCapRevokedByMarker reports whether core §5.1 is_revoked holds for token
+// at the peer: a system/capability/revocation naming it is bound at
+// revocation_path_for(token). Any read failure, wrong type, or marker naming
+// another token is reported as not revoked, with the reason.
+func roleCapRevokedByMarker(ctx context.Context, c *PeerClient, token hash.Hash) (bool, string) {
+	ent, _, err := c.TreeGet(ctx, corecap.RevocationPathFor(token))
+	if err != nil {
+		return false, "no marker at " + corecap.RevocationPathFor(token) + ": " + err.Error()
+	}
+	if ent.Type != types.TypeCapRevocation {
+		return false, fmt.Sprintf("entity at the revocation path is %q, not %q", ent.Type, types.TypeCapRevocation)
+	}
+	var m types.CapabilityRevocationData
+	if err := ecf.Decode(ent.Data, &m); err != nil {
+		return false, "marker does not decode: " + err.Error()
+	}
+	if m.Token != token {
+		return false, "marker names " + m.Token.String() + ", not the token"
+	}
+	return true, ""
 }

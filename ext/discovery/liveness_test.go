@@ -237,3 +237,27 @@ func TestKeylessObservationIsNeverAgeReaped(t *testing.T) {
 		t.Fatalf("keyless candidate age-reaped (reaped=%d)", n)
 	}
 }
+
+// §3.0.1 rule 5: a carrier-native departure signal means no local grace
+// window. The candidate keeps its stable key (refresh in place, rule 3), is
+// never age-reaped however long it goes unseen and whatever TTL it carried,
+// and is removed the moment the backend reports it gone.
+func TestCarrierNativeDepartureHasNoLocalGrace(t *testing.T) {
+	h, stub, clk, _, li := livenessRig(t)
+	const key = "peer-r:rendezvous"
+	prefix := types.CandidatePrefix("mdns")
+	obs := sighting(key, 60*time.Second, clk.now(), mdnsHint(t, "r.example.", 443))
+	obs.CarrierNativeDeparture = true
+	stub.pushObserve(obs)
+	if got := li.LenPrefix(prefix); got != 1 {
+		t.Fatalf("bound %d, want 1", got)
+	}
+	clk.advance(1000 * time.Hour)
+	if n := h.ReapExpired(); n != 0 || li.LenPrefix(prefix) != 1 {
+		t.Fatalf("a carrier-native candidate was age-reaped by a local grace window (reaped=%d)", n)
+	}
+	stub.pushReap(key)
+	if got := li.LenPrefix(prefix); got != 0 {
+		t.Fatalf("after the carrier's departure signal: %d bindings, want 0", got)
+	}
+}

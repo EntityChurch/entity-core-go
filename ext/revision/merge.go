@@ -33,6 +33,13 @@ func (h *Handler) handleMerge(ctx context.Context, req *handler.Request) (*handl
 		return resp, nil
 	}
 
+	// H-7 (§3c.3 item 4): a per-call rule is validated when it is written,
+	// which is now — before anything is ingested, merged or bound.
+	override := mergeOverride{strategy: params.Strategy, deletionResolution: params.DeletionResolution}
+	if resp := override.validate(); resp != nil {
+		return resp, nil
+	}
+
 	// Chain-composition path: if SourceEnvelope is provided, ingest
 	// its included entities into the local content store and derive
 	// RemoteVersion from the envelope's root (a fetch-result entity
@@ -308,7 +315,7 @@ func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext
 	// Recursive three-way merge — skips unchanged subtrees via hash comparison.
 	mergedBindings, deletions, conflicts := trieMergeBindings(
 		ctx,
-		hctx.Store, hctx, params.Prefix, params.Strategy,
+		hctx.Store, hctx, params.Prefix, mergeOverride{strategy: params.Strategy, deletionResolution: params.DeletionResolution},
 		ancestorVer.Root, mergeLocalRoot, mergeRemoteRoot,
 		mergeLocalHead, mergeRemoteVersion,
 	)

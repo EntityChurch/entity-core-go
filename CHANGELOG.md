@@ -86,6 +86,23 @@ Development lands on `dev`; `master` carries the last release.
 
 The last five follow a proposed amendment of 0.8.3.28 that is not yet folded.
 
+### Fixed
+
+- **A continuation `resume` can no longer direct its result past the resumer's
+  authority.** A `resume` request's `deliver_to` had the peer authorize the
+  result delivery without checking it against the resumer's capability, so a
+  caller holding `resume` could have the peer deliver into, or act on, a path
+  the caller held nothing on. It is now bounded as an install's `deliver_to`
+  is, and refused `403 scope_exceeds_authority` before the suspended
+  continuation is consumed.
+- **A role capability is revoked by marker on every path that ends it.** An
+  exclusion that arrives by sync, and the rollback when an exclusion lands during
+  `assign`, `re-derive` or `delegate`, used to remove the capability's binding and
+  write no revocation marker, so the capability stayed valid.
+- **Re-deriving one role no longer revokes the peer's other roles.** Re-derive
+  revoked every role capability the peer held in the context, and every delegation
+  it had received; it now revokes only the capability it replaces.
+
 ### Added
 
 - **Serve-bound ceiling for caller-serving handler accesses** (`ENTITY-CORE-PROTOCOL`

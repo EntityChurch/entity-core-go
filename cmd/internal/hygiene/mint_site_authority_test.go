@@ -38,14 +38,14 @@ var mintSites = map[string]struct {
 }{
 	"core/protocol/connect.go":       {1, "handshake: the granter's own policy (floor ∪ entry)", false, "", false},
 	"core/protocol/reentry_grant.go": {1, "§6.5 (b) reciprocal: the same policy assembly as the handshake", false, "", false},
-	"core/protocol/deliver_token.go": {1, "CONTINUATION §3.6a deliver_to, chosen by the installer", true, "", true},
+	"core/protocol/deliver_token.go": {1, "CONTINUATION §3.6a deliver_to, chosen by the installer or the resumer: bounded by that caller at install and at resume (boundDeliverToByInstaller); lifetime the dispatch window. One site, every road: a new road to it needs its own bound (AUDIT-2026-11-12-a F-1)", true, "TestGA5_DeliverToBeyondTheInstallerIsRefused", false},
 	"core/protocol/execute.go":       {1, "SeedHandlersFromRegistry: test-context grant seeding (zero granter, never verified)", false, "", false},
 	"core/peer/peer.go":              {1, "compiled handler self-grants: the peer's own handlers, scope from code", false, "", false},
 	"core/capability/mint.go":        {1, "MintReattenuated: a parent is required, so it attenuates a link the caller holds", false, "", false},
-	"ext/capability/handler.go":      {2, "request: within the caller's capability and its policy entry (§6.2 steps 3–4); delegate: same-peer, a parent the caller holds", true, "TestConfigureIsBoundedByTheCaller", false},
+	"ext/capability/handler.go":      {2, "request: within the caller's capability and its policy entry (§6.2 steps 3–4); delegate: same-peer, a parent the caller holds", true, "TestRequestMintIsJudgedInTheFrameItsGrantWasWrittenIn", false},
 	"ext/handlers/handler.go":        {1, "register: within the registrant's presented capability", true, "TestRegisterIsBoundedByTheCaller", false},
 	"ext/identity/configure.go":      {1, "controller cap: within the configure caller's capability; L0 Startup is the operator's act", true, "TestConfigureControllerGrantsAreBoundedByTheCaller", false},
-	"ext/network/wiring.go":          {1, "fixed scope: system/inbox receive, the peer's own wiring", false, "", false},
+	"ext/network/wiring.go":          {1, "maintain-peer (a caller): self→self, stored, no expiry, fixed scope system/inbox receive on the peer's own on-* path. No core mint covers it; routed to arch (go -12-f R3)", true, "", true},
 	"ext/role/helpers.go":            {1, "role-derived root: RL2 attenuates the assigner's capability (the companion reads it against S-15)", true, "TestSEC1_AssignRL2_MultiGrantPartialCoverage", false},
 }
 
@@ -129,7 +129,7 @@ func TestEveryMintSiteNamesItsAuthority(t *testing.T) {
 		case m.caller && !m.owed && m.test == "":
 			bad = append(bad, f+": mints at a caller's request and names no test that refuses a mint beyond the caller (S-15)")
 		case m.caller && !m.owed && !tests[m.test]:
-			bad = append(bad, f+": names "+m.test+", which is not a test function in core/ or ext/")
+			bad = append(bad, f+": names "+m.test+", which is not a test function in core/, ext/ or cmd/")
 		}
 		if m.owed {
 			owed = append(owed, f)
@@ -143,14 +143,14 @@ func TestEveryMintSiteNamesItsAuthority(t *testing.T) {
 	t.Logf("%d mint sites in %d files; every caller-requested one names a test, S-15 owed at %d: %s", total, len(found), len(owed), strings.Join(owed, ", "))
 }
 
-// testFuncs is every `func TestX(` name in a _test.go file under core/ and
-// ext/. It fails the test when it finds fewer than a few hundred: a scan that
+// testFuncs is every `func TestX(` name in a _test.go file under core/, ext/
+// and cmd/ (the wire-driven proofs live in cmd/internal/interop). It fails the test when it finds fewer than a few hundred: a scan that
 // sees nothing must not read as "every named test exists".
 func testFuncs(t *testing.T, root string) map[string]bool {
 	t.Helper()
 	re := regexp.MustCompile(`(?m)^func (Test[A-Za-z0-9_]+)\(`)
 	out := map[string]bool{}
-	for _, top := range []string{"core", "ext"} {
+	for _, top := range []string{"core", "ext", "cmd"} {
 		_ = filepath.WalkDir(filepath.Join(root, top), func(p string, d os.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(p, "_test.go") {
 				return err

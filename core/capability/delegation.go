@@ -289,7 +289,7 @@ func verifyLinkSignatures(current entity.Entity, capData types.CapabilityTokenDa
 		// deny an honest chain by adding one that sorted first.
 		overLink := signaturesOver(current.ContentHash, included)
 		if len(overLink) == 0 {
-			return fmt.Errorf("%w: no signature found for capability %s", ecerrors.ErrCapabilityDenied, current.ContentHash)
+			return fmt.Errorf("%w: no signature over capability %s is in the presented chain (included carries none for this link; a sender bundles only a signature bound at the §3.5 invariant pointer)", ecerrors.ErrCapabilityDenied, current.ContentHash)
 		}
 		if len(signaturesBy(overLink, granterHash)) == 0 {
 			return fmt.Errorf("%w: no signature over capability %s is by its granter %s", ecerrors.ErrCapabilityDenied, current.ContentHash, granterHash)

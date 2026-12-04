@@ -235,3 +235,35 @@ func TestMintDeliverTokenRefusesAPatternedDeliverySpec(t *testing.T) {
 		}
 	}
 }
+
+// §1.4: a path in a protocol message MAY be peer-relative, scoped to the local
+// peer, and delivery-spec.uri is a system/tree/path (§3.11). Every form of the
+// local inbox path yields the same grant: entity URI, absolute path, and
+// peer-relative path. A relative or absolute path naming ANOTHER peer is still
+// refused by the not-this-peer guard. Until this, every relative deliver_to was
+// refused at ParseURI (missing scheme) and surfaced as missing_deliver_token
+// (entity-workbench-go ROUTING-2026-11-11-b §1).
+func TestDeliverTokenGrant_APeerRelativeDeliverToIsLocal(t *testing.T) {
+	var captured capturedDispatch
+	d, _, _ := newDeliveryDispatcher(t, &captured)
+	d.Registry.Register("system/inbox", inboxStub{})
+	local := string(d.LocalPeerID)
+
+	want, err := d.DeliverTokenGrant(&types.DeliverySpec{URI: "entity://" + local + "/system/inbox/r1", Operation: "receive"})
+	if err != nil {
+		t.Fatalf("control, entity URI: %v", err)
+	}
+	for _, uri := range []string{"/" + local + "/system/inbox/r1", "system/inbox/r1"} {
+		got, err := d.DeliverTokenGrant(&types.DeliverySpec{URI: uri, Operation: "receive"})
+		if err != nil {
+			t.Fatalf("deliver_to %q refused: %v", uri, err)
+		}
+		if got.Resources.Include[0] != want.Resources.Include[0] || got.Handlers.Include[0] != want.Handlers.Include[0] {
+			t.Fatalf("deliver_to %q grant = %+v, want %+v", uri, got, want)
+		}
+	}
+	other, _ := crypto.Generate()
+	if _, err := d.DeliverTokenGrant(&types.DeliverySpec{URI: "/" + string(other.PeerID()) + "/system/inbox/r1", Operation: "receive"}); err == nil {
+		t.Fatal("an absolute path naming another peer's inbox was granted")
+	}
+}

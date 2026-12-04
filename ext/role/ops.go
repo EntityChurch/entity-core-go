@@ -278,8 +278,7 @@ func (h *Handler) handleAssign(ctx context.Context, req *handler.Request) (*hand
 	// Per §6.1 layer 2 ("block new derivation"), this MUST be atomic
 	// from the caller's perspective.
 	if isExcluded(hctx.LocationIndex, info.Context, info.PeerHash) {
-		hctx.TreeRemove(cap.CapPath, "assign-rollback-on-exclusion")
-		hctx.TreeRemove(cap.SigInvariantPath, "assign-rollback-on-exclusion")
+		rollBackIssuedCap(hctx, cap, "assign-rollback-on-exclusion")
 		hctx.TreeRemove(DerivedTokenLinkPath(info.Context, info.PeerHash, body.Role), "assign-rollback-on-exclusion")
 		hctx.TreeRemove(path, "assign-rollback-on-exclusion")
 		return handler.NewErrorResponse(403, "assignee_excluded",
@@ -554,6 +553,10 @@ func (h *Handler) runReDeriveCascade(
 		if err != nil {
 			continue
 		}
+		var oldToken hash.Hash
+		if link, ok := loadDerivedTokenLink(hctx.Store, hctx.LocationIndex, info.Context, info.PeerHash, info.Role); ok {
+			oldToken = link.TokenHash
+		}
 		if err := writeRoleDerivedTokenLink(hctx, info.Context, info.PeerHash, info.Role, newCap.CapHash, nowMillis()); err != nil {
 			continue
 		}
@@ -563,13 +566,13 @@ func (h *Handler) runReDeriveCascade(
 		// newCap. Re-check exclusion post-issue and roll back this
 		// assignee's writes if so.
 		if isExcluded(hctx.LocationIndex, info.Context, info.PeerHash) {
-			hctx.TreeRemove(newCap.CapPath, "re-derive-rollback-on-exclusion")
-			hctx.TreeRemove(newCap.SigInvariantPath, "re-derive-rollback-on-exclusion")
+			rollBackIssuedCap(hctx, newCap, "re-derive-rollback-on-exclusion")
+			revokeReDerivedOld(hctx, info.Context, info.PeerHash, oldToken, newCap.CapHash)
 			hctx.TreeRemove(DerivedTokenLinkPath(info.Context, info.PeerHash, info.Role), "re-derive-rollback-on-exclusion")
 			continue
 		}
 		newHashes = append(newHashes, newCap.CapHash)
-		revoked := sweepRoleDerivedTokensExcluding(hctx, info.Context, info.PeerHash, newCap.CapHash)
+		revoked := revokeReDerivedOld(hctx, info.Context, info.PeerHash, oldToken, newCap.CapHash)
 		revokedHashes = append(revokedHashes, revoked...)
 		count++
 	}
@@ -739,8 +742,7 @@ func (h *Handler) handleDelegate(ctx context.Context, req *handler.Request) (*ha
 	// back if so. Per §6.1 layer 2, exclusion MUST block all new
 	// derivation paths atomically.
 	if isExcluded(hctx.LocationIndex, body.Context, body.Delegate) {
-		hctx.TreeRemove(cap.CapPath, "delegate-rollback-on-exclusion")
-		hctx.TreeRemove(cap.SigInvariantPath, "delegate-rollback-on-exclusion")
+		rollBackIssuedCap(hctx, cap, "delegate-rollback-on-exclusion")
 		return handler.NewErrorResponse(403, "delegate_excluded",
 			"exclusion landed during :delegate — rolled back (SEC-2 race mitigation; §6.1 layer 2)")
 	}

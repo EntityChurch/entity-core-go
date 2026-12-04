@@ -116,7 +116,7 @@ func (h *Handler) handleRevert(ctx context.Context, req *handler.Request) (*hand
 	// remote=augmented parent (parent with markers at V_target's additions).
 	mergedBindings, deletions, conflicts := trieMergeBindings(
 		ctx,
-		hctx.Store, hctx, params.Prefix, "",
+		hctx.Store, hctx, params.Prefix, mergeOverride{},
 		revertVer.Root, localVer.Root, augmentedParentRoot,
 		localHead, params.Version,
 	)

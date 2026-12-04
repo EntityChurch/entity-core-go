@@ -211,14 +211,16 @@ func (h *Handler) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult 
 	}
 
 	// Sweep our own role-derived subtree for the excluded peer in the
-	// given context. Direct LocationIndex mutation — no HandlerContext
-	// in a sync hook — mirrors ext/identity/sync_hook.go's fail-closed
-	// unbind pattern. Per v1.6 SI-7: broad sweep — every cap at the
-	// subtree, regardless of original issuer.
-	prefix := RoleDerivedPeerPrefix(info.Context, info.PeerHash)
-	for _, e := range li.List(prefix) {
-		li.Remove(e.Path)
-	}
+	// given context, revoking each cap by marker (§6.5: "revoke, by writing
+	// their revocation markers"; core §5.1: an unbind is evidence of
+	// nothing). The same sweep handleExclude runs, through a hook-side
+	// context as ext/identity's cascades build one. Per v1.6 SI-7: broad
+	// sweep — every cap at the subtree, regardless of original issuer.
+	h.mu.RLock()
+	peerID := h.peerID
+	h.mu.RUnlock()
+	hctx := &handler.HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: peerID, HandlerPattern: handlerPattern}
+	sweepRoleDerivedTokens(hctx, info.Context, info.PeerHash)
 	return nil
 }
 

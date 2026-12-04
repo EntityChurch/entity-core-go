@@ -725,3 +725,41 @@ built from the pre-fix commit with the new oracle: restore `ext/` and
   row on `r80Rig` (the reader trusts Q), or seed the entry first.
 - **A row that is a coin on a tie-break says so in its comment** and names the row that always
   discriminates (`qr82Resolver`: a revived holder loses or wins the lowest-`content_hash` tie).
+
+## A test double that embeds an interface hides the methods the code under test asserts for (ROLE track, 2026-11-11)
+
+- **The shape.** `TestSEC2_AssignExcludeRace` was re-oracled on `IsRevoked` by recording every
+  minted cap through a store wrapper `struct{ store.ContentStore; … }`. Embedding the *interface*
+  hid the memory store's `store.Retainer` methods. So `KeepSignatureAhead` failed on every
+  iteration, `:assign` minted nothing, and the race "leaked 0 caps". The old path-presence oracle
+  would have printed the same. **Embed the concrete type** (`*store.MemoryContentStore`) so its
+  optional interfaces carry through.
+- **What caught it was the guard, not the assertion.** The re-oracled test refuses to pass when it
+  judged nothing (`excludedRuns == 0`). Its first version also required `mintedCaps > 0`, and that
+  is what fired. The scheduler then showed that exclusion nearly always wins the race without
+  `-race`, so the stochastic test cannot be what drives the rollback leg.
+  `TestSEC2_RollbackRevokesByMarker` drives it deterministically: a location-index double binds the
+  exclusion the moment the cap binds. **A race test is a smoke test. The leg it exists for gets a
+  deterministic row.**
+- **The pass-0b register reads declarations from source.** Rows declared in a loop
+  (`r.Declare(row.id, …)`) are `DYNAMIC`, and a citation that lands only in a guide or a proposal is
+  `NON_NORMATIVE`. Both fail pass 0b against the baseline. Declare each row literally, and cite a
+  normative section as the companion-draft rows do: `EXTENSION-X §n as amended by … DRAFT n — …`.
+  Check with `go run ./cmd/conformance-register -check` before the gate, not after it.
+
+## 2026-11-11 (d) — two ways a teeth check or a coverage claim lies
+
+- **Bit again: "restore from a copy, never from git" was already in this file (the sabotage-loop
+  entry) and was not applied.** Falsifying the H-7 rule, a `sed` disabled the per-call override
+  in `deletion_markers.go`, and the restore (`git checkout`) also reverted the uncommitted
+  `mergeOverride` type in the same file. A backup taken out of habit saved it. **Same shape, so
+  no new rule, and the rule is still prose with no enforcement.** Copy the file before you mutate
+  it and restore from the copy. Never use a bare `git stash` to falsify: the stash stack is shared
+  with other sessions.
+- **A coverage claim names the test, or the test does not exist.** The H-7 commit said the
+  `pull` half was "pinned in-process". No test drove `pull` forwarding, because the claim was
+  written from what was intended. A re-read caught it, and the follow-up commit added
+  `TestPull_ForwardsThePerCallRuleToItsMerge` and falsified it. **Before a commit or a packet
+  says "covered in-process", grep for the test name it cites.**
+- Seen again, no new rule: two new rows cited only a proposal and failed pass 0b. The entry
+  above covers it, and `-check` before the gate caught it.

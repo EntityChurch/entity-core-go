@@ -14,11 +14,16 @@ import (
 // strategy-rejection contract at config-write time (`lww` and `keep-both`
 // rejected with 400 `invalid_strategy`) and a CAS guard via expected_hash.
 //
-// Path scheme follows §2.3, §3.1.1, §5.1, and Rust's reference implementation
-// — global (not prefix-scoped); the merge cascade reads these configs
-// independent of prefix per §5.1 line 2603. (§4.4.18's pseudocode-prefixing
-// with prefix_hash is an internal spec inconsistency flagged separately in
-// `docs/validation/spec-issues/REVISION-V3.3-MERGE-CONFIG-PATH-SCHEME.md`.)
+// Merge configs are GLOBAL, not prefix-scoped: the storage path carries no
+// prefix_hash, and a path-scope `pattern` matches trie-relative paths under
+// every prefix (§2.3, §3.1.1, §5.1, and §4.4.18's own pseudocode as of v3.16).
+// There is no prefix-scoped merge config. A rule for one call — one folder's
+// pull — is the per-call `strategy` / `deletion_resolution` on pull and merge
+// (H-7, PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX
+// §3c), never a config written around it.
+//
+// History: earlier §4.4.18 pseudocode prefixed the path with prefix_hash,
+// which disagreed with §5.1; v3.16 resolved it toward global.
 func (h *Handler) handleMergeConfig(_ context.Context, req *handler.Request) (*handler.Response, error) {
 	hctx := req.Context
 	if resp := checkContext(hctx); resp != nil {

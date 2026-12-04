@@ -396,3 +396,43 @@ before the fix, and it passes with the one-predicate change.
 **The general shape:** a filter that lists the statements to *exclude* (ended, refused) is open to
 every kind it did not think of. Ask what a link must *be*, not only what it must not be. This is the
 first time this has bitten us, so it is a candidate. If it bites again in another shape, ratify it.
+
+## A third-party mint is judged at its granter, from what that peer holds (ROLE track, 2026-11-11)
+
+Built from core post-0.8.3.33-A DRAFT 1 item 1. A presented link carrying `minted_under` is no longer refused outright.
+
+- **The chain step** (`mintedUnderShape`, `core/capability/delegation.go`) admits it only as a third-party mint at
+  its granter. Its grantee resolves from `included` and is not this peer: stored authority is still never presented.
+  Its granter is this peer (`verifyRootGranter`). An unresolvable grantee is refused, because it might be this peer.
+- **Dispatch then calls `MintedUnderLinks`** against the **durable** store, never the request overlay. A
+  `minted_under` capability the caller carries in `included` is not held, so a forged or replayed one buys nothing.
+  The links that walk reaches join the validity step and then the revocation step, under one depth budget.
+- **Every road that verifies a presented chain must call it.** Today that is the wire entry (`execute.go`) and the
+  stored-capability road (`storedCapabilityStanding`). A new road that runs `VerifyChain` alone admits a third-party
+  mint without its `minted_under` check.
+- **A mint at a caller's request retains the caller's chain under the mint's own binding** (`BeginBoundRetention` +
+  `KeepCapability`, as `register` does). Unbinding the mint ends the retention. A mint whose `minted_under` is no
+  longer held is then `capability_denied`, not `capability_revoked`. Revoke first, then unbind, as every ROLE path
+  now does.
+
+## A bound on a mint lives where the key signs, or on every road to it (AUDIT-2026-11-12-a, F-1) — CANDIDATE
+
+**Symptom:** a mint site is bounded and its test is green, but a second operation reaches the same site with its own
+caller-chosen input and mints unbounded. G-A5 bounded the continuation result `deliver_token` at **install**. `resume`
+(§3.7) carries its own `deliver_to` to the same `mintDeliverToken`, and nothing bounded it: a resumer holding
+`resume` and its own inbox had the peer mint and deliver into `system/inbox/victim`. The token's grant is any handler
+× any operation on one path, not only `receive`.
+
+**Why review missed it:** go's `-12-f` §4 answered *"what bounds this mint?"* by reading the install road. A mint
+site's bound is a property of **every road into it**, and the mint-site gate counts per **file**, so a new road never
+moves it.
+
+**Rule:** when you bound a mint, list every caller of the minting function (`grep` its name and every `With…` option
+that feeds it), and bound each road, or move the bound into the function itself, with the cause passed in. The
+second is the only form a gate can check. **Gate:** `TestGA5_ResumeDeliverToBeyondTheResumerIsRefused`. The
+enforcement point that would make this a ratified discipline is a single mint door (audit §8, G-1). Until then it is
+a candidate.
+
+**Related anti-pattern, a gate whose records are claims:** `TestEveryMintSiteNamesItsAuthority` stayed green while
+naming a configure test for the `request` site, marking a built bound as owed, and calling a caller-driven mint the
+peer's own wiring. A gate field that nothing re-derives is prose.

@@ -108,11 +108,18 @@ const DefaultReapInterval = 30 * time.Second
 //     and never age-reaped.
 //   - TTL is the record lifetime the observation carried (0 = unknown); the
 //     §3.0.1 rule-2 grace window is 2 × TTL, bounded by MaxGraceWindow.
+//   - CarrierNativeDeparture says the carrier itself signals departure
+//     (§3.0.1 rule 5 — `rendezvous`, §5.5): the candidate keeps its stable
+//     Key and gets NO local grace window, so it is removed only when the
+//     backend reports it gone through the reap callback. "No second grace
+//     window is applied on top of the carrier's." TTL is then ignored. It
+//     means nothing with an empty Key (rule 4 already applies no grace).
 //   - Candidate is the data payload the substrate entitizes and binds.
 type Observation struct {
-	Key       string
-	TTL       time.Duration
-	Candidate types.CandidateData
+	Key                    string
+	TTL                    time.Duration
+	CarrierNativeDeparture bool
+	Candidate              types.CandidateData
 }
 
 // Backend is the per-backend contract — implementations (mdns, qr, etc.)
@@ -603,7 +610,9 @@ func (h *Handler) observe(hctx *handler.HandlerContext, backend string, obs Obse
 		path = types.CandidateStoragePath(backend, ent.ContentHash)
 	} else {
 		path = types.CandidateKeyStoragePath(backend, key)
-		grace = graceFor(override, obs.TTL)
+		if !obs.CarrierNativeDeparture {
+			grace = graceFor(override, obs.TTL)
+		}
 	}
 
 	h.liveMu.Lock()

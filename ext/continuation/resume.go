@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -63,6 +64,16 @@ func (h *Handler) handleResume(ctx context.Context, req *handler.Request) (*hand
 		}
 	} else if len(resumeReq.Resolution) > 0 {
 		params = resumeReq.Resolution
+	}
+
+	// A resume's deliver_to has this peer mint the same result deliver_token an
+	// install's does, at the resumer's request, so it is bounded the same way
+	// (§6.2 Mints at a caller's request, rule 1; §3.6a). Before the suspended
+	// entity is consumed, so a refused resume leaves it resumable.
+	if resumeReq.DeliverTo != nil && capability.AtCallersRequest(hctx.AuthorHash, hctx.LocalIdentityHash) {
+		if resp := boundDeliverToByInstaller(hctx, resumeReq.DeliverTo); resp != nil {
+			return resp, nil
+		}
 	}
 
 	// Delete suspended entity.

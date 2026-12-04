@@ -462,30 +462,29 @@ func sweepRoleDerivedTokensForRole(hctx *handler.HandlerContext, context string,
 	return revoked
 }
 
-// sweepRoleDerivedTokensExcluding is the variant used by re-derive
-// (§5.5): delete every role-derived cap binding for `peerHash` in
-// `context` EXCEPT the cap whose entity-hash equals `keep`. Used to
-// revoke T_old while preserving the freshly-issued T_new during the
-// per-assignee cascade leg.
-func sweepRoleDerivedTokensExcluding(hctx *handler.HandlerContext, context string, peerHash hash.Hash, keep hash.Hash) []hash.Hash {
-	if hctx == nil || hctx.LocationIndex == nil {
+// revokeReDerivedOld revokes T_old after re-derive has issued T_new (§5.5
+// issue-first): exactly the token the (peer, role) linkage named before the
+// re-derive, never the peer's whole prefix. That prefix also holds the caps
+// of the peer's other roles and the delegations it received, which §2.2
+// multi-role keeps live. Returns the revoked hash, or nothing when there was
+// no prior linkage or it already named T_new.
+func revokeReDerivedOld(hctx *handler.HandlerContext, context string, peerHash hash.Hash, old, fresh hash.Hash) []hash.Hash {
+	if hctx == nil || hctx.LocationIndex == nil || old.IsZero() || old == fresh {
 		return nil
 	}
-	prefix := RoleDerivedPeerPrefix(context, peerHash)
-	entries := hctx.LocationIndex.List(prefix)
-	revoked := make([]hash.Hash, 0, len(entries))
-	keepPath := RoleDerivedTokenPath(context, peerHash, keep)
-	for _, e := range entries {
-		bare := barePath(e.Path)
-		if bare == keepPath {
-			continue
-		}
-		revoked = append(revoked, e.Hash)
-		revokeRoleDerived(hctx, e.Hash, "re-derive-revoke")
-		hctx.TreeRemove(e.Path, "re-derive-revoke")
-		hctx.TreeRemove(roleDerivedCapSigInvariantPath(hctx, e.Hash), "re-derive-revoke-invariant-sig")
-	}
-	return revoked
+	revokeRoleDerived(hctx, old, "re-derive-revoke")
+	hctx.TreeRemove(RoleDerivedTokenPath(context, peerHash, old), "re-derive-revoke")
+	hctx.TreeRemove(roleDerivedCapSigInvariantPath(hctx, old), "re-derive-revoke-invariant-sig")
+	return []hash.Hash{old}
+}
+
+// rollBackIssuedCap is §6.6(a): a cap issued while an exclusion landed is
+// revoked by marker, then unbound as bookkeeping. It was bound and readable,
+// and anyone who fetched it in that window holds a cap only a marker ends.
+func rollBackIssuedCap(hctx *handler.HandlerContext, cap issuedCap, reason string) {
+	revokeRoleDerived(hctx, cap.CapHash, reason)
+	hctx.TreeRemove(cap.CapPath, reason)
+	hctx.TreeRemove(cap.SigInvariantPath, reason)
 }
 
 // revokeRoleDerived writes the revocation marker for a role-derived

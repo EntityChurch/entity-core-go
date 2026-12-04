@@ -42,3 +42,35 @@ or the `(file, commit)` where it manifested; an addition that can only cite "not
 implementing" is a candidate at most, and usually already covered. Audit ratchet additions against
 the promotion ladder, not against the calendar.
 
+
+## A surface that keeps breaking is a design question, not a longer list (candidate, 2026-11-11)
+
+**Symptom:** each round on one surface closes its holes honestly and the next round finds new ones; fixes open holes;
+packets keep announcing *the last cut*; the code grows faster than the feature. **Every step feels like the ratchet
+working**, because every step is a real root cause promoted into a real rule.
+
+**What happened:** IDENTITY/QUORUM/ATTESTATION, 10-06 → 11-10. `ext/identity` went 3,097 → 11,172 lines in 13 days;
+cuts A–H found 1–3 new holes each, and the rate never fell; four packets in a row said *last cut*; at least four rounds
+found a hole in an earlier fix. The first unambiguous signal was 11-02 (a fix opened a hole). go named the class, gated
+it, and moved on. On 11-11 arch ruled that the middle layer was cut along the wrong line (key-linked search, no single
+fold) and that the remedy is a redesign, not more patches. go's record had no comparison with the core's own hash-linked
+walker and no outside analogue (X.509 path building, KERI) in the whole period.
+`docs/reviews/2026-11-11-g-why-the-identity-cluster-became-a-treadmill.md` is the account.
+
+**Why nothing fired:** the Foundation Audit (`METHODOLOGY.md` §7.3) triggers *before* design, and §7.4 has no audit →
+foundation switch. The promotion ladder's top rung is one more implementation rule. And go's own posture
+(*implement now, do not ask*; *building is not reviewing*) stops go judging the design without handing that job to
+anyone.
+
+**The rule, until a gate exists:** when one surface has had **a second hole in a fix**, or **three consecutive rounds
+each finding a new hole**, the next packet on it carries a `## Foundation question`. That section covers three things:
+the holes by class; which core mechanism already answers the same question, and why it isn't reused; and the nearest
+outside analogue. Ask it. Do not answer it alone: the decision is arch's and the operator's. It is cheap, and it usually
+answers *no* (the 08-19 registry and 09-03 §3.3 audits asked it and got *no*).
+
+**Ladder:** second bite in a different shape (the first was core rev 7–12's seam rule, 10-09 → 10-11), so it qualifies
+for ratification. **There is no enforcement point yet, so it is not claimed as a discipline.** The proposed gate is two
+packet header lines (`**Surface:**`, `**Fixes-hole-from:**`) plus a hygiene test that trips on the thresholds above and
+fails closed on a missing `Surface:`, an unresolvable stem, or zero packets parsed. Replayed on the record, it trips on
+11-02. The header lines belong in `AGENTS-STANDARD.md` and the switch in `METHODOLOGY.md` §7.4, so both wait on meta
+(routed in `ROUTING-2026-11-11-a-entity-system-architecture-entity-core-keystone-go-s-review-the-diagnosis-holds-the-log-is-the-right-primitive-and-section-3-owes-three-rules` §4).

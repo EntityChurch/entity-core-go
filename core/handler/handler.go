@@ -505,21 +505,23 @@ func resourceSubject(eff []string) (string, error) {
 // The row is decided PER ACCESS at the call site, never as a blanket property of a
 // helper (§6.8 discriminator, 0.8.2.21; RZ-B).
 func (hctx *HandlerContext) CheckPathCapability(operation, path string) *Response {
-	if !hctx.CallerCapability.ContentHash.IsZero() {
-		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
-		if err == nil {
-			// §5.5a / rev 13 §5: the caller's resources read in its
-			// capability's granter frame; an unresolvable granter refuses.
-			frame, ferr := hctx.callerGranterFrame(capData)
-			if ferr != nil || !capability.CheckPathPermission(operation, path, capData, hctx.HandlerPattern, hctx.LocalPeerID, frame) {
-				resp, err := NewErrorResponse(403, "capability_denied",
-					"insufficient capability for path: "+path)
-				if err != nil {
-					return &Response{Status: 403}
-				}
-				return resp
-			}
+	if hctx.CallerCapability.ContentHash.IsZero() {
+		return nil
+	}
+	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	if err != nil {
+		return undecodablePrincipal(path)
+	}
+	// §5.5a / rev 13 §5: the caller's resources read in its
+	// capability's granter frame; an unresolvable granter refuses.
+	frame, ferr := hctx.callerGranterFrame(capData)
+	if ferr != nil || !capability.CheckPathPermission(operation, path, capData, hctx.HandlerPattern, hctx.LocalPeerID, frame) {
+		resp, err := NewErrorResponse(403, "capability_denied",
+			"insufficient capability for path: "+path)
+		if err != nil {
+			return &Response{Status: 403}
 		}
+		return resp
 	}
 	return nil
 }
@@ -560,7 +562,7 @@ func (hctx *HandlerContext) CheckCallerPathIn(handlerPattern, operation, path st
 	}
 	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
 	if err != nil {
-		return nil
+		return undecodablePrincipal(path)
 	}
 	// §5.5a / rev 13 §5: the principal's resources read in its capability's
 	// granter frame (the serve bound keeps the local frame). This passed the
@@ -578,6 +580,20 @@ func (hctx *HandlerContext) CheckCallerPathIn(handlerPattern, operation, path st
 		return resp
 	}
 	return nil
+}
+
+// undecodablePrincipal is the Level 2 refusal for a principal capability that
+// is present but does not decode as a system/capability/token. Both path checks
+// allowed in that case until 2026-11-12, so a handler that set the propagated
+// principal to any other entity before sub-dispatching switched its callee's
+// Level 2 check off (keystone ROUTING-2026-11-12-d A-K-12d-3, confirmed at go).
+func undecodablePrincipal(path string) *Response {
+	resp, err := NewErrorResponse(403, "capability_denied",
+		"principal capability does not decode; refusing path: "+path)
+	if err != nil {
+		return &Response{Status: 403}
+	}
+	return resp
 }
 
 // TreeSet writes a hash to the location index with execution context from this
