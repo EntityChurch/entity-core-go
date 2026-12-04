@@ -65,7 +65,7 @@ anyone.
 **The rule, until a gate exists:** when one surface has had **a second hole in a fix**, or **three consecutive rounds
 each finding a new hole**, the next packet on it carries a `## Foundation question`. That section covers three things:
 the holes by class; which core mechanism already answers the same question, and why it isn't reused; and the nearest
-outside analogue. Ask it. Do not answer it alone: the decision is arch's and the operator's. It is cheap, and it usually
+outside analogue. Ask it. Do not answer it alone: the decision belongs to the spec's owners. It is cheap, and it usually
 answers *no* (the 08-19 registry and 09-03 §3.3 audits asked it and got *no*).
 
 **Ladder:** second bite in a different shape (the first was core rev 7–12's seam rule, 10-09 → 10-11), so it qualifies

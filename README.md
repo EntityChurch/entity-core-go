@@ -29,13 +29,11 @@ is in the spec.
 ## Conformance
 
 Conformance to the spec is the contract — not the version number, and not a
-green unit suite. Every published number here is pinned to the commit it was
-measured at, per ADR-0012.
+green unit suite. Every published number here is pinned to the check set it was
+measured with, per ADR-0012.
 
 **Protocol text implemented: `ENTITY-CORE-PROTOCOL` 0.8.4** (`specs/ENTITY-CORE-PROTOCOL.md` sha256 `79f84bb1b76d3e05dfbba9690b745bda845f9965eab1fa6cb2d9e35157548668`).
 0.8.4 is not yet a tagged protocol release; this line is restated when it is.
-The measurement below predates it; the current one is in
-[`docs/STATUS.md`](docs/STATUS.md).
 
 **Declared bounds before a session is established** (§4.10, §4.2). The spec
 requires these bounds and leaves their values to the implementation:
@@ -49,18 +47,21 @@ requires these bounds and leaves their values to the implementation:
 | a refused `authenticate`'s session | ends within 12 s of accept: the refusal and the `CLOSE` are written within (f)'s 10 s, then the drain runs at most 2 s |
 | a dial, start to a verified `authenticate` response | 10 s |
 
-Measured at `3cfec93` (2026-08-12), `./scripts/validate-complete.sh`:
+Measured 2026-12-03 against 0.8.4, `./scripts/validate-complete.sh`, every pass
+exit 0. Each number is anchored on that pass's `check_set_digest`, the digest
+over the exact assertions the pass ran, so it names the check set it is true of:
 
-| Pass | Result |
-|---|---|
-| All surfaces, closure scope | **1571 · 0F · 0S · 0W** |
-| Core profile (V7 §9.0), same target | **633 · 0F · 0W** |
-| `serving_mode`, namespace scope | **55 · 0F · 0S** |
-| `registry_issuer`, registry posture | **19 · 0F · 0S** |
+| Pass | P / W / F / S | check set |
+|---|---|---|
+| 1, every surface, over `ecs` | **1945 / 12 / 0 / 0** of 1957 | `sha256:1be2486c…` |
+| 1b, core profile (V7 §9.0) | **888 / 12 / 0 / 0** of 1025, plus 125 rows out of profile | `sha256:d25b0e50…` |
+| 6, every surface, over `plain` | **1939 / 12 / 0 / 0** of 1951 | `sha256:776f8713…` |
+| 8, every surface, over `tls13` | **1941 / 12 / 0 / 0** of 1953 | `sha256:393a8676…` |
 
-All four passes exit 0, and the same four reproduce identically under
-`HASH_TYPE=sha384` — the non-floor home format is a separate gate, because it
-is the only run in which a home-format defect is reachable at all.
+The gate's other passes (the static registers, the posture-gated surfaces, the
+multi-peer suite) are 0 F, 0 S. The gate is also run under `HASH_TYPE=sha384`:
+the non-floor home format is a separate gate, because it is the only run in
+which a home-format defect is reachable at all.
 
 The living measurement is [`docs/STATUS.md`](docs/STATUS.md), which is
 re-measured rather than carried forward. A skip counts as a failure.
@@ -178,7 +179,7 @@ go.entitychurch.org/entity-core-go/cmd
 ```
 
 Downstream consumers (e.g. `entity-workbench-go`) pin the versioned module —
-for example `require go.entitychurch.org/entity-core-go/core v0.10.0` — and
+for example `require go.entitychurch.org/entity-core-go/core v0.11.0` — and
 resolve it through the vanity domain. Published manifests never carry a
 sibling-path `replace`.
 

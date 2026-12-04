@@ -13,7 +13,11 @@ COPY core/go.mod core/go.sum ./core/
 COPY ext/go.mod  ext/go.sum  ./ext/
 COPY cmd/go.mod  cmd/go.sum  ./cmd/
 
-RUN --mount=type=cache,target=/go/pkg/mod \
+# Named cache mounts: an unnamed one is keyed by its target path alone, so every
+# Go image built on the same host shares /go/pkg/mod. A cache another build left
+# behind made a clean clone of this repo fail with "no required module provides
+# package"; a fresh cache built it. The id keeps this build's cache its own.
+RUN --mount=type=cache,id=entity-core-go-gomod,target=/go/pkg/mod \
     go mod download -x
 
 # Sources.
@@ -23,8 +27,8 @@ COPY cmd/  ./cmd/
 
 # Build every main package under cmd/ into /out.
 # CGO disabled so the binaries run on a scratch/alpine runtime without glibc.
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
+RUN --mount=type=cache,id=entity-core-go-gomod,target=/go/pkg/mod \
+    --mount=type=cache,id=entity-core-go-gobuild,target=/root/.cache/go-build \
     cd cmd && \
     CGO_ENABLED=0 GOOS=linux \
     go build -trimpath -ldflags="-s -w" -o /out/ ./...

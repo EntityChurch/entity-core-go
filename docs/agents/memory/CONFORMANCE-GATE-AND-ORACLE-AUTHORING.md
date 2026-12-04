@@ -23,7 +23,7 @@ _Moved verbatim from `AGENTS.md` during the 2026-09 memory split; content unchan
 - **Re-expecting a row to an EARLIER check's refusal code silently removes the LATER check's wire coverage (candidate, 2026-11-24).** DRAFT 2 put provenance before SB1, so `sb1_subscribe_adversary_rejected` now answers provenance's code, and nothing on the wire drove SB1's own refusal any more. Fix: a row that reaches the later check past the earlier one (`dt2_sb1_…`: a provenance-valid token held by another principal), with a control that the same token is accepted from its holder. **Enforcement: when a reorder moves a row's expected code, ask which check the old code proved, and drive it past the new one.**
 
 
-## Size the run to the claim — targeted rows by default, the full gate only for a number (operator, 2026-11-25)
+## Size the run to the claim — targeted rows by default, the full gate only for a number (2026-11-25)
 
 **The default is the rows that changed**, against the peers they concern: `validate-peer -addr … -category <cat>
 -only <cat>.<row>,…`, on a `peer-manager` peer of each type. About 30 s per implementation. That is the evidence
@@ -32,7 +32,7 @@ for a new or changed row, and for most packets.
 **The full `validate-complete.sh` run is for a published or re-anchored number:** a proposal fold arch asked to
 measure, or a cut. Even then, run **one format per implementation** unless the change touches hashing or the
 active format. Both formats × three implementations is roughly an hour; it was run once on 2026-11-25 for `-P`'s
-fold and the operator ruled it a one-off, not the standard. **Say in the packet which you ran**, so a targeted
+fold, as a one-off, not the standard. **Say in the packet which you ran**, so a targeted
 result is never read as a re-measured number.
 
 ## Scheduling races are invisible on a multi-core box — run the suite starved
@@ -345,12 +345,12 @@ no test runs it yet.
 
 ## Peers leak when nothing can claim them — the registry is shared, so every write is locked (2026-10-16)
 
-The operator found ~40 peers on the host, some two months old, holding the gate's fixed ports. Four causes, all in our tooling, and each one hid the others:
+~40 peers were found on the host, some two months old, holding the gate's fixed ports. Four causes, all in our tooling, and each one hid the others:
 
 1. **`stop --all` stopped nothing.** It stops only peers whose owner matches `ENTITY_PEER_OWNER`, nobody set it, so every entry was unattributed and the teardown this repo tells every session to run refused. The owner now falls back to `CLAUDE_CODE_SESSION_ID`. Container peers (rust/py) never recorded an owner even when one was set; `start` now records it for every type.
 2. **The shared state file lost entries.** go, rust and py sessions all write `~/.entity/peer-manager.json`. `start` loaded it, spent seconds launching, then wrote back the copy it loaded, so two overlapping runs erased each other's entries — half of one gate run's peers were registered and half were not, and no `stop` could find the rest. Every write is now `updateState`: flock, re-read, apply the change, atomic rename. Gate: `TestUpdateStateLosesNoEntryUnderConcurrentWriters` (red with the flock removed).
 3. **The gate's EXIT trap listed names by hand** and missed six of twelve (`vcns`, `vcreg`, `vcrsb`, `vccs`, `vctl`, `vctlref`). Teardown is now `stop --suffix -${STAMP}`, which a new pass cannot be left out of. INT/TERM/HUP exit through the trap; SIGKILL (an agent tool timeout) cannot.
-4. **Nothing reported the residue.** `peer-manager prune` drops dead entries and lists unregistered peers with the command that ends them — and ends none, because ending a process nothing has a record of is the operator's call, not a seat's.
+4. **Nothing reported the residue.** `peer-manager prune` drops dead entries and lists unregistered peers with the command that ends them — and ends none, because ending a process nothing has a record of is a call for whoever runs the machine, not for a tool.
 
 Verified end to end: a full `validate-complete.sh go` run left zero entries, zero `entity-pm-` containers, zero peer processes.
 
@@ -957,7 +957,7 @@ rows at subscribe, on the string-compare coverage check the same proposal remove
 - **When a fix for a hole moves a frozen row, find out what the row was exercising before calling it a regression.**
   Read the peer log for the refusal, then repeat the row with the validator's input made spec-correct, as a reverted
   experiment. If both fail, the row and the hole are one shape.
-- **This is the operator's and arch's call, not the seat's:** re-freeze the category, or ship the half the frozen set
+- **This is the spec owners' call, not the implementation's:** re-freeze the category, or ship the half the frozen set
   allows. Build both, measure both, and keep the half that moves frozen rows on its own pushed branch
   (`deliver-token-draft2-full`), so the choice costs nothing to make either way.
 

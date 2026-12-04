@@ -82,9 +82,44 @@ test-vectors/v1/emit-go.cbor
 # beside the rest of the published docs. A rule you can see in a path is a rule that
 # survives the next person who adds a file.
 #
-# Declared even though rename detection may let it pass silently. `public_regression_ok`
-# runs `git diff --diff-filter=D` with rename detection on, so a move like this can
-# resolve as a rename and never surface as a deletion. Declaring only what the gate
-# happens to notice would make this file a record of the tool's blind spot rather than
-# of our intent.
+# Declared even though a diff with rename detection reads it as a move, not a
+# deletion: this file records what we intended, not what a diff happens to show.
 docs/status/STATUS.md
+
+# ══ 0.11.0 ═════════════════════════════════════════════════════════════════════
+
+# ── The durability extension was withdrawn from the specifications ────────────
+# EXTENSION-DURABILITY is no longer part of the protocol, so this implementation no
+# longer carries it. A `durability_request` on an EXECUTE is now an unknown member and
+# is ignored; responses carry no `durability` field; the `system/durability-*` types
+# are no longer registered; the validator's `durability` category is gone. Nothing
+# replaces it: a write's answer reports what the write did. The CHANGELOG's 0.11.0
+# section ("Removed — the durability extension") lists the Go API that went with it.
+cmd/internal/validate/durability.go
+core/protocol/durability.go
+core/protocol/durability_test.go
+core/types/durability.go
+
+# ── A reciprocal grant is carried, never named by reference ───────────────────
+# These two files resolved a reciprocal grant that a peer named by its hash alone.
+# That form is now refused `403`: a peer wielding the grant it was given carries the
+# grant, the granter's signature and the granter's identity in the request. With
+# nothing left to resolve, the resolver and its tests went. CHANGELOG 0.11.0,
+# "Changed — a reciprocal grant is carried, never named".
+core/peer/authored_grants.go
+core/peer/authored_grants_test.go
+
+# ── Live HTTP POST sessions are switched off ──────────────────────────────────
+# A session needs an ordered byte stream, and HTTP POST has no defined way to carry
+# one; the older handshake the HTTP endpoint ran is retired. Every POST to the live
+# HTTP endpoint now answers `501 unsupported_operation`, and dialing a peer's live
+# HTTP address fails locally. The outbound HTTP connection type and the tests that
+# drove sessions over POST went with it. Use TCP or WebSocket for a live session.
+# HTTP polling (`GET`) is unchanged and its tests remain in `ext/httplive/`.
+# CHANGELOG 0.11.0, "Changed — live HTTP POST is switched off".
+core/peer/http_connection.go
+core/peer/http_raw_frame_test.go
+ext/httplive/ce1_httplive_test.go
+ext/httplive/endtoend_test.go
+ext/httplive/p2p_test.go
+ext/httplive/roundtrip_test.go

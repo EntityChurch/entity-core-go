@@ -44,8 +44,9 @@ has moved the MINOR: `0.9.0` because the §5.4 matcher stopped self-matching a b
 prefix, `assoc` began answering `index_out_of_range` where it answered
 `type_mismatch`, `fold` gained an error accumulator instead of short-circuiting,
 the default per-handler self-grant widened to the peer-wildcard form, and `ext/`
-grew from 8 packages to 28; `0.10.0` for the reasons its own section states.
-A PATCH would claim backward-compatible fixes only, which in both cases is false.
+grew from 8 packages to 28; `0.10.0` and `0.11.0` for the reasons their own
+sections state.
+A PATCH would claim backward-compatible fixes only, which in each case is false.
 (`entity-core-py` independently reached `0.9.0` for an unrelated reason — a fourth
 workspace package. Same number, different derivation; do not read either as a
 fleet version. The fleet shares a cut **date**, never a number.)
@@ -53,6 +54,91 @@ fleet version. The fleet shares a cut **date**, never a number.)
 ## [Unreleased]
 
 Development lands on `dev`; `master` carries the last release.
+
+Nothing yet.
+
+## [0.11.0] — 2026-12-03
+
+_Protocol: implements `ENTITY-CORE-PROTOCOL` **0.8.4**, named by the digest of its
+text below; carried out-of-band per [ADR-0002]. Conformance gate green at
+**1945 P · 12 W · 0 F · 0 S of 1957** (every surface, `ecs`), check set
+`sha256:1be2486c…`, measured 2026-12-03; every other pass 0 F, 0 S. The other
+passes are in the README._
+
+**A MINOR, not a patch.** Pre-1.0 SemVer puts breaking changes in the MINOR field.
+*Breaking* is measured against what this project promises to keep: **the wire** —
+the status and error code a peer emits for a given request, whether that request
+is admitted, and the bytes a peer sends and accepts — and **the exported Go API of
+`core` and `ext`**. `cmd/`, the validator's rows and output, internal packages and
+log prose are outside that line.
+
+### Changed in ways that can break an existing caller
+
+**This release does not interoperate with a peer at 0.10.0 or earlier.** The
+protocol it implements is a wire break with the one 0.10.0 implemented. What a
+caller must do, in brief; each item has its full entry further down this section.
+
+- **Connect over a session.** Every connection is an authenticated, encrypted
+  session over a named channel binding (see *every connection is a session*
+  below). Upgrade both ends together; a dial names its binding in its address.
+- **Use TCP or WebSocket for a live session.** Live HTTP POST answers `501
+  unsupported_operation`; HTTP polling (`GET`) is unchanged.
+- **Sign every response, and expect every response signed.** An unsigned
+  response, or one that does not name its request, is discarded.
+- **Declare what a handler you register reaches.** There is no default
+  per-handler self-grant. A handler that declares no scope receives no grant and
+  reaches nothing; declare its grant, and its `max_scope` where it serves callers.
+- **Mark an in-process dispatch that is the peer's own act.** A
+  `DispatchLocalExecute` with no capability is now refused `403` unless
+  `LocalExecuteRequest.PeerOwnAct` is set.
+- **Re-authenticate after a restart with in-memory storage**, and write an
+  issuance record (`capability.RecordIssuance`) for any root you sign with the
+  peer's key outside its own operations. A token without its record is refused.
+- **Re-subscribe cross-peer subscriptions with a `deliver_token` rooted at the
+  inbox's owner.** One rooted anywhere else stops delivering.
+- **Carry a reciprocal grant, with its signature and the granter's identity.**
+  Naming it by hash alone is refused `403`.
+- **Stop sending `durability_request` and stop reading `durability`.** The
+  durability extension is removed; the member is ignored.
+- **Branch on the new error codes**: `500 internal_error` (was `handler_error`),
+  `500 storage_error` / `507 storage_full`, `502 incomplete_walk`, REVISION's
+  `404 version_not_found` / `branch_not_found` / `tag_not_found` /
+  `no_conflict` (each was `not_found`), ROLE `assign`'s `403
+  scope_exceeds_authority`, the new `400 signature_unverified`; `400
+  signature_path_conflict` is gone.
+- **Take a remote's history with `pull`, or `fetch` then `merge`.** REVISION
+  `merge` no longer takes a `source_envelope`.
+- **Expect different hashes for signature entities.** `system/signature` has no
+  `algorithm` field, so a signature entity this peer writes hashes differently
+  from one 0.10.0 wrote.
+- **Recompile against the moved Go API** — `content.IngestBlob` is `StoreBlob`;
+  `LocationIndex.Remove`, `store.Held` and its siblings, several `tree` walkers
+  and `subscription.Engine.Load` changed signature; the durability types and
+  `types.PartialResultData.ConsumersErrored` are removed. Each entry below names
+  its own.
+
+### Changed — every connection is a session
+
+- **Every connection runs an authenticated, encrypted session over a named
+  channel binding.** A peer serves `ecs` and `tls13` by default, and `plain`
+  (no channel protection) only when started with `--accept-plain`. A dial uses
+  the binding its address names (`tls13://host:port`, `plain://host:port`), and
+  never falls back to another. The bare-frame `hello` / `authenticate` handshake
+  0.10.0 ran is gone.
+- **The session proof names its channel binding and covers the declarations it
+  is sent with.** A request carried for another author names its envelope and
+  its own deadline; a `request_id` is random, never a per-connection counter;
+  every refusal is signed.
+- **A handler's own grant is its authority.** There is no default self-grant:
+  every built-in declares what it reaches, and a compiled handler that declares
+  no scope receives no grant. A mint at a caller's request is within the
+  caller's token, expires with it, and ends when it is revoked.
+- **Revocation and expiry are one predicate on the verifier's clock**: a chain
+  is revoked if any link is, a revocation marker is the sole revocation
+  authority, expiry has its own code (`403 capability_expired`), and a
+  restriction a verifier does not understand denies.
+- **The receive boundary requires whole-frame canonical ECF**, judged for
+  well-formedness before canonicity, with bounded recursion.
 
 ### Changed — implements `ENTITY-CORE-PROTOCOL` 0.8.4
 

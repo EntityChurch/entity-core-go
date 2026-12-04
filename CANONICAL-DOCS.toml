@@ -7,8 +7,8 @@ intro  = """
 The Go reference implementation of Entity Core Protocol v7, and the interop
 oracle the Rust and Python implementations validate against. It sits in the
 "reference implementation" layer of the stack: it depends on the protocol
-specification (entity-core-architecture) and is depended on by binding/app
-repos (notably entity-workbench-go, which pins this module at v0.8.0). It is a
+specifications (entity-core-protocol, entity-system-architecture) and is
+depended on by binding/app repos (notably entity-workbench-go). It is a
 solid, exercised implementation — the conformance suite runs green against it
 and it serves as the cohort baseline. Build is make + podman only (no host Go
 required); a fresh clone builds and tests standalone.

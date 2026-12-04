@@ -266,7 +266,7 @@ gave P's genuine signature a second content hash that still verified. Under "fir
 that is a permanent denial of P's own write. Under arch's DRAFT 2 "smallest hash wins" a third party could keep
 trying member values until one hashed below P's.
 
-**The rule, from the operator:** a signature is judged by doing the math, never by where it is stored or which copy
+**The rule:** a signature is judged by doing the math, never by where it is stored or which copy
 arrived first. The pointer is a convenience index. The entity at `/{p}/system/signature/{hex(t)}` is valid exactly
 when it is byte-for-byte the canonical encoding of `{target: t, signer: H(identity of a key deriving p), algorithm:
 that key_type, signature: s}` and `s` verifies strictly. Under Ed25519 exactly one entity passes, so no order or
@@ -523,7 +523,7 @@ negotiated down — is unaudited (`protocol/async.go` delivery, `ext/subscriptio
 
 **What bit us.** `ChunkFastCDC(data, 0)` derived all-zero §3.6.2 parameters, `findBoundary` returned the offset it was
 given, and the loop appended empty ranges forever. A scratch probe passing chunk size 0 reached 87.7 GB in 56 s and the
-kernel OOM-killed it, with the operator's machine under it. Every production caller already substituted the default
+kernel OOM-killed it, taking the host down with it. Every production caller already substituted the default
 for a zero `chunk_size`, so nothing in the shipped peer could reach it — which is exactly why nothing caught it.
 `ChunkFixed(data, 0)` returned nil, and `BuildBlob` turned that nil into a blob declaring `total_size` bytes held by no
 chunk: the same defect, silent instead of loud.

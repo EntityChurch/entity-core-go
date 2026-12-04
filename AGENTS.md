@@ -130,13 +130,13 @@ TYPES=go,rust,python ./scripts/test-cross-peer.sh                        # conve
   replaces. A `cmd` cut that still requires the previous `core` publishes a build
   reproducible only inside this workspace. `TestModuleRequiresMatchTheLatestRelease`
   is the gate; it goes RED the moment a release heading lands unaccompanied.
-- **The cut on the table is `0.10.0`** (breaking pre-1.0 changes → MINOR: the §3.3
-  `unknown_operation` → `501 unsupported_operation` sweep, the `tree:put` Appendix A
-  codes, the fail-open exclude closed, §5.2 outbound sub-dispatch authorization,
-  the CBOR-tag receive-boundary refusal, and `IsAttenuated`'s new parameter).
-  **Write the breaking verdict into the release section — do not derive it from the
-  CHANGELOG's own prose; derive it from `git diff github/master dev` and the
-  commits.**
+- **Public surface — what "breaking" is measured against:** the wire (the status
+  and code a peer answers, whether a request is admitted, the bytes sent and
+  accepted) and the exported Go API of `core` and `ext`. **Out:** `cmd/` (CLIs,
+  validator rows and output), every `internal/` package, log prose.
+- **This cut is `0.11.0`** (`0.10.0` is published). Derive the breaking verdict
+  from `git diff upstream/master dev` and the commits, never from the CHANGELOG's
+  own prose, and write it into the release section.
 
 ## Citations on the PUBLISHED surface: name the finding, not the hash
 
@@ -149,7 +149,7 @@ sweep does not "fix" it. The pointer-vs-receipt distinction and the worked case:
 
 ## Boundaries — do NOT modify
 
-- **Cross-repo git:** git in `entity-core-go` is in scope — commit/push freely, no per-commit asking (don't force-push or rewrite published history). **Never run git in `entity-core-py`, `entity-core-rust`, `entity-core-protocol`, or `entity-system-architecture`** — those are coordinated through the operator. Hook-enforced (`scripts/hooks/`). **Branch work goes in a linked worktree under `~/.cache/scratch/`, never here:** workbench builds against this tree.
+- **Cross-repo git:** git in `entity-core-go` is in scope — commit/push freely, no per-commit asking (don't force-push or rewrite published history). **Reading a sibling repo is fine (including `git log`/`git show`); never commit, stage or write in one.** **Branch work goes in a linked worktree under `~/.cache/scratch/`, never here:** workbench builds against this tree.
 - **Spec is the upstream source of truth.** Don't edit `../entity-core-protocol/...` or `../entity-system-architecture/...` from here, and don't write implementation reviews/reports there — those go in `entity-core-go/docs/`. A handed `PROPOSAL-*.md` is **already merged** on the arch side: do the Go impl, don't ask whether to also update the spec or whether to proceed. Spec ambiguities and corrections **to** a proposal go in `docs/validation/spec-issues/` here, and get routed.
 - **`EXTENSION-DURABILITY`** is **archived by the spec seat ("do not build")** and go no longer implements it; an EXECUTE's `durability_request` is ignored as an unknown member.
 
