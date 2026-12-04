@@ -213,7 +213,7 @@ func runInitiator(ctx context.Context, p *peer.Peer, party *signaling.PunchParty
 	if expected != "" {
 		conn.ExpectPeer(crypto.PeerID(expected)) // §7.4.1: pair mode names the peer
 	} else {
-		conn.AllowDiscovery() // an unpaired punch learns who answered
+		conn.AllowDiscovery(peer.AcceptAnyPeer) // an unpaired punch learns who answered
 	}
 	if err := conn.PerformConnect(ctx); err != nil {
 		conn.Close()

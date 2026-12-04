@@ -64,17 +64,17 @@ func buildMultiSigRoot(
 	if len(signWith) > 0 {
 		aud = signWith[0]
 	}
-	return buildMultiSigRootAt(t, signers, threshold, signWith, grantee, string(aud.kp.PeerID()))
+	return buildMultiSigRootAt(t, signers, threshold, signWith, grantee, aud.identity.ContentHash)
 }
 
-// buildMultiSigRootAt is buildMultiSigRoot with an explicit audience ("" = absent).
+// buildMultiSigRootAt is buildMultiSigRoot with an explicit audience (zero = absent).
 func buildMultiSigRootAt(
 	t *testing.T,
 	signers []signer,
 	threshold uint64,
 	signWith []signer,
 	grantee hash.Hash,
-	audience string,
+	audience hash.Hash,
 ) (entity.Entity, map[hash.Hash]entity.Entity) {
 	t.Helper()
 	mg := types.MultiGranter{
@@ -280,7 +280,7 @@ func TestMultiSig_V12_LocalInSignersDidNotSign_DENY(t *testing.T) {
 	grantee := newSigner(t)
 	// c is in signers but does not sign; b and a sign. c is the audience, so
 	// the refusal is the "local did not sign" arm, not the audience arm.
-	capEnt, included := buildMultiSigRootAt(t, []signer{a, b, c}, 2, []signer{a, b}, grantee.identity.ContentHash, string(c.kp.PeerID()))
+	capEnt, included := buildMultiSigRootAt(t, []signer{a, b, c}, 2, []signer{a, b}, grantee.identity.ContentHash, c.identity.ContentHash)
 	included[grantee.identity.ContentHash] = grantee.identity
 
 	err := VerifyChain(capEnt, included, c.kp.PeerID())
@@ -295,7 +295,7 @@ func TestMultiSig_V13_LocalSignedAndThresholdMet_ALLOW(t *testing.T) {
 	b := newSigner(t)
 	c := newSigner(t)
 	grantee := newSigner(t)
-	capEnt, included := buildMultiSigRootAt(t, []signer{a, b, c}, 2, []signer{b, c}, grantee.identity.ContentHash, string(c.kp.PeerID()))
+	capEnt, included := buildMultiSigRootAt(t, []signer{a, b, c}, 2, []signer{b, c}, grantee.identity.ContentHash, c.identity.ContentHash)
 	included[grantee.identity.ContentHash] = grantee.identity
 
 	if err := VerifyChain(capEnt, included, c.kp.PeerID()); err != nil {
@@ -888,14 +888,15 @@ func TestMultiSig_Rev4_Audience(t *testing.T) {
 	all := []signer{a, b, c}
 	for _, tc := range []struct {
 		name     string
-		audience string
+		audience hash.Hash
 		at       signer
 		allow    bool
 	}{
-		{"audience = verifier", string(a.kp.PeerID()), a, true},
-		{"audience = another constituent, verified at a", string(b.kp.PeerID()), a, false},
-		{"audience = another constituent, verified there", string(b.kp.PeerID()), b, true},
-		{"audience absent", "", a, false},
+		{"audience = verifier", a.identity.ContentHash, a, true},
+		{"audience = another constituent, verified at a", b.identity.ContentHash, a, false},
+		{"audience = another constituent, verified there", b.identity.ContentHash, b, true},
+		{"audience absent", hash.Hash{}, a, false},
+		{"audience not a signer", grantee.identity.ContentHash, a, false},
 	} {
 		capEnt, included := buildMultiSigRootAt(t, all, 2, all, grantee.identity.ContentHash, tc.audience)
 		included[grantee.identity.ContentHash] = grantee.identity
@@ -928,7 +929,7 @@ func TestMultiSig_Rev4_WithdrawalCount(t *testing.T) {
 	}
 
 	// Exactly threshold signed (a, b of a, b at K=2): one withdrawal kills it.
-	root, inc := buildMultiSigRootAt(t, []signer{a, b}, 2, []signer{a, b}, grantee.identity.ContentHash, string(a.kp.PeerID()))
+	root, inc := buildMultiSigRootAt(t, []signer{a, b}, 2, []signer{a, b}, grantee.identity.ContentHash, a.identity.ContentHash)
 	rctx, li := ctxFor(inc)
 	if IsRevoked(root, rctx) {
 		t.Fatal("2-of-2, both signed: must be live")
@@ -939,7 +940,7 @@ func TestMultiSig_Rev4_WithdrawalCount(t *testing.T) {
 	}
 
 	// Slack (all three of 3 signed at K=2): survives one withdrawal, dies at two.
-	root, inc = buildMultiSigRootAt(t, []signer{a, b, c}, 2, []signer{a, b, c}, grantee.identity.ContentHash, string(a.kp.PeerID()))
+	root, inc = buildMultiSigRootAt(t, []signer{a, b, c}, 2, []signer{a, b, c}, grantee.identity.ContentHash, a.identity.ContentHash)
 	rctx, li = ctxFor(inc)
 	withdraw(li, root, b)
 	if IsRevoked(root, rctx) {
@@ -951,7 +952,7 @@ func TestMultiSig_Rev4_WithdrawalCount(t *testing.T) {
 	}
 
 	// A revoked constituent key removes one signature, not the root.
-	root, inc = buildMultiSigRootAt(t, []signer{a, b, c}, 2, []signer{a, b, c}, grantee.identity.ContentHash, string(a.kp.PeerID()))
+	root, inc = buildMultiSigRootAt(t, []signer{a, b, c}, 2, []signer{a, b, c}, grantee.identity.ContentHash, a.identity.ContentHash)
 	rctx, li = ctxFor(inc)
 	revokeKey(li, c)
 	if IsRevoked(root, rctx) {
@@ -963,7 +964,7 @@ func TestMultiSig_Rev4_WithdrawalCount(t *testing.T) {
 	}
 
 	// A signature that is present but does not verify does not count.
-	root, inc = buildMultiSigRootAt(t, []signer{a, b}, 2, []signer{a}, grantee.identity.ContentHash, string(a.kp.PeerID()))
+	root, inc = buildMultiSigRootAt(t, []signer{a, b}, 2, []signer{a}, grantee.identity.ContentHash, a.identity.ContentHash)
 	junk, _ := types.SignatureData{Target: root.ContentHash, Signer: b.identity.ContentHash, Algorithm: "ed25519", Signature: make([]byte, 64)}.ToEntity()
 	inc[junk.ContentHash] = junk
 	rctx, _ = ctxFor(inc)

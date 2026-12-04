@@ -39,3 +39,30 @@ func UndeclaredConstraintKey(constraints cbor.RawMessage, declared []string) str
 	}
 	return ""
 }
+
+// UnderstoodConstraintValues reports whether understood accepts the value of
+// every key in a grant entry's raw `constraints` (core rev 6 S-13, fail-closed
+// all the way down). A nil understood accepts everything; unreadable
+// constraints are refused.
+func UnderstoodConstraintValues(constraints cbor.RawMessage, understood func(string, cbor.RawMessage) bool) bool {
+	if understood == nil || len(constraints) == 0 {
+		return true
+	}
+	var m map[string]cbor.RawMessage
+	if err := cbor.Unmarshal(constraints, &m); err != nil {
+		return false
+	}
+	for k, v := range m {
+		if !understood(k, v) {
+			return false
+		}
+	}
+	return true
+}
+
+// SeamsPrefix is the conformance surface (GUIDE-CONFORMANCE §7a; core
+// post-0.8.3.25 rev 7 R-3): system/validate/*. A seam moves this peer's clock
+// or aims an outbound dial, so the dispatcher admits a call under it only on
+// a chain rooted at a party the operator chose — never on the floor's or the
+// `default` entry's authority alone.
+const SeamsPrefix = "system/validate/"

@@ -1,6 +1,8 @@
 package compute
 
 import (
+	"github.com/fxamacker/cbor/v2"
+
 	"context"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
@@ -547,4 +549,31 @@ func wrapResult(result interface{}, expressionHash hash.Hash) (entity.Entity, er
 		Expression: expressionHash,
 	}
 	return d.ToEntity()
+}
+
+// ConstraintValueUnderstood is core rev 6 S-13 for compute's one structured
+// key: "system/compute" is a map whose every field compute understands —
+// max_compute_operations and max_compute_depth, each an unsigned integer. An
+// unknown field, or a known one of another shape, would be enforced as if
+// absent (no limit), which is a widening; so the entry is unreadable here.
+func (h *Handler) ConstraintValueUnderstood(key string, value cbor.RawMessage) bool {
+	if key != "system/compute" {
+		return false
+	}
+	var m map[string]cbor.RawMessage
+	if err := cbor.Unmarshal(value, &m); err != nil {
+		return false
+	}
+	for field, raw := range m {
+		switch field {
+		case "max_compute_operations", "max_compute_depth":
+			var n uint64
+			if err := cbor.Unmarshal(raw, &n); err != nil {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }

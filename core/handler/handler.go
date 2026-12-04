@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"time"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
@@ -32,6 +31,27 @@ type Handler interface {
 // would widen the grant). A handler that does not implement this declares none.
 type ConstraintDeclarer interface {
 	ConstraintKeys() []string
+}
+
+// ConstraintValueChecker is implemented by a handler that declares a
+// constraint key whose value is STRUCTURED (core rev 6 S-13: "a constraint
+// value is fail-closed all the way down"). Declaring such a key declares that
+// the handler understands every field of its value; ConstraintValueUnderstood
+// reports whether it does for this value. A value it does not understand — an
+// unknown field inside it, or a known field of the wrong shape — makes the
+// grant entry unreadable for this handler, exactly as an undeclared key does.
+// Only the handler knows the value's shape, so the handler applies the rule.
+type ConstraintValueChecker interface {
+	ConstraintValueUnderstood(key string, value cbor.RawMessage) bool
+}
+
+// ConstraintValueCheck returns h's ConstraintValueUnderstood, or nil when h
+// declares no structured value.
+func ConstraintValueCheck(h Handler) func(string, cbor.RawMessage) bool {
+	if c, ok := h.(ConstraintValueChecker); ok && h != nil {
+		return c.ConstraintValueUnderstood
+	}
+	return nil
 }
 
 // DeclaredConstraintKeys returns the constraint keys h declares, sorted, or
@@ -291,8 +311,19 @@ type HandlerContext struct {
 	// authority is its own grant on the target's chain. The revoke handler
 	// reads it to tell a constituent's withdrawal from a whole-root revoke.
 	GranterRevoke bool
-	Author        crypto.PeerID
-	AuthorHash    hash.Hash
+	// RevokePayer is whose quota a case-(b) record is charged to, already
+	// counted by the dispatcher (core rev 7 S-7): the withdrawing constituent
+	// for a withdrawal, the chain's operator-chosen root grantee for a marker.
+	// It is recorded as the record's `charged_to`. Zero on case (a).
+	RevokePayer hash.Hash
+	// RevokeCached marks a case-(b) revoke on a chain whose root is
+	// floor-minted (core rev 7 R-2): it makes no durable write, and is held in
+	// MarkerCache instead.
+	RevokeCached bool
+	// MarkerCache is the dispatcher's S-7 bounded cache (core rev 7).
+	MarkerCache *capability.MarkerCache
+	Author      crypto.PeerID
+	AuthorHash  hash.Hash
 	// SessionPeerID is the authenticated session/connection peer — the
 	// peer that holds the underlying connection over which this EXECUTE
 	// arrived. For direct EXECUTE this equals Author (the wire-author);
@@ -553,6 +584,7 @@ func (hctx *HandlerContext) TreeSet(path string, h hash.Hash, operation string) 
 	// (core rev 2 S-7).
 	if err == nil {
 		hctx.recordCapBinding(path, h)
+		hctx.persistSignerIdentity(path, h)
 		// Core rev 4 S-9: binding a key's revocation, or a deny entry without
 		// `before`, ends every session with that key.
 		if hctx.OnKeyRevoked != nil {
@@ -653,7 +685,9 @@ func (hctx *HandlerContext) WithdrawSignature(root hash.Hash) (types.CapabilityW
 	rec := types.CapabilityWithdrawalData{
 		Token:     root,
 		Signer:    hctx.AuthorHash,
-		RevokedAt: uint64(time.Now().UnixMilli()),
+		RevokedAt: capability.FreshnessNow(),
+		// Core rev 7 R-4: a withdrawal is charged to its constituent, always.
+		ChargedTo: hctx.AuthorHash,
 	}
 	if capEnt, ok := hctx.resolveEntity(root); ok {
 		if capData, err := types.CapabilityTokenDataFromEntity(capEnt); err == nil && capData.ExpiresAt != nil {
@@ -696,11 +730,19 @@ func (hctx *HandlerContext) RevokeCapability(token hash.Hash, reason string) (ty
 	marker := types.CapabilityRevocationData{
 		Token:     token,
 		Reason:    reason,
-		RevokedAt: uint64(time.Now().UnixMilli()),
+		RevokedAt: capability.FreshnessNow(),
 		RevokedBy: hctx.AuthorHash,
+		// Core rev 6 S-7: whose quota a case-(b) marker counts against;
+		// absent on a case-(a) marker, which no quota charges.
+		ChargedTo: hctx.RevokePayer,
 	}
 	if marker.RevokedBy.IsZero() {
 		marker.RevokedBy = hctx.LocalIdentityHash
+	}
+	if marker.RevokedBy.IsZero() {
+		// Core rev 8 R-h: revoked_by is required; a marker that cannot name
+		// its revoker is not written.
+		return types.CapabilityRevocationData{}, errors.New("revoke: no revoker to name (no author and no local identity)")
 	}
 	marker.ExpiresAt = hctx.chainEarliestExpiry(token)
 	markerEnt, err := marker.ToEntity()
@@ -785,7 +827,10 @@ func (hctx *HandlerContext) refuseUnverifiedSignatureSet(path string, h hash.Has
 	if !ok {
 		return nil
 	}
-	cur, bound := hctx.LocationIndex.Get(path)
+	// What is bound is the durable index's answer, never the request
+	// overlay's (core rev 7 R-1): a request-scoped signature reads as bound
+	// through the overlay, and is not.
+	cur, bound := store.DurableIndex(hctx.LocationIndex).Get(path)
 	if bound && cur == h {
 		return nil
 	}
@@ -919,4 +964,31 @@ func (hctx *HandlerContext) selectCapability(writePath, operation string) hash.H
 	}
 	// Caller capability absent or doesn't cover this path — handler's own authority.
 	return hctx.HandlerGrant.ContentHash
+}
+
+// persistSignerIdentity makes a bound signature verifiable after the request
+// that bound it (core rev 7 R-1): the signer's system/peer is stored durably
+// with it. Landed §6.5's ingestion persisted every system/peer an envelope
+// carried; under R-1 nothing an inbound EXECUTE carries is persisted on
+// receipt, so a handler that binds a signature as its authorized effect
+// stores what verifying it later reads.
+func (hctx *HandlerContext) persistSignerIdentity(path string, h hash.Hash) {
+	if _, _, ok := capability.SignatureSlot(path, hctx.LocalPeerID.String()); !ok || hctx.Store == nil {
+		return
+	}
+	sigEnt, ok := hctx.Store.Get(h)
+	if !ok {
+		return
+	}
+	sd, err := types.SignatureDataFromEntity(sigEnt)
+	if err != nil {
+		return
+	}
+	durable := store.DurableContent(hctx.Store)
+	if durable.Has(sd.Signer) {
+		return
+	}
+	if id, ok := hctx.Store.Get(sd.Signer); ok && id.Type == types.TypePeer && id.ContentHash == sd.Signer {
+		_, _ = durable.Put(id)
+	}
 }

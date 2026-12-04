@@ -158,6 +158,9 @@ func runSecurity(ctx context.Context, client *PeerClient) []CheckResult {
 	results = append(results, runSecurityChain(client)...)
 	// Core rev 4 S-9 (K-27): a key's revocation carried by another peer.
 	results = append(results, runSecurityPeerRevocation(ctx, client)...)
+	// Core post-0.8.3.25 revisions 6 and 7: the durable-write bound, the
+	// order's validity step, private state, the seams, the discovery dial.
+	results = append(results, runCoreRev67Security(ctx, client)...)
 
 	return results
 }

@@ -161,6 +161,12 @@ func authenticateRequest(env entity.Envelope) (types.ExecuteData, error) {
 // It checks: content hashes, signature target-matching, Ed25519 signature,
 // capability chain, and grantee == author.
 func VerifyRequest(env entity.Envelope, localPeerID crypto.PeerID) error {
+	return verifyRequest(env, localPeerID, true)
+}
+
+// verifyRequest is VerifyRequest; validity=false leaves S-8's per-link
+// validity to the caller, which applies it after scope (core rev 7 G-1).
+func verifyRequest(env entity.Envelope, localPeerID crypto.PeerID, validity bool) error {
 	execData, err := authenticateRequest(env)
 	if err != nil {
 		return err
@@ -179,29 +185,31 @@ func VerifyRequest(env entity.Envelope, localPeerID crypto.PeerID) error {
 		return fmt.Errorf("%w: invalid capability: %v", ecerrors.ErrCapabilityDenied, err)
 	}
 
-	// V7 v7.71 §A4-AUTHZ (AUTHZ-GRANTEE-1) — pre-chain grantee resolution
-	// pin (§5.2 / PR-3 single 401 carve-out). If the leaf cap's `grantee`
-	// does not resolve to a present `system/peer` entity in the envelope's
-	// included map, surface the §5.2 carve-out code BEFORE the structural
-	// "grantee != author" check fires. The resolution gap is the v7.39 §3.6
-	// PR-3 surface (closes the bearer-cap class); the grantee-vs-author
-	// mismatch is a different self-attribution invariant that keeps its
-	// `403 capability_denied` mapping. Order matters: a zero-hash grantee
-	// (or any grantee absent from included) is *unresolvable*, not just
-	// non-matching, and the §3.3 401 status is the load-bearing pin.
+	// PR-3 / §5.2, as core rev 8 R-i orders it: the leaf `grantee` is matched
+	// with the author BY HASH before it is resolved. An absent or zero grantee
+	// is 401 unresolvable_grantee (the bearer-cap class PR-3 closes); a
+	// well-formed grantee that is not the author is 403 capability_denied —
+	// the self-attribution invariant — whatever the request carried; and only
+	// the author's own grantee that does not resolve to a system/peer is 401.
+	// Revisions before 8 resolved first, which under request scoping made the
+	// code depend on what a party happened to carry (py SA-PY-81).
+	if capData.Grantee.IsZero() {
+		return fmt.Errorf("%w: leaf cap %s has no grantee", ecerrors.ErrUnresolvableGrantee, capEntity.ContentHash)
+	}
+	if capData.Grantee != execData.Author {
+		return fmt.Errorf("%w: grantee %s != author %s", ecerrors.ErrCapabilityDenied, capData.Grantee, execData.Author)
+	}
 	if granteeEnt, ok := env.FindIncluded(capData.Grantee); !ok || granteeEnt.Type != crypto.TypePeer {
 		return fmt.Errorf("%w: leaf cap %s grantee %s does not resolve to a system/peer entity",
 			ecerrors.ErrUnresolvableGrantee, capEntity.ContentHash, capData.Grantee)
 	}
 
-	// Verify grantee == author. Both grantee + author have resolved above;
-	// this check is the self-attribution invariant (V7 §5.2).
-	if capData.Grantee != execData.Author {
-		return fmt.Errorf("%w: grantee %s != author %s", ecerrors.ErrCapabilityDenied, capData.Grantee, execData.Author)
-	}
-
 	// 5. Verify capability chain.
-	if err := capability.VerifyChain(capEntity, env.Included, localPeerID); err != nil {
+	verifyChain := capability.VerifyChain
+	if !validity {
+		verifyChain = capability.VerifyChainStructure
+	}
+	if err := verifyChain(capEntity, env.Included, localPeerID); err != nil {
 		return err
 	}
 
@@ -237,7 +245,11 @@ func VerifyRequest(env entity.Envelope, localPeerID crypto.PeerID) error {
 // caps the peer issued to itself; the V7 §5.5 root-grant-by-local-peer rule
 // already covers them.
 func VerifyRequestWithBinding(env entity.Envelope, localPeerID crypto.PeerID, localIdentityHash hash.Hash, checker IdentityBindingChecker) error {
-	if err := VerifyRequest(env, localPeerID); err != nil {
+	return verifyRequestWithBinding(env, localPeerID, localIdentityHash, checker, true)
+}
+
+func verifyRequestWithBinding(env entity.Envelope, localPeerID crypto.PeerID, localIdentityHash hash.Hash, checker IdentityBindingChecker, validity bool) error {
+	if err := verifyRequest(env, localPeerID, validity); err != nil {
 		return err
 	}
 	if checker == nil {
@@ -272,7 +284,8 @@ func VerifyRequestWithBinding(env entity.Envelope, localPeerID crypto.PeerID, lo
 // target's expiry and revocation are NOT checked. Authentication is the
 // ordinary path's. A failure here is not final: the caller decides the
 // request as case (a) when this predicate does not hold.
-func VerifyRevokeByGranter(env entity.Envelope, localPeerID crypto.PeerID) error {
+func VerifyRevokeByGranter(env entity.Envelope, local capability.WithdrawalLocal) error {
+	localPeerID := local.PeerID
 	execData, err := authenticateRequest(env)
 	if err != nil {
 		return err
@@ -282,7 +295,7 @@ func VerifyRevokeByGranter(env entity.Envelope, localPeerID crypto.PeerID) error
 		return fmt.Errorf("%w: case-(b) revoke: target capability not in included", ecerrors.ErrCapabilityDenied)
 	}
 	if capability.IsConstituentWithdrawal(target, execData.Author, env.Included) {
-		return capability.VerifyWithdrawal(target, execData.Author, env.Included, localPeerID)
+		return capability.VerifyWithdrawal(target, execData.Author, env.Included, local)
 	}
 	if err := capability.VerifyChainForRevoke(target, env.Included, localPeerID); err != nil {
 		if errors.Is(err, ecerrors.ErrChainTooDeep) {

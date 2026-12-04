@@ -30,6 +30,7 @@ const (
 	TypeCapRequest         = "system/capability/request"
 	TypeCapRevocation      = "system/capability/revocation"
 	TypeCapWithdrawal      = "system/capability/withdrawal"
+	TypeCapRevokeResult    = "system/capability/revoke-result"
 	TypeCapRevokeRequest   = "system/capability/revoke-request"
 	TypeCapDelegateRequest = "system/capability/delegate-request"
 	TypeCapPolicyEntry     = "system/capability/policy-entry"
@@ -537,8 +538,14 @@ type CapabilityRevocationData struct {
 	ExpiresAt *uint64 `cbor:"expires_at,omitempty"`
 	// RevokedBy is the content hash of the revoking party's system/peer
 	// (core rev 3 S-7): the caller, or this peer when it revoked on its own
-	// decision (a role unassign, an identity cascade).
-	RevokedBy hash.Hash `cbor:"revoked_by,omitzero"`
+	// decision (a role unassign, an identity cascade). Required (core rev 8
+	// R-h), under the local peer's hash format.
+	RevokedBy hash.Hash `cbor:"revoked_by"`
+	// ChargedTo is the system/peer whose quota a case-(b) marker counts
+	// against (core rev 6 S-7, §3.6): the chain's root grantee, when that
+	// grantee is operator-chosen (rev 7). Absent on a marker no quota
+	// charged — a case-(a) revoke. The quota is rebuilt from this field.
+	ChargedTo hash.Hash `cbor:"charged_to,omitzero"`
 }
 
 // ToEntity creates a system/capability/revocation entity.
@@ -562,6 +569,9 @@ type CapabilityWithdrawalData struct {
 	Signer    hash.Hash `cbor:"signer"`
 	RevokedAt uint64    `cbor:"revoked_at"`
 	ExpiresAt *uint64   `cbor:"expires_at,omitempty"`
+	// ChargedTo is whose quota the withdrawal counts against (core rev 6
+	// S-7): always the withdrawing constituent (rev 7), so it equals Signer.
+	ChargedTo hash.Hash `cbor:"charged_to,omitzero"`
 }
 
 // ToEntity creates a system/capability/withdrawal entity.
@@ -571,6 +581,27 @@ func (d CapabilityWithdrawalData) ToEntity() (entity.Entity, error) {
 		return entity.Entity{}, err
 	}
 	return entity.NewEntity(TypeCapWithdrawal, cbor.RawMessage(raw))
+}
+
+// CapabilityRevokeResultData is what system/capability:revoke answers (core
+// rev 7 S-7, §3.6 and §6.2, G-3): where the record is bound, which record it
+// is (also in the response's included), or that it was held in the bounded
+// cache and bound nowhere (a floor-rooted chain). A revoke whose record is
+// already bound answers with the existing one — the record is never
+// overwritten, so a repeat is idempotent and says so.
+type CapabilityRevokeResultData struct {
+	Path   string     `cbor:"path,omitempty"`
+	Record *hash.Hash `cbor:"record,omitempty"`
+	Cached bool       `cbor:"cached"`
+}
+
+// ToEntity creates a system/capability/revoke-result entity.
+func (d CapabilityRevokeResultData) ToEntity() (entity.Entity, error) {
+	raw, err := ecf.Encode(d)
+	if err != nil {
+		return entity.Entity{}, err
+	}
+	return entity.NewEntity(TypeCapRevokeResult, cbor.RawMessage(raw))
 }
 
 // CapabilityRevokeRequestData is the input type for system/capability:revoke.

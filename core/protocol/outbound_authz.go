@@ -155,6 +155,7 @@ func (d *Dispatcher) presentedAuthorizes(capEnt entity.Entity, includedChain []e
 	// other than the target fails the root-granter check here and falls back to
 	// the ambient arm.
 	if err := capability.VerifyChain(capEnt, included, targetPeer); err != nil {
+		d.debugf("outbound sub-dispatch: the presented credential does not verify to %s: %v", targetPeer, err)
 		return false
 	}
 

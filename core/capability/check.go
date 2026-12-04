@@ -1,6 +1,8 @@
 package capability
 
 import (
+	"github.com/fxamacker/cbor/v2"
+
 	"fmt"
 	"strings"
 
@@ -38,12 +40,14 @@ import (
 // 403 `capability_denied` per V7 §3.3 — same surface as other authz-class
 // rejections.
 //
-// Pre-condition for single-sig: the granter's identity entity must be in
-// the content store. The dispatcher path satisfies this via
-// IngestEnvelopeSignatures (envelope_ingest.go) which persists every
-// `system/peer` reachable from `included` before reaching this resolver.
-// Handlers and extensions inherit the ingest because they run after
-// dispatch's permission check has already resolved the granter.
+// Pre-condition for single-sig: the granter's identity entity must be
+// resolvable through cs. Under core rev 7 R-1 an inbound EXECUTE's `included`
+// is request-scoped, not persisted, so pass the request's view (the
+// HandlerContext's Store, the dispatcher's reqStore), never the durable store:
+// through the durable store a carried granter does not resolve. A caller MUST
+// refuse on the error and never substitute the local peer — that frames a
+// foreign bare `*` as this peer's namespace (hygiene
+// TestNoGranterFrameFallsBackToLocal).
 func ResolveGranterPeerID(granter types.Granter, cs store.ContentStore, localPeerID crypto.PeerID) (crypto.PeerID, error) {
 	// Multi-sig: per M3 multi-sig caps are root-only; Site 3 anchors the
 	// chain root's namespace at the local peer; localPeerID is correct.
@@ -145,6 +149,22 @@ func FindMatchingGrantForHandler(execute types.ExecuteData, cap types.Capability
 	return findMatchingGrant(execute, cap, handlerPattern, localPeerID, granterPeerID, false, &declared)
 }
 
+// ScopeMatchingGrantForHandler is FindMatchingGrantForHandler without the
+// leaf's temporal validity: S-5's scope step alone (core rev 7 G-1 — chain →
+// scope → validity → revocation, each its own step). The caller applies
+// ChainValidity after it, so an expired capability presented outside its
+// scope is capability_denied, and one inside it capability_expired.
+//
+// valueOK is the target handler's ConstraintValueUnderstood (nil when it
+// declares no structured value).
+func ScopeMatchingGrantForHandler(execute types.ExecuteData, cap types.CapabilityTokenData, handlerPattern string, localPeerID, granterPeerID crypto.PeerID, constraintKeys []string, valueOK func(string, cbor.RawMessage) bool) (types.GrantEntry, bool) {
+	declared := constraintKeys
+	if declared == nil {
+		declared = []string{}
+	}
+	return scopeMatchingGrant(execute, cap, handlerPattern, localPeerID, granterPeerID, false, &declared, valueOK)
+}
+
 // findMatchingGrant is the shared 4-dimensional check body. relaxPeers exempts
 // Dimension 4 for the E1 outbound gate (see CheckPermissionRelaxPeers); every
 // other caller passes false, which is the full four-dimension check.
@@ -156,6 +176,10 @@ func findMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData,
 	if CapabilityValidNow(cap) != Valid {
 		return types.GrantEntry{}, false
 	}
+	return scopeMatchingGrant(execute, cap, handlerPattern, localPeerID, granterPeerID, relaxPeers, declaredConstraints)
+}
+
+func scopeMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData, handlerPattern string, localPeerID, granterPeerID crypto.PeerID, relaxPeers bool, declaredConstraints *[]string, valueOK ...func(string, cbor.RawMessage) bool) (types.GrantEntry, bool) {
 
 	// §5.2 extract_peer: the peer under test for the peers dimension is
 	// read from the request URI, not the local peer. Wire dispatch
@@ -181,6 +205,12 @@ func findMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData,
 		// declare makes this entry unreadable for that handler — skipped, never
 		// a deny of the whole request, and never ignored (ignoring widens).
 		if declaredConstraints != nil && UndeclaredConstraintKey(grant.Constraints, *declaredConstraints) != "" {
+			continue
+		}
+		// Core rev 6 S-13: a declared key whose structured value carries a
+		// field the handler does not understand makes the entry unreadable
+		// too — the handler applies that rule, since only it knows the shape.
+		if len(valueOK) > 0 && !UnderstoodConstraintValues(grant.Constraints, valueOK[0]) {
 			continue
 		}
 

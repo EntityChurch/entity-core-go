@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -196,17 +197,37 @@ func (c *Connection) establishedOrGone() {
 // AllowDiscovery.
 func (c *Connection) ExpectPeer(pid crypto.PeerID) { c.expectPeer = pid }
 
-// AllowDiscovery makes this dial an explicit discovery dial: the session
-// authenticates whatever key answers, and the caller decides by its own
-// policy whether to trust it (§4.7). PerformConnect then sends authenticate
-// at once, so a caller that wants to decide first must not use this.
-func (c *Connection) AllowDiscovery() { c.discovery = true }
+// DiscoveryDecision decides a discovery dial on the peer_id the responder
+// proved (core rev 6 #6, SA-PY-76: sequential). It runs after §4.7's checks
+// pass — the responder's proof verified over this session — and before this
+// peer sends anything: refusing ends the session with no frame, so the
+// responder learns nothing of the initiator.
+type DiscoveryDecision func(crypto.PeerID) bool
+
+// AcceptAnyPeer is the accept-all decision. It is permitted, and it has a
+// cost: an active party on the path that answers the dial learns the
+// initiator's identity, because authenticate follows whatever key answered.
+func AcceptAnyPeer(crypto.PeerID) bool { return true }
+
+// AllowDiscovery makes this dial an explicit discovery dial, decided by
+// decide on the received peer_id (§4.7 as amended by S-2; core rev 6 #6). A
+// nil decision refuses every identity.
+func (c *Connection) AllowDiscovery(decide DiscoveryDecision) {
+	if decide == nil {
+		decide = func(crypto.PeerID) bool { return false }
+	}
+	c.discovery = decide
+}
+
+// ErrDiscoveryRefused is a discovery dial whose decision refused the
+// responder's peer_id; the session ended with no frame sent.
+var ErrDiscoveryRefused = fmt.Errorf("discovery dial: the caller's decision refused the responder's peer_id; the session ended with no frame (S-2)")
 
 // sessionConnect is the initiator's connect exchange on a session (S-2): it
 // authenticates the responder from its first frame before identifying
 // itself, then sends authenticate with its own proof.
 func (c *Connection) sessionConnect(kp crypto.Keypair, addr net.Addr) (crypto.PeerID, entity.Envelope, error) {
-	if c.expectPeer == "" && !c.discovery {
+	if c.expectPeer == "" && c.discovery == nil {
 		return "", entity.Envelope{}, fmt.Errorf("session: a dial names its peer (ExpectPeer); a discovery dial is asked for explicitly (§4.7)")
 	}
 	first, err := c.RecvEnvelope()
@@ -224,6 +245,13 @@ func (c *Connection) sessionConnect(kp crypto.Keypair, addr net.Addr) (crypto.Pe
 		return "", entity.Envelope{}, err
 	}
 	c.debugf("[%s] <- SESSION HELLO peer_id=%s (proof verified over h)", addr, sh.PeerID)
+	// Core rev 6 #6: a discovery dial decides on the peer_id it received,
+	// after the proof verified and before anything identifies this peer.
+	if c.expectPeer == "" && !c.discovery(sh.PeerID) {
+		c.debugf("[%s] discovery dial refused peer_id=%s; ending the session with no frame", addr, sh.PeerID)
+		_ = c.Close()
+		return sh.PeerID, entity.Envelope{}, ErrDiscoveryRefused
+	}
 	active, activeName, ok := protocol.NegotiateActiveHashFormat(protocol.DefaultAdvertisedHashFormats(), sh.Hello.HashFormats)
 	if !ok {
 		return "", entity.Envelope{}, fmt.Errorf("hash_formats negotiation failed: ours=%v theirs=%v (§4.5)", protocol.DefaultAdvertisedHashFormats(), sh.Hello.HashFormats)
@@ -339,4 +367,29 @@ func buildSessionClosingResponse(requestID string, request hash.Hash) (entity.En
 		return entity.Envelope{}, err
 	}
 	return entity.NewEnvelope(root, nil), nil
+}
+
+// DiscoveryDial makes one discovery dial to address (core rev 6 #6),
+// decided by decide on the peer_id the responder proves. It reports that
+// peer_id and whether the dial was accepted; a refused dial ended the session
+// with no frame. An accepted one is closed once connected. The conformance
+// seam system/validate/discovery-dial drives it (K-17).
+func (p *Peer) DiscoveryDial(ctx context.Context, address string, decide func(crypto.PeerID) bool) (crypto.PeerID, bool, error) {
+	var d net.Dialer
+	raw, err := d.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return "", false, err
+	}
+	conn := p.ConnectVia(raw)
+	defer conn.Close()
+	var seen crypto.PeerID
+	conn.AllowDiscovery(func(pid crypto.PeerID) bool { seen = pid; return decide(pid) })
+	err = conn.PerformConnect(ctx)
+	if errors.Is(err, ErrDiscoveryRefused) {
+		return seen, false, nil
+	}
+	if err != nil {
+		return seen, false, err
+	}
+	return seen, true, nil
 }

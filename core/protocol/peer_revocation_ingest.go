@@ -21,10 +21,11 @@ import (
 //   - the key holds authority a fresh identity does not get
 //     (capability.KeyHoldsAuthority — a policy or deny entry, a stored link)
 //     → bound in the grow-only subtree;
-//   - the revocation arrives beside a chain rooted here that verifies here and
-//     names the key → bound, charged to that chain's root-grantee quota (S-7);
-//   - otherwise (the floor, a session, a record) → the bounded cache, which is
-//     bound if the key gains authority while cached.
+//   - the revocation arrives beside a chain rooted here that verifies here,
+//     names the key, and whose root grantee is operator-chosen → bound,
+//     charged to that grantee's quota (S-7's durable-write bound, rev 7);
+//   - otherwise (the floor, a session, a record, a floor-rooted chain) → the
+//     bounded cache, which is bound if the key gains authority while cached.
 //
 // Either way every session with the key ends. Anything that does not verify is
 // ignored — the request it rode is decided on its own.
@@ -47,8 +48,13 @@ func (d *Dispatcher) ingestPeerRevocations(included map[hash.Hash]entity.Entity)
 		rev := capability.CachedRevocation{Revocation: revEnt, Signature: sigEnt, Peer: included[rd.Peer]}
 		bind := capability.KeyHoldsAuthority(d.Store, d.LocationIndex, rd.Peer)
 		if !bind {
+			// Core rev 7 S-9 tier 2: beside a chain rooted here whose root
+			// grantee is operator-chosen → bound, charged to that grantee. A
+			// floor-rooted chain is tier 3, the cache.
 			if chainTarget, ok := d.presentedChainNaming(rd.Peer, included); ok {
-				bind = d.chargeChain(types.PeerRevocationPath(rd.Peer), chainTarget, included)
+				if payer, chosen := d.chainPayer(chainTarget, included); chosen {
+					bind = d.quotaCharge(payer, 1)
+				}
 			}
 		}
 		if !bind {

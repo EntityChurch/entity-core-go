@@ -182,7 +182,7 @@ func TestConnectHelloAuthenticate(t *testing.T) {
 		t.Fatal(err)
 	}
 	if respData.Status != 200 {
-		t.Fatalf("expected status 200, got %d", respData.Status)
+		t.Fatalf("expected status 200, got %d: %q", respData.Status, []byte(respData.Result))
 	}
 }
 
@@ -314,6 +314,19 @@ func TestHandlerToHandlerExecute(t *testing.T) {
 	}
 	if err := li.Set("system/capability/grants/test/delegate", capEntity.ContentHash); err != nil {
 		t.Fatalf("bind placeholder grant for test/delegate: %v", err)
+	}
+	// The local identity and the grant's own signature, as a peer's store
+	// holds them and §6.9 seeding binds them. (Until core rev 7
+	// R-1 this test leaned on ingestion binding the caller's copy of it; an
+	// unchosen caller's signatures are request-scoped now.)
+	if _, err := cs.Put(capSigEntity); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.Put(localIdentity); err != nil {
+		t.Fatal(err)
+	}
+	if err := li.Set(types.LocalSignaturePath(capEntity.ContentHash), capSigEntity.ContentHash); err != nil {
+		t.Fatal(err)
 	}
 
 	// Build an authenticated execute to test/delegate.

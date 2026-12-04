@@ -71,9 +71,7 @@ func TestIngestPeerRevocation_S9Rev5(t *testing.T) {
 		d, ended := newD()
 		x, _ := crypto.Generate()
 		peer, inc := revocationOf(t, x, x)
-		if err := d.LocationIndex.Set("system/capability/policy/"+hex.EncodeToString(peer.Bytes()), peer); err != nil {
-			t.Fatal(err)
-		}
+		putPolicy(t, d, peer, []types.GrantEntry{{Handlers: types.CapabilityScope{Include: []string{"system/tree"}}}})
 		d.ingestPeerRevocations(inc)
 		if !d.LocationIndex.Has(types.PeerRevocationPath(peer)) {
 			t.Fatal("a known key's verified revocation must be bound")
@@ -83,6 +81,20 @@ func TestIngestPeerRevocation_S9Rev5(t *testing.T) {
 		}
 		if len(*ended) != 1 || (*ended)[0] != peer {
 			t.Errorf("binding must end the key's sessions; OnKeyRevoked got %v", *ended)
+		}
+	})
+
+	t.Run("a policy entry with empty grants names no one (rev 7): cached", func(t *testing.T) {
+		d, _ := newD()
+		x, _ := crypto.Generate()
+		peer, inc := revocationOf(t, x, x)
+		putPolicy(t, d, peer, []types.GrantEntry{})
+		d.ingestPeerRevocations(inc)
+		if d.LocationIndex.Has(types.PeerRevocationPath(peer)) {
+			t.Error("an entry whose grants are empty confers nothing; the revocation must be cached, not bound")
+		}
+		if !d.peerRevocationCache().Has(peer) {
+			t.Error("the revocation must be held in the cache")
 		}
 	})
 
@@ -195,11 +207,24 @@ func TestIngestPeerRevocation_BesideAChain_S9Rev5(t *testing.T) {
 		inc[e.ContentHash] = e
 	}
 
+	// Core rev 7 (K-27): beside a FLOOR-rooted chain — its root grantee is no
+	// one the operator chose — the revocation is the cache tier, not bound.
+	floor := &Dispatcher{Store: store.NewMemoryContentStore(), LocationIndex: store.NewMemoryLocationIndex(), LocalPeerID: local.PeerID(),
+		LocalIdentityHash: localID.ContentHash, PeerRevocations: capability.NewPeerRevocationCache(1)}
+	floor.ingestPeerRevocations(inc)
+	if floor.LocationIndex.Has(types.PeerRevocationPath(peer)) {
+		t.Error("beside a floor-rooted chain the revocation must be held in the cache, not bound (rev 7)")
+	}
+	if !floor.peerRevocationCache().Has(peer) {
+		t.Error("beside a floor-rooted chain the revocation must still be held, and enforced, in the cache")
+	}
+
 	d := &Dispatcher{Store: store.NewMemoryContentStore(), LocationIndex: store.NewMemoryLocationIndex(), LocalPeerID: local.PeerID(),
-		PeerRevocations: capability.NewPeerRevocationCache(1)}
+		LocalIdentityHash: localID.ContentHash, PeerRevocations: capability.NewPeerRevocationCache(1)}
+	putPolicy(t, d, holderID.ContentHash, g)
 	d.ingestPeerRevocations(inc)
 	if !d.LocationIndex.Has(types.PeerRevocationPath(peer)) {
-		t.Fatal("a revocation delivered beside a chain rooted here that names the key must be bound")
+		t.Fatal("a revocation delivered beside a chain rooted here at an operator-chosen grantee that names the key must be bound")
 	}
 	// Flood the cache; the bound revocation must not depend on it.
 	for i := 0; i < 3; i++ {
@@ -218,5 +243,21 @@ func TestIngestPeerRevocation_BesideAChain_S9Rev5(t *testing.T) {
 	d2.ingestPeerRevocations(inc)
 	if d2.LocationIndex.Has(types.PeerRevocationPath(peer)) {
 		t.Error("a chain rooted elsewhere must not make a revocation permanent here")
+	}
+}
+
+// putPolicy binds an exact-match policy entry for key with grants.
+func putPolicy(t *testing.T, d *Dispatcher, key hash.Hash, grants []types.GrantEntry) {
+	t.Helper()
+	pattern := hex.EncodeToString(key.Bytes())
+	e, err := types.CapabilityPolicyEntryData{PeerPattern: pattern, Grants: grants}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Store.Put(e); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.LocationIndex.Set("system/capability/policy/"+pattern, e.ContentHash); err != nil {
+		t.Fatal(err)
 	}
 }

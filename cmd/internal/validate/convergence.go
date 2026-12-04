@@ -3003,7 +3003,7 @@ func sendCrossPeerMultiSigToOne(
 	for _, s := range signers {
 		signerHashes = append(signerHashes, s.identity.ContentHash)
 	}
-	mg := types.MultiGranter{Signers: signerHashes, Threshold: 2, Audience: string(target.RemotePeerID())}
+	mg := types.MultiGranter{Signers: signerHashes, Threshold: 2, Audience: target.RemotePeerIdentityHash()}
 
 	tokenData := types.CapabilityTokenData{
 		Grants: []types.GrantEntry{{
@@ -3186,7 +3186,7 @@ func sendMultiSigCapTo(
 	now := uint64(time.Now().UnixMilli())
 	fiveMin := now + 5*60*1000
 
-	mg := types.MultiGranter{Signers: signerHashes, Threshold: threshold, Audience: string(target.RemotePeerID())}
+	mg := types.MultiGranter{Signers: signerHashes, Threshold: threshold, Audience: target.RemotePeerIdentityHash()}
 	tokenData := types.CapabilityTokenData{
 		Grants: []types.GrantEntry{{
 			Handlers:   types.CapabilityScope{Include: []string{"*"}},

@@ -17,7 +17,7 @@ rule and points here for the worked example.
 | file | you are here because… |
 |---|---|
 | **`CONFORMANCE-GATE-AND-ORACLE-AUTHORING.md`** | a `validate-complete.sh` run surprised you (a green exit that wasn't, a port collision, a posture FAIL), or you are about to write a new wire/oracle check and need it to discriminate. |
-| **`PROTOCOL-WIRE-INVARIANTS.md`** | you are touching the receive boundary, ECF/CBOR, hashing, paths, or the dispatch context — where a mistake is a silent hash mismatch or a blind gate, not a failing test. |
+| **`PROTOCOL-WIRE-INVARIANTS.md`** | you are touching the receive boundary, ECF/CBOR, hashing, paths, or the dispatch context — where a mistake is a silent hash mismatch or a blind gate, not a failing test; or a handler persists something while the request overlay (rev 7 R-1) makes it look already bound. |
 | **`CAPABILITY-AUTHORIZATION.md`** | a `403` is wrong, a grant is silently widened or narrowed, or you are changing a scope matcher, exclude semantics, or the PD-2 outbound-authorization gate. |
 | **`COMPUTE-ERROR-SEMANTICS.md`** | you are touching the compute evaluator or any of its error paths (`compute/error` has two in-language forms). |
 | **`SPEC-READING-AND-CROSS-IMPL-ROUTING.md`** | you are about to claim something about a sibling implementation or the spec, route a finding, or converge an error code — the class of bug that is a plausible sentence nobody opened the tree to check. |

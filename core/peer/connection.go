@@ -117,9 +117,9 @@ type Connection struct {
 	// sessionPending is true while a session-mode inbound connection counts
 	// toward the §4.10(e) unestablished bound (core post-0.8.3.25).
 	// expectPeer is the peer this dial is for, and discovery an explicit
-	// discovery dial (§4.7 as amended by S-2).
+	// discovery dial's decision (§4.7 as amended by S-2; core rev 6 #6).
 	expectPeer     crypto.PeerID
-	discovery      bool
+	discovery      DiscoveryDecision
 	sessionPending bool
 	// draining, closeSent and inflight are §4.0's two-phase close on a
 	// session: draining refuses new EXECUTEs 503 session_closing; CLOSE goes

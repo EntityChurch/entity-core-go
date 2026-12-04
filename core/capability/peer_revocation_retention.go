@@ -30,12 +30,22 @@ func KeyHoldsAuthority(cs store.ContentStore, li store.LocationIndex, peer hash.
 	if li == nil || peer.IsZero() {
 		return false
 	}
-	keyHex := hex.EncodeToString(peer.Bytes())
-	if li.Has("system/capability/policy/"+keyHex) || li.Has(types.PeerDenyPath(peer)) {
+	if li.Has(types.PeerDenyPath(peer)) {
 		return true
 	}
 	if cs == nil {
 		return false
+	}
+	// Core rev 7 S-9: an exact-match policy entry counts only with non-empty
+	// `grants` — the `default` entry, and an entry that withdraws authority,
+	// name no one.
+	if h, ok := li.Get("system/capability/policy/" + hex.EncodeToString(peer.Bytes())); ok {
+		if ent, ok := cs.Get(h); ok {
+			var entry types.CapabilityPolicyEntryData
+			if ecf.Decode(ent.Data, &entry) == nil && len(entry.Grants) > 0 {
+				return true
+			}
+		}
 	}
 	for _, e := range li.List(CapabilityGrantsRoot + "/") {
 		ent, ok := cs.Get(e.Hash)

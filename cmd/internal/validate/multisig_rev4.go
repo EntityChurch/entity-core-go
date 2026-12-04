@@ -89,11 +89,11 @@ func checkMultiSigAudience(ctx context.Context, client *PeerClient, name string,
 	if c := sendExpectAccept(client, ctl, name, multiSigRev4Ref); c.Severity != Pass {
 		return fail(catMultiSig, name, multiSigRev4Ref, "positive control (audience = the peer under test) not admitted, so the arm cannot discriminate: "+c.Message)
 	}
-	audience, desc := "", "no audience"
+	audience, desc := hash.Hash{}, "no audience"
 	if other {
-		audience, desc = signerPeerID(aux[0]), "audience = another constituent"
+		audience, desc = aux[0].identity.ContentHash, "audience = another constituent"
 	}
-	env, _, err := buildMultiSigExecuteFull(client, signers, 2, signers, nil, "get", "system/type/system/peer", audience)
+	env, _, err := buildMultiSigExecuteFull(client, signers, 2, signers, nil, "get", "system/type/system/peer", &audience)
 	if err != nil {
 		return fail(catMultiSig, name, multiSigRev4Ref, err.Error())
 	}
@@ -162,14 +162,23 @@ func checkMultiSigWithdrawal(ctx context.Context, client *PeerClient, name strin
 		if err != nil {
 			return fail(catMultiSig, name, multiSigRev4Ref, "send withdrawal: "+err.Error())
 		}
-		status, code, rd, _ := extractStatusAndCode(resp)
+		status, code, _, _ := extractStatusAndCode(resp)
 		if status != 200 {
 			return fail(catMultiSig, name, multiSigRev4Ref, fmt.Sprintf("constituent %d's case-(b) revoke of the root (its own signature's withdrawal) was answered %d/%q, want 200", i+1, status, code))
 		}
-		// Core rev 5 §3.6: a withdrawal is its own type, never a revocation.
+		// Core rev 7 G-3: revoke answers a revoke-result naming the record it
+		// bound; rev 5 §3.6: a withdrawal is its own type, never a
+		// revocation; rev 7 R-4: it is charged to its constituent, always.
+		res, ent, err := decodeRevokeResult(resp)
+		if err != nil {
+			return fail(catMultiSig, name, multiSigRev4Ref, fmt.Sprintf("constituent %d's withdrawal: %v", i+1, err))
+		}
 		var wd types.CapabilityWithdrawalData
-		if ent, err := decodeResultData(rd, &wd); err != nil || ent.Type != types.TypeCapWithdrawal || wd.Token != root.ContentHash || wd.Signer != withdrawer.identity.ContentHash {
-			return fail(catMultiSig, name, multiSigRev4Ref, fmt.Sprintf("constituent %d's withdrawal answered a %q record (token match %v, signer match %v, %v); core rev 5 types it system/capability/withdrawal {token, signer, revoked_at, expires_at?}", i+1, ent.Type, wd.Token == root.ContentHash, wd.Signer == withdrawer.identity.ContentHash, err))
+		if ent.Type != types.TypeCapWithdrawal || res.Cached || ecf.Decode(ent.Data, &wd) != nil || wd.Token != root.ContentHash || wd.Signer != withdrawer.identity.ContentHash {
+			return fail(catMultiSig, name, multiSigRev4Ref, fmt.Sprintf("constituent %d's withdrawal recorded a %q (cached %v, token match %v, signer match %v); core rev 5 types it system/capability/withdrawal {token, signer, revoked_at, expires_at?, charged_to?}, bound", i+1, ent.Type, res.Cached, wd.Token == root.ContentHash, wd.Signer == withdrawer.identity.ContentHash))
+		}
+		if wd.ChargedTo != withdrawer.identity.ContentHash {
+			return fail(catMultiSig, name, multiSigRev4Ref, fmt.Sprintf("constituent %d's withdrawal is charged_to %s, not the withdrawing constituent; core rev 7 R-4: a withdrawal is charged to its constituent, always", i+1, wd.ChargedTo))
 		}
 		use, err := executeUnderRoot(client, base, root.ContentHash, client.Keypair(), client.IdentityEntity(), treeURI, "get", getRaw, &types.ResourceTarget{Targets: []string{"system/type/system/peer"}})
 		if err != nil {
@@ -187,6 +196,11 @@ func checkMultiSigWithdrawal(ctx context.Context, client *PeerClient, name strin
 				verdict = "admitted"
 			}
 			return fail(catMultiSig, name, multiSigRev4Ref, fmt.Sprintf("after %d withdrawal(s) from a root signed by %d at threshold 2, it was answered %d/%q; rev 4 counts live signatures, so it must be %s", i+1, len(signers), status, code, verdict))
+		}
+		// Core rev 7 G-4: a root killed by withdrawals fails is_revoked's
+		// count — 403 capability_revoked, not capability_denied.
+		if !admitted && code != "capability_revoked" {
+			return fail(catMultiSig, name, multiSigRev4Ref, fmt.Sprintf("after %d withdrawal(s) the root was refused %d/%q; core rev 7 G-4: a root killed by withdrawals is 403 capability_revoked", i+1, status, code))
 		}
 	}
 	return pass(catMultiSig, name, multiSigRev4Ref, fmt.Sprintf("a root signed by %d at threshold 2 followed the live-signature count through %d withdrawal(s)", len(signers), len(want)))
@@ -255,7 +269,7 @@ func checkMultiSigConstituentBelowRootDenied(ctx context.Context, client *PeerCl
 	signerHashes := []hash.Hash{peer.identity.ContentHash, aux[0].identity.ContentHash, aux[1].identity.ContentHash}
 	root, err := types.CapabilityTokenData{
 		Grants:  grants,
-		Granter: types.MultiSigGranter(types.MultiGranter{Signers: signerHashes, Threshold: 2, Audience: string(client.RemotePeerID())}),
+		Granter: types.MultiSigGranter(types.MultiGranter{Signers: signerHashes, Threshold: 2, Audience: client.RemotePeerIdentityHash()}),
 		Grantee: holder.identity.ContentHash, CreatedAt: now, ExpiresAt: &exp,
 	}.ToEntity()
 	if err != nil {
@@ -336,7 +350,10 @@ func checkMultiSigConstituentBelowRootDenied(ctx context.Context, client *PeerCl
 		return fail(catMultiSig, name, multiSigRev4Ref, fmt.Sprintf("the revoke was refused (%d/%q) but the link below is no longer admitted: %d/%q, %v", rs, rc, status, code, err))
 	}
 	if rs != 403 || rc != "capability_denied" {
-		return warn(catMultiSig, name, multiSigRev4Ref, fmt.Sprintf("refused, and the link below survives, but answered %d/%q; S-7 names 403 capability_denied", rs, rc))
+		// Core rev 8 R-i: the leaf grantee is matched by hash before it is
+		// resolved, so a well-formed grantee that is not the author is 403
+		// whatever the request carried. A WARN until rev 8; now the row.
+		return fail(catMultiSig, name, multiSigRev4Ref, fmt.Sprintf("refused, and the link below survives, but answered %d/%q; S-7 names 403 capability_denied, and rev 8 R-i matches the grantee before resolving it", rs, rc))
 	}
 	return pass(catMultiSig, name, multiSigRev4Ref, "a constituent's revoke below the root refused 403 capability_denied; the link below survives")
 }

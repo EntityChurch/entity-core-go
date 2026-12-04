@@ -11,6 +11,8 @@ import (
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/protocol"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -194,6 +196,17 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 				fmt.Sprintf("persist chain entity %s: %v", ent.ContentHash, err))
 		}
 	}
+	// Core post-0.8.3.25 rev 7 R-1: an inbound EXECUTE's signatures are
+	// request-scoped unless its chain is rooted at an operator-chosen grantee,
+	// and "persisting a signature on behalf of anyone else is a handler's
+	// authorized effect". The deferred dispatch verifies this chain long
+	// after this request — so install persists what that verification reads:
+	// each link's signatures (verified before they bind, S-10) and the
+	// system/peer entities they and the links name. Landed §6.5 bound these
+	// for every caller; CA-12 persisted only the links.
+	if err := persistChainMaterial(hctx, chain); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "persist dispatch_capability chain material: "+err.Error())
+	}
 
 	// Persist continuation entity and write to tree.
 	contHash, err := hctx.Store.Put(contEntity)
@@ -218,4 +231,58 @@ func resolveCap(hctx *handler.HandlerContext, h hash.Hash) (entity.Entity, bool)
 		return ent, true
 	}
 	return hctx.Store.Get(h)
+}
+
+// persistChainMaterial binds, from the request's `included`, every
+// signature over a link of chain at its invariant pointer, and stores the
+// system/peer entities those signatures and links name. Signatures are
+// planned through §6.5's verify-before-bind path, so one that does not verify
+// is not bound.
+func persistChainMaterial(hctx *handler.HandlerContext, chain []entity.Entity) error {
+	links := make(map[hash.Hash]struct{}, len(chain))
+	material := map[hash.Hash]entity.Entity{}
+	addPeer := func(h hash.Hash) {
+		if ent, ok := hctx.Included[h]; ok && ent.ContentHash == h && ent.Type == types.TypePeer {
+			material[h] = ent
+		}
+	}
+	for _, link := range chain {
+		links[link.ContentHash] = struct{}{}
+		if data, err := types.CapabilityTokenDataFromEntity(link); err == nil {
+			addPeer(data.Grantee)
+			if g, single := data.Granter.SingleHash(); single {
+				addPeer(g)
+			} else if mg, ok := data.Granter.Multi(); ok {
+				for _, s := range mg.Signers {
+					addPeer(s)
+				}
+			}
+		}
+	}
+	for h, ent := range hctx.Included {
+		if ent.Type != types.TypeSignature || ent.ContentHash != h {
+			continue
+		}
+		if sd, err := types.SignatureDataFromEntity(ent); err == nil {
+			if _, ok := links[sd.Target]; ok {
+				material[h] = ent
+				addPeer(sd.Signer)
+			}
+		}
+	}
+	// Against the durable state, not the request overlay: through the
+	// overlay the request's own signatures already read as bound.
+	cs, li := store.DurableContent(hctx.Store), store.DurableIndex(hctx.LocationIndex)
+	for _, ent := range material {
+		if ent.Type == types.TypePeer && !cs.Has(ent.ContentHash) {
+			if _, err := cs.Put(ent); err != nil {
+				return err
+			}
+		}
+	}
+	plan, err := protocol.PlanEnvelopeSignatures(cs, li, material, hash.Hash{})
+	if err != nil {
+		return err
+	}
+	return protocol.BindPlannedSignatures(cs, li, plan)
 }

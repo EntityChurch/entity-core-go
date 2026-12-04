@@ -114,7 +114,7 @@ func runMultiSig(ctx context.Context, client *PeerClient) []CheckResult {
 		return toOutcome(checkMultiSigPrecedenceM3BeatsInvalidSigs(ctx, client))
 	})
 
-	return r.Results()
+	return append(r.Results(), runMultiSigRev67(ctx, client)...)
 }
 
 // --- helpers ---
@@ -178,8 +178,10 @@ func buildMultiSigExecuteOp(
 }
 
 // audienceDefault asks buildMultiSigExecuteFull for the peer under test as the
-// root's audience. Any other value is used verbatim, including "" (absent).
-const audienceDefault = "\x00default"
+// root's audience. Any other value is used verbatim, including the zero hash
+// (absent). Core rev 6: `audience` is a system/hash — the content hash of the
+// audience peer's system/peer — not a peer_id.
+var audienceDefault *hash.Hash
 
 // buildMultiSigExecuteFull is buildMultiSigExecuteOp with the root's audience
 // explicit (core rev 4 M6), and it also returns the root capability entity so
@@ -192,7 +194,7 @@ func buildMultiSigExecuteFull(
 	parent *hash.Hash,
 	operation string,
 	resourcePath string,
-	audience string,
+	audienceArg *hash.Hash,
 ) (entity.Envelope, entity.Entity, error) {
 	kp := client.Keypair()
 	identity := client.IdentityEntity()
@@ -207,8 +209,9 @@ func buildMultiSigExecuteFull(
 	}
 	// Core rev 4 M6: the root names the one peer it is valid at — by default
 	// the peer under test; the audience rows name another, or none.
-	if audience == audienceDefault {
-		audience = string(client.RemotePeerID())
+	audience := client.RemotePeerIdentityHash()
+	if audienceArg != nil {
+		audience = *audienceArg
 	}
 	mg := types.MultiGranter{Signers: signerHashList, Threshold: threshold, Audience: audience}
 

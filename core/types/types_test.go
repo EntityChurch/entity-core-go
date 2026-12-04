@@ -513,12 +513,14 @@ func TestRegistryCoreTypes(t *testing.T) {
 	// system/compute/{range,group-by,concat,assoc}-args (§3.5 "The v3.24
 	// collection primitives") — count +4 → 217.
 	// Core post-0.8.3.25 rev 5 S-7 adds system/capability/withdrawal → 218.
-	if len(defs) != 218 {
+	// Rev 7 G-3 adds system/capability/revoke-result → 219; rev 8 R-e adds
+	// system/capability/multi-granter-group → 220.
+	if len(defs) != 220 {
 		names := make([]string, len(defs))
 		for i, d := range defs {
 			names[i] = d.Name
 		}
-		t.Fatalf("expected 218 core type definitions, got %d: %v", len(defs), names)
+		t.Fatalf("expected 220 core type definitions, got %d: %v", len(defs), names)
 	}
 
 	seen := make(map[string]bool)
@@ -595,13 +597,15 @@ func TestReflectedTypesMatchSpec(t *testing.T) {
 	// EXTENSION-COMPUTE v3.24 §3.5 collection-primitive args
 	// system/compute/{range,group-by,concat,assoc}-args → 222 total;
 	// system/capability/withdrawal (core rev 5) → 223.
+	// system/capability/revoke-result (core rev 7 G-3) → 224; the held group
+	// (core rev 8 R-e) → 225.
 	all := r.All()
-	if len(all) != 223 {
+	if len(all) != 225 {
 		names := make([]string, len(all))
 		for i, d := range all {
 			names[i] = d.Name
 		}
-		t.Fatalf("expected 223 total type definitions, got %d: %v", len(all), names)
+		t.Fatalf("expected 225 total type definitions, got %d: %v", len(all), names)
 	}
 
 	// Verify specific types have correct fields.

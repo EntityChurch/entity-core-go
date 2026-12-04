@@ -1,6 +1,7 @@
 package hygiene
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -29,10 +30,19 @@ import (
 // every site was literal; fourteen were not, one of them undefined (rust's
 // finding: a literal-only scan reads clean on a tree that emits the code).
 //
-// Still NOT seen, named so a clean run is not over-read: a code carried in a
-// struct field with its status set elsewhere (ext/registry/localname), and a
-// sentinel error mapped to a code by a switch (ext/registry/peerissued's
-// manifest errors).
+// Two more hops since 2026-10-08 (rust's GO-4: a code a helper carries is a
+// hop with no constant to follow): a struct literal whose `status:` field is
+// one of the four and whose `code:` field follows within three lines
+// (ext/registry/localname — it carried `409 bind_already_exists`, which no
+// allowed entry named, unseen); and a fixed status beside a lowercase
+// identifier (`429, code)`), which cannot be resolved and is a failure.
+//
+// Still NOT seen, named so a clean run is not over-read: a site where the
+// STATUS is a variable too — `NewErrorResponse(status, code, …)` behind a
+// helper or an error struct. Traced by hand on 2026-10-08 (compute engine,
+// the dispatch gate's loadValidatedGrant, registry peerissued, identity
+// configure, query, signaling node): every pair they can reach is defined or
+// held. variableStatusSites below pins that set, so a new one is reviewed.
 //
 // Adding a code here needs its spec home, the same as adding it to a handler.
 var definedStatusCodes = map[string][]string{
@@ -58,6 +68,7 @@ var definedStatusCodes = map[string][]string{
 		"tag_exists",                     // EXTENSION-REVISION
 		"name_taken",                     // EXTENSION-REGISTRY §6a.9 statuses table
 		"already_decided",                // EXTENSION-REGISTRY §6a.9.3
+		"bind_already_exists",            // EXTENSION-REGISTRY §6.5 (local-name, allow_supersede=false)
 	},
 	"429": {
 		"rate_limited",    // §3.3 default (X-10)
@@ -86,8 +97,26 @@ var heldStatusCodes = map[string]string{
 var (
 	statusCodeLiteral  = regexp.MustCompile(`\b(401|409|429|503),\s*"([a-z_]+)"`)
 	statusCodeConstant = regexp.MustCompile(`\b(401|409|429|503),\s*(?:[a-z][a-z0-9]*\.)?([A-Z][A-Za-z0-9_]*)\s*[,)]`)
+	statusCodeVariable = regexp.MustCompile(`\b(401|409|429|503),\s*([a-z][A-Za-z0-9_]*)\s*[,)]`)
+	structStatusField  = regexp.MustCompile(`^\s*[sS]tatus:\s*(401|409|429|503),`)
+	structCodeField    = regexp.MustCompile(`^\s*[cC]ode:\s*(?:"([a-z_]+)"|(?:[a-z][a-z0-9]*\.)?([A-Z][A-Za-z0-9_]*))\s*,`)
+	variableStatusCall = regexp.MustCompile(`(NewErrorResponse|makeErrorResponse)\((?:[A-Za-z_.]+,\s*)?[a-z][A-Za-z0-9_.]*,\s*[a-z][A-Za-z0-9_.]*,`)
 	stringConstDecl    = regexp.MustCompile(`(?m)^\s*([A-Z][A-Za-z0-9_]*)\s*(?:string\s*)?=\s*"([a-z_]+)"`)
 )
+
+// variableStatusSites are the emit sites whose status AND code are both
+// variables, so no pattern here can check them; each was traced to its
+// reachable pairs by hand (2026-10-08). The count per file is pinned: a new
+// site fails until it is traced and the count moved.
+var variableStatusSites = map[string]int{
+	"core/protocol/execute.go":            1, // loadValidatedGrant → 403 permission_denied only
+	"core/protocol/local.go":              1, // same
+	"ext/compute/engine.go":               1, // auditError: 400/403/404/500 only
+	"ext/identity/configure.go":           1, // configureErr: 400/403/404/500 only
+	"ext/query/handler.go":                1, // errorResp: 400 only
+	"ext/registry/peerissued/register.go": 6, // 401 signature_invalid, 409 replay_detected (held), 403, 400
+	"ext/signaling/node/node.go":          1, // 413, 429 bucket_full, 400
+}
 
 func TestErrorCodesAtDefaultedStatusesAreDefined(t *testing.T) {
 	root := repoRoot(t)
@@ -136,7 +165,8 @@ func TestErrorCodesAtDefaultedStatusesAreDefined(t *testing.T) {
 
 	// Pass 2: the emit sites. Comment lines are skipped — prose like
 	// "the (401, X) pair" is not a site.
-	sites, constSites := 0, 0
+	sites, constSites, structSites := 0, 0, 0
+	varStatus := map[string]int{}
 	var bad []string
 	check := func(rel, status, code string) {
 		key := status + " " + code
@@ -154,9 +184,40 @@ func TestErrorCodesAtDefaultedStatusesAreDefined(t *testing.T) {
 			t.Fatalf("read %s: %v", path, err)
 		}
 		rel, _ := filepath.Rel(root, path)
-		for _, line := range strings.Split(string(src), "\n") {
+		lines := strings.Split(string(src), "\n")
+		for i, line := range lines {
 			if strings.HasPrefix(strings.TrimSpace(line), "//") {
 				continue
+			}
+			if variableStatusCall.MatchString(line) {
+				varStatus[filepath.ToSlash(rel)]++
+			}
+			for _, m := range statusCodeVariable.FindAllStringSubmatch(line, -1) {
+				sites++
+				bad = append(bad, rel+": "+m[1]+" via variable "+m[2]+" — a code in a variable cannot be checked; name it with a constant")
+			}
+			if m := structStatusField.FindStringSubmatch(line); m != nil {
+				sites++
+				structSites++
+				found := false
+				for j := i + 1; j < len(lines) && j <= i+3; j++ {
+					c := structCodeField.FindStringSubmatch(lines[j])
+					if c == nil {
+						continue
+					}
+					found = true
+					if c[1] != "" {
+						check(rel, m[1], c[1])
+					} else if v, ok := consts[c[2]]; ok && !ambiguous[c[2]] {
+						check(rel, m[1], v)
+					} else {
+						bad = append(bad, rel+": "+m[1]+" via "+c[2]+" in a struct literal — constant not resolvable")
+					}
+					break
+				}
+				if !found {
+					bad = append(bad, rel+": a `status: "+m[1]+"` struct field with no `code:` within three lines — the code cannot be checked")
+				}
 			}
 			for _, m := range statusCodeLiteral.FindAllStringSubmatch(line, -1) {
 				sites++
@@ -187,10 +248,24 @@ func TestErrorCodesAtDefaultedStatusesAreDefined(t *testing.T) {
 	if constSites < 5 {
 		t.Fatalf("matched only %d `<status>, <Constant>` sites (14 when written) — the constant hop is not seeing the tree", constSites)
 	}
+	// The struct-literal hop fails closed the same way: 1 site when added.
+	if structSites < 1 {
+		t.Fatalf("matched no `status: <401|409|429|503>` struct fields (1 when written) — the struct hop is not seeing the tree")
+	}
+	for f, n := range varStatus {
+		if variableStatusSites[f] != n {
+			bad = append(bad, fmt.Sprintf("%s: %d emit site(s) with a variable status and code, %d traced — trace the new pairs and move the count", f, n, variableStatusSites[f]))
+		}
+	}
+	for f, n := range variableStatusSites {
+		if _, ok := varStatus[f]; !ok {
+			bad = append(bad, fmt.Sprintf("%s: %d traced variable-status site(s) no longer matched — the pattern or the file moved", f, n))
+		}
+	}
 	if len(bad) > 0 {
 		sort.Strings(bad)
 		t.Fatalf("%d emit site(s) use a code no spec defines at its status (§3.3 Default-code force; X-10 defaults: 401 authentication_failed, 409 conflict, 429 rate_limited, 503 service_unavailable):\n  %s",
 			len(bad), strings.Join(bad, "\n  "))
 	}
-	t.Logf("%d sites at 401/409/429/503 (%d through a constant), all defined or held", sites, constSites)
+	t.Logf("%d sites at 401/409/429/503 (%d through a constant, %d struct literals), all defined or held; %d variable-status sites, all traced", sites, constSites, structSites, len(varStatus))
 }

@@ -32,8 +32,11 @@ import (
 // write-then-read pattern works identically over either substrate; the
 // difference lives in cmd/internal/validate/client_transport.go.
 type PeerClient struct {
-	addr      string
-	transport peerTransport
+	// SeamAuthority records what AcquireSeamAuthority found (core rev 7 R-3);
+	// empty until the connectivity category ran.
+	SeamAuthority string
+	addr          string
+	transport     peerTransport
 	// sessionConn is the encrypted session under the TCP transport when
 	// SessionMode is on (core post-0.8.3.25 S-1); nil on a plaintext client.
 	sessionConn *session.Conn

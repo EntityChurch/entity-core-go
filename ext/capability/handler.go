@@ -129,7 +129,8 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 				OutputType: types.TypeCapGrant,
 			},
 			"revoke": {
-				InputType: types.TypeCapRevokeRequest,
+				InputType:  types.TypeCapRevokeRequest,
+				OutputType: types.TypeCapRevokeResult, // core rev 7 G-3
 			},
 			"configure": {
 				InputType: types.TypeCapPolicyEntry,
@@ -431,18 +432,24 @@ func (h *Handler) handleRevoke(ctx context.Context, req *handler.Request) (*hand
 	// a marker); the root dies only when fewer than `threshold` live
 	// signatures remain. The audience's operator revokes the whole root by
 	// case (a), which writes a marker.
+	// Core rev 7 R-2: a case-(b) revoke on a chain whose root is floor-minted
+	// makes no durable write. It is held in the bounded cache — which every
+	// revocation check consults beside the marker subtree — and the result
+	// says it was not bound.
+	if hctx.GranterRevoke && hctx.RevokeCached {
+		hctx.MarkerCache.Add(rr.Token)
+		return revokeResult(hctx, "", true)
+	}
 	if hctx.GranterRevoke {
 		if target, ok := hctx.Included[rr.Token]; ok && corecap.IsConstituentWithdrawal(target, hctx.AuthorHash, hctx.Included) {
-			rec, err := hctx.WithdrawSignature(rr.Token)
-			if err != nil {
+			if _, err := hctx.WithdrawSignature(rr.Token); err != nil {
 				return handler.NewErrorResponse(500, "internal_error",
 					"failed to write withdrawal: "+err.Error())
 			}
-			return handler.NewResponse(200, types.TypeCapWithdrawal, rec)
+			return revokeResult(hctx, corecap.WithdrawalPathFor(rr.Token, hctx.AuthorHash), false)
 		}
 	}
-	marker, err := hctx.RevokeCapability(rr.Token, rr.Reason)
-	if err != nil {
+	if _, err := hctx.RevokeCapability(rr.Token, rr.Reason); err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
 			"failed to write revocation marker: "+err.Error())
 	}
@@ -456,7 +463,32 @@ func (h *Handler) handleRevoke(ctx context.Context, req *handler.Request) (*hand
 		}
 	}
 
-	return handler.NewResponse(200, types.TypeCapRevocation, marker)
+	return revokeResult(hctx, corecap.RevocationPathFor(rr.Token), false)
+}
+
+// revokeResult is `revoke`'s answer (core rev 7 S-7, G-3):
+// system/capability/revoke-result {path?, record?, cached}. A bound record is
+// named by path and hash, and carried in the response's included; a repeat
+// answers the record already bound there, which is never overwritten.
+func revokeResult(hctx *handler.HandlerContext, path string, cached bool) (*handler.Response, error) {
+	res := types.CapabilityRevokeResultData{Cached: cached}
+	var rec entity.Entity
+	if path != "" {
+		if h, ok := hctx.LocationIndex.Get(path); ok {
+			res.Path = path
+			hh := h
+			res.Record = &hh
+			rec, _ = hctx.Store.Get(h)
+		}
+	}
+	resp, err := handler.NewResponse(200, types.TypeCapRevokeResult, res)
+	if err != nil {
+		return nil, err
+	}
+	if !rec.ContentHash.IsZero() {
+		resp.Included = map[hash.Hash]entity.Entity{rec.ContentHash: rec}
+	}
+	return resp, nil
 }
 
 // handleConfigure writes a policy entry at

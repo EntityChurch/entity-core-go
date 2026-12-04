@@ -709,6 +709,12 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		return PassCheck("answered what it admitted, then sent its own CLOSE")
 	})
+	// Core rev 6 #6 (K-17): the discovery decision exists only on a session,
+	// so the row is the session layer's.
+	r.Declare("discovery_dial_decides_on_received_peer_id", "V7 §4.7 as amended by core post-0.8.3.25 rev 6 S-2 #6 (K-17, through system/validate/discovery-dial) — a dial whose decision refuses the received peer_id ends with no authenticate at the responder; one that accepts it authenticates")
+	r.Run("discovery_dial_decides_on_received_peer_id", func() CheckOutcome { return probeDiscoveryDialSeam(ctx, client) })
+	r.Declare("clock_steps_without_discard", "V7 §5.2 as amended by core post-0.8.3.25 rev 5/6 S-5 (K-21, through system/validate/clock) — a request admitted, then the clock set back past its issue → its repeat is 409; a forward step of years with no discard → a fresh request is refused during it and served at once after it; D ≤ F and does not follow a step; R does not move without a discard")
+	r.Run("clock_steps_without_discard", func() CheckOutcome { return probeClockStepsWithoutDiscard(ctx, client) })
 	return r.Results()
 }
 
@@ -924,28 +930,68 @@ func runSessionFreshness(client *PeerClient, r *CheckRunner) {
 		other, _ := crypto.Generate()
 		return expect(func(e *types.ExecuteData) { e.Audience = string(other.PeerID()) }, 400, "invalid_request", nil)
 	})
+	// Core rev 6 S-5 (K-6/K-20): every stale_request carries `now`, the
+	// receiver's F in milliseconds; a lifetime refusal also carries `bound`,
+	// so a sender tells the two apart by bound's presence.
+	nowInMs := func(ed types.ErrorData) string {
+		if ed.Now == 0 {
+			return "the refusal does not carry the receiver's now"
+		}
+		if d := int64(ed.Now) - int64(now()); d > 86_400_000 || d < -86_400_000 {
+			return fmt.Sprintf("now=%d is not milliseconds since the Unix epoch near this clock (rev 6: both fields are milliseconds)", ed.Now)
+		}
+		return ""
+	}
+	validityRefusal := func(ed types.ErrorData) string {
+		if why := nowInMs(ed); why != "" {
+			return why
+		}
+		if ed.Bound != 0 {
+			return fmt.Sprintf("a validity refusal carries bound=%d; rev 6 reserves bound for the lifetime refusal, so a sender can tell the two apart", ed.Bound)
+		}
+		return ""
+	}
 	r.Run("session_request_issued_ahead_stale_401", func() CheckOutcome {
-		return expect(func(e *types.ExecuteData) { e.IssuedAt = now() + 600_000 }, 401, "stale_request", func(ed types.ErrorData) string {
-			if ed.Now == 0 {
-				return "the refusal does not carry the receiver's now"
-			}
-			return ""
-		})
+		return expect(func(e *types.ExecuteData) { e.IssuedAt = now() + 600_000 }, 401, "stale_request", validityRefusal)
 	})
 	r.Run("session_request_past_deadline_stale_401", func() CheckOutcome {
-		return expect(func(e *types.ExecuteData) { e.IssuedAt = now() - 400_000 }, 401, "stale_request", nil)
+		return expect(func(e *types.ExecuteData) { e.IssuedAt = now() - 400_000 }, 401, "stale_request", validityRefusal)
 	})
 	r.Run("session_request_lifetime_past_bound_refused_not_clamped", func() CheckOutcome {
-		return expect(func(e *types.ExecuteData) {
+		// "An unknown author's": the harness may hold a policy entry by now
+		// (its seam authority, core rev 7 R-3), which extends its bound
+		// toward W_max. A fresh identity has none.
+		kp, err := crypto.Generate()
+		if err != nil {
+			return FailCheck("generate key: " + err.Error())
+		}
+		fresh, err := connectAsKeypair(context.Background(), client.addr, kp)
+		if err != nil {
+			return FailCheck("a fresh identity could not connect, so the row cannot run: " + err.Error())
+		}
+		defer fresh.Close()
+		env, err := s5Request(fresh, func(e *types.ExecuteData) {
 			e.IssuedAt = now()
 			exp := e.IssuedAt + 3_600_000
 			e.ExpiresAt = &exp
-		}, 401, "stale_request", func(ed types.ErrorData) string {
-			if ed.Bound == 0 {
-				return "the refusal does not carry the bound that refused it"
-			}
-			return ""
 		})
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		st, _, ed, err := sendExact(fresh, env)
+		if err != nil {
+			return FailCheck("no answer: " + err.Error())
+		}
+		if st != 401 || ed.Code != "stale_request" {
+			return FailCheck(fmt.Sprintf("answered %d/%q, want 401/\"stale_request\" (refused, never clamped)", st, ed.Code))
+		}
+		if ed.Bound == 0 {
+			return FailCheck("the refusal does not carry the bound that refused it")
+		}
+		if why := nowInMs(ed); why != "" {
+			return FailCheck(why + " (rev 6: every stale_request carries now, the lifetime refusal too)")
+		}
+		return PassCheck(fmt.Sprintf("401/\"stale_request\" carrying bound=%d and now", ed.Bound))
 	})
 	r.Run("session_request_id_over_128_bytes_400", func() CheckOutcome {
 		return expect(func(e *types.ExecuteData) { e.RequestID = strings.Repeat("r", 129) }, 400, "invalid_request", nil)

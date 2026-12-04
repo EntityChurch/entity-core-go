@@ -258,8 +258,9 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 // promote to ratified-core FAIL behavior.
 func isProvisionalType(name string) bool {
 	// system/capability/withdrawal is core post-0.8.3.25 rev 5's (S-7, §3.6),
-	// unfolded: matched where present, owed by nobody until the fold.
-	return strings.HasPrefix(name, "system/substitute/") || name == types.TypeCapWithdrawal
+	// unfolded: matched where present, owed by nobody until the fold; and
+	// system/capability/multi-granter-group is rev 8's (R-e), likewise.
+	return strings.HasPrefix(name, "system/substitute/") || name == types.TypeCapWithdrawal || name == types.TypeMultiGranterGroup
 }
 
 // isOptionalDeferredImplType names types that are RATIFIED and pinned but

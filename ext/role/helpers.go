@@ -16,20 +16,37 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// resolveGranterOrLocal returns the granter peer_id for a cap, falling back
-// to the local peer if the cap has no granter (e.g., synthetic caps used in
-// RL2 attenuation checks where the conceptual granter is the caller). The
-// IsAttenuated check uses this for both child and parent — synthetic caps
-// in role-extension RL2 share the caller's authority frame.
-func resolveGranterOrLocal(hctx *handler.HandlerContext, capData types.CapabilityTokenData) crypto.PeerID {
+// resolveGranterOrLocal returns the granter peer_id for a cap — the frame its
+// bare wildcards canonicalize against (§PR-8). A cap with no granter is a
+// synthetic one built here for an RL2 check (the role's own grants, a
+// scope-as-cap), whose conceptual granter is this peer; that is the only case
+// that frames at the local peer.
+//
+// A granter that does not resolve is an error, never the local frame. Under
+// core rev 7 R-1 nothing a request carries reaches the store, so "not found"
+// is an ordinary outcome, and falling back to this peer would read a foreign
+// granter's bare `*` as covering this peer's whole namespace — the §5.5a
+// cross-peer escalation (py found it live in its own frame resolver,
+// ROUTING-2026-10-08-b-entity-core-rust-entity-core-go-entity-system-architecture-your-GO-1-and-GO-2-answered-at-py-six-readings-confirmed-and-the-quota-half-nobody-drives §1).
+// Dispatch resolves the caller's granter through the same request view first,
+// so a caller's capability never reaches here unresolvable; the refusal is for
+// the day that stops being true.
+func resolveGranterOrLocal(hctx *handler.HandlerContext, capData types.CapabilityTokenData) (crypto.PeerID, error) {
 	if capData.Granter.IsZero() {
-		return hctx.LocalPeerID
+		return hctx.LocalPeerID, nil
 	}
-	pid, err := capability.ResolveGranterPeerID(capData.Granter, hctx.Store, hctx.LocalPeerID)
+	return capability.ResolveGranterPeerID(capData.Granter, hctx.Store, hctx.LocalPeerID)
+}
+
+// attenuatedUnderGranter is IsAttenuated with child and parent framed at the
+// parent's granter (RL2: the role-derived cap inherits the caller's frame).
+// An unresolvable granter is not attenuated.
+func attenuatedUnderGranter(hctx *handler.HandlerContext, child, parent types.CapabilityTokenData) bool {
+	frame, err := resolveGranterOrLocal(hctx, parent)
 	if err != nil {
-		return hctx.LocalPeerID
+		return false
 	}
-	return pid
+	return capability.IsAttenuated(child, parent, frame, frame, hctx.LocalPeerID)
 }
 
 // nowMillis returns the current Unix time in milliseconds — the timestamp

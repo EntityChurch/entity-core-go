@@ -87,6 +87,9 @@ type Clocks struct {
 	d0   uint64
 	m0   time.Time
 	now  func() uint64
+	// monoExtra is monotonic time added by the clock seam's `elapse` (core
+	// rev 6 §7, system/validate/clock) — conformance mode only.
+	monoExtra time.Duration
 }
 
 // NewClocks loads R and D from their durable homes (first values: build
@@ -127,7 +130,7 @@ func (c *Clocks) D() uint64 {
 }
 
 func (c *Clocks) advanceLocked() uint64 {
-	elapsed := uint64(time.Since(c.m0).Milliseconds())
+	elapsed := uint64((time.Since(c.m0) + c.monoExtra).Milliseconds())
 	c.d = max(c.d, min(c.F(), c.d0+rho*elapsed))
 	return c.d
 }
@@ -235,11 +238,13 @@ func (d *Dispatcher) freshnessCheck(execData types.ExecuteData) (resp *entity.En
 	if d.authorHasPolicy(execData.Author) {
 		bound = b.WMax
 	}
+	c := d.clocks()
+	// Core rev 6 S-5: every stale_request carries `now`; a lifetime refusal
+	// also carries `bound`, so a sender tells the two apart by bound's presence.
 	if deadline > execData.IssuedAt && deadline-execData.IssuedAt > bound {
-		e, _ := d.makeStaleResponse(execData.RequestID, fmt.Sprintf("the request's lifetime %d ms exceeds this peer's bound for it, %d ms — refused, never shortened (S-5)", deadline-execData.IssuedAt, bound), 0, bound)
+		e, _ := d.makeStaleResponse(execData.RequestID, fmt.Sprintf("the request's lifetime %d ms exceeds this peer's bound for it, %d ms — refused, never shortened (S-5)", deadline-execData.IssuedAt, bound), c.F(), bound)
 		return &e, 0, false
 	}
-	c := d.clocks()
 	if v := capability.ValidityAt(execData.IssuedAt, &deadline, c.F(), b.S); v != capability.Valid {
 		e, _ := d.makeStaleResponse(execData.RequestID, "the request is "+v.String()+" on this peer's clock (S-5)", c.F(), 0)
 		return &e, 0, false
@@ -358,4 +363,77 @@ func (d *Dispatcher) makeStaleResponse(requestID, message string, now, bound uin
 		return entity.Envelope{}, err
 	}
 	return entity.NewEnvelope(respEntity, nil), nil
+}
+
+// The clock seam (core post-0.8.3.25 rev 6 §7, `system/validate/clock`; rev 7
+// R-3). These move this process's F and its monotonic clock, so they exist
+// for a disposable conformance instance only: the seam handler is registered
+// in conformance mode and nowhere else, and the harness ends the instance by
+// restarting it from clean state.
+
+// seamClock is the process-wide F offset the seam's `step` and `elapse` add
+// to the wall clock. A peer with no seam never installs it.
+type seamClock struct {
+	mu     sync.Mutex
+	offset int64
+}
+
+func (s *seamClock) now() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return uint64(time.Now().UnixMilli() + s.offset)
+}
+
+func (d *Dispatcher) seam() *seamClock {
+	d.seamOnce.Do(func() {
+		d.seamF = &seamClock{}
+		capability.SetFreshnessClock(d.seamF.now)
+	})
+	return d.seamF
+}
+
+// SeamRead is `read`: F, R and D in milliseconds.
+func (d *Dispatcher) SeamRead() (f, r, dd uint64) {
+	d.seam()
+	c := d.clocks()
+	return c.F(), c.R(), c.D()
+}
+
+// SeamStep is `step {delta_ms}`: F moves by a signed amount and the monotonic
+// clock does not — a clock step and a suspend alike, which a peer cannot tell
+// apart.
+func (d *Dispatcher) SeamStep(deltaMs int64) {
+	s := d.seam()
+	s.mu.Lock()
+	s.offset += deltaMs
+	s.mu.Unlock()
+}
+
+// SeamElapse is `elapse {ms}`: the monotonic clock and F advance together —
+// time passing.
+func (d *Dispatcher) SeamElapse(ms uint64) {
+	s := d.seam()
+	c := d.clocks()
+	s.mu.Lock()
+	s.offset += int64(ms)
+	s.mu.Unlock()
+	c.mu.Lock()
+	c.monoExtra += time.Duration(ms) * time.Millisecond
+	c.mu.Unlock()
+}
+
+// SeamDiscard is `discard`: one discard pass now, under the current D. It
+// returns how many items were discarded and R after the pass. go discards
+// request records; markers, withdrawals and floors are kept (keeping
+// everything is safe under every reading, S-5 §5).
+func (d *Dispatcher) SeamDiscard() (discarded int, r uint64) {
+	d.seam()
+	rec := d.records()
+	rec.mu.Lock()
+	rec.load(d.localState())
+	before := rec.total
+	d.sweepRecordsLocked(rec)
+	discarded = before - rec.total
+	rec.mu.Unlock()
+	return discarded, d.clocks().R()
 }

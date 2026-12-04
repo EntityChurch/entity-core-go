@@ -30,6 +30,10 @@ type RevocationContext struct {
 	// KeyCache is S-9's bounded cache of revocations for keys this peer does
 	// not know (core rev 4); nil holds nothing.
 	KeyCache *PeerRevocationCache
+	// MarkerCache is S-7's bounded cache of case-(b) revocations on
+	// floor-rooted chains (core rev 7), consulted beside the marker subtree;
+	// nil holds nothing.
+	MarkerCache *MarkerCache
 }
 
 // IsRevoked implements §5.1 `is_revoked(capability, ctx)` as amended by core
@@ -89,7 +93,7 @@ func IsRevoked(capEntity entity.Entity, rctx RevocationContext) bool {
 // hash (the full 33-byte wire form, hex).
 func markerExists(h hash.Hash, rctx RevocationContext) bool {
 	_, marked := rctx.LocationIndex.Get(RevocationsRoot + "/" + hex.EncodeToString(h.Bytes()))
-	return marked
+	return marked || rctx.MarkerCache.Has(h)
 }
 
 // resolveCapAncestor looks up a parent capability by hash. Tries the local
@@ -143,22 +147,13 @@ func AuthorGrantedAtOrAbove(target entity.Entity, author hash.Hash, included map
 // author is a multi-granter constituent withdrawing its own signature (core
 // rev 5 S-7): target is a multi-granter root, author is one of its signers,
 // and author is not the root's `audience` — the audience's own revoke of the
-// root is case (a), which writes a marker. The audience is resolved from the
-// author's system/peer in `included`; an author whose key cannot be resolved
-// is not the audience.
+// root is case (a), which writes a marker. Rev 6: `audience` is a system/hash,
+// compared with the author directly.
 func IsConstituentWithdrawal(target entity.Entity, author hash.Hash, included map[hash.Hash]entity.Entity) bool {
 	data, err := types.CapabilityTokenDataFromEntity(target)
 	if err != nil || data.Parent != nil {
 		return false
 	}
 	mg, multi := data.Granter.Multi()
-	if !multi || !mg.HasSigner(author) {
-		return false
-	}
-	if idEnt, ok := included[author]; ok && idEnt.ContentHash == author {
-		if pid, err := peerIDFromPeerEntity(idEnt); err == nil && string(pid) == mg.Audience {
-			return false
-		}
-	}
-	return true
+	return multi && mg.HasSigner(author) && author != mg.Audience
 }

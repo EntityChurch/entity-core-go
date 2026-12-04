@@ -41,6 +41,17 @@ func runConnectivity(ctx context.Context, client *PeerClient) ([]CheckResult, bo
 
 	connectChecks := client.PerformHandshake(ctx)
 	results = append(results, connectChecks...)
+	// Core rev 7 R-3: the conformance surface needs a capability the operator
+	// chose. Not a check — the seam rows report what this found.
+	handshakeOK := true
+	for _, c := range connectChecks {
+		if c.Severity == Fail {
+			handshakeOK = false
+		}
+	}
+	if handshakeOK {
+		client.SeamAuthority = client.AcquireSeamAuthority(ctx)
+	}
 
 	// SPEC-FINDING F12: negative proof-of-possession probes (nonce-echo +
 	// signature verification at §4.6). These use fresh connections, so they

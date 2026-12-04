@@ -332,6 +332,7 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			// see the pinned interim + spec-issue 2026-09-10-a at that call site.
 			if callerCtx.HandlerPattern != "" {
 				if code, msg, ok := d.authorizeOutboundSubdispatch(uri, operation, resource, execOpts.Capability, execOpts.IncludedChain, callerCtx.HandlerGrant); !ok {
+					d.debugf("outbound sub-dispatch to %s refused: %s: %s", uri, code, msg)
 					resp, _ := handler.NewErrorResponse(403, code, msg)
 					return resp, nil
 				}

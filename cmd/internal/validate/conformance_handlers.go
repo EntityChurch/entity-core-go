@@ -751,7 +751,7 @@ func (c *PeerClient) mintMultiSigReentryCap() (cap entity.Entity, granters, sigs
 			Signers:   []hash.Hash{c.identityEntity.ContentHash, coIdent.ContentHash},
 			Threshold: 2,
 			// Rooted at this validator, which verifies it on re-entry (rev 4 M6).
-			Audience: c.identityPeerIDString(),
+			Audience: c.identityEntity.ContentHash,
 		}),
 		Grantee:   c.remotePeerIdentityHash,
 		CreatedAt: now,

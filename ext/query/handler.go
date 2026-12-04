@@ -61,6 +61,35 @@ func (h *Handler) Name() string { return "query" }
 // rev 3 S-13): types.QueryConstraintsData's fields.
 func (h *Handler) ConstraintKeys() []string { return []string{"max_results", "type_scope"} }
 
+// ConstraintValueUnderstood is core rev 6 S-13 for query's two keys:
+// max_results is an unsigned integer, and type_scope is an id-scope whose
+// every field query understands — include and exclude, each a list of
+// strings. An unknown field inside type_scope was dropped by the decoder and
+// enforced as if absent, a widening; so the entry is unreadable here.
+func (h *Handler) ConstraintValueUnderstood(key string, value cbor.RawMessage) bool {
+	switch key {
+	case "max_results":
+		var n uint64
+		return cbor.Unmarshal(value, &n) == nil
+	case "type_scope":
+		var m map[string]cbor.RawMessage
+		if err := cbor.Unmarshal(value, &m); err != nil {
+			return false
+		}
+		for field, raw := range m {
+			if field != "include" && field != "exclude" {
+				return false
+			}
+			var list []string
+			if err := cbor.Unmarshal(raw, &list); err != nil {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 // Manifest returns the handler's self-description.
 func (h *Handler) Manifest() types.HandlerManifestData {
 	return types.HandlerManifestData{

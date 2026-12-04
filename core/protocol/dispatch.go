@@ -120,14 +120,14 @@ type Dispatcher struct {
 	// implementation-defined per the extension.
 	preservedRequests sync.Map
 
-	// RevokeQuota is the declared bound, per root grantee, on the durable
-	// writes a chain rooted here makes possible — case-(b) markers,
-	// withdrawals, peer revocations bound beside a chain (core rev 5 S-7);
-	// past it a granter's revoke is 429 rate_limited. 0 means
-	// DefaultRevokeQuota.
+	// RevokeQuota is the declared quota, per operator-chosen party, on the
+	// durable writes a request causes beyond its operation's own effect —
+	// signatures bound by ingestion, case-(b) markers, withdrawals, peer
+	// revocations bound beside a chain (core rev 7 S-7's durable-write
+	// bound); past it 429 rate_limited. 0 means DefaultRevokeQuota.
 	RevokeQuota int
 	rqOnce      sync.Once
-	rq          *rootQuotaState
+	rq          *quotaState
 
 	// Clocks are S-5's F, R and D (nil → loaded from the tree on first use);
 	// Freshness the declared bounds (nil → DefaultFreshnessBounds).
@@ -138,14 +138,22 @@ type Dispatcher struct {
 	// records and clocks (nil → memory).
 	LocalState store.LocalState
 	lsOnce     sync.Once
-	rec       *requestRecords
-	recOnce   sync.Once
+	rec        *requestRecords
+	recOnce    sync.Once
 
 	// PeerRevocations is S-9's bounded cache of verified revocations for keys
 	// that hold no authority here (core rev 5). nil → a default-size cache,
 	// created on first use.
 	PeerRevocations *capability.PeerRevocationCache
 	prOnce          sync.Once
+	// MarkerCache is S-7's bounded cache of case-(b) revocations on chains
+	// whose root is floor-minted (core rev 7): held, never bound, consulted
+	// beside the marker subtree. Nil → a default-sized cache on first use.
+	MarkerCache *capability.MarkerCache
+	mcOnce      sync.Once
+	// seamF is the clock seam's F offset (conformance mode only).
+	seamF    *seamClock
+	seamOnce sync.Once
 	// OnKeyRevoked is called after a key's revocation, or a deny entry without
 	// `before`, is bound here (core rev 4 S-9): every session with that key
 	// ends. Wired by core/peer; nil = no sessions to end.
@@ -269,7 +277,7 @@ func (d *Dispatcher) makeErrorResponse(requestID string, status uint, code, mess
 // CONTINUATION v1.20 §3.10.4. When rejectedMarker is the zero hash, the
 // field is omitted (omitzero).
 func (d *Dispatcher) makeErrorResponseWithRejectedMarker(requestID string, status uint, code, message string, rejectedMarker hash.Hash) (entity.Envelope, error) {
-	d.debugf("execute: -> error status=%d code=%s", status, code)
+	d.debugf("execute: -> error status=%d code=%s msg=%s", status, code, message)
 	errData := types.ErrorData{Code: code, Message: message, RejectedMarker: rejectedMarker}
 	errEntity, err := errData.ToEntity()
 	if err != nil {

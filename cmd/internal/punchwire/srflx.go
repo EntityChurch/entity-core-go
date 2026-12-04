@@ -50,7 +50,7 @@ func SRFLXGatherer(p *peer.Peer, reflectorAddr, relay string) peerwiring.GatherF
 		// Done with the reflector after the observation; the punch re-binds `local`
 		// (REUSEPORT), so this connection must not linger holding the port.
 		defer conn.Close()
-		conn.AllowDiscovery() // a reflector is an address-only dial (§4.7 as amended by S-2)
+		conn.AllowDiscovery(peer.AcceptAnyPeer) // a reflector is an address-only dial (§4.7 as amended by S-2)
 		if err := conn.PerformConnect(ctx); err != nil {
 			return nil, nil, fmt.Errorf("srflx gather: handshake to reflector %s: %w", reflectorAddr, err)
 		}
@@ -141,7 +141,7 @@ func ObserveSRFLXFrom(ctx context.Context, p *peer.Peer, local *net.TCPAddr, ref
 	defer conn.Close()
 	// A reflector is dialed by address to learn an observed address; on a
 	// session that is an explicit discovery dial (§4.7 as amended by S-2).
-	conn.AllowDiscovery()
+	conn.AllowDiscovery(peer.AcceptAnyPeer)
 	if err := conn.PerformConnect(ctx); err != nil {
 		return "", fmt.Errorf("handshake to reflector %s: %w", reflectorAddr, err)
 	}

@@ -88,3 +88,27 @@ reproduces it byte for byte."* It reproduces it only if the bound capability is 
 whatever is bound there. Read the signature bound at install (`capability.LocalBoundSignature`). **Enforcement point:**
 `cmd/internal/hygiene.TestSigningSitesAreReviewed` — every production `Sign` call is listed with what it signs; a new
 one fails until reviewed.
+
+## A request-scoped view reads as bound — persist against the durable state, never through the view (2026-10-08)
+
+**Symptom.** After core rev 7 R-1 (an inbound EXECUTE's signatures are request-scoped unless its chain is rooted
+at an operator-chosen grantee), `convergence.bisync_a_to_b` warned, and in pair mode `c3_inscope_lands` and
+`cbx_crosspeer_chain_bounds_globally` failed. The PD-2 outbound check at the continuation's host said
+*"no signature found for capability …"* when the installed continuation fired.
+
+**Cause, in two layers.** (1) A continuation's deferred dispatch verifies its `dispatch_capability` chain after the
+install request is gone, and landed §6.5 had bound that chain's signatures and identities for every caller; CA-12
+persisted only the links. (2) The fix — `install` persisting the chain material as its authorized effect — first
+bound **nothing**: it planned against `hctx.LocationIndex`, which is the request overlay, and through the overlay
+the request's own signatures already read as bound (`existing == ent` → skip). The S-10 slot guard had the same
+blind spot.
+
+**Rule (candidate, earned once).** Anything a handler persists as its own effect asks
+`store.DurableIndex(hctx.LocationIndex)` / `store.DurableContent(hctx.Store)` whether it is already there. A read
+that serves the request (verification, lookup) uses the overlay; a decision about what to WRITE uses the durable
+state. A bound signature also stores its signer's `system/peer` (`HandlerContext.persistSignerIdentity`), or it
+can never be verified once the request ends. Gate: `TestRequestOverlay` (core/store) and the convergence rows above.
+
+**Corollary for other seats.** Any flow that defers authority — continuations, inbox installs, stored grants — loses
+its signatures under R-1 at a seat that implements request-scoping, unless the installing handler persists them.
+Routed to arch in go's revision-7 report.

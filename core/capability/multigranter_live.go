@@ -2,8 +2,10 @@ package capability
 
 import (
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -69,6 +71,77 @@ func constituentSigned(target, signer hash.Hash, rctx RevocationContext) bool {
 			if sigEnt, ok := rctx.ContentStore.Get(h); ok && verifies(sigEnt) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// GroupHeld reports whether the local peer holds mg's group (core rev 6 S-7,
+// "A group the local peer holds"; rev 7 "The group lookup re-checks what it
+// found"): the group entity — mg's signers sorted bytewise, its threshold,
+// hashed under this peer's own format — is bound at
+// system/capability/multi-granters/{hex(h)}, the bound hash IS h, and the
+// stored entity decodes to a well-formed group (sorted, distinct, M3). One
+// lookup, no scan. Anything else is no group.
+func GroupHeld(li store.LocationIndex, cs store.ContentStore, mg types.MultiGranter) bool {
+	if li == nil || cs == nil {
+		return false
+	}
+	want, err := mg.GroupEntity()
+	if err != nil {
+		return false
+	}
+	bound, ok := li.Get(types.GroupPath(want.ContentHash))
+	if !ok || bound != want.ContentHash {
+		return false
+	}
+	ent, ok := cs.Get(bound)
+	if !ok || ent.Type != types.TypeMultiGranterGroup || ent.Validate() != nil {
+		return false
+	}
+	var got types.MultiGranterGroup
+	if err := ecf.Decode(ent.Data, &got); err != nil {
+		return false
+	}
+	return got.Valid()
+}
+
+// SignedByLocal reports whether a signature by the local peer (identity
+// localID) over target is bound at this peer's own signature slot and
+// verifies.
+func SignedByLocal(li store.LocationIndex, cs store.ContentStore, target, localID hash.Hash) bool {
+	if li == nil || cs == nil {
+		return false
+	}
+	idEnt, ok := cs.Get(localID)
+	if !ok {
+		return false
+	}
+	idData, err := types.PeerDataFromEntity(idEnt)
+	if err != nil {
+		return false
+	}
+	kt, ok := idData.KeyTypeByte()
+	if !ok {
+		return false
+	}
+	pid, err := crypto.PeerIDFromPublicKey(idData.PublicKey, kt)
+	if err != nil {
+		return false
+	}
+	for _, p := range []string{types.InvariantSignaturePath(string(pid), target), types.LocalSignaturePath(target)} {
+		h, ok := li.Get(p)
+		if !ok {
+			continue
+		}
+		sigEnt, ok := cs.Get(h)
+		if !ok {
+			continue
+		}
+		sd, err := types.SignatureDataFromEntity(sigEnt)
+		if err == nil && sd.Signer == localID && sd.Target == target &&
+			crypto.Verify(kt, idData.PublicKey, target.Bytes(), sd.Signature) {
+			return true
 		}
 	}
 	return false

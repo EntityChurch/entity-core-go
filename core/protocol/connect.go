@@ -1315,7 +1315,7 @@ func (h *ConnectHandler) AssembleInboundGrants(
 	// dropped from §6.5 (b)). An operator wanting the reciprocal direction
 	// narrower writes it as that peer's policy entry, in the one table.
 	if store != nil && index != nil {
-		if policyGrants := readHandshakePolicyGrants(store, index, remoteIdentityHash, remotePeerID); len(policyGrants) > 0 {
+		if policyGrants, _ := readHandshakePolicyGrants(store, index, remoteIdentityHash, remotePeerID); len(policyGrants) > 0 {
 			grants = append(append([]types.GrantEntry(nil), grants...), policyGrants...)
 		}
 	}
@@ -1524,20 +1524,20 @@ const handshakePolicyFallbackSegment = "default"
 // Takes the store and index directly rather than a *handler.HandlerContext:
 // the §6.5 (b) reciprocal mint runs the same assembly on the DIALER side, where
 // there is no inbound request and so no handler context to carry them.
-func readHandshakePolicyGrants(store store.ContentStore, index store.LocationIndex, callerIdentityHash hash.Hash, callerPeerID crypto.PeerID) []types.GrantEntry {
+func readHandshakePolicyGrants(store store.ContentStore, index store.LocationIndex, callerIdentityHash hash.Hash, callerPeerID crypto.PeerID) (grants []types.GrantEntry, exact bool) {
 	callerHex := hex.EncodeToString(callerIdentityHash.Bytes())
 	if entry, ok := readHandshakePolicyEntry(store, index, callerHex); ok {
-		return entry.Grants
+		return entry.Grants, true
 	}
 	if len(callerPeerID) > 0 {
 		if entry, ok := readHandshakePolicyEntry(store, index, string(callerPeerID)); ok {
-			return entry.Grants
+			return entry.Grants, true
 		}
 	}
 	if entry, ok := readHandshakePolicyEntry(store, index, handshakePolicyFallbackSegment); ok {
-		return entry.Grants
+		return entry.Grants, false
 	}
-	return nil
+	return nil, false
 }
 
 func readHandshakePolicyEntry(store store.ContentStore, index store.LocationIndex, pattern string) (types.CapabilityPolicyEntryData, bool) {

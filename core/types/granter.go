@@ -1,9 +1,15 @@
 package types
 
 import (
+	"bytes"
+	"encoding/hex"
 	"fmt"
+	"sort"
+
+	"github.com/fxamacker/cbor/v2"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 )
 
@@ -19,10 +25,31 @@ const TypeMultiGranter = "system/capability/multi-granter"
 type MultiGranter struct {
 	Signers   []hash.Hash `cbor:"signers"`
 	Threshold uint64      `cbor:"threshold"`
-	// Audience is the one peer at which the root is valid (core rev 4 §3.6,
-	// §5.5 M6): required, and it MUST be a member of Signers. A group that
-	// wants authority at several peers issues one root for each.
-	Audience string `cbor:"audience"`
+	// Audience is the content hash of the `system/peer` of the one peer at
+	// which the root is valid (core rev 4 §3.6, §5.5 M6; rev 6 typed it
+	// `system/hash` in place of rev 4's `system/peer-id`, because its
+	// membership test is against Signers, which are hashes). Required on a
+	// root's granter, and it MUST be a member of Signers. A group that wants
+	// authority at several peers issues one root for each.
+	//
+	// Required on the wire; omitzero only so a zero value encodes without the
+	// key and is then refused by Validate. The held group is its own type,
+	// MultiGranterGroup (core rev 8 R-e), and never carries an audience.
+	Audience hash.Hash `cbor:"audience,omitzero"`
+}
+
+// TypeMultiGranterGroup is the type of a group this peer holds (core rev 8
+// R-e, §3.6): {signers, threshold}, bound only at
+// MultiGrantersRoot/{hex(content_hash)}. A group is not a granter: the type
+// string is inside the hashed bytes, so no root's granter reads as a group and
+// no group as a granter. Rev 6 called it "the existing type", which made
+// `audience` required on a group and two shapes share one name.
+const TypeMultiGranterGroup = "system/capability/multi-granter-group"
+
+// MultiGranterGroup is the data shape of system/capability/multi-granter-group.
+type MultiGranterGroup struct {
+	Signers   []hash.Hash `cbor:"signers"`
+	Threshold uint64      `cbor:"threshold"`
 }
 
 // Validate enforces M3 structural constraints: N >= 2, K in [2, N], no
@@ -39,7 +66,7 @@ func (mg MultiGranter) Validate() error {
 	if mg.Threshold > uint64(n) {
 		return fmt.Errorf("multi-granter: threshold %d > signers count %d", mg.Threshold, n)
 	}
-	if mg.Audience == "" {
+	if mg.Audience.IsZero() {
 		return fmt.Errorf("multi-granter: audience is required (core rev 4 §3.6: the one peer at which the root is valid)")
 	}
 	seen := make(map[hash.Hash]struct{}, n)
@@ -48,6 +75,9 @@ func (mg MultiGranter) Validate() error {
 			return fmt.Errorf("multi-granter: duplicate signer at index %d", i)
 		}
 		seen[s] = struct{}{}
+	}
+	if _, member := seen[mg.Audience]; !member {
+		return fmt.Errorf("multi-granter: audience is not a member of signers (core rev 6 §3.6)")
 	}
 	return nil
 }
@@ -190,4 +220,57 @@ func (g *Granter) UnmarshalCBOR(data []byte) error {
 	default:
 		return fmt.Errorf("granter: invalid CBOR major type %d (expected 2=bstr or 5=map)", majorType)
 	}
+}
+
+// MultiGrantersRoot is where a peer binds the multi-granter groups it HOLDS
+// (core rev 6 S-7, "A group the local peer holds"): a
+// system/capability/multi-granter entity {signers sorted bytewise ascending,
+// threshold} at MultiGrantersRoot/{hex(content_hash)}. It is the only referent
+// of "a group definition the local peer holds" (S-11 (1), (3)). Bound by the
+// operator; one lookup from a root, no scan.
+const MultiGrantersRoot = "system/capability/multi-granters"
+
+// GroupForm is mg's held-group shape: Signers sorted bytewise ascending and
+// Threshold — a root names its set and its audience, and the group is the
+// set. Sorting is a copy; mg is unchanged.
+func (mg MultiGranter) GroupForm() MultiGranterGroup {
+	sorted := append([]hash.Hash(nil), mg.Signers...)
+	sort.Slice(sorted, func(i, j int) bool { return bytes.Compare(sorted[i].Bytes(), sorted[j].Bytes()) < 0 })
+	return MultiGranterGroup{Signers: sorted, Threshold: mg.Threshold}
+}
+
+// Valid reports whether g is a well-formed held group (core rev 7 S-7, "The
+// group lookup re-checks what it found"): signers sorted bytewise ascending
+// and distinct, and §5.5 M3 (N ≥ 2, K ∈ [2, N]).
+func (g MultiGranterGroup) Valid() bool {
+	if len(g.Signers) < 2 || g.Threshold < 2 || g.Threshold > uint64(len(g.Signers)) {
+		return false
+	}
+	for i := 1; i < len(g.Signers); i++ {
+		if bytes.Compare(g.Signers[i-1].Bytes(), g.Signers[i].Bytes()) >= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// Entity builds g as a system/capability/multi-granter-group under the
+// process's authoring format — the local peer's own (core rev 7: the group is
+// local configuration, so the root issuer's format does not apply).
+func (g MultiGranterGroup) Entity() (entity.Entity, error) {
+	raw, err := ecf.Encode(g)
+	if err != nil {
+		return entity.Entity{}, err
+	}
+	return entity.NewEntity(TypeMultiGranterGroup, cbor.RawMessage(raw))
+}
+
+// GroupEntity is the held-group entity of mg's set (its GroupForm).
+func (mg MultiGranter) GroupEntity() (entity.Entity, error) {
+	return mg.GroupForm().Entity()
+}
+
+// GroupPath is where mg's group is bound when this peer holds it.
+func GroupPath(group hash.Hash) string {
+	return MultiGrantersRoot + "/" + hex.EncodeToString(group.Bytes())
 }

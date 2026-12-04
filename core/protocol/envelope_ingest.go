@@ -10,6 +10,14 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
+// IngestEnvelopeSignatures is §6.5's ingestion for an envelope this peer
+// SOLICITED — the connect response, an EXECUTE_RESPONSE (notably
+// request/delegate's), a notification on its own subscription — which core
+// rev 7 R-1 leaves as landed: the parties are this peer itself, the one
+// party S-7's durable-write bound always admits. An inbound EXECUTE does not
+// come here; the dispatcher plans its signatures (PlanEnvelopeSignatures) and
+// binds them only for an operator-chosen chain.
+//
 // ingestEnvelopeSignatures persists `system/signature` entities from an
 // envelope's `included` map into the content store and binds them at
 // their V7 invariant pointer paths per ENTITY-CORE-PROTOCOL-V7 v7.37
@@ -65,26 +73,52 @@ func IngestEnvelopeSignatures(
 	included map[hash.Hash]entity.Entity,
 	rootHash hash.Hash,
 ) error {
-	if len(included) == 0 {
-		return nil
-	}
-	// First pass: persist identity entities (signers may reference these).
-	// Skip Put when the identity is already in the store — cross-peer
-	// subscription delivery re-ships the same handful of identities on
-	// every envelope; redundant Put goes through a SELECT + INSERT-OR-
-	// REPLACE round-trip on SQLite that's pure overhead (H-G3 §1).
+	// Identity entities first, as before: a solicited envelope's identities
+	// (a granter, a grantee) are what a later local chain walk needs.
 	for _, ent := range included {
-		if ent.Type != types.TypePeer {
-			continue
-		}
-		if cs.Has(ent.ContentHash) {
+		if ent.Type != types.TypePeer || cs.Has(ent.ContentHash) {
 			continue
 		}
 		if _, err := cs.Put(ent); err != nil {
 			return fmt.Errorf("ingest identity %s: %w", ent.ContentHash, err)
 		}
 	}
-	// Second pass: persist + bind signature entities.
+	plan, err := PlanEnvelopeSignatures(cs, li, included, rootHash)
+	if err != nil {
+		return err
+	}
+	return BindPlannedSignatures(cs, li, plan)
+}
+
+// PlannedSignature is one verified signature from an envelope's `included`
+// whose invariant-pointer slot does not yet hold it: where it binds, the
+// signature, and its signer's system/peer.
+type PlannedSignature struct {
+	Path      string
+	Signature entity.Entity
+	Signer    entity.Entity
+}
+
+// PlanEnvelopeSignatures is §6.5's ingestion with no write: every
+// `system/signature` in `included`, other than the envelope's own (0.8.3.18),
+// that verifies against its signer's key (H-11, S-10: verify before bind) and
+// whose slot does not already hold it. A slot holding a different signature
+// that verifies is a signature_path_conflict; one holding a signature that
+// does not verify is reclaimed. Core rev 7 R-1 splits what happens next: an
+// envelope this peer solicited binds the plan (BindPlannedSignatures); an
+// inbound EXECUTE binds it only when its chain is rooted at an
+// operator-chosen grantee, and otherwise makes it visible for the request
+// alone (addPlannedSignatures).
+//
+// A signer's system/peer resolves from the store, then from `included`.
+func PlanEnvelopeSignatures(
+	cs store.ContentStore,
+	li store.LocationIndex,
+	included map[hash.Hash]entity.Entity,
+	rootHash hash.Hash,
+) ([]PlannedSignature, error) {
+	var plan []PlannedSignature
+	planned := map[string]struct{}{}
 	for _, ent := range included {
 		if ent.Type != types.TypeSignature {
 			continue
@@ -105,26 +139,20 @@ func IngestEnvelopeSignatures(
 		if !rootHash.IsZero() && sigData.Target == rootHash {
 			continue
 		}
-		// Resolve the signer's peer_id via the system/peer entity.
 		signerEnt, ok := cs.Get(sigData.Signer)
 		if !ok {
-			// Identity not in local store and not in included — cannot bind.
-			// Validators that rely on this signature will fail-closed.
-			continue
+			signerEnt, ok = included[sigData.Signer]
+			ok = ok && signerEnt.ContentHash == sigData.Signer
 		}
-		if signerEnt.Type != types.TypePeer {
+		if !ok || signerEnt.Type != types.TypePeer {
+			// Identity unresolvable — cannot bind. Validators that rely on
+			// this signature fail closed.
 			continue
 		}
 		idData, err := types.PeerDataFromEntity(signerEnt)
 		if err != nil {
 			continue
 		}
-		// Check the V7 invariant pointer path FIRST. If already bound to
-		// this same content hash, the entire ingest is a no-op for this
-		// signature — no Put, no Set, no cascade walk (H-G3 §2). The
-		// path-level check both catches the conflict case and tells us
-		// whether the signature has already been ingested at this slot.
-		//
 		// v7.65 §1.5: peer_id derives from (public_key, key_type) — canonical
 		// form per crypto.CanonicalHashType.
 		ktByte, ktOK := idData.KeyTypeByte()
@@ -139,9 +167,7 @@ func IngestEnvelopeSignatures(
 		// unverified signature bound first-writer-wins squats the signer's slot:
 		// the genuine one then hits signature_path_conflict and every later read
 		// of that signer's signature on that target fails — suppression, and
-		// revival of a signed revocation once only signed statements count. A
-		// signature that does not verify is not ingested (the request's own
-		// verification never read it from the tree).
+		// revival of a signed revocation once only signed statements count.
 		if !signatureVerifies(sigData, idData, ktByte) {
 			continue
 		}
@@ -154,24 +180,50 @@ func IngestEnvelopeSignatures(
 			// genuine conflict. If it does not — a slot squatted before H-11,
 			// in a persisted store — the verified signature replaces it.
 			if boundSignatureVerifies(cs, existing, sigData.Target, sigData.Signer, idData, ktByte) {
-				return fmt.Errorf("signature_path_conflict: %s already bound to %s, envelope offers %s",
+				return nil, fmt.Errorf("signature_path_conflict: %s already bound to %s, envelope offers %s",
 					path, existing, ent.ContentHash)
 			}
 		}
-		// Path is empty — persist the signature unless cs already holds
-		// it (orphaned-but-stored case after restart or partial ingest).
-		if !cs.Has(ent.ContentHash) {
-			if _, err := cs.Put(ent); err != nil {
-				return fmt.Errorf("ingest signature %s: %w", ent.ContentHash, err)
+		if _, dup := planned[path]; dup {
+			continue // two verifying signatures for one slot: the first planned stands
+		}
+		planned[path] = struct{}{}
+		plan = append(plan, PlannedSignature{Path: path, Signature: ent, Signer: signerEnt})
+	}
+	return plan, nil
+}
+
+// BindPlannedSignatures persists each planned signature and its signer's
+// system/peer, and binds the signature at its invariant-pointer slot.
+func BindPlannedSignatures(cs store.ContentStore, li store.LocationIndex, plan []PlannedSignature) error {
+	for _, p := range plan {
+		if !cs.Has(p.Signer.ContentHash) {
+			if _, err := cs.Put(p.Signer); err != nil {
+				return fmt.Errorf("ingest identity %s: %w", p.Signer.ContentHash, err)
 			}
 		}
-		if err := li.Set(path, ent.ContentHash); err != nil {
+		if !cs.Has(p.Signature.ContentHash) {
+			if _, err := cs.Put(p.Signature); err != nil {
+				return fmt.Errorf("ingest signature %s: %w", p.Signature.ContentHash, err)
+			}
+		}
+		if err := li.Set(p.Path, p.Signature.ContentHash); err != nil {
 			// Per V7 §2688: transient I/O during entity_tree.put MUST
 			// short-circuit envelope processing and return status 500.
-			return fmt.Errorf("ingest signature bind %s: %w", path, err)
+			return fmt.Errorf("ingest signature bind %s: %w", p.Path, err)
 		}
 	}
 	return nil
+}
+
+// addPlannedSignatures makes each planned signature visible at its slot, and
+// its signer's system/peer by hash, for one request only (core rev 7 R-1:
+// request-scoped — verified, visible through ctx, persisted nowhere).
+func addPlannedSignatures(o *store.RequestOverlay, plan []PlannedSignature) {
+	for _, p := range plan {
+		o.Bind(p.Path, p.Signature)
+		o.Hold(p.Signer)
+	}
 }
 
 // signatureVerifies checks sig over its target against the signer identity's

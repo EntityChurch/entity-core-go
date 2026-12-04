@@ -178,10 +178,15 @@ func EnableSessionDefaults() {
 			}
 		}
 		if d.IssuedAt == 0 {
-			d.IssuedAt = uint64(time.Now().UnixMilli())
+			d.IssuedAt = issuedNow()
 		}
 	}
 }
+
+// issuedNow is the harness's issued_at: its validity clock, which a row that
+// has moved the peer's clock through the seam offsets to reach it (core rev 5
+// S-5, "A sender's offset").
+func issuedNow() uint64 { return capability.FreshnessNow() }
 
 // sentRoots are the EXECUTE roots this process has sent, so a resend can be
 // told from a first send.
@@ -207,7 +212,7 @@ func (c *PeerClient) freshenIfResent(env entity.Envelope, ed types.ExecuteData) 
 		kp, idEnt = k, id
 	}
 	ed.RequestID = protocol.NewRequestID()
-	ed.IssuedAt = uint64(time.Now().UnixMilli())
+	ed.IssuedAt = issuedNow()
 	root, err := ed.ToEntity()
 	if err != nil {
 		return env, false

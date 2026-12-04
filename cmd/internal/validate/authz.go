@@ -68,7 +68,7 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("authz_scope_exceeds_1",
 		"V7 v7.71 §A4-AUTHZ (AUTHZ-SCOPE-EXCEEDS-1): §6.2-dispatch-level request exceeds policy/caller authority MUST surface 403 scope_exceeds_authority (not capability_denied default)")
 	r.Declare("authz_grantee_1",
-		"V7 v7.71 §A4-AUTHZ (AUTHZ-GRANTEE-1): cap whose grantee does not resolve to a system/peer entity MUST surface 401 unresolvable_grantee (§5.2 / PR-3 single 401 carve-out — NOT 403 authentication_failed)")
+		"V7 v7.71 §A4-AUTHZ (AUTHZ-GRANTEE-1) as amended by core post-0.8.3.25 rev 8 R-i (§5.2/§5.5): the leaf grantee is matched with the author by hash BEFORE it is resolved — a well-formed grantee that is not the author MUST surface 403 capability_denied, whatever the request carried; 401 unresolvable_grantee is kept for an absent, zero or malformed grantee, or the author's own that does not resolve")
 	r.Declare("authz_revoked_1",
 		"V7 §A4-AUTHZ (AUTHZ-REVOKED-1) as amended by core post-0.8.3.25 rev 4 L-18 (§3.3/§5.2a): the ROLE §5.5 401 carve-out is deleted — revocation is 403 capability_revoked everywhere, and under S-7 every verifier checks every link's marker, so it always knows the reason: a revoked cap presented on use MUST surface 403 capability_revoked")
 	// V7 v7.72 §9.0 + RULING-CLASS-C-403-CAPABILITY-REVOKED-CORE:
@@ -89,6 +89,8 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 		"V7 v7.71 §A4-AUTHZ (AUTHZ-NO-CATCHALL-1): granter identity unresolvable during chain verify MUST surface 403 capability_denied (§5.5 `granter is null → DENY`) — explicit regression pin against the verification_failed catch-all")
 	r.Declare("authz_expired_1",
 		"V7 §5.2/§5.5 validity as amended by core post-0.8.3.25 rev 3 S-6/S-8 (AUTHZ-EXPIRED-1, reversing v7.71 §A4-AUTHZ): cap used past expires_at + S MUST surface 403 capability_expired — expiry has its own code, so a holder can tell renew from ask-for-more")
+	r.Declare("authz_expired_out_of_scope_denied",
+		"V7 §5.2/§5.5a as amended by core post-0.8.3.25 rev 7 G-1 (K-24): chain → scope → validity → revocation, each its own step — an EXPIRED cap whose bare `*` (granted by the connection's identity, so /{client}/* under §5.5a) does not cover the target MUST be 403 capability_denied: the grant's refusal wins, whatever else is true of the capability")
 	r.Declare("f40_id_scope_include_control",
 		"V7 §5.2 / F40 — control row A (VECTOR-SPEC-2026-07-27): the include-only grant (NO exclude) MUST allow a real `get`. This is the positive control that isolates the exclude entry so a Row-B deny is attributable to canonicalization and not an unrelated policy deny.")
 	r.Declare("f40_id_scope_exclude_literal",
@@ -349,13 +351,17 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 		if err != nil {
 			return FailCheck("extract response: " + err.Error())
 		}
+		// Core rev 8 R-i re-reads this vector: the grantee here is
+		// well-formed and is not the author, so it is the mismatch, matched
+		// before resolution — 403 capability_denied. Resolution-first made
+		// the code depend on what the request happened to carry (py SA-PY-81).
+		if status == 403 && code == "capability_denied" {
+			return PassCheck("a well-formed grantee that is not the author refused 403 capability_denied before resolution (rev 8 R-i)")
+		}
 		if status == 401 && code == "unresolvable_grantee" {
-			return PassCheck("cap with unresolvable grantee refused with 401 unresolvable_grantee (v7.71 §A4-AUTHZ / PR-3 single 401 carve-out)")
+			return FailCheck("AUTHZ-GRANTEE-1 FAIL: returned 401 unresolvable_grantee — the peer resolved a grantee that is not the author before matching it; rev 8 R-i matches by hash first, and the mismatch is 403 capability_denied")
 		}
-		if status == 403 && (code == "authentication_failed" || code == "capability_denied") {
-			return FailCheck(fmt.Sprintf("AUTHZ-GRANTEE-1 FAIL: returned 403 %q; v7.71 §5.2 single 401 carve-out (PR-3) pins 401 unresolvable_grantee — the impl is lumping the unresolvable-grantee sentinel into a generic auth-class error", code))
-		}
-		return FailCheck(fmt.Sprintf("AUTHZ-GRANTEE-1 FAIL: returned status=%d code=%q; v7.71 pins 401 unresolvable_grantee", status, code))
+		return FailCheck(fmt.Sprintf("AUTHZ-GRANTEE-1 FAIL: returned status=%d code=%q; rev 8 R-i pins 403 capability_denied for a well-formed non-author grantee", status, code))
 	})
 
 	r.Run("authz_revoked_1", func() CheckOutcome {
@@ -498,25 +504,21 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 		return FailCheck(fmt.Sprintf("AUTHZ-NO-CATCHALL-1 FAIL: returned status=%d code=%q; v7.71 pins 403 capability_denied", status, code))
 	})
 
-	r.Run("authz_expired_1", func() CheckOutcome {
-		// §5.6 + §5.2 validity: a cap whose expires_at is in the past MUST
-		// be refused with 403 capability_expired (core post-0.8.3.25 rev 3
-		// S-6, reversing v7.71 §A4-AUTHZ's "expiry uses the default code").
-		if len(client.Grants()) == 0 {
-			return SkipCheck("no authenticated grants to attenuate from")
-		}
+	// expiredChild sends a tree:get under a child of the connection cap that
+	// expired an hour ago, its one entry's resources = resource, and returns
+	// the (status, code) the peer answers.
+	expiredChild := func(resource string) (uint, string, string) {
 		kp := client.Keypair()
 		identity := client.IdentityEntity()
 		parentCap := client.CapEntity()
 		now := uint64(time.Now().UnixMilli())
-		// 1 hour in the past.
 		past := now - uint64(time.Hour.Milliseconds())
 		notBefore := past - uint64(time.Minute.Milliseconds())
 		expiresAt := past // expires_at < now → expired
 		td := types.CapabilityTokenData{
 			Grants: []types.GrantEntry{{
 				Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
-				Resources:  types.CapabilityScope{Include: []string{"*"}},
+				Resources:  types.CapabilityScope{Include: []string{resource}},
 				Operations: types.CapabilityScope{Include: []string{"get"}},
 			}},
 			Granter:   types.SingleSigGranter(identity.ContentHash),
@@ -528,35 +530,71 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		expiredCap, expiredSig, err := createCapabilityToken(td, kp, identity)
 		if err != nil {
-			return FailCheck("mint expired cap: " + err.Error())
+			return 0, "", "mint expired cap: " + err.Error()
 		}
 		params, _, err := buildSimpleGetParams()
 		if err != nil {
-			return FailCheck("build params: " + err.Error())
+			return 0, "", "build params: " + err.Error()
 		}
 		env, err := buildDelegatedExecute(client, expiredCap, expiredSig, treeURI, "get",
 			params, &types.ResourceTarget{Targets: []string{"system/type/system/peer"}})
 		if err != nil {
-			return FailCheck("build delegated execute: " + err.Error())
+			return 0, "", "build delegated execute: " + err.Error()
 		}
 		respEnv, _, err := client.SendRawEnvelope(env)
 		if err != nil {
-			return FailCheck("send: " + err.Error())
+			return 0, "", "send: " + err.Error()
 		}
 		status, code, _, err := extractStatusAndCode(respEnv)
 		if err != nil {
-			return FailCheck("extract response: " + err.Error())
+			return 0, "", "extract response: " + err.Error()
+		}
+		return status, code, ""
+	}
+
+	r.Run("authz_expired_1", func() CheckOutcome {
+		// §5.6 + §5.2 validity: a cap whose expires_at is in the past MUST
+		// be refused with 403 capability_expired (core post-0.8.3.25 rev 3
+		// S-6, reversing v7.71 §A4-AUTHZ's "expiry uses the default code").
+		// Core rev 7 go-2 (keystone): the child is minted over /*/*, so it
+		// covers the target and the row isolates expiry. Over a bare `*`
+		// granted by the connection's identity it was /{client}/* under
+		// §5.5a — out of scope — and a seat that checks scope first (G-1)
+		// rightly answered capability_denied.
+		if len(client.Grants()) == 0 {
+			return SkipCheck("no authenticated grants to attenuate from")
+		}
+		status, code, errMsg := expiredChild("/*/*")
+		if errMsg != "" {
+			return FailCheck(errMsg)
 		}
 		if status == 403 && code == "capability_expired" {
 			return PassCheck("expired cap on use refused with 403 capability_expired (core post-0.8.3.25 rev 3 S-6/S-8 — expiry has its own code; the remedy is renewal, not more scope)")
 		}
 		if status == 403 && code == "capability_denied" {
-			return FailCheck("AUTHZ-EXPIRED-1 FAIL: returned 403 capability_denied — core post-0.8.3.25 rev 3 S-6 gives expiry its own code, 403 capability_expired (\"There is no separate capability_expired string\" is deleted): a holder must be able to tell renew from ask-for-more")
+			return FailCheck("AUTHZ-EXPIRED-1 FAIL: returned 403 capability_denied for an expired cap that covers its target — core post-0.8.3.25 rev 3 S-6 gives expiry its own code, 403 capability_expired: a holder must be able to tell renew from ask-for-more")
 		}
 		if status == 403 && (code == "verification_failed" || code == "authentication_failed") {
 			return FailCheck(fmt.Sprintf("AUTHZ-EXPIRED-1 FAIL: returned 403 %q; §3.3 prohibits catch-all defaults on the authz path — expiry's defined code is `capability_expired` (rev 3 S-6)", code))
 		}
 		return FailCheck(fmt.Sprintf("AUTHZ-EXPIRED-1 FAIL: returned status=%d code=%q; rev 3 S-6 pins 403 capability_expired", status, code))
+	})
+
+	r.Run("authz_expired_out_of_scope_denied", func() CheckOutcome {
+		if len(client.Grants()) == 0 {
+			return SkipCheck("no authenticated grants to attenuate from")
+		}
+		status, code, errMsg := expiredChild("*")
+		if errMsg != "" {
+			return FailCheck(errMsg)
+		}
+		if status == 403 && code == "capability_denied" {
+			return PassCheck("an expired cap presented outside its scope is 403 capability_denied — scope precedes validity (rev 7 G-1)")
+		}
+		if status == 403 && code == "capability_expired" {
+			return FailCheck("returned 403 capability_expired for an expired cap that does not cover the target: validity was checked before scope; core rev 7 G-1 pins chain → scope → validity → revocation")
+		}
+		return FailCheck(fmt.Sprintf("returned status=%d code=%q; rev 7 G-1 pins 403 capability_denied (scope before validity)", status, code))
 	})
 
 	r.Run("f40_id_scope_include_control", func() CheckOutcome {

@@ -1,10 +1,10 @@
 package protocol
 
 import (
+	"encoding/hex"
 	"testing"
 	"time"
 
-	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -12,11 +12,15 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// TestRevokeQuotaIsChargedToTheRootGrantee pins core rev 5 S-7: case-(b)
-// writes count against the chain's ROOT LINK'S GRANTEE, so fresh sub-revokers
-// (free keys) cannot multiply the quota; a different root grantee has its own;
-// and a path already charged is not charged twice.
-func TestRevokeQuotaIsChargedToTheRootGrantee(t *testing.T) {
+// TestDurableWritesHaveAChosenPayer pins core rev 7 S-7's durable-write
+// bound: a write a chain makes possible is charged to the chain's ROOT
+// GRANTEE only when the operator chose that grantee — an exact-match policy
+// entry with non-empty grants, or a root this peer bound. A root granted to
+// anyone else (the floor's mints, a grantee named only by `default`, or by an
+// entry whose grants are empty) has no payer, so the write is cached or
+// request-scoped, never bound. Fresh sub-revokers cannot multiply a quota,
+// and the count is durable private state that survives a restart.
+func TestDurableWritesHaveAChosenPayer(t *testing.T) {
 	local, _ := crypto.Generate()
 	localID, _ := local.IdentityEntity()
 	now := uint64(time.Now().UnixMilli())
@@ -28,33 +32,68 @@ func TestRevokeQuotaIsChargedToTheRootGrantee(t *testing.T) {
 		}
 		return e
 	}
-	h1, h2 := mkID(), mkID()
-	root1 := link(localID.ContentHash, h1.ContentHash, nil, 0)
-	root2 := link(localID.ContentHash, h2.ContentHash, nil, 1)
-	r1, r2 := root1.ContentHash, root2.ContentHash
-	inc := map[hash.Hash]entity.Entity{root1.ContentHash: root1, root2.ContentHash: root2}
-	var under1 []entity.Entity
-	for i := uint64(0); i < 3; i++ {
-		sub := mkID() // a fresh sub-revoker each time
-		l := link(h1.ContentHash, sub.ContentHash, &r1, 10+i)
-		inc[l.ContentHash] = l
-		under1 = append(under1, l)
+	chosen, floor, emptied, bound := mkID(), mkID(), mkID(), mkID()
+	cs, li, ls := store.NewMemoryContentStore(), store.NewMemoryLocationIndex(), store.NewMemoryLocalState()
+	putPolicy := func(pattern string, grants []types.GrantEntry) {
+		e, err := types.CapabilityPolicyEntryData{PeerPattern: pattern, Grants: grants}.ToEntity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = cs.Put(e)
+		_ = li.Set("system/capability/policy/"+pattern, e.ContentHash)
 	}
-	under2 := link(h2.ContentHash, mkID().ContentHash, &r2, 20)
-	inc[under2.ContentHash] = under2
+	g := []types.GrantEntry{{Handlers: types.CapabilityScope{Include: []string{"system/tree"}}}}
+	putPolicy(hex.EncodeToString(chosen.ContentHash.Bytes()), g)
+	putPolicy(hex.EncodeToString(emptied.ContentHash.Bytes()), []types.GrantEntry{})
+	putPolicy("default", g)
 
-	d := &Dispatcher{Store: store.NewMemoryContentStore(), LocationIndex: store.NewMemoryLocationIndex(), LocalPeerID: local.PeerID(), RevokeQuota: 2}
-	charge := func(e entity.Entity) bool { return d.chargeChain(capability.RevocationPathFor(e.ContentHash), e, inc) }
-	if !charge(under1[0]) || !charge(under1[1]) {
+	rootOf := map[string]entity.Entity{}
+	for i, p := range []struct {
+		name string
+		id   entity.Entity
+	}{{"chosen", chosen}, {"floor", floor}, {"emptied", emptied}, {"bound", bound}} {
+		rootOf[p.name] = link(localID.ContentHash, p.id.ContentHash, nil, uint64(i))
+	}
+	_, _ = cs.Put(rootOf["bound"])
+	_ = li.Set("system/capability/grants/operator-bound", rootOf["bound"].ContentHash)
+
+	d := &Dispatcher{Store: cs, LocationIndex: li, LocalState: ls, LocalPeerID: local.PeerID(), LocalIdentityHash: localID.ContentHash, RevokeQuota: 2}
+	inc := map[hash.Hash]entity.Entity{}
+	below := func(root entity.Entity, grantee hash.Hash) entity.Entity {
+		r := root.ContentHash
+		inc[root.ContentHash] = root
+		data, _ := types.CapabilityTokenDataFromEntity(root)
+		l := link(data.Grantee, mkID().ContentHash, &r, 10)
+		inc[l.ContentHash] = l
+		return l
+	}
+	for name, want := range map[string]bool{"chosen": true, "bound": true, "floor": false, "emptied": false} {
+		payer, ok := d.chainPayer(below(rootOf[name], hash.Hash{}), inc)
+		if ok != want {
+			t.Errorf("%s root: chosen=%v, want %v", name, ok, want)
+		}
+		if ok {
+			data, _ := types.CapabilityTokenDataFromEntity(rootOf[name])
+			if payer != data.Grantee {
+				t.Errorf("%s root: payer must be the root grantee", name)
+			}
+		}
+	}
+
+	if !d.quotaCharge(chosen.ContentHash, 1) || !d.quotaCharge(chosen.ContentHash, 1) {
 		t.Fatal("two writes within a quota of 2 must be admitted")
 	}
-	if !charge(under1[0]) {
-		t.Error("a path already charged writes nothing new and must not be refused")
+	if d.quotaAdmits(chosen.ContentHash, 1) || d.quotaCharge(chosen.ContentHash, 1) {
+		t.Error("a third write charged to the same party must be refused, whoever caused it")
 	}
-	if charge(under1[2]) {
-		t.Error("a third write under the same root grantee must be refused, whoever revokes")
+	if !d.quotaCharge(bound.ContentHash, 2) {
+		t.Error("another chosen party has its own quota")
 	}
-	if !charge(under2) {
-		t.Error("another root grantee has its own quota")
+	restarted := &Dispatcher{Store: cs, LocationIndex: li, LocalState: ls, LocalPeerID: local.PeerID(), LocalIdentityHash: localID.ContentHash, RevokeQuota: 2}
+	if restarted.quotaAdmits(chosen.ContentHash, 1) {
+		t.Error("the count is durable private state: a restart must not reset it")
+	}
+	if len(li.List("s7-quota/")) != 0 {
+		t.Error("the count must never be bound in the tree (rev 6 S-5 private state)")
 	}
 }
