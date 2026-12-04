@@ -195,7 +195,7 @@ func runR1Payload(ctx context.Context, addr string, newClient func() (*PeerClien
 		return FailCheck(fmt.Sprintf("oversize handled: %s; but newClient after oversize: %v (peer may have fallen over)", observed, err))
 	}
 	defer cli.Close()
-	if err := cli.Connect(keepCtx); err != nil {
+	if err := connectPastHandshakeRate(keepCtx, cli); err != nil {
 		return FailCheck(fmt.Sprintf("oversize handled: %s; but reconnect failed: %v (peer accept loop down?)", observed, err))
 	}
 	if _, ok := runConnectivity(keepCtx, cli); !ok {
@@ -231,7 +231,7 @@ func runR2ChainDepth(ctx context.Context, newClient func() (*PeerClient, error),
 		return FailCheck(fmt.Sprintf("new client: %v", err))
 	}
 	defer cli.Close()
-	if err := cli.Connect(ctx); err != nil {
+	if err := connectPastHandshakeRate(ctx, cli); err != nil {
 		return FailCheck(fmt.Sprintf("connect: %v", err))
 	}
 	if _, ok := runConnectivity(ctx, cli); !ok {
@@ -521,4 +521,26 @@ func extractErrorCode(result []byte) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// connectPastHandshakeRate connects cli, and once more after the peer's
+// one-second handshake window when the first attempt fails. A peer that
+// bounds handshakes begun per second (§4.10(h)) closes a session past the
+// bound with no byte, which reads exactly like a peer that is down; the rows
+// before this one can fill a second's budget from this host. A second failure
+// is reported as the first was.
+func connectPastHandshakeRate(ctx context.Context, cli *PeerClient) error {
+	err := cli.Connect(ctx)
+	if err == nil {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return err
+	case <-time.After(1100 * time.Millisecond):
+	}
+	if err2 := cli.Connect(ctx); err2 != nil {
+		return fmt.Errorf("%v; again after the handshake-rate window: %v", err, err2)
+	}
+	return nil
 }

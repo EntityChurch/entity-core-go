@@ -773,9 +773,19 @@ func CheckPathPermission(operation, path string, cap types.CapabilityTokenData, 
 // the `max_scope` form has no temporal bounds (a declared ceiling never expires),
 // and the own-grant form inherits the handler grant's (which has no TTL — see
 // createHandlerGrants). Callers pass this to CheckCallerPath as the ceiling.
+//
+// The bound is never nil. CheckCallerPathBounded reads a nil bound as "none
+// populated" (a hand-built test context) and applies no ceiling, so an empty
+// own grant — which decodes with nil grants — must come back as an empty,
+// non-nil bound that admits nothing (rev 14 §5: "Such a handler's serve
+// bound admits nothing"). Until rev 14 every built-in had the default
+// self-grant and the nil case was unreachable in production.
 func ServeBound(maxScope []types.GrantEntry, handlerGrant types.CapabilityTokenData) types.CapabilityTokenData {
 	if len(maxScope) > 0 {
 		return types.CapabilityTokenData{Grants: maxScope}
+	}
+	if handlerGrant.Grants == nil {
+		handlerGrant.Grants = []types.GrantEntry{}
 	}
 	return handlerGrant
 }

@@ -64,6 +64,14 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			"compare": {InputType: types.TypeClockCompareParams, OutputType: types.TypeClockCompareResult},
 			"tick":    {InputType: types.TypeSubscriptionRequest},
 		},
+		// Core post-0.8.3.25 rev 14 S-15: no default self-grant. `tick`
+		// delegates to system/subscription:subscribe on system/clock/tick/*
+		// under this handler's own grant (handleTick). That is the whole reach.
+		InternalScope: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"system/subscription"}},
+			Operations: types.CapabilityScope{Include: []string{"subscribe"}},
+			Resources:  types.CapabilityScope{Include: []string{"system/clock/tick/*"}},
+		}},
 	}
 }
 

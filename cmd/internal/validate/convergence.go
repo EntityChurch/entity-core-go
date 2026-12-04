@@ -1135,8 +1135,8 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 			Resources:  types.CapabilityScope{Include: []string{"/" + peerBID + "/" + srcPath}},
 			Operations: types.CapabilityScope{Include: []string{"get"}},
 		}
-		// Core rev 9 S-7: B's handshake token expires, so the delegated link
-		// carries its parent's expires_at (landed §5.6: no expiry under a finite
+		// When B's handshake token expires (its policy entry's ttl_ms, S-6), the
+		// delegated link carries its parent's expires_at (landed §5.6: no expiry under a finite
 		// parent is a widening, refused at B).
 		parentExp, _ := b.ConnectionCapExpiresAt()
 		scopedCap, scopedSig, err := b.CreateChainedCapGrantedTo(b.CapEntity(), []types.GrantEntry{dispGrant}, a.RemotePeerIdentityHash(), parentExp)
@@ -3007,7 +3007,7 @@ func sendCrossPeerMultiSigToOne(
 	for _, s := range signers {
 		signerHashes = append(signerHashes, s.identity.ContentHash)
 	}
-	mg := types.MultiGranter{Signers: signerHashes, Threshold: 2, Audience: target.RemotePeerIdentityHash()}
+	mg := types.MultiGranter{Signers: signerHashes, Threshold: 2}
 
 	tokenData := types.CapabilityTokenData{
 		Grants: []types.GrantEntry{{
@@ -3190,7 +3190,7 @@ func sendMultiSigCapTo(
 	now := uint64(time.Now().UnixMilli())
 	fiveMin := now + 5*60*1000
 
-	mg := types.MultiGranter{Signers: signerHashes, Threshold: threshold, Audience: target.RemotePeerIdentityHash()}
+	mg := types.MultiGranter{Signers: signerHashes, Threshold: threshold}
 	tokenData := types.CapabilityTokenData{
 		Grants: []types.GrantEntry{{
 			Handlers:   types.CapabilityScope{Include: []string{"*"}},

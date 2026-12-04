@@ -51,12 +51,7 @@ func runMultiSig(ctx context.Context, client *PeerClient) []CheckResult {
 	// Multisig amendment §3.3 — within-cap precedence (M3 fires before M4):
 	r.Declare("precedence_m3_beats_missing_sigs", "V7 §3.6 (M3 precedence 25a)")
 	r.Declare("precedence_m3_beats_invalid_sigs", "V7 §3.6 (M3 precedence 25b)")
-	r.Declare("audience_other_constituent_rejected", "V7 §3.6/§5.5 M6 as amended by core post-0.8.3.25 rev 4 — a fully-signed 2-of-3 root whose audience names another constituent MUST be refused at the peer under test (valid at its audience only); positive control: the same root with the peer as audience is admitted")
-	r.Declare("audience_absent_rejected", "V7 §3.6 as amended by core post-0.8.3.25 rev 4 — `audience` is required on a multi-granter root; a fully-signed root without one MUST be refused; positive control as above")
-	r.Declare("withdrawal_at_threshold_kills_root", "V7 §5.5 M6 / §6.2 case (b) as amended by core post-0.8.3.25 rev 4 S-7 (K-23) — a 2-of-2 root (the peer + one constituent): that constituent withdraws its own signature by a case-(b) revoke of the root (200), and the root MUST then be refused")
 	r.Declare("local_listed_not_signed_rejected", "V7 §5.5 M6 (landed: the local peer MUST be in signers AND MUST have signed), K-23 rev 5 (keystone C-2) — a 2-of-3 root listing the peer under test and signed by the other two MUST be refused 403; positive control: the peer and one other signed")
-	r.Declare("constituent_revoke_below_root_denied", "V7 §6.2 case (b) as amended by core post-0.8.3.25 rev 5 S-7 (Q-11) — a multi-granter constituent is a granter only of its own signature on the root; its revoke of a link delegated below the root MUST be refused (403 capability_denied) and the link MUST survive")
-	r.Declare("withdrawal_with_slack_survives", "V7 §5.5 M6 / §6.2 case (b) as amended by core post-0.8.3.25 rev 4 S-7 (K-23) — a root signed by all three of 3 at threshold 2: after one constituent withdraws the root MUST still be admitted (slack is what K-of-N is for); after a second it MUST be refused")
 
 	r.Run("valid_2of3_peer_signed_accepted", func() CheckOutcome {
 		return toOutcome(checkMultiSigValidAccepted(ctx, client))
@@ -89,23 +84,8 @@ func runMultiSig(ctx context.Context, client *PeerClient) []CheckResult {
 		return toOutcome(checkMultiSigBelowThresholdWrite(ctx, client))
 	})
 
-	r.Run("audience_other_constituent_rejected", func() CheckOutcome {
-		return toOutcome(checkMultiSigAudience(ctx, client, "audience_other_constituent_rejected", true))
-	})
-	r.Run("audience_absent_rejected", func() CheckOutcome {
-		return toOutcome(checkMultiSigAudience(ctx, client, "audience_absent_rejected", false))
-	})
-	r.Run("withdrawal_at_threshold_kills_root", func() CheckOutcome {
-		return toOutcome(checkMultiSigWithdrawal(ctx, client, "withdrawal_at_threshold_kills_root", 1, []bool{false}))
-	})
-	r.Run("withdrawal_with_slack_survives", func() CheckOutcome {
-		return toOutcome(checkMultiSigWithdrawal(ctx, client, "withdrawal_with_slack_survives", 2, []bool{true, false}))
-	})
 	r.Run("local_listed_not_signed_rejected", func() CheckOutcome {
 		return toOutcome(checkMultiSigListedNotSigned(ctx, client))
-	})
-	r.Run("constituent_revoke_below_root_denied", func() CheckOutcome {
-		return toOutcome(checkMultiSigConstituentBelowRootDenied(ctx, client))
 	})
 	r.Run("precedence_m3_beats_missing_sigs", func() CheckOutcome {
 		return toOutcome(checkMultiSigPrecedenceM3BeatsMissingSigs(ctx, client))
@@ -173,19 +153,12 @@ func buildMultiSigExecuteOp(
 	operation string,
 	resourcePath string,
 ) (entity.Envelope, error) {
-	env, _, err := buildMultiSigExecuteFull(client, signers, threshold, signWith, parent, operation, resourcePath, audienceDefault)
+	env, _, err := buildMultiSigExecuteFull(client, signers, threshold, signWith, parent, operation, resourcePath)
 	return env, err
 }
 
-// audienceDefault asks buildMultiSigExecuteFull for the peer under test as the
-// root's audience. Any other value is used verbatim, including the zero hash
-// (absent). Core rev 6: `audience` is a system/hash — the content hash of the
-// audience peer's system/peer — not a peer_id.
-var audienceDefault *hash.Hash
-
-// buildMultiSigExecuteFull is buildMultiSigExecuteOp with the root's audience
-// explicit (core rev 4 M6), and it also returns the root capability entity so
-// the withdrawal rows can revoke it.
+// buildMultiSigExecuteFull is buildMultiSigExecuteOp that also returns the
+// root capability entity.
 func buildMultiSigExecuteFull(
 	client *PeerClient,
 	signers []multiSigSigner,
@@ -194,7 +167,6 @@ func buildMultiSigExecuteFull(
 	parent *hash.Hash,
 	operation string,
 	resourcePath string,
-	audienceArg *hash.Hash,
 ) (entity.Envelope, entity.Entity, error) {
 	kp := client.Keypair()
 	identity := client.IdentityEntity()
@@ -207,13 +179,7 @@ func buildMultiSigExecuteFull(
 	for _, s := range signers {
 		signerHashList = append(signerHashList, s.identity.ContentHash)
 	}
-	// Core rev 4 M6: the root names the one peer it is valid at — by default
-	// the peer under test; the audience rows name another, or none.
-	audience := client.RemotePeerIdentityHash()
-	if audienceArg != nil {
-		audience = *audienceArg
-	}
-	mg := types.MultiGranter{Signers: signerHashList, Threshold: threshold, Audience: audience}
+	mg := types.MultiGranter{Signers: signerHashList, Threshold: threshold}
 
 	tokenData := types.CapabilityTokenData{
 		Grants: []types.GrantEntry{{

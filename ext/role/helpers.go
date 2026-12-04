@@ -12,7 +12,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
-	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -258,17 +257,6 @@ type issuedCap struct {
 	SigInvariantPath string
 }
 
-// seamParty reports whether key may be party to a root naming a seam: this
-// peer itself, or a key an exact-match policy entry names (by canonical hex;
-// a Base58 entry canonicalizes to hex on the key's first match). A zero key —
-// no author — is not.
-func seamParty(hctx *handler.HandlerContext, localIdentity entity.Entity, key hash.Hash) bool {
-	if key.IsZero() {
-		return false
-	}
-	return key == localIdentity.ContentHash || protocol.NamedByExactPolicyEntry(hctx.Store, hctx.LocationIndex, key, "")
-}
-
 // issueRoleDerivedCap creates and persists a role-derived capability
 // token per §5.1 + R4 storage path (v1.6). Steps:
 //
@@ -309,15 +297,6 @@ func issueRoleDerivedCap(
 	parent hash.Hash,
 	expiresAt *uint64,
 ) (issuedCap, error) {
-	// Core rev 10 §7, the mint-side half of go's reading: a role-derived cap
-	// is a ROOT (PR-1), and RL2 only asks that it attenuate the assigner's cap,
-	// which a floor `*` does for any seam. A root this peer mints names
-	// system/validate/ only when the author and the grantee are each this peer
-	// or a key an exact-match policy entry names. A delegation (parent set)
-	// roots at the role-derived cap and needs no clause.
-	if parent.IsZero() && !(seamParty(hctx, localIdentity, hctx.AuthorHash) && seamParty(hctx, localIdentity, granteeHash)) {
-		derivedGrants = capability.WithoutSeamNames(derivedGrants)
-	}
 	tok := types.CapabilityTokenData{
 		Grants:    derivedGrants,
 		Granter:   types.SingleSigGranter(localIdentity.ContentHash),

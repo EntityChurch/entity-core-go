@@ -94,9 +94,8 @@ func BuildReentryGrantEnvelope(kp crypto.Keypair, granteeHash hash.Hash, grants 
 	// floor ∪ policy, advertisement-filtered (§6.5 (b) "Contents"). Assembled
 	// by the caller so this stays one mint over whatever the caller's §6.6
 	// assembly produced, rather than a second, drifting copy of it.
-	// Core rev 10 S-7: a stranger's capability carries expires_at — this one
-	// included, and the counterpart renews it on the live session; a key a
-	// policy entry names gets that entry's lifetime.
+	// Its lifetime is the grantee's policy entry's ttl_ms (S-6), none when
+	// no entry applies or the entry sets none.
 	created := capability.FreshnessNow()
 	capToken := types.CapabilityTokenData{
 		Grants:    grants,

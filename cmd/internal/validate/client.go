@@ -32,11 +32,11 @@ import (
 // write-then-read pattern works identically over either substrate; the
 // difference lives in cmd/internal/validate/client_transport.go.
 type PeerClient struct {
-	// SeamAuthority records what AcquireSeamAuthority found (core rev 7 R-3);
-	// empty until the connectivity category ran.
-	SeamAuthority string
-	addr          string
-	transport     peerTransport
+	// HarnessEntry records what AcquireHarnessEntry found; empty until the
+	// connectivity category ran.
+	HarnessEntry string
+	addr         string
+	transport    peerTransport
 	// sessionConn is the encrypted session under the TCP transport when
 	// SessionMode is on (core post-0.8.3.25 S-1); nil on a plaintext client.
 	sessionConn *session.Conn
@@ -1045,7 +1045,7 @@ func (c *PeerClient) BuildAuthenticatedExecute(requestID, uri, operation string,
 // SendExecute sends an authenticated EXECUTE and returns the response envelope
 // plus the raw frame bytes.
 func (c *PeerClient) SendExecute(ctx context.Context, uri, operation string, params entity.Entity, resource *types.ResourceTarget) (entity.Envelope, []byte, error) {
-	requestID := fmt.Sprintf("validate-%d", c.requestSeq.Add(1))
+	requestID := c.NextRequestID()
 
 	env, err := c.BuildAuthenticatedExecute(requestID, uri, operation, params, resource)
 	if err != nil {
@@ -1102,7 +1102,7 @@ func (c *PeerClient) SendExecuteWithExplicitID(ctx context.Context, requestID, u
 // SendExecuteAsync sends an EXECUTE with deliver_to and deliver_token for async delivery.
 // The peer should return 202 and deliver the handler result to the deliver_to URI.
 func (c *PeerClient) SendExecuteAsync(ctx context.Context, uri, operation string, params entity.Entity, resource *types.ResourceTarget, deliverTo *types.DeliverySpec, deliverToken entity.Entity, deliverTokenSig entity.Entity) (entity.Envelope, []byte, error) {
-	requestID := fmt.Sprintf("validate-%d", c.requestSeq.Add(1))
+	requestID := c.NextRequestID()
 
 	async := &protocol.AsyncDelivery{
 		DeliverTo:    deliverTo,
@@ -1158,7 +1158,7 @@ func (c *PeerClient) SendExecuteAsync(ctx context.Context, uri, operation string
 // the §7.1 202 meaning is reused). Probes the 202-with-durability code path,
 // which is distinct from the synchronous 200-with-durability path.
 func (c *PeerClient) SendExecuteAsyncWithDurability(ctx context.Context, uri, operation string, params entity.Entity, resource *types.ResourceTarget, dur *types.DurabilityRequestData, deliverTo *types.DeliverySpec, deliverToken entity.Entity, deliverTokenSig entity.Entity) (entity.Envelope, string, []byte, error) {
-	requestID := fmt.Sprintf("validate-%d", c.requestSeq.Add(1))
+	requestID := c.NextRequestID()
 
 	async := &protocol.AsyncDelivery{
 		DeliverTo:         deliverTo,
@@ -1217,7 +1217,7 @@ func (c *PeerClient) SendExecuteWithDurabilityID(ctx context.Context, requestID,
 // answer observably with status + the durability field (§10.5 / V7 §3.2 —
 // never silently discarded).
 func (c *PeerClient) SendExecuteWithDurability(ctx context.Context, uri, operation string, params entity.Entity, resource *types.ResourceTarget, dur *types.DurabilityRequestData) (entity.Envelope, string, []byte, error) {
-	requestID := fmt.Sprintf("validate-%d", c.requestSeq.Add(1))
+	requestID := c.NextRequestID()
 	return c.sendExecuteDurabilityImpl(ctx, requestID, uri, operation, params, resource, dur)
 }
 
@@ -1458,7 +1458,7 @@ func joinStrings(ss []string, sep string) string {
 // SendExecuteWithIncluded is like SendExecute but includes additional entities
 // in the EXECUTE envelope beyond the standard authentication entities.
 func (c *PeerClient) SendExecuteWithIncluded(ctx context.Context, uri, operation string, params entity.Entity, resource *types.ResourceTarget, extras map[hash.Hash]entity.Entity) (entity.Envelope, []byte, error) {
-	requestID := fmt.Sprintf("validate-%d", c.requestSeq.Add(1))
+	requestID := c.NextRequestID()
 
 	env, err := protocol.CreateAuthenticatedExecute(
 		c.keypair,
@@ -1513,7 +1513,7 @@ func (c *PeerClient) SendExecuteWithIncluded(ctx context.Context, uri, operation
 // authenticateIncluded entities (granter identity, etc.) are also
 // included — they're still needed for the chain walk on the remote side.
 func (c *PeerClient) SendExecuteWithCap(ctx context.Context, uri, operation string, params entity.Entity, resource *types.ResourceTarget, customCap entity.Entity, customCapSig entity.Entity, extras map[hash.Hash]entity.Entity) (entity.Envelope, []byte, error) {
-	requestID := fmt.Sprintf("validate-%d", c.requestSeq.Add(1))
+	requestID := c.NextRequestID()
 
 	env, err := protocol.CreateAuthenticatedExecute(
 		c.keypair,
@@ -1852,17 +1852,6 @@ func (c *PeerClient) SendRawEnvelope(env entity.Envelope) (entity.Envelope, []by
 		// that key's own session. A probe that signed as that key (signEntity
 		// records it) is routed there, so it measures what it was written to
 		// measure instead of scoring 401 not_session_author.
-		// S-5: a session peer executes a recorded request once; a probe that
-		// presents the same envelope again means "the same request, asked
-		// again" — under a fresh request_id and issued_at, re-signed by its
-		// author — never a replay (the replay rows build their own).
-		if SessionMode && !execData.Author.IsZero() {
-			if fresh, ok := c.freshenIfResent(env, execData); ok {
-				env = fresh
-				execData, _ = types.ExecuteDataFromEntity(env.Root)
-				rawReqID = execData.RequestID
-			}
-		}
 		if SessionMode && !execData.Author.IsZero() && execData.Author != c.identityEntity.ContentHash {
 			if kp, ok := authorKey(execData.Author); ok {
 				resp, err := sendAs(c, kp, env)
@@ -1884,8 +1873,15 @@ func (c *PeerClient) SendRawEnvelope(env entity.Envelope) (entity.Envelope, []by
 }
 
 // NextRequestID returns a unique request ID for this client session.
+//
+// 128 random bits (core post-0.8.3.25 S-5): unique per author across every
+// connection, so a second client under the same identity never reuses an id
+// the first sent — a reuse is 409 duplicate_request_id, correctly, and a
+// per-client counter ("validate-N") reused them (session_persists_across_redial,
+// pass 6). requestSeq still counts requests sent.
 func (c *PeerClient) NextRequestID() string {
-	return fmt.Sprintf("validate-%d", c.requestSeq.Add(1))
+	c.requestSeq.Add(1)
+	return protocol.NewRequestID()
 }
 
 // CreateDeliveryToken creates a capability token and signature for use as a

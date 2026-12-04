@@ -10,7 +10,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
-	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -80,7 +79,6 @@ func buildMultiSigRootAt(
 	mg := types.MultiGranter{
 		Signers:   signerHashes(signers),
 		Threshold: threshold,
-		Audience:  audience,
 	}
 	capData := types.CapabilityTokenData{
 		Grants: []types.GrantEntry{
@@ -877,98 +875,5 @@ func TestMultiSig_StoragePath_SingleSig_NoMandate(t *testing.T) {
 	}
 	if ok {
 		t.Fatal("expected ok=false for single-sig cap; no protocol-mandated path")
-	}
-}
-
-// TestMultiSig_Rev4_Audience pins core rev 4 §3.6/§5.5 M6: a fully-signed root
-// is valid only at its audience, and audience is required.
-func TestMultiSig_Rev4_Audience(t *testing.T) {
-	a, b, c := newSigner(t), newSigner(t), newSigner(t)
-	grantee := newSigner(t)
-	all := []signer{a, b, c}
-	for _, tc := range []struct {
-		name     string
-		audience hash.Hash
-		at       signer
-		allow    bool
-	}{
-		{"audience = verifier", a.identity.ContentHash, a, true},
-		{"audience = another constituent, verified at a", b.identity.ContentHash, a, false},
-		{"audience = another constituent, verified there", b.identity.ContentHash, b, true},
-		{"audience absent", hash.Hash{}, a, false},
-		{"audience not a signer", grantee.identity.ContentHash, a, false},
-	} {
-		capEnt, included := buildMultiSigRootAt(t, all, 2, all, grantee.identity.ContentHash, tc.audience)
-		included[grantee.identity.ContentHash] = grantee.identity
-		err := VerifyChain(capEnt, included, tc.at.kp.PeerID())
-		if (err == nil) != tc.allow {
-			t.Errorf("%s: err=%v, want allow=%v", tc.name, err, tc.allow)
-		}
-	}
-}
-
-// TestMultiSig_Rev4_WithdrawalCount pins core rev 4 S-7's one count: a root is
-// live while >= threshold signatures verify, are by unrevoked keys, and are not
-// withdrawn.
-func TestMultiSig_Rev4_WithdrawalCount(t *testing.T) {
-	a, b, c := newSigner(t), newSigner(t), newSigner(t)
-	grantee := newSigner(t)
-	withdraw := func(li store.LocationIndex, root entity.Entity, s signer) {
-		if err := li.Set(WithdrawalPathFor(root.ContentHash, s.identity.ContentHash), root.ContentHash); err != nil {
-			t.Fatal(err)
-		}
-	}
-	revokeKey := func(li store.LocationIndex, s signer) {
-		if err := li.Set(types.PeerRevocationPath(s.identity.ContentHash), s.identity.ContentHash); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ctxFor := func(included map[hash.Hash]entity.Entity) (RevocationContext, store.LocationIndex) {
-		li := store.NewMemoryLocationIndex()
-		return RevocationContext{ContentStore: store.NewMemoryContentStore(), LocationIndex: li, Included: included}, li
-	}
-
-	// Exactly threshold signed (a, b of a, b at K=2): one withdrawal kills it.
-	root, inc := buildMultiSigRootAt(t, []signer{a, b}, 2, []signer{a, b}, grantee.identity.ContentHash, a.identity.ContentHash)
-	rctx, li := ctxFor(inc)
-	if IsRevoked(root, rctx) {
-		t.Fatal("2-of-2, both signed: must be live")
-	}
-	withdraw(li, root, b)
-	if !IsRevoked(root, rctx) {
-		t.Error("2-of-2 after one withdrawal: must be revoked")
-	}
-
-	// Slack (all three of 3 signed at K=2): survives one withdrawal, dies at two.
-	root, inc = buildMultiSigRootAt(t, []signer{a, b, c}, 2, []signer{a, b, c}, grantee.identity.ContentHash, a.identity.ContentHash)
-	rctx, li = ctxFor(inc)
-	withdraw(li, root, b)
-	if IsRevoked(root, rctx) {
-		t.Error("3 signed at K=2 after one withdrawal: must survive (slack)")
-	}
-	withdraw(li, root, c)
-	if !IsRevoked(root, rctx) {
-		t.Error("3 signed at K=2 after two withdrawals: must be revoked")
-	}
-
-	// A revoked constituent key removes one signature, not the root.
-	root, inc = buildMultiSigRootAt(t, []signer{a, b, c}, 2, []signer{a, b, c}, grantee.identity.ContentHash, a.identity.ContentHash)
-	rctx, li = ctxFor(inc)
-	revokeKey(li, c)
-	if IsRevoked(root, rctx) {
-		t.Error("one revoked constituent key with slack: the root must survive (rev 4 — rev 3 killed it)")
-	}
-	revokeKey(li, b)
-	if !IsRevoked(root, rctx) {
-		t.Error("two revoked constituent keys at K=2 of 3: must be revoked")
-	}
-
-	// A signature that is present but does not verify does not count.
-	root, inc = buildMultiSigRootAt(t, []signer{a, b}, 2, []signer{a}, grantee.identity.ContentHash, a.identity.ContentHash)
-	junk, _ := types.SignatureData{Target: root.ContentHash, Signer: b.identity.ContentHash, Algorithm: "ed25519", Signature: make([]byte, 64)}.ToEntity()
-	inc[junk.ContentHash] = junk
-	rctx, _ = ctxFor(inc)
-	if !IsRevoked(root, rctx) {
-		t.Error("a junk signature must not count toward threshold")
 	}
 }

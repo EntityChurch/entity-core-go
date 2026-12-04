@@ -48,6 +48,16 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 		Operations: map[string]types.HandlerOperationSpec{
 			"receive": {InputType: "primitive/any"},
 		},
+		// Core post-0.8.3.25 rev 14 S-15: no default self-grant. A receive at
+		// a path holding a continuation advances it by sub-dispatching
+		// system/continuation:advance at that path under this handler's own
+		// grant (the continuation then dispatches onward under its own
+		// dispatch_capability, never this one). That is the whole reach.
+		InternalScope: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"system/continuation"}},
+			Operations: types.CapabilityScope{Include: []string{"advance"}},
+			Resources:  types.CapabilityScope{Include: []string{"*"}},
+		}},
 	}
 }
 

@@ -120,31 +120,6 @@ type Dispatcher struct {
 	// implementation-defined per the extension.
 	preservedRequests sync.Map
 
-	// Clocks are S-5's F, R and D (nil → loaded from the tree on first use);
-	// Freshness the declared bounds (nil → DefaultFreshnessBounds).
-	Clocks    *Clocks
-	clkOnce   sync.Once
-	Freshness *FreshnessBounds
-	// LocalState is the peer's private durable state, where S-5 keeps its
-	// records and clocks (nil → memory).
-	LocalState store.LocalState
-	lsOnce     sync.Once
-	rec        *requestRecords
-	recOnce    sync.Once
-
-	// PeerRevocations is S-9's bounded cache of verified revocations for keys
-	// that hold no authority here (core rev 5). nil → a default-size cache,
-	// created on first use.
-	PeerRevocations *capability.PeerRevocationCache
-	prOnce          sync.Once
-	// seamF is the clock seam's F offset (conformance mode only).
-	seamF    *seamClock
-	seamOnce sync.Once
-	// OnKeyRevoked is called after a key's revocation, or a deny entry without
-	// `before`, is bound here (core rev 4 S-9): every session with that key
-	// ends. Wired by core/peer; nil = no sessions to end.
-	OnKeyRevoked func(peer hash.Hash)
-
 	// dispatchHooks fire at request-entry + request-exit around every
 	// handler-body invocation (`invoke` in handleExecute and makeLocalExecute).
 	// Per GUIDE-INSPECTABILITY v1.1 §2.1 #3. Registered at peer construction

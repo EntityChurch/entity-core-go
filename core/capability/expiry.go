@@ -27,48 +27,21 @@ import (
 // wrong before (TestValidityBoundaries_K24).
 
 const (
-	// DefaultSkewMs is S's RECOMMENDED value (S-5): 30 s.
+	// DefaultSkewMs is S's RECOMMENDED value (S-8): 30 s.
 	DefaultSkewMs uint64 = 30_000
-	// MaxSkewMs is S_MAX, a protocol constant (S-5): no peer declares more.
+	// MaxSkewMs is S's protocol maximum (S-8): no peer declares more.
 	MaxSkewMs uint64 = 300_000
 )
 
 var (
-	clockMu   sync.RWMutex
-	skewMs    = DefaultSkewMs
-	nowFn     = func() uint64 { return uint64(time.Now().UnixMilli()) }
-	discardFn = func() uint64 { return 0 }
+	clockMu sync.RWMutex
+	skewMs  = DefaultSkewMs
+	nowFn   = func() uint64 { return uint64(time.Now().UnixMilli()) }
 )
 
-// DiscardRecord is R (core rev 5 S-5): the highest end + S_MAX of anything
-// this peer has actually discarded. Expiry is judged on max(F, R), so a
-// discarded record, marker or floor stays expired whatever the wall clock
-// does. 0 until a peer installs its clocks (SetDiscardRecord).
-func DiscardRecord() uint64 {
-	clockMu.RLock()
-	defer clockMu.RUnlock()
-	return discardFn()
-}
-
-// SetDiscardRecord installs R's source — the peer's durable discard record.
-// It is process-wide, as F's seam is; a process that runs several peers shares
-// the highest, which can only refuse earlier.
-func SetDiscardRecord(fn func() uint64) (restore func()) {
-	clockMu.Lock()
-	prev := discardFn
-	discardFn = fn
-	clockMu.Unlock()
-	return func() {
-		clockMu.Lock()
-		discardFn = prev
-		clockMu.Unlock()
-	}
-}
-
-// FreshnessNow is F, the verifier's freshness clock, in ms since the Unix
-// epoch. Until S-5's durable high-water clock lands this is the wall clock;
-// SetFreshnessClock is the seam that clock (and the check set's declared clock
-// seam, K-21/K-24) replaces it through.
+// FreshnessNow is the verifier's clock (S-8's `now`), in ms since the Unix
+// epoch: the wall clock. SetFreshnessClock is the seam tests replace it
+// through. It is the only clock the core reads (rev 13 §0.4).
 func FreshnessNow() uint64 {
 	clockMu.RLock()
 	defer clockMu.RUnlock()
@@ -115,11 +88,10 @@ type Validity uint8
 const (
 	// Valid: start − S ≤ F < end + S and start < end.
 	Valid Validity = iota
-	// NotYetValid: F < start − S. Wire: 403 capability_not_yet_valid
-	// (401 stale_request for a request).
+	// NotYetValid: F < start − S. Wire: 403 capability_not_yet_valid.
 	NotYetValid
 	// PastEnd: F ≥ end + S, or the interval is empty. Wire: 403
-	// capability_expired (401 stale_request for a request).
+	// capability_expired.
 	PastEnd
 )
 
@@ -135,9 +107,7 @@ func (v Validity) String() string {
 }
 
 // ValidityAt evaluates the predicate for the interval [start, end) at F = f
-// with skew s. A nil end has no upper bound. Not-yet-valid is judged on F;
-// expired on max(F, R) (core rev 5 S-5): R, the discard record, never
-// decreases, so what was discarded stays expired after any clock step.
+// with skew s. A nil end has no upper bound.
 func ValidityAt(start uint64, end *uint64, f, s uint64) Validity {
 	if end != nil && start >= *end {
 		return PastEnd
@@ -145,7 +115,7 @@ func ValidityAt(start uint64, end *uint64, f, s uint64) Validity {
 	if f+s < start {
 		return NotYetValid
 	}
-	if end != nil && max(f, DiscardRecord()) >= *end+s {
+	if end != nil && f >= *end+s {
 		return PastEnd
 	}
 	return Valid
@@ -165,9 +135,3 @@ func CapabilityValidity(c types.CapabilityTokenData, f, s uint64) Validity {
 func CapabilityValidNow(c types.CapabilityTokenData) Validity {
 	return CapabilityValidity(c, FreshnessNow(), Skew())
 }
-
-// MayMint reports whether this peer may mint or sign a time-bounded statement
-// now (core rev 5 S-5): never while F < R, when its clock is provably behind
-// what it has already discarded — whatever it stamped would be expired on its
-// own predicate.
-func MayMint() bool { return FreshnessNow() >= DiscardRecord() }

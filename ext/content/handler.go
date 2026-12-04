@@ -114,6 +114,16 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			"get":    {InputType: types.TypeContentGetRequest, OutputType: types.TypeContentGetResponse},
 			"ingest": {InputType: types.TypeContentIngestRequest, OutputType: types.TypeContentIngestResult},
 		},
+		// Core post-0.8.3.25 rev 14 S-15: no default self-grant. On a miss,
+		// `get` consults the storage-substitute chain, which dispatches `try`
+		// at each configured convention handler (ext/storagesubstitutesources
+		// Orchestrator.Consult) under this handler's own grant. The handlers
+		// axis is whatever the operator configured; the operation is not.
+		InternalScope: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"*"}},
+			Operations: types.CapabilityScope{Include: []string{types.OpSubstituteTry}},
+			Resources:  types.CapabilityScope{Include: []string{}},
+		}},
 	}
 }
 

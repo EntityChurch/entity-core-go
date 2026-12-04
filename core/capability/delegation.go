@@ -59,146 +59,6 @@ func ResolveGranterPeerIDFromIncluded(granter types.Granter, included map[hash.H
 	return granterPeerIDFromIncluded(granter, included, localPeerID)
 }
 
-// VerifyChainForRevoke is §6.2 case (b)'s chain predicate (core rev 5 S-7):
-// the target's chain verifies to this peer "by signature and root", which is
-// exactly three checks — every link's signature verifies against its granter
-// (a multi-granter root's against its threshold), each link's granter is its
-// parent's grantee, and the root is rooted at this peer (§5.5 M6 for a
-// multi-granter root). Expiry, revocation, attenuation, caveats and
-// representability are NOT checked: a revocation only shrinks authority, and
-// refusing to revoke a malformed or dead link is the one outcome that keeps it
-// alive. Each link is resolved from `included` by its parent hash and every
-// key is bound to its recomputed content hash first, so a forged ancestor
-// naming the author as granter cannot pass.
-func VerifyChainForRevoke(capEntity entity.Entity, included map[hash.Hash]entity.Entity, localPeerID crypto.PeerID) error {
-	if err := entity.VerifyIncludedKeyBinding(included); err != nil {
-		return fmt.Errorf("%w: %v", ecerrors.ErrCapabilityDenied, err)
-	}
-	chain, err := CollectAuthorityChain(capEntity, IncludedResolver(included))
-	if err != nil {
-		if errors.Is(err, ecerrors.ErrChainTooDeep) {
-			return err
-		}
-		return fmt.Errorf("%w: %v", ecerrors.ErrCapabilityDenied, err)
-	}
-	for i, current := range chain {
-		capData, err := types.CapabilityTokenDataFromEntity(current)
-		if err != nil {
-			return fmt.Errorf("%w: invalid capability data: %v", ecerrors.ErrCapabilityDenied, err)
-		}
-		if err := verifyLinkSignatures(current, capData, included); err != nil {
-			return err
-		}
-		if i == len(chain)-1 {
-			return verifyRootGranter(current, capData, included, localPeerID)
-		}
-		granter, single := capData.Granter.SingleHash()
-		if !single {
-			return fmt.Errorf("%w: non-root capability has a multi-granter granter", ecerrors.ErrCapabilityDenied)
-		}
-		parentData, err := types.CapabilityTokenDataFromEntity(chain[i+1])
-		if err != nil {
-			return fmt.Errorf("%w: invalid parent capability: %v", ecerrors.ErrCapabilityDenied, err)
-		}
-		if parentData.Grantee != granter {
-			return fmt.Errorf("%w: parent grantee != current granter", ecerrors.ErrCapabilityDenied)
-		}
-	}
-	return nil
-}
-
-// WithdrawalLocal is what VerifyWithdrawal needs to know about the local peer.
-type WithdrawalLocal struct {
-	PeerID   crypto.PeerID
-	Identity hash.Hash // the content hash of the local peer's system/peer
-	// GroupHeld reports whether this peer holds mg's group (GroupHeld).
-	GroupHeld func(mg types.MultiGranter) bool
-	// SignedHere reports whether a signature by this peer over root is bound
-	// in its own tree. A signature in `included` is checked separately.
-	SignedHere func(root hash.Hash) bool
-}
-
-// VerifyWithdrawal is the acceptance rule for a multi-granter constituent's
-// withdrawal of its own signature (core S-7 — rev 5, as amended by rev 6 and
-// rev 7). It does not wait for the root to reach `threshold`. It is accepted
-// when:
-//
-//   - the target is a multi-granter root whose `audience` is the local peer's
-//     system/peer (rev 6);
-//   - the author is in `signers`, and its own signature on the root verifies;
-//   - and the local peer HOLDS the root's group, or has itself SIGNED the
-//     root (rev 7 R-4/G-5 — for every withdrawal, not only pre-threshold). A
-//     peer signs only a held group (S-11 (1)), so its signature stands for
-//     the group if the operator later unbinds it; a root with neither confers
-//     nothing here and gets no durable write.
-//
-// Who pays is not decided here: a withdrawal is charged to the withdrawing
-// constituent, always (rev 7).
-func VerifyWithdrawal(root entity.Entity, author hash.Hash, included map[hash.Hash]entity.Entity, local WithdrawalLocal) error {
-	if err := entity.VerifyIncludedKeyBinding(included); err != nil {
-		return fmt.Errorf("%w: %v", ecerrors.ErrCapabilityDenied, err)
-	}
-	data, err := types.CapabilityTokenDataFromEntity(root)
-	if err != nil {
-		return fmt.Errorf("%w: invalid capability data: %v", ecerrors.ErrCapabilityDenied, err)
-	}
-	mg, multi := data.Granter.Multi()
-	if !multi || data.Parent != nil {
-		return fmt.Errorf("%w: a withdrawal's target is a multi-granter root", ecerrors.ErrCapabilityDenied)
-	}
-	if local.Identity.IsZero() || mg.Audience != local.Identity {
-		return fmt.Errorf("%w: withdrawal: the root's audience is not this peer's system/peer", ecerrors.ErrCapabilityDenied)
-	}
-	if !mg.HasSigner(author) {
-		return fmt.Errorf("%w: withdrawal: the author is not in signers", ecerrors.ErrCapabilityDenied)
-	}
-	if !signerSignedIncluded(root.ContentHash, author, included) {
-		return fmt.Errorf("%w: withdrawal: the author's own signature on the root does not verify", ecerrors.ErrCapabilityDenied)
-	}
-	if local.GroupHeld != nil && local.GroupHeld(mg) {
-		return nil
-	}
-	if mg.HasSigner(local.Identity) && signerSignedIncluded(root.ContentHash, local.Identity, included) {
-		return nil
-	}
-	if local.SignedHere != nil && local.SignedHere(root.ContentHash) {
-		return nil
-	}
-	return fmt.Errorf("%w: withdrawal: this peer neither holds the root's group nor has signed the root (rev 7 S-7)", ecerrors.ErrCapabilityDenied)
-}
-
-// signerSignedIncluded reports whether ANY system/signature in `included` by
-// signer over target verifies against signer's identity (also from
-// `included`). Every candidate is tried, so a junk signature beside the real
-// one cannot suppress it.
-func signerSignedIncluded(target, signer hash.Hash, included map[hash.Hash]entity.Entity) bool {
-	idEnt, ok := included[signer]
-	if !ok {
-		return false
-	}
-	idData, err := types.PeerDataFromEntity(idEnt)
-	if err != nil {
-		return false
-	}
-	kt, ok := idData.KeyTypeByte()
-	if !ok {
-		return false
-	}
-	for _, e := range included {
-		if e.Type != types.TypeSignature {
-			continue
-		}
-		sd, err := types.SignatureDataFromEntity(e)
-		if err != nil || sd.Target != target || sd.Signer != signer {
-			continue
-		}
-		if crypto.Verify(kt, idData.PublicKey, target.Bytes(), sd.Signature) {
-			return true
-		}
-	}
-	return false
-}
-
 // VerifyChain validates a capability token's delegation chain end-to-end:
 // signatures, temporal validity, grantee→granter linkage, attenuation,
 // delegation caveats, and that the root cap's granter is the local peer.
@@ -513,14 +373,10 @@ func verifyRootGranter(root entity.Entity, capData types.CapabilityTokenData, in
 		return nil
 	}
 
-	// Multi-sig root (core rev 4 §5.5 M6): valid only where local_peer_id =
-	// audience, the audience is a member of signers, and the local peer has
-	// signed. Site 3 runs before Site 1 in V7 §5.5 ordering; this branch does
-	// its own signature verification rather than depending on Site 1's loop.
-	// Core rev 6: `audience` is a system/hash — the content hash of the
-	// local peer's system/peer. The local constituent is the signer whose key
-	// derives local_peer_id; the root is valid here only if that signer IS
-	// the audience.
+	// Multi-sig root (landed §5.5 M6): valid only where the local peer is in
+	// signers and has signed. Site 3 runs before Site 1 in V7 §5.5 ordering;
+	// this branch does its own signature verification rather than depending
+	// on Site 1's loop.
 	multi, _ := capData.Granter.Multi()
 	for _, candidate := range multi.Signers {
 		candidateIdentity, ok := included[candidate]
@@ -542,9 +398,6 @@ func verifyRootGranter(root entity.Entity, capData types.CapabilityTokenData, in
 		}
 		if string(candPID) != string(localPeerID) {
 			continue
-		}
-		if candidate != multi.Audience {
-			return fmt.Errorf("%w: multi-granter root's audience is not this peer's system/peer (rev 6 M6: valid at one peer only)", ecerrors.ErrCapabilityDenied)
 		}
 		// This candidate is the local peer. Confirm they actually signed.
 		sigEntity, ok := findSignatureBySigner(root.ContentHash, candidate, included)
@@ -585,12 +438,12 @@ func IsAttenuated(child, parent types.CapabilityTokenData, childGranterPeerID, p
 		}
 	}
 
-	// Child expiration must not exceed parent's.
+	// S-8 (rev 14): landed §5.6's nil-vs-finite rule stands. A link whose
+	// expires_at is later than its parent's is refused (two fields, compared
+	// exactly), and so is a link with no expires_at under a parent that has
+	// one. Revision 13 accepted the second; revision 14 withdrew that (F97).
 	if parent.ExpiresAt != nil {
-		if child.ExpiresAt == nil {
-			return false
-		}
-		if *child.ExpiresAt > *parent.ExpiresAt {
+		if child.ExpiresAt == nil || *child.ExpiresAt > *parent.ExpiresAt {
 			return false
 		}
 	}

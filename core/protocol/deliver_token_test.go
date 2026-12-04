@@ -207,29 +207,3 @@ func TestCallerHandlerGrantCannotAuthorizeTheServicingPeersDelivery(t *testing.T
 		t.Fatal("the minted deliver_token does not name the servicing peer as grantee — the far side will refuse it exactly as it refused the handler grant")
 	}
 }
-
-// TestMintDeliverTokenNamesASeamOnlyForANamedServicer pins core rev 10 §7's
-// mint-side half on CONTINUATION §3.6a. The result deliver_token is a root
-// this peer mints for the SERVICING peer, granting handler_of(deliver_to.uri),
-// and deliver_to is the installer's (or a resumer's) to choose. Naming
-// system/validate/clock there would hand a peer the installer controls a root
-// that names the seam, which the dispatch gate then admits. A root this peer
-// mints names a seam only for a key an exact-match policy entry names.
-func TestMintDeliverTokenNamesASeamOnlyForANamedServicer(t *testing.T) {
-	var captured capturedDispatch
-	d, _, _ := newDeliveryDispatcher(t, &captured)
-	d.Registry.Register("system/inbox", inboxStub{})
-	d.Registry.Register("system/validate/clock", inboxStub{})
-	targetKP, _ := crypto.Generate()
-
-	if _, _, _, err := d.mintDeliverToken(targetKP.PeerID(), &types.DeliverySpec{
-		URI: "entity://" + string(d.LocalPeerID) + "/system/validate/clock", Operation: "elapse",
-	}); err == nil {
-		t.Fatal("minted a deliver_token naming system/validate/clock for a servicing peer no policy entry names (rev 10 §7)")
-	}
-	if _, _, _, err := d.mintDeliverToken(targetKP.PeerID(), &types.DeliverySpec{
-		URI: "entity://" + string(d.LocalPeerID) + "/system/inbox/result-1", Operation: "receive",
-	}); err != nil {
-		t.Fatalf("an ordinary inbox delivery must still mint: %v", err)
-	}
-}

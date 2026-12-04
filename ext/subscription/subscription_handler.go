@@ -31,6 +31,23 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			"subscribe":   {InputType: types.TypeSubscriptionRequest},
 			"unsubscribe": {InputType: types.TypeSubscriptionCancel},
 		},
+		// Core post-0.8.3.25 rev 14 S-15: no default self-grant. The engine
+		// delivers a notification as `receive` at the deliver_to URI the
+		// subscriber named (and was authorized to name at subscribe), under
+		// this handler's own grant (delivery.go). That is the whole reach.
+		InternalScope: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"*"}},
+			Operations: types.CapabilityScope{Include: []string{"receive"}},
+			Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+		}},
+		// The serve bound: include_payload reads the subscribed entity for a
+		// caller, checked as tree:get (handler.go). A bound confers nothing;
+		// it is intersected with the subscriber's token (rev 14 §5).
+		MaxScope: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Operations: types.CapabilityScope{Include: []string{"get"}},
+			Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+		}},
 	}
 }
 

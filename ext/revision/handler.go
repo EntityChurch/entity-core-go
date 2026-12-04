@@ -76,16 +76,24 @@ func (h *Handler) Name() string { return "revision" }
 // so in its own manifest; the default is deliberately not widened (that would
 // hand cross-peer authority to every handler). So we spell two entries:
 //
-//   - Entry 1 reproduces the default self-grant verbatim (all handlers/ops,
-//     resources /*/*, peers absent → local). This preserves every LOCAL
-//     sub-dispatch revision makes (the strategy.go merge delegation, etc.)
-//     identically to what the default gave.
+//   - Entry 1 is the one LOCAL sub-dispatch revision makes under its own
+//     grant: a configured merge strategy (strategy.go) is dispatched as
+//     `merge` at the handler the strategy names, with no resource. Until core
+//     post-0.8.3.25 rev 14 this entry reproduced the default self-grant
+//     verbatim (all handlers, all operations, /*/*); rev 14 deletes the
+//     default, and keeping it here would re-create the whole-store grant
+//     under a declared name.
 //   - Entry 2 is the cross-peer reach for pull's outbound fetch: narrow in the
 //     three dimensions the handler CAN name at manifest time — handler
 //     `system/revision`, operations `fetch`/`fetch-entities` — and wildcard
 //     ONLY in the dimension it cannot: which peer an operator will pull from.
 //     This is the minimal-escalation shape (workbench-go's `blob-resolve`
 //     `system/content:get` Peers:["*"] is the same pattern for the same reason).
+//
+// MaxScope is the serve bound for every operation that serves a caller at a
+// prefix (CheckCallerPath, checked as the revision operation itself). It
+// confers nothing: it is intersected with the caller's token. Until rev 14
+// the own grant doubled as this bound.
 //
 // Note (E1 delivery-vs-backfill, cohort-wide): a pull triggered by a
 // SUBSCRIPTION DELIVERY runs under the subscription's dispatch_capability, not
@@ -117,13 +125,18 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			"config":         {InputType: types.TypeRevisionConfigParams},
 			"merge-config":   {InputType: types.TypeRevisionMergeConfigParams},
 		},
+		MaxScope: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{handlerPattern}},
+			Operations: types.CapabilityScope{Include: []string{"*"}},
+			Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+		}},
 		InternalScope: []types.GrantEntry{
-			// Entry 1: the default self-grant, verbatim — all LOCAL authority
-			// (peers absent → local peer only), unchanged from the default.
+			// Entry 1: a configured merge strategy, dispatched locally as
+			// `merge` with no resource (peers absent → local peer only).
 			{
 				Handlers:   types.CapabilityScope{Include: []string{"*"}},
-				Operations: types.CapabilityScope{Include: []string{"*"}},
-				Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+				Operations: types.CapabilityScope{Include: []string{"merge"}},
+				Resources:  types.CapabilityScope{Include: []string{}},
 			},
 			// Entry 2: cross-peer reach for pull's outbound fetch. Narrow in
 			// handlers/operations/resources; peers wildcard is the one

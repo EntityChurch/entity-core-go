@@ -97,6 +97,27 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			"resume":  {InputType: types.TypeContinuationResumeRequest},
 			"abandon": {InputType: types.TypeContinuationAbandonRequest},
 		},
+		// Core post-0.8.3.25 rev 14 S-15 deletes the default self-grant, so
+		// this reach is declared, and why it is this wide is said here.
+		//
+		// The grant is never the AUTHORITY for a dispatch: advance dispatches
+		// under the continuation's dispatch_capability (WithCapability, §3.6b)
+		// and resume under the resumer's capability (resume.go). It is read in
+		// one place — landed §5.2 E1 (0.8.2.19, outbound_authz.go) gates
+		// dimensions 1–3 of every OUTBOUND sub-dispatch on the executing
+		// handler's own grant, even when a credential is presented. A
+		// continuation dispatches whatever its installer authorized, so a
+		// narrower grant here refuses every cross-peer continuation. Peers is
+		// left absent: a target-minted credential relaxes it (E1).
+		//
+		// Routed to arch with revision 14's report: under rev 14 E1 makes this
+		// grant a ceiling in all but name. The one path where it is authority
+		// is a resume with no presented capability — the peer's own act.
+		InternalScope: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"*"}},
+			Operations: types.CapabilityScope{Include: []string{"*"}},
+			Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+		}},
 	}
 }
 

@@ -546,12 +546,12 @@ func runPinDeltaWireRows(ctx context.Context, client *PeerClient, localEntry typ
 	pinned := base
 	pinned.PinnedBindings = []types.PinnedEntry{{Name: "pindelta-" + randomSuffix(), TargetPeerID: regSamplePeerID}}
 
-	configureOnly, coSig, err := mintRegChildCap(client, regConfigureGrants()...)
+	configureOnly, coSig, err := mintRegChildCap(client, regConfigureGrants(client)...)
 	if err != nil {
 		o := FailCheck("row 8 mint configure-only cap: " + err.Error())
 		return &o
 	}
-	configurePlusPin, cpSig, err := mintRegChildCap(client, append(regConfigureGrants(), regPinGrants()...)...)
+	configurePlusPin, cpSig, err := mintRegChildCap(client, append(regConfigureGrants(client), regPinGrants(client)...)...)
 	if err != nil {
 		o := FailCheck("row 8 mint configure+pin cap: " + err.Error())
 		return &o
@@ -604,18 +604,26 @@ func runPinDeltaWireRows(ctx context.Context, client *PeerClient, localEntry typ
 // non-dispatchable operation `pin-bindings`. Written with the literal wire
 // strings, not go's constants — the harness tests the ruled contract and drives
 // rust/py peers, which check the SAME operation names.
-func regConfigureGrants() []types.GrantEntry {
+// regRegistryResource is the peer's system/registry subtree, absolute: the
+// child cap's granter is the harness, and §5.5a reads a relative pattern in
+// the granter's frame (rev 13 §5), so `system/registry/*` would name the
+// harness's own subtree.
+func regRegistryResource(client *PeerClient) string {
+	return "/" + string(client.RemotePeerID()) + "/system/registry/*"
+}
+
+func regConfigureGrants(client *PeerClient) []types.GrantEntry {
 	return []types.GrantEntry{{
 		Handlers:   types.CapabilityScope{Include: []string{"system/registry"}},
-		Resources:  types.CapabilityScope{Include: []string{"system/registry/*"}},
+		Resources:  types.CapabilityScope{Include: []string{regRegistryResource(client)}},
 		Operations: types.CapabilityScope{Include: []string{"set-resolver-config", "get-resolver-config"}},
 	}}
 }
 
-func regPinGrants() []types.GrantEntry {
+func regPinGrants(client *PeerClient) []types.GrantEntry {
 	return []types.GrantEntry{{
 		Handlers:   types.CapabilityScope{Include: []string{"system/registry"}},
-		Resources:  types.CapabilityScope{Include: []string{"system/registry/*"}},
+		Resources:  types.CapabilityScope{Include: []string{regRegistryResource(client)}},
 		Operations: types.CapabilityScope{Include: []string{"pin-bindings"}}, // R-27 ruled discriminator
 	}}
 }

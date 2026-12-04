@@ -142,10 +142,6 @@ type ConnectHandler struct {
 	// work and "counts against it too". nil means no bound is wired (an
 	// in-process handler); a peer with sessions always wires it.
 	renewAdmit func(source string) bool
-	// tokenTTL is the lifetime of every capability the handshake and
-	// connect:renew mint (core rev 9 S-7: they all carry expires_at, at a
-	// value from local policy). 0 → DefaultHandshakeTokenTTL.
-	tokenTTL time.Duration
 
 	// V7.69 §4.5 — what this peer advertises in hello negotiation.
 	// hash_formats: preference-ordered list of content_hash_format strings
@@ -305,27 +301,6 @@ func (h *ConnectHandler) SetGrantResolver(r GrantResolver) {
 	h.grantResolver = r
 }
 
-// SetRenewAdmit wires §4.10(h)'s handshake-rate counter into connect:renew
-// (S-6). admit is called with the session's observed source address and
-// returns false once the bound is reached; renew then answers 429
-// rate_limited.
-// DefaultHandshakeTokenTTL is the default lifetime of a handshake- or
-// renewal-minted capability: a session is replaced by a fresh exchange within
-// 24 hours (P-5), and a live holder renews on its session (S-6).
-const DefaultHandshakeTokenTTL = 24 * time.Hour
-
-// SetHandshakeTokenTTL sets the lifetime of every capability the handshake
-// and connect:renew mint (core rev 9 S-7, local policy). d <= 0 restores
-// DefaultHandshakeTokenTTL.
-func (h *ConnectHandler) SetHandshakeTokenTTL(d time.Duration) { h.tokenTTL = d }
-
-func (h *ConnectHandler) handshakeTokenTTL() time.Duration {
-	if h.tokenTTL > 0 {
-		return h.tokenTTL
-	}
-	return DefaultHandshakeTokenTTL
-}
-
 // HandshakeExpiresAt is expires_at for a handshake-minted capability created at
 // now (ms) with lifetime ms (HandshakeLifetime); nil lifetime → nil.
 func HandshakeExpiresAt(now uint64, lifetime *uint64) *uint64 {
@@ -344,16 +319,6 @@ func handshakeTokenLive(expiresAt, lifetime *uint64, now uint64) bool {
 		return expiresAt == nil
 	}
 	return expiresAt != nil && now+*lifetime/2 < *expiresAt && *expiresAt <= now+*lifetime
-}
-
-// HandshakeTokenExpiry is expires_at for a handshake-minted capability created
-// at now (ms): now + ttl. The TTL is local and bounded, so the sum is always
-// representable for a real wall clock.
-func HandshakeTokenExpiry(now uint64, ttl time.Duration) uint64 {
-	if ttl <= 0 {
-		ttl = DefaultHandshakeTokenTTL
-	}
-	return now + uint64(ttl.Milliseconds())
 }
 
 func (h *ConnectHandler) SetRenewAdmit(admit func(source string) bool) {
@@ -873,13 +838,6 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 			"authenticate.peer_id does not match the hello peer_id for this connection (§4.6)")
 	}
 
-	// Core rev 3 S-9 (step 4): a revoked or denied key authenticates
-	// nothing. Run after the binding so the key it judges is the one proven.
-	if capability.KeyRevoked(req.Context.Store, req.Context.LocationIndex, req.Context.PeerRevocations, authSigData.Signer, nil) {
-		return handler.NewErrorResponse(401, "peer_revoked",
-			"this key is revoked (its own signed revocation) or denied by this peer (S-9)")
-	}
-
 	return h.issueConnectionGrant(req, cs, claimedPeerID, authenticateData.PublicKey, authSigData.Signer)
 }
 
@@ -989,10 +947,6 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 				}
 			}
 		}
-	}
-	if !found && !capability.MayMint() {
-		return handler.NewErrorResponse(503, "service_unavailable",
-			"this peer's clock is behind its discard record (F < R); it mints nothing until it is corrected (S-5)")
 	}
 	if !found {
 		// §4.5a item 1a — the local identity entity is the floor-authored
@@ -1398,16 +1352,8 @@ func (h *ConnectHandler) AssembleInboundGrants(
 	// reciprocal-only narrowing pass (Q2(b) — "MAY narrow by policy" was
 	// dropped from §6.5 (b)). An operator wanting the reciprocal direction
 	// narrower writes it as that peer's policy entry, in the one table.
-	// Core rev 10 §7: neither the floor nor the `default` entry covers
-	// system/validate/*. A wildcard root does not reach a seam
-	// (capability.RootNamesSeams); a seam named in either is dropped here, so
-	// only an entry naming the key can name one.
-	grants = capability.WithoutSeamNames(grants)
 	if store != nil && index != nil {
-		if policyGrants, exact := readHandshakePolicyGrants(store, index, remoteIdentityHash, remotePeerID); len(policyGrants) > 0 {
-			if !exact {
-				policyGrants = capability.WithoutSeamNames(policyGrants)
-			}
+		if policyGrants, _ := readHandshakePolicyGrants(store, index, remoteIdentityHash, remotePeerID); len(policyGrants) > 0 {
 			grants = append(append([]types.GrantEntry(nil), grants...), policyGrants...)
 		}
 	}
@@ -1656,27 +1602,35 @@ func readHandshakePolicyFor(store store.ContentStore, index store.LocationIndex,
 }
 
 // HandshakeLifetime is how long what the handshake and connect:renew mint for
-// a caller lives, in milliseconds (core rev 10 S-7); nil means no expires_at.
-// A key an exact-match policy entry names gets that entry's ttl_ms — landed
-// §3.6's ceiling, which now reaches the handshake as well as `request` — and
-// none when the entry sets none: naming a key is the operator's decision to
-// give it durable authority here. A key no entry names is a stranger, and
-// always gets one: the lesser of `default`'s ttl_ms and this peer's own.
+// a caller lives, in milliseconds; nil means no expires_at (rev 12 S-6). A
+// token minted under a policy entry — exact match or `default` — carries that
+// entry's ttl_ms (landed §5.6's rules, 0 included), and none when the entry
+// sets none. What the floor alone grants is minted as landed §4.4 says: no
+// expires_at.
 func (h *ConnectHandler) HandshakeLifetime(store store.ContentStore, index store.LocationIndex, callerPeerID crypto.PeerID, callerIdentityHash hash.Hash) *uint64 {
-	own := uint64(h.handshakeTokenTTL().Milliseconds())
-	entry, exact, ok := readHandshakePolicyFor(store, index, callerIdentityHash, callerPeerID)
-	if ok && exact {
-		if entry.TTLMs == nil {
-			return nil
+	entry, _, ok := readHandshakePolicyFor(store, index, callerIdentityHash, callerPeerID)
+	if !ok {
+		return nil
+	}
+	var ttl *uint64
+	if entry.TTLMs != nil {
+		t := *entry.TTLMs
+		ttl = &t
+	}
+	// Rev 14 S-15: what is minted under an entry expires no later than the
+	// entry. The lifetime is relative, so the entry's absolute bound becomes
+	// what is left of it now.
+	if entry.ExpiresAt != nil {
+		now := uint64(time.Now().UnixMilli())
+		left := uint64(0)
+		if *entry.ExpiresAt > now {
+			left = *entry.ExpiresAt - now
 		}
-		ttl := *entry.TTLMs
-		return &ttl
+		if ttl == nil || left < *ttl {
+			ttl = &left
+		}
 	}
-	if ok && entry.TTLMs != nil && *entry.TTLMs < own {
-		ttl := *entry.TTLMs
-		return &ttl
-	}
-	return &own
+	return ttl
 }
 
 func readHandshakePolicyEntry(store store.ContentStore, index store.LocationIndex, pattern string) (types.CapabilityPolicyEntryData, bool) {
@@ -1691,6 +1645,12 @@ func readHandshakePolicyEntry(store store.ContentStore, index store.LocationInde
 	}
 	entry, err := types.CapabilityPolicyEntryDataFromEntity(ent)
 	if err != nil {
+		return types.CapabilityPolicyEntryData{}, false
+	}
+	// Rev 14 S-15: an expired entry, or one whose parent link fails, is no
+	// entry (keystone F98 is open on whether it should instead match and grant
+	// nothing).
+	if !capability.PolicyEntryLive(entry, store, index) {
 		return types.CapabilityPolicyEntryData{}, false
 	}
 	return entry, true

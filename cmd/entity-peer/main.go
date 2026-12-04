@@ -513,32 +513,13 @@ func main() {
 	// which MUST NOT be a standing dialer in production — hence
 	// off-by-default. A default peer 404s system/validate/echo so an
 	// absence-is-honest SKIP fires on the validator side.
-	// Core post-0.8.3.25 rev 6 §7 / rev 7 R-3: the clock and discovery-dial
-	// seams ride the same opt-in. They move F and aim an outbound dial, so
-	// they run only on a disposable conformance instance, and only for a
-	// caller the operator chose (the floor and `default` never cover
-	// system/validate/*).
-	var seamPeer *peer.Peer
 	if *validate {
 		opts = append(opts,
 			peer.WithHandler(conformance.PatternEcho, conformance.NewEchoHandler()),
 			peer.WithHandler(conformance.PatternDispatchOutbound, conformance.NewDispatchOutboundHandler()),
-			peer.WithHandler(conformance.PatternClock, conformance.NewClockHandler(func() conformance.ClockSeam {
-				if seamPeer == nil {
-					return nil
-				}
-				return seamPeer.Dispatcher()
-			})),
-			peer.WithHandler(conformance.PatternDiscoveryDial, conformance.NewDiscoveryDialHandler(
-				func(ctx context.Context, address string, decide func(crypto.PeerID) bool) (crypto.PeerID, bool, error) {
-					if seamPeer == nil {
-						return "", false, fmt.Errorf("peer not started")
-					}
-					return seamPeer.DiscoveryDial(ctx, address, decide)
-				})),
 		)
-		log.Printf("Conformance handlers enabled (--validate): %s + %s + %s + %s (§7a opt-in)",
-			conformance.PatternEcho, conformance.PatternDispatchOutbound, conformance.PatternClock, conformance.PatternDiscoveryDial)
+		log.Printf("Conformance handlers enabled (--validate): %s + %s (§7a opt-in)",
+			conformance.PatternEcho, conformance.PatternDispatchOutbound)
 	}
 	// EXTENSION-SIGNALING §4/§5 rendezvous node — runtime opt-in. OFF by default
 	// (a peer is a signaling CLIENT by default; only a deployed introducer serves
@@ -606,7 +587,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("create peer: %v", err)
 	}
-	seamPeer = p
 
 	// Wire clock advancement after peer construction (needs store, identity).
 	clockH.SetupAdvancement(

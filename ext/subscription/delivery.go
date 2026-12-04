@@ -16,11 +16,16 @@ import (
 // MakeDeliveryFunc creates a DeliverFunc that dispatches notification
 // deliveries through the given dispatcher using the peer's handler grants.
 //
-// For local delivery (same-peer), the server uses its own handler grant for the
-// inbox handler — not the subscriber's delivery token. The subscriber's delivery
-// token authorizes cross-peer delivery (verified on the subscriber's side where
-// granter == local_peer). For local dispatch, the server is calling its own handler
-// and needs a capability whose root granter is itself.
+// For local delivery (same-peer), the server presents the SUBSCRIPTION
+// handler's own grant — the handler that is delivering — not the subscriber's
+// delivery token. The subscriber's delivery token authorizes cross-peer delivery
+// (verified on the subscriber's side where granter == local_peer). For local
+// dispatch, the server is calling its own handler and needs a capability whose
+// root granter is itself. Until core post-0.8.3.25 rev 14 this presented the
+// INBOX handler's grant, which only authorized the delivery because every
+// built-in held the /*/* default self-grant; rev 14 deletes it, and the
+// subscription handler's manifest now declares exactly this reach
+// (`receive`). Still owed (above): deliver under the A-rooted deliver_token.
 func MakeDeliveryFunc(
 	kp crypto.Keypair,
 	identity entity.Entity,
@@ -37,7 +42,7 @@ func MakeDeliveryFunc(
 	// signing on the hot cross-peer delivery path (BUG-CLASSES H-G2 /
 	// workbench-go Stage 5 F2a).
 	//
-	// Keyed by handler pattern (currently always "system/inbox" but kept
+	// Keyed by handler pattern (currently always "system/subscription" but kept
 	// general so a future delivery path that calls a different handler
 	// still benefits). Invalidated implicitly when the engine is rebuilt;
 	// the underlying grant is content-addressed so rotation is observable
@@ -51,14 +56,14 @@ func MakeDeliveryFunc(
 
 	return func(ctx context.Context, req DeliveryRequest) error {
 		var capEntity, capSigEntity entity.Entity
-		const handlerPattern = "system/inbox"
+		const handlerPattern = "system/subscription"
 		if v, ok := grantCache.Load(handlerPattern); ok {
 			cg := v.(cachedGrant)
 			capEntity, capSigEntity = cg.capEntity, cg.capSigEntity
 		} else {
 			ce, se, err := lookupHandlerGrant(kp, identity, cs, li, handlerPattern)
 			if err != nil {
-				return fmt.Errorf("lookup inbox handler grant: %w", err)
+				return fmt.Errorf("lookup subscription handler grant: %w", err)
 			}
 			grantCache.Store(handlerPattern, cachedGrant{capEntity: ce, capSigEntity: se})
 			capEntity, capSigEntity = ce, se

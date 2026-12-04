@@ -12,17 +12,17 @@ import (
 	"go.entitychurch.org/entity-core-go/ext/conformance"
 )
 
-// seamProbe sends system/validate/clock:read and returns the status. 404 is
-// conformance mode off (core rev 7 R-3: every system/validate/ operation is
-// 404 handler_not_found then); 403 is mode on without a capability the
-// operator chose; 200 is a caller holding one.
-func (c *PeerClient) seamProbe(ctx context.Context) (uint, error) {
+// conformanceProbe sends system/validate/echo:echo and returns the status.
+// 404 is conformance mode off (every system/validate/ operation is 404
+// handler_not_found then); 403 is mode on without a capability covering it;
+// 200 is a caller holding one.
+func (c *PeerClient) conformanceProbe(ctx context.Context) (uint, error) {
 	raw, _ := ecf.Encode(map[string]any{})
 	params, err := entity.NewEntity("primitive/any", cbor.RawMessage(raw))
 	if err != nil {
 		return 0, err
 	}
-	env, _, err := c.SendExecute(ctx, fmt.Sprintf("entity://%s/%s", c.remotePeerID, conformance.PatternClock), "read", params, nil)
+	env, _, err := c.SendExecute(ctx, fmt.Sprintf("entity://%s/%s", c.remotePeerID, conformance.PatternEcho), "echo", params, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -33,37 +33,33 @@ func (c *PeerClient) seamProbe(ctx context.Context) (uint, error) {
 	return rd.Status, nil
 }
 
-// AcquireSeamAuthority makes this validator a party the operator chose at
-// the peer under test, so the conformance surface (system/validate/*) is
-// reachable (core rev 7 R-3: a capability covering system/validate/* that
-// neither the floor nor `default` may cover; the harness holds one from the
-// operator). It writes an exact-match policy entry for its own identity with
-// non-empty grants — the operator's act, which the gate's posture lets the
-// harness perform — and re-handshakes (ensureOperatorChosen). It returns what
-// it found, for the record; it never fails a check on its own.
-//
-// It also makes every chain this validator presents operator-chosen (rev 7
-// S-7): its signatures bind and its case-(b) revokes write markers. A row
-// that needs the floor's behaviour uses a fresh identity.
-func (c *PeerClient) AcquireSeamAuthority(ctx context.Context) string {
-	st, err := c.seamProbe(ctx)
+// AcquireHarnessEntry gives this validator an exact-match policy entry at the
+// peer under test covering its own grants and the conformance handlers
+// (GUIDE-CONFORMANCE §7a), and re-handshakes (ensureHarnessEntry) — the
+// operator's act, which the gate's posture lets the harness perform. A token
+// grants what it grants: nothing here depends on who the harness is, only on
+// what its entry covers. It returns what it found, for the record; it never
+// fails a check on its own. A row that needs the floor's behaviour uses a
+// fresh identity.
+func (c *PeerClient) AcquireHarnessEntry(ctx context.Context) string {
+	st, err := c.conformanceProbe(ctx)
 	switch {
 	case err != nil:
-		return "seam probe failed: " + err.Error()
+		return "conformance probe failed: " + err.Error()
 	case st == 404:
 		return "conformance mode off (system/validate/ answers 404)"
 	case st == 200:
-		return "already holds a capability covering system/validate/*"
+		return "already holds a capability covering the conformance handlers"
 	case st != 403:
-		return fmt.Sprintf("seam probe answered %d", st)
+		return fmt.Sprintf("conformance probe answered %d", st)
 	}
-	if err := ensureOperatorChosen(ctx, c); err != nil {
-		return "the harness could not become operator-chosen, so the seams stay unreachable: " + err.Error()
+	if err := ensureHarnessEntry(ctx, c); err != nil {
+		return "the harness could not configure its policy entry, so the conformance handlers stay unreachable: " + err.Error()
 	}
-	if st, err := c.seamProbe(ctx); err != nil || st != 200 {
-		return fmt.Sprintf("after configure + re-handshake the seam probe answered %d (%v)", st, err)
+	if st, err := c.conformanceProbe(ctx); err != nil || st != 200 {
+		return fmt.Sprintf("after configure + re-handshake the conformance probe answered %d (%v)", st, err)
 	}
-	return "configured an exact-match policy entry for the harness and re-handshook; seams reachable"
+	return "configured an exact-match policy entry for the harness and re-handshook; conformance handlers reachable"
 }
 
 func rdStatus(env entity.Envelope) uint {
@@ -92,9 +88,7 @@ func (c *PeerClient) Reconnect(ctx context.Context) error {
 // Renew is connect:renew on this client's live session (S-6): it needs
 // neither author nor capability, and the peer answers with the grant its
 // handshake would mint now, on its own clock. The client adopts the returned
-// token. Core rev 9 S-7 makes every handshake-minted capability expire, so a
-// row that steps the peer's clock past the harness's token — K-21's ten years
-// forward — renews before it can authorize the correcting step.
+// token.
 func (c *PeerClient) Renew(ctx context.Context) error {
 	env, err := renewEnvelope(c.remotePeerID)
 	if err != nil {

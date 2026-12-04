@@ -1,0 +1,172 @@
+package hygiene
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// granterMint matches the construction of a capability's granter — every
+// place this peer authors a token, root or link.
+var granterMint = regexp.MustCompile(`types\.(SingleSigGranter|MultiSigGranter)\(`)
+
+// mintSites is every file in peer code (core, ext) that mints a token, with
+// how many sites it holds and what authorizes what it mints.
+//
+// Core post-0.8.3.25 rev 12 S-15: whenever a peer creates or signs authority
+// because a caller asked, what it grants is a subset of the caller's presented
+// capability. The peer's own acts (startup, local configuration, handlers it
+// registers itself, the handshake from its own policy) are not at a caller's
+// request. So each site answers: at whose request, and bounded by what?
+//
+// A site that mints at a caller's request names the TEST that refuses a mint
+// beyond the caller — not a sentence. This list used to carry reasons only,
+// and one of them ("issued only to a controller whose certificate verifies")
+// was wrong for a revision because nothing exercised it (3f7b24e). A reason
+// is a claim; a named test that exists, and that goes red when the bound is
+// removed, is the check. `owed` marks a caller-requested site with no bound
+// built yet.
+var mintSites = map[string]struct {
+	sites     int
+	authority string
+	caller    bool   // mints at a caller's request
+	test      string // the test that refuses a mint beyond the caller
+	owed      bool   // caller-requested and unbounded: S-15 unbuilt here
+}{
+	"core/protocol/connect.go":       {1, "handshake: the granter's own policy (floor ∪ entry)", false, "", false},
+	"core/protocol/reentry_grant.go": {1, "§6.5 (b) reciprocal: the same policy assembly as the handshake", false, "", false},
+	"core/protocol/deliver_token.go": {1, "CONTINUATION §3.6a deliver_to, chosen by the installer", true, "", true},
+	"core/protocol/execute.go":       {1, "SeedHandlersFromRegistry: test-context grant seeding (zero granter, never verified)", false, "", false},
+	"core/peer/peer.go":              {1, "compiled handler self-grants: the peer's own handlers, scope from code", false, "", false},
+	"core/capability/mint.go":        {1, "MintReattenuated: a parent is required, so it attenuates a link the caller holds", false, "", false},
+	"ext/capability/handler.go":      {2, "request: within the caller's capability and its policy entry (§6.2 steps 3–4); delegate: same-peer, a parent the caller holds", true, "TestConfigureIsBoundedByTheCaller", false},
+	"ext/handlers/handler.go":        {1, "register: within the registrant's presented capability", true, "TestRegisterIsBoundedByTheCaller", false},
+	"ext/identity/configure.go":      {1, "controller cap: within the configure caller's capability; L0 Startup is the operator's act", true, "TestConfigureControllerGrantsAreBoundedByTheCaller", false},
+	"ext/network/wiring.go":          {1, "fixed scope: system/inbox receive, the peer's own wiring", false, "", false},
+	"ext/role/helpers.go":            {1, "role-derived root: RL2 attenuates the assigner's capability (the companion reads it against S-15)", true, "TestSEC1_AssignRL2_MultiGrantPartialCoverage", false},
+}
+
+// TestEveryMintSiteNamesItsAuthority fails on a mint site in peer code that is
+// not in mintSites, or a count that moved.
+func TestEveryMintSiteNamesItsAuthority(t *testing.T) {
+	root := repoRoot(t)
+	found := map[string]int{}
+	for _, top := range []string{"core", "ext"} {
+		err := filepath.WalkDir(filepath.Join(root, top), func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, _ := filepath.Rel(root, p)
+			rel = filepath.ToSlash(rel)
+			if d.IsDir() {
+				if rel == "core/internal/testutil" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+				return nil
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			for _, line := range strings.Split(string(b), "\n") {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "func ") {
+					continue
+				}
+				found[rel] += len(granterMint.FindAllString(line, -1))
+			}
+			if found[rel] == 0 {
+				delete(found, rel)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", top, err)
+		}
+	}
+	// Fail closed on its own inputs: 12 sites in 11 files when written.
+	total := 0
+	for _, n := range found {
+		total += n
+	}
+	if total < 8 {
+		t.Fatalf("matched only %d mint sites (12 when written) — the scan is not seeing the tree", total)
+	}
+	var bad []string
+	for f, n := range found {
+		want, ok := mintSites[f]
+		switch {
+		case !ok:
+			bad = append(bad, f+": an unclassified mint site — at whose request does it mint, and what bounds it (S-15)? Answer, then add it")
+		case n != want.sites:
+			bad = append(bad, f+": the mint count moved — ask the new site whose request it mints at and what bounds it, then update it")
+		}
+	}
+	for f := range mintSites {
+		if _, ok := found[f]; !ok {
+			bad = append(bad, f+": listed but mints nothing now — remove it")
+		}
+	}
+	sort.Strings(bad)
+	if len(bad) > 0 {
+		t.Fatalf("%d mint site(s) not classified for S-15:\n  %s", len(bad), strings.Join(bad, "\n  "))
+	}
+	// A caller-requested site names a test that exists; an owed one names none.
+	tests := testFuncs(t, root)
+	var owed []string
+	for f, m := range mintSites {
+		switch {
+		case !m.caller && (m.test != "" || m.owed):
+			bad = append(bad, f+": not at a caller's request, so it names no test and owes nothing")
+		case m.caller && m.owed && m.test != "":
+			bad = append(bad, f+": owed and naming a test — if the bound is built, clear owed")
+		case m.caller && !m.owed && m.test == "":
+			bad = append(bad, f+": mints at a caller's request and names no test that refuses a mint beyond the caller (S-15)")
+		case m.caller && !m.owed && !tests[m.test]:
+			bad = append(bad, f+": names "+m.test+", which is not a test function in core/ or ext/")
+		}
+		if m.owed {
+			owed = append(owed, f)
+		}
+	}
+	sort.Strings(bad)
+	if len(bad) > 0 {
+		t.Fatalf("%d mint site(s) without a checked bound:\n  %s", len(bad), strings.Join(bad, "\n  "))
+	}
+	sort.Strings(owed)
+	t.Logf("%d mint sites in %d files; every caller-requested one names a test, S-15 owed at %d: %s", total, len(found), len(owed), strings.Join(owed, ", "))
+}
+
+// testFuncs is every `func TestX(` name in a _test.go file under core/ and
+// ext/. It fails the test when it finds fewer than a few hundred: a scan that
+// sees nothing must not read as "every named test exists".
+func testFuncs(t *testing.T, root string) map[string]bool {
+	t.Helper()
+	re := regexp.MustCompile(`(?m)^func (Test[A-Za-z0-9_]+)\(`)
+	out := map[string]bool{}
+	for _, top := range []string{"core", "ext"} {
+		_ = filepath.WalkDir(filepath.Join(root, top), func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(p, "_test.go") {
+				return err
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			for _, m := range re.FindAllStringSubmatch(string(b), -1) {
+				out[m[1]] = true
+			}
+			return nil
+		})
+	}
+	if len(out) < 300 {
+		t.Fatalf("found only %d test functions under core/ and ext/ — the scan is not seeing the tree", len(out))
+	}
+	return out
+}

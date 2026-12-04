@@ -162,6 +162,17 @@ func VerifyHandlerGrant(
 			"granter public key did not verify the grant signature")
 	}
 
+	// (6a) S-15 rule 3 (core post-0.8.3.25 rev 14): a grant minted at a
+	// caller's request records the caller's token as `parent`; the grant is
+	// honoured only while that link is valid and unrevoked. Checked before
+	// the grant's own interval — the two share an expires_at, and the parent
+	// is the cause (K-38). Not a §5.5 link: no linkage across it.
+	if tok.Parent != nil {
+		if err := CheckParentLink(*tok.Parent, cs, li); err != nil {
+			return err
+		}
+	}
+
 	// (7) temporal validity.
 	// Core rev 3 S-8's one predicate.
 	f, s := FreshnessNow(), Skew()

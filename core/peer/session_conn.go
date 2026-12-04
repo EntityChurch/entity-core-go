@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -113,10 +112,6 @@ func (c *preAuthConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// sessionFreshness is this peer's declared request-freshness bounds (S-5),
-// carried in its session hello: W 300 s, W_max 7 days, S 30 s.
-var sessionFreshness = &types.FreshnessData{WindowMs: 300_000, MaxWindowMs: 7 * 24 * 3_600_000, SkewMs: 30_000}
-
 // acceptSession runs the responder's side of a session over raw — the
 // handshake, then its hello as the first frame — and returns the connection
 // ready to serve, or nil when the transport was closed (a malformed flight,
@@ -148,7 +143,7 @@ func (p *Peer) acceptSession(raw net.Conn) *Connection {
 	c.sessionPending = true
 	c.preAuth = counted
 	c.scheduleReplacement()
-	hello, err := p.connectHandler.SessionHelloEnvelope(b[:], sessionFreshness)
+	hello, err := p.connectHandler.SessionHelloEnvelope(b[:])
 	if err == nil {
 		err = c.SendEnvelope(hello)
 	}
@@ -237,10 +232,7 @@ func (c *Connection) sessionConnect(kp crypto.Keypair, addr net.Addr) (crypto.Pe
 	if err := c.validateRecv("session_hello", first); err != nil {
 		return "", entity.Envelope{}, fmt.Errorf("session hello: %w", err)
 	}
-	revoked := func(h hash.Hash) bool {
-		return capability.KeyRevoked(c.peer.Store(), c.peer.LocationIndex(), c.peer.dispatcher.PeerRevocations, h, nil)
-	}
-	sh, err := protocol.VerifySessionHello(first, c.expectPeer, c.connState.SessionBinding, revoked)
+	sh, err := protocol.VerifySessionHello(first, c.expectPeer, c.connState.SessionBinding)
 	if err != nil {
 		return "", entity.Envelope{}, err
 	}
@@ -347,7 +339,7 @@ func (c *Connection) BeginDrain() {
 }
 
 // scheduleReplacement drains a session before MaxSessionAge, so it is
-// replaced by a fresh exchange rather than cut (§4.0 Rekey and replacement).
+// replaced by a fresh exchange rather than cut (§4.0).
 func (c *Connection) scheduleReplacement() {
 	time.AfterFunc(session.MaxSessionAge-drainDeadline-time.Minute, c.BeginDrain)
 }

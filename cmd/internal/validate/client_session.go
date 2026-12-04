@@ -40,7 +40,7 @@ func (c *PeerClient) performSessionHandshake(ctx context.Context) []CheckResult 
 		return append(checks, fail(cat, "session_hello_decode", "S-2", "first frame does not decode: "+err.Error()))
 	}
 	binding := c.sessionConn.Binding()
-	sh, err := protocol.VerifySessionHello(env, "", binding[:], nil)
+	sh, err := protocol.VerifySessionHello(env, "", binding[:])
 	if err != nil {
 		return append(checks, fail(cat, "session_hello_verified", "S-2", err.Error()))
 	}
@@ -134,7 +134,7 @@ func sessionAuthenticateAs(ctx context.Context, addr string, kp crypto.Keypair) 
 		return 0, "session hello does not decode: " + err.Error(), false
 	}
 	b := pc.sessionConn.Binding()
-	sh, err := protocol.VerifySessionHello(hello, "", b[:], nil)
+	sh, err := protocol.VerifySessionHello(hello, "", b[:])
 	if err != nil {
 		return 0, err.Error(), false
 	}
@@ -162,7 +162,7 @@ func sessionAuthenticateAs(ctx context.Context, addr string, kp crypto.Keypair) 
 	return status, code, true
 }
 
-// EnableSessionDefaults stamps S-5's audience and issued_at onto every
+// EnableSessionDefaults stamps S-5's audience onto every
 // authored EXECUTE the validator builds, by hand or through a helper — what a
 // session peer requires of every signed request. validate-peer -session calls
 // it.
@@ -177,60 +177,6 @@ func EnableSessionDefaults() {
 				d.Audience = string(pid)
 			}
 		}
-		if d.IssuedAt == 0 {
-			d.IssuedAt = issuedNow()
-		}
 	}
 }
 
-// issuedNow is the harness's issued_at: its validity clock, which a row that
-// has moved the peer's clock through the seam offsets to reach it (core rev 5
-// S-5, "A sender's offset").
-func issuedNow() uint64 { return capability.FreshnessNow() }
-
-// sentRoots are the EXECUTE roots this process has sent, so a resend can be
-// told from a first send.
-var sentRoots sync.Map
-
-// freshenIfResent returns env re-minted under a new request_id and issued_at
-// when its root was sent before and its author's key is known (the client's
-// own, or one a probe signed with); ok=false sends env as it is.
-func (c *PeerClient) freshenIfResent(env entity.Envelope, ed types.ExecuteData) (entity.Envelope, bool) {
-	if _, seen := sentRoots.LoadOrStore(env.Root.ContentHash, true); !seen {
-		return env, false
-	}
-	kp, idEnt := c.keypair, c.identityEntity
-	if ed.Author != idEnt.ContentHash {
-		k, ok := authorKey(ed.Author)
-		if !ok {
-			return env, false
-		}
-		id, err := k.IdentityEntity()
-		if err != nil {
-			return env, false
-		}
-		kp, idEnt = k, id
-	}
-	ed.RequestID = protocol.NewRequestID()
-	ed.IssuedAt = issuedNow()
-	root, err := ed.ToEntity()
-	if err != nil {
-		return env, false
-	}
-	sig, err := signEntity(root.ContentHash, kp, idEnt)
-	if err != nil {
-		return env, false
-	}
-	inc := make(map[hash.Hash]entity.Entity, len(env.Included))
-	for h, e := range env.Included {
-		if e.Type == types.TypeSignature {
-			if sd, err := types.SignatureDataFromEntity(e); err == nil && sd.Target == env.Root.ContentHash {
-				continue
-			}
-		}
-		inc[h] = e
-	}
-	inc[sig.ContentHash] = sig
-	sentRoots.Store(root.ContentHash, true)
-	return entity.NewEnvelope(root, inc), true
-}

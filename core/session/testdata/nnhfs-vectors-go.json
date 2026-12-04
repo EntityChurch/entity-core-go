@@ -1,5 +1,5 @@
 {
-  "_note": "entity-core-go, independent build: stdlib crypto/mlkem (keygen from d‖z, the FIPS 203 §7.2 ek check, decapsulation), circl ML-KEM-768 EncapsulateTo for the seeded encapsulation only, crypto/ecdh X25519, x/crypto ChaCha20-Poly1305. Token rules: core proposal post-0.8.3.25 revision 5 §4.0. Transport rekeys are signalled (type 0x03). retry_k1 checks the derivation of P′ = P ‖ 0x01 only: at this one-suite offer, k = 1 names an offer[1] that does not exist, so an initiator MUST abort on it — it is not a reachable handshake and must not be wired into a flight test.",
+  "_note": "entity-core-go, independent build: stdlib crypto/mlkem (keygen from d‖z, the FIPS 203 §7.2 ek check, decapsulation), circl ML-KEM-768 EncapsulateTo for the seeded encapsulation only, crypto/ecdh X25519, x/crypto ChaCha20-Poly1305. Token rules: core proposal post-0.8.3.25 revision 12 §4.0. Transport plaintext is type ‖ body; no REKEY, no padding. The transport rows are matched field by field by keystone's C and Rust builds (the agreed set; TestKeystoneCrossCheck). retry_k1 checks the derivation of P′ = P ‖ 0x01 only: at this one-suite offer, k = 1 names an offer[1] that does not exist, so an initiator MUST abort on it — it is not a reachable handshake and must not be wired into a flight test.",
   "inputs": {
     "suite": "Noise_NNhfs_25519+MLKEM768_ChaChaPoly_SHA256",
     "offer": "45435301012c4e6f6973655f4e4e6866735f32353531392b4d4c4b454d3736385f436861436861506f6c795f534841323536",
@@ -31,64 +31,43 @@
       "dir": "i2r",
       "type": 1,
       "body": "61",
-      "pad": 0,
-      "t": "0012cf8a8a527dcd498a9f4a1bb9c0f8addc1586"
+      "t": "0012afea200e39b2b7936a0f3b0d3036327f0124"
     },
     {
       "dir": "i2r",
       "type": 1,
       "body": "6262",
-      "pad": 3,
-      "t": "00167a2b81cc2d1c5e2ce0576c8fc5838e243fd776c05474"
+      "t": "0013192be27394b770e91c84c351b9ac6ff83e5ac3"
     },
     {
       "dir": "r2i",
       "type": 1,
       "body": "",
-      "pad": 0,
       "t": "0011a32597dc21b5dfac0fde0e6be994833d3d"
-    },
-    {
-      "dir": "r2i",
-      "type": 3,
-      "body": "",
-      "pad": 0,
-      "t": "00117a922a616906972a1f8040d95db63bec4a"
     },
     {
       "dir": "r2i",
       "type": 1,
       "body": "64",
-      "pad": 0,
-      "t": "001277c32d9ecc44608845e2f168aef000fe2706"
-    },
-    {
-      "dir": "i2r",
-      "type": 3,
-      "body": "",
-      "pad": 0,
-      "t": "0011c574c5eac9d95b90e7992cff51189d484b"
+      "t": "00127818693d766edac18baf34bd19502c066d5f"
     },
     {
       "dir": "i2r",
       "type": 1,
       "body": "636363",
-      "pad": 0,
-      "t": "001442495d04adfe96a81511b0bfb7835ca85548561e"
+      "t": "0014c7955bbba43d13e8014e8f57e3d23ad8ce6a267b"
     },
     {
       "dir": "r2i",
       "type": 2,
       "body": "",
-      "pad": 0,
-      "t": "0011f04df3c7b1e140a8855a355a5b7b42124a"
+      "t": "0011d80094dfb06c4c8949d6b1c5aae20c1667"
     },
     {
       "dir": "i2r",
       "type": 2,
       "body": "",
-      "pad": 0,
-      "t": "00116fbd34792fdda794be35dfe965839b5313"
+      "t": "001108e2a4219b9bf68f145cee2b774902caf0"
     }
   ]
 }

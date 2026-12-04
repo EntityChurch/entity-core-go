@@ -10,16 +10,14 @@ import (
 	"time"
 )
 
-// MaxSessionAge is how long one exchange's keys may serve (§4.0 Rekey and
-// replacement): Rekey() gives forward secrecy but no healing, so a session is
-// replaced by a fresh exchange after at most 24 hours. Conn sends CLOSE when
-// it is reached; the caller dials again.
+// MaxSessionAge is how long this peer lets one exchange's keys serve: a
+// session's lifetime is the peer's, and replacing it by a fresh exchange
+// (RECOMMENDED within 24 hours, §4.0) bounds what one session's keys expose.
+// Conn closes when it is reached; the caller dials again.
 const MaxSessionAge = 24 * time.Hour
 
-// rekeyPoll is how often the writer's timer looks at the current key's age.
-// RekeyAt is a minute inside RekeyAge, so a poll this coarse still retires
-// every key within the 10-minute bound.
-const rekeyPoll = 15 * time.Second
+// agePoll is how often Conn looks at its age.
+const agePoll = time.Minute
 
 // Conn is one established session over an ordered byte stream (§4.0): a
 // net.Conn whose Read returns the peer's DATA bodies and whose Write seals
@@ -27,10 +25,9 @@ const rekeyPoll = 15 * time.Second
 // transport messages; nothing crosses in the clear.
 //
 // Writes are sealed and written under one lock, in nonce order (§6.11 (a′)).
-// A timer sends REKEY within 10 minutes of a key's first use whether or not
-// anything else is written (core rev 5: eager). A message that fails to
-// decrypt or is malformed ends the session: the transport is closed and
-// nothing is sent, because nothing sent would answer authentically.
+// A message that fails to decrypt or is malformed ends the session: the
+// transport is closed and nothing is sent, because nothing sent would answer
+// authentically.
 type Conn struct {
 	raw     net.Conn
 	binding [32]byte
@@ -62,7 +59,7 @@ func newConn(raw net.Conn, s *Session) *Conn {
 		rcv:     NewReceiver(s.Recv),
 		stop:    make(chan struct{}),
 	}
-	go c.rekeyTimer()
+	go c.ageTimer()
 	return c
 }
 
@@ -158,8 +155,7 @@ func Server(raw net.Conn) (*Conn, error) {
 // which both identity proofs sign (S-2).
 func (c *Conn) Binding() [32]byte { return c.binding }
 
-// Read returns DATA bodies in order. A REKEY is applied and skipped. The
-// peer's CLOSE ends its direction: Read returns io.EOF once what preceded it
+// Read returns DATA bodies in order. The peer's CLOSE ends its direction: Read returns io.EOF once what preceded it
 // has been read. Any decryption failure or malformed message ends the
 // session and closes the transport.
 func (c *Conn) Read(p []byte) (int, error) {
@@ -199,8 +195,7 @@ func (c *Conn) Read(p []byte) (int, error) {
 
 // Write seals p as DATA, split across transport messages of at most
 // MaxPlaintext − 1 body bytes, each written whole (one WebSocket message per
-// transport message on a message binding). A REKEY goes first when one is
-// due.
+// transport message on a message binding).
 func (c *Conn) Write(p []byte) (int, error) {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
@@ -229,23 +224,20 @@ func (c *Conn) Write(p []byte) (int, error) {
 }
 
 func (c *Conn) sealLocked(typ byte, body []byte) error {
-	ts, err := c.snd.Seal(typ, body, 0)
+	t, err := c.snd.Seal(typ, body)
 	if err != nil {
 		return err
 	}
-	for _, t := range ts {
-		if _, err := c.raw.Write(t); err != nil {
-			c.sentEnd, c.writeErr = true, err
-			return err
-		}
+	if _, err := c.raw.Write(t); err != nil {
+		c.sentEnd, c.writeErr = true, err
+		return err
 	}
 	return nil
 }
 
-// rekeyTimer sends REKEY when the current key reaches RekeyAt, idle or not,
-// and ends the session at MaxSessionAge.
-func (c *Conn) rekeyTimer() {
-	t := time.NewTicker(rekeyPoll)
+// ageTimer ends the session at MaxSessionAge.
+func (c *Conn) ageTimer() {
+	t := time.NewTicker(agePoll)
 	defer t.Stop()
 	for {
 		select {
@@ -256,33 +248,8 @@ func (c *Conn) rekeyTimer() {
 				_ = c.Close()
 				return
 			}
-			c.wmu.Lock()
-			if at, ok := c.snd.RekeyAt(); ok && !c.sentEnd && !now.Before(at) {
-				if rk, err := c.snd.Rekey(); err == nil {
-					if _, err := c.raw.Write(rk); err != nil {
-						c.sentEnd, c.writeErr = true, err
-					}
-				}
-			}
-			c.wmu.Unlock()
 		}
 	}
-}
-
-// RekeyNow sends a REKEY immediately — the clock seam a check uses to drive
-// the timer's path without waiting ten minutes.
-func (c *Conn) RekeyNow() error {
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	if c.sentEnd {
-		return ErrSessionEnded
-	}
-	rk, err := c.snd.Rekey()
-	if err != nil {
-		return err
-	}
-	_, err = c.raw.Write(rk)
-	return err
 }
 
 // fail ends the session after a receive failure: the transport is closed and

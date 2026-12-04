@@ -115,23 +115,27 @@ _Moved verbatim from `AGENTS.md` during the 2026-09 memory split; content unchan
 
 ## Private protocol state does not belong in the tree
 
-- **State the protocol requires a peer to keep — and nobody else to see — must not be bound in the tree, because the tree is served, published and hashed (candidate, first bite 2026-10-07, S-5).** S-5's at-most-once records and R/D clocks were first bound under `system/protocol/...`: durable for free, and wrong. Every admitted request then wrote a binding, the published root's closure changed under every request, and pass 6's closure-scoped `serving_mode` rows 404'd fifteen in-scope serves on a clean code path — a serving failure caused by bookkeeping. They now live in `store.LocalState` (a `local_state` table beside `locations` in sqlite; memory otherwise), never listed by the tree. Enforcement: `core/store.TestSqliteLocalStateIsDurable` asserts the state survives reopening AND that `List("")` sees none of it.
+- **State the protocol requires a peer to keep — and nobody else to see — must not be bound in the tree, because the tree is served, published and hashed (candidate, first bite 2026-10-07, S-5).** S-5's at-most-once records and R/D clocks were first bound under `system/protocol/...`: durable for free, and wrong. Every admitted request then wrote a binding, the published root's closure changed under every request, and pass 6's closure-scoped `serving_mode` rows 404'd fifteen in-scope serves on a clean code path — a serving failure caused by bookkeeping. They moved to `store.LocalState`, never listed by the tree. **Revision 13 (2026-10-11) deleted the records, and `store.LocalState` and `TestSqliteLocalStateIsDurable` with them** — nothing else used them — so this candidate has no enforcement point in the tree today. Re-earn one when private durable state comes back.
 
 ## Session mode doubles the gate, it does not fork the suite
 
 - **PASS 6 runs the SAME armed suite with `--session` on, rather than a session-only subset (2026-10-07).** The validator adapts below the probes: every client, every client it opens and every peer it embeds run the session; an EXECUTE authored by another key travels on that key's own session (`sendAs`, keyed by `signEntity`'s record of the key); S-5's fields are stamped by `types.ExecuteDefaults`; a deliberately resent envelope is re-minted under a fresh request_id. Only the nonce handshake's probes are replaced (by `session_layer`). The payoff was immediate: pass 6 found the signaling punch dialing without naming its peer, the reentry echo answering without `request`, and the records-in-the-tree serving break — none of which a session-only category would have reached.
 
-## A seam left stepped looks like a dozen unrelated categories failing (2026-10-09)
+## A bound the gate's posture already satisfies is unmeasured — present a narrowed capability (2026-10-11)
 
-When revision 9 made the harness's handshake token expire, K-21's ten-year forward step outlived it. The
-correcting step back was refused `403`, the peer stayed ten years ahead, and **every later signed request
-answered `401 stale_request`**: authz, registry, relay, peer_issued and seven more categories, all red in
-pass 6 only. The signature to recognise is **a cascade of `stale_request` after a clock row**. Read the clock
-row's own failure first; it names the refused step.
+The gate's peer runs open access, so every handshake token covers everything. A row that asks "is X refused beyond the caller's capability?" using the harness's own token passes against a peer with no bound at all: nothing is beyond. The first K-37 draft did exactly that. **Present a self-delegated link narrowed to what the row needs** (`mintSelfChain`), so "beyond" exists under any posture — and write its resource patterns absolute (`/*/…`): a link's relative pattern resolves in its granter's namespace, the harness's, and the link is refused before the rule under test is reached. Then disable the bound and watch the row go red.
 
-The fix is the protocol's own remedy. The harness renews on the live session (`PeerClient.Renew`,
-`connect:renew`, which mints on `F`), corrects the step, then re-handshakes, because a token minted ten years
-ahead is not yet valid afterwards. The row's deferred cleanup does the same, so a mid-row failure cannot
-strand the clock. **A harness that steps a peer's clock past its own authority's lifetime must renew first.**
-The same round's second instance: a harness link minted with no `expires_at` below a now-expiring parent is a
-widening, and B refused the dispatch (`origination.rexec_delivered`). Give a harness link its parent's expiry.
+## A per-client request counter is a replay under S-5
+
+The validator numbered requests `validate-N` per client. A second client under the same identity resent the first client's ids, and the peer — correctly — answered `409 duplicate_request_id`. It surfaced as one session row failing on a redial. Request ids are 128 random bits on every path (`NextRequestID`); a `fmt.Sprintf` id in a client path is the defect.
+
+## A handshake refused for rate reads exactly like a peer that is down
+
+go bounds handshakes per source per second (§4.10(h)); rows that open many connections fill that second, and the next row's reconnect is closed with no byte — "no flight 2: EOF", "peer accept loop down?". The peer log says `§4.10(h) handshake rate reached`. Read the peer log before calling it a crash; a reconnect that matters waits out the window once (`connectPastHandshakeRate`).
+
+## A harness link with no `expires_at` under an expiring parent is a widening
+
+When a handshake token carries an expiry (its policy entry's `ttl_ms`), a link the harness delegates from it
+with no `expires_at` is refused at the verifier as wider than its parent (landed §5.6) — it surfaced as
+`origination.rexec_delivered` failing at B. Give a harness link its parent's expiry
+(`ConnectionCapExpiresAt`).

@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -17,8 +16,9 @@ import (
 )
 
 // mirrorHandler sub-dispatches a system/tree put at whatever path it is given.
-// scope is its manifest InternalScope; empty means it runs under the §6.9
-// default self-grant (defaultHandlerSelfGrant), which is what these tests pin.
+// scope is its manifest InternalScope; nil means it declares none, and since
+// core post-0.8.3.25 rev 14 S-15 it then runs under an EMPTY grant (the §6.9
+// default self-grant is deleted), which is what the first and last tests pin.
 type mirrorHandler struct {
 	target string
 	scope  []types.GrantEntry
@@ -93,34 +93,23 @@ func openEntryCap(t *testing.T, p *Peer) entity.Entity {
 	return ent
 }
 
-// TestDefaultHandlerGrantCeilingReachesForeignNamespace pins the V7 §6.2
-// default per-handler self-grant against the §5.2 Dimension 3 ceiling that
-// 49d4a03 gave the in-process sub-dispatch path.
+// TestUndeclaredHandlerGetsEmptyGrantForeignNamespace pins core post-0.8.3.25
+// rev 14 S-15 (K-37's own-handler arm) on the in-process sub-dispatch path: a
+// handler the peer registers itself that declares no InternalScope receives an
+// EMPTY grant, so a system/tree:put it sub-dispatches — here at a
+// foreign-namespace path — is 403 capability_denied. Until rev 14 it ran under
+// the /*/* default self-grant and this test asserted 200.
 //
-// §6.2's "Default self-grant shape (normative, 0.8.2.3)" clause pins the
-// resources default to "/*/*"; the obvious encoding of a grant that reaches its
-// own store was bare "*". Inert, that is a harmless spelling — nothing read the
-// field, because before 49d4a03 makeLocalExecute handed the L1 check an
-// ExecuteData with a nil Resource and CheckResourceScope never ran. As a
-// CEILING, bare "*" resolves through capability.Canonicalize to "/{granter}/*"
-// — OWN NAMESPACE ONLY — so the peer's own engine could no longer write the
-// foreign-namespace subtrees its store legitimately holds under V7 §1.4's
-// universal address space (§1.4's "Cached remote data" class, entities under
-// other peers' namespaces: a `follow` mirror at /{them}/app/..., a cached
-// foreign content site). entity-core-rust hit exactly this shape in their own
-// `default_handler_self_grant` and fixed it the same way.
-//
-// Teeth: this test goes 403 capability_denied against the pre-fix bare-"*"
-// spelling. The CONTROL below — the identical binding written through the
-// bootstrap LocationIndex path — proves the store does hold the foreign
-// namespace, so a 403 is the authorization encoding and not a store refusal.
-func TestDefaultHandlerGrantCeilingReachesForeignNamespace(t *testing.T) {
+// The CONTROL — the identical binding written through the bootstrap
+// LocationIndex path — proves the store holds the foreign namespace, so the
+// 403 is the grant and not a store refusal.
+func TestUndeclaredHandlerGetsEmptyGrantForeignNamespace(t *testing.T) {
 	localKP, _ := crypto.Generate()
 	remoteKP, _ := crypto.Generate()
 	remoteID := remoteKP.PeerID()
 
 	target := "/" + string(remoteID) + "/app/test/ceiling-mirror/doc"
-	mirror := &mirrorHandler{target: target} // empty scope -> default self-grant
+	mirror := &mirrorHandler{target: target} // declares nothing → empty grant
 
 	p, err := New(WithIdentity(localKP), WithHandler("app/ceiling-mirror", mirror))
 	if err != nil {
@@ -128,10 +117,6 @@ func TestDefaultHandlerGrantCeilingReachesForeignNamespace(t *testing.T) {
 	}
 	defer p.Close()
 
-	// CONTROL: the store legitimately HOLDS foreign-namespace subtrees. The
-	// identical write two paths over — through the bootstrap location index,
-	// which runs no capability check — succeeds. If this control ever fails,
-	// the assertion below is measuring the store, not the ceiling.
 	rawC, _ := ecf.Encode(map[string]string{"content": "bootstrap"})
 	ctl, _ := entity.NewEntity("test/doc", cbor.RawMessage(rawC))
 	if _, err := p.Store().Put(ctl); err != nil {
@@ -139,10 +124,7 @@ func TestDefaultHandlerGrantCeilingReachesForeignNamespace(t *testing.T) {
 	}
 	ctlPath := "/" + string(remoteID) + "/app/test/ceiling-mirror/bootstrap"
 	if err := p.LocationIndex().Set(ctlPath, ctl.ContentHash); err != nil {
-		t.Fatalf("CONTROL failed: the bootstrap path could not bind a foreign-namespace entity at %s: %v — this test can say nothing about the ceiling until the control passes", ctlPath, err)
-	}
-	if _, ok := p.LocationIndex().Get(ctlPath); !ok {
-		t.Fatalf("CONTROL failed: foreign-namespace binding not readable at %s", ctlPath)
+		t.Fatalf("CONTROL failed: the bootstrap path could not bind a foreign-namespace entity at %s: %v", ctlPath, err)
 	}
 
 	resp, err := p.Dispatcher().DispatchLocalExecute(context.Background(), protocol.LocalExecuteRequest{
@@ -154,43 +136,14 @@ func TestDefaultHandlerGrantCeilingReachesForeignNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dispatch: %v", err)
 	}
-
-	if resp.Status != 200 {
-		canon := "<no ceiling observed>"
-		if len(mirror.sawResources) > 0 {
-			canon = capability.Canonicalize(mirror.sawResources[0], p.PeerID())
-		}
-		t.Fatalf("default-scope handler sub-dispatching system/tree:put at a FOREIGN-namespace path returned %d, want 200.\n"+
-			"  ceiling Resources.Include = %v (first pattern canonicalizes to %q)\n"+
-			"  target                    = %q\n"+
-			"§6.2's default self-grant shape (normative, 0.8.2.3) must be encoded as the cross-peer peer-wildcard \"/*/*\"; bare \"*\" canonicalizes to /{granter}/* (own namespace only) per §5.5/PR-8, and since 49d4a03 that spelling is an enforcement input, not documentation. The bootstrap-path control above proves the store holds this namespace.",
-			resp.Status, mirror.sawResources, canon, target)
+	if resp.Status != 403 {
+		t.Fatalf("a handler declaring no scope sub-dispatched system/tree:put at a foreign-namespace path and got %d, want 403 — it holds a grant it did not declare (rev 14 S-15)", resp.Status)
 	}
-	if _, ok := p.LocationIndex().Get(target); !ok {
-		t.Fatalf("dispatch returned 200 but no binding landed at %s", target)
+	if _, ok := p.LocationIndex().Get(target); ok {
+		t.Fatalf("the refused sub-dispatch bound %s anyway", target)
 	}
-
-	// Pin the encoding directly, not just its effect.
-	if len(mirror.sawResources) != 1 || mirror.sawResources[0] != "/*/*" {
-		t.Fatalf("default self-grant Resources.Include = %v, want [\"/*/*\"] — the cross-peer universal form", mirror.sawResources)
-	}
-	// Peers stays ABSENT on purpose. §5.2 Dimension 4 defaults an absent peers
-	// field to {include:[local_peer_id]} and still checks it (acca9e8), but the
-	// peer under test is extract_peer of the dispatch TARGET — which handler am
-	// I invoking — not the namespace being written. Local is exactly right for
-	// a self-grant; widening it to "*" would authorize dispatch at FOREIGN
-	// peers' handlers, which is a real escalation and is not what "all
-	// resources" means. This assertion exists so that "completing" the fix by
-	// widening Peers has to argue with a test first.
-	//
-	// It IS a measured cross-impl divergence — rust (default_handler_self_grant,
-	// peers = IdScope::all()) and py (create_full_access_grant, peers = ["*"])
-	// both widen it — and go is deliberately not converging by counting
-	// implementations (GUIDE-CONFORMANCE §4: one-differs, spec arbitrates).
-	// Routed as docs/validation/spec-issues/2026-08-23-a-default-handler-self-
-	// grant-peers-dimension.md. If arch rules the other way, this is the edit.
-	if !mirror.sawPeersNil {
-		t.Fatal("default self-grant now carries an explicit Peers scope — §5.2 Dimension 4's absent-defaults-to-local is CORRECT for a self-grant (the peer under test is the dispatch target, not the written namespace); widening it authorizes dispatch at foreign peers' handlers")
+	if len(mirror.sawResources) != 0 {
+		t.Fatalf("the handler's grant carries resources %v; want an empty grant", mirror.sawResources)
 	}
 }
 
@@ -281,11 +234,10 @@ func TestNarrowHandlerScopeStillBoundsOwnNamespace(t *testing.T) {
 	}
 }
 
-// TestDefaultHandlerGrantStillCoversOwnNamespace guards the other direction of
-// the encoding change: "/*/*" must not have lost the local namespace that bare
-// "*" covered. A regression here would break every default-scope handler that
-// writes peer-relative paths, which is most of them.
-func TestDefaultHandlerGrantStillCoversOwnNamespace(t *testing.T) {
+// TestUndeclaredHandlerGetsEmptyGrantOwnNamespace is the own-namespace half:
+// with no declared scope the handler cannot write its own peer's paths either
+// (rev 14 S-15, K-37: "a tree:get it sub-dispatches → 403 capability_denied").
+func TestUndeclaredHandlerGetsEmptyGrantOwnNamespace(t *testing.T) {
 	localKP, _ := crypto.Generate()
 
 	mirror := &mirrorHandler{target: "app/test/ceiling-mirror/local-doc"}
@@ -304,10 +256,10 @@ func TestDefaultHandlerGrantStillCoversOwnNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dispatch: %v", err)
 	}
-	if resp.Status != 200 {
-		t.Fatalf("default-scope handler writing its OWN peer-relative path got %d, want 200 — the /*/* encoding must still cover /{local}/...", resp.Status)
+	if resp.Status != 403 {
+		t.Fatalf("a handler declaring no scope wrote its OWN peer-relative path and got %d, want 403 (rev 14 S-15)", resp.Status)
 	}
-	if _, ok := p.LocationIndex().Get("app/test/ceiling-mirror/local-doc"); !ok {
-		t.Fatal("dispatch returned 200 but no local binding landed")
+	if _, ok := p.LocationIndex().Get("app/test/ceiling-mirror/local-doc"); ok {
+		t.Fatal("the refused sub-dispatch bound the local path anyway")
 	}
 }

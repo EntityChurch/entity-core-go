@@ -22,7 +22,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
-	"go.entitychurch.org/entity-core-go/core/protocol"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -188,22 +188,39 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 	if len(grantScope) == 0 {
 		grantScope = rr.Manifest.InternalScope
 	}
-	// Core rev 10 §7, the mint-side half of go's reading: the handler's grant
-	// is a root this peer self-issues from the registrant's declaration, and a
-	// root naming system/validate/ passes the seam gate. So a seam is kept only
-	// when this peer registers its own handler or an exact-match policy entry
-	// names the registrant — on an open-access peer anyone can register, and
-	// would otherwise mint itself a seam by proxy. An absent author is not named.
-	if hctx.AuthorHash.IsZero() || (hctx.AuthorHash != identity.ContentHash &&
-		!protocol.NamedByExactPolicyEntry(hctx.Store, hctx.LocationIndex, hctx.AuthorHash, hctx.Author)) {
-		grantScope = corecap.WithoutSeamNames(grantScope)
-	}
-
 	grantData := types.CapabilityTokenData{
 		Grants:    grantScope, // may be empty — valid attenuation to "no impure authority"
 		Granter:   types.SingleSigGranter(identity.ContentHash),
 		Grantee:   identity.ContentHash, // peer is granting to itself for the handler context
 		CreatedAt: uint64(time.Now().UnixMilli()),
+	}
+	// Core post-0.8.3.25 rev 14 S-15: at a caller's request the handler's
+	// grant is attenuated from the registrant's presented capability — rule 1,
+	// its scope is within it (an empty one stays empty); rule 2, it expires no
+	// later; rule 3, it records the token as `parent`, and dispatch honours
+	// the grant only while that link is valid and unrevoked. The token's chain
+	// is persisted so that reader can answer after this request (S-10). The
+	// peer's own registrations carry no parent.
+	if corecap.AtCallersRequest(hctx.AuthorHash, identity.ContentHash) {
+		frame, ferr := hctx.CallerGranterFrame()
+		if ferr != nil {
+			return handler.NewErrorResponse(403, "scope_exceeds_authority",
+				"the registrant's capability does not resolve to a granter (S-15): "+ferr.Error())
+		}
+		if err := corecap.WithinCaller(grantScope, hctx.CallerCapability, frame, hctx.LocalPeerID); err != nil {
+			return handler.NewErrorResponse(403, "scope_exceeds_authority",
+				"the handler's grant must be within the registrant's capability (S-15): "+err.Error())
+		}
+		bound, err := corecap.BoundFromCaller(hctx.CallerCapability)
+		if err != nil {
+			return handler.NewErrorResponse(403, "scope_exceeds_authority", err.Error())
+		}
+		if err := corecap.PersistCallerChain(hctx.CallerCapability, hctx.Store, store.DurableContent(hctx.Store)); err != nil {
+			return handler.NewErrorResponse(500, "internal_error",
+				"failed to persist the registrant's capability chain (S-15 rule 3): "+err.Error())
+		}
+		grantData.ExpiresAt = bound.ExpiresAt
+		grantData.Parent = &bound.Parent
 	}
 	grantEnt, err := grantData.ToEntity()
 	if err != nil {

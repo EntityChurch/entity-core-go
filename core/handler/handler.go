@@ -299,23 +299,6 @@ func WithReactiveTrigger() ExecuteOption {
 
 // HandlerContext provides the execution environment for handlers.
 type HandlerContext struct {
-	// PeerRevocations is the dispatcher's S-9 cache of revocations for keys
-	// this peer does not know (core rev 4); consulted with the subtree.
-	PeerRevocations *capability.PeerRevocationCache
-	// OnKeyRevoked, when set, is called after this context binds a key's
-	// revocation, or a deny entry without `before` (core rev 4 S-9): every
-	// session with that key ends.
-	OnKeyRevoked func(peer hash.Hash)
-	// GranterRevoke is true when this request is a §6.2 case-(b) revoke
-	// (core rev 4 S-7): its `capability` is the target, and the author's
-	// authority is its own grant on the target's chain. The revoke handler
-	// reads it to tell a constituent's withdrawal from a whole-root revoke.
-	GranterRevoke bool
-	// RevokeUnresolved marks a case-(a) revoke whose target does not resolve
-	// here to a chain rooted at this peer, and that this peer did not author
-	// (core rev 10 S-7). The handler answers 404 target_unresolved: nothing
-	// is recorded, and the revoker's remedy is to present the chain.
-	RevokeUnresolved bool
 	// CarriedSignatures are the verified signatures this request's
 	// `included` carries, by target (core rev 9 S-10). They are request-scoped
 	// — visible through the overlay — until an operation binds their target:
@@ -336,8 +319,7 @@ type HandlerContext struct {
 	SessionPeerID crypto.PeerID
 	LocalPeerID   crypto.PeerID
 	// LocalIdentityHash is the content hash of this peer's own system/peer
-	// entity — the `revoked_by` of a revocation the peer decides itself
-	// (core rev 3 S-7), and the identity a handler acts as.
+	// entity — the identity a handler acts as.
 	LocalIdentityHash hash.Hash
 	CallerCapability  entity.Entity
 	HandlerGrant      entity.Entity
@@ -479,10 +461,10 @@ func (hctx *HandlerContext) CheckPathCapability(operation, path string) *Respons
 	if !hctx.CallerCapability.ContentHash.IsZero() {
 		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
 		if err == nil {
-			// Cap-resource canonicalization uses the chain-root namespace which,
-			// per VerifyChain Site 3, equals the local peer for any validated
-			// chain (PROPOSAL §PR-8 / V7 §5.5).
-			if !capability.CheckPathPermission(operation, path, capData, hctx.HandlerPattern, hctx.LocalPeerID, hctx.LocalPeerID) {
+			// §5.5a / rev 13 §5: the caller's resources read in its
+			// capability's granter frame; an unresolvable granter refuses.
+			frame, ferr := hctx.callerGranterFrame(capData)
+			if ferr != nil || !capability.CheckPathPermission(operation, path, capData, hctx.HandlerPattern, hctx.LocalPeerID, frame) {
 				resp, err := NewErrorResponse(403, "capability_denied",
 					"insufficient capability for path: "+path)
 				if err != nil {
@@ -520,16 +502,13 @@ func (hctx *HandlerContext) CheckCallerPath(operation, path string) *Response {
 	if err != nil {
 		return nil
 	}
-	// principalGranterPeerID = localPeerID: cap-resource canonicalization uses the
-	// chain-root namespace, which per VerifyChain Site 3 equals the local peer for
-	// any validated chain (PROPOSAL §PR-8 / V7 §5.5).
-	var ok bool
-	if hctx.ServeBound == nil {
-		ok = capability.CheckPathPermission(operation, path, capData, hctx.HandlerPattern, hctx.LocalPeerID, hctx.LocalPeerID)
-	} else {
-		ceiling := types.CapabilityTokenData{Grants: hctx.ServeBound}
-		ok = capability.CheckCallerPath(operation, path, capData, ceiling, hctx.HandlerPattern, hctx.LocalPeerID, hctx.LocalPeerID)
-	}
+	// §5.5a / rev 13 §5: the principal's resources read in its capability's
+	// granter frame (the serve bound keeps the local frame). This passed the
+	// local peer until rev 13, so a foreign-granted relative pattern (`app/*`,
+	// the granter's app) read as the local peer's. An unresolvable granter
+	// refuses (S-10), never falls back.
+	frame, ferr := hctx.callerGranterFrame(capData)
+	ok := ferr == nil && capability.CheckCallerPathBounded(operation, path, capData, hctx.ServeBound, hctx.HandlerPattern, hctx.LocalPeerID, frame)
 	if !ok {
 		resp, nerr := NewErrorResponse(403, "capability_denied",
 			"insufficient capability for path: "+path)
@@ -556,13 +535,7 @@ func (hctx *HandlerContext) CheckCallerPath(operation, path string) *Response {
 // caller MUST propagate the error and abort the enclosing operation — partial
 // ingestion state is forbidden.
 func (hctx *HandlerContext) TreeSet(path string, h hash.Hash, operation string) (*store.CascadeResult, error) {
-	if err := hctx.refuseMarkerSet(path, h, operation); err != nil {
-		return nil, err
-	}
 	if err := hctx.refuseUnverifiedSignatureSet(path, h); err != nil {
-		return nil, err
-	}
-	if err := hctx.refusePeerRevocationSet(path, h); err != nil {
 		return nil, err
 	}
 	ctx := hctx.mutationContext(path, operation)
@@ -584,14 +557,6 @@ func (hctx *HandlerContext) TreeSet(path string, h hash.Hash, operation string) 
 	if err == nil {
 		hctx.recordCapBinding(path, h)
 		hctx.persistSignerIdentity(path, h)
-		// Core rev 4 S-9: binding a key's revocation, or a deny entry without
-		// `before`, ends every session with that key.
-		if hctx.OnKeyRevoked != nil {
-			if peer, ok := capability.KeyEndingBind(hctx.Store, path, hctx.LocalPeerID.String(), h); ok {
-				hctx.OnKeyRevoked(peer)
-			}
-		}
-		hctx.bindCachedOnAuthority(path, h)
 		if err2 := hctx.bindCarriedSignatures(path, h); err2 != nil {
 			return cr, err2
 		}
@@ -610,8 +575,8 @@ type CarriedSignature struct {
 
 // bindCarriedSignatures is core rev 9 S-10's "an operation that binds an
 // entity also binds the verified signatures its `included` carries over that
-// entity": the caller's capability for the operation authorizes both, and the
-// statement goes on counting (§7.8 (a)). Carrying alone persists nothing.
+// entity": the caller's capability for the operation authorizes both (keystone
+// Q-2, ruled in revision 12). Carrying alone persists nothing.
 // A signature slot bind is not itself an entity bind for this purpose.
 func (hctx *HandlerContext) bindCarriedSignatures(path string, h hash.Hash) error {
 	sigs := hctx.CarriedSignatures[h]
@@ -642,42 +607,9 @@ func (hctx *HandlerContext) bindCarriedSignatures(path string, h hash.Hash) erro
 	return nil
 }
 
-// bindCachedOnAuthority is S-9's "bound if the key gains authority while
-// cached" (core rev 5): after a bind of h at path, every key that bind gives
-// authority here (a policy entry, a stored link) whose revocation the cache
-// holds is bound in the grow-only subtree, and its sessions end.
-func (hctx *HandlerContext) bindCachedOnAuthority(path string, h hash.Hash) {
-	cache := hctx.PeerRevocations
-	if cache.Len() == 0 {
-		return
-	}
-	for _, k := range capability.KeysGainingAuthority(hctx.Store, path, hctx.LocalPeerID.String(), h) {
-		rev, ok := cache.Get(k)
-		if !ok {
-			continue
-		}
-		if capability.BindPeerRevocation(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID.String(), rev) {
-			cache.Remove(k)
-			if hctx.OnKeyRevoked != nil {
-				hctx.OnKeyRevoked(k)
-			}
-		}
-	}
-}
-
 // TreeRemove removes a path from the location index with execution context.
 // All handler removals from the tree MUST use this method.
 func (hctx *HandlerContext) TreeRemove(path string, operation string) (hash.Hash, bool, *store.CascadeResult) {
-	if capability.IsPeerRevocationPath(path, hctx.LocalPeerID.String()) {
-		// Core rev 3 S-9: peer self-revocations are kept forever.
-		return hash.Hash{}, false, nil
-	}
-	if capability.IsRevocationMarkerPath(path, hctx.LocalPeerID.String()) {
-		// Core rev 2 S-7: the revocation set is grow-only. Unbinding a marker
-		// un-revokes, so no operation — tree:put delete, tree:merge, revision
-		// checkout/revert/merge, a handler's own cleanup — may remove one.
-		return hash.Hash{}, false, nil
-	}
 	ctx := hctx.mutationContext(path, operation)
 	var (
 		h  hash.Hash
@@ -693,62 +625,6 @@ func (hctx *HandlerContext) TreeRemove(path string, operation string) (hash.Hash
 		hctx.forgetCapBinding(h)
 	}
 	return h, ok, cr
-}
-
-// RevokeCapability is the one way a capability is revoked at this peer (core
-// rev 3 S-7: markers are the sole revocation authority). It writes the
-// system/capability/revocation marker at RevocationsRoot/{hex(token)}, copying
-// the revoked capability's expires_at when the capability resolves (store,
-// then the envelope's included) and recording revoked_by — the caller, or this
-// peer when no caller is attached (a handler's own decision).
-//
-// Grow-only and idempotent: if the token already has a marker, that marker is
-// returned unchanged and nothing is written — the first revocation stands.
-// Every revoking operation (capability:revoke, a role unassign or exclude, an
-// identity cascade) MUST come through here; unbinding a capability's storage
-// path revokes nothing, because a path is an index.
-// WithdrawSignature records the request author's withdrawal of its own
-// signature on the multi-granter root `root` (core rev 5 S-7, §3.6), at
-// WithdrawalsRoot/{hex(root)}/{hex(author)}, as a system/capability/withdrawal
-// {token, signer, revoked_at, expires_at?} — expires_at is the root's.
-// Grow-only and idempotent, like a marker. It removes ONE signature from the
-// root's count; the root dies only when fewer than `threshold` remain.
-func (hctx *HandlerContext) WithdrawSignature(root hash.Hash) (types.CapabilityWithdrawalData, error) {
-	if hctx.Store == nil || hctx.LocationIndex == nil || hctx.AuthorHash.IsZero() {
-		return types.CapabilityWithdrawalData{}, errors.New("withdraw: no store, tree or author in this context")
-	}
-	path := capability.WithdrawalPathFor(root, hctx.AuthorHash)
-	if cur, bound := hctx.LocationIndex.Get(path); bound {
-		if ent, ok := hctx.Store.Get(cur); ok {
-			var existing types.CapabilityWithdrawalData
-			if err := ecf.Decode(ent.Data, &existing); err == nil {
-				return existing, nil
-			}
-		}
-		return types.CapabilityWithdrawalData{Token: root, Signer: hctx.AuthorHash}, nil
-	}
-	rec := types.CapabilityWithdrawalData{
-		Token:     root,
-		Signer:    hctx.AuthorHash,
-		RevokedAt: capability.FreshnessNow(),
-	}
-	if capEnt, ok := hctx.resolveEntity(root); ok {
-		if capData, err := types.CapabilityTokenDataFromEntity(capEnt); err == nil && capData.ExpiresAt != nil {
-			exp := *capData.ExpiresAt
-			rec.ExpiresAt = &exp
-		}
-	}
-	ent, err := rec.ToEntity()
-	if err != nil {
-		return types.CapabilityWithdrawalData{}, fmt.Errorf("withdraw: build record: %w", err)
-	}
-	if _, err := hctx.Store.Put(ent); err != nil {
-		return types.CapabilityWithdrawalData{}, fmt.Errorf("withdraw: store record: %w", err)
-	}
-	if _, err := hctx.TreeSet(path, ent.ContentHash, capability.RevokeTreeOperation); err != nil {
-		return types.CapabilityWithdrawalData{}, fmt.Errorf("withdraw: bind record at %s: %w", path, err)
-	}
-	return rec, nil
 }
 
 func (hctx *HandlerContext) RevokeCapability(token hash.Hash, reason string) (types.CapabilityRevocationData, error) {
@@ -774,17 +650,7 @@ func (hctx *HandlerContext) RevokeCapability(token hash.Hash, reason string) (ty
 		Token:     token,
 		Reason:    reason,
 		RevokedAt: capability.FreshnessNow(),
-		RevokedBy: hctx.AuthorHash,
 	}
-	if marker.RevokedBy.IsZero() {
-		marker.RevokedBy = hctx.LocalIdentityHash
-	}
-	if marker.RevokedBy.IsZero() {
-		// Core rev 8 R-h: revoked_by is required; a marker that cannot name
-		// its revoker is not written.
-		return types.CapabilityRevocationData{}, errors.New("revoke: no revoker to name (no author and no local identity)")
-	}
-	marker.ExpiresAt = hctx.chainEarliestExpiry(token)
 	markerEnt, err := marker.ToEntity()
 	if err != nil {
 		return types.CapabilityRevocationData{}, fmt.Errorf("revoke: build marker: %w", err)
@@ -796,39 +662,6 @@ func (hctx *HandlerContext) RevokeCapability(token hash.Hash, reason string) (ty
 		return types.CapabilityRevocationData{}, fmt.Errorf("revoke: bind marker at %s: %w", path, err)
 	}
 	return marker, nil
-}
-
-// chainEarliestExpiry is a marker's expires_at (core rev 5 S-7): the earliest
-// expires_at on the revoked capability's chain, because the chain dies when
-// its first link does; nil only if no link has one. Links resolve from the
-// store, then `included` (bound to their content hash). A link that does not
-// resolve ends the walk: the minimum over the links found is never earlier
-// than the true one, so the marker is kept at least as long as it must be.
-func (hctx *HandlerContext) chainEarliestExpiry(token hash.Hash) *uint64 {
-	var earliest *uint64
-	seen := map[hash.Hash]struct{}{}
-	for h := token; ; {
-		if _, dup := seen[h]; dup || len(seen) >= 64 {
-			return earliest
-		}
-		seen[h] = struct{}{}
-		ent, ok := hctx.resolveEntity(h)
-		if !ok || ent.ContentHash != h {
-			return earliest
-		}
-		data, err := types.CapabilityTokenDataFromEntity(ent)
-		if err != nil {
-			return earliest
-		}
-		if data.ExpiresAt != nil && (earliest == nil || *data.ExpiresAt < *earliest) {
-			exp := *data.ExpiresAt
-			earliest = &exp
-		}
-		if data.Parent == nil {
-			return earliest
-		}
-		h = *data.Parent
-	}
 }
 
 // resolveEntity finds an entity by hash in the content store, then in the
@@ -881,60 +714,6 @@ func (hctx *HandlerContext) refuseUnverifiedSignatureSet(path string, h hash.Has
 		return ErrSignatureSlotTaken
 	}
 	return nil
-}
-
-// ErrPeerRevocationRefused is returned by TreeSet for a binding under
-// system/peer/revocations/ that is not the revoked key's own verified
-// self-revocation, or that would overwrite one (core rev 3 S-9).
-var ErrPeerRevocationRefused = errors.New("a peer revocation binds only the key's own verified self-revocation, once")
-
-// refusePeerRevocationSet is S-9's acceptance rule at the choke point: the
-// self-revocation set binds only a system/peer/revocation signed by the key
-// it revokes, and is grow-only (no overwrite; TreeRemove refuses removal).
-//
-// Held, deliberately: S-9 says a revocation is "accepted from anywhere …
-// by tree:put at its path from any caller". Identities are free, so that
-// admits unbounded, permanent state (go ROUTING-2026-10-06-e §3.1, asked of
-// arch). Until it is ruled, a write here goes through ordinary tree
-// authorization — the caller's capability must cover the path — and this
-// guard only adds what any accepted revocation must satisfy.
-func (hctx *HandlerContext) refusePeerRevocationSet(path string, h hash.Hash) error {
-	if !capability.IsPeerRevocationPath(path, hctx.LocalPeerID.String()) {
-		return nil
-	}
-	cur, bound := hctx.LocationIndex.Get(path)
-	if bound && cur == h {
-		return nil
-	}
-	if bound || !capability.PeerRevocationBindable(hctx.Store, hctx.LocationIndex, path, hctx.LocalPeerID.String(), h) {
-		return ErrPeerRevocationRefused
-	}
-	return nil
-}
-
-// ErrRevocationMarkerImmutable is returned by TreeSet for a write under the
-// local revocation set by anything other than `revoke` (core rev 2 S-7).
-var ErrRevocationMarkerImmutable = errors.New("revocation markers are grow-only: written only by revoke, never overwritten or unbound")
-
-// refuseMarkerSet enforces S-7's grow-only revocation set at the one choke
-// point every handler bind goes through. `revoke` may write; any other
-// operation may only re-bind a marker to the hash it already has (a no-op a
-// merge or checkout of an unchanged subtree produces) and is otherwise refused.
-func (hctx *HandlerContext) refuseMarkerSet(path string, h hash.Hash, operation string) error {
-	if !capability.IsRevocationMarkerPath(path, hctx.LocalPeerID.String()) {
-		return nil
-	}
-	cur, bound := hctx.LocationIndex.Get(path)
-	if bound && cur == h {
-		return nil
-	}
-	// Core rev 3 S-7: revoke writes a marker where none is bound; even revoke
-	// never overwrites one (the first revocation stands — RevokeCapability
-	// returns it).
-	if operation == capability.RevokeTreeOperation && !bound {
-		return nil
-	}
-	return ErrRevocationMarkerImmutable
 }
 
 // recordCapBinding registers (capHash → path) in the capability index if the
@@ -990,6 +769,31 @@ func (hctx *HandlerContext) mutationContext(writePath, operation string) *store.
 	return ctx
 }
 
+// callerGranterFrame is the peer the caller capability's resource patterns
+// canonicalize against: its granter's peer_id, resolved through the request's
+// view (§5.5a; S-10: a failed resolution refuses).
+func (hctx *HandlerContext) callerGranterFrame(capData types.CapabilityTokenData) (crypto.PeerID, error) {
+	if hctx.Store == nil {
+		if h, ok := capData.Granter.SingleHash(); ok && !h.IsZero() {
+			return "", errors.New("granter unresolvable: no store in this context")
+		}
+		return hctx.LocalPeerID, nil
+	}
+	return capability.ResolveGranterPeerID(capData.Granter, hctx.Store, hctx.LocalPeerID)
+}
+
+// CallerGranterFrame is the namespace the caller's presented capability's
+// resource patterns are read in: its granter's peer_id, resolved through the
+// request's view (§5.5a, rev 13 §5). An unresolvable granter is an error,
+// never the local frame.
+func (hctx *HandlerContext) CallerGranterFrame() (crypto.PeerID, error) {
+	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	if err != nil {
+		return "", err
+	}
+	return hctx.callerGranterFrame(capData)
+}
+
 // selectCapability determines which capability authorized a specific write.
 // If the caller's capability covers the write path, return it (caller-authorized).
 // Otherwise return the handler's own grant (handler-authorized / autonomous).
@@ -998,8 +802,10 @@ func (hctx *HandlerContext) selectCapability(writePath, operation string) hash.H
 		// Check if the caller's capability actually covers this write path
 		// for the specific operation being performed.
 		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
-		if err == nil && capability.CheckPathPermission(operation, writePath, capData, hctx.HandlerPattern, hctx.LocalPeerID, hctx.LocalPeerID) {
-			return hctx.CallerCapability.ContentHash
+		if err == nil {
+			if frame, ferr := hctx.callerGranterFrame(capData); ferr == nil && capability.CheckPathPermission(operation, writePath, capData, hctx.HandlerPattern, hctx.LocalPeerID, frame) {
+				return hctx.CallerCapability.ContentHash
+			}
 		}
 	}
 	// Caller capability absent or doesn't cover this path — handler's own authority.

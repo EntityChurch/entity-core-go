@@ -1,0 +1,185 @@
+package capability
+
+import (
+	"errors"
+	"fmt"
+
+	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/entity"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
+	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
+	"go.entitychurch.org/entity-core-go/core/types"
+)
+
+// ErrExceedsCaller is S-15's refusal: authority a peer would create or sign
+// at a caller's request is not a subset of the caller's presented capability.
+// Wire: 403 scope_exceeds_authority.
+var ErrExceedsCaller = errors.New("exceeds the caller's presented capability")
+
+// AtCallersRequest reports whether a mint is at a caller's request (core
+// post-0.8.3.25 rev 14 S-15): an authenticated author other than this peer.
+// The peer's own acts — startup, local configuration, handlers it registers
+// itself, an in-process dispatch with no author — are not.
+func AtCallersRequest(author, localIdentity hash.Hash) bool {
+	return !author.IsZero() && author != localIdentity
+}
+
+// WithinCaller is S-15 rule 1: grants ⊆ the caller's presented capability,
+// by §6.2's subset relation for `request` (the relation `request` step 3
+// uses). The minted grants are the local peer's, read in the local frame; the
+// caller's are read in its capability's granter frame (§5.5a, rev 13 §5).
+// Empty grants are always within. A caller with no decodable capability
+// bounds nothing above empty.
+func WithinCaller(grants []types.GrantEntry, caller entity.Entity, callerFrame, localPeerID crypto.PeerID) error {
+	if len(grants) == 0 {
+		return nil
+	}
+	cd, err := types.CapabilityTokenDataFromEntity(caller)
+	if err != nil {
+		return fmt.Errorf("%w: no presented capability to bound it (%v)", ErrExceedsCaller, err)
+	}
+	if !IsAttenuated(types.CapabilityTokenData{Grants: grants}, types.CapabilityTokenData{Grants: cd.Grants}, localPeerID, callerFrame, localPeerID) {
+		return ErrExceedsCaller
+	}
+	return nil
+}
+
+// CallerBound is what S-15 rules 2 and 3 stamp on a mint at a caller's
+// request: expires_at no later than the presented capability's (nil when it
+// has none), and parent = its content hash. The peer sets both; whatever the
+// caller supplied for either is dropped.
+type CallerBound struct {
+	ExpiresAt *uint64
+	Parent    hash.Hash
+}
+
+// BoundFromCaller reads S-15 rules 2 and 3 off the caller's presented
+// capability.
+func BoundFromCaller(caller entity.Entity) (CallerBound, error) {
+	cd, err := types.CapabilityTokenDataFromEntity(caller)
+	if err != nil {
+		return CallerBound{}, fmt.Errorf("%w: no presented capability (%v)", ErrExceedsCaller, err)
+	}
+	var exp *uint64
+	if cd.ExpiresAt != nil {
+		e := *cd.ExpiresAt
+		exp = &e
+	}
+	return CallerBound{ExpiresAt: exp, Parent: caller.ContentHash}, nil
+}
+
+// ErrParentLink is S-15 rule 3's refusal: the capability a mint recorded as
+// its `parent` is no longer valid or has been revoked. It wraps the sentinel
+// the wire mapping reads (ErrCapabilityRevoked, ErrCapabilityExpired,
+// ErrCapabilityNotYetValid).
+type ErrParentLink struct {
+	Err    error
+	Parent hash.Hash
+}
+
+func (e *ErrParentLink) Error() string {
+	return fmt.Sprintf("parent %s: %v", e.Parent, e.Err)
+}
+
+func (e *ErrParentLink) Unwrap() error { return e.Err }
+
+// CheckParentLink is S-15 rule 3's reader: the `parent` a mint at a caller's
+// request recorded is checked for validity (S-8) and revocation (S-7), from
+// durable state only. It is not a §5.5 chain link — the minted thing's granter
+// is this peer and the parent's grantee is the caller — so no linkage is
+// checked across it. An unresolvable parent is revoked, as is_revoked reads an
+// unresolvable link.
+func CheckParentLink(parent hash.Hash, cs store.ContentStore, li store.LocationIndex) error {
+	ent, ok := cs.Get(parent)
+	if !ok {
+		return &ErrParentLink{Err: fmt.Errorf("%w: parent does not resolve", ecerrors.ErrCapabilityRevoked), Parent: parent}
+	}
+	pd, err := types.CapabilityTokenDataFromEntity(ent)
+	if err != nil {
+		return &ErrParentLink{Err: fmt.Errorf("%w: parent does not decode (%v)", ecerrors.ErrCapabilityRevoked, err), Parent: parent}
+	}
+	switch CapabilityValidNow(pd) {
+	case NotYetValid:
+		return &ErrParentLink{Err: ecerrors.ErrCapabilityNotYetValid, Parent: parent}
+	case PastEnd:
+		return &ErrParentLink{Err: ecerrors.ErrCapabilityExpired, Parent: parent}
+	}
+	if IsRevoked(ent, RevocationContext{ContentStore: cs, LocationIndex: li}) {
+		return &ErrParentLink{Err: ecerrors.ErrCapabilityRevoked, Parent: parent}
+	}
+	return nil
+}
+
+// ParentLinkWireCode maps a CheckParentLink failure to its wire code (K-38).
+func ParentLinkWireCode(err error) string {
+	switch {
+	case errors.Is(err, ecerrors.ErrCapabilityExpired):
+		return "capability_expired"
+	case errors.Is(err, ecerrors.ErrCapabilityNotYetValid):
+		return "capability_not_yet_valid"
+	default:
+		return "capability_revoked"
+	}
+}
+
+// PersistCallerChain makes S-15 rule 3's reader answerable after the request
+// that minted (S-10): the caller's presented capability and every ancestor
+// link, resolved through the request's view, are stored durably. A link the
+// view cannot resolve is an error — the mint would record a parent its reader
+// reads as revoked.
+func PersistCallerChain(caller entity.Entity, view, durable store.ContentStore) error {
+	current := caller
+	seen := map[hash.Hash]bool{}
+	for !seen[current.ContentHash] {
+		seen[current.ContentHash] = true
+		if _, err := durable.Put(current); err != nil {
+			return fmt.Errorf("persist link %s: %w", current.ContentHash, err)
+		}
+		cd, err := types.CapabilityTokenDataFromEntity(current)
+		if err != nil {
+			return fmt.Errorf("link %s does not decode: %w", current.ContentHash, err)
+		}
+		if cd.Parent == nil {
+			return nil
+		}
+		next, ok := view.Get(*cd.Parent)
+		if !ok {
+			return fmt.Errorf("link %s does not resolve through the request's view", *cd.Parent)
+		}
+		current = next
+	}
+	return nil
+}
+
+// PolicyEntryLive is S-15's reader for a policy entry (rev 14, `configure`
+// bullet): an entry whose expires_at has passed (S-8, on this peer's clock and
+// skew) or whose parent link fails (rule 3) is read as no entry. An entry the
+// peer wrote itself carries neither field and is always live.
+//
+// "No entry" falls through to the next form and then to `default`, as landed
+// CAP-3 reads absence. keystone F98 asks arch to make a failed entry match and
+// grant nothing instead (a restricting entry that lapses widens); held as the
+// text says until arch rules.
+func PolicyEntryLive(e types.CapabilityPolicyEntryData, cs store.ContentStore, li store.LocationIndex) bool {
+	if e.ExpiresAt != nil && ValidityAt(0, e.ExpiresAt, FreshnessNow(), Skew()) != Valid {
+		return false
+	}
+	if e.Parent != nil && CheckParentLink(*e.Parent, cs, li) != nil {
+		return false
+	}
+	return true
+}
+
+// ClampToEntry lowers a mint's expires_at to the policy entry's (rev 14
+// S-15: a token minted under an entry expires no later than it).
+func ClampToEntry(exp *uint64, e types.CapabilityPolicyEntryData) *uint64 {
+	if e.ExpiresAt == nil {
+		return exp
+	}
+	if exp == nil || *e.ExpiresAt < *exp {
+		v := *e.ExpiresAt
+		return &v
+	}
+	return exp
+}

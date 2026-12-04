@@ -41,8 +41,8 @@ func runConnectivity(ctx context.Context, client *PeerClient) ([]CheckResult, bo
 
 	connectChecks := client.PerformHandshake(ctx)
 	results = append(results, connectChecks...)
-	// Core rev 7 R-3: the conformance surface needs a capability the operator
-	// chose. Not a check — the seam rows report what this found.
+	// The harness's own policy entry (conformance handlers + its grants). Not a
+	// check.
 	handshakeOK := true
 	for _, c := range connectChecks {
 		if c.Severity == Fail {
@@ -50,7 +50,7 @@ func runConnectivity(ctx context.Context, client *PeerClient) ([]CheckResult, bo
 		}
 	}
 	if handshakeOK {
-		client.SeamAuthority = client.AcquireSeamAuthority(ctx)
+		client.HarnessEntry = client.AcquireHarnessEntry(ctx)
 	}
 
 	// SPEC-FINDING F12: negative proof-of-possession probes (nonce-echo +

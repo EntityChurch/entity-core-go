@@ -89,12 +89,9 @@ func CreateAuthenticatedExecute(
 		Params:     cbor.RawMessage(paramsRaw),
 		Author:     identityEntity.ContentHash,
 		Capability: capEntity.ContentHash,
-		// Core post-0.8.3.25 S-5: the request names its receiver and when it
-		// was issued (F); with no expires_at its deadline is issued_at +
-		// W_DEFAULT. A peer that does not enforce S-5 ignores both (unknown
-		// fields are MUST-ignore).
+		// Core post-0.8.3.25 S-5: the request names its receiver. A peer that
+		// does not enforce S-5 ignores it (unknown fields are MUST-ignore).
 		Audience: requestAudience(uri),
-		IssuedAt: capability.FreshnessNow(),
 	}
 
 	// Include optional fields from AsyncDelivery.

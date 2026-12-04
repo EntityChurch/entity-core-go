@@ -31,8 +31,8 @@ const (
 	keyLen  = chacha20poly1305.KeySize
 	tagLen  = chacha20poly1305.Overhead // 16
 
-	// maxNonce is reserved by Noise (§5.1) for Rekey(); a cipher state never
-	// encrypts a message under it.
+	// maxNonce is reserved by Noise (§5.1); a cipher state never encrypts a
+	// message under it.
 	maxNonce = math.MaxUint64
 )
 
@@ -41,13 +41,13 @@ var (
 	// handshake; on a transport message it ends the session.
 	ErrDecrypt = errors.New("session: decryption failed")
 	// ErrNonceExhausted is a cipher state whose next nonce is 2^64 − 1. A peer
-	// closes the session before that (§4.0 Rekey and replacement).
+	// closes the session before that (§4.0).
 	ErrNonceExhausted = errors.New("session: nonce exhausted")
 )
 
 // CipherState is Noise §5.1's CipherState for ChaChaPoly: a key and an
 // implicit 64-bit nonce, the count of messages encrypted (or decrypted) under
-// this state, from zero. The nonce continues across Rekey().
+// this state, from zero.
 type CipherState struct {
 	k    [keyLen]byte
 	hasK bool
@@ -123,15 +123,6 @@ func (c *CipherState) DecryptWithAd(ad, ciphertext []byte) ([]byte, error) {
 	}
 	c.n++
 	return pt, nil
-}
-
-// Rekey is Noise §11.3's REKEY(k): the first 32 bytes of ENCRYPT(k, 2^64 − 1,
-// zerolen, 32 zero bytes). The nonce is unchanged — it continues across a
-// rekey, as §4.0 requires.
-func (c *CipherState) Rekey() {
-	var zeros [keyLen]byte
-	out := aeadSeal(&c.k, maxNonce, nil, zeros[:])
-	copy(c.k[:], out[:keyLen])
 }
 
 // symmetricState is Noise §5.2's SymmetricState over SHA-256.

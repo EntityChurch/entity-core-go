@@ -51,14 +51,15 @@ func sessionProof(kp crypto.Keypair, identity entity.Entity, role string, bindin
 // SessionHelloEnvelope is the responder's first frame on a session: its
 // hello as the root, and in `included` its system/peer, its session-proof
 // (role "responder") and the signature over it. Not an EXECUTE; no response.
-func (h *ConnectHandler) SessionHelloEnvelope(binding []byte, freshness *types.FreshnessData) (entity.Envelope, error) {
+func (h *ConnectHandler) SessionHelloEnvelope(binding []byte) (entity.Envelope, error) {
+	skew := capability.Skew()
 	hello, err := types.SessionHelloData{
 		PeerID:      string(h.localPeerID),
 		Protocols:   h.protocols,
 		Timestamp:   uint64(time.Now().UnixMilli()),
 		HashFormats: h.advertisedHashFormats,
 		KeyTypes:    h.advertisedKeyTypes,
-		Freshness:   freshness,
+		SkewMs:      &skew,
 	}.ToEntity()
 	if err != nil {
 		return entity.Envelope{}, err
@@ -122,11 +123,11 @@ func proofSignedBy(included map[hash.Hash]entity.Entity, proof hash.Hash, signer
 // (§4.7 as amended by S-2), in the pinned order: the root is a hello; the
 // proof's peer_id is the dialed peer (dialed == "" is a discovery dial — the
 // caller then decides whether to trust the identity before sending anything);
-// the included system/peer derives to that peer_id; its key is not revoked;
+// the included system/peer derives to that peer_id;
 // its key_type is one this peer verifies; the proof's role is "responder" and
 // its binding is our h; the signature's signer is that system/peer and it
 // verifies; and the hello's peer_id equals the proof's and is canonical.
-func VerifySessionHello(env entity.Envelope, dialed crypto.PeerID, binding []byte, revoked func(hash.Hash) bool) (SessionHello, error) {
+func VerifySessionHello(env entity.Envelope, dialed crypto.PeerID, binding []byte) (SessionHello, error) {
 	fail := func(f string, a ...any) (SessionHello, error) {
 		return SessionHello{}, fmt.Errorf("%w: "+f, append([]any{ErrSessionHello}, a...)...)
 	}
@@ -166,9 +167,6 @@ func VerifySessionHello(env entity.Envelope, dialed crypto.PeerID, binding []byt
 	if !found {
 		return fail("no included system/peer derives to the proof's peer_id")
 	}
-	if revoked != nil && revoked(peerEnt.ContentHash) {
-		return fail("the responder's key is revoked (S-9)")
-	}
 	kt, ok := peerData.KeyTypeByte()
 	if !ok || (kt != crypto.KeyTypeEd25519 && kt != crypto.KeyTypeEd448) {
 		return fail("the responder's key_type %q is not one this peer verifies", peerData.KeyType)
@@ -195,8 +193,8 @@ func sessionHelloData(e entity.Entity) (types.SessionHelloData, error) {
 	return d, err
 }
 
-// NewRequestID is 128 random bits, hex (S-5: a request_id on every EXECUTE
-// is unique per author across all sessions).
+// NewRequestID is a fresh request_id: random, so it never collides with
+// another outstanding on the connection (§6.11 (b) correlation).
 func NewRequestID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
@@ -325,11 +323,6 @@ func (h *ConnectHandler) handleSessionAuthenticate(req *handler.Request, cs *Con
 	if !claimed.VerifyPublicKey(ad.PublicKey) {
 		return handler.NewErrorResponse(401, "identity_mismatch", "public key does not match peer_id")
 	}
-	// Step 4 — revocation.
-	if capability.KeyRevoked(req.Context.Store, req.Context.LocationIndex, req.Context.PeerRevocations, identity.ContentHash, nil) {
-		return handler.NewErrorResponse(401, "peer_revoked",
-			"this key is revoked (its own signed revocation) or denied by this peer (S-9)")
-	}
 	cs.ActiveHashFormat = activeAlg
 	if req.Context.Store != nil {
 		_, _ = req.Context.Store.Put(identity)
@@ -355,13 +348,10 @@ func (h *ConnectHandler) handleSessionAuthenticate(req *handler.Request, cs *Con
 // the session's identity under its current policy.
 func (h *ConnectHandler) handleRenew(req *handler.Request, cs *ConnectionState) (*handler.Response, error) {
 	if cs == nil || !cs.Completed || cs.RemoteIdentityHash.IsZero() {
-		return handler.NewErrorResponse(409, "connection_sequence_error", "renew needs an established session (S-6)")
+		return nil, fmt.Errorf("renew before establishment: nothing is answered (S-2)")
 	}
 	if h.renewAdmit != nil && !h.renewAdmit(cs.ObservedAddress) {
 		return handler.NewErrorResponse(429, "rate_limited", "renew counts against the handshake rate (§4.10(h), S-6)")
-	}
-	if capability.KeyRevoked(req.Context.Store, req.Context.LocationIndex, req.Context.PeerRevocations, cs.RemoteIdentityHash, nil) {
-		return handler.NewErrorResponse(401, "peer_revoked", "this key is revoked or denied by this peer (S-9)")
 	}
 	var pub []byte
 	if req.Context.Store != nil {

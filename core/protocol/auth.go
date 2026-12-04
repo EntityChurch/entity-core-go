@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"errors"
 	"fmt"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
@@ -93,8 +92,7 @@ func (d *Dispatcher) resolveAuthoredGrant(env entity.Envelope, execData types.Ex
 // authenticateRequest is verify_request's authentication half (steps 0–3):
 // the included-map key binding, the author's identity, the signature found by
 // target-matching, signer == author, and the signature over the EXECUTE's
-// content hash under the author's key_type. Shared by the ordinary path and
-// §6.2's case-(b) revoke, which differ only in what the capability step checks.
+// content hash under the author's key_type.
 func authenticateRequest(env entity.Envelope) (types.ExecuteData, error) {
 	// 0. Bind every included map key to the entity it addresses BEFORE any
 	// authority lookup. Author identity (step 1), signature signer, capability,
@@ -272,39 +270,4 @@ func verifyRequestWithBinding(env entity.Envelope, localPeerID crypto.PeerID, lo
 		return nil
 	}
 	return checker.CheckGranteeBinding(capData.Grantee, env)
-}
-
-// VerifyRevokeByGranter is verify_request for §6.2's case-(b) revoke (core rev
-// 5 S-7). The EXECUTE's `capability` is the TARGET — the link being revoked —
-// and the chain step checks a different predicate for it: the target's chain
-// verifies to this peer by signature and root (VerifyChainForRevoke: exactly
-// signatures, linkage and root), and the request's author is a granter of a
-// link at or above the target. A multi-granter constituent's revoke of the
-// root is a withdrawal of its own signature, checked by VerifyWithdrawal. The
-// target's expiry and revocation are NOT checked. Authentication is the
-// ordinary path's. A failure here is not final: the caller decides the
-// request as case (a) when this predicate does not hold.
-func VerifyRevokeByGranter(env entity.Envelope, local capability.WithdrawalLocal) error {
-	localPeerID := local.PeerID
-	execData, err := authenticateRequest(env)
-	if err != nil {
-		return err
-	}
-	target, ok := env.FindIncluded(execData.Capability)
-	if !ok {
-		return fmt.Errorf("%w: case-(b) revoke: target capability not in included", ecerrors.ErrCapabilityDenied)
-	}
-	if capability.IsConstituentWithdrawal(target, execData.Author, env.Included) {
-		return capability.VerifyWithdrawal(target, execData.Author, env.Included, local)
-	}
-	if err := capability.VerifyChainForRevoke(target, env.Included, localPeerID); err != nil {
-		if errors.Is(err, ecerrors.ErrChainTooDeep) {
-			return err
-		}
-		return fmt.Errorf("%w: case-(b) revoke: target chain does not verify here: %v", ecerrors.ErrCapabilityDenied, err)
-	}
-	if !capability.AuthorGrantedAtOrAbove(target, execData.Author, env.Included) {
-		return fmt.Errorf("%w: case-(b) revoke: author granted no link at or above the target", ecerrors.ErrCapabilityDenied)
-	}
-	return nil
 }

@@ -408,14 +408,15 @@ func TestIsAttenuatedExpiration(t *testing.T) {
 		t.Fatal("child should not expire after parent")
 	}
 
-	// Child has no expiration when parent does: bad.
+	// Child has no expiration when parent does: refused (landed §5.6; core
+	// post-0.8.3.25 rev 14 S-8 withdrew rev 13's acceptance).
 	noExpiry := types.CapabilityTokenData{
 		Grants: []types.GrantEntry{
 			{Handlers: types.CapabilityScope{Include: []string{"*"}}, Resources: types.CapabilityScope{Include: []string{"*"}}, Operations: types.CapabilityScope{Include: []string{"get"}}},
 		},
 	}
 	if IsAttenuated(noExpiry, parent, pid, pid, pid) {
-		t.Fatal("child without expiry when parent has one should fail")
+		t.Fatal("a child without expiry under a parent with one is refused (landed §5.6, rev 14 S-8)")
 	}
 }
 

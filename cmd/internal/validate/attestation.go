@@ -65,6 +65,17 @@ func runAttestation(ctx context.Context, client *PeerClient) []CheckResult {
 		})
 	}
 
+	// Core post-0.8.3.25 S-10 (K-34), the half that needs a handler which
+	// looks a carried signature up: moved here from the core security
+	// category (rev 13: a core row drives only core text).
+	r.Declare("carried_signature_visible_to_handler_bound_nowhere", "V7 §3.5/§6.5 as amended by core post-0.8.3.25 rev 9 S-10 (K-34) — a signature a floor identity carries in included is visible to attestation:verify in that request, and none is bound afterwards")
+	r.Run("carried_signature_visible_to_handler_bound_nowhere", func() CheckOutcome {
+		if out, ok := r.Require("handler_op_verify"); !ok {
+			return out
+		}
+		return probeCarriedSignatureVisibleToHandler(ctx, client)
+	})
+
 	// --- Type registration ---
 
 	for _, ty := range attestationTypes {

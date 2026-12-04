@@ -61,6 +61,16 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 				OutputType: types.TypeTypeReconcileResult,
 			},
 		},
+		// Core post-0.8.3.25 rev 14 S-15: no default self-grant. `validate`
+		// runs each constraint by dispatching `validate` at the constraint's
+		// type path (validate.go dispatchConstraint), with no resource. A
+		// constraint's handler is whatever the type names, so the handlers
+		// axis is open and the operation is not.
+		InternalScope: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"*"}},
+			Operations: types.CapabilityScope{Include: []string{"validate"}},
+			Resources:  types.CapabilityScope{Include: []string{}},
+		}},
 	}
 }
 

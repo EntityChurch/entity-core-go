@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"strings"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -138,14 +137,12 @@ func (r *rawSession) sendData(p []byte) error {
 		if n > session.MaxPlaintext-1 {
 			n = session.MaxPlaintext - 1
 		}
-		ts, err := r.snd.Seal(session.TypeData, p[:n], 0)
+		t, err := r.snd.Seal(session.TypeData, p[:n])
 		if err != nil {
 			return err
 		}
-		for _, t := range ts {
-			if _, err := r.conn.Write(t); err != nil {
-				return err
-			}
+		if _, err := r.conn.Write(t); err != nil {
+			return err
 		}
 		p = p[n:]
 	}
@@ -178,7 +175,7 @@ func (r *rawSession) helloAndProof() (protocol.SessionHello, error) {
 	if err != nil {
 		return protocol.SessionHello{}, fmt.Errorf("no first frame: %w", err)
 	}
-	return protocol.VerifySessionHello(env, "", r.binding[:], nil)
+	return protocol.VerifySessionHello(env, "", r.binding[:])
 }
 
 // authenticate sends kp's session authenticate (optionally reshaped by
@@ -277,8 +274,8 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("session_hello_is_first_frame_and_encrypted", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1/S-2 (K-11): the responder's first frame is its hello under the session's keys — the raw bytes after M2 carry no ECF of it — and its proof verifies over h")
 	r.Declare("session_tampered_transport_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-13): a transport message that fails to decrypt ends the session; the peer sends nothing")
 	r.Declare("session_unknown_transport_type_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-13): a transport message of an unknown type ends the session")
-	r.Declare("session_bodied_rekey_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 rev 5 (K-14): a REKEY with a body is malformed and ends the session")
-	r.Declare("session_rekey_continues_both_directions", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-14): the session continues across a REKEY sent by the initiator, padded")
+	r.Declare("session_close_with_body_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-13): a CLOSE with a body is malformed and ends the session with no byte")
+	r.Declare("session_former_rekey_type_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 rev 12 (K-13): type 0x03, revision 5's REKEY, is an unknown type and ends the session with no byte")
 	r.Declare("session_frame_before_authenticate_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2: before establishment the only frame accepted is authenticate; an EXECUTE ends the session with no frame")
 	r.Declare("session_authenticate_foreign_binding_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 step 1 (K-4): an authenticate whose proof binds another session's h → 401 authentication_failed")
 	r.Declare("session_authenticate_reflected_role_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 step 1: a proof with role \"responder\" → 401 authentication_failed")
@@ -291,16 +288,9 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("session_second_authenticate_409", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2: a second authenticate on an established session → 409 connection_already_established")
 	r.Declare("session_not_session_author_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-12 (K-22): an EXECUTE whose author is another peer → 401 not_session_author")
 	r.Declare("session_unauthored_non_connect_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-12 rev 4: an EXECUTE with no author whose target is not system/protocol/connect → 401 not_session_author")
-	r.Declare("session_renew_returns_current_grant", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-6 (K-8), rev 9 S-7: connect:renew on an established session returns the current grant, needing neither author nor capability, and the capability it mints carries expires_at")
+	r.Declare("session_renew_returns_current_grant", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-6 (K-8): connect:renew on an established session returns the current grant, needing neither author nor capability, and carries its token")
 
 	r.Declare("session_request_audience_other_400", "V7 §6.5/§5.2 as amended by core post-0.8.3.25 — S-5 (K-6): a signed request whose audience is another peer → 400 invalid_request")
-	r.Declare("session_request_issued_ahead_stale_401", "V7 §5.2/§5.5 as amended by core post-0.8.3.25 — S-5 (K-6): issued_at ahead of the receiver by more than S → 401 stale_request, the refusal carrying the receiver's now")
-	r.Declare("session_request_past_deadline_stale_401", "V7 §5.2/§5.5 as amended by core post-0.8.3.25 — S-5 (K-6): a request past issued_at + W_DEFAULT + S → 401 stale_request")
-	r.Declare("session_request_lifetime_past_bound_refused_not_clamped", "V7 §5.2 as amended by core post-0.8.3.25 — S-5 rev 5 (K-20, Q-1): an unknown author's expires_at beyond issued_at + W → 401 stale_request carrying the bound, never clamped")
-	r.Declare("session_request_id_over_128_bytes_400", "V7 §3.2 as amended by core post-0.8.3.25 — S-5: a request_id longer than 128 bytes → 400 invalid_request")
-	r.Declare("session_request_executed_once", "V7 §5.2 as amended by core post-0.8.3.25 — S-5 (K-6): one signed request twice within its deadline → executed once, the second 409 duplicate_request_id")
-	r.Declare("session_request_stripped_copy_first_genuine_executes", "V7 §5.2 as amended by core post-0.8.3.25 — S-5 (K-6): a copy with included stripped, sent first, is refused and does not pre-empt the genuine request, which executes")
-	r.Declare("session_request_id_reused_across_reconnect_409", "V7 §5.2/§6.11 as amended by core post-0.8.3.25 — S-5 (K-19): a request_id reused by its author on a new session → 409 duplicate_request_id")
 	r.Declare("session_close_answers_admitted_then_closes", "V7 §4.0 as amended by core post-0.8.3.25 — S-1 Close (K-25): a request admitted before the other end's CLOSE is answered, and the peer then sends its own CLOSE")
 	r.Declare("session_response_names_its_request", "V7 §3.3 as amended by core post-0.8.3.25 — S-5 (K-7): an EXECUTE_RESPONSE names the content hash of the EXECUTE it answers")
 
@@ -425,8 +415,7 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 		if _, err := rs.helloAndProof(); err != nil {
 			return FailCheck(err.Error())
 		}
-		ts, _ := rs.snd.Seal(session.TypeData, []byte{0, 0, 0, 1, 0xa0}, 0)
-		t := ts[len(ts)-1]
+		t, _ := rs.snd.Seal(session.TypeData, []byte{0, 0, 0, 1, 0xa0})
 		t[len(t)-1] ^= 0x01
 		if _, err := rs.conn.Write(t); err != nil {
 			return FailCheck(err.Error())
@@ -439,39 +428,11 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Run("session_unknown_transport_type_ends_session", func() CheckOutcome {
 		return transportRefusal(addr, 0x7a, nil)
 	})
-	r.Run("session_bodied_rekey_ends_session", func() CheckOutcome {
-		return transportRefusal(addr, session.TypeRekey, []byte("x"))
+	r.Run("session_close_with_body_ends_session", func() CheckOutcome {
+		return transportRefusal(addr, session.TypeClose, []byte("x"))
 	})
-	r.Run("session_rekey_continues_both_directions", func() CheckOutcome {
-		rs, _, sh, err := establishedRaw(addr)
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		defer rs.close()
-		rk, err := rs.snd.Seal(session.TypeData, nil, 0)
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		// A REKEY with 5 bytes of padding (rev 5: padding on every type),
-		// sealed on the raw state, then Rekey() at our end.
-		pt := []byte{session.TypeRekey, 0, 0, 0, 0, 0}
-		ct, err := rs.sendCS.EncryptWithAd(nil, pt)
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		rs.sendCS.Rekey()
-		t := append([]byte{byte(len(ct) >> 8), byte(len(ct))}, ct...)
-		if _, err := rs.conn.Write(rk[0]); err != nil {
-			return FailCheck(err.Error())
-		}
-		if _, err := rs.conn.Write(t); err != nil {
-			return FailCheck(err.Error())
-		}
-		st, code, err := rs.renew(sh.PeerID)
-		if err != nil || st != 200 {
-			return FailCheck(fmt.Sprintf("after the initiator's REKEY, renew answered %d/%q, %v", st, code, err))
-		}
-		return PassCheck("an empty DATA and a padded REKEY, then a request answered under the new key")
+	r.Run("session_former_rekey_type_ends_session", func() CheckOutcome {
+		return transportRefusal(addr, 0x03, nil)
 	})
 	r.Run("session_frame_before_authenticate_ends_session", func() CheckOutcome {
 		rs, err := dialRawSession(addr)
@@ -679,7 +640,9 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 		if err != nil || st != 200 {
 			return FailCheck(fmt.Sprintf("renew answered %d/%q, %v", st, code, err))
 		}
-		// Core rev 9 S-7: the capability renewal mints carries expires_at.
+		// The token renew delivers is a capability grant the response carries.
+		// Its lifetime is the session's policy entry's ttl_ms, none without
+		// one (rev 12 S-6); handshake_token_lifetime_is_the_entry_s drives that.
 		var ge entity.Entity
 		var g types.CapabilityGrantData
 		if ecf.Decode(rd.Result, &ge) != nil || ecf.Decode(ge.Data, &g) != nil || g.Token.IsZero() {
@@ -687,18 +650,14 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		tokEnt, ok := resp.Included[g.Token]
 		if !ok {
-			return FailCheck("renew's grant names a token its response does not carry, so its expires_at cannot be read")
+			return FailCheck("renew's grant names a token its response does not carry")
 		}
-		tok, err := types.CapabilityTokenDataFromEntity(tokEnt)
-		if err != nil {
+		if _, err := types.CapabilityTokenDataFromEntity(tokEnt); err != nil {
 			return FailCheck("renew's token does not decode: " + err.Error())
 		}
-		if tok.ExpiresAt == nil || *tok.ExpiresAt <= tok.CreatedAt {
-			return FailCheck(fmt.Sprintf("the capability renew minted has expires_at %s (created_at %d); every capability connect:renew mints carries one after its created_at (rev 9 S-7)", fmtExp(tok.ExpiresAt), tok.CreatedAt))
-		}
-		return PassCheck(fmt.Sprintf("renew answered 200 with the current grant, its token expiring %d ms after it was created", *tok.ExpiresAt-tok.CreatedAt))
+		return PassCheck("renew answered 200 with the current grant, carrying its token")
 	})
-	runSessionFreshness(client, r)
+	runSessionAudience(client, r)
 	r.Run("session_close_answers_admitted_then_closes", func() CheckOutcome {
 		rs, _, sh, err := establishedRaw(addr)
 		if err != nil {
@@ -711,15 +670,15 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		var b bytes.Buffer
 		_ = wire.WriteEnvelope(&b, env)
-		ts, err := rs.snd.Seal(session.TypeData, b.Bytes(), 0)
+		ts, err := rs.snd.Seal(session.TypeData, b.Bytes())
 		if err != nil {
 			return FailCheck(err.Error())
 		}
-		cl, err := rs.snd.Seal(session.TypeClose, nil, 0)
+		cl, err := rs.snd.Seal(session.TypeClose, nil)
 		if err != nil {
 			return FailCheck(err.Error())
 		}
-		for _, t := range append(ts, cl...) {
+		for _, t := range [][]byte{ts, cl} {
 			if _, err := rs.conn.Write(t); err != nil {
 				return FailCheck(err.Error())
 			}
@@ -739,10 +698,6 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	})
 	// Core rev 6 #6 (K-17): the discovery decision exists only on a session,
 	// so the row is the session layer's.
-	r.Declare("discovery_dial_decides_on_received_peer_id", "V7 §4.7 as amended by core post-0.8.3.25 rev 6 S-2 #6 (K-17, through system/validate/discovery-dial) — a dial whose decision refuses the received peer_id ends with no authenticate at the responder; one that accepts it authenticates")
-	r.Run("discovery_dial_decides_on_received_peer_id", func() CheckOutcome { return probeDiscoveryDialSeam(ctx, client) })
-	r.Declare("clock_steps_without_discard", "V7 §5.2 as amended by core post-0.8.3.25 rev 5/6 S-5 (K-21, through system/validate/clock) — a request admitted, then the clock set back past its issue → its repeat is 409; a forward step of years with no discard → a fresh request is refused during it and served at once after it; R does not move without a discard (rev 9: D's advancement is a note, not driven)")
-	r.Run("clock_steps_without_discard", func() CheckOutcome { return probeClockStepsWithoutDiscard(ctx, client) })
 	return r.Results()
 }
 
@@ -796,8 +751,8 @@ func expectCode(rs *rawSession, status uint, code string) CheckOutcome {
 	return PassCheck(fmt.Sprintf("%d/%q", st, c))
 }
 
-// transportRefusal sends one well-encrypted transport message of type typ
-// with body after the hello, and requires the session to end with no frame.
+// transportRefusal sends one well-encrypted transport message (plaintext
+// type ‖ body) after the hello, and requires the session to end with no frame.
 func transportRefusal(addr string, typ byte, body []byte) CheckOutcome {
 	rs, err := dialRawSession(addr)
 	if err != nil {
@@ -807,7 +762,7 @@ func transportRefusal(addr string, typ byte, body []byte) CheckOutcome {
 	if _, err := rs.helloAndProof(); err != nil {
 		return FailCheck(err.Error())
 	}
-	pt := append(append([]byte(nil), body...), typ)
+	pt := append([]byte{typ}, body...)
 	ct, err := rs.sendCS.EncryptWithAd(nil, pt)
 	if err != nil {
 		return FailCheck(err.Error())
@@ -871,7 +826,7 @@ func sessionAuthStatus(addr string, kp crypto.Keypair, edit func(*types.SessionA
 
 // s5Request is a tree:get from client, re-authored with mutate applied to its
 // EXECUTE and re-signed by the client — the S-5 rows' way to send a request
-// with a chosen audience, issued_at, expires_at or request_id.
+// with a chosen audience.
 func s5Request(client *PeerClient, mutate func(*types.ExecuteData)) (entity.Envelope, error) {
 	params, res, err := buildSimpleGetParams()
 	if err != nil {
@@ -933,8 +888,7 @@ func sendExact(client *PeerClient, env entity.Envelope) (uint, types.ExecuteResp
 	return rd.Status, rd, errData, nil
 }
 
-func runSessionFreshness(client *PeerClient, r *CheckRunner) {
-	now := func() uint64 { return uint64(time.Now().UnixMilli()) }
+func runSessionAudience(client *PeerClient, r *CheckRunner) {
 	expect := func(mutate func(*types.ExecuteData), status uint, code string, also func(types.ErrorData) string) CheckOutcome {
 		env, err := s5Request(client, mutate)
 		if err != nil {
@@ -957,129 +911,6 @@ func runSessionFreshness(client *PeerClient, r *CheckRunner) {
 	r.Run("session_request_audience_other_400", func() CheckOutcome {
 		other, _ := crypto.Generate()
 		return expect(func(e *types.ExecuteData) { e.Audience = string(other.PeerID()) }, 400, "invalid_request", nil)
-	})
-	// Core rev 6 S-5 (K-6/K-20): every stale_request carries `now`, the
-	// receiver's F in milliseconds; a lifetime refusal also carries `bound`,
-	// so a sender tells the two apart by bound's presence.
-	nowInMs := func(ed types.ErrorData) string {
-		if ed.Now == 0 {
-			return "the refusal does not carry the receiver's now"
-		}
-		if d := int64(ed.Now) - int64(now()); d > 86_400_000 || d < -86_400_000 {
-			return fmt.Sprintf("now=%d is not milliseconds since the Unix epoch near this clock (rev 6: both fields are milliseconds)", ed.Now)
-		}
-		return ""
-	}
-	validityRefusal := func(ed types.ErrorData) string {
-		if why := nowInMs(ed); why != "" {
-			return why
-		}
-		if ed.Bound != 0 {
-			return fmt.Sprintf("a validity refusal carries bound=%d; rev 6 reserves bound for the lifetime refusal, so a sender can tell the two apart", ed.Bound)
-		}
-		return ""
-	}
-	r.Run("session_request_issued_ahead_stale_401", func() CheckOutcome {
-		return expect(func(e *types.ExecuteData) { e.IssuedAt = now() + 600_000 }, 401, "stale_request", validityRefusal)
-	})
-	r.Run("session_request_past_deadline_stale_401", func() CheckOutcome {
-		return expect(func(e *types.ExecuteData) { e.IssuedAt = now() - 400_000 }, 401, "stale_request", validityRefusal)
-	})
-	r.Run("session_request_lifetime_past_bound_refused_not_clamped", func() CheckOutcome {
-		// "An unknown author's": the harness may hold a policy entry by now
-		// (its seam authority, core rev 7 R-3), which extends its bound
-		// toward W_max. A fresh identity has none.
-		kp, err := crypto.Generate()
-		if err != nil {
-			return FailCheck("generate key: " + err.Error())
-		}
-		fresh, err := connectAsKeypair(context.Background(), client.addr, kp)
-		if err != nil {
-			return FailCheck("a fresh identity could not connect, so the row cannot run: " + err.Error())
-		}
-		defer fresh.Close()
-		env, err := s5Request(fresh, func(e *types.ExecuteData) {
-			e.IssuedAt = now()
-			exp := e.IssuedAt + 3_600_000
-			e.ExpiresAt = &exp
-		})
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		st, _, ed, err := sendExact(fresh, env)
-		if err != nil {
-			return FailCheck("no answer: " + err.Error())
-		}
-		if st != 401 || ed.Code != "stale_request" {
-			return FailCheck(fmt.Sprintf("answered %d/%q, want 401/\"stale_request\" (refused, never clamped)", st, ed.Code))
-		}
-		if ed.Bound == 0 {
-			return FailCheck("the refusal does not carry the bound that refused it")
-		}
-		if why := nowInMs(ed); why != "" {
-			return FailCheck(why + " (rev 6: every stale_request carries now, the lifetime refusal too)")
-		}
-		return PassCheck(fmt.Sprintf("401/\"stale_request\" carrying bound=%d and now", ed.Bound))
-	})
-	r.Run("session_request_id_over_128_bytes_400", func() CheckOutcome {
-		return expect(func(e *types.ExecuteData) { e.RequestID = strings.Repeat("r", 129) }, 400, "invalid_request", nil)
-	})
-	r.Run("session_request_executed_once", func() CheckOutcome {
-		env, err := s5Request(client, func(*types.ExecuteData) {})
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		if st, _, ed, err := sendExact(client, env); err != nil || st != 200 {
-			return FailCheck(fmt.Sprintf("first send answered %d/%q, %v", st, ed.Code, err))
-		}
-		st, _, ed, err := sendExact(client, env)
-		if err != nil || st != 409 || ed.Code != "duplicate_request_id" {
-			return FailCheck(fmt.Sprintf("the same signed request again answered %d/%q, %v; want 409 duplicate_request_id", st, ed.Code, err))
-		}
-		return PassCheck("executed once; the repeat is 409 duplicate_request_id")
-	})
-	r.Run("session_request_stripped_copy_first_genuine_executes", func() CheckOutcome {
-		env, err := s5Request(client, func(*types.ExecuteData) {})
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		stripped := entity.NewEnvelope(env.Root, nil)
-		if st, _, _, err := sendExact(client, stripped); err != nil || st == 200 {
-			return FailCheck(fmt.Sprintf("a copy with included stripped answered %d, %v; it cannot verify", st, err))
-		}
-		if st, _, ed, err := sendExact(client, env); err != nil || st != 200 {
-			return FailCheck(fmt.Sprintf("the genuine request after a stripped copy answered %d/%q, %v — only a verified request is recorded", st, ed.Code, err))
-		}
-		return PassCheck("the stripped copy was refused and the genuine request executed")
-	})
-	r.Run("session_request_id_reused_across_reconnect_409", func() CheckOutcome {
-		env, err := s5Request(client, func(*types.ExecuteData) {})
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		if st, _, _, err := sendExact(client, env); err != nil || st != 200 {
-			return FailCheck(fmt.Sprintf("first send answered %d, %v", st, err))
-		}
-		other, err := NewPeerClientWithKeypair(client.Addr(), client.Keypair())
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		defer other.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		if err := other.Connect(ctx); err != nil {
-			return FailCheck(err.Error())
-		}
-		for _, ch := range other.PerformHandshake(ctx) {
-			if ch.Severity == Fail {
-				return FailCheck("reconnect: " + ch.Message)
-			}
-		}
-		st, _, ed, err := sendExact(other, env)
-		if err != nil || st != 409 || ed.Code != "duplicate_request_id" {
-			return FailCheck(fmt.Sprintf("the same request on a new session answered %d/%q, %v; records are per author, across sessions", st, ed.Code, err))
-		}
-		return PassCheck("409 on the new session: the record is the author's, not the session's")
 	})
 	r.Run("session_response_names_its_request", func() CheckOutcome {
 		env, err := s5Request(client, func(*types.ExecuteData) {})

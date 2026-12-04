@@ -915,6 +915,18 @@ func runQuery(ctx context.Context, client *PeerClient) []CheckResult {
 		return FailCheck(fmt.Sprintf("max_results=2 not enforced: got %d matches", len(qr.Matches)))
 	})
 
+	// Core post-0.8.3.25 S-13 (K-29), nested-field arm: it needs a handler
+	// that declares a structured constraint key, which today is query's.
+	// Moved here from the core security category (rev 13: a core row drives
+	// only core text).
+	r.Declare("restriction_nested_unknown_field_entry_skipped", "V7 §2.10/§5.6/§5.7 as amended by core post-0.8.3.25 rev 6 S-13 (K-29) — a query grant whose type_scope carries a field query does not understand is unreadable: alone → 403; beside the same grant without it → admitted")
+	r.Run("restriction_nested_unknown_field_entry_skipped", func() CheckOutcome {
+		if out, ok := r.Require("handler_manifest_present"); !ok {
+			return out
+		}
+		return probeNestedConstraintSkipped(ctx, client)
+	})
+
 	return r.Results()
 }
 

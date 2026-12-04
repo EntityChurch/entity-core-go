@@ -38,6 +38,25 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			"install":   {InputType: types.TypeComputeInstallRequest, OutputType: types.TypeComputeInstallResult},
 			"uninstall": {InputType: "primitive/any", OutputType: "system/protocol/status"},
 		},
+		// Core post-0.8.3.25 rev 14 §5: the serve bound. A reactive install
+		// reads its dependencies and writes its result path for the caller,
+		// checked as compute get/put, and reads listed entries as tree:get
+		// (engine.go). A bound confers nothing; the own grant is empty —
+		// evaluation dispatches under the caller's or the entity-native
+		// handler's capability, never this handler's. Until rev 14 the /*/*
+		// default doubled as this bound.
+		MaxScope: []types.GrantEntry{
+			{
+				Handlers:   types.CapabilityScope{Include: []string{"system/compute"}},
+				Operations: types.CapabilityScope{Include: []string{"get", "put"}},
+				Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+			},
+			{
+				Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+				Operations: types.CapabilityScope{Include: []string{"get"}},
+				Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+			},
+		},
 	}
 }
 

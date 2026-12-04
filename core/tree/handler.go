@@ -56,6 +56,18 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			"merge":    {InputType: types.TypeTreeMergeRequest, OutputType: types.TypeTreeMergeResult},
 			"extract":  {InputType: types.TypeTreeExtractRequest, OutputType: types.TypeEnvelope},
 		},
+		// Core post-0.8.3.25 rev 14 S-15 / §5: the tree's own grant is empty —
+		// it holds no authority of its own. What it serves a caller is bounded
+		// by this serve bound, intersected with the caller's token, and a bound
+		// confers nothing. Every tree operation checks a caller's path as get
+		// or put. Declaring this as InternalScope instead would re-create the
+		// whole-store grant under a declared name (keystone
+		// ROUTING-2026-10-12-b §2).
+		MaxScope: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{handlerPattern}},
+			Operations: types.CapabilityScope{Include: []string{"get", "put"}},
+			Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+		}},
 	}
 }
 
@@ -405,14 +417,6 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 	if err := store.ValidatePathChars(path); err != nil {
 		return handler.NewErrorResponse(400, "invalid_path", err.Error())
 	}
-	// Core rev 2 S-7: the revocation set is grow-only and written only by
-	// `revoke`. A put (bind or delete) under it is refused for EVERY caller,
-	// whatever its grant — HandlerContext.TreeSet/TreeRemove are the backstop.
-	if capability.IsRevocationMarkerPath(path, hctx.LocalPeerID.String()) {
-		return handler.NewErrorResponse(403, "permission_denied",
-			"revocation markers are written only by system/capability:revoke and are never overwritten or removed: "+path)
-	}
-
 	// Level 2 capability check.
 	if !hctx.CallerCapability.ContentHash.IsZero() {
 		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
@@ -457,12 +461,6 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 	}
 
 	if len(putReq.Entity) == 0 {
-		// Core rev 3 S-9: a peer's self-revocation is kept forever; a delete
-		// is refused for every caller, as for a capability marker.
-		if capability.IsPeerRevocationPath(path, hctx.LocalPeerID.String()) {
-			return handler.NewErrorResponse(403, "permission_denied",
-				"peer self-revocations are never removed: "+path)
-		}
 		// Remove binding.
 		removed, ok, cascadeResult := hctx.TreeRemove(path, "delete")
 		if !ok {
@@ -549,7 +547,7 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 		// slot's signer and target, and the displacement of a verified one —
 		// the squat that suppresses a genuine signature. Same answer as a
 		// refused revocation-marker write: the tree will not hold it.
-		if errors.Is(err, handler.ErrSignatureUnverified) || errors.Is(err, handler.ErrSignatureSlotTaken) || errors.Is(err, handler.ErrPeerRevocationRefused) {
+		if errors.Is(err, handler.ErrSignatureUnverified) || errors.Is(err, handler.ErrSignatureSlotTaken) {
 			return handler.NewErrorResponse(403, "permission_denied", err.Error())
 		}
 		return nil, fmt.Errorf("tree put: bind %q: %w", path, err)

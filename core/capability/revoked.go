@@ -27,9 +27,6 @@ type RevocationContext struct {
 	ContentStore  store.ContentStore
 	LocationIndex store.LocationIndex
 	Included      map[hash.Hash]entity.Entity
-	// KeyCache is S-9's bounded cache of revocations for keys this peer does
-	// not know (core rev 4); nil holds nothing.
-	KeyCache *PeerRevocationCache
 }
 
 // IsRevoked implements §5.1 `is_revoked(capability, ctx)` as amended by core
@@ -62,16 +59,6 @@ func IsRevoked(capEntity entity.Entity, rctx RevocationContext) bool {
 		}
 		capData, err := types.CapabilityTokenDataFromEntity(current)
 		if err != nil {
-			return true
-		}
-		// S-9: a chain with a link granted or held by a revoked key is
-		// revoked.
-		if anyKeyRevoked(capData, rctx) {
-			return true
-		}
-		// Rev 4: a multi-granter root is revoked when fewer than `threshold`
-		// live, unwithdrawn signatures remain.
-		if mg, multi := capData.Granter.Multi(); multi && !multiRootLive(current, mg, capData.CreatedAt, rctx) {
 			return true
 		}
 		if capData.Parent == nil {
@@ -108,48 +95,4 @@ func resolveCapAncestor(h hash.Hash, rctx RevocationContext) (entity.Entity, boo
 		}
 	}
 	return entity.Entity{}, false
-}
-
-// AuthorGrantedAtOrAbove is §6.2 case (b)'s granter test (core rev 5 S-7):
-// author is the single granter of the target or of any link upstream of it,
-// walking the chain as carried in `included`. The chain's validity to this
-// peer is the caller's (VerifyChainForRevoke); this answers only "did the
-// author confer a link at or above the target?". A multi-granter root's
-// constituents are NOT granters of anything: alone, one of N conferred
-// nothing, and a veto below a K-of-N root is what the threshold denies. A
-// constituent's revoke OF THE ROOT is a withdrawal (IsConstituentWithdrawal),
-// never a marker.
-func AuthorGrantedAtOrAbove(target entity.Entity, author hash.Hash, included map[hash.Hash]entity.Entity) bool {
-	if author.IsZero() || included == nil {
-		return false
-	}
-	chain, err := CollectAuthorityChain(target, IncludedResolver(included))
-	if err != nil {
-		return false
-	}
-	for _, link := range chain {
-		data, err := types.CapabilityTokenDataFromEntity(link)
-		if err != nil {
-			return false
-		}
-		if g, single := data.Granter.SingleHash(); single && g == author {
-			return true
-		}
-	}
-	return false
-}
-
-// IsConstituentWithdrawal reports whether a case-(b) revoke of target by
-// author is a multi-granter constituent withdrawing its own signature (core
-// rev 5 S-7): target is a multi-granter root, author is one of its signers,
-// and author is not the root's `audience` — the audience's own revoke of the
-// root is case (a), which writes a marker. Rev 6: `audience` is a system/hash,
-// compared with the author directly.
-func IsConstituentWithdrawal(target entity.Entity, author hash.Hash, included map[hash.Hash]entity.Entity) bool {
-	data, err := types.CapabilityTokenDataFromEntity(target)
-	if err != nil || data.Parent != nil {
-		return false
-	}
-	mg, multi := data.Granter.Multi()
-	return multi && mg.HasSigner(author) && author != mg.Audience
 }

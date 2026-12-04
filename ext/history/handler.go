@@ -37,6 +37,15 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			"query":    {InputType: types.TypeHistoryQueryParams, OutputType: types.TypeHistoryQueryResult},
 			"rollback": {InputType: types.TypeHistoryRollbackParams, OutputType: types.TypeHistoryRollbackResult},
 		},
+		// Core post-0.8.3.25 rev 14 §5: the serve bound. query reads and
+		// rollback writes the caller's target path, checked as tree:get /
+		// tree:put (checkHistoryAccess). A bound confers nothing; the own grant
+		// is empty. Until rev 14 the /*/* default doubled as this bound.
+		MaxScope: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Operations: types.CapabilityScope{Include: []string{"get", "put"}},
+			Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+		}},
 	}
 }
 

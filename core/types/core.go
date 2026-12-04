@@ -330,9 +330,7 @@ func RegisterCoreTypes(r *TypeRegistry) {
 	r.ReflectType("system/capability/grant-entry", reflect.TypeOf(GrantEntry{}))
 	r.ReflectType("system/capability/delegation-caveats", reflect.TypeOf(DelegationCaveats{}))
 	r.ReflectType("system/capability/revocation", reflect.TypeOf(CapabilityRevocationData{}))
-	r.ReflectType(TypeCapWithdrawal, reflect.TypeOf(CapabilityWithdrawalData{}))
 	r.ReflectType(TypeCapRevokeRequest, reflect.TypeOf(CapabilityRevokeRequestData{}))
-	r.ReflectType(TypeCapRevokeResult, reflect.TypeOf(CapabilityRevokeResultData{}))
 	r.ReflectType(TypeCapDelegateRequest, reflect.TypeOf(CapabilityDelegateRequestData{}))
 	r.ReflectType(TypeCapPolicyEntry, reflect.TypeOf(CapabilityPolicyEntryData{}))
 	r.ReflectType("system/bounds", reflect.TypeOf(BoundsData{}))
@@ -592,9 +590,6 @@ func RegisterCoreTypes(r *TypeRegistry) {
 	// PROPOSAL-MULTISIG-CORE-PRIMITIVE M2. Registered before the override on
 	// `system/capability/token.granter` so the union variant resolves.
 	r.ReflectType(TypeMultiGranter, reflect.TypeOf(MultiGranter{}))
-	r.OverrideField(TypeMultiGranter, "audience", FieldSpec{TypeRef: "system/hash"}) // core rev 6 §3.6
-	// The held group (core rev 8 R-e, §3.6): its own type, never a granter.
-	r.ReflectType(TypeMultiGranterGroup, reflect.TypeOf(MultiGranterGroup{}))
 
 	// Phase 6: Post-reflection overrides for fields missing from Go structs.
 	// system/capability/token: add resource_limits field.

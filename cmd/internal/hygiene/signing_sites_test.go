@@ -35,7 +35,7 @@ var signingSites = map[string]struct {
 	"core/peer/peer.go":                   {1, "a handler grant this peer mints at install"},
 	"core/protocol/connect.go":            {2, "the connection grant it mints; its own authenticate entity"},
 	"core/protocol/deliver_token.go":      {1, "a deliver token it mints"},
-	"core/protocol/session_connect.go":    {1, "its own session-proof over its own session's h (S-2; S-11's authority-bearing type, signed only for a live session whose binding is its own)"},
+	"core/protocol/session_connect.go":    {1, "its own session-proof over its own session's h (S-2; signed only for a live session whose binding is its own)"},
 	"core/protocol/helpers.go":            {1, "an EXECUTE it authors"},
 	"core/protocol/local.go":              {1, "a sub-dispatch EXECUTE it authors"},
 	"core/protocol/reentry_grant.go":      {1, "a re-entry grant it mints"},

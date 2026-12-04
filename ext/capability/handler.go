@@ -51,6 +51,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -129,8 +130,7 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 				OutputType: types.TypeCapGrant,
 			},
 			"revoke": {
-				InputType:  types.TypeCapRevokeRequest,
-				OutputType: types.TypeCapRevokeResult, // core rev 7 G-3
+				InputType: types.TypeCapRevokeRequest,
 			},
 			"configure": {
 				InputType: types.TypeCapPolicyEntry,
@@ -233,25 +233,11 @@ func (h *Handler) handleRequest(ctx context.Context, req *handler.Request) (*han
 	// from the caller's cap still works without policy). The lookup is
 	// hoisted out of the guard so the entry's ttl_ms is available to the
 	// temporal ceiling below.
-	policy, policyOK, policyExact := h.lookupPolicy(hctx, hctx.AuthorHash, hctx.Author)
+	policy, policyOK, _ := h.lookupPolicy(hctx, hctx.AuthorHash, hctx.Author)
 	if policyOK {
 		if err := requireAttenuation(rr.Grants, policy.Grants, hctx.LocalPeerID); err != nil {
 			return handler.NewErrorResponse(403, "scope_exceeds_authority",
 				"request grants exceed policy entry: "+err.Error())
-		}
-	}
-
-	// Core rev 10 §7, the mint-side half of go's reading (rust R-10-1, built
-	// identically at rust and py): request mints a ROOT, so a floor `*` caller
-	// could otherwise be minted one naming system/validate/* and pass
-	// RootNamesSeams. A root this peer mints names a seam only for a key an
-	// exact-match policy entry names. A mixed request is narrowed and minted;
-	// one naming only seams is refused rather than minted granting nothing.
-	if !policyExact {
-		rr.Grants = corecap.WithoutSeamNames(rr.Grants)
-		if len(rr.Grants) == 0 {
-			return handler.NewErrorResponse(403, "scope_exceeds_authority",
-				"system/validate/* is minted into a root only for a key an exact-match policy entry names (core rev 10 §7)")
 		}
 	}
 
@@ -261,6 +247,9 @@ func (h *Handler) handleRequest(ctx context.Context, req *handler.Request) (*han
 		policyTTL = policy.TTLMs
 	}
 	expiresAt := clampMintExpiry(createdAt, parentCap.ExpiresAt, policyTTL, rr.TTLMs)
+	if policyOK {
+		expiresAt = corecap.ClampToEntry(expiresAt, policy) // rev 14 S-15
+	}
 
 	childData := types.CapabilityTokenData{
 		Grants:    rr.Grants,
@@ -410,12 +399,11 @@ func (h *Handler) handleDelegate(ctx context.Context, req *handler.Request) (*ha
 // if path-bound, tree-unbinds it; always writes a revocation marker at
 // system/capability/revocations/{cap_hash_hex}.
 //
-// Authorization (§6.2, core rev 3 S-7): the caller holds a cap covering
-// system/capability:revoke on the target (case a), or is a granter of a link
-// on the target's chain, which verifies here (case b — decided at the
-// dispatcher's capability check, capability.GranterMayRevoke). No
-// cross-handler dispatch to role (dropped; role's own ops cover context-level
-// operations).
+// Authorization (§6.2): the caller holds a cap covering
+// system/capability:revoke on the target — the dispatch check, refused 403
+// capability_denied (S-7). No granter carve-out: a delegator holds no token at
+// the root peer, so it revokes there only if the root peer's grant to it
+// covers revoke; otherwise it bounds what it delegates by expires_at.
 func (h *Handler) handleRevoke(ctx context.Context, req *handler.Request) (*handler.Response, error) {
 	hctx := req.Context
 
@@ -437,35 +425,20 @@ func (h *Handler) handleRevoke(ctx context.Context, req *handler.Request) (*hand
 			"revoke-request.token MUST be a non-zero hash")
 	}
 
-	// The marker is the revocation (core rev 3 S-7). revoked_at is
-	// handler-set wall-clock millis per §2a; expires_at is copied from the
-	// capability; revoked_by is the caller. A second revoke of the same
-	// token returns the first marker — the set is grow-only.
-	// Core rev 5 S-7: a multi-granter constituent's case-(b) revoke of the
-	// root withdraws its OWN signature (a system/capability/withdrawal, never
-	// a marker); the root dies only when fewer than `threshold` live
-	// signatures remain. The audience's operator revokes the whole root by
-	// case (a), which writes a marker.
-	// Core rev 10 S-7: a revoke whose target does not resolve here to a chain
-	// rooted at this peer, and that this peer did not author, records
-	// nothing. A token whose chain is not rooted here confers nothing here
-	// until it is presented, and it cannot be presented without its chain, so
-	// the revoker presents the chain. (Revision 9 held it in a bounded cache,
-	// which junk revokes could evict before the token was next used.)
-	if hctx.RevokeUnresolved {
-		return handler.NewErrorResponse(404, "target_unresolved",
-			"the revoke target does not resolve here to a chain rooted at this peer; present its chain in included (S-7)")
+	// S-7 (rev 13): revoke's resource is the marker it writes, so the
+	// caller's grant must cover system/capability/revocations/{hex(target)}
+	// as it covers every other write — a grant scoped to app/only/* revokes
+	// nothing. The request names its target in params, not in `resource`, so
+	// dispatch's resource dimension did not see it; this is that check.
+	if resp := hctx.CheckPathCapability("revoke", corecap.RevocationPathFor(rr.Token)); resp != nil {
+		return resp, nil
 	}
-	if hctx.GranterRevoke {
-		if target, ok := hctx.Included[rr.Token]; ok && corecap.IsConstituentWithdrawal(target, hctx.AuthorHash, hctx.Included) {
-			if _, err := hctx.WithdrawSignature(rr.Token); err != nil {
-				return handler.NewErrorResponse(500, "internal_error",
-					"failed to write withdrawal: "+err.Error())
-			}
-			return revokeResult(hctx, corecap.WithdrawalPathFor(rr.Token, hctx.AuthorHash))
-		}
-	}
-	if _, err := hctx.RevokeCapability(rr.Token, rr.Reason); err != nil {
+
+	// The marker is the revocation (S-7), kept as landed. revoked_at is
+	// handler-set wall-clock millis per §2a. A second revoke of the same
+	// token returns the first marker.
+	marker, err := hctx.RevokeCapability(rr.Token, rr.Reason)
+	if err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
 			"failed to write revocation marker: "+err.Error())
 	}
@@ -479,30 +452,7 @@ func (h *Handler) handleRevoke(ctx context.Context, req *handler.Request) (*hand
 		}
 	}
 
-	return revokeResult(hctx, corecap.RevocationPathFor(rr.Token))
-}
-
-// revokeResult is `revoke`'s answer (core rev 7 S-7, G-3; rev 10):
-// system/capability/revoke-result {path, record}. A 200 always means a record
-// is bound: it is named by path and hash, and carried in the response's
-// included; a repeat answers the record already bound there, which is never
-// overwritten.
-func revokeResult(hctx *handler.HandlerContext, path string) (*handler.Response, error) {
-	h, ok := hctx.LocationIndex.Get(path)
-	if !ok {
-		return handler.NewErrorResponse(500, "internal_error",
-			"revocation record not bound at "+path)
-	}
-	res := types.CapabilityRevokeResultData{Path: path, Record: h}
-	rec, _ := hctx.Store.Get(h)
-	resp, err := handler.NewResponse(200, types.TypeCapRevokeResult, res)
-	if err != nil {
-		return nil, err
-	}
-	if !rec.ContentHash.IsZero() {
-		resp.Included = map[hash.Hash]entity.Entity{rec.ContentHash: rec}
-	}
-	return resp, nil
+	return handler.NewResponse(200, types.TypeCapRevocation, marker)
 }
 
 // handleConfigure writes a policy entry at
@@ -532,6 +482,7 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 
 	h.mu.RLock()
 	ready := h.ready
+	localID := h.identity.ContentHash
 	h.mu.RUnlock()
 	if !ready {
 		return handler.NewErrorResponse(503, "service_unavailable",
@@ -557,6 +508,35 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 	// refused here rather than stored (keystone §5: all five stored them).
 	if resp := unreadableGrantRefusal(pe.Grants); resp != nil {
 		return resp, nil
+	}
+	// Core post-0.8.3.25 rev 14 S-15: at a caller's request the entry is
+	// attenuated from the caller's presented capability — rule 1, its grants
+	// are within it; rule 2, expires_at no later; rule 3, parent = the token,
+	// and a mint under the entry treats it as absent once that link fails.
+	// The peer sets both fields; whatever the caller supplied is dropped, and
+	// an entry the peer writes itself carries neither. (A raw tree:put on
+	// system/capability/policy/ is not bounded here: write authority over
+	// that subtree is authority over everything an entry there can grant.)
+	pe.ExpiresAt, pe.Parent = nil, nil
+	if corecap.AtCallersRequest(hctx.AuthorHash, localID) {
+		frame, ferr := hctx.CallerGranterFrame()
+		if ferr != nil {
+			return handler.NewErrorResponse(403, "scope_exceeds_authority",
+				"the caller's capability does not resolve to a granter (S-15): "+ferr.Error())
+		}
+		if err := corecap.WithinCaller(pe.Grants, hctx.CallerCapability, frame, hctx.LocalPeerID); err != nil {
+			return handler.NewErrorResponse(403, "scope_exceeds_authority",
+				"the policy entry's grants must be within the caller's capability (S-15): "+err.Error())
+		}
+		bound, err := corecap.BoundFromCaller(hctx.CallerCapability)
+		if err != nil {
+			return handler.NewErrorResponse(403, "scope_exceeds_authority", err.Error())
+		}
+		if err := corecap.PersistCallerChain(hctx.CallerCapability, hctx.Store, store.DurableContent(hctx.Store)); err != nil {
+			return handler.NewErrorResponse(500, "internal_error",
+				"failed to persist the caller's capability chain (S-15 rule 3): "+err.Error())
+		}
+		pe.ExpiresAt, pe.Parent = bound.ExpiresAt, &bound.Parent
 	}
 	// An empty `grants` array is VALID and meaningful — the *withdrawal* form
 	// (PROPOSAL-CAPABILITY-EMPTY-GRANTS-AND-POLICY-WITHDRAWAL / arch ROUTING-2026-08-17-f
@@ -777,6 +757,11 @@ func readPolicyEntry(hctx *handler.HandlerContext, pattern string) (types.Capabi
 	if err != nil {
 		return types.CapabilityPolicyEntryData{}, false
 	}
+	// Rev 14 S-15: an expired entry, or one whose parent link fails, is no
+	// entry — read from durable state, never the request's view.
+	if !corecap.PolicyEntryLive(entry, store.DurableContent(hctx.Store), store.DurableIndex(hctx.LocationIndex)) {
+		return types.CapabilityPolicyEntryData{}, false
+	}
 	return entry, true
 }
 
@@ -834,10 +819,6 @@ func (h *Handler) mintAndReturn(
 	identity entity.Entity,
 	childData types.CapabilityTokenData,
 ) (*handler.Response, error) {
-	if !corecap.MayMint() {
-		return handler.NewErrorResponse(503, "service_unavailable",
-			"this peer's clock is behind its discard record (F < R); it mints nothing until it is corrected (S-5)")
-	}
 	capEnt, err := childData.ToEntity()
 	if err != nil {
 		return handler.NewErrorResponse(500, "internal_error",

@@ -5,7 +5,6 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
-	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -36,9 +35,6 @@ func TestCarriedSignaturesBindWithTheirEntity(t *testing.T) {
 	hctx := &HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: local.PeerID(),
 		CarriedSignatures: map[hash.Hash][]CarriedSignature{doc.ContentHash: {{Path: slot, Signature: sig, Signer: signerID}}}}
 
-	if capability.KeyHasBoundStatements(cs, li, signerID.ContentHash) {
-		t.Fatal("precondition: nothing by the signer is bound")
-	}
 	if _, err := hctx.TreeSet("app/other", other.ContentHash, "put"); err != nil {
 		t.Fatal(err)
 	}
@@ -50,9 +46,6 @@ func TestCarriedSignaturesBindWithTheirEntity(t *testing.T) {
 	}
 	if h, ok := li.Get(slot); !ok || h != sig.ContentHash {
 		t.Fatal("binding the signed entity binds the verified signature carried over it")
-	}
-	if !capability.KeyHasBoundStatements(cs, li, signerID.ContentHash) {
-		t.Error("a key with a bound statement here is one whose revocation this peer keeps (G-1)")
 	}
 	if _, err := hctx.TreeSet("app/doc-again", doc.ContentHash, "put"); err != nil {
 		t.Fatalf("a re-carried signature already bound is unchanged, never an error: %v", err)

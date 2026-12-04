@@ -7,20 +7,17 @@ import (
 	"go.entitychurch.org/entity-core-go/core/store"
 )
 
-// reservedSubtrees are the subtrees revision operations leave as they are
-// (core post-0.8.3.25 rev 6 S-7, #10 — rust A-1, widened): statements that
-// arrive only through their own verify-then-bind paths, never through a
-// revision snapshot. A checkout that restored an older signature slot would
-// displace a verified binding (S-10); a merge that bound the other branch's
-// signatures would leave two peers holding different slots after the same
-// merge. Routing these writes through the tree handler's guards is not
+// reservedSubtrees are the subtrees revision operations leave as they are:
+// signatures arrive only through their own verify-then-bind path, never
+// through a revision snapshot. A checkout that restored an older signature
+// slot would displace a verified binding (S-10); a merge that bound the other
+// branch's signatures would leave two peers holding different slots after the
+// same merge. Routing these writes through the tree handler's guards is not
 // enough: it refuses some and admits others, and a refused one mid-loop is a
-// partial apply. So they are skipped, in both directions.
+// partial apply. So they are skipped, in both directions. (Revision 12
+// deletes the revocation set's grow-only reservation, and with it the
+// revocation and withdrawal exclusions here.)
 var reservedSubtrees = []string{
-	"system/capability/revocations",
-	"system/capability/withdrawals",
-	"system/peer/revocations",
-	"system/peer/successions",
 	"system/signature",
 }
 

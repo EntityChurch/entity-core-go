@@ -2,7 +2,6 @@ package capability
 
 import (
 	"encoding/hex"
-	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -28,12 +27,6 @@ const (
 	// capability-handler ambiguities — cross-impl convergence requires a
 	// normative path; V7 leaves it "implementation-specific" today.
 	RevocationsRoot = "system/capability/revocations"
-
-	// WithdrawalsRoot is where a multi-granter constituent's withdrawal of
-	// its own signature is recorded (core rev 4 S-7), at
-	// WithdrawalsRoot/{hex(capability)}/{hex(signer's system/peer)}. Grow-only,
-	// under the same reservation as RevocationsRoot.
-	WithdrawalsRoot = "system/capability/withdrawals"
 )
 
 // RevocationPathFor returns the canonical storage path for a revocation
@@ -96,32 +89,5 @@ func PathFor(capEntity entity.Entity) (string, bool, error) {
 }
 
 // RevokeTreeOperation is the mutation-context operation the `revoke` handler
-// binds a marker under. Core rev 2 S-7: markers are written ONLY by `revoke`,
-// so it is the one operation HandlerContext.TreeSet admits under
-// RevocationsRoot.
+// binds a marker under.
 const RevokeTreeOperation = "capability-revoke"
-
-// IsRevocationMarkerPath reports whether path names the LOCAL peer's
-// revocation set — RevocationsRoot or WithdrawalsRoot (core rev 4), or
-// anything under either — in either the
-// peer-relative form or the absolute /{localPeerID}/ form. Core rev 2 S-7:
-// the set is grow-only, so every write that could unbind or overwrite an
-// entry here is refused for every caller.
-func IsRevocationMarkerPath(path, localPeerID string) bool {
-	rel := path
-	if strings.HasPrefix(rel, "/") {
-		prefix := "/" + localPeerID + "/"
-		if localPeerID == "" || !strings.HasPrefix(rel, prefix) {
-			return false
-		}
-		rel = rel[len(prefix):]
-	}
-	return rel == RevocationsRoot || strings.HasPrefix(rel, RevocationsRoot+"/") ||
-		rel == WithdrawalsRoot || strings.HasPrefix(rel, WithdrawalsRoot+"/")
-}
-
-// WithdrawalPathFor is where signer's withdrawal of its signature on the
-// multi-granter root capHash is recorded (core rev 4 S-7).
-func WithdrawalPathFor(capHash, signer hash.Hash) string {
-	return WithdrawalsRoot + "/" + hex.EncodeToString(capHash.Bytes()) + "/" + hex.EncodeToString(signer.Bytes())
-}

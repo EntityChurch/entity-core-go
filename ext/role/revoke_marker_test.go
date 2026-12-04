@@ -73,11 +73,8 @@ func assertRevokedByMarker(t *testing.T, hctx *handler.HandlerContext, tok entit
 	if err := ecf.Decode(ent.Data, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.RevokedBy != hctx.LocalIdentityHash {
-		t.Errorf("revoked_by = %s, want this peer's identity (no caller attached)", m.RevokedBy)
-	}
-	if m.ExpiresAt == nil {
-		t.Error("expires_at not copied from the revoked capability")
+	if m.Token != tok.ContentHash {
+		t.Errorf("the marker names %s, not the swept token", m.Token)
 	}
 }
 

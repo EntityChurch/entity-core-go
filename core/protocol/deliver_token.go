@@ -2,10 +2,8 @@ package protocol
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
-	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -100,14 +98,6 @@ func (d *Dispatcher) mintDeliverToken(targetPeerID crypto.PeerID, deliverTo *typ
 	_, handlerPattern, ok := d.Registry.Resolve(parsed.Path)
 	if !ok {
 		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("deliver_token: no handler serves %s", parsed.Path)
-	}
-	// Core rev 10 §7: this is a root granting handlerPattern to the servicing
-	// peer, and deliver_to is the installer's or resumer's to choose. A root
-	// this peer mints names a seam only for a key an exact-match policy entry
-	// names; otherwise decline (the caller falls back, fail-soft).
-	if strings.HasPrefix(handlerPattern, capability.SeamsPrefix) && !NamedByExactPolicyEntry(d.Store, d.LocationIndex, granteeHash, targetPeerID) {
-		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf(
-			"deliver_token: %s is a seam, minted into a root only for a key an exact-match policy entry names (core rev 10 §7)", handlerPattern)
 	}
 
 	// Resources in ABSOLUTE `/{peer_id}/rest` form. Cap resource patterns

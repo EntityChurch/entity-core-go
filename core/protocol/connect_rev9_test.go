@@ -14,11 +14,11 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// TestHandshakeTokensExpire pins core rev 9 S-7: every capability the
-// handshake mints carries expires_at, at a value from local policy, and a
-// cached token is reused only while more than half its lifetime remains — so
-// a later handshake (or connect:renew, which mints the same way) extends the
-// holder's authority instead of handing back a token about to die.
+// TestHandshakeTokensExpire: a capability the handshake mints under an entry
+// with ttl_ms carries that lifetime (rev 12 S-6), and a cached token is
+// reused only while more than half its lifetime remains — so a later
+// handshake (or connect:renew, which mints the same way) extends the holder's
+// authority instead of handing back a token about to die.
 func TestHandshakeTokensExpire(t *testing.T) {
 	localKP, _ := crypto.Generate()
 	remoteKP, _ := crypto.Generate()
@@ -27,12 +27,20 @@ func TestHandshakeTokensExpire(t *testing.T) {
 		t.Fatal(err)
 	}
 	const ttl = 400 * time.Millisecond
-	ch.SetHandshakeTokenTTL(ttl)
 	reg := handler.NewRegistry()
 	reg.Register("system/protocol/connect", ch)
 	cs := store.NewMemoryContentStore()
 	li := store.NewNamespacedIndex(store.NewMemoryLocationIndex(), string(localKP.PeerID()))
 	if err := SeedHandlersFromRegistry(cs, li, reg); err != nil {
+		t.Fatal(err)
+	}
+	ttlMs := uint64(ttl.Milliseconds())
+	entry, err := types.CapabilityPolicyEntryData{PeerPattern: "default", Grants: DefaultConnectionGrants(), TTLMs: &ttlMs}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = cs.Put(entry)
+	if err := li.Set(handshakePolicyPathPrefix+"/default", entry.ContentHash); err != nil {
 		t.Fatal(err)
 	}
 	d := NewDispatcher(reg, cs, li, localKP, nil)
@@ -74,10 +82,10 @@ func TestHandshakeTokensExpire(t *testing.T) {
 
 	first := handshake()
 	if first.ExpiresAt == nil {
-		t.Fatal("a handshake-minted capability must carry expires_at (rev 9 S-7)")
+		t.Fatal("a capability minted under an entry with ttl_ms must carry expires_at (rev 12 S-6)")
 	}
 	if got := *first.ExpiresAt - first.CreatedAt; got != uint64(ttl.Milliseconds()) {
-		t.Errorf("expires_at - created_at = %d ms; the local policy is %d ms", got, ttl.Milliseconds())
+		t.Errorf("expires_at - created_at = %d ms; the entry's ttl_ms is %d", got, ttl.Milliseconds())
 	}
 	if again := handshake(); again.CreatedAt != first.CreatedAt {
 		t.Error("with most of its lifetime left, the cached token is reused (R3a)")
@@ -97,7 +105,7 @@ func TestHandshakeTokensExpire(t *testing.T) {
 		return e
 	}
 	revokedEnt := tokHash(renewed)
-	marker, _ := types.CapabilityRevocationData{Token: revokedEnt.ContentHash, RevokedBy: revokedEnt.ContentHash}.ToEntity()
+	marker, _ := types.CapabilityRevocationData{Token: revokedEnt.ContentHash}.ToEntity()
 	_, _ = cs.Put(marker)
 	if err := li.Set(capability.RevocationPathFor(revokedEnt.ContentHash), marker.ContentHash); err != nil {
 		t.Fatal(err)
@@ -114,7 +122,7 @@ func TestHandshakeTokensExpire(t *testing.T) {
 	revoke := func(tok types.CapabilityTokenData) {
 		t.Helper()
 		e := tokHash(tok)
-		m, _ := types.CapabilityRevocationData{Token: e.ContentHash, RevokedBy: e.ContentHash}.ToEntity()
+		m, _ := types.CapabilityRevocationData{Token: e.ContentHash}.ToEntity()
 		_, _ = cs.Put(m)
 		if err := li.Set(capability.RevocationPathFor(e.ContentHash), m.ContentHash); err != nil {
 			t.Fatal(err)
@@ -138,8 +146,8 @@ func TestHandshakeTokensExpire(t *testing.T) {
 }
 
 // TestReentryGrantExpires: the initiator's grant for the responder (S-4) is a
-// handshake mint too, and for a stranger carries expires_at (rev 10 S-7: the
-// lifetime HandshakeLifetime gives a key no policy entry names).
+// handshake mint too; with no policy entry for the responder it carries no
+// expires_at (rev 12 S-6 — what the floor alone grants, as landed §4.4).
 func TestReentryGrantExpires(t *testing.T) {
 	kp, _ := crypto.Generate()
 	other, _ := crypto.Generate()
@@ -160,8 +168,8 @@ func TestReentryGrantExpires(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tok.ExpiresAt == nil || *tok.ExpiresAt <= tok.CreatedAt {
-			t.Error("the reciprocal handshake grant must carry an expires_at after its created_at (rev 9 S-7)")
+		if tok.ExpiresAt != nil {
+			t.Error("with no policy entry, the reciprocal handshake grant carries no expires_at (rev 12 S-6)")
 		}
 		return
 	}

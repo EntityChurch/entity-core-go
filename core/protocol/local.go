@@ -3,7 +3,6 @@ package protocol
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
@@ -148,8 +147,6 @@ func (d *Dispatcher) DispatchLocalExecute(ctx context.Context, req LocalExecuteR
 		RequestID:         req.RequestID,
 		Bounds:            req.Bounds,
 		Included:          req.Included,
-		PeerRevocations:   d.peerRevocationCache(),
-		OnKeyRevoked:      d.OnKeyRevoked,
 	}
 	rootCtx.Execute = d.makeLocalExecute(ctx, rootCtx)
 	rootCtx.GoAsync = d.submitAsync
@@ -407,15 +404,6 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			resp, _ := handler.NewErrorResponse(403, "capability_denied", "insufficient capability for handler scope: "+pattern)
 			return resp, nil
 		}
-		// Core rev 10 §7 on the in-process path: the same seam gate as wire
-		// entry. Every handler declaring no scope holds the default self-grant
-		// (`*` on every axis), so without it a handler dispatching a URI its
-		// caller chose reaches system/validate/* for a caller the wire refuses.
-		if strings.HasPrefix(pattern, capability.SeamsPrefix) && !d.seamRootNamed(grantToCheck, includedByHash(execOpts.IncludedChain)) {
-			resp, _ := handler.NewErrorResponse(403, "capability_denied",
-				"system/validate/* is reached only by a capability whose root names it (core rev 10 §7)")
-			return resp, nil
-		}
 
 		// Resolve and validate the child handler's grant — same V7 §6.2 / §6.8
 		// validation as wire-entry dispatch. A handler-internal sub-dispatch
@@ -471,8 +459,6 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			Store:             callerCtx.Store,
 			LocationIndex:     callerCtx.LocationIndex,
 			CapabilityIndex:   callerCtx.CapabilityIndex,
-			PeerRevocations:   callerCtx.PeerRevocations,
-			OnKeyRevoked:      callerCtx.OnKeyRevoked,
 			HandlerPattern:    pattern,
 			RequestID:         callerCtx.RequestID,
 			Bounds:            childBounds,

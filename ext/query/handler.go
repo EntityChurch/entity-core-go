@@ -99,6 +99,15 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			"find":  {InputType: types.TypeQueryExpression, OutputType: types.TypeQueryResult},
 			"count": {InputType: types.TypeQueryExpression, OutputType: "primitive/uint"},
 		},
+		// Core post-0.8.3.25 rev 14 §5: the serve bound. find/count read each
+		// matched path for the caller, checked as tree:get (checkReadAccess).
+		// A bound confers nothing; the own grant is empty. Until rev 14 the
+		// /*/* default self-grant doubled as this bound.
+		MaxScope: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Operations: types.CapabilityScope{Include: []string{"get"}},
+			Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+		}},
 	}
 }
 

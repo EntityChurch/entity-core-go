@@ -334,13 +334,6 @@ func New(opts ...Option) (*Peer, error) {
 	notifyingLI.SetEmitSuppressed(false)
 
 	dispatcher := protocol.NewDispatcher(reg, cs, namespacedLI, kp, cfg.debugLog)
-	// S-5's records and clocks live in the peer's private durable state, not
-	// the tree: a sqlite index carries a local_state table; otherwise memory.
-	if ls, ok := li.(store.LocalState); ok {
-		dispatcher.LocalState = ls
-	} else {
-		dispatcher.LocalState = store.NewMemoryLocalState()
-	}
 	dispatcher.CapabilityIndex = capability.NewMemoryCapabilityIndex()
 	if cfg.identityBindingChecker != nil {
 		dispatcher.IdentityBindingChecker = cfg.identityBindingChecker
@@ -418,10 +411,6 @@ func New(opts ...Option) (*Peer, error) {
 	// here instead of re-inlining the chain. Inert until some counterpart
 	// actually sends references (see core/peer/authored_grants.go).
 	dispatcher.AuthoredGrantSupplier = p.authoredGrants.supply
-
-	// Core rev 5 S-9: a key's revocation, bound or cached, ends its sessions.
-	// A live session no longer makes a key's revocation permanent.
-	dispatcher.OnKeyRevoked = p.endSessionsWithKey
 
 	// Register configured remote peers (seeds transport addresses in tree).
 	for _, r := range cfg.remotes {
@@ -1005,9 +994,9 @@ func advertisedServedScope(reg *handler.Registry) []types.GrantEntry {
 			//
 			// The peer serves this handler across the universal address space, so
 			// the cross-peer peer-wildcard "/*/*" (all peers, all paths) is what
-			// it advertises. This is the SAME class defaultHandlerSelfGrant
-			// documents and fixed one function over — the ceiling facing outward
-			// with the old spelling. Operations below stays bare "*": it is not a
+			// it advertises. (The deleted default self-grant had the same spelling
+			// trap one function over — the ceiling facing outward with the old
+			// spelling.) Operations below stays bare "*": it is not a
 			// path axis, MatchesPattern short-circuits "*", and no
 			// canonicalization applies.
 			Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
@@ -1024,83 +1013,6 @@ func advertisedServedScope(reg *handler.Registry) []types.GrantEntry {
 	return out
 }
 
-// defaultHandlerSelfGrant is the V7 §6.9 default per-handler self-grant — the
-// authority a handler that declares NO manifest InternalScope runs under.
-//
-// The Resources spelling is load-bearing and is NOT bare "*". §6.2's normative
-// "Default self-grant shape (normative, 0.8.2.3)" clause — what a handler that
-// declares neither requested_scope nor internal_scope receives — pins this to
-// the cross-peer peer-wildcard "/*/*". Bare "*" was the obvious encoding of a
-// grant that "reaches its own store" — but §5.5 / PR-8 canonicalization
-// (capability.Canonicalize) resolves
-// a bare "*" in a cap RESOURCE pattern to "/{granter}/*", i.e. OWN NAMESPACE
-// ONLY. The cross-peer universal form is the absolute peer-wildcard "/*/*", as
-// Canonicalize's own doc comment says and as every deliberate cross-peer grant
-// in cmd/internal/validate already spells it.
-//
-// That distinction was inert until 49d4a03 (§5.2 Dimension 3 binds in-process
-// sub-dispatch): before it, makeLocalExecute handed the L1 check an ExecuteData
-// with a nil Resource, so CheckResourceScope never ran and NOTHING read this
-// field. Once it became the ceiling, bare "*" meant the peer's own engine could
-// no longer write the foreign-namespace subtrees its store legitimately holds
-// under V7 §1.4's universal address space — §1.4's "Cached remote data" class,
-// entities under other peers' namespaces (/{them}/...): a follow mirror at
-// /{them}/app/..., a cached foreign content site — a default-scope handler
-// sub-dispatching system/tree:put at /{remote}/... got 403 capability_denied
-// while the identical binding through the bootstrap LocationIndex path
-// succeeded. entity-core-rust hit the same shape and fixed it the same way —
-// their `default_handler_self_grant` (core/capability/src/lib.rs) now spells
-// the peer-wildcard form. (Cited by symbol, not by SHA: a sibling's dev commit
-// is re-authored by the release `--series` filter and resolves nowhere for a
-// reader of the published tree — [ADR-0012] Amendment 1 / RUNBOOK-RELEASE-
-// CURATION. The symbol survives; the hash does not.)
-//
-// This does not blunt D1. D1's teeth are handlers that declare a NARROW
-// InternalScope (ext/network's "system/*", ext/localfiles' "local/files/*", …);
-// a handler on the DEFAULT scope was already omnipotent inside "/{local}/*",
-// and a write to /{them}/... lands in OUR tree, not theirs — the universal
-// address space is one local store keyed by peer id, not a remote reach.
-//
-// Peers is deliberately left absent, and that is NOT the same oversight. §5.2
-// Dimension 4 defaults an absent peers field to {include:[local_peer_id]} and
-// STILL checks it (acca9e8), but the peer under test is extract_peer of the
-// dispatch TARGET — which handler am I invoking — not the namespace being
-// written. For a self-grant the local peer is exactly right: this grant
-// authorizes dispatching at OUR handlers. Widening it to "*" would authorize
-// dispatch at foreign peers' handlers, which is a real escalation and is not
-// what "all resources" means. Do not "complete" the fix by touching it.
-//
-// CONSEQUENCE UNDER 0.8.2.19 E1, and the correct escape (do not read the
-// paragraph above and stop): because Dimension 4 is now checked on every
-// outbound sub-dispatch, a handler that declares NO manifest InternalScope and
-// therefore runs on this default is CROSS-PEER-INERT — it can reach only its
-// own peer. That is correct for a handler whose work is local. A handler that
-// legitimately reaches a FOREIGN peer (system/revision:pull dispatches
-// system/revision:fetch at entity://{remote}/…) MUST declare its own
-// InternalScope in its manifest with a peers-dimension entry — narrow in
-// handlers/operations/resources, wildcard only in peers (which peer is not
-// knowable at manifest time). See ext/revision.Handler.Manifest and
-// ext/localfiles.Handler.Manifest for the pattern. The fix is a per-handler
-// manifest scope, NOT widening this default.
-//
-// Do not reuse this as a generic wide-grant builder: a call site that genuinely
-// wants own-namespace confinement must spell its own scope (as every ext
-// manifest does), and a call site that wants cross-peer authority must say so
-// deliberately.
-func defaultHandlerSelfGrant() []types.GrantEntry {
-	return []types.GrantEntry{
-		{
-			// Handlers/Operations are not path namespaces, so bare "*" is the
-			// correct universal there — MatchesPattern short-circuits pattern
-			// == "*" to true and no canonicalization applies.
-			Handlers:   types.CapabilityScope{Include: []string{"*"}},
-			Operations: types.CapabilityScope{Include: []string{"*"}},
-			// Resources IS a path namespace: "/*/*" = all peers, all paths.
-			Resources: types.CapabilityScope{Include: []string{"/*/*"}},
-		},
-	}
-}
-
 // createHandlerGrants creates a self-granted capability token for each handler
 // and stores it at system/capability/grants/{pattern} in the tree.
 //
@@ -1115,15 +1027,13 @@ func createHandlerGrants(reg *handler.Registry, kp crypto.Keypair, identity enti
 	for pattern, h := range reg.Handlers() {
 		// §6.8 / §6.9 (0.8.3.13): EVERY handler gets a grant installed at
 		// initialization — "a missing grant is never passed over," with no
-		// manifest-only carve-out. A ManifestProvider contributes its declared
-		// InternalScope; a plain compiled handler (a custom peer.WithHandler
-		// handler such as the signaling node) has no manifest, so it takes the
-		// §6.2 default self-grant — the same scope a ManifestProvider that
-		// declares no InternalScope receives. Before 0.8.3.13 these grant-less
-		// handlers dispatched through a fall-through in handleExecute /
-		// makeLocalExecute; that fall-through is removed, so the grant MUST be
-		// minted here or the handler is refused 403 permission_denied at
-		// dispatch. (py already seeds every registered handler; this aligns us.)
+		// manifest-only carve-out. Core post-0.8.3.25 rev 14 S-15 deletes the
+		// default self-grant: a handler receives exactly the scope its manifest
+		// declares, and one that declares none — a plain compiled handler with
+		// no manifest included — gets an EMPTY grant. It can still be
+		// dispatched (CAP-1); it sub-dispatches nothing, and with no max_scope
+		// its serve bound admits nothing (rev 14 §5). Until rev 14 these took
+		// the whole-store /*/* grant (0.8.2.3), which is what rev 14 deletes.
 		var scope []types.GrantEntry
 		var name string
 		if mp, ok := h.(handler.ManifestProvider); ok {
@@ -1146,18 +1056,18 @@ func createHandlerGrants(reg *handler.Registry, kp crypto.Keypair, identity enti
 		// path so always mint.
 		//
 		// Consequence worth saying out loud: because this is install-once, a
-		// change to defaultHandlerSelfGrant below reaches NEW peers only. A
-		// persistent store minted before the change keeps the grant it was
-		// installed with; re-shaping those is a migration, not a code fix.
+		// change to a manifest's InternalScope reaches NEW peers only. A
+		// persistent store minted before rev 14 keeps the /*/* default grant it
+		// was installed with; re-shaping those is a migration, not a code fix.
 		grantPath := "system/capability/grants/" + pattern
 		if _, exists := li.Get(grantPath); exists {
 			continue
 		}
 
-		// A handler with no declared InternalScope (and every handler with no
-		// manifest at all) takes the §6.2 default self-grant.
-		if len(scope) == 0 {
-			scope = defaultHandlerSelfGrant()
+		// No declared InternalScope → an empty grant, never a default (rev 14
+		// S-15). Non-nil so the grant encodes `grants: []`.
+		if scope == nil {
+			scope = []types.GrantEntry{}
 		}
 
 		// CreatedAt fixed at zero. Handler grants have no TTL — they live for

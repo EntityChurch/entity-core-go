@@ -34,7 +34,7 @@ func pair(t *testing.T) (cli, srv *Conn, rawCli, rawSrv net.Conn) {
 	return cli, r.c, a, b
 }
 
-func TestConnCarriesBothDirectionsAcrossFramesAndRekey(t *testing.T) {
+func TestConnCarriesBothDirectionsAcrossFrames(t *testing.T) {
 	cli, srv, _, _ := pair(t)
 	big := make([]byte, 3*MaxPlaintext+17) // spans four transport messages
 	_, _ = rand.Read(big)
@@ -42,21 +42,18 @@ func TestConnCarriesBothDirectionsAcrossFramesAndRekey(t *testing.T) {
 	go func() {
 		_, err := cli.Write(big)
 		if err == nil {
-			err = cli.RekeyNow() // the timer's path, driven through its seam
-		}
-		if err == nil {
-			_, err = cli.Write([]byte("after rekey"))
+			_, err = cli.Write([]byte("and after"))
 		}
 		done <- err
 	}()
-	got := make([]byte, len(big)+len("after rekey"))
+	got := make([]byte, len(big)+len("and after"))
 	if _, err := io.ReadFull(srv, got); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(got[:len(big)], big) || string(got[len(big):]) != "after rekey" {
+	if !bytes.Equal(got[:len(big)], big) || string(got[len(big):]) != "and after" {
 		t.Fatal("the byte stream did not survive the session")
 	}
 	go func() { _, _ = srv.Write([]byte("back")) }()
@@ -193,22 +190,22 @@ func TestServerRetriesUnderTheFirstSupportedSuite(t *testing.T) {
 // boundaries carry no meaning.
 func TestConnIgnoresCarrierBoundaries(t *testing.T) {
 	cli, srv, rawCli, _ := pair(t)
-	a, err := cli.snd.Seal(TypeData, []byte("one"), 0)
+	a, err := cli.snd.Seal(TypeData, []byte("one"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := cli.snd.Seal(TypeData, []byte("two"), 0)
+	b, err := cli.snd.Seal(TypeData, []byte("two"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := cli.snd.Seal(TypeData, []byte("three"), 0)
+	c, err := cli.snd.Seal(TypeData, []byte("three"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	go func() {
-		_, _ = rawCli.Write(append(append([]byte(nil), a[0]...), b[0]...)) // two in one
-		_, _ = rawCli.Write(c[0][:3])                                      // one in two
-		_, _ = rawCli.Write(c[0][3:])
+		_, _ = rawCli.Write(append(append([]byte(nil), a...), b...)) // two in one
+		_, _ = rawCli.Write(c[:3])                                   // one in two
+		_, _ = rawCli.Write(c[3:])
 	}()
 	got := make([]byte, len("onetwothree"))
 	if _, err := io.ReadFull(srv, got); err != nil || string(got) != "onetwothree" {

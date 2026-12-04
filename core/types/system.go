@@ -29,8 +29,6 @@ const (
 	TypeCapIDScope         = "system/capability/id-scope"
 	TypeCapRequest         = "system/capability/request"
 	TypeCapRevocation      = "system/capability/revocation"
-	TypeCapWithdrawal      = "system/capability/withdrawal"
-	TypeCapRevokeResult    = "system/capability/revoke-result"
 	TypeCapRevokeRequest   = "system/capability/revoke-request"
 	TypeCapDelegateRequest = "system/capability/delegate-request"
 	TypeCapPolicyEntry     = "system/capability/policy-entry"
@@ -532,16 +530,6 @@ type CapabilityRevocationData struct {
 	Token     hash.Hash `cbor:"token"`
 	Reason    string    `cbor:"reason,omitempty"`
 	RevokedAt uint64    `cbor:"revoked_at"`
-	// ExpiresAt is the revoked capability's own expires_at, copied by the
-	// handler (core rev 3 S-7): it bounds how long the marker must be kept.
-	// Absent for a capability with no expiry — that marker is permanent.
-	ExpiresAt *uint64 `cbor:"expires_at,omitempty"`
-	// RevokedBy is the content hash of the revoking party's system/peer
-	// (core rev 3 S-7): the caller, or this peer when it revoked on its own
-	// decision (a role unassign, an identity cascade). Required (core rev 8
-	// R-h). It is the identity hash, which landed §4.5a 1a pins to
-	// ECFv1-SHA-256 at every peer (core rev 9 S-7).
-	RevokedBy hash.Hash `cbor:"revoked_by"`
 }
 
 // ToEntity creates a system/capability/revocation entity.
@@ -551,49 +539,6 @@ func (d CapabilityRevocationData) ToEntity() (entity.Entity, error) {
 		return entity.Entity{}, err
 	}
 	return entity.NewEntity(TypeCapRevocation, cbor.RawMessage(raw))
-}
-
-// CapabilityWithdrawalData is a multi-granter constituent's withdrawal of its
-// own signature from a root (core rev 5 S-7, §3.6), bound at
-// system/capability/withdrawals/{hex(token)}/{hex(signer)}. It is not a
-// revocation — it removes one signature from the root's count, never the
-// token — so it is its own type, and a system/capability/revocation is never
-// written at a withdrawal path. Written only by a constituent's case-(b)
-// revoke; revoked_at and expires_at (the root's) are handler-set.
-type CapabilityWithdrawalData struct {
-	Token     hash.Hash `cbor:"token"`
-	Signer    hash.Hash `cbor:"signer"`
-	RevokedAt uint64    `cbor:"revoked_at"`
-	ExpiresAt *uint64   `cbor:"expires_at,omitempty"`
-}
-
-// ToEntity creates a system/capability/withdrawal entity.
-func (d CapabilityWithdrawalData) ToEntity() (entity.Entity, error) {
-	raw, err := ecf.Encode(d)
-	if err != nil {
-		return entity.Entity{}, err
-	}
-	return entity.NewEntity(TypeCapWithdrawal, cbor.RawMessage(raw))
-}
-
-// CapabilityRevokeResultData is what system/capability:revoke answers (core
-// rev 7 S-7, §3.6 and §6.2, G-3; rev 10): where the record is bound and which
-// record it is (also in the response's included). Both are required: a 200
-// always means a record is bound — revision 9's `cached` went with the cache.
-// A revoke whose record is already bound answers with the existing one — the
-// record is never overwritten, so a repeat is idempotent and says so.
-type CapabilityRevokeResultData struct {
-	Path   string    `cbor:"path"`
-	Record hash.Hash `cbor:"record"`
-}
-
-// ToEntity creates a system/capability/revoke-result entity.
-func (d CapabilityRevokeResultData) ToEntity() (entity.Entity, error) {
-	raw, err := ecf.Encode(d)
-	if err != nil {
-		return entity.Entity{}, err
-	}
-	return entity.NewEntity(TypeCapRevokeResult, cbor.RawMessage(raw))
 }
 
 // CapabilityRevokeRequestData is the input type for system/capability:revoke.
@@ -652,6 +597,12 @@ type CapabilityPolicyEntryData struct {
 	Grants      []GrantEntry `cbor:"grants"`
 	TTLMs       *uint64      `cbor:"ttl_ms,omitempty"`
 	Notes       string       `cbor:"notes,omitempty"`
+	// ExpiresAt and Parent are core post-0.8.3.25 rev 14 S-15 rules 2 and 3:
+	// set by `configure` at a caller's request from the caller's presented
+	// capability, and absent on an entry the peer writes itself. A mint under
+	// the entry treats it as absent once either fails.
+	ExpiresAt *uint64    `cbor:"expires_at,omitempty"`
+	Parent    *hash.Hash `cbor:"parent,omitempty"`
 }
 
 // ToEntity creates a system/capability/policy-entry entity.

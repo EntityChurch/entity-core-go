@@ -1169,9 +1169,9 @@ func stageRevokedCapProbe(ctx context.Context, client *PeerClient, capURI, treeU
 		out := FailCheck("build revoke-request: " + err.Error())
 		return 0, "", &out
 	}
-	// Core rev 10 S-7: a peer need not keep a token `request` returned, and a
-	// revoke whose target does not resolve here is 404 target_unresolved —
-	// so the revoke presents the token with its signature.
+	// A peer need not keep a token `request` returned, so the revoke presents
+	// the token with its signature (S-7: the marker then carries the chain's
+	// earliest expires_at).
 	revRespEnv, _, err := client.SendExecuteWithIncluded(ctx, capURI, "revoke", revokeParams, nil,
 		map[hash.Hash]entity.Entity{issued: issuedEnt, issuedSig.ContentHash: issuedSig})
 	if err != nil {

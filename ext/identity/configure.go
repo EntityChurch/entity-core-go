@@ -10,7 +10,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
-	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/attestation"
@@ -23,9 +22,6 @@ import (
 type configureWriter interface {
 	put(ent entity.Entity, path, op string) (hash.Hash, error)
 	remove(path, op string) (hash.Hash, bool)
-	// controllerGrants returns the grants the local peer→controller cap may
-	// carry for controller: core rev 10 §7's mint-side half.
-	controllerGrants(controller hash.Hash, grants []types.GrantEntry) []types.GrantEntry
 }
 
 type startupWriter struct {
@@ -48,12 +44,6 @@ func (w *startupWriter) remove(path, op string) (hash.Hash, bool) {
 	return w.li.Remove(path)
 }
 
-// controllerGrants: L0 Startup is the operator's act (§6.9), so the cap
-// carries what the operator configured.
-func (w *startupWriter) controllerGrants(_ hash.Hash, grants []types.GrantEntry) []types.GrantEntry {
-	return grants
-}
-
 type hctxWriter struct {
 	hctx  *handler.HandlerContext
 	local hash.Hash // this peer's identity hash
@@ -73,26 +63,6 @@ func (w *hctxWriter) put(ent entity.Entity, path, op string) (hash.Hash, error) 
 func (w *hctxWriter) remove(path, op string) (hash.Hash, bool) {
 	h, ok, _ := w.hctx.TreeRemove(path, op)
 	return h, ok
-}
-
-// controllerGrants: core rev 10 §7, the mint-side half of go's reading. The
-// controller cap is a ROOT this peer signs, its grants are the caller's
-// controller_grants, and the controller need only verify under a quorum the
-// caller names. On the dispatch path a root names system/validate/ only when
-// the author and the controller are each this peer or a key an exact-match
-// policy entry names — the rule issueRoleDerivedCap applies.
-func (w *hctxWriter) controllerGrants(controller hash.Hash, grants []types.GrantEntry) []types.GrantEntry {
-	if w.seamParty(w.hctx.AuthorHash) && w.seamParty(controller) {
-		return grants
-	}
-	return capability.WithoutSeamNames(grants)
-}
-
-func (w *hctxWriter) seamParty(key hash.Hash) bool {
-	if key.IsZero() {
-		return false
-	}
-	return key == w.local || protocol.NamedByExactPolicyEntry(w.hctx.Store, w.hctx.LocationIndex, key, "")
 }
 
 // Startup is the L0 entry point for the first configure on a fresh peer
@@ -151,6 +121,22 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 			"failed to decode configure-request: "+err.Error())
 	}
 
+	// Core post-0.8.3.25 rev 14 S-15 (EXTENSION-IDENTITY §6.0a): the
+	// controller cap is a root this peer signs at the caller's request, so
+	// controller_grants are within the caller's presented capability. Rev 14
+	// names rule 1 for this mint; whether rules 2 and 3 reach the extension
+	// mints is arch's open §3 item, so go builds rule 1 here.
+	if capability.AtCallersRequest(hctx.AuthorHash, identityEnt.ContentHash) {
+		frame, ferr := hctx.CallerGranterFrame()
+		if ferr != nil {
+			return handler.NewErrorResponse(403, "scope_exceeds_authority",
+				"the caller's capability does not resolve to a granter (S-15): "+ferr.Error())
+		}
+		if err := capability.WithinCaller(params.ControllerGrants, hctx.CallerCapability, frame, hctx.LocalPeerID); err != nil {
+			return handler.NewErrorResponse(403, "scope_exceeds_authority",
+				"controller_grants must be within the caller's capability (S-15): "+err.Error())
+		}
+	}
 	w := &hctxWriter{hctx: hctx, local: identityEnt.ContentHash}
 	result, err := runConfigure(ctx, hctx.Store, hctx.LocationIndex, w, att, q, kp, identityEnt, params)
 	if err != nil {
@@ -429,7 +415,7 @@ func issueLocalPeerToControllerCap(
 	// core/peer createHandlerGrants, making re-apply an idempotent no-op
 	// (same inputs → same hashes → same Puts at the same paths).
 	cap := types.CapabilityTokenData{
-		Grants:    w.controllerGrants(controllerKey, grants),
+		Grants:    grants,
 		Granter:   types.SingleSigGranter(localIdentity.ContentHash),
 		Grantee:   controllerKey,
 		CreatedAt: 0,

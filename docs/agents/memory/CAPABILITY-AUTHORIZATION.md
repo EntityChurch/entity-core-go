@@ -69,9 +69,44 @@ _Moved verbatim from `AGENTS.md` during the 2026-09 memory split; content unchan
 
 ---
 
-## A restriction written INTO a token is inherited by every delegation from it — price that before you encode a rule there (candidate, 2026-10-09, core rev 10 §7)
+## A rule that decides by who the caller is, instead of by what the token grants, is a rule you will keep patching (core rev 7–12, 2026-10-09 → 2026-10-11)
 
-- **The subset relation makes a child inherit every parent exclude** (`idScopeSubset`, `core/capability/delegation.go`). So "the floor never covers X", built as `exclude: X` on the floor token, becomes an obligation on **every delegator, at every client and SDK, forever**: a child without the exclude is a widening and is refused. go built exactly that for the seams and it broke go's own continuation dispatch chains (B-rooted, never near a seam) and 19 check rows in one gate run. Withdrawn the same session for a check that reads the **root** (`RootNamesSeams`) plus a mint-time removal of named seams from floor/`default` (`WithoutSeamNames`) — narrowing an include list asks nothing of a child. **Before encoding a rule as token content, ask: what does every holder now have to copy down the chain?** If the answer is "something unrelated to what they are delegating", the rule belongs at the root or at the mint, not in the token.
-- **A grant a filter silently drops can sit behind a lookup for releases.** The harness's single `system/validate/*` policy entry was dropped from its handshake token by the advertisement filter (go advertises each handler by name, so a wildcard handler entry is uncovered) — and nobody saw it, because the harness reached the seams through the floor's `*` plus the *chosen* lookup. Deleting the lookup is what exposed it. When you delete a path that authorizes, re-run the gate before assuming the other path is what carried the authority.
-- **Moving a rule "to the root" makes every root this peer mints part of the gate** (2026-10-10, gated). go built the mint-side strip at the handshake only; rust measured the `request` door open (R-10-1). Building rust's fix as a sweep rather than a patch found **four more in go's own tree**: `register`'s self-issued handler grant, in-process sub-dispatch (no seam gate at all, and every scope-less compiled handler holds `*`), CONTINUATION §3.6a's result deliver_token, and `role:assign`'s root. **When a sibling reports one door, enumerate every site of the shape** — here, every `types.SingleSigGranter(` in peer code and every dispatch path — before answering. Now a gate: `TestEveryRootMintIsClassifiedForTheSeams` (`cmd/internal/hygiene`) fails on an unclassified mint site. And the cross-check that caught rust's half-build: a rule with a *narrow* arm (mixed request → narrowed) needs that arm driven — rust drove seam-only and the control, so its mixed request kept the seam.
-- **A classification gate makes sure a site has a reason. It does not make the reason true** (2026-10-10). `TestEveryRootMintIsClassifiedForTheSeams` passed `identity:configure`'s controller cap as *"issued only to a controller whose certificate verifies"*, but the caller names the quorum the certificate verifies under, and the grants are a params field. That made a sixth door, closed at `3f7b24e` (`TestControllerCapRootNamesASeamOnlyForNamedParties`). rust found its own copy of the door and said go could not have it. **When you classify a site, the reason must point at the mechanism that enforces it (a function or a test), never at a property of the input.** Ask: *who chooses this value?*
+The seam rule (system/validate/* reachable only for a party the operator named) was built, extended to "every root this peer mints", swept for six doors, gated — and withdrawn by revision 11 and deleted in revision 12: *a token grants what it grants; whoever minted it answers for it.* What survives:
+
+- **For every write a rule causes, ask which token authorizes it.** If the answer is "none" or "it depends on who the caller is", stop and route that before building. go built revisions 4–10 asking whether each mechanism could be built and held on the wire, never whether its writes needed a token.
+- **The subset relation makes a child inherit every parent exclude** (`idScopeSubset`). A rule written as token content becomes an obligation on every delegator, forever. Price that before encoding a rule in a token.
+- **When a sibling reports one door, enumerate every site of the shape** before answering — then ask whether the doors exist because the rule is wrong.
+- **A classification gate makes sure a site has a reason; it does not make the reason true.** The mint gate (`TestEveryMintSiteNamesItsAuthority`) now accepts only a named test that exists, never a sentence.
+
+## Deleting a default means finding every reader of what it fed — and an empty value must not read as an absent one (core rev 14, 2026-10-12)
+
+**Symptom.** Revision 14 deleted the `/*/*` default self-grant. After the deletion the unit suite was green, but
+the first gate run failed 56 checks in `history`, `query` and `compute`, and `rexec_delivered` in `convergence`.
+
+**What the default was actually doing.** In go a handler's own grant is read in three ways, and the default had
+been answering all three without anyone saying so:
+
+1. **as the authority of a sub-dispatch** the handler makes (`makeLocalExecute`'s L1 check), and as the
+   dimensions-1–3 gate of every **outbound** one, even under a presented credential (§5.2 E1,
+   `outbound_authz.go`);
+2. **as the serve bound** of every handler that declares no `max_scope` (`capability.ServeBound` →
+   `CheckCallerPathBounded`). That is what took down `history`, `query` and `compute`;
+3. **as a caller capability one handler presents to another.** Subscription delivery presented the *inbox's*
+   grant on its `inbox:receive`, which worked only because the inbox held everything.
+
+The find was a grep for each reader, not a reading of each handler: `hctx.ServeBound` / `CheckCallerPath`,
+`hctx.Execute(` without `WithCapability`, and `system/capability/grants/` + a pattern used as a presented cap. **My
+first serve-bound grep covered one package and missed three.** Grep the whole tree for the reader, never the
+neighbourhood you expect it in.
+
+**The fail-open the deletion would have opened.** `CheckCallerPathBounded` reads a **nil** bound as "none
+populated" (hand-built test contexts) and applies no ceiling. An empty own grant decodes as nil grants, so a
+handler declaring nothing would have served everything its caller's token allows — the opposite of rev 14 §5.
+`ServeBound` now never returns nil. Gate: `TestEmptyOwnGrantServesNothing`. **Whenever a control uses nil to
+mean "not configured", ask what produces an empty value, and make sure it never travels as nil.**
+
+**The trap to avoid while declaring.** Do not re-create the deleted default under a declared name. The tree
+needs a *serve bound* (`max_scope`), not authority. `ext/revision`'s manifest had in fact carried *"the default
+self-grant, verbatim"* as a declared entry since 0.8.2.19, which is exactly that trap. The one place go declares
+the whole space (`system/continuation`) does it because E1 requires it, says so in the manifest, and is routed
+(go `ROUTING-2026-10-12-a-…` §4.1).

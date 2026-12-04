@@ -96,6 +96,18 @@ func (h *Handler) handleResume(ctx context.Context, req *handler.Request) (*hand
 		opts = append(opts, handler.WithDeliverTo(resumeReq.DeliverTo))
 	}
 
+	// Core post-0.8.3.25 rev 14 S-15: resume is an operator-authorized fresh
+	// dispatch (§3.7), so it runs under the resumer's presented capability —
+	// as its level-1 gate and as the dispatched request's caller. Until rev 14
+	// it ran under this handler's own grant, which was the whole-store
+	// default: any holder of `resume` on a suspended path dispatched its
+	// target with the peer's authority. The continuation handler declares no
+	// reach of its own. A resume with no presented capability (the peer's own,
+	// in-process) is checked against the handler's own grant, which is empty.
+	if !hctx.CallerCapability.ContentHash.IsZero() {
+		opts = append(opts, handler.WithCapability(hctx.CallerCapability), handler.WithCallerCapability(hctx.CallerCapability))
+	}
+
 	return hctx.Execute(ctx, suspended.Target, suspended.Operation, paramsEntity, opts...)
 }
 

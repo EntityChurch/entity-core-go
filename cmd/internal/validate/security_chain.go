@@ -3,6 +3,7 @@ package validate
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
@@ -73,16 +74,16 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	r.Declare("chain_max_delegation_ttl_within_admitted", "V7 §5.7 — a child whose lifetime is WITHIN the parent's max_delegation_ttl MUST be admitted (the accept arm for chain_max_delegation_ttl_denied)")
 	r.Declare("revocation_intermediate_link_denied", "V7 §5.1/§6.2 (is_revoked, revoke) as amended by core post-0.8.3.25 rev 2 S-7 (K-23) — delegate conn→L0→L1, revoke the INTERMEDIATE L0 at the peer → the same chain MUST be denied (a root-only is_revoked admits it)")
 	r.Declare("revocation_leaf_link_denied", "V7 §5.1/§6.2 (is_revoked, revoke) as amended by core post-0.8.3.25 rev 2 S-7 (K-23) — revoke the PRESENTED leaf L1 at the peer → the same chain MUST be denied")
-	r.Declare("revocation_by_granter_without_revoke_cap", "V7 §6.2 Authorization on `revoke` case (b), core post-0.8.3.25 rev 4 S-7 (K-23) — delegate conn→L0→L1; a revoke of L1 presenting L0 (rev 3's carriage; L0 covers only tree:get) is case (a) and MUST be 403 with the chain unharmed; a revoke of L1 presenting L1 itself — the target, which the author granted — MUST be accepted with no revoke capability, and the chain through L1 MUST then be refused")
-	r.Declare("revocation_by_granter_of_expired_link", "V7 §6.2 Authorization on `revoke` case (b) as amended by core post-0.8.3.25 rev 4 S-7 (K-23) — a granter's revoke carries the TARGET as `capability`, and the target's expiry is not checked: revoking a dead link is harmless, so a granter revoking its own expired link MUST be answered 200")
+	r.Declare("revocation_resource_not_covering_marker_denied", "V7 §6.2 Authorization on `revoke` as amended by core post-0.8.3.25 rev 13 S-7 (K-23) — revoke's resource is the marker it writes: a grant covering system/capability:revoke whose resources are /{peer}/app/only/* is 403 capability_denied and the target stays admitted; the same grant over /{peer}/system/capability/revocations/* revokes it")
+	r.Declare("chain_link_expiring_after_parent_denied", "V7 §5.5/§5.7 as amended by core post-0.8.3.25 rev 13 S-8 (K-24) — a link whose expires_at is later than its parent's is refused; the same chain with the link inside its parent's lifetime is admitted")
+	r.Declare("chain_max_delegation_ttl_no_expires_denied", "V7 §5.7 as amended by core post-0.8.3.25 rev 14 S-8 (K-24) — under max_delegation_ttl a link with no expires_at is refused; under the same caveat a link expiring within it is admitted")
+	r.Declare("chain_link_no_expiry_under_expiring_parent_denied", "V7 §5.6 nil-vs-finite, standing under core post-0.8.3.25 rev 14 S-8 (K-24) — a link with no expires_at under a parent that has one is refused; the same link expiring with its parent is admitted")
+	r.Declare("revocation_without_revoke_scope_denied", "V7 §6.2 Authorization on `revoke` as amended by core post-0.8.3.25 rev 12 S-7 (K-23) — delegate conn→L0→L1, both covering only tree:get; a revoke of L1 under L0, and under L1 itself (revisions 3–11's granter form), is 403 capability_denied each time, and the chain stays admitted")
 	r.Declare("restriction_undeclared_constraint_entry_skipped", "V7 §5.6 constraints as amended by core post-0.8.3.25 rev 4 S-13 (K-29) — a grant entry whose constraints carry a key the target handler does not declare is SKIPPED, not a deny of the request: an unreadable entry beside a readable one still authorizes through the readable one (a union term contributes nothing and takes nothing from its siblings)")
 	r.Declare("restriction_undeclared_constraint_denied", "V7 §5.6 constraints as amended by core post-0.8.3.25 rev 3 S-13 (K-29) — a tree:get grant whose constraints carry a key the tree handler does not declare MUST be denied (positive control: the same grant without it is admitted)")
 	r.Declare("restriction_unknown_caveat_denied", "V7 §5.7 delegation_caveats as amended by core post-0.8.3.25 rev 3 S-13 (K-29) — a link carrying a delegation_caveats field the verifier does not implement MUST be denied (positive control: the same link with known caveats only is admitted)")
 	r.Declare("signature_junk_does_not_suppress_genuine", "V7 §3.5 Signature storage as amended by core post-0.8.3.25 rev 3 S-10 (K-28) — a junk signature put first at a signer's invariant-pointer slot MUST NOT suppress the genuine signature put after it, and MUST NOT displace it afterwards")
-	r.Declare("revocation_marker_delete_refused", "V7 §5.1/§6.2 (is_revoked, revoke) as amended by core post-0.8.3.25 rev 2 S-7 (K-23) — tree:put delete of a revocation marker MUST be refused (403 permission_denied) and the token MUST stay revoked: the revocation set is grow-only")
-	r.Declare("revocation_by_holder_with_own_token", "V7 §6.2 Authorization on `revoke` as amended by core post-0.8.3.25 rev 5 S-7 (K-23) — a holder that presents its own token to revoke it, and granted no link on it, is decided as case (a): authorized by the token's own scope, 200, and the token stops authorizing")
-	r.Declare("revocation_by_granter_of_widened_link", "V7 §6.2 Authorization on `revoke` case (b) as amended by core post-0.8.3.25 rev 5 S-7 (K-23) — case (b) checks signatures, linkage and root only: a link that widened its parent (never admitted for use) is still revocable by its granter, 200")
-	r.Declare("revocation_marker_unregister_refused", "V7 §5.1/§6.2/§6.13 as amended by core post-0.8.3.25 rev 4/rev 5 S-7 (K-23) — the reservation binds every write path: system/handler:unregister aimed at a revocation marker MUST be refused and the token MUST stay revoked")
+	r.Declare("revocation_by_holder_with_own_token", "V7 §6.2 Authorization on `revoke` (K-23) — a holder whose own token covers system/capability:revoke revokes that token with it: 200, and the token no longer authorizes")
 	r.Declare("level2_path_authority_no_existence_leak", "V7 §6.5 (0.8.3.17 Level-1/Level-2 observation property [MUST]) — a caller admitted for the handler+op but with NO authority over path p gets the SAME answer whether p exists or not. No answer may depend on p's existence or content before the Level-2 check passes (a handler that 404s a missing path before its Level-2 check leaks existence)")
 	r.Declare("level2_unimplemented_op_no_existence_leak", "V7 §6.5/§6.2 (0.8.3.17 Level-2 property + 0.8.2.30) — the 501 of the three observable answers: a caller ADMITTED for a handler+op the handler does not implement gets 501, emitted after check_permission and before path resolution, so it is the SAME whether the path exists or not. The permission_denied third answer is not wire-reachable (every handler is seeded a grant, §6.9)")
 
@@ -166,13 +167,11 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	})
 	// K-23 (S-7). Gated on the admit posture like the KS-44 arms: each probe's
 	// positive control needs the chain admitted before the revocation.
-	var revokedChain selfChain
 	r.Run("revocation_intermediate_link_denied", func() CheckOutcome {
 		if admitSkip != "" {
 			return SkipCheck(admitSkip)
 		}
-		out, chain := probeRevokedLinkDenied(client, "revocation_intermediate_link_denied", 0, "intermediate")
-		revokedChain = chain
+		out, _ := probeRevokedLinkDenied(client, "revocation_intermediate_link_denied", 0, "intermediate")
 		return out
 	})
 	r.Run("revocation_leaf_link_denied", func() CheckOutcome {
@@ -182,38 +181,38 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 		out, _ := probeRevokedLinkDenied(client, "revocation_leaf_link_denied", 1, "presented leaf")
 		return out
 	})
-	r.Run("revocation_marker_delete_refused", func() CheckOutcome {
+	r.Run("revocation_resource_not_covering_marker_denied", func() CheckOutcome {
 		if admitSkip != "" {
 			return SkipCheck(admitSkip)
 		}
-		return probeRevocationMarkerDeleteRefused(client, revokedChain)
+		return probeRevokeResourceBound(client)
 	})
-	r.Run("revocation_marker_unregister_refused", func() CheckOutcome {
+	r.Run("chain_link_expiring_after_parent_denied", func() CheckOutcome {
 		if admitSkip != "" {
 			return SkipCheck(admitSkip)
 		}
-		return probeRevocationMarkerUnregisterRefused(client, revokedChain)
+		return probeLinkExpiringAfterParent(client)
 	})
-	r.Run("revocation_by_granter_without_revoke_cap", func() CheckOutcome {
+	r.Run("chain_max_delegation_ttl_no_expires_denied", func() CheckOutcome {
 		if admitSkip != "" {
 			return SkipCheck(admitSkip)
 		}
-		return probeGranterRevokesWithoutRevokeCap(client)
+		return probeMaxDelegationTTLNoExpires(client)
+	})
+	r.Run("chain_link_no_expiry_under_expiring_parent_denied", func() CheckOutcome {
+		if admitSkip != "" {
+			return SkipCheck(admitSkip)
+		}
+		return probeNoExpiryUnderExpiringParent(client)
+	})
+	r.Run("revocation_without_revoke_scope_denied", func() CheckOutcome {
+		if admitSkip != "" {
+			return SkipCheck(admitSkip)
+		}
+		return probeRevokeWithoutRevokeScopeDenied(client)
 	})
 	r.Run("revocation_by_holder_with_own_token", func() CheckOutcome {
 		return probeHolderRevokesOwnToken(context.Background(), client)
-	})
-	r.Run("revocation_by_granter_of_widened_link", func() CheckOutcome {
-		if admitSkip != "" {
-			return SkipCheck(admitSkip)
-		}
-		return probeGranterRevokesWidenedLink(client)
-	})
-	r.Run("revocation_by_granter_of_expired_link", func() CheckOutcome {
-		if admitSkip != "" {
-			return SkipCheck(admitSkip)
-		}
-		return probeGranterRevokesExpiredLink(client)
 	})
 	// K-29 (S-13). Gated on the admit posture: each arm's positive control
 	// needs the restriction-free twin admitted.
@@ -291,6 +290,7 @@ type chainCap struct {
 	caveats   *types.DelegationCaveats
 	notBefore *uint64
 	expiresAt *uint64 // nil → default ~5 min from now
+	noExpiry  bool    // the link carries no expires_at at all (K-24)
 }
 
 // buildSelfChainExecute builds an EXECUTE whose capability is the leaf of a
@@ -320,10 +320,33 @@ type selfChain struct {
 	included map[hash.Hash]entity.Entity
 }
 
+// nextSelfChainCreatedAt makes every mintSelfChain call's tokens distinct. Every field is
+// otherwise fixed (granter = grantee = the client, identical grants), so two
+// calls in one millisecond minted byte-identical links: a row that revoked its
+// chain's L0 revoked the next row's L0 too, and that row's positive control
+// failed about one full run in four (keystone
+// ROUTING-2026-10-11-b-entity-core-go-your-check-set-does-not-drive-the-request-policy-ceiling-and-one-row-collides-with-itself §2).
+// Each call takes a created_at strictly later than the previous call's.
+var selfChainLastCreated atomic.Uint64
+
+func nextSelfChainCreatedAt(now uint64) uint64 {
+	for {
+		last := selfChainLastCreated.Load()
+		c := now - 2000
+		if c <= last {
+			c = last + 1
+		}
+		if selfChainLastCreated.CompareAndSwap(last, c) {
+			return c
+		}
+	}
+}
+
 func mintSelfChain(client *PeerClient, caps []chainCap) (selfChain, error) {
 	kp := client.Keypair()
 	identity := client.IdentityEntity()
 	now := uint64(time.Now().UnixMilli())
+	createdAt := nextSelfChainCreatedAt(now)
 	defaultExp := now + 5*60*1000
 
 	parentHash := client.CapEntity().ContentHash
@@ -331,7 +354,7 @@ func mintSelfChain(client *PeerClient, caps []chainCap) (selfChain, error) {
 	for _, c := range caps {
 		ph := parentHash
 		exp := c.expiresAt
-		if exp == nil {
+		if exp == nil && !c.noExpiry {
 			e := defaultExp
 			exp = &e
 		}
@@ -340,7 +363,7 @@ func mintSelfChain(client *PeerClient, caps []chainCap) (selfChain, error) {
 			Granter:           types.SingleSigGranter(identity.ContentHash),
 			Grantee:           identity.ContentHash,
 			Parent:            &ph,
-			CreatedAt:         now - 2000,
+			CreatedAt:         createdAt,
 			NotBefore:         c.notBefore,
 			ExpiresAt:         exp,
 			DelegationCaveats: c.caveats,

@@ -8,7 +8,6 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
-	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -18,64 +17,38 @@ import (
 	"go.entitychurch.org/entity-core-go/ext/conformance"
 )
 
-// Core post-0.8.3.25 revisions 6 and 7 — the rows their packets name
-// (ROUTING-2026-10-08-a-entity-core-go-revision-6-…, -08-b-…-revision-7-…).
-//
-// Revision 7's one rule, S-7's durable-write bound: a durable write a request
-// causes beyond its operation's own effect is made only for a party the
-// operator chose (an exact-match policy entry with non-empty grants, a root
-// this peer bound, this peer itself) and charged to it. A fresh identity — on
-// the floor — writes nothing durable: its signatures are request-scoped, its
-// case-(b) revokes are cached, and a revocation beside its chain is cached.
+// Core post-0.8.3.25 rows still standing at revision 12: S-10's carriage
+// persists nothing (K-34), S-7's markers (K-23), S-6's handshake lifetime
+// (K-8), S-13's restrictions (K-29), S-8's validity (K-24) and private state
+// (K-33).
 //
 // Each Declare cites LANDED sections as a literal (pass 0b resolves them
 // statically); the revision is named in prose.
 const (
 	k34Ref = "V7 §3.5/§5.1/§6.2/§6.5 as amended by core post-0.8.3.25 rev 9 S-7/S-10 (K-34, carriage persists nothing)"
 	k23r9  = "V7 §5.1/§6.2 as amended by core post-0.8.3.25 rev 9 S-7 (K-23, record lifetime)"
-	k27r9  = "V7 §4.6/§5.2 as amended by core post-0.8.3.25 rev 9 S-9 (K-27)"
-	k33Ref = "V7 §5.2 as amended by core post-0.8.3.25 rev 6/7 S-5 (K-33, private state)"
-	k35Ref = "GUIDE-CONFORMANCE §7a as amended by core post-0.8.3.25 rev 7 R-3 (K-35, the seams)"
 	k24Ref = "V7 §5.5/§5.7 as amended by core post-0.8.3.25 rev 7 S-8 G-2/G-6 (K-24)"
-	k17Ref = "V7 §4.7 as amended by core post-0.8.3.25 rev 6 S-2 #6 (K-17, through system/validate/discovery-dial)"
-	k27r7  = "V7 §4.6/§5.2 as amended by core post-0.8.3.25 rev 7 S-9 (K-27)"
 	k29r6  = "V7 §2.10/§5.6/§5.7 as amended by core post-0.8.3.25 rev 6 S-13 (K-29)"
 	k23r67 = "V7 §5.1/§6.2 as amended by core post-0.8.3.25 rev 6/7 S-7 (K-23)"
 )
 
 func runCoreRev67Security(ctx context.Context, client *PeerClient) []CheckResult {
 	r := NewCheckRunner(catSecurity)
-	r.Declare("durable_write_floor_signatures_bound_nowhere", "V7 §3.5/§5.1/§6.2/§6.5 as amended by core post-0.8.3.25 rev 9 S-7/S-10 (K-34, carriage persists nothing) — a fresh identity on the floor carries signatures over targets of its choosing in an ordinary request's included: each is visible to a handler IN that request (attestation:verify finds it at its pointer), and none is bound afterwards")
+	r.Declare("durable_write_floor_signatures_bound_nowhere", "V7 §3.5/§5.1/§6.2/§6.5 as amended by core post-0.8.3.25 rev 9 S-7/S-10 (K-34, carriage persists nothing) — a fresh identity on the floor carries signatures over targets of its choosing in a tree:get's included: none is bound at system/signature/{hex} afterwards")
 	r.Declare("carriage_operator_chain_signatures_bound_nowhere", "V7 §3.5/§5.1/§6.2/§6.5 as amended by core post-0.8.3.25 rev 9 S-7/S-10 (K-34, carriage persists nothing) — the same signature carried on a chain rooted at a policy-named grantee is not bound either: carrying persists nothing, whoever carries it (rev 7 bound it; rev 9 withdrew the distinction)")
 	r.Declare("carriage_tree_put_binds_signed_entity", "V7 §3.5/§5.1/§6.2/§6.5 as amended by core post-0.8.3.25 rev 9 S-7/S-10 (K-34, carriage persists nothing) — a tree:put of a signed entity with its signature in included binds both, and a second put re-carrying the same signature leaves its slot unchanged")
-	r.Declare("revocation_case_b_marker_lifetime_is_the_chain_s", "V7 §5.1/§6.2 as amended by core post-0.8.3.25 rev 9 S-7 (K-23, record lifetime) — a fresh identity's case-(b) revoke of a link that outlives its parent answers a bound marker whose expires_at is the chain's earliest, not the target's own")
-	r.Declare("revocation_case_b_repeat_answers_same_record", "V7 §5.1/§6.2 as amended by core post-0.8.3.25 rev 9 S-7 (K-23, record lifetime) — a repeat case-(b) revoke answers the record already bound; it is never overwritten")
-	r.Declare("revocation_case_a_own_handshake_token_bound", "V7 §5.1/§6.2 as amended by core post-0.8.3.25 rev 9 S-7 (K-23, record lifetime) — a holder whose policy entry covers revoke revokes its own handshake-minted token by case (a): a bound marker whose expires_at is the token's, the token is refused, and a fresh handshake mints a different token that is admitted")
-	r.Declare("revocation_case_a_unresolvable_404", "V7 §5.1/§6.2 as amended by core post-0.8.3.25 rev 10 S-7 (K-23, record lifetime) — a case-(a) revoke of a hash that resolves to no chain here, not authored by this peer, is 404 target_unresolved and binds nothing under system/capability/revocations/ (rev 9 answered 200 cached: true)")
-	r.Declare("revocation_never_refused_for_budget", "V7 §5.1/§6.2 as amended by core post-0.8.3.25 rev 9 S-7 (K-23, record lifetime) — one fresh identity makes 1,100 case-(b) revokes: every one 200 with a bound record, none 429 (revisions 4 to 8's quota is withdrawn)")
-	r.Declare("peer_revocation_beside_chain_rooted_here_bound", "V7 §4.6/§5.2 as amended by core post-0.8.3.25 rev 9 S-9 (K-27) — a key's self-revocation delivered beside a chain rooted at a handshake-minted token that names it is bound, and the key's authenticate is refused")
-	r.Declare("revocation_unresolvable_404_then_presented_bound", "V7 §5.1/§6.2 as amended by core post-0.8.3.25 rev 10 S-7 (K-23, record lifetime; A-32, py SA-PY-82) — a revoke by bare hash of a link never presented or stored here is 404 target_unresolved and the link stays admitted; the same revoke presenting the chain is bound with the chain's earliest expires_at, and the link is then 403 capability_revoked")
-	r.Declare("handshake_token_lifetime_stranger_expires_named_is_the_entry_s", "V7 §5.1/§6.2/§3.6 as amended by core post-0.8.3.25 rev 10 S-7 (K-23, record lifetime) — what the handshake mints for a key no policy entry names carries expires_at; for a key an exact-match entry names it is the entry's ttl_ms, and none when the entry sets none")
-	r.Declare("restriction_nested_unknown_field_entry_skipped", "V7 §2.10/§5.6/§5.7 as amended by core post-0.8.3.25 rev 6 S-13 (K-29) — a query grant whose type_scope carries a field query does not understand is unreadable: alone → 403; beside the same grant without it → admitted")
+	r.Declare("revocation_own_handshake_token_revoked", "V7 §5.1/§6.2 as amended by core post-0.8.3.25 rev 12 S-6/S-7 (K-23) — a holder whose own handshake token covers revoke revokes it: the marker is bound at system/capability/revocations/{hex} (read from the tree), the token is refused, and the next handshake mints a different token that is admitted")
+	r.Declare("revocation_by_hash_or_presented_binds_marker", "V7 §5.1/§6.2 as amended by core post-0.8.3.25 S-7 (K-23) — a revoke by bare hash of a link never seen here, and one presenting the chain, each bind the marker (read from the tree); the link is 403 capability_revoked after each")
+	r.Declare("handshake_token_lifetime_is_the_entry_s", "V7 §4.4/§3.6 as amended by core post-0.8.3.25 rev 12 S-6 (K-8) — a key an exact-match policy entry names gets a handshake token carrying that entry's ttl_ms, and none when the entry sets none")
 	r.Declare("validity_future_dated_link_not_yet_valid", "V7 §5.5/§5.7 as amended by core post-0.8.3.25 rev 7 S-8 G-2/G-6 (K-24) — a link whose created_at is later than F + S is 403 capability_not_yet_valid (G-2)")
 	r.Declare("validity_empty_interval_expired", "V7 §5.5/§5.7 as amended by core post-0.8.3.25 rev 7 S-8 G-2/G-6 (K-24) — a link with an empty interval (ttl 0: expires_at = created_at) is 403 capability_expired (G-6)")
-	r.Declare("validity_boundary_through_clock_seam", "V7 §5.5/§5.7 as amended by core post-0.8.3.25 rev 7 S-8 G-2/G-6 (K-24) — through system/validate/clock, at the declared S: F just below start − S → not yet valid; just above → valid; just below end + S → valid; at end + S → expired (2 s margins: the peer's F runs between a step and the request it judges)")
-	r.Declare("private_state_published_root_unchanged", "V7 §5.2 as amended by core post-0.8.3.25 rev 6/7 S-5 (K-33, private state) — the published root is unchanged across admitted requests that write nothing to the tree, including a floor request whose included carries foreign signatures")
-	r.Declare("seams_request_minted_root_names_no_seam_for_an_unnamed_key", "V7 §6.2/§5.2 as amended by core post-0.8.3.25 rev 10 §7 (K-35; the mint-side half of reading (c), rust R-10-1, built at all three seats) — capability:request mints a root, so a fresh identity asking for system/validate/clock is never minted a root naming it (seam-only → refused; mixed → narrowed or refused), while the operator-named harness asking the same is")
-	r.Declare("seams_floor_caller_refused", "V7 §6.2/§5.2 as amended by core post-0.8.3.25 rev 7 R-3 (K-35, the seams; their home at the fold is GUIDE-CONFORMANCE §7a) — a fresh identity holding only the floor: every system/validate/ operation is 404 handler_not_found with conformance mode off, and 403 capability_denied with it on")
 
-	r.Run("durable_write_floor_signatures_bound_nowhere", func() CheckOutcome { return probeFloorSignaturesRequestScoped(ctx, client) })
+	r.Run("durable_write_floor_signatures_bound_nowhere", func() CheckOutcome { return probeFloorSignaturesBoundNowhere(ctx, client) })
 	r.Run("carriage_operator_chain_signatures_bound_nowhere", func() CheckOutcome { return probeOperatorChainSignaturesNotBound(ctx, client) })
 	r.Run("carriage_tree_put_binds_signed_entity", func() CheckOutcome { return probeTreePutBindsSignature(ctx, client) })
-	r.Run("revocation_case_b_marker_lifetime_is_the_chain_s", func() CheckOutcome { return probeCaseBMarkerLifetime(ctx, client) })
-	r.Run("revocation_case_b_repeat_answers_same_record", func() CheckOutcome { return probeCaseBRepeat(ctx, client) })
-	r.Run("revocation_case_a_own_handshake_token_bound", func() CheckOutcome { return probeCaseAOwnHandshakeToken(ctx, client) })
-	r.Run("revocation_case_a_unresolvable_404", func() CheckOutcome { return probeCaseAUnresolvable404(ctx, client) })
-	r.Run("revocation_never_refused_for_budget", func() CheckOutcome { return probeRevocationNeverRefused(ctx, client) })
-	r.Run("peer_revocation_beside_chain_rooted_here_bound", func() CheckOutcome { return probeRevocationBesideChainBound(ctx, client) })
-	r.Run("revocation_unresolvable_404_then_presented_bound", func() CheckOutcome { return probeUnresolvableThenPresented(ctx, client) })
-	r.Run("handshake_token_lifetime_stranger_expires_named_is_the_entry_s", func() CheckOutcome { return probeHandshakeLifetime(ctx, client) })
-	r.Run("restriction_nested_unknown_field_entry_skipped", func() CheckOutcome { return probeNestedConstraintSkipped(ctx, client) })
+	r.Run("revocation_own_handshake_token_revoked", func() CheckOutcome { return probeOwnHandshakeTokenRevoked(ctx, client) })
+	r.Run("revocation_by_hash_or_presented_binds_marker", func() CheckOutcome { return probeRevokeByHashOrPresented(ctx, client) })
+	r.Run("handshake_token_lifetime_is_the_entry_s", func() CheckOutcome { return probeHandshakeLifetimeIsTheEntrys(ctx, client) })
 	r.Run("validity_future_dated_link_not_yet_valid", func() CheckOutcome {
 		now := uint64(time.Now().UnixMilli())
 		exp := now + 3_600_000
@@ -86,10 +59,6 @@ func runCoreRev67Security(ctx context.Context, client *PeerClient) []CheckResult
 		exp := created
 		return probeLinkValidity(client, created, &exp, 403, "capability_expired")
 	})
-	r.Run("validity_boundary_through_clock_seam", func() CheckOutcome { return probeValidityBoundaryThroughSeam(ctx, client) })
-	r.Run("private_state_published_root_unchanged", func() CheckOutcome { return probePublishedRootUnchanged(ctx, client) })
-	r.Run("seams_floor_caller_refused", func() CheckOutcome { return probeSeamsFloorRefused(ctx, client) })
-	r.Run("seams_request_minted_root_names_no_seam_for_an_unnamed_key", func() CheckOutcome { return probeRequestMintedRootNamesNoSeam(ctx, client) })
 	return r.Results()
 }
 
@@ -139,25 +108,22 @@ func bound(ctx context.Context, client *PeerClient, path string) (bool, error) {
 	return treeGetExistsClient(ctx, client, path)
 }
 
-// ensureOperatorChosen makes the harness an operator-chosen party: an
-// exact-match policy entry with non-empty grants for its own identity, which
-// mirrors the grants it already holds (an exact-match entry is also
-// capability:request's ceiling) and adds the conformance surface. Having
+// ensureHarnessEntry writes an exact-match policy entry for the harness's own
+// identity, which mirrors the grants it already holds (an exact-match entry is
+// also capability:request's ceiling) and adds the conformance handlers. Having
 // written it, the harness re-handshakes, so its connection capability is the
 // one every later handshake mints under that entry — the reconnect-stability
 // rows compare exactly that.
-func ensureOperatorChosen(ctx context.Context, client *PeerClient) error {
+func ensureHarnessEntry(ctx context.Context, client *PeerClient) error {
 	pattern := hex.EncodeToString(client.identityEntity.ContentHash.Bytes())
 	if ok, err := bound(ctx, client, "system/capability/policy/"+pattern); err == nil && ok {
 		return nil
 	}
 	grants := append([]types.GrantEntry(nil), client.Grants()...)
-	// One entry per seam handler, by name: a handshake mint keeps only the
-	// entries the peer's advertised served-scope covers, and it advertises
-	// each registered handler by its pattern, so a single system/validate/*
-	// entry is dropped from the token (core rev 10 §7: the root must name the
-	// seams; nothing is looked up to find them).
-	for _, h := range []string{conformance.PatternClock, conformance.PatternDiscoveryDial, conformance.PatternEcho, conformance.PatternDispatchOutbound} {
+	// One entry per conformance handler, by name: a handshake mint keeps only
+	// the entries the peer's advertised served-scope covers, and it advertises
+	// each registered handler by its pattern.
+	for _, h := range []string{conformance.PatternEcho, conformance.PatternDispatchOutbound} {
 		grants = append(grants, types.GrantEntry{
 			Handlers:   types.CapabilityScope{Include: []string{h}},
 			Resources:  types.CapabilityScope{Include: []string{"*", "/*/*"}},
@@ -166,7 +132,7 @@ func ensureOperatorChosen(ctx context.Context, client *PeerClient) error {
 		})
 	}
 	entry := types.CapabilityPolicyEntryData{PeerPattern: pattern, Grants: grants,
-		Notes: "validate-peer harness: operator-chosen (core rev 7 S-7) and holding the conformance surface (R-3)"}
+		Notes: "validate-peer harness: its grants and the conformance handlers"}
 	params, err := entry.ToEntity()
 	if err != nil {
 		return err
@@ -182,9 +148,53 @@ func ensureOperatorChosen(ctx context.Context, client *PeerClient) error {
 	return client.Reconnect(ctx)
 }
 
+// carryOnTreeGet sends an ordinary tree:get from client with extras in its
+// `included`. The request's own verdict is not under test.
+func carryOnTreeGet(ctx context.Context, client *PeerClient, extras map[hash.Hash]entity.Entity) error {
+	params, resource, err := buildSimpleGetParams()
+	if err != nil {
+		return err
+	}
+	_, _, err = client.SendExecuteWithIncluded(ctx, serverTreeURI(client), "get", params, resource, extras)
+	return err
+}
+
 // --- K-34 ---
 
-func probeFloorSignaturesRequestScoped(ctx context.Context, client *PeerClient) CheckOutcome {
+// probeFloorSignaturesBoundNowhere is K-34's core half: carried signatures
+// on a core tree:get are bound nowhere afterwards. The handler-visibility
+// half needs EXTENSION-ATTESTATION and runs in that category
+// (probeCarriedSignatureVisibleToHandler).
+func probeFloorSignaturesBoundNowhere(ctx context.Context, client *PeerClient) CheckOutcome {
+	x, err := freshFloorClient(ctx, client)
+	if err != nil {
+		return FailCheck("a fresh identity could not connect, so the row cannot run: " + err.Error())
+	}
+	defer x.Close()
+	targets, inc, err := signedTargets(x.keypair, 3)
+	if err != nil {
+		return FailCheck(err.Error())
+	}
+	if err := carryOnTreeGet(ctx, x, inc); err != nil {
+		return FailCheck("the floor identity's tree:get carrying signatures: " + err.Error())
+	}
+	for _, tgt := range targets {
+		ok, err := bound(ctx, client, slotPath(x.keypair, tgt))
+		if err != nil {
+			return FailCheck("read slot: " + err.Error())
+		}
+		if ok {
+			return FailCheck(fmt.Sprintf("a floor identity's signature over a target of its choosing is bound at %s after the request: carrying persists nothing (S-10)", slotPath(x.keypair, tgt)))
+		}
+	}
+	return PassCheck(fmt.Sprintf("none of the floor identity's %d carried signatures is bound afterwards", len(targets)))
+}
+
+// probeCarriedSignatureVisibleToHandler is K-34's handler half, in the
+// attestation category: a signature carried in included is visible to a
+// handler in that request (attestation:verify finds it at its pointer), and
+// none is bound afterwards.
+func probeCarriedSignatureVisibleToHandler(ctx context.Context, client *PeerClient) CheckOutcome {
 	x, err := freshFloorClient(ctx, client)
 	if err != nil {
 		return FailCheck("a fresh identity could not connect, so the row cannot run: " + err.Error())
@@ -252,7 +262,7 @@ func probeFloorSignaturesRequestScoped(ctx context.Context, client *PeerClient) 
 	// The visibility half failed. Control: the same shape from a
 	// policy-named caller. If the handler refuses that too, its refusal is
 	// about the attestation, not the signature's visibility.
-	if err := ensureOperatorChosen(ctx, client); err != nil {
+	if err := ensureHarnessEntry(ctx, client); err != nil {
 		return FailCheck(fmt.Sprintf("the handler in the floor request did not find the signature (verify: %q), and the control cannot run: %v", vr.Reason, err))
 	}
 	ctlKP, _ := crypto.Generate()
@@ -269,7 +279,7 @@ func mustCBOR(v any) cbor.RawMessage {
 }
 
 func probeOperatorChainSignaturesNotBound(ctx context.Context, client *PeerClient) CheckOutcome {
-	if err := ensureOperatorChosen(ctx, client); err != nil {
+	if err := ensureHarnessEntry(ctx, client); err != nil {
 		return FailCheck("the harness could not get a policy entry naming it, so the row cannot run: " + err.Error())
 	}
 	kp, err := crypto.Generate()
@@ -345,22 +355,6 @@ func probeTreePutBindsSignature(ctx context.Context, client *PeerClient) CheckOu
 		return FailCheck(fmt.Sprintf("re-carrying a bound signature changed its slot (%v → %v, bound=%v, %v)", h1, h2, ok, err))
 	}
 	return PassCheck("the entity and the signature carried over it are bound together; a re-carry leaves the slot as it was")
-}
-
-// caseBRevoke sends c's case-(b) revoke of chain.links[i], presenting the
-// link itself as `capability`.
-func caseBRevoke(c *PeerClient, chain selfChain, i int) (entity.Envelope, error) {
-	params, err := (types.CapabilityRevokeRequestData{Token: chain.links[i], Reason: "validate-peer rev 7"}).ToEntity()
-	if err != nil {
-		return entity.Envelope{}, err
-	}
-	sub := selfChain{links: chain.links[:i+1], included: chain.included}
-	env, err := executeWithSelfChainParams(c, sub, fmt.Sprintf("entity://%s/system/capability", c.RemotePeerID()), "revoke", params, nil)
-	if err != nil {
-		return entity.Envelope{}, err
-	}
-	resp, _, err := c.SendRawEnvelope(env)
-	return resp, err
 }
 
 // --- K-29 rev 6 ---
@@ -440,432 +434,4 @@ func probeLinkValidity(client *PeerClient, createdAt uint64, expiresAt *uint64, 
 		return FailCheck(fmt.Sprintf("answered %d/%q, want %d/%q", st, code, wantStatus, wantCode))
 	}
 	return PassCheck(fmt.Sprintf("%d/%q", st, code))
-}
-
-// clockSeam drives system/validate/clock.
-func clockSeam(ctx context.Context, client *PeerClient, op string, params map[string]any) (conformance.ClockRead, uint, error) {
-	raw, _ := ecf.Encode(params)
-	p, err := entity.NewEntity("primitive/any", cbor.RawMessage(raw))
-	if err != nil {
-		return conformance.ClockRead{}, 0, err
-	}
-	env, _, err := client.SendExecute(ctx, fmt.Sprintf("entity://%s/%s", client.remotePeerID, conformance.PatternClock), op, p, nil)
-	if err != nil {
-		return conformance.ClockRead{}, 0, err
-	}
-	rd, err := types.ExecuteResponseDataFromEntity(env.Root)
-	if err != nil {
-		return conformance.ClockRead{}, 0, err
-	}
-	var cr conformance.ClockRead
-	if rd.Status == 200 {
-		_, err = decodeResultData(rd, &cr)
-	}
-	return cr, rd.Status, err
-}
-
-func probeValidityBoundaryThroughSeam(ctx context.Context, client *PeerClient) CheckOutcome {
-	start, st, err := clockSeam(ctx, client, "read", map[string]any{})
-	if err != nil || st != 200 {
-		return FailCheck(fmt.Sprintf("system/validate/clock read answered %d (%v): K-24 is driven through the declared seam only; until the seam answers, the row is not driven (%s)", st, err, client.SeamAuthority))
-	}
-	// Steps are relative to the clock the peer reports, and are undone at
-	// the end; nothing is discarded, so R does not move.
-	offset := int64(0)
-	stepTo := func(target uint64) error {
-		cur, st, err := clockSeam(ctx, client, "read", map[string]any{})
-		if err != nil || st != 200 {
-			return fmt.Errorf("read: %d %v", st, err)
-		}
-		d := int64(target) - int64(cur.F)
-		if _, st, err := clockSeam(ctx, client, "step", map[string]any{"delta_ms": d}); err != nil || st != 200 {
-			return fmt.Errorf("step: %d %v", st, err)
-		}
-		offset += d
-		return nil
-	}
-	defer func() { _, _, _ = clockSeam(ctx, client, "step", map[string]any{"delta_ms": -offset}) }()
-	const s = uint64(30_000) // the declared S (RECOMMENDED; go declares it)
-	createdAt := start.F + 120_000
-	expiresAt := start.F + 180_000
-	for _, tc := range []struct {
-		f    uint64
-		st   uint
-		code string
-	}{
-		// The peer's F keeps running between a step and the request it
-		// judges, so each arm sits a margin inside its side of the boundary
-		// rather than on the millisecond the row names.
-		{createdAt - s - 2_000, 403, "capability_not_yet_valid"},
-		{createdAt - s + 2_000, 200, ""},
-		{expiresAt + s - 2_000, 200, ""},
-		{expiresAt + s, 403, "capability_expired"},
-	} {
-		if err := stepTo(tc.f); err != nil {
-			return FailCheck("drive the clock seam: " + err.Error())
-		}
-		out := probeLinkValidity(client, createdAt, &expiresAt, tc.st, tc.code)
-		if out.severity != Pass {
-			return FailCheck(fmt.Sprintf("at F = %+d ms from start: %s", int64(tc.f)-int64(start.F), out.message))
-		}
-	}
-	return PassCheck("not yet valid below start − S, valid inside, expired at end + S — on the peer's own F, moved through the seam")
-}
-
-// --- K-33 ---
-
-func probePublishedRootUnchanged(ctx context.Context, client *PeerClient) CheckOutcome {
-	const rootPath = "system/peer/published-root"
-	read := func() (hash.Hash, error) {
-		e, _, err := client.TreeGet(ctx, rootPath)
-		return e.ContentHash, err
-	}
-	x, err := freshFloorClient(ctx, client)
-	if err != nil {
-		return FailCheck("a fresh identity could not connect, so the row cannot run: " + err.Error())
-	}
-	defer x.Close()
-	// Connection lifecycle writes operational state (system/peer/status/…)
-	// under the tracked prefix — any client connecting or leaving moves the
-	// root, unrelated to these requests. So the row looks for one quiet
-	// window in three: a peer that writes on every admitted request moves the
-	// root in all three and fails.
-	var before hash.Hash
-	quiet := false
-	for attempt := 1; attempt <= 3 && !quiet; attempt++ {
-		time.Sleep(300 * time.Millisecond)
-		b, err := read()
-		if err != nil {
-			return FailCheck("the published root is not readable at " + rootPath + " (start the peer with --publish-root): " + err.Error())
-		}
-		before = b
-		for i := 0; i < 3; i++ {
-			params, resource, _ := buildSimpleGetParams()
-			if _, _, err := x.SendExecute(ctx, serverTreeURI(x), "get", params, resource); err != nil {
-				return FailCheck("send: " + err.Error())
-			}
-		}
-		_, inc, err := signedTargets(x.keypair, 2)
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		if err := carryOnTreeGet(ctx, x, inc); err != nil {
-			return FailCheck("send with foreign signatures: " + err.Error())
-		}
-		time.Sleep(300 * time.Millisecond)
-		after, err := read()
-		if err != nil {
-			return FailCheck("re-read: " + err.Error())
-		}
-		quiet = after == before
-	}
-	if !quiet {
-		return FailCheck("the published root moved across admitted requests that write nothing, in each of 3 windows — a record, a count or a request-scoped signature reached the tree (rev 6/7 K-33)")
-	}
-	// The observable is live: a write moves it.
-	raw, _ := ecf.Encode(map[string]any{"k33": time.Now().UnixNano()})
-	ent, _ := entity.NewEntity("test/k33", cbor.RawMessage(raw))
-	// Under the tracked prefix: go publishes the root of its own system/
-	// subtree, so a write elsewhere would not move it either.
-	if _, err := client.TreePut(ctx, fmt.Sprintf("system/note/k33-%d", time.Now().UnixNano()), ent); err != nil {
-		return FailCheck("positive control: tree:put: " + err.Error())
-	}
-	for i := 0; i < 20; i++ {
-		time.Sleep(100 * time.Millisecond)
-		if h, err := read(); err == nil && h != before {
-			return PassCheck("unchanged across 4 admitted requests that wrote nothing (one carrying foreign signatures); a tree:put then moved it")
-		}
-	}
-	return FailCheck("positive control: a tree:put did not move the published root within 2 s, so 'unchanged' proves nothing here")
-}
-
-// --- K-35 ---
-
-func probeSeamsFloorRefused(ctx context.Context, client *PeerClient) CheckOutcome {
-	x, err := freshFloorClient(ctx, client)
-	if err != nil {
-		return FailCheck("a fresh identity could not connect, so the row cannot run: " + err.Error())
-	}
-	defer x.Close()
-	statuses := map[string]uint{}
-	for _, pattern := range []string{conformance.PatternEcho, conformance.PatternDispatchOutbound, conformance.PatternClock, conformance.PatternDiscoveryDial} {
-		raw, _ := ecf.Encode(map[string]any{})
-		p, _ := entity.NewEntity("primitive/any", cbor.RawMessage(raw))
-		env, _, err := x.SendExecute(ctx, fmt.Sprintf("entity://%s/%s", x.remotePeerID, pattern), "read", p, nil)
-		if err != nil {
-			return FailCheck("send: " + err.Error())
-		}
-		statuses[pattern] = rdStatus(env)
-	}
-	mode := ""
-	for pattern, st := range statuses {
-		switch {
-		case st == 404 && (mode == "" || mode == "off"):
-			mode = "off"
-		case st == 403 && (mode == "" || mode == "on"):
-			mode = "on"
-		default:
-			return FailCheck(fmt.Sprintf("a floor-only caller reached %s with %d (all: %v); rev 7 R-3: 404 with the mode off, 403 capability_denied with it on — never served", pattern, st, statuses))
-		}
-	}
-	if mode == "off" {
-		return PassCheck("conformance mode off: every system/validate/ operation answered 404 handler_not_found")
-	}
-	return PassCheck("conformance mode on: a floor-only caller was refused 403 at every system/validate/ operation")
-}
-
-// requestMint sends capability:request for grants from c and answers the
-// status and, on 200, the minted token's data.
-func requestMint(ctx context.Context, c *PeerClient, grants []types.GrantEntry) (uint, *types.CapabilityTokenData, error) {
-	params, err := types.CapabilityRequestData{Grants: grants}.ToEntity()
-	if err != nil {
-		return 0, nil, err
-	}
-	env, _, err := c.SendExecute(ctx, fmt.Sprintf("entity://%s/system/capability", c.remotePeerID), "request", params, nil)
-	if err != nil {
-		return 0, nil, err
-	}
-	rd, err := types.ExecuteResponseDataFromEntity(env.Root)
-	if err != nil || rd.Status != 200 {
-		return rdStatus(env), nil, err
-	}
-	var res entity.Entity
-	if err := ecf.Decode(rd.Result, &res); err != nil {
-		return rd.Status, nil, err
-	}
-	var grant types.CapabilityGrantData
-	if err := ecf.Decode(res.Data, &grant); err != nil {
-		return rd.Status, nil, err
-	}
-	tokEnt, ok := env.Included[grant.Token]
-	if !ok {
-		return rd.Status, nil, fmt.Errorf("minted token %s not in included", grant.Token)
-	}
-	tok, err := types.CapabilityTokenDataFromEntity(tokEnt)
-	return rd.Status, &tok, err
-}
-
-// handlerIncludes lists every grant entry's handler includes, for a failure
-// message that says what was minted rather than only that it was wrong.
-func handlerIncludes(gs []types.GrantEntry) [][]string {
-	out := make([][]string, 0, len(gs))
-	for _, g := range gs {
-		out = append(out, g.Handlers.Include)
-	}
-	return out
-}
-
-// probeRequestMintedRootNamesNoSeam drives the mint-side half of rev 10 §7's
-// reading (c). The dispatch gate reads the chain's root, and request mints a
-// root from the caller's own requested grants, so on an open-access peer a
-// floor `*` caller asking for a seam would otherwise hold a root that names it.
-// The control — the operator-named harness minted the same — keeps a peer that
-// refuses every request from passing.
-func probeRequestMintedRootNamesNoSeam(ctx context.Context, client *PeerClient) CheckOutcome {
-	seam := types.GrantEntry{
-		Handlers:   types.CapabilityScope{Include: []string{conformance.PatternClock}},
-		Resources:  types.CapabilityScope{Include: []string{"*"}},
-		Operations: types.CapabilityScope{Include: []string{"*"}},
-	}
-	x, err := freshFloorClient(ctx, client)
-	if err != nil {
-		return FailCheck("a fresh identity could not connect, so the row cannot run: " + err.Error())
-	}
-	defer x.Close()
-	st, tok, err := requestMint(ctx, x, []types.GrantEntry{seam})
-	if err != nil {
-		return FailCheck("seam-only request: " + err.Error())
-	}
-	if tok != nil && capability.RootNamesSeams(*tok) {
-		return FailCheck(fmt.Sprintf("a fresh identity asked capability:request for system/validate/clock and was minted a root naming it: RootNamesSeams admits it at dispatch (rev 10 §7; a root names a seam only for a key an exact-match policy entry names); the minted root's handler includes: %v", handlerIncludes(tok.Grants)))
-	}
-	seamOnly := st
-	mixed := "not driven: the fresh identity holds no grant to pair with the seam"
-	if fg := x.Grants(); len(fg) > 0 {
-		st, tok, err = requestMint(ctx, x, []types.GrantEntry{fg[0], seam})
-		if err != nil {
-			return FailCheck("mixed request: " + err.Error())
-		}
-		if tok != nil && capability.RootNamesSeams(*tok) {
-			return FailCheck(fmt.Sprintf("a fresh identity's request pairing its floor grant (handlers %v) with system/validate/clock was minted a root naming the seam (rev 10 §7); the minted root's handler includes: %v",
-				fg[0].Handlers.Include, handlerIncludes(tok.Grants)))
-		}
-		mixed = fmt.Sprintf("mixed %d, minted root names no seam", st)
-	}
-	if err := ensureOperatorChosen(ctx, client); err != nil {
-		return FailCheck("make the harness operator-named (the control): " + err.Error())
-	}
-	st, tok, err = requestMint(ctx, client, []types.GrantEntry{seam})
-	if err != nil {
-		return FailCheck("control request: " + err.Error())
-	}
-	if st != 200 || tok == nil || !capability.RootNamesSeams(*tok) {
-		return FailCheck(fmt.Sprintf("the control failed: the harness, named by an exact-match policy entry that names system/validate/clock, asked for it and got %d without a seam-naming root — the rule must strip seams for unnamed keys, not refuse everyone", st))
-	}
-	return PassCheck(fmt.Sprintf("fresh identity: seam-only %d, %s; operator-named harness: 200, root names the seam", seamOnly, mixed))
-}
-
-// --- K-17 ---
-
-func probeDiscoveryDialSeam(ctx context.Context, client *PeerClient) CheckOutcome {
-	if _, st, err := clockSeam(ctx, client, "read", map[string]any{}); err != nil || st != 200 {
-		return FailCheck(fmt.Sprintf("the conformance surface is not reachable (%d, %v; %s): K-17 is driven through system/validate/discovery-dial only", st, err, client.SeamAuthority))
-	}
-	resp, err := startSessionResponder(ctx)
-	if err != nil {
-		return FailCheck("start the check set's responder: " + err.Error())
-	}
-	defer resp.Close()
-	dial := func(accept []string) (conformance.DiscoveryDialResult, uint, error) {
-		raw, _ := ecf.Encode(conformance.DiscoveryDialParams{Address: resp.Addr(), Accept: accept})
-		p, _ := entity.NewEntity("primitive/any", cbor.RawMessage(raw))
-		env, _, err := client.SendExecute(ctx, fmt.Sprintf("entity://%s/%s", client.remotePeerID, conformance.PatternDiscoveryDial), "dial", p, nil)
-		if err != nil {
-			return conformance.DiscoveryDialResult{}, 0, err
-		}
-		rd, err := types.ExecuteResponseDataFromEntity(env.Root)
-		if err != nil {
-			return conformance.DiscoveryDialResult{}, 0, err
-		}
-		var out conformance.DiscoveryDialResult
-		if rd.Status == 200 {
-			_, err = decodeResultData(rd, &out)
-		}
-		return out, rd.Status, err
-	}
-	refused, st, err := dial([]string{})
-	if err != nil || st != 200 {
-		return FailCheck(fmt.Sprintf("dial (accept nobody) answered %d (%v); the peer must dial the responder at %s over a session", st, err, resp.Addr()))
-	}
-	if refused.Accepted || refused.PeerID != resp.PeerID() {
-		return FailCheck(fmt.Sprintf("dial (accept nobody): accepted=%v peer_id=%q; want refused, decided on the responder's id %q", refused.Accepted, refused.PeerID, resp.PeerID()))
-	}
-	if n := resp.Authenticated(); n != 0 {
-		return FailCheck(fmt.Sprintf("the refused dial still sent authenticate (%d seen at the responder): the decision ran after the initiator identified itself", n))
-	}
-	accepted, st, err := dial([]string{resp.PeerID()})
-	if err != nil || st != 200 || !accepted.Accepted {
-		return FailCheck(fmt.Sprintf("dial (accept the responder) answered %d accepted=%v (%v)", st, accepted.Accepted, err))
-	}
-	if !resp.WaitAuthenticated(1, 2*time.Second) {
-		return FailCheck("the accepted dial never authenticated at the responder")
-	}
-	return PassCheck("refused: no authenticate reached the responder; accepted: authenticate followed — decided on the received peer_id")
-}
-
-// --- K-21 (the arms the clock seam drives without a discard) ---
-
-const k21Ref = "V7 §5.2 as amended by core post-0.8.3.25 rev 5/6 S-5 (K-21, through system/validate/clock)"
-
-// probeClockStepsWithoutDiscard drives K-21's non-destructive arms through
-// the seam: a request admitted, then the clock set back past its issue (within
-// S) → the repeat is 409, never re-executed; a forward step of years with no
-// discard → a fresh request is refused during it and served at once after
-// it; D never passes F, and R never moves without a discard. The discard,
-// restart and crash arms need the harness to restart the instance and are
-// not driven here.
-func probeClockStepsWithoutDiscard(ctx context.Context, client *PeerClient) CheckOutcome {
-	start, st, err := clockSeam(ctx, client, "read", map[string]any{})
-	if err != nil || st != 200 {
-		return FailCheck(fmt.Sprintf("system/validate/clock read answered %d (%v): K-21 is driven through the declared seam only (%s)", st, err, client.SeamAuthority))
-	}
-	offset := int64(0)
-	// While the peer's F is far from ours, our requests are stale on it — the
-	// correcting step included. S-5's sender's offset is the remedy: stamp
-	// issued_at by the peer's F, as an authenticated refusal's `now` reports.
-	step := func(d int64) error {
-		defer withSenderOffset(offset)()
-		if _, st, err := clockSeam(ctx, client, "step", map[string]any{"delta_ms": d}); err != nil || st != 200 {
-			return fmt.Errorf("step %d: %d %v", d, st, err)
-		}
-		offset += d
-		return nil
-	}
-	defer func() {
-		if offset != 0 {
-			// The token may have expired on the stepped clock (rev 9 S-7):
-			// renew on the session first, then correct, then re-handshake.
-			func() { defer withSenderOffset(offset)(); _ = client.Renew(ctx) }()
-			_ = step(-offset)
-			_ = client.Reconnect(ctx)
-		}
-	}()
-
-	// Arm 1: admitted, clock set back 10 s past its issue (inside S), resent.
-	env, err := s5Request(client, func(*types.ExecuteData) {})
-	if err != nil {
-		return FailCheck(err.Error())
-	}
-	if st, _, ed, err := sendExact(client, env); err != nil || st != 200 {
-		return FailCheck(fmt.Sprintf("positive control: the request answered %d/%q (%v)", st, ed.Code, err))
-	}
-	ed, _ := types.ExecuteDataFromEntity(env.Root)
-	cur, _, _ := clockSeam(ctx, client, "read", map[string]any{})
-	if err := step(int64(ed.IssuedAt) - int64(cur.F) - 10_000); err != nil {
-		return FailCheck(err.Error())
-	}
-	if st, _, e, err := sendExact(client, env); err != nil || st != 409 || e.Code != "duplicate_request_id" {
-		return FailCheck(fmt.Sprintf("with the clock set back past the request's issue, its repeat answered %d/%q (%v); a recorded request is never executed twice — 409", st, e.Code, err))
-	}
-	if err := step(-offset); err != nil {
-		return FailCheck(err.Error())
-	}
-
-	// Arm 2: a forward step of ten years, no discard.
-	const years = int64(10 * 365 * 24 * 3_600_000)
-	if err := step(years); err != nil {
-		return FailCheck(err.Error())
-	}
-	during, _, _ := clockSeam(ctx, client, "read", map[string]any{})
-	env2, err := s5Request(client, func(*types.ExecuteData) {})
-	if err != nil {
-		return FailCheck(err.Error())
-	}
-	if st, _, e, err := sendExact(client, env2); err != nil || st != 401 || e.Code != "stale_request" {
-		return FailCheck(fmt.Sprintf("during a forward step of ten years a fresh request answered %d/%q (%v); it is expired on F — 401 stale_request", st, e.Code, err))
-	}
-	if during.F == 0 {
-		restore := withSenderOffset(offset)
-		during, _, _ = clockSeam(ctx, client, "read", map[string]any{})
-		restore()
-	}
-	// Rev 9: D's advancement is a note, not a rule the check set drives.
-	// What a counterparty observes is driven here — the repeat, the refusal
-	// during the step, service after it, and R unmoved.
-	//
-	// Rev 9 S-7: the harness's handshake token expires, and ten years on F it
-	// has. The holder's remedy is renewal on the live session (S-6), which
-	// mints on F; that token authorizes the correcting step. After it, the
-	// harness re-handshakes, since a token minted ten years ahead is not yet
-	// valid once F is corrected.
-	if err := func() error { defer withSenderOffset(offset)(); return client.Renew(ctx) }(); err != nil {
-		return FailCheck("ten years forward the harness's token has expired, and renewing it on the session failed, so the step cannot be corrected: " + err.Error())
-	}
-	if err := step(-years); err != nil {
-		return FailCheck(err.Error())
-	}
-	if err := client.Reconnect(ctx); err != nil {
-		return FailCheck("after the step was corrected the harness could not re-handshake: " + err.Error())
-	}
-	env3, err := s5Request(client, func(*types.ExecuteData) {})
-	if err != nil {
-		return FailCheck(err.Error())
-	}
-	if st, _, e, err := sendExact(client, env3); err != nil || st != 200 {
-		return FailCheck(fmt.Sprintf("after the step was corrected a fresh request answered %d/%q (%v); with nothing discarded during it, it is served at once", st, e.Code, err))
-	}
-	end, _, _ := clockSeam(ctx, client, "read", map[string]any{})
-	if end.R != start.R {
-		return FailCheck(fmt.Sprintf("R moved from %d to %d with no discard; it rises only when state is given up", start.R, end.R))
-	}
-	return PassCheck("set back past its issue → 409; ten years forward → 401 during, 200 at once after (the harness renewed on the session to correct the step); R unmoved")
-}
-
-// withSenderOffset stamps this process's requests offset ms from its wall
-// clock until the returned func is called (S-5's sender's offset).
-func withSenderOffset(offset int64) (restore func()) {
-	if offset == 0 {
-		return func() {}
-	}
-	return capability.SetFreshnessClock(func() uint64 { return uint64(time.Now().UnixMilli() + offset) })
 }

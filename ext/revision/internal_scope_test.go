@@ -62,11 +62,17 @@ func TestManifestInternalScopeAuthorizesCrossPeerFetch(t *testing.T) {
 		t.Fatal("the cross-peer entry must NOT authorize a foreign `commit` — it is scoped to fetch/fetch-entities")
 	}
 
-	// LOCAL-AUTHORITY CONTROL: entry 1 reproduces the default self-grant, so a
-	// LOCAL dispatch of any revision op is still authorized (no regression to
-	// the local authority the default gave).
+	// LOCAL-AUTHORITY CONTROL (core post-0.8.3.25 rev 14 S-15): entry 1 is the
+	// one local sub-dispatch revision makes — a configured merge strategy's
+	// `merge`. It authorizes that and nothing else: a local `commit` under the
+	// handler's own grant is refused. Until rev 14 entry 1 reproduced the
+	// default self-grant and this control asserted the opposite.
+	localMerge := types.ExecuteData{URI: "entity://" + string(local) + "/app/strategy", Operation: "merge"}
+	if !capability.CheckPermission(localMerge, cap, "app/strategy", local, local) {
+		t.Fatal("the revision grant must authorize a configured merge strategy's local `merge`")
+	}
 	localCommit := types.ExecuteData{URI: "entity://" + string(local) + "/system/revision", Operation: "commit"}
-	if !capability.CheckPermission(localCommit, cap, "system/revision", local, local) {
-		t.Fatal("local authority must be preserved: a local `commit` is refused — InternalScope entry 1 did not reproduce the default self-grant")
+	if capability.CheckPermission(localCommit, cap, "system/revision", local, local) {
+		t.Fatal("the revision grant authorizes a local `commit` — entry 1 is the whole-store default under a declared name (rev 14 S-15)")
 	}
 }

@@ -11,9 +11,8 @@
 //
 //   1. subset-validation at request (against caller's cap AND policy)
 //   2. revoke happy path (marker written; revoked cap rejected on use)
-//   3. revoke authz — a revoke capability (case a), or a granter on the
-//      target's chain (case b, core rev 3 S-7; driven by
-//      security.revocation_by_granter_without_revoke_cap)
+//   3. revoke authz — a capability covering revoke on the target; nothing
+//      else (driven by security.revocation_without_revoke_scope_denied)
 //   4. configure (writes policy entry; rejects partial prefixes)
 //   5. §4.4 union at authenticate-response
 //      (deferred — needs a fresh handshake; see running log §5)
@@ -61,6 +60,8 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 	// 0.8.1 CAP-1..CAP-7 fold (core-protocol 30ca731); GUIDE-CONFORMANCE §9 register (r),(t),(u),(v).
 	r.Declare("configure_empty_grants_withdrawal", "V7 §6.2 CAP-2/CAP-3 (0.8.1) — configure MUST accept grants:[] and write it as the withdrawal form (present entry, empty grants; distinct from removal)")
 	r.Declare("request_mint_temporal_ceiling", "V7 §6.2/§5.6 CAP-5 (0.8.1) — request over-long ttl_ms mints a CLAMPED token: 200 AND expires_at == MIN_DEFINED exactly (not a 403, not a `<=` check)")
+	r.Declare("request_policy_entry_scope_ceiling", "V7 §6.2 request step 3 — a request the caller's capability covers but its matched policy entry does not is 403 scope_exceeds_authority; inside both, it mints")
+	r.Declare("request_policy_entry_ttl_ceiling", "V7 §6.2 request step 4 — with no other defined term, the minted expires_at is exactly created_at + policy_entry.ttl_ms, however long the request asks")
 	r.Declare("request_ttl_zero_and_overflow", "V7 §5.6 CAP-6 (0.8.1) — ttl_ms:0 = expire immediately (created_at, before caller cap); overflow term drops out (no wrap, no saturate)")
 	r.Declare("configure_rejects_base58_partial_prefix", "V7 §6.2 CAP-7 (0.8.1) — partial prefixes rejected in the Base58 encoding too (a truncated peer-id + glob → 400)")
 	r.Declare("ingest_rejects_unrepresentable_expiry", "V7 §6.2 CAP-6a INGEST (0.8.1; rust CAP-6b) — a RECEIVED token whose expires_at, not_before, OR created_at does not fit uint64 (bignum / negative / out of range) is malformed and MUST be refused via the capability_denied disposition (§5.2), NOT fail-open to never-expiring nor a silent decode drop")
@@ -536,13 +537,9 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 		if err != nil {
 			return FailCheck("build revoke-request: " + err.Error())
 		}
-		// Core rev 9 S-7: a revocation record is bound only when its lifetime
-		// is known here, and the revoker's remedy is to present the chain. A
-		// peer need not keep a token `request` returned, so the revoke carries
-		// it — with its signature, from the request's response — and a bound
-		// marker is then owed by every seat. (Revoking by hash alone is 404
-		// target_unresolved, rev 10; revocation_case_a_unresolvable_404
-		// drives that half.)
+		// A peer need not keep a token `request` returned, so the revoke
+		// carries it — with its signature, from the request's response — and
+		// the marker carries the chain's earliest expires_at (S-7).
 		carried, _ := r.Load("response_included").(map[hash.Hash]entity.Entity)
 		respEnv, _, err := client.SendExecuteWithIncluded(ctx, uri, "revoke", params, nil, carried)
 		if err != nil {
@@ -789,6 +786,9 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 	// value: a `<= caller_exp` assertion scores clamp-and-mint identically to
 	// reject-outright, which is exactly how this defect hid in two impls facing
 	// opposite directions (core-rust raised this; core-go seconded it).
+	r.Run("request_policy_entry_scope_ceiling", func() CheckOutcome { return probeRequestPolicyScopeCeiling(ctx, client) })
+	r.Run("request_policy_entry_ttl_ceiling", func() CheckOutcome { return probeRequestPolicyTTLCeiling(ctx, client) })
+
 	r.Run("request_mint_temporal_ceiling", func() CheckOutcome {
 		if len(client.Grants()) == 0 {
 			return SkipCheck("no authenticated grants")

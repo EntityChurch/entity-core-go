@@ -52,9 +52,7 @@ var definedStatusCodes = map[string][]string{
 		"invalid_nonce",         // §4.7
 		"unresolvable_grantee",  // §5.2
 		"signature_invalid",     // EXTENSION-REGISTRY §6a.9 statuses table
-		"peer_revoked",          // core post-0.8.3.25 rev 3 S-9 / Y-1 (the 401 row)
 		"not_session_author",    // core post-0.8.3.25 rev 3 S-12 / Y-1 (the 401 row)
-		"stale_request",         // core post-0.8.3.25 rev 3 S-5 / Y-1 (the 401 row)
 	},
 	"409": {
 		"conflict",                       // §3.3 default (X-10)

@@ -45,23 +45,16 @@ func (d SessionProofData) ToEntity() (entity.Entity, error) {
 	return entity.NewEntityFormat(hash.AlgorithmSHA256, TypeSessionProof, cbor.RawMessage(raw))
 }
 
-// FreshnessData is system/protocol/connect/freshness: the receiver's declared
-// request-freshness bounds (§5.2, S-5).
-type FreshnessData struct {
-	WindowMs    uint64 `cbor:"window_ms"`
-	MaxWindowMs uint64 `cbor:"max_window_ms"`
-	SkewMs      uint64 `cbor:"skew_ms"`
-}
-
 // SessionHelloData is the responder's declaration, the root of its first
 // frame on a session (S-2). It is not an EXECUTE and has no response.
 type SessionHelloData struct {
 	PeerID      string         `cbor:"peer_id"`
 	Protocols   []string       `cbor:"protocols"`
 	Timestamp   uint64         `cbor:"timestamp"`
-	HashFormats []string       `cbor:"hash_formats,omitempty"`
-	KeyTypes    []string       `cbor:"key_types,omitempty"`
-	Freshness   *FreshnessData `cbor:"freshness,omitempty"`
+	HashFormats []string `cbor:"hash_formats,omitempty"`
+	KeyTypes    []string `cbor:"key_types,omitempty"`
+	// SkewMs is the responder's declared S (§5.5, S-8), optional.
+	SkewMs *uint64 `cbor:"skew_ms,omitempty"`
 }
 
 // ToEntity authors the hello at the floor.
