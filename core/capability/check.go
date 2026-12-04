@@ -123,6 +123,30 @@ func CheckPermissionRelaxPeers(execute types.ExecuteData, cap types.CapabilityTo
 	return ok
 }
 
+// CheckPermissionForHandler is CheckPermission where the target handler is
+// known: §5.6's skip of an entry whose `constraints` the handler does not
+// declare applies (FindMatchingGrantForHandler). constraintKeys nil or empty
+// = the handler declares none, which is the answer for a handler this peer
+// does not hold (-41-C F8: a restriction not understood fails closed, §2.10).
+func CheckPermissionForHandler(execute types.ExecuteData, cap types.CapabilityTokenData, handlerPattern string, localPeerID, granterPeerID crypto.PeerID, constraintKeys []string) bool {
+	_, ok := FindMatchingGrantForHandler(execute, cap, handlerPattern, localPeerID, granterPeerID, constraintKeys)
+	return ok
+}
+
+// CheckPermissionRelaxPeersForHandler is CheckPermissionRelaxPeers with §5.6's
+// skip for the target handler's declared constraint keys (-41-C F8). On an
+// outbound sub-dispatch the target handler is on another peer, declares
+// nothing here, and a constrained entry is unreadable: the pre-flight fails
+// closed and the target still judges the constraint at its own dispatch.
+func CheckPermissionRelaxPeersForHandler(execute types.ExecuteData, cap types.CapabilityTokenData, handlerPattern string, localPeerID, granterPeerID crypto.PeerID, relaxPeers bool, constraintKeys []string) bool {
+	declared := constraintKeys
+	if declared == nil {
+		declared = []string{}
+	}
+	_, ok := findMatchingGrant(execute, cap, handlerPattern, localPeerID, granterPeerID, relaxPeers, &declared)
+	return ok
+}
+
 // FindMatchingGrant performs the 4-dimensional capability check and returns
 // the first matching grant entry. Handlers that need to inspect the grant's
 // constraints field (e.g., the query handler) use this instead of CheckPermission.
@@ -706,7 +730,14 @@ func afterPeer(p string) string {
 // The request path canonicalizes against localPeerID (V7 §5.4); cap
 // resource patterns canonicalize against granterPeerID (V7 §5.5 / PR-8).
 // Resolve granter via ResolveGranterPeerID before calling.
-func CheckPathPermission(operation, path string, cap types.CapabilityTokenData, handlerPattern string, localPeerID, granterPeerID crypto.PeerID) bool {
+//
+// declared is the constraint_keys the handler named by handlerPattern declares
+// (§3.7); none given means it declares none. A grant entry carrying a
+// `constraints` key the handler does not declare is unreadable for it and is
+// skipped (§5.6, as -41-C F8 carries it into check_path_permission): every
+// listing reaches this through check_caller_path, so without the skip a
+// constrained entry contributed the paths its constraint was meant to narrow.
+func CheckPathPermission(operation, path string, cap types.CapabilityTokenData, handlerPattern string, localPeerID, granterPeerID crypto.PeerID, declared ...string) bool {
 	// Temporal validity: core rev 3 S-8's one predicate.
 	if CapabilityValidNow(cap) != Valid {
 		return false
@@ -717,6 +748,11 @@ func CheckPathPermission(operation, path string, cap types.CapabilityTokenData, 
 	for _, grant := range cap.Grants {
 		// §6.3 opens with §5.2 grant_readable (0.8.3.24); listings inherit it.
 		if !GrantReadable(grant) {
+			continue
+		}
+		// §5.6 / -41-C F8: an entry the target handler cannot enforce is
+		// unreadable for it, here as at dispatch.
+		if UndeclaredConstraintKey(grant.Constraints, declared) != "" {
 			continue
 		}
 		if !operationsAllow(grant.Operations, operation) {
@@ -806,7 +842,7 @@ func CheckPathPermission(operation, path string, cap types.CapabilityTokenData, 
 
 // ServeBound computes §6.8 row 1's ceiling — the serve bound, how far a caller
 // may DIRECT this handler (ENTITY-CORE-PROTOCOL §6.3 `serve_bound`, 0.8.3.2). It
-// is the manifest's `max_scope` grants when declared (§3.7), otherwise the
+// is the manifest's `max_scope` grants when declared (§3.7), even [], otherwise the
 // handler's own grant. It is NEVER absent: a bound is not an authority — it is
 // only ever intersected with a principal's capability (CheckCallerPath), so it is
 // not signed and confers nothing.
@@ -823,7 +859,10 @@ func CheckPathPermission(operation, path string, cap types.CapabilityTokenData, 
 // bound admits nothing"). Until rev 14 every built-in had the default
 // self-grant and the nil case was unreachable in production.
 func ServeBound(maxScope []types.GrantEntry, handlerGrant types.CapabilityTokenData) types.CapabilityTokenData {
-	if len(maxScope) > 0 {
+	// -41-A Z6: a declared max_scope is the bound whatever it holds; a
+	// present [] is a ceiling that admits nothing, never "undeclared". Only an
+	// absent (nil) max_scope falls back to the own grant.
+	if maxScope != nil {
 		return types.CapabilityTokenData{Grants: maxScope}
 	}
 	if handlerGrant.Grants == nil {
@@ -851,17 +890,20 @@ func ServeBound(maxScope []types.GrantEntry, handlerGrant types.CapabilityTokenD
 // resources canonicalize against principalGranterPeerID (resolve via
 // ResolveGranterPeerID); the ceiling is the handler's own declared reach, so its
 // resources canonicalize against localPeerID.
-func CheckCallerPath(operation, path string, principal, ceiling types.CapabilityTokenData, handlerPattern string, localPeerID, principalGranterPeerID crypto.PeerID) bool {
+//
+// declared is the constraint_keys of the handler handlerPattern names
+// (CheckPathPermission); none given means it declares none.
+func CheckCallerPath(operation, path string, principal, ceiling types.CapabilityTokenData, handlerPattern string, localPeerID, principalGranterPeerID crypto.PeerID, declared ...string) bool {
 	// First: the principal must itself cover the path. A principal that covers
 	// nothing is denied even under an all-permitting ceiling (RZ-1: the ceiling
 	// is not an authority).
-	if !CheckPathPermission(operation, path, principal, handlerPattern, localPeerID, principalGranterPeerID) {
+	if !CheckPathPermission(operation, path, principal, handlerPattern, localPeerID, principalGranterPeerID, declared...) {
 		return false
 	}
 	// Second: the ceiling must also cover it. A caller-serving reach beyond the
 	// handler's serve bound is denied even when the principal's capability is
 	// wider — the handler cannot be directed past its own declared reach.
-	return CheckPathPermission(operation, path, ceiling, handlerPattern, localPeerID, localPeerID)
+	return CheckPathPermission(operation, path, ceiling, handlerPattern, localPeerID, localPeerID, declared...)
 }
 
 // CheckCallerPathBounded is CheckCallerPath with the serve bound supplied as a raw
@@ -871,11 +913,11 @@ func CheckCallerPath(operation, path string, principal, ceiling types.Capability
 // here" (the caller check stands alone), matching HandlerContext population in
 // manually-built test contexts; an EMPTY (non-nil) serveBound is a real empty
 // ceiling and denies. In production the Dispatcher always populates the bound.
-func CheckCallerPathBounded(operation, path string, principal types.CapabilityTokenData, serveBound []types.GrantEntry, handlerPattern string, localPeerID, principalGranterPeerID crypto.PeerID) bool {
+func CheckCallerPathBounded(operation, path string, principal types.CapabilityTokenData, serveBound []types.GrantEntry, handlerPattern string, localPeerID, principalGranterPeerID crypto.PeerID, declared ...string) bool {
 	if serveBound == nil {
-		return CheckPathPermission(operation, path, principal, handlerPattern, localPeerID, principalGranterPeerID)
+		return CheckPathPermission(operation, path, principal, handlerPattern, localPeerID, principalGranterPeerID, declared...)
 	}
-	return CheckCallerPath(operation, path, principal, types.CapabilityTokenData{Grants: serveBound}, handlerPattern, localPeerID, principalGranterPeerID)
+	return CheckCallerPath(operation, path, principal, types.CapabilityTokenData{Grants: serveBound}, handlerPattern, localPeerID, principalGranterPeerID, declared...)
 }
 
 // MatchesPattern checks if a path matches a resource pattern.

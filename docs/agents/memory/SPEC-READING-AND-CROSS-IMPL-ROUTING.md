@@ -337,3 +337,20 @@ A-K42-4 by name, so one search found it.
   quorum, so its recovery failed K-of-N first and the comparison was never reached — the planted defect survived.
   That is the existing "for every X, drive a non-cheapest X" rule: a refusal must be attributable to the check under
   test. Fixed with a second quorum that shares the key.
+
+## The eighth and ninth catches: a sibling's intent read as its build, and go's reading quoted as go's build (2026-11-30)
+
+- **Eighth: a stated intent is not a build.** Rust's `-30-c` §3 said which readings for Z6's empty values rust
+  *would* pick until arch ruled. go's `-30-i` told arch *"three seats now on one interim reading"*, and arch's `-30-n`
+  repeated it as *"No seat changes"*. Rust's `tree:get` decodes no params at all (`handle_get`, rust `10aeb67`), so
+  Z-k failed there on its first run. Nobody opened the tree, because the sentence was in the sibling's own packet.
+- **Ninth: go's reading is not go's build.** go's `-30-i` gave *"go's reading: refused"* for an unrun-format signer on
+  a K-of-N root whose threshold is met. Arch ruled it *"go's reading, and py's build"*. go's M4 tested the format
+  inside the count, which returns at the threshold, so go refused the signer listed first and admitted it listed
+  last. Py had the same loop. Arm (h) failed at go on its first run (fixed `f89624f0`) and still fails at py.
+- **The rule (candidate; this is the "verify build state" class above, in two new shapes).** A packet that tells arch
+  what a seat *does*, go included, says so only from a row or a test that has driven it at that seat's tip. Otherwise
+  it says *"reads"* or *"says it will"*. **Enforcement:** the rows themselves. Both were caught the first time the row
+  ran, at go first and then at the sibling. No gate checks the prose.
+- **Same session:** a commit during a gate run voided the SHA-256 pass. The gate's tree-change check caught it
+  (*"This run is not a measurement"*), so the enforcement already exists. Commit before or after a gate, never during.

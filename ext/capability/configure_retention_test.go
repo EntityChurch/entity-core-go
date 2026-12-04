@@ -43,8 +43,15 @@ func TestConfigureRetentionEndsAtItsEvent(t *testing.T) {
 		Resources:  types.CapabilityScope{Include: []string{"/" + string(kp.PeerID()) + "/system/type/*"}},
 		Operations: types.CapabilityScope{Include: []string{"get"}},
 	}}
+	// -41-C F2: the chain covers configure at its entries, in this peer's
+	// namespace (L's granter is mid, so a relative path would be mid's).
+	ownConfigure := types.GrantEntry{
+		Handlers:   types.CapabilityScope{Include: []string{"system/capability"}},
+		Resources:  types.CapabilityScope{Include: []string{"/" + string(kp.PeerID()) + "/" + PolicyPathPrefix + "/*"}},
+		Operations: types.CapabilityScope{Include: []string{"configure"}},
+	}
 	token := func(granter, grantee hash.Hash, parent *hash.Hash, nonce uint64) entity.Entity {
-		e, err := types.CapabilityTokenData{Grants: grants, Granter: types.SingleSigGranter(granter),
+		e, err := types.CapabilityTokenData{Grants: append(append([]types.GrantEntry{}, grants...), ownConfigure), Granter: types.SingleSigGranter(granter),
 			Grantee: grantee, Parent: parent, CreatedAt: now - 1000 - nonce, ExpiresAt: &exp}.ToEntity()
 		if err != nil {
 			t.Fatal(err)
@@ -66,7 +73,7 @@ func TestConfigureRetentionEndsAtItsEvent(t *testing.T) {
 	held := func() bool { return noStoreErr(store.Held(cs, li, l.ContentHash)) }
 	hctxFor := func(presented entity.Entity) *handler.HandlerContext {
 		return &handler.HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: kp.PeerID(),
-			AuthorHash: callerID.ContentHash, CallerCapability: presented,
+			AuthorHash: callerID.ContentHash, CallerCapability: presented, HandlerPattern: "system/capability",
 			Included: map[hash.Hash]entity.Entity{root.ContentHash: root}}
 	}
 	configure := func(pattern string, presented entity.Entity) {

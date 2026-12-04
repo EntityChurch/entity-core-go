@@ -368,7 +368,7 @@ func TestKEAListingWhoseReadFailsPartwayIsStorageError(t *testing.T) {
 		}
 	}
 	list := func(prefix string) (uint, string) {
-		params, res, err := tree.CreateGetRequest(prefix, "listing")
+		params, res, err := tree.CreateGetRequest(prefix, "") // a listing takes no mode; "listing" is not a value -41-A Z6 lets through
 		if err != nil {
 			t.Fatal(err)
 		}

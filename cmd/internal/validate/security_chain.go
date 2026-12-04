@@ -242,6 +242,9 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 		}
 		return probeMintedUnderPresentedDenied(client)
 	})
+	// -41-B DRAFT 5 G4-a; -41-C DRAFT 3 G10-a, G11-a.
+	runDraft5ChainRows(r, client, admitSkip)
+	runDraft41CRows(r, client, admitSkip)
 	// post-0.8.3.30 C §6. Not gated on admit: each writes at the client's own
 	// signature pointer, or presents a self-minted chain, and SKIPs if the
 	// connection cap cannot.

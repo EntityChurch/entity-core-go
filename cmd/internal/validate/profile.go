@@ -2,7 +2,8 @@ package validate
 
 // Conformance profile (V7 v7.72 §9.0).
 //
-// `core` runs the 16-category core-profile category set; extension-only
+// `core` runs the core-profile category set (CoreProfileCategoryCount; never
+// hand-count it); extension-only
 // categories skip with diagnostic. The two profiles are publication
 // contracts: `core` scores against the 53-type floor (§9.5), the
 // CORE-TREE-* vector set (§9.5a), and the core handler set; `full`
@@ -48,6 +49,10 @@ var coreProfileCategories = map[string]bool{
 }
 
 // inCoreProfile reports whether a category runs under --profile core.
+// CoreProfileCategoryCount is how many categories `--profile core` scores,
+// for the flag help, so the help cannot drift from the set.
+func CoreProfileCategoryCount() int { return len(coreProfileCategories) }
+
 func inCoreProfile(cat string) bool {
 	return coreProfileCategories[cat]
 }

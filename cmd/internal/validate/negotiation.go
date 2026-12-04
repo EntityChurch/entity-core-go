@@ -36,11 +36,11 @@ func runNegotiation(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("format_advertised",
 		"V7 v7.69 §4.5 (NEGOTIATE-FORMAT-1 a: responder's hello carries a non-empty hash_formats list including ecfv1-sha256)")
 	r.Declare("format_disjoint_reject",
-		"V7 v7.69 §4.5 (NEGOTIATE-FORMAT-1 b: a hello advertising hash_formats with no overlap MUST be rejected with 400 incompatible_hash_format)")
+		"ENTITY-CORE-PROTOCOL §4.5, §4.6 step 0, §4.7 step 6 (NEGOTIATE-FORMAT-1 b: an authenticate advertising hash_formats with no overlap, key_types absent → 400 incompatible_hash_format)")
 	r.Declare("keytype_advertised",
 		"V7 v7.69 §4.5 (NEGOTIATE-KEYTYPE-1 a: responder's hello carries a non-empty key_types accept-set including ed25519)")
 	r.Declare("keytype_disjoint_reject",
-		"V7 v7.69 §4.5 (NEGOTIATE-KEYTYPE-1 b: a hello whose key_types accept-set excludes the responder's own key_type MUST be rejected with 400 unsupported_key_type)")
+		"ENTITY-CORE-PROTOCOL §4.5, §4.7 step 7 (NEGOTIATE-KEYTYPE-1 b: an authenticate whose key_types accept-set excludes the responder's own key_type, hash_formats absent → 400 unsupported_key_type)")
 	r.Declare("floor_identity",
 		"V7 §1.2a as amended by PROPOSAL-POST-0.8.3.30-B §2 (the crypto floor) — a floor peer's identity key is Ed25519: the target's peer_id decodes to key_type ed25519")
 	r.Declare("floor_websocket_listener",

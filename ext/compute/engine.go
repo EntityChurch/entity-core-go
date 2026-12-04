@@ -98,17 +98,7 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 	}
 
 	// Phase 1: Audit subgraph for impure operations.
-	resolver := func(h hash.Hash) (entity.Entity, bool) {
-		if ent, ok := hctx.Included[h]; ok {
-			return ent, true
-		}
-		return hctx.Store.Get(h)
-	}
-	audit := auditSubgraph(expression, hctx.Store, rootPath, e.localPeerID, auditConfig{
-		Installer: hctx.AuthorHash,
-		Resolve:   resolver,
-		FindSig:   capability.IncludedSignatureResolver(hctx.Included),
-	})
+	audit := auditSubgraph(expression, hctx.Store, rootPath, e.localPeerID, installAuditConfig(hctx))
 
 	// Structural rejection: F5 (PROPOSAL-COMPUTE-APPLY-RESOURCE-CEILING),
 	// CP1 (PROPOSAL-COHERENT-CAPABILITY-AUTHORITY), or other static-shape
@@ -161,7 +151,11 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 			Operation: target.Operation,
 			Resource:  target.Resource,
 		}
-		if !capability.CheckPermission(exec, capData, target.Path, hctx.LocalPeerID, granterPeerID) {
+		var keys []string
+		if hctx.ConstraintKeysOf != nil {
+			keys = hctx.ConstraintKeysOf(target.Path)
+		}
+		if !capability.CheckPermissionForHandler(exec, capData, target.Path, hctx.LocalPeerID, granterPeerID, keys) {
 			return handler.NewErrorResponse(403, ErrCapabilityDenied,
 				"Caller capability does not cover handler: "+target.Path+"."+target.Operation)
 		}
@@ -661,6 +655,21 @@ type auditConfig struct {
 	FindSig   capability.SignatureResolver
 }
 
+// installAuditConfig is install's CP1 input. A static literal capability and
+// its chain resolve from what the install carries, never the store (-41-B G7
+// DRAFT 6 for the chain). The leaf goes through §4.2's resolve, whose store
+// arm reaches a capability entity only under content_store_access, which an
+// install here never holds: so the leaf, too, is what the request carries, and
+// 404 against 403 never says what this peer holds under a hash the installer
+// wrote into its expression.
+func installAuditConfig(hctx *handler.HandlerContext) auditConfig {
+	return auditConfig{
+		Installer: hctx.AuthorHash,
+		Resolve:   capability.CarriedResolver(hctx.Included),
+		FindSig:   capability.IncludedSignatureResolver(hctx.Included),
+	}
+}
+
 func auditSubgraph(expression entity.Entity, cs store.ContentStore, rootPath, localPeerID string, cfg auditConfig) auditResult {
 	result := auditResult{}
 	visited := make(map[hash.Hash]bool)
@@ -860,7 +869,7 @@ func checkApplyCapability(capRefHash hash.Hash, cs store.ContentStore, cfg audit
 			result.Err = &auditError{
 				Status:  404,
 				Code:    "chain_unreachable",
-				Message: "compute/apply.capability literal references a cap entity not in envelope or store",
+				Message: "compute/apply.capability literal references a cap entity the install does not carry",
 			}
 		}
 		return errCapAuditRejected

@@ -169,6 +169,16 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 			return handler.NewErrorResponse(400, "invalid_params", "could not decode get-request params")
 		}
 	}
+	// -41-A Z6: a present `mode` is judged by its definition ("entity" |
+	// "hash"), never read as the default. GetRequestData.Mode is a plain
+	// string, so "" and absent decode alike; ask the bytes which it was. A
+	// value outside the set, the empty string included, is 400
+	// invalid_params, as rust and py answer (rust -30-c A-30c-2, interim
+	// until arch rules). It was the unregistered invalid_mode, and "" read as
+	// "entity".
+	if resp := getModeRefusal(req.Params.Data); resp != nil {
+		return resp, nil
+	}
 
 	// Path comes from the effective resource target (§5.2, 0.8.2.20), never
 	// resource.Targets[0] — that is the F68 bypass (a caller excluding its own
@@ -255,8 +265,30 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 		return &handler.Response{Status: 200, Result: hashEntity}, nil
 
 	default:
-		return handler.NewErrorResponse(400, "invalid_mode", "unknown mode: "+mode)
+		// getModeRefusal refused every other value at decode.
+		return handler.NewErrorResponse(400, "invalid_params", "unknown mode: "+mode)
 	}
+}
+
+// getModeRefusal is 400 invalid_params when the get-request carries a `mode`
+// that is not "entity" or "hash", the empty string included (-41-A Z6).
+func getModeRefusal(params []byte) *handler.Response {
+	if len(params) == 0 {
+		return nil
+	}
+	var present struct {
+		Mode *string `cbor:"mode"`
+	}
+	if err := ecf.Decode(params, &present); err != nil || present.Mode == nil {
+		return nil
+	}
+	switch *present.Mode {
+	case "entity", "hash":
+		return nil
+	}
+	r, _ := handler.NewErrorResponse(400, "invalid_params",
+		fmt.Sprintf("get-request mode %q is not \"entity\" or \"hash\" (-41-A Z6: a present value is never the default)", *present.Mode))
+	return r
 }
 
 func (h *Handler) handleListing(hctx *handler.HandlerContext, prefix string, getReq *types.GetRequestData) (*handler.Response, error) {
@@ -415,12 +447,20 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 		return handler.NewErrorResponse(500, "internal_error", "missing store or location index")
 	}
 
-	var putReq types.PutRequestData
+	// expected_hash is read raw, by its key's presence, and judged at the CAS
+	// step (putExpectedHash): a typed decode reads a present null as absent
+	// and refuses a malformed hash as invalid_params before authority.
+	var putReq struct {
+		Entity       cbor.RawMessage `cbor:"entity,omitempty"`
+		ExpectedHash cbor.RawMessage `cbor:"expected_hash,omitempty"`
+		TreeID       string          `cbor:"tree_id,omitempty"`
+	}
 	if len(req.Params.Data) > 0 {
 		if err := ecf.Decode(req.Params.Data, &putReq); err != nil {
 			return handler.NewErrorResponse(400, "invalid_params", "could not decode put-request params")
 		}
 	}
+	cas, expectedHash, casErr := putExpectedHash(req.Params.Data)
 
 	// Path comes from the effective resource target (§5.2, 0.8.2.20), never
 	// resource.Targets[0] (the F68 bypass). tree:put writes at a path derived
@@ -546,32 +586,42 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 	}
 
 	// CAS check (V7 §3.9, PROPOSAL-INCREMENTAL-TRIE-ROOT-TRACKING R8; v7.50
-	// CAS-create variant). Three cases when expected_hash is present:
-	//   - zero hash: CAS-create — succeed iff path is unbound.
-	//   - non-zero hash: succeed iff current binding equals expected_hash.
-	//   - absent (nil): unconditional, no check.
+	// CAS-create variant; PROPOSAL-POST-0.8.3.41-A Z2). A present
+	// expected_hash is always a condition:
+	//   - ZERO_HASH or null: CAS-create — succeed iff path is unbound.
+	//   - a well-formed system/hash: succeed iff current binding equals it.
+	//   - anything else: 400 invalid_params (an unrun format: 400
+	//     unsupported_content_hash_format; malformed wins), binding untouched.
+	//   - absent: unconditional, no check.
 	// Applies to both write and remove operations.
-	if putReq.ExpectedHash != nil {
+	switch cas {
+	case casInvalid:
+		if errors.Is(casErr, hash.ErrUnknownAlgorithm) {
+			return handler.NewErrorResponse(400, "unsupported_content_hash_format",
+				fmt.Sprintf("expected_hash names a format this peer does not run: %v", casErr))
+		}
+		// params.data is the handler's to judge (§5.2 "How deep member types
+		// goes"): 400 invalid_params, judged at the expected_hash step
+		// (-41-A Z2, DRAFT 3; conformance C-29d-2). DRAFT 1 said invalid_request.
+		return handler.NewErrorResponse(400, "invalid_params",
+			fmt.Sprintf("expected_hash is not a well-formed system/hash: %v", casErr))
+	case casCreate:
+		if _, bound := hctx.LocationIndex.Get(path); bound {
+			// The current hash is not named: a put-only caller may not
+			// read it (A-67). A caller with get asks tree:get mode=hash.
+			return handler.NewErrorResponse(409, "hash_mismatch",
+				"expected_hash zero (CAS-create) but path is already bound: "+path)
+		}
+	case casReplace:
 		currentHash, bound := hctx.LocationIndex.Get(path)
-		if putReq.ExpectedHash.IsZero() {
-			// CAS-create: expected absent.
-			if bound {
-				// The current hash is not named: a put-only caller may not
-				// read it (A-67). A caller with get asks tree:get mode=hash.
-				return handler.NewErrorResponse(409, "hash_mismatch",
-					"expected_hash zero (CAS-create) but path is already bound: "+path)
-			}
-		} else {
-			// CAS-replace: expected non-zero match.
-			if !bound {
-				return handler.NewErrorResponse(409, "hash_mismatch",
-					"expected_hash set but no binding exists at path: "+path)
-			}
-			if currentHash != *putReq.ExpectedHash {
-				return handler.NewErrorResponse(409, "hash_mismatch",
-					fmt.Sprintf("expected_hash %s does not match the current binding at path %s",
-						putReq.ExpectedHash.String(), path))
-			}
+		if !bound {
+			return handler.NewErrorResponse(409, "hash_mismatch",
+				"expected_hash set but no binding exists at path: "+path)
+		}
+		if currentHash != expectedHash {
+			return handler.NewErrorResponse(409, "hash_mismatch",
+				fmt.Sprintf("expected_hash %s does not match the current binding at path %s",
+					expectedHash.String(), path))
 		}
 	}
 
@@ -693,6 +743,56 @@ func CreatePutRequestCAS(path string, ent *entity.Entity, expectedHash *hash.Has
 		return entity.Entity{}, nil, err
 	}
 	return reqEntity, &types.ResourceTarget{Targets: []string{path}}, nil
+}
+
+// casPrecondition is what a put's expected_hash asks for.
+type casPrecondition int
+
+const (
+	casNone    casPrecondition = iota // expected_hash absent: unconditional
+	casCreate                         // ZERO_HASH or null: the path must be unbound
+	casReplace                        // a well-formed system/hash: the binding must be it
+	casInvalid                        // present and not a well-formed system/hash: 400
+)
+
+// putExpectedHash reads expected_hash from the put-request's raw params, by
+// the key's presence (PROPOSAL-POST-0.8.3.41-A Z1/Z2, §3.9 as drafted).
+//
+// The typed decode cannot do this: fxamacker decodes a CBOR null into a nil
+// *hash.Hash, which read as "absent" and made `expected_hash: null` an
+// unconditional overwrite, and Hash.UnmarshalCBOR maps an empty byte string to the zero
+// Hash, which read as CAS-create. Under the draft a present null is
+// CAS-create, ZERO_HASH is exactly 0x00‖0x00×32 recognized before any format
+// test, and any other value that is not a well-formed system/hash is 400
+// invalid_request. A well-formed hash under a format this peer does not run
+// keeps FromBytes's judgement.
+func putExpectedHash(params cbor.RawMessage) (casPrecondition, hash.Hash, error) {
+	if len(params) == 0 {
+		return casNone, hash.Hash{}, nil
+	}
+	var m map[string]cbor.RawMessage
+	if err := ecf.Decode(params, &m); err != nil {
+		return casInvalid, hash.Hash{}, err
+	}
+	v, ok := m["expected_hash"]
+	if !ok {
+		return casNone, hash.Hash{}, nil
+	}
+	if len(v) == 1 && v[0] == 0xf6 {
+		return casCreate, hash.Hash{}, nil
+	}
+	var b []byte
+	if err := ecf.Decode(v, &b); err != nil {
+		return casInvalid, hash.Hash{}, fmt.Errorf("expected_hash is not a byte string: %w", err)
+	}
+	if hash.IsZeroHashWire(b) {
+		return casCreate, hash.Hash{}, nil
+	}
+	h, err := hash.FromBytes(b)
+	if err != nil {
+		return casInvalid, hash.Hash{}, err
+	}
+	return casReplace, h, nil
 }
 
 // entityCarriesContentHash reports whether the raw put-request entity CBOR

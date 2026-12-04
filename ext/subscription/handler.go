@@ -80,17 +80,15 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 	// exploit where a subscriber references admin's deliver_token to force
 	// notifications to admin's inbox. The wieldability check at delivery
 	// time (V7 §5.2) is non-overlapping; both are necessary.
-	resolver := func(h hash.Hash) (entity.Entity, bool) {
-		if ent, ok := hctx.Included[h]; ok {
-			return ent, true
-		}
-		return hctx.Store.Get(h)
-	}
-	found, _, chainErr := capability.CheckCreatorAuthority(deliverTokenEntity, hctx.AuthorHash, resolver, capability.IncludedSignatureResolver(hctx.Included))
+	//
+	// The chain and a multi-sig writer's identity are what the request
+	// carries, never the store (-41-B G7 DRAFT 6): see
+	// capability.CarriedResolver.
+	found, _, chainErr := capability.CheckCreatorAuthority(deliverTokenEntity, hctx.AuthorHash, capability.CarriedResolver(hctx.Included), capability.IncludedSignatureResolver(hctx.Included))
 	if chainErr != nil {
 		if errors.Is(chainErr, ecerrors.ErrChainUnreachable) {
 			return handler.NewErrorResponse(404, "chain_unreachable",
-				"deliver_token authority chain not fully resolvable from envelope or store")
+				"deliver_token authority chain: a link is not carried in the request")
 		}
 		if errors.Is(chainErr, ecerrors.ErrChainTooDeep) {
 			return handler.NewErrorResponse(400, "chain_too_deep",
@@ -562,13 +560,12 @@ func deliverTokenProvenanceRefusal(hctx *handler.HandlerContext, tok entity.Enti
 			included[h] = e
 		}
 	}
-	if bundle, err := capability.CollectChainBundle(tok, hctx.Store, hctx.LocationIndex); err == nil {
-		for h, e := range bundle {
-			if _, carried := included[h]; !carried {
-				included[h] = e
-			}
-		}
-	}
+	// The token's chain is what the request carries (-41-B G7 DRAFT 6). The
+	// stored bundle used to be merged in here, so a chain held under a
+	// parent the subscriber named passed provenance and reached the 403
+	// below, where one not held stopped at this 403: the answer said
+	// whether this peer holds it. Only this peer's own identity, its own
+	// fact, is read from the store.
 	if id, ok := hctx.Store.Get(hctx.LocalIdentityHash); ok {
 		included[hctx.LocalIdentityHash] = id
 	}

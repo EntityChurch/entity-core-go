@@ -60,7 +60,7 @@ defect).
 ## Build & test
 
 ```bash
-go test ./core/... ./ext/... ./cmd/...        # full suite (all three modules)
+go test ./core/... ./ext/... ./cmd/... && go test -count=1 ./cmd/internal/hygiene/  # full suite; hygiene uncached (its source reads are not cache keys)
 go vet  ./core/... ./ext/... ./cmd/...         # vet all packages
 go test -race ./core/... ./ext/... ./cmd/...   # race detector
 go test -run TestName ./core/ecf/...           # single / targeted (stdlib testing, table-driven, no assertion lib)
@@ -103,7 +103,7 @@ TYPES=go,rust,python ./scripts/test-cross-peer.sh                        # conve
 
 - **`core/`** — protocol library; **13 packages in a strict DAG** (no import cycles): `errors → ecf → hash → entity, crypto, store, types, wire → capability → handler → protocol, tree → peer`. **A package may only import packages to its left.** Outside the chain: `session` (S-1 crypto, imports no core package) and `internal/testutil` (a test helper) — `ls core/` shows 15 dirs.
 - **`ext/`** — system extensions, each depending only on `core`. **28 packages; `ls ext/` is the only source of truth.** Answer "is there an `ext/X`?" by looking, never from memory.
-- **`cmd/`** — CLIs / validation / interop (full inventory in `cmd/README.md`): `entity-peer`, `validate-peer`, `peer-manager`, `entity-sync`, `probe-peer`, `compare-types`, plus `cmd/internal/` (`validate`, `interop`, `config` — not importable outside `cmd`).
+- **`cmd/`** — CLIs / validation / interop (inventory: `cmd/README.md`), plus `cmd/internal/` (`validate`, `interop`, `config`, `hygiene` — not importable outside `cmd`).
 - **`docs/`** — `architecture/` (specs, guides), `agents/memory/` (durable engineering memory), `validation/` (conformance reports, spec-issues), `reviews/`, `status/` (dated snapshots + trackers), `outbox/` (routing packets we have sent).
 - **Module direction: `core ← ext ← cmd`.** Core never imports ext or cmd.
 

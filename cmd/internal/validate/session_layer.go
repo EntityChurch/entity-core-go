@@ -189,6 +189,45 @@ func (r *rawSession) endsWithNoFrame(within time.Duration) (bool, string) {
 	return true, err.Error()
 }
 
+// endsWithNoByte is §4.0's whole obligation for a message that fails the
+// binding's protection or is malformed: the session ends "with no byte
+// sent". endsWithNoFrame proves less — a protected CLOSE, an empty DATA or a
+// message of unknown type all read as "no frame" — so a peer that answers
+// with its own CLOSE passed it (conformance ROUTING-2026-11-28-g, G-DIFF-1).
+// Over ecs and plain every byte after the probe is read raw off TCP; over
+// tls13 the read is the TLS stream, because the binding's own close_notify
+// is TLS's, not a transport message (ENTITY-CHANNEL-TLS13 §3).
+func (r *rawSession) endsWithNoByte(within time.Duration) (bool, string) {
+	_ = r.conn.SetReadDeadline(time.Now().Add(within))
+	_ = r.under.SetReadDeadline(time.Now().Add(within))
+	var (
+		sent []byte
+		err  error
+		b    [512]byte
+	)
+	if r.ch.Name == session.ChannelTLS13 {
+		for err == nil {
+			var n int
+			n, err = r.conn.Read(b[:])
+			sent = append(sent, b[:n]...)
+		}
+	} else {
+		mark := len(r.tap.wire())
+		for err == nil {
+			_, err = r.tap.Read(b[:])
+		}
+		sent = r.tap.wire()[mark:]
+	}
+	if len(sent) > 0 {
+		return false, fmt.Sprintf("the peer sent %d byte(s) before ending the session (first %#x): §4.0 ends it with no byte sent, and a CLOSE is a byte", len(sent), sent[0])
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return false, fmt.Sprintf("the session stayed open past %s", within)
+	}
+	return true, err.Error()
+}
+
 // helloAndProof reads the responder's first frame and checks it.
 func (r *rawSession) helloAndProof() (protocol.SessionHello, error) {
 	env, err := r.readEnvelope()
@@ -303,7 +342,7 @@ func establishedRaw(addr string) (*rawSession, crypto.Keypair, protocol.SessionH
 	return r, kp, sh, nil
 }
 
-func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
+func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload int) []CheckResult {
 	if !SessionMode {
 		// The session is core (B C-11), so a run without it is not a clean
 		// category: it is one that was not measured, and a skip counts as a
@@ -322,17 +361,17 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	// address serves the binding it names, and a dialer speaks only that one
 	// there). Run against a plain or tls13 address they measure the harness.
 	if Channel == session.ChannelECS {
-		r.Declare("session_malformed_flight_closed_no_byte", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-1): a byte stream that is not a flight 1 (here an HTTP request line, and a plaintext §1.6 frame) is closed with no byte")
-		r.Declare("session_wrong_length_m1_closed_no_byte", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-1, K-13): under the supported offer[0], an M1 of the wrong length is closed with no byte")
-		r.Declare("session_ek_modulus_check_closed_no_byte", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-13): an e1 whose ek fails the FIPS 203 §7.2 modulus check (ByteEncode12(ByteDecode12(ek[0:1152])) ≠ ek[0:1152]) is closed with no byte")
-		r.Declare("session_retry_under_first_supported_suite", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-12): offered [unknown, suite], the responder answers retry 0x01 and the handshake completes under P′")
-		r.Declare("session_no_common_suite_ff", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-12): offered only suites it does not run, the responder answers 0xFF")
-		r.Declare("session_suite_name_space_closed_no_byte", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 rev 5: a suite name with a byte outside 0x21–0x7E (a space) is a malformed offer, closed with no byte")
+		r.Declare("session_malformed_flight_closed_no_byte", "ENTITY-CHANNEL-ECS §2 — S-1 (K-1): a byte stream that is not a flight 1 (here an HTTP request line, and a plaintext frame, ENTITY-CORE-PROTOCOL §1.6) is closed with no byte")
+		r.Declare("session_wrong_length_m1_closed_no_byte", "ENTITY-CHANNEL-ECS §2 — S-1 (K-1, K-13): under the supported offer[0], an M1 of the wrong length is closed with no byte")
+		r.Declare("session_ek_modulus_check_closed_no_byte", "ENTITY-CHANNEL-ECS §2 — S-1 (K-13): an e1 whose ek fails the modulus check of FIPS 203 section 7.2 (ByteEncode12(ByteDecode12(ek[0:1152])) ≠ ek[0:1152]) is closed with no byte")
+		r.Declare("session_retry_under_first_supported_suite", "ENTITY-CHANNEL-ECS §2 — S-1 (K-12): offered [unknown, suite], the responder answers retry 0x01 and the handshake completes under P′")
+		r.Declare("session_no_common_suite_ff", "ENTITY-CHANNEL-ECS §2 — S-1 (K-12): offered only suites it does not run, the responder answers 0xFF")
+		r.Declare("session_suite_name_space_closed_no_byte", "ENTITY-CHANNEL-ECS §2 — S-1 rev 5: a suite name with a byte outside 0x21–0x7E (a space) is a malformed offer, closed with no byte")
 	}
 	switch Channel {
 	case session.ChannelECS:
-		r.Declare("session_hello_is_first_frame_and_encrypted", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1/S-2 (K-11): the responder's first frame is its hello under the session's keys — the raw bytes after M2 carry no ECF of it — and its proof verifies over h")
-		r.Declare("session_tampered_transport_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-13): a transport message that fails to decrypt ends the session; the peer sends nothing")
+		r.Declare("session_hello_is_first_frame_and_encrypted", "ENTITY-CORE-PROTOCOL §4.0, ENTITY-CHANNEL-ECS §2–§3 — S-1/S-2 (K-11): the responder's first frame is its hello under the session's keys — the raw bytes after M2 carry no ECF of it — and its proof verifies over h")
+		r.Declare("session_tampered_transport_ends_session", "ENTITY-CORE-PROTOCOL §4.0 Transport messages, ENTITY-CHANNEL-ECS §3 — S-1 (K-13): a transport message that fails to decrypt ends the session with no byte sent")
 	case session.ChannelPlain:
 		r.Declare("plain_hello_is_first_frame_in_the_clear", "core channel proposal §4.4 (DRAFT 3): over plain the responder's first frame is its hello, carried len16 ‖ type ‖ body with no protection, and its proof verifies over plain's binding value")
 		r.Declare("plain_open_unknown_version_closed_no_byte", "core channel proposal §4.4 (DRAFT 3) / §4.0 Agility: \"ECP\" with a version byte this responder does not run is closed with no byte")
@@ -343,30 +382,32 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 		r.Declare("tls13_classical_group_no_channel", "core channel proposal §4.2 / C-1: an initiator offering only a classical group (X25519) gets no channel")
 		r.Declare("tls13_never_resumes", "core channel proposal §4.2 (DRAFT 2, F105): an initiator that keeps a session cache and dials twice gets two full handshakes — no resumed handshake completes")
 	}
-	r.Declare("session_unknown_transport_type_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-13): a transport message of an unknown type ends the session")
-	r.Declare("session_close_with_body_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-13): a CLOSE with a body is malformed and ends the session with no byte")
-	r.Declare("session_former_rekey_type_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 rev 12 (K-13): type 0x03, revision 5's REKEY, is an unknown type and ends the session with no byte")
-	r.Declare("session_frame_before_authenticate_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2: before establishment the only frame accepted is authenticate; an EXECUTE ends the session with no frame")
+	r.Declare("session_unknown_transport_type_ends_session", "ENTITY-CORE-PROTOCOL §4.0 Transport messages — S-1 (K-13): a transport message of an unknown type ends the session with no byte sent; a CLOSE is a byte")
+	r.Declare("session_close_with_body_ends_session", "ENTITY-CORE-PROTOCOL §4.0 Transport messages — S-1 (K-13): a CLOSE with a body is malformed and ends the session with no byte")
+	r.Declare("session_former_rekey_type_ends_session", "ENTITY-CORE-PROTOCOL §4.0 Transport messages — S-1 rev 12 (K-13): type 0x03, revision 5's REKEY, is an unknown type and ends the session with no byte")
+	r.Declare("session_frame_before_authenticate_ends_session", "ENTITY-CORE-PROTOCOL §4.2, §4.7 steps 1a and 2 — before establishment the only frame accepted is authenticate: a connect:renew, an authored EXECUTE at a non-connect path, and a connect whose operation is not text each end the session with no frame")
 	r.Declare("session_hello_proof_names_its_channel", "core channel proposal §3 (K-1, DRAFT 2): the responder's session proof names the binding its value came from — channel = the binding this session runs over")
 	r.Declare("session_hello_proof_covers_its_declarations", "core channel proposal §3 (K-2, DRAFT 3): the responder's session proof carries declarations = the content hash of the hello it is sent with")
+	r.Declare("session_authenticate_empty_hash_formats_400_incompatible", "ENTITY-CORE-PROTOCOL §4.5, §4.7 step 6 as amended by core PROPOSAL-POST-0.8.3.41-A DRAFT 3 Z6, row Z-j — an authenticate whose hash_formats is a present [] → 400 incompatible_hash_format, never §4.5's absent default; the session ends")
+	r.Declare("session_authenticate_empty_key_types_400_unsupported", "ENTITY-CORE-PROTOCOL §4.5, §4.7 step 7 as amended by core PROPOSAL-POST-0.8.3.41-A DRAFT 3 Z6, row Z-j — an authenticate whose key_types is a present [] → 400 unsupported_key_type, never §4.5's absent default; the session ends")
 	r.Declare("session_authenticate_other_declarations_401", "core channel proposal §3 (K-2, DRAFT 3) / §4.6 step 1: an authenticate whose proof's declarations is not the hash of the authenticate it arrived with → 401 authentication_failed")
 	r.Declare("session_authenticate_other_channel_401", "core channel proposal §3 (K-1, DRAFT 2): an authenticate whose proof names a binding other than the session's → 401 authentication_failed at step 1")
-	r.Declare("session_authenticate_foreign_binding_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 step 1 (K-4): an authenticate whose proof binds another session's h → 401 authentication_failed")
+	r.Declare("session_authenticate_foreign_binding_401", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-2 step 1 (K-4): an authenticate whose proof binds another session's h → 401 authentication_failed")
 	r.Declare("session_authenticate_two_proofs_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 B C-5 (ruled 2026-10-13): an authenticate carrying two session-proofs — its own, valid, and another key's, valid for that key — → 401 authentication_failed at step 1: a verifier that picks one has let the sender choose which proof is checked")
-	r.Declare("session_authenticate_reflected_role_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 step 1: a proof with role \"responder\" → 401 authentication_failed")
-	r.Declare("session_authenticate_bad_signature_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 step 2: a proof signed by a key other than authenticate.public_key → 401 authentication_failed")
-	r.Declare("session_authenticate_identity_mismatch_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 step 3: a public_key that is not the peer_id's key → 401 identity_mismatch")
-	r.Declare("session_authenticate_absent_protocols_400", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 step 0: authenticate.protocols empty → 400 invalid_request")
-	r.Declare("session_authenticate_incompatible_protocol_400", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 step 0: no common protocol → 400 incompatible_protocol")
-	r.Declare("session_authenticate_undecodable_peer_id_400", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 / §4.7 step 4: an authenticate.peer_id that does not decode → 400 invalid_request")
-	r.Declare("session_refused_authenticate_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 (rev 4): a refused authenticate is answered, then the session closes; an EXECUTE pipelined behind it is never answered")
-	r.Declare("session_second_authenticate_409", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2: a second authenticate on an established session → 409 connection_already_established")
+	r.Declare("session_authenticate_reflected_role_401", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-2 step 1: a proof with role \"responder\" → 401 authentication_failed")
+	r.Declare("session_authenticate_bad_signature_401", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-2 step 2: a proof signed by a key other than authenticate.public_key → 401 authentication_failed")
+	r.Declare("session_authenticate_identity_mismatch_401", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-2 step 3: a public_key that is not the peer_id's key → 401 identity_mismatch")
+	r.Declare("session_authenticate_absent_protocols_400", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-2 step 0: authenticate.protocols empty → 400 invalid_request")
+	r.Declare("session_authenticate_incompatible_protocol_400", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-2 step 0: no common protocol → 400 incompatible_protocol")
+	r.Declare("session_authenticate_undecodable_peer_id_400", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-2 / §4.7 step 4: an authenticate.peer_id that does not decode → 400 invalid_request")
+	r.Declare("session_refused_authenticate_ends_session", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-2 (rev 4): a refused authenticate is answered, then the session closes; an EXECUTE pipelined behind it is never answered")
+	r.Declare("session_second_authenticate_409", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-2: a second authenticate on an established session → 409 connection_already_established")
 	declareSessionCarried(r)
 	declareSessionFold27(r)
 	declareSessionAmend28(r)
 	declareSessionPost08329(r)
 	r.Declare("session_unauthored_non_connect_401", "V7 §4.6/§4.7/§6.5 as amended by core post-0.8.3.25 B C-14 (ruled 2026-10-13): an EXECUTE with no author whose target is not system/protocol/connect → 401 authentication_failed — §5.2's signature step is what an absent author fails (was not_session_author under S-12 rev 4)")
-	r.Declare("session_renew_returns_current_grant", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-6 (K-8): connect:renew on an established session returns the current grant, needing neither author nor capability, and carries its token")
+	r.Declare("session_renew_returns_current_grant", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-6 (K-8): connect:renew on an established session returns the current grant, needing neither author nor capability, and carries its token")
 	if Channel == session.ChannelPlain {
 		r.Declare("plain_http_request_line_closed_no_byte", "core channel proposal §4.4 (DRAFT 4) / carried-request §9: a plain responder closes an HTTP request line at the first byte that is not \"ECP\", with no byte sent")
 	}
@@ -523,10 +564,10 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 			if _, err := rs.conn.Write(t); err != nil {
 				return FailCheck(err.Error())
 			}
-			if ok, why := rs.endsWithNoFrame(5 * time.Second); !ok {
+			if ok, why := rs.endsWithNoByte(5 * time.Second); !ok {
 				return FailCheck(why)
 			}
-			return PassCheck("one flipped tag bit ended the session with nothing sent")
+			return PassCheck("one flipped tag bit ended the session with no byte sent")
 		})
 	case session.ChannelPlain:
 		r.Run("plain_hello_is_first_frame_in_the_clear", func() CheckOutcome {
@@ -569,27 +610,61 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 		return transportRefusal(addr, 0x03, nil)
 	})
 	r.Run("session_frame_before_authenticate_ends_session", func() CheckOutcome {
-		rs, err := dialRawSession(addr)
-		if err != nil {
-			return FailCheck(err.Error())
+		// §4.2 "Anything else ends the session with no frame"; §4.7 step 1a
+		// (a non-text operation is anything else) and step 2. Three arms, each
+		// in its own session, all before authenticate (conformance -29-d
+		// C-29d-4, their CORE-CHANNEL-PREAUTH-FRAME-1): the session's own
+		// connect:renew; an AUTHORED EXECUTE at a non-connect path; connect
+		// with an integer operation. Until 2026-11-30 only renew was driven,
+		// so a peer answering the other two with a signed response passed.
+		arms := []struct {
+			name  string
+			build func(sh protocol.SessionHello) (entity.Envelope, error)
+		}{
+			{"connect:renew", func(sh protocol.SessionHello) (entity.Envelope, error) { return renewEnvelope(sh.PeerID) }},
+			{"an authored tree:get", func(sh protocol.SessionHello) (entity.Envelope, error) { return preAuthAuthoredGet(sh.PeerID) }},
+			{"connect with an integer operation", func(sh protocol.SessionHello) (entity.Envelope, error) {
+				env, err := renewEnvelope(sh.PeerID)
+				if err != nil {
+					return entity.Envelope{}, err
+				}
+				return withRootMember(env, "operation", uint64(5))
+			}},
 		}
-		defer rs.close()
-		sh, err := rs.helloAndProof()
-		if err != nil {
-			return FailCheck(err.Error())
+		var failed []string
+		for _, a := range arms {
+			rs, err := dialRawSession(addr)
+			if err != nil {
+				return FailCheck(a.name + ": " + err.Error())
+			}
+			sh, err := rs.helloAndProof()
+			if err != nil {
+				rs.close()
+				return FailCheck(a.name + ": " + err.Error())
+			}
+			env, err := a.build(sh)
+			if err == nil {
+				err = rs.sendFrame(env)
+			}
+			if err != nil {
+				rs.close()
+				return FailCheck(a.name + ": " + err.Error())
+			}
+			if ok, why := rs.endsWithNoFrame(5 * time.Second); !ok {
+				failed = append(failed, a.name+": "+why)
+			}
+			rs.close()
 		}
-		env, err := renewEnvelope(sh.PeerID)
-		if err != nil {
-			return FailCheck(err.Error())
+		if len(failed) > 0 {
+			return FailCheck(strings.Join(failed, "; "))
 		}
-		if err := rs.sendFrame(env); err != nil {
-			return FailCheck(err.Error())
-		}
-		if ok, why := rs.endsWithNoFrame(5 * time.Second); !ok {
-			return FailCheck(why)
-		}
-		return PassCheck("a connect:renew before authenticate ended the session with no frame")
+		return PassCheck("before authenticate, a connect:renew, an authored tree:get and a connect with an integer operation each ended the session with no frame")
 	})
+	// -41-B DRAFT 5 G1-a, G1-b, G1-c.
+	runG1abRow(r, addr)
+	runG1cRow(r, addr)
+	// -41-B DRAFT 6 G1-d.
+	runG1dRow(r, addr, declaredMaxPayload)
 	type refusalBuild = func(kp, other crypto.Keypair, sh protocol.SessionHello, b []byte) (entity.Envelope, error)
 	refusalOutcome := func(wantStatus uint, wantCode string, build refusalBuild) CheckOutcome {
 		{
@@ -785,6 +860,34 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 		ad.Protocols = []string{"entity-core/99.0"}
 		return sessionAuthEnvelope(sh.PeerID, ad, types.SessionRoleInitiator, string(kp.PeerID()), Channel, b, kp)
 	})
+	// -41-A Z6, row Z-j (DRAFT 3): §4.5 defaults only an ABSENT hash_formats /
+	// key_types; a present [] is a declared set that intersects nothing (§4.7
+	// steps 6 and 7). The typed params drop [] (omitempty), so the member is
+	// written raw and the proof covers those raw params.
+	emptyList := func(member string) refusalBuild {
+		return func(kp, _ crypto.Keypair, sh protocol.SessionHello, b []byte) (entity.Envelope, error) {
+			base, err := ecf.Encode(baseAD(kp))
+			if err != nil {
+				return entity.Envelope{}, err
+			}
+			var m map[string]any
+			if err := ecf.Decode(base, &m); err != nil {
+				return entity.Envelope{}, err
+			}
+			m[member] = []any{}
+			raw, err := ecf.Encode(m)
+			if err != nil {
+				return entity.Envelope{}, err
+			}
+			params, err := entity.NewEntityFormat(hash.AlgorithmSHA256, types.TypeAuthenticate, cbor.RawMessage(raw))
+			if err != nil {
+				return entity.Envelope{}, err
+			}
+			return sessionAuthEnvelopeDeclaring(sh.PeerID, params, params.ContentHash, types.SessionRoleInitiator, string(kp.PeerID()), Channel, b, kp)
+		}
+	}
+	refusal("session_authenticate_empty_hash_formats_400_incompatible", 400, "incompatible_hash_format", emptyList("hash_formats"))
+	refusal("session_authenticate_empty_key_types_400_unsupported", 400, "unsupported_key_type", emptyList("key_types"))
 	refusal("session_authenticate_undecodable_peer_id_400", 400, "invalid_request", func(kp, _ crypto.Keypair, sh protocol.SessionHello, b []byte) (entity.Envelope, error) {
 		ad := baseAD(kp)
 		ad.PeerID = "0OIl-not-base58"
@@ -951,6 +1054,35 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	return r.Results()
 }
 
+// preAuthAuthoredGet is a tree:get authored and signed by a fresh identity under
+// a capability it minted for itself — a well-formed authored EXECUTE that a
+// responder must not answer before authenticate (§4.2, §4.7 step 2).
+func preAuthAuthoredGet(remote crypto.PeerID) (entity.Envelope, error) {
+	kp, err := crypto.Generate()
+	if err != nil {
+		return entity.Envelope{}, err
+	}
+	id, err := kp.IdentityEntity()
+	if err != nil {
+		return entity.Envelope{}, err
+	}
+	capEnt, err := types.CapabilityTokenData{Grants: []types.GrantEntry{{
+		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+		Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+		Operations: types.CapabilityScope{Include: []string{"get"}},
+	}}, Granter: types.SingleSigGranter(id.ContentHash), Grantee: id.ContentHash,
+		CreatedAt: uint64(time.Now().UnixMilli())}.ToEntity()
+	if err != nil {
+		return entity.Envelope{}, err
+	}
+	capSig, err := signEntity(capEnt.ContentHash, kp, id)
+	if err != nil {
+		return entity.Envelope{}, err
+	}
+	a := &carriedParty{kp: kp, id: id, peer: remote}
+	return a.requestWith(capEnt, map[hash.Hash]entity.Entity{capEnt.ContentHash: capEnt, capSig.ContentHash: capSig}, func(*types.ExecuteData) {})
+}
+
 // renewEnvelope is a connect:renew EXECUTE — the session's own, no author.
 func renewEnvelope(remote crypto.PeerID) (entity.Envelope, error) {
 	p, err := buildAnyParams(map[string]interface{}{})
@@ -1019,10 +1151,10 @@ func transportRefusal(addr string, typ byte, body []byte) CheckOutcome {
 	if _, err := rs.conn.Write(t); err != nil {
 		return FailCheck(err.Error())
 	}
-	if ok, why := rs.endsWithNoFrame(5 * time.Second); !ok {
+	if ok, why := rs.endsWithNoByte(5 * time.Second); !ok {
 		return FailCheck(why)
 	}
-	return PassCheck(fmt.Sprintf("a transport message of type %#x (body %d bytes) ended the session", typ, len(body)))
+	return PassCheck(fmt.Sprintf("a transport message of type %#x (body %d bytes) ended the session with no byte sent", typ, len(body)))
 }
 
 // closedNoByte writes probe on a fresh connection and requires the peer to

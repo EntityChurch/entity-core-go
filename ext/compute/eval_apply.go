@@ -357,6 +357,14 @@ func resolveHandlerInputType(path, operation string, ctx *EvalContext) string {
 	return spec.InputType
 }
 
+// constraintKeysOf is ConstraintKeysOf, nil when the context has none.
+func (ctx *EvalContext) constraintKeysOf(handlerPattern string) []string {
+	if ctx.ConstraintKeysOf == nil {
+		return nil
+	}
+	return ctx.ConstraintKeysOf(handlerPattern)
+}
+
 // dualCheck enforces the handler-grant ceiling on compute/apply with an explicit
 // capability override (PROPOSAL-ENTITY-NATIVE-HANDLER-DISPATCH §3.2,
 // PROPOSAL-COMPUTE-APPLY-RESOURCE-CEILING F2). Both the eval context's
@@ -378,7 +386,7 @@ func dualCheck(ctx *EvalContext, provided *entity.Entity, targetPath, targetOp s
 		if gerr != nil {
 			return newComputeError(ErrPermissionDenied, "granter unresolvable: "+gerr.Error())
 		}
-		if !capability.CheckPermission(exec, ceilingData, targetPath, peerID, ceilingGranter) {
+		if !capability.CheckPermissionForHandler(exec, ceilingData, targetPath, peerID, ceilingGranter, ctx.constraintKeysOf(targetPath)) {
 			return newComputeError(ErrPermissionDenied,
 				"handler grant does not cover target: "+targetPath+":"+targetOp)
 		}
@@ -397,7 +405,7 @@ func dualCheck(ctx *EvalContext, provided *entity.Entity, targetPath, targetOp s
 	if gerr != nil {
 		return newComputeError(ErrPermissionDenied, "granter unresolvable: "+gerr.Error())
 	}
-	if !capability.CheckPermission(exec, providedData, targetPath, peerID, providedGranter) {
+	if !capability.CheckPermissionForHandler(exec, providedData, targetPath, peerID, providedGranter, ctx.constraintKeysOf(targetPath)) {
 		return newComputeError(ErrPermissionDenied,
 			"provided capability does not cover target: "+targetPath+":"+targetOp)
 	}

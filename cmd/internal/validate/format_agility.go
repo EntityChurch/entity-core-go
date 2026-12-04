@@ -67,7 +67,7 @@ func runFormatAgility(ctx context.Context, client *PeerClient) []CheckResult {
 	// v7.66 surface numbers — a version-stamped spec revision rather than a
 	// section that still exists — so they resolved nowhere.
 	r.Declare("legacy_mint_1",
-		"ENTITY-CORE-PROTOCOL §1.5 canonical-form-per-key_type table (Ed25519 → 0x00 identity-multihash) + the §1.5 wire-acceptance carve-out (LEGACY-MINT-1: non-canonical form MAY be accepted and MUST be canonicalized, but is never minted)")
+		"ENTITY-CORE-PROTOCOL §1.5 canonical-form-per-key_type table (Ed25519 → 0x00 identity-multihash) and \"One form per key_type [MUST]\" (0.8.3.21: a non-canonical form is not a peer-id; implementations MUST NOT construct one) — LEGACY-MINT-1, local: the non-canonical form is never minted")
 	r.Declare("agility_decode_1",
 		"v7.66 §4.4 surface 1 (AGILITY-DECODE-1: wire-format decoder accepts key_type=0xFE first byte without panic/hardcode-reject)")
 	r.Declare("agility_entity_1",
@@ -75,12 +75,12 @@ func runFormatAgility(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("agility_canonical_1",
 		"v7.66 §4.4 surface 3 (AGILITY-CANONICAL-1: canonical-form selection for key_type=0xFE returns SHA-256-form hash_type=0x01; identity-form refused at mint per substrate floor)")
 	r.Declare("agility_pattern_1",
-		"ENTITY-CORE-PROTOCOL §1.5 \"Why canonical form is mandated (cap-pattern operator-coherence)\" + the §1.5 wire-acceptance carve-out (MUST canonicalize before any cap-state operation) + §5.4 canonicalization (AGILITY-PATTERN-1: cap pattern with key_type=0xFE peer reference canonicalizes — no Ed25519 short-circuit)")
-	// §4.5 names AGILITY-UNKNOWN-1 in the spec text itself and pins the pass
-	// condition: "satisfied if 400 unsupported_key_type is emitted at any
-	// handshake surface."
+		"ENTITY-CORE-PROTOCOL §1.4 peer-relative paths, §1.5 (a declared-form 0xFE id is a peer-id on every peer), §5.4 canonicalize — AGILITY-PATTERN-1, local: a peer-relative cap pattern qualifies to a 0xFE peer's namespace and an absolute one passes through, no Ed25519 short-circuit")
+	// The initiator sends no hello (§4.1): the reject point is authenticate
+	// (§4.6 step 0, §4.7 step 7). "At any handshake surface" was the
+	// pre-session wording.
 	r.Declare("agility_unknown_1",
-		"ENTITY-CORE-PROTOCOL §4.5 unsupported-key_type canonical reject point (AGILITY-UNKNOWN-1: handshake with unsupported key_type=0xFD returns 400 unsupported_key_type at any handshake surface)")
+		"ENTITY-CORE-PROTOCOL §4.5 unsupported key_type reject point, §4.6 step 0, §4.7 step 7 (AGILITY-UNKNOWN-1: an authenticate whose peer_id carries the unsupported key_type 0xFD → 400 unsupported_key_type)")
 	r.Declare("format_code_interpretation_1",
 		"v7.67 §2.3 normative (FORMAT-CODE-INTERPRETATION-1, renamed from v7.66 PREFIX-DISPATCH-1: an impl receiving a content_hash whose format-code it does not support returns unsupported_content_hash_format; the format-code is intrinsic to the hash — no dispatch step is distinct from interpreting the leading bytes)")
 	r.Declare("cap_freeze_1",

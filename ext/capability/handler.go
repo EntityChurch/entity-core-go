@@ -526,6 +526,13 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 		// invalid_peer_pattern.
 		return handler.NewErrorResponse(400, code, err.Error())
 	}
+	// -41-C F2: configure is authorized on the path it writes, as revoke is
+	// (S-7). The request names its entry in params, not in `resource`, so
+	// dispatch's resource dimension did not see it, and a configure grant
+	// scoped to one entry could otherwise write any, `default` included.
+	if resp := hctx.CheckPathCapability("configure", PolicyPathPrefix+"/"+pe.PeerPattern); resp != nil {
+		return resp, nil
+	}
 	// §3.6 / §5.2 grant_readable at configure (0.8.3.24, P-2): a stored policy
 	// grant is a ceiling every later mint is bounded by, so an unreadable one is
 	// refused here rather than stored (keystone §5: all five stored them).

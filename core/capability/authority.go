@@ -33,6 +33,23 @@ func IncludedResolver(included map[hash.Hash]entity.Entity) EntityResolver {
 	}
 }
 
+// CarriedResolver resolves from what a request carries, and from nothing
+// else: an entry of included whose key is its own content hash. It is the
+// resolver for a capability a request embeds in written data (-41-B G7
+// DRAFT 6, check_creator_authority; PROPOSAL-AN-EMBEDDED-CAPABILITY-IS-WHAT-
+// THE-REQUEST-CARRIES E1, E2): a link or identity the request does not carry
+// is unreachable whatever the store holds, so the answer never says what the
+// peer holds under a hash the writer named.
+func CarriedResolver(included map[hash.Hash]entity.Entity) EntityResolver {
+	return func(h hash.Hash) (entity.Entity, bool) {
+		ent, ok := included[h]
+		if !ok || ent.ContentHash != h {
+			return entity.Entity{}, false
+		}
+		return ent, true
+	}
+}
+
 // IncludedSignatureResolver wraps an envelope's included map as a
 // SignatureResolver, enumerating signature entities by (target, signer).
 func IncludedSignatureResolver(included map[hash.Hash]entity.Entity) SignatureResolver {
@@ -98,6 +115,12 @@ func CollectAuthorityChain(capEntity entity.Entity, resolve EntityResolver) ([]e
 
 		if capData.Parent == nil {
 			return chain, nil
+		}
+		// -41-B G4 (DRAFT 5): a parent is an address (§1.2). One under a format
+		// this peer does not run is refused by name where collection reaches
+		// it, never looked up and read as a miss.
+		if !capData.Parent.Runs() {
+			return nil, fmt.Errorf("%w: link at depth %d names a parent under format 0x%02x", ecerrors.ErrUnsupportedContentHashFormat, depth, capData.Parent.Algorithm)
 		}
 
 		parentEntity, ok := resolve(*capData.Parent)

@@ -332,9 +332,23 @@ func (h *ConnectHandler) handleSessionAuthenticate(req *handler.Request, cs *Con
 	// (§3.8; NTS §2.8: a named type_ref is never wrapped). A grant written as
 	// an entity envelope names no token: it is a member without its declared
 	// type, refused here, never read as "no grant" (keystone G-K30-2).
-	if ad.Grant != nil && ad.Grant.Token.IsZero() {
-		return handler.NewErrorResponse(400, "invalid_request",
-			"authenticate.grant is not a system/capability/grant record {token} (§3.8, §4.7 step 4)")
+	//
+	// A grant whose token is ZERO_HASH is a well-formed record: nothing at
+	// authenticate resolves grant.token, so it establishes and confers
+	// nothing (arch ROUTING-2026-11-29-i CSF-14; the spelling is -41-A Z1's).
+	// Until 2026-11-29 it was refused with the envelope shape, because both
+	// decode to a zero Hash; the two are told apart here from the raw bytes.
+	if ad.Grant != nil {
+		switch authenticateGrantToken(req.Params.Data) {
+		case grantTokenMissing:
+			return handler.NewErrorResponse(400, "invalid_request",
+				"authenticate.grant is not a system/capability/grant record {token} (§3.8, §4.7 step 4)")
+		case grantTokenMalformed:
+			return handler.NewErrorResponse(400, "invalid_request",
+				"authenticate.grant.token is not a well-formed system/hash (§4.11)")
+		case grantTokenZero:
+			ad.Grant = nil // confers nothing
+		}
 	}
 	claimed := crypto.PeerID(ad.PeerID)
 	if ad.PeerID == "" || !crypto.DecodesAsPeerID(claimed) {
@@ -349,8 +363,10 @@ func (h *ConnectHandler) handleSessionAuthenticate(req *handler.Request, cs *Con
 		return handler.NewErrorResponse(400, "incompatible_protocol",
 			fmt.Sprintf("no common protocol version: initiator=%v responder=%v (§4.5)", ad.Protocols, h.protocols))
 	}
+	// -41-A Z6/Z-j: only an ABSENT hash_formats takes §4.5's default. A present
+	// [] decodes to a non-nil empty slice and intersects nothing.
 	formats := ad.HashFormats
-	if len(formats) == 0 {
+	if formats == nil {
 		formats = []string{"ecfv1-sha256"}
 	}
 	active := firstMatchInOrder(formats, h.advertisedHashFormats)
@@ -374,7 +390,7 @@ func (h *ConnectHandler) handleSessionAuthenticate(req *handler.Request, cs *Con
 			fmt.Sprintf("authenticate.key_type %q is not the peer_id's key_type (§4.6 step 0)", ad.KeyType))
 	}
 	theirKeyTypes := ad.KeyTypes
-	if len(theirKeyTypes) == 0 {
+	if theirKeyTypes == nil { // -41-A Z6/Z-j: absent only; a present [] holds no key_type
 		theirKeyTypes = []string{"ed25519"}
 	}
 	if own := crypto.KeyTypeString(h.localKeypair.KeyType); !containsString(theirKeyTypes, own) {
@@ -461,4 +477,44 @@ func grantBundle(included map[hash.Hash]entity.Entity, token hash.Hash) map[hash
 		out[h] = e
 	}
 	return out
+}
+
+type grantToken int
+
+const (
+	grantTokenHash      grantToken = iota // a well-formed, non-zero system/hash
+	grantTokenZero                        // ZERO_HASH: well-formed, names nothing
+	grantTokenMissing                     // no token, or null: not a {token} record
+	grantTokenMalformed                   // a token that is not a well-formed system/hash
+)
+
+// authenticateGrantToken reads authenticate.grant.token from the raw params,
+// so ZERO_HASH (0x00 + 32 zero bytes, -41-A Z1) is told apart from a grant
+// with no token (an entity envelope, keystone G-K30-2) and from a malformed
+// hash (h'', a short run of zeros), which a typed decode all reads as the
+// zero Hash.
+func authenticateGrantToken(params cbor.RawMessage) grantToken {
+	var ad map[string]cbor.RawMessage
+	if ecf.Decode(params, &ad) != nil {
+		return grantTokenMalformed
+	}
+	var g map[string]cbor.RawMessage
+	if ecf.Decode(ad["grant"], &g) != nil {
+		return grantTokenMissing
+	}
+	tok, ok := g["token"]
+	if !ok || (len(tok) == 1 && (tok[0] == 0xf6 || tok[0] == 0xf7)) {
+		return grantTokenMissing
+	}
+	var b []byte
+	if ecf.Decode(tok, &b) != nil {
+		return grantTokenMalformed
+	}
+	if hash.IsZeroHashWire(b) {
+		return grantTokenZero
+	}
+	if _, err := hash.FromBytes(b); err != nil {
+		return grantTokenMalformed
+	}
+	return grantTokenHash
 }

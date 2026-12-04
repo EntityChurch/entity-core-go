@@ -63,7 +63,7 @@ func declareSessionCarried(r *CheckRunner) {
 	r.Declare("session_order_expired_outside_capability_403_request_expired", carriedRef3+" §3 order, §9 (F110): an expired, validly signed request outside its capability → 403 request_expired — the deadline comes after the signature and before the chain")
 	r.Declare("session_preadmission_refusal_names_only_an_established_envelope", carriedRef6+" §3a, §9 (F114, F117–F119): an integer-operation root, every hash bound → a 400 signed by the responder naming the envelope; a root failing its hash, a mis-keyed entry (hash_mismatch), no type, a non-text type, no content_hash (invalid_request), a reserved format on the content_hash or on an included key (unsupported_content_hash_format), a non-canonical envelope (non_canonical_ecf) → each a signed 400 naming nothing")
 	r.Declare("session_wrapper_closed_extra_keys_name_nothing", carriedRef7+" §3.1, §9 (F121): an honest request with a text or an integer key added to the envelope map, a key added to the root's entity map or to an included entity's map, or written {root, included: {}} → each a signed 400 invalid_request naming nothing; a responder whose decode drops the extra key names the honest request")
-	r.Declare("session_broken_copy_refusal_names_the_copy", carriedRef6+" §9 (F120): a copy of R with its author's signature altered, or the signature over its capability removed, written ahead of R → the copy is refused and its refusal names the copy, and R's 200 names R; a caller matching on the root's hash, which the copy shares, cannot tell them apart")
+	r.Declare("session_broken_copy_refusal_names_the_copy", carriedRef6+" §9 (F120): a copy of R with its author's signature altered, or the signature over its capability removed, written ahead of R → the copy is refused (altered author signature: 401 authentication_failed; capability signature removed: 403 capability_denied, §5.2's chain step, per core PROPOSAL-POST-0.8.3.41-B R4) and its refusal names the copy, and R's 200 names R; a caller matching on the root's hash, which the copy shares, cannot tell them apart")
 	r.Declare("session_authenticate_response_signed_names_its_request", carriedRef+" §3a: the authenticate response is a response too — signed by the responder whose session proof the initiator just verified, naming the authenticate")
 }
 
@@ -605,12 +605,18 @@ func runSessionCarried(r *CheckRunner, addr string) {
 			return out
 		}
 		var passed []string
+		// Each shape is refused at its own step (-41-B R4): a broken author
+		// signature is §4.6 step 1's 401 authentication_failed; a capability
+		// whose signature is gone fails §5.2's chain step, 403
+		// capability_denied. Until R4 the row accepted any refusal.
 		for _, shape := range []struct {
-			name string
-			copy func(entity.Envelope) (entity.Envelope, error)
+			name     string
+			copy     func(entity.Envelope) (entity.Envelope, error)
+			wantSt   uint
+			wantCode string
 		}{
-			{"the author's signature altered", func(r entity.Envelope) (entity.Envelope, error) { return withForgedSignature(r, b.id) }},
-			{"the signature over its capability removed", withoutChainSignature},
+			{"the author's signature altered", func(r entity.Envelope) (entity.Envelope, error) { return withForgedSignature(r, b.id) }, 401, "authentication_failed"},
+			{"the signature over its capability removed", withoutChainSignature, 403, "capability_denied"},
 		} {
 			r, err := b.request(b.token, b.included, &ahead)
 			if err != nil {
@@ -654,8 +660,8 @@ func runSessionCarried(r *CheckRunner, addr string) {
 			}
 			cst, ccode, _, _ := extractStatusAndCode(*copyAnswer)
 			rst, rcode, _, _ := extractStatusAndCode(*rAnswer)
-			if rst != 200 || cst < 400 {
-				return FailCheck(fmt.Sprintf("%s: the copy answered %d/%q and R %d/%q, want R 200 and the copy refused", shape.name, cst, ccode, rst, rcode))
+			if rst != 200 || cst != shape.wantSt || ccode != shape.wantCode {
+				return FailCheck(fmt.Sprintf("%s: the copy answered %d/%q and R %d/%q, want R 200 and the copy %d/%s", shape.name, cst, ccode, rst, rcode, shape.wantSt, shape.wantCode))
 			}
 			passed = append(passed, fmt.Sprintf("%s: the copy's %d %s names the copy, R's 200 names R", shape.name, cst, ccode))
 		}

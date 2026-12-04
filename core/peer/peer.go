@@ -19,6 +19,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/protocol"
+	"go.entitychurch.org/entity-core-go/core/session"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -679,11 +680,15 @@ func (p *Peer) Connect(ctx context.Context, addr string) (*Connection, error) {
 	if err != nil {
 		return nil, err
 	}
-	conn, err := net.Dial("tcp", hostport)
+	// One deadline from here to a verified authenticate response
+	// (dialEstablishDeadline); the connect honours ctx as well.
+	by := establishDeadline(ctx)
+	d := net.Dialer{Deadline: by}
+	conn, err := d.DialContext(ctx, "tcp", hostport)
 	if err != nil {
 		return nil, fmt.Errorf("dial: %w", err)
 	}
-	c, err := p.newOutboundOn(conn, channel)
+	c, err := p.newOutboundBy(ctx, conn, channel, by)
 	if err != nil {
 		return nil, err
 	}
@@ -855,7 +860,12 @@ func (p *Peer) webSocketHandler(localURL func() string, urlPath string) http.Han
 // *Connection that drives the same handshake + Execute paths TCP uses.
 // The wire codec is byte-identical (V7 §6.5.2c L864 framing reuse).
 func (p *Peer) ConnectWebSocket(ctx context.Context, url string) (*Connection, error) {
-	c, _, err := coderws.Dial(ctx, url, nil)
+	// One deadline from here to a verified authenticate response, the
+	// upgrade included (dialEstablishDeadline).
+	by := establishDeadline(ctx)
+	dctx, cancel := context.WithDeadline(ctx, by)
+	c, _, err := coderws.Dial(dctx, url, nil)
+	cancel()
 	if err != nil {
 		return nil, fmt.Errorf("ws dial %s: %w", url, err)
 	}
@@ -865,7 +875,7 @@ func (p *Peer) ConnectWebSocket(ctx context.Context, url string) (*Connection, e
 	local := wsAddr{url: "ws://local"}
 	remote := wsAddr{url: url}
 	wConn := newWSConn(p.serveCtx, c, local, remote)
-	conn, err := p.newOutbound(wConn)
+	conn, err := p.newOutboundBy(ctx, wConn, session.ChannelECS, by)
 	if err != nil {
 		return nil, err
 	}

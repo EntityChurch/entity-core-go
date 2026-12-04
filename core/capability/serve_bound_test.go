@@ -41,10 +41,16 @@ func TestServeBound_SelectsMaxScopeElseOwnGrant(t *testing.T) {
 		t.Fatalf("serve_bound MUST return the handler's own grant when max_scope is absent; got %+v", boundNoMax.Grants)
 	}
 
-	// An empty (non-nil) max_scope is still "not declared" — fall back.
+	// A declared max_scope: [] is a present value (-41-A Z6): the bound is
+	// empty and non-nil, so it admits nothing. Until 2026-11-30 this test
+	// pinned the opposite (fall back to the own grant), which served under the
+	// handler's whole grant a handler declared to serve nobody.
 	boundEmptyMax := ServeBound([]types.GrantEntry{}, ownGrant)
-	if len(boundEmptyMax.Grants) != 1 || boundEmptyMax.Grants[0].Resources.Include[0] != "/*/*" {
-		t.Fatalf("an empty max_scope MUST fall back to the own grant; got %+v", boundEmptyMax.Grants)
+	if boundEmptyMax.Grants == nil || len(boundEmptyMax.Grants) != 0 {
+		t.Fatalf("a declared max_scope: [] MUST be an empty, non-nil bound; got %+v", boundEmptyMax.Grants)
+	}
+	if CheckCallerPath("get", "/"+string(testPeerID)+"/served/x", ownGrant, boundEmptyMax, "system/tree", testPeerID, testPeerID) {
+		t.Fatal("a handler declared with max_scope: [] served a caller its own grant covers")
 	}
 }
 

@@ -27,15 +27,6 @@ func reciprocalCapEntity(grantEnv entity.Envelope) (entity.Entity, bool) {
 	return ent, ok && ent.Type == types.TypeCapToken && ent.ContentHash == token
 }
 
-// recordIssuance writes a root's issuance record (core -K K3, §5.1) in this
-// peer's own store, for a root the peer mints outside any handler request.
-func (p *Peer) recordIssuance(root entity.Entity) error {
-	if p == nil || p.store == nil || p.locationIndex == nil {
-		return fmt.Errorf("%w: issuance record: peer has no store", ecerrors.ErrStorage)
-	}
-	return capability.RecordIssuance(p.store, p.locationIndex.Set, root)
-}
-
 // handshakeGrantFor is the grant this peer delivers to remoteIdentity when it
 // dials out (S-4's session grant, and the pre-session §6.5 reciprocal grant),
 // under the one per-remote slot the dialed half writes too: the slot's token
@@ -74,27 +65,40 @@ func (p *Peer) handshakeGrantFor(remotePeerID crypto.PeerID, remoteIdentity hash
 		return entity.Envelope{}, entity.Entity{}, fmt.Errorf("handshake grant: the frame carries no signature of ours over its token")
 	}
 	// Core -K K3: recorded before it leaves, or it is not sent — this peer
-	// would refuse it when presented.
-	if err := p.recordIssuance(capEnt); err != nil {
+	// would refuse it when presented. §4.2 "in the same step" (arch -29-h,
+	// which holds at both ends): a mint that fails leaves this peer as it
+	// was, so every binding below is put back on failure, and the replaced
+	// token is revoked last, so a failed mint never narrows the remote's
+	// authority. protocol.MintUndo says why.
+	undo := protocol.NewMintUndo(p.locationIndex)
+	fail := func(err error) (entity.Envelope, entity.Entity, error) {
+		undo.Rollback()
 		return entity.Envelope{}, entity.Entity{}, err
 	}
-	if err := protocol.RevokeReplacedHandshakeToken(p.store, p.locationIndex, p.locationIndex.Set, prev, capEnt.ContentHash, now); err != nil {
-		return entity.Envelope{}, entity.Entity{}, err
+	if err := capability.RecordIssuance(p.store, undo.Bind(p.locationIndex.Set), capEnt); err != nil {
+		return fail(err)
 	}
 	if _, err := p.store.Put(capEnt); err != nil {
-		return entity.Envelope{}, entity.Entity{}, fmt.Errorf("%w: handshake grant: store token: %v", ecerrors.ErrStorage, err)
+		return fail(fmt.Errorf("%w: handshake grant: store token: %v", ecerrors.ErrStorage, err))
 	}
 	// Kept at this peer's own pointer through system/signature:keep, so the
 	// reuse rule (§3.5's read recipe at the pointer) can hand it back.
-	if _, err := handler.Keep(p.store, p.locationIndex, p.locationIndex.Set, sigEnt, localIdentity); err != nil {
-		return entity.Envelope{}, entity.Entity{}, fmt.Errorf("%w: handshake grant: keep its signature: %v", ecerrors.ErrStorage, err)
+	if _, err := handler.Keep(p.store, p.locationIndex, undo.Bind(p.locationIndex.Set), sigEnt, localIdentity); err != nil {
+		return fail(fmt.Errorf("%w: handshake grant: keep its signature: %v", ecerrors.ErrStorage, err))
 	}
 	expiresAt := uint64(0)
 	if tok, err := types.CapabilityTokenDataFromEntity(capEnt); err == nil && tok.ExpiresAt != nil {
 		expiresAt = *tok.ExpiresAt
 	}
+	undo.Snapshot(types.SessionPath(string(p.keypair.PeerID()), remoteIdentity))
 	if _, err := protocol.WriteMintedSession(p.store, p.locationIndex, string(p.keypair.PeerID()), string(remotePeerID), nil, remoteIdentity, capEnt, now, expiresAt); err != nil {
-		return entity.Envelope{}, entity.Entity{}, fmt.Errorf("%w: handshake grant: record it in the session slot: %v", ecerrors.ErrStorage, err)
+		return fail(fmt.Errorf("%w: handshake grant: record it in the session slot: %v", ecerrors.ErrStorage, err))
+	}
+	// Revokes by the slot (prev): sound while the slot names every live
+	// recorded handshake token for this remote, which the rollback above
+	// keeps true.
+	if err := protocol.RevokeReplacedHandshakeToken(p.store, p.locationIndex, p.locationIndex.Set, prev, capEnt.ContentHash, now); err != nil {
+		return fail(err)
 	}
 	return env, capEnt, nil
 }

@@ -64,6 +64,38 @@ Development lands on `dev`; `master` carries the last release.
   one step per remote identity, from reading the session record to writing it, on
   the responder and the dialer side. A mint whose token, signature or session
   record cannot be written now fails, and nothing is delivered.
+- **A handshake mint that fails part-way now leaves the peer as it was.** It
+  used to leave the new token's issuance record behind, and a failed signature
+  or session-record write came after the earlier token had already been
+  revoked. Every binding the mint writes is now put back on failure, and the
+  token it replaces is revoked last, after everything else has been written.
+  This applies to `authenticate` and `renew` on the responder side, and to the
+  dialer's grant.
+
+### Security — a conditional `tree:put` never overwrites
+
+- **`expected_hash: null` no longer overwrites.** A present `null` was read as
+  if `expected_hash` were absent, which makes an unconditional write, so a
+  caller asking to create could replace an existing binding. A present
+  `expected_hash` is now always a condition, and `null` means create-only, the
+  same as the zero hash. A subscription mirror built from a continuation
+  `select` sends exactly this on a created event (`previous_hash` is absent, so
+  the select yields `null`), so its first write now creates rather than
+  overwrites.
+- **The zero hash has one spelling:** `0x00` followed by 32 zero bytes. An empty
+  byte string used to count as the zero hash, so it was read as create-only. It,
+  a shorter or longer run of zeros, and any other value that is not a
+  well-formed hash are now `400 invalid_request`, and the binding is untouched.
+  An absent `expected_hash` is still unconditional. This follows a draft of the
+  next core revision.
+
+### Fixed — an `authenticate` whose grant names the zero hash establishes
+
+- A `grant` whose `token` is the zero hash is well formed, and nothing at
+  `authenticate` resolves it, so it establishes the session and confers
+  nothing. It used to be refused with `400 invalid_request`, as if it were a
+  grant with no `token` at all, which is still refused. A `token` that is not a
+  well-formed hash is refused.
 
 ### Fixed — `tree:put` refuses a request that names more than one path, or a pattern
 
@@ -104,6 +136,30 @@ Development lands on `dev`; `master` carries the last release.
   is the TCP listener's, and still is.
 
 ### Changed — validation
+
+- Four `tree_operations.put_*` rows drive the zero-hash and `null` rules above:
+  the zero hash creates at an unbound path and is refused at a bound one, a
+  `null` `expected_hash` at a bound path is refused with the binding unchanged,
+  and three other zero spellings are `400 invalid_request`. Every value is sent
+  as raw CBOR, and every "unchanged" is read back with a `get`. They test a
+  draft, so a peer that fails them is not wrong against the current text.
+- Four `session_layer` rows (unknown transport type, `CLOSE` with a body, the
+  retired type `0x03`, a tampered tag) now require that the session ends with
+  **no byte sent**, as §4.0 says. They asserted only that no frame arrived, so a
+  peer that answered with its own `CLOSE` passed.
+- `session_layer.session_amend_zero_authenticate_grant_token_400` is replaced by
+  `session_zero_authenticate_grant_token_establishes` (the zero hash
+  establishes) and `session_malformed_authenticate_grant_token_400` (an empty
+  byte string is `400`).
+- `session_broken_copy_refusal_names_the_copy` requires `401
+  authentication_failed` for an altered author signature and `403
+  capability_denied` for a removed capability signature. It accepted any
+  refusal.
+- `connectivity.authenticate_entity_hashes` also checks that each `included`
+  entry is keyed by its own content hash. It checked self-consistency only.
+- Ten checks cite the sections that now hold their rules, not text that has
+  since moved or been withdrawn. No outcome changes. `--profile` help computes
+  the core category count (17) instead of stating one.
 
 - Three `revision` rows drive a merge under `keep-both`, `source-wins` and
   `manual` in which no path changed on both sides: each one-sided edit and

@@ -10,6 +10,8 @@
 package handlers
 
 import (
+	"github.com/fxamacker/cbor/v2"
+
 	"context"
 	"errors"
 	"fmt"
@@ -172,7 +174,10 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 
 	// manifest.pattern policy (V7 §3.12): absent → derive; matches → use;
 	// disagrees → reject. The resource-derived pattern is authoritative.
-	if rr.Manifest.Pattern != "" && rr.Manifest.Pattern != pattern {
+	// -41-C F4 (DRAFT 2): "differs" is byte inequality, and presence is not
+	// truthiness: a present "" differs from every pattern. Only an absent (or
+	// null, §1.3) member is derived.
+	if manifestPatternPresent(req.Params.Data) && rr.Manifest.Pattern != pattern {
 		return handler.NewErrorResponse(400, "manifest_pattern_mismatch",
 			"manifest.pattern does not match resource-derived pattern")
 	}
@@ -192,8 +197,11 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 	// Build the grant scope: prefer explicit requested_scope, else manifest
 	// internal_scope. Empty scope is permitted — produces a signed
 	// zero-authority grant for a pure-functional handler.
+	// §6.2 step 3: requested_scope "if present", stated without truthiness
+	// (0.8.3.29; -41-A Z6). A present [] asks for nothing; only an absent one
+	// falls back to internal_scope.
 	grantScope := rr.RequestedScope
-	if len(grantScope) == 0 {
+	if grantScope == nil {
 		grantScope = rr.Manifest.InternalScope
 	}
 	grantData := types.CapabilityTokenData{
@@ -457,3 +465,19 @@ func patternFromHandlerResource(resourcePath string, local crypto.PeerID) (strin
 // Suppress unused-import warning if hash package isn't directly referenced
 // elsewhere in this file.
 var _ = hash.Hash{}
+
+// manifestPatternPresent reports whether a register-request's manifest
+// carries a `pattern` member that is not null (-41-C F4): the typed decode
+// reads an absent member and "" alike.
+func manifestPatternPresent(params cbor.RawMessage) bool {
+	var req map[string]cbor.RawMessage
+	if cbor.Unmarshal(params, &req) != nil {
+		return false
+	}
+	var man map[string]cbor.RawMessage
+	if cbor.Unmarshal(req["manifest"], &man) != nil {
+		return false
+	}
+	v, ok := man["pattern"]
+	return ok && !(len(v) == 1 && v[0] == 0xf6)
+}

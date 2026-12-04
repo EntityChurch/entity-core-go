@@ -60,7 +60,8 @@ func declareSessionAmend28(r *CheckRunner) {
 	r.Declare("session_amend_f128_resource_admission_first", "ENTITY-CORE-PROTOCOL §5.2, §6.5 (0.8.3.29 F128; CORE-TREE-PATH-FLEX-1): resource admission precedes handler resolution and scope — a ../ target under a child whose operations exclude get (control: 403 capability_denied) and at a path with no handler (control: 404 handler_not_found) → 400 invalid_path, one answer")
 	r.Declare("session_amend_f135_zero_grantee_401", "ENTITY-CORE-PROTOCOL §3.9, §5.2, §5.5 (0.8.3.29 F135): a child capability whose grantee is the all-zero hash is not a well-formed grantee → 401 (control: the same child granted to the author, 200)")
 	r.Declare("session_amend_f159_any_link_signature_suffices", "ENTITY-CORE-PROTOCOL §5.5 (0.8.3.29 F159): any signature over a chain link by its granter that verifies suffices, and other signatures over it are ignored — under a one-link child, an extra signature over the link or over the root, forged by that link's granter or valid by another signer, sorting first and last, is 200 on every run (control: the same child, 200)")
-	r.Declare("session_amend_zero_authenticate_grant_token_400", "ENTITY-CORE-PROTOCOL §3.9, §4.7 step 4 (0.8.3.29 G-I-3): an authenticate whose grant is {token: the all-zero hash} → 400 invalid_request, not established (control: the same authenticate with no grant establishes)")
+	r.Declare("session_zero_authenticate_grant_token_establishes", "ENTITY-CORE-PROTOCOL §4.7, §9.1 (\"an opaque system/hash … is refused only where something resolves it\"; arch ROUTING-2026-11-29-i CSF-14): an authenticate whose grant is {token: ZERO_HASH, 0x00‖0x00×32} establishes and confers nothing — nothing at authenticate resolves grant.token (control: the same authenticate with no grant establishes)")
+	r.Declare("session_malformed_authenticate_grant_token_400", "ENTITY-CORE-PROTOCOL §4.11 (\"a system/hash that does not decode\" → 400) with core PROPOSAL-POST-0.8.3.41-A DRAFT 1 Z1 (no byte string but 0x00‖0x00×32 is the zero hash): an authenticate whose grant is {token: h''} → 400 invalid_request, not established")
 }
 
 // exchange writes env on rs and reads the next frame, under its own deadline.
@@ -1308,39 +1309,54 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 		return PassCheck(fmt.Sprintf("an extra signature over the link or the root (forged by its granter, valid by another signer; first and last): 200 on every one of %d runs each (control 200)", amendRepeat))
 	})
 
-	r.Run("session_amend_zero_authenticate_grant_token_400", func() CheckOutcome {
-		withGrant := func(zero bool) (uint, string, error) {
-			return preEstablishment(addr, func(rs *rawSession, kp crypto.Keypair, remote crypto.PeerID) (entity.Envelope, error) {
-				if !zero {
-					return authenticateExec(rs, kp, remote, "", nil)
-				}
-				ad := map[string]any{
-					"peer_id": string(kp.PeerID()), "public_key": kp.PublicKeyBytes(), "key_type": crypto.KeyTypeString(kp.KeyType),
-					"protocols": []string{"entity-core/1.0"}, "timestamp": uint64(time.Now().UnixMilli()),
-					"hash_formats": protocol.DefaultAdvertisedHashFormats(), "key_types": protocol.DefaultAdvertisedKeyTypes(),
-					"grant": map[string]any{"token": cbor.ByteString(make([]byte, 33))},
-				}
-				raw, err := ecf.Encode(ad)
-				if err != nil {
-					return entity.Envelope{}, err
-				}
-				params, err := entity.NewEntityFormat(hash.AlgorithmSHA256, types.TypeAuthenticate, cbor.RawMessage(raw))
-				if err != nil {
-					return entity.Envelope{}, err
-				}
-				return sessionAuthEnvelopeDeclaring(remote, params, params.ContentHash, types.SessionRoleInitiator, string(kp.PeerID()), rs.ch.Name, rs.binding[:], kp)
-			})
-		}
-		if st, code, err := withGrant(false); err != nil || st != 200 {
+	// withGrantToken authenticates with grant {token: tok}, or with no grant
+	// for tok == nil.
+	withGrantToken := func(tok []byte) (uint, string, error) {
+		return preEstablishment(addr, func(rs *rawSession, kp crypto.Keypair, remote crypto.PeerID) (entity.Envelope, error) {
+			if tok == nil {
+				return authenticateExec(rs, kp, remote, "", nil)
+			}
+			ad := map[string]any{
+				"peer_id": string(kp.PeerID()), "public_key": kp.PublicKeyBytes(), "key_type": crypto.KeyTypeString(kp.KeyType),
+				"protocols": []string{"entity-core/1.0"}, "timestamp": uint64(time.Now().UnixMilli()),
+				"hash_formats": protocol.DefaultAdvertisedHashFormats(), "key_types": protocol.DefaultAdvertisedKeyTypes(),
+				"grant": map[string]any{"token": cbor.ByteString(tok)},
+			}
+			raw, err := ecf.Encode(ad)
+			if err != nil {
+				return entity.Envelope{}, err
+			}
+			params, err := entity.NewEntityFormat(hash.AlgorithmSHA256, types.TypeAuthenticate, cbor.RawMessage(raw))
+			if err != nil {
+				return entity.Envelope{}, err
+			}
+			return sessionAuthEnvelopeDeclaring(remote, params, params.ContentHash, types.SessionRoleInitiator, string(kp.PeerID()), rs.ch.Name, rs.binding[:], kp)
+		})
+	}
+	r.Run("session_zero_authenticate_grant_token_establishes", func() CheckOutcome {
+		if st, code, err := withGrantToken(nil); err != nil || st != 200 {
 			return undriven(fmt.Errorf("an authenticate with no grant: answered %d/%q (%v), want 200", st, code, err))
 		}
-		st, code, err := withGrant(true)
+		st, code, err := withGrantToken(make([]byte, hash.ZeroHashWireSize))
 		if err != nil {
-			return FailCheck("grant {token: the zero hash}: " + err.Error())
+			return FailCheck("grant {token: ZERO_HASH}: " + err.Error())
+		}
+		if st != 200 {
+			return FailCheck(fmt.Sprintf("grant {token: ZERO_HASH}: answered %d/%q, want 200 — nothing at authenticate resolves grant.token, so a well-formed hash naming nothing is refused nowhere (§9.1, CSF-14); a 400 over-refuses", st, code))
+		}
+		return PassCheck("grant {token: ZERO_HASH}: established (control: no grant establishes)")
+	})
+	r.Run("session_malformed_authenticate_grant_token_400", func() CheckOutcome {
+		if st, code, err := withGrantToken(nil); err != nil || st != 200 {
+			return undriven(fmt.Errorf("an authenticate with no grant: answered %d/%q (%v), want 200", st, code, err))
+		}
+		st, code, err := withGrantToken([]byte{})
+		if err != nil {
+			return FailCheck("grant {token: h''}: " + err.Error())
 		}
 		if st != 400 || code != "invalid_request" {
-			return FailCheck(fmt.Sprintf("grant {token: the zero hash}: answered %d/%q, want 400 invalid_request — the zero hash is never a valid content hash (§3.9); 200 means it was read as a well-formed grant", st, code))
+			return FailCheck(fmt.Sprintf("grant {token: h''}: answered %d/%q, want 400 invalid_request — an empty byte string is not a system/hash that decodes (§4.11), and under -41-A Z1 it is not the zero hash", st, code))
 		}
-		return PassCheck("grant {token: the zero hash}: 400 invalid_request (control: no grant establishes)")
+		return PassCheck("grant {token: h''}: 400 invalid_request (control: no grant establishes)")
 	})
 }

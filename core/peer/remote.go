@@ -1250,6 +1250,18 @@ func (p *Peer) closeRemoteConnections() {
 // profile-ids (e.g. "primary" + "secondary"). The choice of which
 // transport-type maps to which profile-id is operator policy; arch's
 // D-1 ruling pins lex-order, not type-precedence.
+// channelPresentEmpty reports a transport record whose `channel` member is
+// present and the empty string.
+func channelPresentEmpty(ent entity.Entity) bool {
+	var present struct {
+		Channel *string `cbor:"channel"`
+	}
+	if err := ecf.Decode(ent.Data, &present); err != nil {
+		return false
+	}
+	return present.Channel != nil && *present.Channel == ""
+}
+
 func (p *Peer) resolveTransportTarget(peerID crypto.PeerID) (transportTarget, error) {
 	prefix := transportProfilePrefix(peerID)
 	entries := p.locationIndex.List(prefix)
@@ -1280,6 +1292,15 @@ func (p *Peer) resolveTransportTarget(peerID crypto.PeerID) (transportTarget, er
 			// The profile names its binding; Connect dials that one and
 			// no other (§4.3), so a channel go does not dial skips the
 			// profile rather than falling back to ecs.
+			//
+			// -41-A Z6: a present `channel: ""` is not the absent default.
+			// It names no binding, so the profile is not dialed, as rust
+			// and py read it (rust -30-c A-30c-2, interim until arch
+			// rules). TCPProfileData.Channel decodes "" and absent alike.
+			if channelPresentEmpty(c.ent) {
+				p.debugf("remote: %s: channel \"\" names no binding, skipping", c.entry.Path)
+				continue
+			}
 			if data.Channel != "" {
 				host = data.Channel + "://" + host
 				if _, _, err := SplitChannelAddress(host); err != nil {

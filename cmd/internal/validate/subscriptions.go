@@ -21,6 +21,8 @@ const catSubscriptions = "subscriptions"
 // forms. A peer may return a bare pattern ("data/*"), a qualified pattern
 // ("{peerID}/data/*"), or a full entity URI ("entity://{peerID}/data/*") — all
 // are valid representations of the same subscription scope.
+const rowG7cSubscribe = "subscription_subscribe_uncarried_parent_403_whatever_the_store_holds"
+
 func matchesPattern(actual, expected, remotePeerID string) bool {
 	if actual == expected {
 		return true
@@ -124,6 +126,7 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 	// §3.1 step 2a ("appears as granter anywhere in the chain") was always
 	// right and is the operative citation.
 	r.Declare("sb1_subscribe_adversary_rejected", "EXTENSION-SUBSCRIPTION §3.1 step 2a + §1.1 + §11.1 (v3.18+), deliver-token DRAFT 2 §2: a foreign identity's own root is refused by provenance first, 403 deliver_token_insufficient")
+	r.Declare(rowG7cSubscribe, "ENTITY-CORE-PROTOCOL §5.5, EXTENSION-SUBSCRIPTION §3.1 step 2 as amended by core PROPOSAL-POST-0.8.3.41-B DRAFT 7 G7 and PROPOSAL-THE-PUBLISHER-CHECKS-THAT-THE-INBOX-S-PEER-MINTED-THE-DELIVER-TOKEN-AND-THE-INBOX-DECIDES-WHAT-IT-COVERS Amendment 4 — G7-c at subscribe: a deliver_token carried, granted by another identity, whose parent P the request does not carry is 403 deliver_token_insufficient whether or not the responder holds a chain under P: provenance reads what the request carries and runs before the creator-authority check")
 	// deliver-token DRAFT 2 Amendment 1 (subscription_arrival.go).
 	r.Declare(rowDT2TargetFrame, "EXTENSION-SUBSCRIPTION §1.2, ENTITY-CORE-PROTOCOL §5.5a — deliver-token DRAFT 2, the first amendment, row 2: the control: a token rooted at the target, its resource naming the inbox in the target's frame (/{target}/system/inbox/…) and deliver_to the bare path, is accepted at subscribe and delivered. A subscribe-time check comparing resources as written refuses it")
 	r.Declare(rowDT2SubscriberOwn, "EXTENSION-SUBSCRIPTION §1.2 + §4.7, ENTITY-CORE-PROTOCOL §5.5a — deliver-token DRAFT 2, the first amendment, row 1: the subscriber's own leaf names the inbox peer-relative, which in its granter's frame is the subscriber's inbox: accepted at subscribe, refused on arrival at the target's same-named inbox, a lost marker bound")
@@ -896,6 +899,47 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		respData, _ := types.ExecuteResponseDataFromEntity(env.Root)
 		return requireRefusal(respData, 403, "deliver_token_insufficient", "subscribe with foreign deliver_token")
+	})
+
+	// G7-c at subscribe (core -41-B DRAFT 7; arch -30-n G-30g-1): the deliver
+	// token's provenance step verifies its chain from what the request carries
+	// and runs before the creator-authority check, so a token whose parent P
+	// the request does not carry is refused there, the same whether or not
+	// the peer holds a chain under P.
+	r.Run(rowG7cSubscribe, func() CheckOutcome {
+		deliverURI := "system/inbox/validate-g7c-subscribe"
+		defer cleanupPath(deliverURI, ctx, client)
+		g := deliveryGrant(deliverURI, "receive")[0]
+		uri := fmt.Sprintf("entity://%s/system/subscription", string(client.RemotePeerID()))
+		return sameRefusalHeldOrNot(func(held bool) (uint, string, error) {
+			leaf, sig, fID, err := foreignHeldChain(ctx, client, fmt.Sprintf("test/g7c/subscription/%d", time.Now().UnixNano()), held, g)
+			if err != nil {
+				return 0, "", err
+			}
+			params, err := types.SubscriptionRequestData{
+				DeliverTo:    types.DeliverySpec{URI: deliverURI, Operation: "receive"},
+				DeliverToken: leaf.ContentHash,
+			}.ToEntity()
+			if err != nil {
+				return 0, "", err
+			}
+			env, _, err := client.SendExecuteWithIncluded(ctx, uri, "subscribe", params,
+				&types.ResourceTarget{Targets: []string{"local/g7c-subscribe/*"}},
+				map[hash.Hash]entity.Entity{leaf.ContentHash: leaf, sig.ContentHash: sig, fID.ContentHash: fID})
+			if err != nil {
+				return 0, "", err
+			}
+			rd, err := types.ExecuteResponseDataFromEntity(env.Root)
+			if err != nil {
+				return 0, "", err
+			}
+			if rd.Status == 200 {
+				if sd, derr := subscriptionIDOf(env); derr == nil {
+					client.Unsubscribe(ctx, sd)
+				}
+			}
+			return rd.Status, errorCodeOf(rd), nil
+		}, 403, "deliver_token_insufficient", g7cRef)
 	})
 
 	// --- EXTENSION-SUBSCRIPTION v3.14 diagnostic checks ---

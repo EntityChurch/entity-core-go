@@ -1,10 +1,14 @@
 package protocol
 
 import (
+	"errors"
 	"fmt"
+
+	"github.com/fxamacker/cbor/v2"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -57,6 +61,12 @@ func authenticateRequest(env entity.Envelope) (types.ExecuteData, error) {
 	// 1. Find author identity.
 	if execData.Author.IsZero() {
 		return types.ExecuteData{}, fmt.Errorf("%w: missing author", ecerrors.ErrAuthenticationFailed)
+	}
+	// -41-B G4 (DRAFT 5): the author is an address the signature step
+	// resolves. Under a format this peer does not run it is refused by name
+	// here, never looked up and read as a miss (401).
+	if !execData.Author.Runs() {
+		return types.ExecuteData{}, fmt.Errorf("%w: author is under format 0x%02x", ecerrors.ErrUnsupportedContentHashFormat, execData.Author.Algorithm)
 	}
 	authorEntity, ok := env.FindIncluded(execData.Author)
 	if !ok {
@@ -132,28 +142,48 @@ func verifyRequest(env entity.Envelope, localPeerID crypto.PeerID, validity bool
 	if execData.Capability.IsZero() {
 		return fmt.Errorf("%w: missing capability", ecerrors.ErrCapabilityDenied)
 	}
+	// -41-B G4: the capability is an address the chain step resolves.
+	if !execData.Capability.Runs() {
+		return fmt.Errorf("%w: capability is under format 0x%02x", ecerrors.ErrUnsupportedContentHashFormat, execData.Capability.Algorithm)
+	}
 	capEntity, ok := env.FindIncluded(execData.Capability)
 	if !ok {
 		return fmt.Errorf("%w: capability not in included", ecerrors.ErrCapabilityDenied)
 	}
+	// PR-3 / §5.2, as core rev 8 R-i orders it: the leaf `grantee` is tested
+	// BY ITS BYTES before anything is resolved, and before the rest of the
+	// leaf is judged (-41-C G10, G11; -41-B G4):
+	//   - absent, or not a well-formed system/hash (h'00', any malformed
+	//     bytes: malformed wins over the format code, §4.11), or ZERO_HASH:
+	//     401 unresolvable_grantee (§5.2: "the zero hash is not one");
+	//   - well-formed under a format this peer does not run: 400
+	//     unsupported_content_hash_format, named (G4);
+	//   - well-formed and not the author: 403 capability_denied, whatever the
+	//     request carried (the self-attribution invariant);
+	// and only the author's own grantee that does not resolve to a
+	// system/peer is 401. Revisions before 8 resolved first, which under
+	// request scoping made the code depend on what a party happened to carry
+	// (py SA-PY-81). Before -41-C G10 an h'00' grantee failed the leaf's
+	// decode and answered 403.
+	grantee, gerr := leafGrantee(capEntity)
+	if errors.Is(gerr, errLeafNotAMap) {
+		return fmt.Errorf("%w: invalid capability: %v", ecerrors.ErrCapabilityDenied, gerr)
+	}
+	if gerr != nil {
+		return fmt.Errorf("%w: leaf cap %s: %v", ecerrors.ErrUnresolvableGrantee, capEntity.ContentHash, gerr)
+	}
+	if grantee.IsZero() {
+		return fmt.Errorf("%w: leaf cap %s has no grantee", ecerrors.ErrUnresolvableGrantee, capEntity.ContentHash)
+	}
+	if !grantee.Runs() {
+		return fmt.Errorf("%w: leaf cap %s grantee is under format 0x%02x", ecerrors.ErrUnsupportedContentHashFormat, capEntity.ContentHash, grantee.Algorithm)
+	}
+	if grantee != execData.Author {
+		return fmt.Errorf("%w: grantee %s != author %s", ecerrors.ErrCapabilityDenied, grantee, execData.Author)
+	}
 	capData, err := types.CapabilityTokenDataFromEntity(capEntity)
 	if err != nil {
 		return fmt.Errorf("%w: invalid capability: %v", ecerrors.ErrCapabilityDenied, err)
-	}
-
-	// PR-3 / §5.2, as core rev 8 R-i orders it: the leaf `grantee` is matched
-	// with the author BY HASH before it is resolved. An absent or zero grantee
-	// is 401 unresolvable_grantee (the bearer-cap class PR-3 closes); a
-	// well-formed grantee that is not the author is 403 capability_denied —
-	// the self-attribution invariant — whatever the request carried; and only
-	// the author's own grantee that does not resolve to a system/peer is 401.
-	// Revisions before 8 resolved first, which under request scoping made the
-	// code depend on what a party happened to carry (py SA-PY-81).
-	if capData.Grantee.IsZero() {
-		return fmt.Errorf("%w: leaf cap %s has no grantee", ecerrors.ErrUnresolvableGrantee, capEntity.ContentHash)
-	}
-	if capData.Grantee != execData.Author {
-		return fmt.Errorf("%w: grantee %s != author %s", ecerrors.ErrCapabilityDenied, capData.Grantee, execData.Author)
 	}
 	if granteeEnt, ok := env.FindIncluded(capData.Grantee); !ok || granteeEnt.Type != crypto.TypePeer {
 		return fmt.Errorf("%w: leaf cap %s grantee %s does not resolve to a system/peer entity",
@@ -228,4 +258,28 @@ func verifyRequestWithBinding(env entity.Envelope, localPeerID crypto.PeerID, lo
 		return nil
 	}
 	return checker.CheckGranteeBinding(capData.Grantee, env)
+}
+
+// errLeafNotAMap: the leaf's data is not a map, so it has no grantee to test;
+// the leaf is an invalid capability (403), as before G10.
+var errLeafNotAMap = errors.New("capability data is not a map")
+
+// leafGrantee reads a capability's `grantee` from its bytes alone, as an
+// address (§1.2), so the leaf's grantee tests answer before the rest of the
+// leaf is judged (-41-C G11). Absent and null are the zero Hash. A value that
+// is not a well-formed system/hash is an error.
+func leafGrantee(capEntity entity.Entity) (hash.Hash, error) {
+	var m map[string]cbor.RawMessage
+	if err := ecf.Decode(capEntity.Data, &m); err != nil {
+		return hash.Hash{}, fmt.Errorf("%w: %v", errLeafNotAMap, err)
+	}
+	raw, ok := m["grantee"]
+	if !ok {
+		return hash.Hash{}, nil
+	}
+	var a hash.Address
+	if err := a.UnmarshalCBOR(raw); err != nil {
+		return hash.Hash{}, fmt.Errorf("grantee is not a well-formed system/hash: %v", err)
+	}
+	return hash.Hash(a), nil
 }

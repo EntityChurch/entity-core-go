@@ -2526,5 +2526,8 @@ func runContinuations(ctx context.Context, client *PeerClient) []CheckResult {
 	runContinuationDeliverTokenScope(ctx, client, r)
 	runContinuationDeliverToPatternRefused(ctx, client, r)
 
+	// -41-B G7 (DRAFT 6) G7-c and the extension proposal's E1-a.
+	runContinuationG7cE1aRows(ctx, client, r)
+
 	return r.Results()
 }

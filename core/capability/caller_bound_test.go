@@ -91,3 +91,43 @@ func TestEmptyOwnGrantServesNothing(t *testing.T) {
 		t.Fatal("a handler with an empty own grant and no max_scope served a caller-directed path")
 	}
 }
+
+// TestF9ParentLinkReadsEveryPersistedLink pins -41-C F9 (DRAFT 3): the
+// minted_under token is valid only if every link of the chain this peer
+// persisted is (§5.5 judges every link by one predicate), and a link no longer
+// held makes it not valid. Before, only the named token's own interval was
+// read: a live leaf under an expired parent kept the grant minted under it.
+func TestF9ParentLinkReadsEveryPersistedLink(t *testing.T) {
+	now := FreshnessNow()
+	cs := store.NewMemoryContentStore()
+	li := store.NewMemoryLocationIndex()
+	put := func(d types.CapabilityTokenData) hash.Hash {
+		t.Helper()
+		d.Grants = []types.GrantEntry{}
+		e, err := d.ToEntity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cs.Put(e); err != nil {
+			t.Fatal(err)
+		}
+		return e.ContentHash
+	}
+	future, past := now+3_600_000, now-3_600_000
+	expiredParent := put(types.CapabilityTokenData{CreatedAt: now - 7_200_000, ExpiresAt: &past})
+	leaf := put(types.CapabilityTokenData{CreatedAt: now - 1000, ExpiresAt: &future, Parent: &expiredParent})
+	if err := CheckParentLink(leaf, cs, li); !errors.Is(err, ecerrors.ErrCapabilityExpired) {
+		t.Fatalf("a live token under an expired persisted parent: %v, want ErrCapabilityExpired", err)
+	}
+	var gone hash.Hash
+	gone.Digest[0] = 7
+	orphan := put(types.CapabilityTokenData{CreatedAt: now - 1000, ExpiresAt: &future, Parent: &gone})
+	if err := CheckParentLink(orphan, cs, li); err == nil {
+		t.Fatal("a token whose persisted parent is no longer held passed")
+	}
+	liveParent := put(types.CapabilityTokenData{CreatedAt: now - 2000, ExpiresAt: &future})
+	ok := put(types.CapabilityTokenData{CreatedAt: now - 1000, ExpiresAt: &future, Parent: &liveParent})
+	if err := CheckParentLink(ok, cs, li); err != nil {
+		t.Fatalf("control: a live chain was refused: %v", err)
+	}
+}

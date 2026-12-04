@@ -1149,25 +1149,23 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 		if req.Context == nil || req.Context.Store == nil || req.Context.LocationIndex == nil {
 			return nil, fmt.Errorf("%w: authenticate: no store to record the minted token in (§5.1)", ecerrors.ErrStorage)
 		}
-		if err := capability.RecordIssuance(req.Context.Store, req.Context.LocationIndex.Set, capEntity); err != nil {
-			return nil, fmt.Errorf("authenticate: %w", err)
+		// -29-h (K-29b-2, §4.2 "in the same step"): a mint that fails leaves
+		// the granter as it was before it. Every binding this mint writes is
+		// snapshotted first and put back on any failure after the record, so
+		// no recorded token is orphaned (a leftover record is a token the
+		// granter MAY later return, a second live one), and the replaced
+		// token is revoked LAST, after every other write has landed, so a
+		// refused mint never narrows the remote's authority. Content-store
+		// puts are not undone: an unbound entity is no record and no slot.
+		li := req.Context.LocationIndex
+		undo := NewMintUndo(li)
+		fail := func(err error) (*handler.Response, error) {
+			undo.Rollback()
+			return nil, err
 		}
 
-		// Core -P (§4.2): a token a fresh mint replaces is revoked as the new
-		// one is recorded, so the slot names the one live handshake token for
-		// this remote and CAP-4's withdrawal (revoke what the slot names) ends
-		// all of them. Until -P the replaced token was overwritten and left
-		// live, with no expiry absent ttl_ms: narrow a remote's entry, let it
-		// reconnect, withdraw what the slot named, and the older, wider token
-		// still admitted it. A marker that cannot be written fails the mint,
-		// and nothing is delivered.
-		hctx := req.Context
-		bindMarker := func(path string, mh hash.Hash) error {
-			_, err := hctx.TreeSet(path, mh, capability.RevokeTreeOperation)
-			return err
-		}
-		if err := RevokeReplacedHandshakeToken(hctx.Store, hctx.LocationIndex, bindMarker, prevMinted, capEntity.ContentHash, now); err != nil {
-			return nil, fmt.Errorf("authenticate: %w", err)
+		if err := capability.RecordIssuance(req.Context.Store, undo.Bind(li.Set), capEntity); err != nil {
+			return fail(fmt.Errorf("authenticate: %w", err))
 		}
 
 		// §9.1 R6-e: persist cap + cap-signature + the session entity's
@@ -1180,22 +1178,26 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 		// mint cannot find it to revoke and CAP-4's withdrawal misses it. A
 		// write that fails fails the mint, and nothing is delivered.
 		if _, err := req.Context.Store.Put(capEntity); err != nil {
-			return nil, fmt.Errorf("%w: authenticate: store the minted token: %v", ecerrors.ErrStorage, err)
+			return fail(fmt.Errorf("%w: authenticate: store the minted token: %v", ecerrors.ErrStorage, err))
 		}
 		if _, err := req.Context.Store.Put(capSigEntity); err != nil {
-			return nil, fmt.Errorf("%w: authenticate: store the token's signature: %v", ecerrors.ErrStorage, err)
+			return fail(fmt.Errorf("%w: authenticate: store the token's signature: %v", ecerrors.ErrStorage, err))
 		}
 		sigPath := types.InvariantSignaturePath(string(h.localPeerID), capEntity.ContentHash)
-		if err := req.Context.LocationIndex.Set(sigPath, capSigEntity.ContentHash); err != nil {
-			return nil, fmt.Errorf("%w: authenticate: bind the token's signature: %v", ecerrors.ErrStorage, err)
+		// Written as bind(sigPath, …) so the signature-keep hygiene gate sees
+		// this direct write and holds it by name (heldSignaturePathWrites).
+		bind := undo.Bind(li.Set)
+		if err := bind(sigPath, capSigEntity.ContentHash); err != nil {
+			return fail(fmt.Errorf("%w: authenticate: bind the token's signature: %v", ecerrors.ErrStorage, err))
 		}
 		expiresAt := uint64(0)
 		if capToken.ExpiresAt != nil {
 			expiresAt = *capToken.ExpiresAt
 		}
+		undo.Snapshot(types.SessionPath(string(h.localPeerID), remoteIdentityContentHash))
 		if _, err := WriteMintedSession(
 			req.Context.Store,
-			req.Context.LocationIndex,
+			li,
 			string(h.localPeerID),
 			string(claimedPeerID),
 			publicKey,
@@ -1204,7 +1206,29 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 			now,
 			expiresAt,
 		); err != nil {
-			return nil, fmt.Errorf("%w: authenticate: record the token in the session slot: %v", ecerrors.ErrStorage, err)
+			return fail(fmt.Errorf("%w: authenticate: record the token in the session slot: %v", ecerrors.ErrStorage, err))
+		}
+
+		// Core -P (§4.2): a token a fresh mint replaces is revoked as the new
+		// one is recorded, so the slot names the one live handshake token for
+		// this remote and CAP-4's withdrawal (revoke what the slot names) ends
+		// all of them. Until -P the replaced token was overwritten and left
+		// live, with no expiry absent ttl_ms. A marker that cannot be written
+		// fails the mint, and nothing is delivered.
+		//
+		// This revokes by the SLOT (prevMinted), not by every record for the
+		// remote. That is sound because the slot names every live recorded
+		// handshake token for this remote: each mint records, points the
+		// slot at what it recorded and revokes what the slot named, under
+		// LockSessionSlot, and a mint that fails puts every binding back
+		// (above), so no record outlives a failed step unnamed (-29-h §2).
+		hctx := req.Context
+		bindMarker := func(path string, mh hash.Hash) error {
+			_, err := hctx.TreeSet(path, mh, capability.RevokeTreeOperation)
+			return err
+		}
+		if err := RevokeReplacedHandshakeToken(hctx.Store, li, bindMarker, prevMinted, capEntity.ContentHash, now); err != nil {
+			return fail(fmt.Errorf("authenticate: %w", err))
 		}
 		// Amendment 12 §A1/§A3: responder-side connected liveness write,
 		// symmetric with the dialer's write at connection.go. Both ends
@@ -1358,10 +1382,12 @@ func CreateHelloExecute(kp crypto.Keypair, protocols []string) (entity.Envelope,
 // yields ok=false; callers should fail the handshake with
 // incompatible_hash_format.
 func NegotiateActiveHashFormat(initiatorPrefs, responderAdvertised []string) (byte, string, bool) {
-	if len(initiatorPrefs) == 0 {
+	// -41-A Z6: only an ABSENT list takes §4.5's default; a present [] is a
+	// declared set that intersects nothing.
+	if initiatorPrefs == nil {
 		initiatorPrefs = []string{"ecfv1-sha256"}
 	}
-	if len(responderAdvertised) == 0 {
+	if responderAdvertised == nil {
 		responderAdvertised = []string{"ecfv1-sha256"}
 	}
 	match := firstMatchInOrder(initiatorPrefs, responderAdvertised)

@@ -113,6 +113,27 @@ func CheckParentLink(parent hash.Hash, cs store.ContentStore, li store.LocationI
 	case PastEnd:
 		return &ErrParentLink{Err: ecerrors.ErrCapabilityExpired, Parent: parent}
 	}
+	// -41-C F9 (DRAFT 3): "valid" is §5.5's, and §5.5 judges every link of a
+	// chain by one predicate. The chain is the one this peer persisted when
+	// it minted (PersistCallerChain); a link it no longer holds makes the
+	// chain not valid. Before, only the named token's own interval was read,
+	// so an ancestor that had expired kept the grant minted under it alive.
+	chain, err := CollectAuthorityChain(ent, StoreResolver(cs))
+	if err != nil {
+		return &ErrParentLink{Err: fmt.Errorf("%w: the persisted chain is not held (%v)", ecerrors.ErrCapabilityRevoked, err), Parent: parent}
+	}
+	for _, link := range chain[1:] {
+		ld, err := types.CapabilityTokenDataFromEntity(link)
+		if err != nil {
+			return &ErrParentLink{Err: fmt.Errorf("%w: link %s does not decode (%v)", ecerrors.ErrCapabilityRevoked, link.ContentHash, err), Parent: parent}
+		}
+		switch CapabilityValidNow(ld) {
+		case NotYetValid:
+			return &ErrParentLink{Err: fmt.Errorf("%w: ancestor %s", ecerrors.ErrCapabilityNotYetValid, link.ContentHash), Parent: parent}
+		case PastEnd:
+			return &ErrParentLink{Err: fmt.Errorf("%w: ancestor %s", ecerrors.ErrCapabilityExpired, link.ContentHash), Parent: parent}
+		}
+	}
 	if IsRevoked(ent, RevocationContext{ContentStore: cs, LocationIndex: li}) {
 		return &ErrParentLink{Err: ecerrors.ErrCapabilityRevoked, Parent: parent}
 	}

@@ -851,7 +851,7 @@ func (c *PeerClient) finishHandshake(ctx context.Context, checks []CheckResult) 
 
 	var authenticateRespEnv entity.Envelope
 	if err := ecf.Decode(authenticateRespBytes, &authenticateRespEnv); err != nil {
-		checks = append(checks, fail(cat, "authenticate_response_decode", "V7 §4.3", "failed to decode authenticate response: "+err.Error()))
+		checks = append(checks, fail(cat, "authenticate_response_decode", "ENTITY-CORE-PROTOCOL §4.6", "failed to decode authenticate response: "+err.Error()))
 		return checks
 	}
 	c.AuthenticateResponseEnv = authenticateRespEnv
@@ -859,13 +859,13 @@ func (c *PeerClient) finishHandshake(ctx context.Context, checks []CheckResult) 
 	// Check: authenticate response status.
 	authenticateResp, err := types.ExecuteResponseDataFromEntity(authenticateRespEnv.Root)
 	if err != nil {
-		checks = append(checks, fail(cat, "authenticate_response_status", "V7 §4.3", "failed to decode authenticate response: "+err.Error()))
+		checks = append(checks, fail(cat, "authenticate_response_status", "ENTITY-CORE-PROTOCOL §4.6", "failed to decode authenticate response: "+err.Error()))
 		return checks
 	}
 	if authenticateResp.Status == 200 {
-		checks = append(checks, pass(cat, "authenticate_response_status", "V7 §4.3", "authenticate response status 200"))
+		checks = append(checks, pass(cat, "authenticate_response_status", "ENTITY-CORE-PROTOCOL §4.6", "authenticate response status 200"))
 	} else {
-		checks = append(checks, fail(cat, "authenticate_response_status", "V7 §4.3",
+		checks = append(checks, fail(cat, "authenticate_response_status", "ENTITY-CORE-PROTOCOL §4.6",
 			fmt.Sprintf("authenticate response status %d (expected 200)", authenticateResp.Status)))
 		return checks
 	}
@@ -993,18 +993,14 @@ func (c *PeerClient) finishHandshake(ctx context.Context, checks []CheckResult) 
 	}
 
 	// Check: all included entities have valid content hashes.
-	allValid := true
-	for h, ent := range authenticateRespEnv.Included {
-		if err := ent.Validate(); err != nil {
-			checks = append(checks, fail(cat, "authenticate_entity_hashes", "V7 §1.5",
-				fmt.Sprintf("included entity %s hash invalid: %v", h, err)))
-			allValid = false
-			break
-		}
-	}
-	if allValid {
-		checks = append(checks, pass(cat, "authenticate_entity_hashes", "V7 §1.5",
-			fmt.Sprintf("all %d included entities have valid content hashes", len(authenticateRespEnv.Included))))
+	// Self-consistency is half of §1.8's obligation; each key must also be
+	// its entry's content hash (VerifyIncludedKeyBinding).
+	if err := entity.VerifyIncludedKeyBinding(authenticateRespEnv.Included); err != nil {
+		checks = append(checks, fail(cat, "authenticate_entity_hashes", "ENTITY-CORE-PROTOCOL §4.5a item 1, §1.8 item 1",
+			fmt.Sprintf("an included entity is not bound to its key: %v", err)))
+	} else {
+		checks = append(checks, pass(cat, "authenticate_entity_hashes", "ENTITY-CORE-PROTOCOL §4.5a item 1, §1.8 item 1",
+			fmt.Sprintf("all %d included entities hash to their content_hash and are keyed by it", len(authenticateRespEnv.Included))))
 	}
 
 	// Handshake complete. Start the continuous background reader so that, from

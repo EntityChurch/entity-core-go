@@ -3590,6 +3590,9 @@ func runCompute(ctx context.Context, client *PeerClient) []CheckResult {
 	// A-67 §15.4 under a least grant (arch -22-a §3 A-LC-1).
 	computeLeastGrantRows(ctx, r, client, peerID, tp)
 
+	// -41-B G7 (DRAFT 6), check_creator_authority: G7-c's compute arm.
+	runComputeG7cRow(ctx, client, r, tp)
+
 	return r.Results()
 }
 

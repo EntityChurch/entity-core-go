@@ -30,7 +30,7 @@ func TestConfigureRefusesAnAlreadyEmptyMint(t *testing.T) {
 	now := uint64(time.Now().UnixMilli())
 	exp := now - 1000 // expired a second ago: inside any skew S, so dispatch admits it
 	callerCap, err := types.CapabilityTokenData{
-		Grants:    []types.GrantEntry{grant},
+		Grants:    []types.GrantEntry{grant, configureGrant}, // -41-C F2: configure covers its entry
 		Granter:   types.SingleSigGranter(identity.ContentHash),
 		Grantee:   callerID.ContentHash,
 		CreatedAt: now - 60_000,
@@ -51,7 +51,7 @@ func TestConfigureRefusesAnAlreadyEmptyMint(t *testing.T) {
 		t.Fatal(err)
 	}
 	hctx := &handler.HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: kp.PeerID(),
-		AuthorHash: callerID.ContentHash, CallerCapability: callerCap}
+		AuthorHash: callerID.ContentHash, CallerCapability: callerCap, HandlerPattern: "system/capability"}
 	resp, err := h.Handle(context.Background(), &handler.Request{Operation: "configure", Params: ent, Context: hctx})
 	if err != nil {
 		t.Fatal(err)

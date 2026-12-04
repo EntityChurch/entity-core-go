@@ -409,6 +409,12 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 		switch {
 		case errors.As(err, &ref):
 			return d.makeErrorResponse(execData.RequestID, ref.status, ref.code, ref.message)
+		case errors.Is(err, ecerrors.ErrUnsupportedContentHashFormat):
+			// -41-B G4 (DRAFT 5): an address under a format this peer does not
+			// run, refused by name at the step that resolves it (§1.2) — the
+			// author at the signature step, the capability, a grantee, a
+			// granter, a signer or a parent at the chain step. Never a miss.
+			return d.makeErrorResponse(execData.RequestID, 400, "unsupported_content_hash_format", err.Error())
 		case errors.Is(err, ecerrors.ErrChainTooDeep):
 			// V7 §4.10(b) (v7.75 §9.1 floor MUST): a chain over max depth is a
 			// client-correctable structural excess, not an authz verdict.
@@ -569,8 +575,13 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// ("defined code where one applies"). Core rev 4 L-18 made it the only
 	// surface: the ROLE §5.5 (401, capability_revoked) carve-out is deleted.
 	if capEntity, ok := env.FindIncluded(execData.Capability); ok {
+		// -41-B G7 (DRAFT 5): a request's chain is what it carries. The
+		// markers are the peer's own facts and are read from its tree; the
+		// links they are read for come from the request's included, never the
+		// content store (§6.5, §6.8). Step 3 already verified the chain from
+		// included, so the store never decided a verdict here; it no longer
+		// reads it at all.
 		revoked, rerr := capability.Revocation(capEntity, capability.RevocationContext{
-			ContentStore:  d.Store,
 			LocationIndex: d.LocationIndex,
 			Included:      env.Included,
 		})
@@ -589,7 +600,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 		// earlier step answers the same with or without the record — a revoked
 		// root is capability_revoked, an expired one capability_expired, an
 		// out-of-scope one scope's code — so no code depends on record state.
-		if err := capability.IssuedHere(capEntity, env.Included, d.Store, d.LocationIndex); err != nil {
+		if err := capability.IssuedHere(capEntity, env.Included, nil, d.LocationIndex); err != nil {
 			return d.makeErrorResponse(execData.RequestID, 403, "capability_denied", err.Error())
 		}
 	}
@@ -702,6 +713,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 		HandlerGrant:      handlerGrant,
 		ServeBound:        serveBound,
 		ServeBoundOf:      d.serveBoundOf,
+		ConstraintKeysOf:  d.constraintKeysOf,
 		MatchingGrant:     &matchingGrant,
 		Resource:          normalizedResource,
 		Store:             reqStore,
@@ -859,6 +871,7 @@ func (d *Dispatcher) dispatchToHandler(ctx context.Context, handlerPath string, 
 		RequestID:         execData.RequestID,
 		Included:          env.Included,
 		ConnectionState:   connState,
+		ConstraintKeysOf:  d.constraintKeysOf,
 	}
 	hctx.Execute = d.makeLocalExecute(ctx, hctx)
 	hctx.GoAsync = d.submitAsync
@@ -1159,6 +1172,18 @@ func (d *Dispatcher) serveBoundOf(pattern string) ([]types.GrantEntry, error) {
 		return nil, fmt.Errorf("serve bound of %s: %s", pattern, gErr.message)
 	}
 	return capability.ServeBound(res.handlerData.MaxScope, gd).Grants, nil
+}
+
+// constraintKeysOf is the constraint_keys (§3.7) the local handler at
+// pattern declares, or nil for one that does not resolve here — on another
+// peer, or not held (-41-C F8: it declares none, so a constrained entry is
+// unreadable for it and fails closed). HandlerContext.ConstraintKeysOf.
+func (d *Dispatcher) constraintKeysOf(pattern string) []string {
+	res, _, ok := d.resolveHandler(pattern)
+	if !ok {
+		return nil
+	}
+	return res.handlerData.ConstraintKeys
 }
 
 func (d *Dispatcher) resolveHandler(handlerPath string) (resolution, string, bool) {

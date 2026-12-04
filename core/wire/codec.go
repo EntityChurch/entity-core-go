@@ -107,6 +107,15 @@ func DecodeFrame(data []byte) (entity.Envelope, error) {
 	return env, nil
 }
 
+// ExceedsNestingBound reports that a frame was refused for its nesting depth
+// (§4.10(d), ecf.MaxNestedLevels). Before establishment that refusal ends the
+// session with no byte whatever the frame (-41-B G1, DRAFT 6): it is judged
+// before the frame's uri and operation can be read.
+func ExceedsNestingBound(err error) bool {
+	var e *cbor.MaxNestedLevelError
+	return errors.As(err, &e)
+}
+
 // ErrNotWellFormed marks a frame that does not decode as CBOR at all. It is
 // the line §3.3 draws for a response (0.8.3.27): a frame that decodes as
 // CBOR, whose root is an EXECUTE_RESPONSE, and that fails the boundary is

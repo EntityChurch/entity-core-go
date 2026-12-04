@@ -186,6 +186,7 @@ func (h *Handler) makeEvalContext(hctx *handler.HandlerContext, registerDep func
 		CallerCapability: hctx.CallerCapability,
 		Author:           hctx.Author,
 		Included:         hctx.Included,
+		ConstraintKeysOf: hctx.ConstraintKeysOf,
 		PeerOwnAct:       hctx.PeerOwnAct(),
 		RegisterDep:      registerDep,
 		DispatchExecute: func(path, op string, resource *types.ResourceTarget, params entity.Entity, override *entity.Entity) (*handler.Response, error) {
@@ -436,6 +437,7 @@ func (h *Handler) EvaluateAtPath(ctx context.Context, exprPath string, req *hand
 		CallerCapability: hctx.CallerCapability,
 		Author:           hctx.Author,
 		Included:         hctx.Included,
+		ConstraintKeysOf: hctx.ConstraintKeysOf,
 		SubgraphRoot:     exprPath,
 		DispatchExecute: func(path, op string, resource *types.ResourceTarget, params entity.Entity, override *entity.Entity) (*handler.Response, error) {
 			cap := grant

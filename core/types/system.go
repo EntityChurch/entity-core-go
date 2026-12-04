@@ -122,10 +122,10 @@ func BoundsDataFromEntity(e entity.Entity) (BoundsData, error) {
 // This is the registration input — what handler code provides via Manifest().
 // The peer builder decomposes it into a handler entity + interface entity.
 type HandlerManifestData struct {
-	Pattern        string                          `cbor:"pattern"`
+	Pattern        string                          `cbor:"pattern,omitempty"` // optional (§3.7; -41-C F4): "" is never sent for absent
 	Name           string                          `cbor:"name"`
 	Operations     map[string]HandlerOperationSpec `cbor:"operations"`
-	MaxScope       []GrantEntry                    `cbor:"max_scope,omitempty"`
+	MaxScope       []GrantEntry                    `cbor:"max_scope,omitzero"` // omitzero: a declared [] is kept (-41-A Z6)
 	InternalScope  []GrantEntry                    `cbor:"internal_scope,omitempty"`
 	ExpressionPath string                          `cbor:"expression_path,omitempty"`
 	// ConstraintKeys are the grant `constraints` keys the handler enforces
@@ -156,7 +156,7 @@ func HandlerManifestDataFromEntity(e entity.Entity) (HandlerManifestData, error)
 // interface entity by path and holds private configuration (scope, expression).
 type HandlerData struct {
 	Interface      string       `cbor:"interface"`
-	MaxScope       []GrantEntry `cbor:"max_scope,omitempty"`
+	MaxScope       []GrantEntry `cbor:"max_scope,omitzero"` // a declared [] is kept (-41-A Z6)
 	InternalScope  []GrantEntry `cbor:"internal_scope,omitempty"`
 	ExpressionPath string       `cbor:"expression_path,omitempty"`
 	// ConstraintKeys are the grant `constraints` keys this handler enforces
@@ -321,6 +321,30 @@ func (d CapabilityTokenData) ToEntityFormat(alg byte) (entity.Entity, error) {
 		return entity.Entity{}, err
 	}
 	return entity.NewEntityFormat(alg, TypeCapToken, cbor.RawMessage(raw))
+}
+
+// UnmarshalCBOR decodes the token with its chain addresses — `grantee` and
+// `parent` — read as addresses (§1.2): a code this peer does not run
+// decodes, to a hash that resolves nothing, and is refused by name where the
+// chain resolves it (-41-B G4, DRAFT 5). Every other member decodes as before.
+func (d *CapabilityTokenData) UnmarshalCBOR(b []byte) error {
+	type onWire CapabilityTokenData
+	var w struct {
+		onWire
+		Grantee hash.Address  `cbor:"grantee"`
+		Parent  *hash.Address `cbor:"parent,omitempty"`
+	}
+	if err := ecf.Decode(b, &w); err != nil {
+		return err
+	}
+	*d = CapabilityTokenData(w.onWire)
+	d.Grantee = hash.Hash(w.Grantee)
+	d.Parent = nil
+	if w.Parent != nil {
+		p := hash.Hash(*w.Parent)
+		d.Parent = &p
+	}
+	return nil
 }
 
 // CapabilityTokenDataFromEntity decodes a capability token entity's data.

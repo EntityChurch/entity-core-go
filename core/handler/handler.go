@@ -397,11 +397,17 @@ type HandlerContext struct {
 	// check_caller_path would (the remote keep's `get P`, post-0.8.3.31-A
 	// DRAFT 2 §2.4) reads that handler's bound here, never this one's. Nil, or
 	// an error, is "unknown" and the caller refuses: it is never "no ceiling".
-	ServeBoundOf  func(handlerPattern string) ([]types.GrantEntry, error)
-	MatchingGrant *types.GrantEntry // grant entry that passed CheckPermission (for constraints)
-	Resource      *types.ResourceTarget
-	Store         store.ContentStore
-	LocationIndex store.LocationIndex
+	ServeBoundOf func(handlerPattern string) ([]types.GrantEntry, error)
+	// ConstraintKeysOf returns the constraint_keys (§3.7) the local handler at
+	// handlerPattern declares; nil for one this peer does not hold. Every path
+	// check reads the declaration of the handler it checks for (§5.6, -41-C
+	// F8). Nil in manually-built test contexts: every handler then declares
+	// none, and an entry carrying any constraint is unreadable.
+	ConstraintKeysOf func(handlerPattern string) []string
+	MatchingGrant    *types.GrantEntry // grant entry that passed CheckPermission (for constraints)
+	Resource         *types.ResourceTarget
+	Store            store.ContentStore
+	LocationIndex    store.LocationIndex
 	// CapabilityIndex is the observational hash→path index for
 	// system/capability/token bindings (V7 v7.62 §5.1 capability_path_for).
 	// Populated automatically by TreeSet/TreeRemove for cap entities; consumed
@@ -555,7 +561,7 @@ func (hctx *HandlerContext) CheckPathCapability(operation, path string) *Respons
 	// §5.5a / rev 13 §5: the caller's resources read in its
 	// capability's granter frame; an unresolvable granter refuses.
 	frame, ferr := hctx.callerGranterFrame(capData)
-	if ferr != nil || !capability.CheckPathPermission(operation, path, capData, hctx.HandlerPattern, hctx.LocalPeerID, frame) {
+	if ferr != nil || !capability.CheckPathPermission(operation, path, capData, hctx.HandlerPattern, hctx.LocalPeerID, frame, hctx.constraintKeysOf(hctx.HandlerPattern)...) {
 		resp, err := NewErrorResponse(403, "capability_denied",
 			"insufficient capability for path: "+path)
 		if err != nil {
@@ -613,7 +619,7 @@ func (hctx *HandlerContext) CheckCallerPathIn(handlerPattern, operation, path st
 	// the granter's app) read as the local peer's. An unresolvable granter
 	// refuses (S-10), never falls back.
 	frame, ferr := hctx.callerGranterFrame(capData)
-	ok := ferr == nil && capability.CheckCallerPathBounded(operation, path, capData, hctx.ServeBound, handlerPattern, hctx.LocalPeerID, frame)
+	ok := ferr == nil && capability.CheckCallerPathBounded(operation, path, capData, hctx.ServeBound, handlerPattern, hctx.LocalPeerID, frame, hctx.constraintKeysOf(handlerPattern)...)
 	if !ok {
 		resp, nerr := NewErrorResponse(403, "capability_denied",
 			"insufficient capability for path: "+path)
@@ -901,8 +907,16 @@ func (hctx *HandlerContext) principalMay() func(handlerPattern, operation, path 
 	}
 	local := hctx.LocalPeerID
 	return func(handlerPattern, operation, path string) bool {
-		return capability.CheckPathPermission(operation, path, capData, handlerPattern, local, frame)
+		return capability.CheckPathPermission(operation, path, capData, handlerPattern, local, frame, hctx.constraintKeysOf(handlerPattern)...)
 	}
+}
+
+// constraintKeysOf is ConstraintKeysOf, nil when the context has none.
+func (hctx *HandlerContext) constraintKeysOf(handlerPattern string) []string {
+	if hctx.ConstraintKeysOf == nil {
+		return nil
+	}
+	return hctx.ConstraintKeysOf(handlerPattern)
 }
 
 // callerGranterFrame is the peer the caller capability's resource patterns
@@ -939,7 +953,7 @@ func (hctx *HandlerContext) selectCapability(writePath, operation string) hash.H
 		// for the specific operation being performed.
 		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
 		if err == nil {
-			if frame, ferr := hctx.callerGranterFrame(capData); ferr == nil && capability.CheckPathPermission(operation, writePath, capData, hctx.HandlerPattern, hctx.LocalPeerID, frame) {
+			if frame, ferr := hctx.callerGranterFrame(capData); ferr == nil && capability.CheckPathPermission(operation, writePath, capData, hctx.HandlerPattern, hctx.LocalPeerID, frame, hctx.constraintKeysOf(hctx.HandlerPattern)...) {
 				return hctx.CallerCapability.ContentHash
 			}
 		}

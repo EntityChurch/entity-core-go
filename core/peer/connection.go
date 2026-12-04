@@ -129,7 +129,11 @@ type Connection struct {
 	// toward the §4.10(e) unestablished bound (core post-0.8.3.25).
 	// expectPeer is the peer this dial is for, and discovery an explicit
 	// discovery dial's decision (§4.7 as amended by S-2; core rev 6 #6).
-	expectPeer     crypto.PeerID
+	expectPeer crypto.PeerID
+	// establishBy is the dial's establishment deadline, set where the dial
+	// started (newOutboundBy); zero for a transport handed in (ConnectVia),
+	// which PerformConnect bounds from its own start.
+	establishBy    time.Time
 	discovery      DiscoveryDecision
 	sessionPending bool
 	// draining, closeSent and inflight are §4.0's two-phase close on a
@@ -839,6 +843,12 @@ func (c *Connection) serve(ctx context.Context) {
 			// transport-break arm that must NOT emit — is unit-teeth'd.
 			switch classifyRecvError(err) {
 			case dispOversizeClose:
+				// -41-B G1 (go -30-c P5): before establishment nothing past the
+				// prefix was read, so the frame is not known to be an
+				// authenticate: no byte.
+				if c.silentBeforeEstablishment(entity.Envelope{}) {
+					return
+				}
 				// §4.10(a): oversize rejected at the length prefix (nothing past
 				// the prefix was read), so no request_id to correlate. Best-effort
 				// 413 coded frame, then close — the stream is misaligned (the body
@@ -853,6 +863,20 @@ func (c *Connection) serve(ctx context.Context) {
 				// not decode into an Envelope. 400 invalid_request, and KEEP the
 				// connection — §4.9(c) forbids destroying admitted in-flight
 				// requests on a multiplexed connection over one bad frame.
+				//
+				// -41-B G1 (DRAFT 6): a frame refused for its nesting depth
+				// before establishment ends the session with no byte, even an
+				// authenticate — depth is judged before uri and operation can
+				// be read, so a coded answer would depend on how far a decoder
+				// had got.
+				if wire.ExceedsNestingBound(err) && c.endBeforeEstablishment() {
+					c.debugf("[%s] session: a frame past the nesting bound before establishment; ending the session with no byte (-41-B G1)", c.conn.RemoteAddr())
+					return
+				}
+				if c.silentBeforeEstablishment(env) {
+					c.debugf("[%s] session: an undecodable non-authenticate frame before establishment; ending the session with no byte (-41-B G1)", c.conn.RemoteAddr())
+					return
+				}
 				if c.discardResponseFrame(env, err, "serve") {
 					continue
 				}
@@ -861,6 +885,9 @@ func (c *Connection) serve(ctx context.Context) {
 				}
 				continue
 			case dispTruncatedClose:
+				if c.silentBeforeEstablishment(entity.Envelope{}) {
+					return // -41-B G1: bytes that do not decode, before establishment
+				}
 				// A truncated frame (io.ErrUnexpectedEOF): the framing population
 				// of §4.11 too, but the stream is now misaligned, so the close is
 				// forced (SA-PY-62). Best-effort 400 invalid_request, then close.
@@ -878,6 +905,9 @@ func (c *Connection) serve(ctx context.Context) {
 				// synchronized on the next boundary; §4.9(c) forbids destroying
 				// admitted in-flight work over one bad frame). request_id is
 				// best-effort — a wrapper-level fault may leave the root unreadable.
+				if c.silentBeforeEstablishment(env) {
+					return // -41-B G1: only an authenticate is answered before establishment
+				}
 				if c.discardResponseFrame(env, err, "serve") {
 					continue
 				}
@@ -896,6 +926,10 @@ func (c *Connection) serve(ctx context.Context) {
 		c.debugf("[%s] <- envelope root_type=%s", c.conn.RemoteAddr(), env.Root.Type)
 		if err := c.validateRecv("incoming", env); err != nil {
 			c.debugf("[%s] %v", c.conn.RemoteAddr(), err)
+			if c.silentBeforeEstablishment(env) {
+				c.debugf("[%s] session: a non-authenticate frame failing the boundary before establishment; ending the session with no byte (-41-B G1)", c.conn.RemoteAddr())
+				return
+			}
 			if c.discardResponseFrame(env, err, "serve") {
 				continue
 			}
@@ -933,7 +967,8 @@ func (c *Connection) serve(ctx context.Context) {
 			// session responder accepts is authenticate; anything else ends
 			// the session with no frame.
 			if c.connState.SessionBinding != nil && !isSessionAuthenticate(env) {
-				c.debugf("[%s] session: a %s before authenticate; ending the session", c.conn.RemoteAddr(), env.Root.Type)
+				c.debugf("[%s] session: a %s before authenticate; ending the session with no byte", c.conn.RemoteAddr(), env.Root.Type)
+				c.endNoByte() // -41-B G1: "with no frame" is no byte, no CLOSE
 				return
 			}
 			respEnv, err := c.peer.dispatcher.DispatchEnvelope(ctx, env, c.connState)
@@ -1194,6 +1229,20 @@ func (c *Connection) PerformConnect(ctx context.Context) error {
 	kp := c.peer.keypair
 	addr := c.conn.RemoteAddr()
 
+	// The dial is bounded end to end (dialEstablishDeadline), and ctx ends it
+	// sooner: a cancel moves the deadline to the past, which wakes a blocked
+	// read on TCP and on WebSocket alike. Neither was read here before, so a
+	// counterpart that accepted and went silent held the dial, and every
+	// dispatch queued on its gate, forever (rust -30-b, K-73's shape).
+	by := c.establishBy
+	if by.IsZero() {
+		by = establishDeadline(ctx)
+	} else if d, ok := ctx.Deadline(); ok && d.Before(by) {
+		by = d
+	}
+	_ = c.conn.SetDeadline(by)
+	stop := context.AfterFunc(ctx, func() { _ = c.conn.SetDeadline(time.Unix(1, 0)) })
+
 	var remotePeerID crypto.PeerID
 	var authenticateResp entity.Envelope
 	var err error
@@ -1202,9 +1251,18 @@ func (c *Connection) PerformConnect(ctx context.Context) error {
 	} else {
 		remotePeerID, authenticateResp, err = c.legacyConnect(kp, addr)
 	}
+	if !stop() {
+		// ctx ended: its deadline may already be on the transport, so the
+		// connection is not usable whatever the exchange returned.
+		if err == nil {
+			err = fmt.Errorf("connect: %w", context.Cause(ctx))
+		}
+		return err
+	}
 	if err != nil {
 		return err
 	}
+	_ = c.conn.SetDeadline(time.Time{})
 
 	c.connState.Completed = true
 	c.connState.Phase = "completed"
@@ -2291,6 +2349,53 @@ func buildPayloadTooLargeResponse() (entity.Envelope, error) {
 // leaning (a)): a frame whose uri or operation is not text is anything else
 // and ends the session, and an authenticate with any other member mistyped
 // is still an authenticate, refused 400 by member types.
+// silentBeforeEstablishment reports that a frame refused at the receive
+// boundary gets no byte (-41-B G1, DRAFT 5): on a session not yet
+// established only an `authenticate` is answered (§4.11's scope sentence; §4.7
+// step 1's coded refusal), and every other frame ends the session with no
+// byte — including one whose uri and operation cannot be read. A frame is an
+// `authenticate` when its uri and operation say so (§4.7 step 1a), read from
+// CBOR that decodes, canonical or not.
+func (c *Connection) silentBeforeEstablishment(env entity.Envelope) bool {
+	if readsAsAuthenticate(env) {
+		return false
+	}
+	return c.endBeforeEstablishment()
+}
+
+// endBeforeEstablishment ends a session not yet established with no byte,
+// and reports whether it did; on an established session it does nothing.
+func (c *Connection) endBeforeEstablishment() bool {
+	if c.connState == nil || c.connState.Completed || c.connState.SessionBinding == nil {
+		return false
+	}
+	c.endNoByte()
+	return true
+}
+
+// endNoByte ends a session with no byte: no CLOSE either (-41-B G1). The
+// serve loop's return then closes a transport that sends nothing more.
+func (c *Connection) endNoByte() {
+	if sc, ok := c.conn.(*session.Conn); ok {
+		sc.Abort()
+	}
+}
+
+// readsAsAuthenticate is isSessionAuthenticate over a root whose data need
+// not be canonical: a frame refused for non-canonical ECF is still an
+// authenticate when its uri and operation say so.
+func readsAsAuthenticate(env entity.Envelope) bool {
+	if env.Root.Type != types.TypeExecute {
+		return false
+	}
+	var ed struct {
+		URI       string `cbor:"uri"`
+		Operation string `cbor:"operation"`
+	}
+	err := cbor.Unmarshal(env.Root.Data, &ed)
+	return err == nil && ed.Operation == "authenticate" && entity.ExtractHandlerPath(ed.URI) == "system/protocol/connect"
+}
+
 func isSessionAuthenticate(env entity.Envelope) bool {
 	if env.Root.Type != types.TypeExecute {
 		return false

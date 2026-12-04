@@ -165,16 +165,28 @@ func (g *Granter) UnmarshalCBOR(data []byte) error {
 	majorType := (data[0] >> 5) & 0x07
 	switch majorType {
 	case 2:
-		var h hash.Hash
+		// An address (§1.2): an unrun code decodes, and is refused by name
+		// where the chain resolves it (-41-B G4).
+		var h hash.Address
 		if err := h.UnmarshalCBOR(data); err != nil {
 			return fmt.Errorf("granter (single-sig): %w", err)
 		}
-		*g = Granter{single: h}
+		*g = Granter{single: hash.Hash(h)}
 		return nil
 	case 5:
-		var mg MultiGranter
-		if err := ecf.Decode(data, &mg); err != nil {
+		var w struct {
+			Signers   []hash.Address `cbor:"signers"`
+			Threshold uint64         `cbor:"threshold"`
+		}
+		if err := ecf.Decode(data, &w); err != nil {
 			return fmt.Errorf("granter (multi-sig): %w", err)
+		}
+		mg := MultiGranter{Threshold: w.Threshold}
+		if w.Signers != nil {
+			mg.Signers = make([]hash.Hash, len(w.Signers))
+			for i, a := range w.Signers {
+				mg.Signers[i] = hash.Hash(a)
+			}
 		}
 		*g = Granter{isMulti: true, multi: mg}
 		return nil

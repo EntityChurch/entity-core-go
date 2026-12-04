@@ -157,6 +157,25 @@ func (p *Peer) acceptSession(raw net.Conn) *Connection {
 	return c
 }
 
+// dialEstablishDeadline is this peer's declared bound on its own dials: from
+// starting a dial to a verified authenticate response — the transport connect,
+// the channel handshake, the responder's first frame and the authenticate
+// exchange, under one deadline. It is the dialer's mirror of §4.10(f), at its
+// recommended 10 s. The text does not yet bound the dialer (rust -30-b §5,
+// A-30b-1, owed by arch); the value is this peer's choice. A var so a test
+// can shorten it.
+var dialEstablishDeadline = 10 * time.Second
+
+// establishDeadline is when a dial starting now must be established: the
+// declared bound, or the caller's own deadline when that is sooner.
+func establishDeadline(ctx context.Context) time.Time {
+	by := time.Now().Add(dialEstablishDeadline)
+	if d, ok := ctx.Deadline(); ok && d.Before(by) {
+		by = d
+	}
+	return by
+}
+
 // newOutbound wraps a dialed transport as a Connection over ecs, the floor.
 func (p *Peer) newOutbound(raw net.Conn) (*Connection, error) {
 	return p.newOutboundOn(raw, session.ChannelECS)
@@ -167,10 +186,21 @@ func (p *Peer) newOutbound(raw net.Conn) (*Connection, error) {
 // deadline. A failed dial is never redialed over another binding (§4.4 rule
 // 2): the error is the caller's.
 func (p *Peer) newOutboundOn(raw net.Conn, channel string) (*Connection, error) {
+	return p.newOutboundBy(context.Background(), raw, channel, time.Now().Add(dialEstablishDeadline))
+}
+
+// newOutboundBy is newOutboundOn with the establishment deadline the dial
+// started under, so PerformConnect finishes inside the same bound.
+// ctx ends the channel handshake sooner, as PerformConnect's does.
+func (p *Peer) newOutboundBy(ctx context.Context, raw net.Conn, channel string, by time.Time) (*Connection, error) {
 	if !p.session {
-		return newConnection(p, raw), nil
+		c := newConnection(p, raw)
+		c.establishBy = by
+		return c, nil
 	}
-	_ = raw.SetDeadline(time.Now().Add(sessionHandshakeDeadline))
+	_ = raw.SetDeadline(by)
+	stop := context.AfterFunc(ctx, func() { _ = raw.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
 	var sc *session.Conn
 	var err error
 	switch channel {
@@ -185,9 +215,11 @@ func (p *Peer) newOutboundOn(raw net.Conn, channel string) (*Connection, error) 
 		return nil, fmt.Errorf("session: channel %q is not a binding this peer dials", channel)
 	}
 	if err != nil {
+		raw.Close()
 		return nil, fmt.Errorf("session handshake: %w", err)
 	}
 	c := newConnection(p, sc)
+	c.establishBy = by
 	b := sc.Binding()
 	c.connState.SessionBinding, c.connState.SessionChannel, c.connState.SessionSuite = b[:], sc.Channel(), sc.Suite()
 	c.connState.SessionSecure = session.Secure(sc.Channel())

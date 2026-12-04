@@ -124,6 +124,11 @@ type ExecuteData struct {
 type executeDecode struct {
 	ExecuteData
 	DeliverToken cbor.RawMessage `cbor:"deliver_token,omitempty"`
+	// author and capability are addresses (§1.2): a code this peer does not
+	// run decodes, and is refused by name where it is resolved, never at
+	// member types (-41-B G4, DRAFT 5).
+	Author     hash.Address `cbor:"author,omitzero"`
+	Capability hash.Address `cbor:"capability,omitzero"`
 }
 
 // ExecuteDefaults, when set, fills fields of an EXECUTE before it is encoded
@@ -160,6 +165,7 @@ func ExecuteDataFromEntity(e entity.Entity) (ExecuteData, error) {
 		return ExecuteData{}, err
 	}
 	d := w.ExecuteData
+	d.Author, d.Capability = hash.Hash(w.Author), hash.Hash(w.Capability)
 	if len(w.DeliverToken) > 0 {
 		if err := ecf.Decode(w.DeliverToken, &d.DeliverToken); err != nil {
 			d.DeliverToken, d.DeliverTokenMalformed = hash.Hash{}, true

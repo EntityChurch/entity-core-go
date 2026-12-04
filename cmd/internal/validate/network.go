@@ -64,6 +64,7 @@ func runNetwork(ctx context.Context, client *PeerClient, keepaliveEnvelopeMs int
 	r.Declare("network_release_tears_down", "EXTENSION-NETWORK §4.2 release-peer / §2.6 + terminal §3.13 disconnected write")
 	r.Declare("network_retry_survives_outage", "EXTENSION-NETWORK §4.1/§2.2: the reconnect retry loop survives a lasting outage (retry-forever is normative)")
 	r.Declare("network_reconnect_anchor", "EXTENSION-NETWORK §4.1 reconnect: autonomous re-establish + the §3.13 failure episode (failing_since stamped, then cleared)")
+	r.Declare(rowDialIntoSilentCounterpartEnds, dialBoundRef)
 
 	if client.Profile() == ProfileCore {
 		for _, name := range []string{
@@ -72,6 +73,7 @@ func runNetwork(ctx context.Context, client *PeerClient, keepaliveEnvelopeMs int
 			"network_release_tears_down",
 			"network_retry_survives_outage",
 			"network_reconnect_anchor",
+			rowDialIntoSilentCounterpartEnds,
 		} {
 			r.Run(name, func() CheckOutcome {
 				return SkipCheck("outside --profile core (NETWORK-extension handler, V7 §9.0)")
@@ -443,6 +445,8 @@ func runNetwork(ctx context.Context, client *PeerClient, keepaliveEnvelopeMs int
 
 		return PassCheck(fmt.Sprintf("reconnect anchor: kill → demoted off connected (failure episode recorded, failing_since=%d) → restart → autonomous re-establish to connected, episode cleared; failed reconnect routed via on_error, no lost marker bound", failing.FailingSince))
 	})
+
+	runDialIntoSilentCounterpart(ctx, r, client)
 
 	return r.Results()
 }

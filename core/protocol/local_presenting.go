@@ -118,7 +118,7 @@ func (d *Dispatcher) dispatchLocalPresenting(ctx context.Context, env entity.Env
 	if err != nil {
 		return entity.Envelope{}, fmt.Errorf("refusing local delivery to %s: handler-grant granter unresolvable: %w", execData.URI, err)
 	}
-	if !capability.CheckPermissionRelaxPeers(execData, hg, entity.ExtractHandlerPath(execData.URI), d.LocalPeerID, hgGranter, false) {
+	if hp := entity.ExtractHandlerPath(execData.URI); !capability.CheckPermissionRelaxPeersForHandler(execData, hg, hp, d.LocalPeerID, hgGranter, false, d.constraintKeysOf(hp)) {
 		return entity.Envelope{}, fmt.Errorf("refusing local delivery to %s: the delivering handler's grant does not cover %s there (§6.8)", execData.URI, execData.Operation)
 	}
 	chain, err := capability.CollectChainBundle(presented, d.Store, d.LocationIndex)

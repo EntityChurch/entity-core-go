@@ -32,6 +32,10 @@ Conformance to the spec is the contract — not the version number, and not a
 green unit suite. Every published number here is pinned to the commit it was
 measured at, per ADR-0012.
 
+**Protocol text implemented: `ENTITY-CORE-PROTOCOL` 0.8.3.41.** The
+measurement below predates it; the current one is in
+[`docs/STATUS.md`](docs/STATUS.md).
+
 Measured at `3cfec93` (2026-08-12), `./scripts/validate-complete.sh`:
 
 | Pass | Result |
@@ -190,8 +194,7 @@ with `--accept-plain`; a dial uses the binding its address names
 picks the binding with `-channel ecs|tls13|plain`. The Rust and Python peers
 run the session over `ecs`.
 
-`--profile core` scores the 16 core-profile categories (V7 §9.0, as folded at
-v7.75); `--profile full` is the default. The category set is re-derived from
+`--profile core` scores the 17 core-profile categories (V7 §9.0); `--profile full` is the default. The category set is re-derived from
 the spec text by a drift test rather than hand-maintained. Scripted entry
 points:
 

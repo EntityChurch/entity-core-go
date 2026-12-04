@@ -55,6 +55,8 @@ func runSignatureKeepRows(r *CheckRunner, client *PeerClient) {
 		}
 		r.Run(row.name, row.probe)
 	}
+	// -41-B DRAFT 5 G7-a (needs system/signature) and G7-b.
+	runG7Rows(r, client, declared, why)
 }
 
 // keepHandlerDeclared reports whether the target registers system/signature,

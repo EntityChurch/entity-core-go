@@ -449,7 +449,9 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 				return resp, nil
 			}
 		}
-		if !capability.CheckPermission(types.ExecuteData{Operation: operation, Resource: childResource}, capData, pattern, d.LocalPeerID, granterPeerID) {
+		// §5.6 / -41-C F8: a §6.8 sub-dispatch reads the grant against the
+		// child handler's declared constraint keys, as wire dispatch does.
+		if !capability.CheckPermissionForHandler(types.ExecuteData{Operation: operation, Resource: childResource}, capData, pattern, d.LocalPeerID, granterPeerID, d.constraintKeysOf(pattern)) {
 			resp, _ := handler.NewErrorResponse(403, "capability_denied", "insufficient capability for handler scope: "+pattern)
 			return resp, nil
 		}
@@ -516,6 +518,7 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			HandlerGrant:      childHandlerGrant,
 			ServeBound:        childServeBound,
 			ServeBoundOf:      d.serveBoundOf,
+			ConstraintKeysOf:  d.constraintKeysOf,
 			Resource:          childResource,
 			Store:             callerCtx.Store,
 			LocationIndex:     callerCtx.LocationIndex,

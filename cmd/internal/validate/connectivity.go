@@ -19,7 +19,7 @@ func runConnectivity(ctx context.Context, client *PeerClient) ([]CheckResult, bo
 
 	// --- Declare all checks ---
 
-	r.Declare("tcp_connect", "V7 §8")
+	r.Declare("tcp_connect", "ENTITY-CORE-PROTOCOL §4.0a — a listening peer accepts ecs over TCP [MUST · reach]")
 
 	// --- Run checks ---
 

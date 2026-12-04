@@ -539,3 +539,41 @@ logs and drops the write), so it is routed to arch rather than chosen here.
 **Gates:** `TestChunkFastCDCZeroTargetReturnsNil` (panics its own binary after 250 ms rather than allocate — a hang
 test must never be able to take the machine), `TestChunkFastCDCSmallTargetsCover`,
 `TestBuildBlobRefusesRangesThatDoNotCover`. All red without the fix. **And cap every scratch run** (`AGENTS.md`).
+
+## A CBOR null into a pointer field never reaches its UnmarshalCBOR — presence is read raw (2026-11-29)
+
+**Symptom.** `tree:put` with `expected_hash: null` at a bound path answered `200` and overwrote. The decoder looked
+safe: `hash.Hash.UnmarshalCBOR` maps null, undefined and `h''` to the zero Hash, which reads as CAS-create. But
+`PutRequestData.ExpectedHash` is a `*hash.Hash`, and **fxamacker decodes a CBOR null into a nil pointer without calling
+the element's `UnmarshalCBOR`**. So null read as *absent*, and absent is unconditional. Arch read the decoder and wrote
+in `-29-j` that go treats null as create. It did not, and go's own mirror recipe sent exactly this input, because a
+continuation `select` whose source misses yields null.
+
+**Rule.** Where a field's *presence* is the meaning (a condition, a CAS guard, "the caller asked"), read the key raw
+from `map[string]cbor.RawMessage` and classify it there: absent, null, the one sentinel spelling, a well-formed value,
+malformed. Never let a typed decode decide presence. The same trap held at `authenticate.grant.token`: an entity-shaped
+grant (no `token`), `h''` and the 33 zero bytes all decoded to the zero Hash, so a well-formed ZERO_HASH was refused as
+"no token".
+
+**Gates:** `TestZeroHash_*` (core/tree), `put_null_expected_hash_at_a_bound_path_409_binding_unchanged` on the wire;
+the null arm fails with null read as absent.
+
+## A present empty value is a value — `len(x) == 0` is not a presence test (2026-11-30, -41-A Z6)
+
+**Symptom:** a peer treats `[]` as if the field were absent and applies the absent default: `authenticate`
+`hash_formats: []` / `key_types: []` established a session; `max_scope: []` served under the handler's whole own
+grant; `register` `requested_scope: []` granted `internal_scope`.
+
+**Cause:** one Go idiom. fxamacker decodes a present `[]` to a **non-nil, empty** slice and an absent or null member to
+`nil`; `len(x) == 0` cannot tell them apart. On the way out, `omitempty` drops `[]`, so a stored declaration
+(`HandlerManifestData.MaxScope`, `HandlerData.MaxScope`) came back as absent even after the read was fixed: the defect
+was in two layers.
+
+**Rule:** test presence with `x == nil`; tag a field whose `[]` means something `omitzero`, never `omitempty`. A
+typed request struct with `omitempty` cannot send `[]` either, so every oracle row for an empty value writes the
+member raw (decode the typed encoding to a map, set it, re-encode, re-sign what covers it).
+
+**Gates:** `TestSessionAuthenticateEmptyListIsAPresentValue`, `TestServeBound_SelectsMaxScopeElseOwnGrant`,
+`TestMaxScopePresentEmptySurvivesStorage`, `TestRegisterReadsAPresentEmptyRequestedScope`; wire rows
+`session_authenticate_empty_{hash_formats,key_types}_400_*`. **Not swept:** the class has no lint. Remaining sites
+from the 2026-11-30 audit are listed in `docs/status/HANDOFF-2026-11-30-a-…` §Open item 6.

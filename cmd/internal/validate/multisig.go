@@ -183,6 +183,10 @@ func buildMultiSigExecuteFull(
 type multiSigBuild struct {
 	unrecorded bool
 	reuse      *entity.Entity
+	// listed, when set, is the root's signers list as written, in place of
+	// the signers' identity hashes: an address no signer entity has (G4-a arm
+	// h) can be listed without carrying a mis-keyed identity for it.
+	listed []hash.Hash
 }
 
 func buildMultiSigExecuteOpts(
@@ -205,6 +209,9 @@ func buildMultiSigExecuteOpts(
 	signerHashList := make([]hash.Hash, 0, len(signers))
 	for _, s := range signers {
 		signerHashList = append(signerHashList, s.identity.ContentHash)
+	}
+	if opts.listed != nil {
+		signerHashList = opts.listed
 	}
 	mg := types.MultiGranter{Signers: signerHashList, Threshold: threshold}
 

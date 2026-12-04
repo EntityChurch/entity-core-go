@@ -38,7 +38,7 @@ func TestConfigureIsBoundedByTheCaller(t *testing.T) {
 	}
 	exp := uint64(time.Now().UnixMilli()) + 3_600_000
 	callerCap, err := types.CapabilityTokenData{
-		Grants:    []types.GrantEntry{g("system/type/*")},
+		Grants:    []types.GrantEntry{g("system/type/*"), configureGrant}, // -41-C F2: configure covers its entry
 		Granter:   types.SingleSigGranter(identity.ContentHash),
 		Grantee:   callerID.ContentHash,
 		CreatedAt: uint64(time.Now().UnixMilli()) - 1000,
@@ -61,9 +61,11 @@ func TestConfigureIsBoundedByTheCaller(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		hctx := &handler.HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: kp.PeerID()}
+		hctx := &handler.HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: kp.PeerID(), HandlerPattern: "system/capability"}
 		if author {
 			hctx.AuthorHash, hctx.CallerCapability = callerID.ContentHash, callerCap
+		} else {
+			hctx.Origin = handler.OriginPeer // the peer's own act: no caller to bound
 		}
 		resp, err := h.Handle(context.Background(), &handler.Request{Operation: "configure", Params: ent, Context: hctx})
 		if err != nil {

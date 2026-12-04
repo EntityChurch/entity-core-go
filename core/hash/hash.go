@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
+	"errors"
 	"fmt"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
@@ -81,6 +82,25 @@ func HashWireSize(alg byte) int {
 type Hash struct {
 	Algorithm byte
 	Digest    [MaxDigestSize]byte
+	// unrun is zero for every hash under a format this build runs, and for
+	// the zero Hash. A hash decoded as an ADDRESS under a code this build
+	// does not run (DecodeAddress) carries its digest's length here (1..64),
+	// or unrunOverlong. Such a hash equals no hash this build computes, so it
+	// resolves nothing and matches nothing: it fails closed wherever it is
+	// looked up or compared, and is refused by name where it is resolved
+	// (§1.2; -41-B G4).
+	unrun uint8
+}
+
+// unrunOverlong marks an unrun address whose code is a multi-byte varint or
+// whose digest is longer than MaxDigestSize: only its first bytes are kept.
+// It is never emitted (§1.2: a peer MUST NOT emit a code it does not run).
+const unrunOverlong = 0xFF
+
+// Runs reports whether h is under a content_hash_format this build runs. The
+// zero Hash runs (it is ZERO_HASH's one spelling, under 0x00).
+func (h Hash) Runs() bool {
+	return h.unrun == 0 && DigestLen(h.Algorithm) > 0
 }
 
 // EffectiveDigest returns the digest bytes used by the hash's algorithm
@@ -172,6 +192,16 @@ func Validate(entityType string, data cbor.RawMessage, claimed Hash) error {
 // Bytes returns the wire representation: [algorithm || digest]. Size is
 // algorithm-dependent (33 for SHA-256, 49 for SHA-384).
 func (h Hash) Bytes() []byte {
+	if h.unrun != 0 {
+		n := int(h.unrun)
+		if h.unrun == unrunOverlong {
+			n = MaxDigestSize
+		}
+		b := make([]byte, 1+n)
+		b[0] = h.Algorithm
+		copy(b[1:], h.Digest[:n])
+		return b
+	}
 	n := DigestLen(h.Algorithm)
 	if n == 0 {
 		// Unallocated algorithm: emit only the algorithm byte. Callers
@@ -206,6 +236,13 @@ func FromBytes(b []byte) (Hash, error) {
 		}
 		return Hash{}, fmt.Errorf("%w: multi-byte format code (lead byte 0x%02x)", ErrUnknownAlgorithm, alg)
 	}
+	// The format byte alone has an empty digest: it does not decode, so it
+	// is malformed whatever the code (§6.3 step 1, §9.1; §4.11 "within hash
+	// format, malformed wins"; -41-C G9). Until 2026-11-30 the code was
+	// looked up first, so a lone unrun code answered unsupported.
+	if len(b) == 1 {
+		return Hash{}, fmt.Errorf("%w: format byte 0x%02x with an empty digest", ErrInvalidHash, alg)
+	}
 	n := DigestLen(alg)
 	if n == 0 {
 		return Hash{}, fmt.Errorf("%w: algorithm byte 0x%02x", ErrUnknownAlgorithm, alg)
@@ -219,6 +256,74 @@ func FromBytes(b []byte) (Hash, error) {
 	copy(h.Digest[:n], b[1:])
 	return h, nil
 }
+
+// DecodeAddress is FromBytes for a hash read as an ADDRESS (§1.2): a value a
+// protocol algorithm resolves, such as an EXECUTE's author or a capability's
+// parent. A hash decodes when its format-code varint decodes and its digest is
+// not empty; whether this build RUNS the code is a separate question, answered
+// where the hash is resolved, never at member types (§5.2's first step judges a
+// system/hash by whether it decodes; -41-B G4). So a code this build does not
+// run decodes here, to a Hash for which Runs is false, where FromBytes fails it
+// with ErrUnknownAlgorithm. Malformed still wins: a truncated or non-minimal
+// varint, an empty digest, and a run code at the wrong width are
+// ErrInvalidHash, exactly as FromBytes says.
+func DecodeAddress(b []byte) (Hash, error) {
+	h, err := FromBytes(b)
+	if err == nil || !errors.Is(err, ErrUnknownAlgorithm) {
+		return h, err
+	}
+	h = Hash{Algorithm: b[0]}
+	digest := b[1:]
+	if b[0] >= 0x80 {
+		// The varint decoded (FromBytes checked it); the digest follows it.
+		n := 1
+		for n < len(b) && b[n-1]&0x80 != 0 {
+			n++
+		}
+		if n >= len(b) {
+			return Hash{}, fmt.Errorf("%w: multi-byte format code with an empty digest", ErrInvalidHash)
+		}
+		digest = b[n:]
+	}
+	if b[0] >= 0x80 || len(digest) > MaxDigestSize {
+		h.unrun = unrunOverlong
+	} else {
+		h.unrun = uint8(len(digest))
+	}
+	copy(h.Digest[:], digest)
+	return h, nil
+}
+
+// Address is a Hash that decodes from CBOR by DecodeAddress: a code this build
+// does not run is held, not refused (Runs is false). Decode a member into it
+// where the member is an address the protocol resolves, and convert with
+// Hash(a); every other system/hash member keeps Hash's strict decode.
+type Address Hash
+
+// UnmarshalCBOR is Hash.UnmarshalCBOR with DecodeAddress in place of FromBytes.
+func (a *Address) UnmarshalCBOR(data []byte) error {
+	if len(data) == 1 && (data[0] == 0xf6 || data[0] == 0xf7) {
+		*a = Address{}
+		return nil
+	}
+	var raw []byte
+	if err := ecf.Decode(data, &raw); err != nil {
+		return fmt.Errorf("hash unmarshal: %w", err)
+	}
+	if len(raw) == 0 {
+		*a = Address{}
+		return nil
+	}
+	h, err := DecodeAddress(raw)
+	if err != nil {
+		return err
+	}
+	*a = Address(h)
+	return nil
+}
+
+// MarshalCBOR encodes an Address as its Hash.
+func (a Address) MarshalCBOR() ([]byte, error) { return Hash(a).MarshalCBOR() }
 
 // ParseHex parses the lowercase-hex wire form of a content hash — the full
 // form with the format-code byte included (ENTITY-CORE-PROTOCOL §3.5), NOT the
@@ -245,6 +350,27 @@ func ParseHex(s string) (Hash, error) {
 // IsZero returns true if the hash is the zero value.
 func (h Hash) IsZero() bool {
 	return h == Hash{}
+}
+
+// ZeroHashWireSize is the length of ZERO_HASH's one spelling.
+const ZeroHashWireSize = 1 + SHA256DigestSize
+
+// IsZeroHashWire reports whether b is ZERO_HASH's one spelling: `0x00`
+// followed by 32 bytes of `0x00` (PROPOSAL-POST-0.8.3.41-A Z1, core §1.2 as
+// drafted). It is recognized by value, before any format test. No other byte
+// string is the zero hash: an empty byte string, `h'00'`, a shorter or longer run of zeros,
+// or an all-zero digest under another format code. The zero Hash{}'s Bytes()
+// is this spelling.
+func IsZeroHashWire(b []byte) bool {
+	if len(b) != ZeroHashWireSize {
+		return false
+	}
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // DispatchContentHashFormat is the v7.67 §2.3 normative format-code
@@ -345,6 +471,9 @@ func (h Hash) String() string {
 	case AlgorithmSHA384:
 		return "ecfv1-sha384:" + hex.EncodeToString(h.Digest[:n])
 	default:
+		if h.unrun != 0 {
+			return fmt.Sprintf("ecf-unrun(0x%02x):%x", h.Algorithm, h.Bytes()[1:])
+		}
 		return fmt.Sprintf("ecf-unknown(0x%02x)", h.Algorithm)
 	}
 }

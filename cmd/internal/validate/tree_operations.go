@@ -1710,11 +1710,14 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 		subs = append(subs, sub{"reject_null_byte", runSinglePathRejection(ctx, client, nullPath,
 			"V7 §1.4", "null byte is not valid in any path segment")})
 
-		// Reject leading slash on caller-supplied path. Per V7 §1.4 caller
-		// paths are peer-relative (no leading /). A path starting with "/"
-		// followed by content that is NOT a peer-id segment is malformed.
+		// An absolute path whose first segment is not a peer-id. A leading
+		// "/" is the normal form (§1.4) and is admitted; this one is refused
+		// because "system" is not a peer-id (§5.4 validate_absolute_path).
+		// Until -41-B R5 the rationale here was §9.1's stale "no leading
+		// slash" row; the sub-row's name is kept so the register stays
+		// comparable.
 		subs = append(subs, sub{"reject_leading_slash", runSinglePathRejection(ctx, client, "/system/validate/core-tree/path-flex/bad",
-			"V7 §1.4", "leading / on caller-supplied path; caller paths are peer-relative")})
+			"V7 §1.4, §5.4", "an absolute path whose first segment is not a peer-id")})
 
 		// post-0.8.3.29 D-16: C0 and DEL are refused 400 invalid_path at a
 		// tree write, each beside an admitted path from just outside the
@@ -1866,6 +1869,11 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 	// core-rust flagged: tree_operations was green about the put error rows it
 	// never drove. See tree_put_error_codes.go.
 	results = append(results, runTreePutErrorCodes(ctx, client)...)
+
+	// Core -41-A Z-a to Z-d: the zero hash has one spelling and a present
+	// expected_hash is always a condition (tree_put_zero_hash.go). Draft rows.
+	results = append(results, runTreePutZeroHash(ctx, client)...)
+	results = append(results, runTreeGetZ6(ctx, client)...)
 
 	// K-27a-2: P-6, non-canonical ECF at a write, PATH-TOTAL and
 	// CORE-RESOURCE-EFFECTIVE-1 through core put/get, so the core profile

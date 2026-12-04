@@ -169,10 +169,55 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 		// the (403, capability_denied) default. Keystone analysis caught
 		// the 403/400 conflation: 403 would conflate "too deep" with
 		// "you lack the capability", which a caller cannot distinguish.
-		if errors.Is(err, ecerrors.ErrChainTooDeep) {
+		if errors.Is(err, ecerrors.ErrChainTooDeep) || errors.Is(err, ecerrors.ErrUnsupportedContentHashFormat) {
 			return err
 		}
 		return fmt.Errorf("%w: %v", ecerrors.ErrCapabilityDenied, err)
+	}
+
+	// -41-C G11 (DRAFT 3): the minted_under test reads the collection, once,
+	// after it and before every other link test (core post-0.8.3.25 B C-10:
+	// a presented capability that carries minted_under is refused, every
+	// link). It ran inside the per-link loop, so a leaf's own structural
+	// defect answered first.
+	for _, link := range chain {
+		capData, err := types.CapabilityTokenDataFromEntity(link)
+		if err != nil {
+			return fmt.Errorf("%w: invalid capability data: %v", ecerrors.ErrCapabilityDenied, err)
+		}
+		if capData.MintedUnder != nil {
+			return fmt.Errorf("%w: capability %s carries minted_under: a grant minted at a caller's request is never presented (B C-10)", ecerrors.ErrCapabilityDenied, link.ContentHash)
+		}
+	}
+
+	// -41-B G4 (DRAFT 6): every address inside the chain under a format this
+	// peer does not run is refused by name, never compared or resolved. The
+	// per-link loop runs leaf first, and a link's step reads its PARENT's
+	// grantee (linkage) and granter (attenuation frame), so an interior
+	// address was compared or resolved at its child's step and answered 403
+	// before its own link's format test ran. Test them all here, before any
+	// link test reads one. A multi-granter's every listed signer is tested
+	// too, threshold met or not (DRAFT 7, arch -30-n A-30i-2): M4's count
+	// stops at the threshold, so a test made where a signer is looked up
+	// would answer one root two ways by list order.
+	for _, link := range chain {
+		capData, err := types.CapabilityTokenDataFromEntity(link)
+		if err != nil {
+			return fmt.Errorf("%w: invalid capability data: %v", ecerrors.ErrCapabilityDenied, err)
+		}
+		if g, single := capData.Granter.SingleHash(); single && !g.IsZero() && !g.Runs() {
+			return fmt.Errorf("%w: capability %s granter is under format 0x%02x (-41-B G4)", ecerrors.ErrUnsupportedContentHashFormat, link.ContentHash, g.Algorithm)
+		}
+		if multi, ok := capData.Granter.Multi(); ok {
+			for _, sg := range multi.Signers {
+				if !sg.IsZero() && !sg.Runs() {
+					return fmt.Errorf("%w: capability %s lists a signer under format 0x%02x (-41-B G4)", ecerrors.ErrUnsupportedContentHashFormat, link.ContentHash, sg.Algorithm)
+				}
+			}
+		}
+		if !capData.Grantee.IsZero() && !capData.Grantee.Runs() {
+			return fmt.Errorf("%w: capability %s grantee is under format 0x%02x (-41-B G4)", ecerrors.ErrUnsupportedContentHashFormat, link.ContentHash, capData.Grantee.Algorithm)
+		}
 	}
 
 	// Per-level validation: signature, temporal, and (for non-root levels)
@@ -191,17 +236,6 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 		// ErrUnresolvableGrantee for SEC-18 zero-grantee rejection).
 		if err := capData.ValidateStructure(); err != nil {
 			return fmt.Errorf("%w: %w", ecerrors.ErrCapabilityDenied, err)
-		}
-
-		// Core post-0.8.3.25 B C-10 (ruled): a presented capability that
-		// carries minted_under is refused. minted_under marks a grant minted
-		// at a caller's request — the handler's own dispatch authority, its
-		// grantee this peer — which is never presented. Without the refusal
-		// such a grant, signed by its peer, verifies as a root token and its
-		// registering token is never consulted. Every link: a stored grant
-		// reached as an ancestor is presented as much as the leaf.
-		if capData.MintedUnder != nil {
-			return fmt.Errorf("%w: capability %s carries minted_under: a grant minted at a caller's request is never presented (B C-10)", ecerrors.ErrCapabilityDenied, current.ContentHash)
 		}
 
 		// Core rev 3 S-13: a delegation caveat the verifier does not
@@ -249,6 +283,9 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 		// could wield it. Self-caps (grantee == granter) pass naturally
 		// because the granter's identity was already required for
 		// signature verification above.
+		if !capData.Grantee.IsZero() && !capData.Grantee.Runs() {
+			return fmt.Errorf("%w: cap %s grantee is under format 0x%02x (-41-B G4)", ecerrors.ErrUnsupportedContentHashFormat, current.ContentHash, capData.Grantee.Algorithm)
+		}
 		if granteeEnt, ok := included[capData.Grantee]; !ok || granteeEnt.Type != crypto.TypePeer {
 			return fmt.Errorf("%w: cap %s grantee %s does not resolve to a system/peer entity",
 				ecerrors.ErrUnresolvableGrantee, current.ContentHash, capData.Grantee)
@@ -306,6 +343,10 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 // short-circuits at threshold.
 func verifyLinkSignatures(current entity.Entity, capData types.CapabilityTokenData, included map[hash.Hash]entity.Entity) error {
 	if granterHash, single := capData.Granter.SingleHash(); single {
+		// -41-B G4: the granter is the address this step resolves.
+		if !granterHash.IsZero() && !granterHash.Runs() {
+			return fmt.Errorf("%w: capability %s granter is under format 0x%02x", ecerrors.ErrUnsupportedContentHashFormat, current.ContentHash, granterHash.Algorithm)
+		}
 		// Any signature by the granter over this link that verifies suffices;
 		// signatures by other signers, and ones by the granter that do not
 		// verify, are ignored (§5.5 signature_verifies, 0.8.3.29 F159). Taking
@@ -348,6 +389,10 @@ func verifyLinkSignatures(current entity.Entity, capData types.CapabilityTokenDa
 			continue
 		}
 		seen[candidate] = struct{}{}
+		// -41-B G4: each signer is an address this step resolves.
+		if !candidate.IsZero() && !candidate.Runs() {
+			return fmt.Errorf("%w: capability %s names a signer under format 0x%02x", ecerrors.ErrUnsupportedContentHashFormat, current.ContentHash, candidate.Algorithm)
+		}
 		candidateIdentity, ok := included[candidate]
 		if !ok {
 			continue

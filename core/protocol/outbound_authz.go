@@ -89,7 +89,10 @@ func (d *Dispatcher) authorizeOutboundSubdispatch(uri, operation string, resourc
 
 	// The handler grant gates all four dimensions; Dimension 4 is relaxed iff a
 	// valid target-minted credential covers the target (relaxPeers).
-	if !capability.CheckPermissionRelaxPeers(execData, capData, handlerPattern, d.LocalPeerID, granterPeerID, relaxPeers) {
+	// -41-C F8: the target handler is on another peer and declares nothing
+	// here, so a grant entry carrying `constraints` is unreadable for it and
+	// the pre-flight fails closed; the target judges the constraint itself.
+	if !capability.CheckPermissionRelaxPeersForHandler(execData, capData, handlerPattern, d.LocalPeerID, granterPeerID, relaxPeers, nil) {
 		if relaxPeers {
 			// The credential relaxed WHERE, but the handler's own grant does not
 			// authorize WHAT. This is exactly the confused-deputy case E1 closes:

@@ -262,6 +262,11 @@ func (c *Conn) ageTimer() {
 	}
 }
 
+// Abort ends the session with no byte sent: no CLOSE, the transport ends
+// (§4.0; -41-B G1, *"ends the session with no frame" means no byte*). A
+// later Close sends nothing.
+func (c *Conn) Abort() { c.fail() }
+
 // fail ends the session after a receive failure: the transport is closed and
 // nothing is sent.
 func (c *Conn) fail() {

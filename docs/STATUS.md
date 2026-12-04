@@ -16,6 +16,9 @@ file depends on opening one.
 
 ## Where it is
 
+**Protocol text implemented: `ENTITY-CORE-PROTOCOL` 0.8.3.41** (declared
+2026-11-29).
+
 Go reference implementation of the Entity Core Protocol v7 — the third
 ground-up reference implementation (after Python and Rust), and the project's
 SDK prototype + interop oracle. Because Go **leads on new protocol features**,

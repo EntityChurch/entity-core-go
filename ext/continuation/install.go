@@ -175,17 +175,17 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 	// case in-chain ⇔ rooted-at-installer, so local behavior is unchanged;
 	// for cross-peer the chain is B-rooted with the installer in-chain as the
 	// re-attenuation leaf granter (§4.2 case 3) and this check still passes.
-	resolver := func(h hash.Hash) (entity.Entity, bool) {
-		if ent, ok := hctx.Included[h]; ok {
-			return ent, true
-		}
-		return hctx.Store.Get(h)
-	}
-	found, chain, err := capability.CheckCreatorAuthority(capEnt, hctx.AuthorHash, resolver, capability.IncludedSignatureResolver(hctx.Included))
+	//
+	// The chain and a multi-sig writer's identity are what the request
+	// carries, never the store (-41-B G7 DRAFT 6; PROPOSAL-AN-EMBEDDED-
+	// CAPABILITY-IS-WHAT-THE-REQUEST-CARRIES E2): with a store arm, a writer
+	// naming any parent P learned from 404 against 403 whether this peer
+	// holds a chain under P. A second install carries its chain again.
+	found, chain, err := capability.CheckCreatorAuthority(capEnt, hctx.AuthorHash, capability.CarriedResolver(hctx.Included), capability.IncludedSignatureResolver(hctx.Included))
 	if err != nil {
 		if errors.Is(err, ecerrors.ErrChainUnreachable) {
 			return handler.NewErrorResponse(404, "chain_unreachable",
-				"dispatch_capability authority chain not fully resolvable from envelope or store")
+				"dispatch_capability authority chain: a link is not carried in the request")
 		}
 		if errors.Is(err, ecerrors.ErrChainTooDeep) {
 			return handler.NewErrorResponse(400, "chain_too_deep",

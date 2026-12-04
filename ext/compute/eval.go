@@ -44,6 +44,11 @@ type EvalContext struct {
 	HasContentStoreAccess bool
 	AuthorizedDataHashes  map[hash.Hash]bool // D5: sealed set from installed subgraph
 	SubgraphRoot          string             // v3.8 R2: root path for relative path resolution
+	// ConstraintKeysOf is the dispatcher's lookup of a local handler's declared
+	// constraint_keys (handler.HandlerContext.ConstraintKeysOf): the target of
+	// a compute/apply pre-flight reads its grant entries against it (§5.6,
+	// -41-C F8). Nil, or nil for a handler not held, is "declares none".
+	ConstraintKeysOf func(handlerPattern string) []string
 
 	// createdScopes is every compute/scope this evaluation captured itself
 	// (evalLambda → CaptureScope). A closure over one of them is an entity

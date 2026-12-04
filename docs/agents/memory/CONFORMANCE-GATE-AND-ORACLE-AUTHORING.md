@@ -1016,3 +1016,33 @@ its FAIL names the ceiling. Candidate, bit once.
 - **And, the third time:** the mutation-undo rule above was broken again this session. `git checkout <file>` after a
   sed mutation restored HEAD and took the uncommitted fix with it; it came back only because a copy had been taken
   first. The copy is the undo. Git is not.
+
+## The hygiene gates read source go's test cache does not key on (2026-11-29)
+
+`cmd/internal/hygiene` walks `core/`, `ext/` and `cmd/entity-peer/` and greps the source. **Editing a file it reads
+leaves its result `(cached)`**, measured: append a comment to `core/protocol/connect.go`, run
+`go test ./cmd/internal/hygiene/`, and it reports `(cached)`. So a full-suite run after a change can show the gate
+green while it is red. That is how `553644cd` went in with `TestTheNamedKeepersKeepThroughKeep` failing. **Run it
+uncached:** `go test -count=1 ./cmd/internal/hygiene/` (in `AGENTS.md`'s suite line). `make test` runs in a fresh
+container and is not affected.
+
+**And a wrapper can hide a write from a gate's regex.** The same commit spelled a signature bind
+`undo.Bind(li.Set)(sigPath, …)`, which matches none of the gate's shapes, so the write vanished from it: a quiet gate,
+not a passing one. The held entry stopped matching, and that is the only reason it showed. Spell the call the way the
+gate reads it (`bind := …; bind(sigPath, …)`), and say why at the site.
+
+## A refusal row's input breaks one rule under every parent, or it measures the parent (2026-11-30)
+
+G12-a (future-dated link) set `expires_at = now + 2 days` on a link under the client's connection cap. Go's and py's
+floor-only connection cap has no `expires_at`, so the link failed only G12. Rust's expires in minutes, so the link
+also outlived its parent (§5.6 attenuation), and rust answered the chain step's code. The row read as a disagreement
+about **step order**. Rust inferred that go tests future-dating first, without opening go's tree, and routed that to
+arch. Go's order is rust's. The difference was a field **the peer's start posture** sets, not the code under test.
+
+- **Edit no field a parent bounds** (`expires_at`, scope, depth) on a refusal row's link unless that field is the
+  subject. Leave it as minted: every admitted control already proves the minted value fits the parent.
+- **Give a refusal row a control built the same way minus the one defect**, and require the control to be admitted
+  first. G12-a had none, although its file's header said every row did. It has one now (`1b9c3071`); that is the
+  enforcement point.
+- **Two seats answering different codes is a question about the input before it is a question about order.**
+  Check what each seat's parent looks like before routing an order dispute.
