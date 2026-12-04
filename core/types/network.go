@@ -133,6 +133,10 @@ type TCPProfileData struct {
 	CapFlow       string               `cbor:"cap_flow,omitempty"`      // typically "both"
 	AdvertisedAt  uint64               `cbor:"advertised_at,omitempty"` // wall-clock epoch ms (D-3)
 	Priority      *uint64              `cbor:"priority,omitempty"`      // Q1 / arch §8.9 — DNS-SRV semantics; see HTTPPollProfileData.Priority.
+	// Channel names the binding this endpoint is dialed over (channel DRAFT
+	// 3 §4.3, core §3.13 system/transport.channel): "ecs", "tls13" or
+	// "plain". Absent means ecs, the floor.
+	Channel string `cbor:"channel,omitempty"`
 }
 
 // ToEntity creates a system/peer/transport/tcp entity.

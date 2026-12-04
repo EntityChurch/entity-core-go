@@ -128,17 +128,15 @@ if [ -n "${HASH_TYPE:-}" ]; then
     HASH_ARGS_VALIDATE=(-hash-format "$HASH_TYPE")
 fi
 
-# Encrypted by default (operator, 2026-10-13). A go target runs passes 1-5
-# over the session, as do the reference peer and the validator. rust and py
-# have no session yet, so against them every go peer and the validator run
-# --temporary-plaintext, and session_layer reports not measured — a failure,
-# because the session is core (B C-11). The flag goes when they build it.
-PT_PEER=()
-PT_VALIDATE=()
-if [ "$TYPE" != "go" ]; then
-    PT_PEER=(--temporary-plaintext)
-    PT_VALIDATE=(-temporary-plaintext)
-fi
+# Every pass runs the session (operator, 2026-10-13). Passes 1-5 and 7 run
+# over TARGET_CHANNEL's binding, ecs unless the operator names plain
+# (scripts/lib/channel.sh); pass 6 runs plain for a target that has built it.
+# shellcheck source=lib/channel.sh
+. "$(dirname "$0")/lib/channel.sh"
+# A target started without plain must refuse it (§4.4 rule 3): pass 1 says
+# so, which declares the row. Under TARGET_CHANNEL=plain it was started with.
+PLAIN_REFUSED_VALIDATE=()
+[ "${#CH_PEER[@]}" -eq 0 ] && PLAIN_REFUSED_VALIDATE=(-plain-refused)
 
 cleanup() {
     if [ "${KEEP:-0}" != "1" ]; then
@@ -146,6 +144,7 @@ cleanup() {
         go run ./cmd/peer-manager stop "$REF"    >/dev/null 2>&1 || true
         go run ./cmd/peer-manager stop "vcss-${STAMP}"    >/dev/null 2>&1 || true
         go run ./cmd/peer-manager stop "vcssref-${STAMP}" >/dev/null 2>&1 || true
+        for m in a b c; do go run ./cmd/peer-manager stop "vcmp${m}-${STAMP}" >/dev/null 2>&1 || true; done
     fi
     rm -rf "$FILES_DIR" "$PI_DIR"
 }
@@ -294,7 +293,7 @@ echo
 echo "==> reference peer (origination / A-role target)"
 REF_ADDR=$(go run ./cmd/peer-manager start --name "$REF" --type go --debug \
     "${HASH_ARGS_PEER[@]}" \
-    "${PT_PEER[@]}" \
+    "${CH_PEER[@]}" \
     | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
 echo "    $REF_ADDR"
 
@@ -375,7 +374,7 @@ fi
 # from another session on PI_PORT then made peerissued-fixtures fail to bind and
 # the gate scored the six REG-PEERISSUED-* rows as FAILs (PASS 1 exit 1) instead
 # of aborting here with exit 2.
-FREE_PROBES=("${POLL_PORT}:target(pass1)" "$((POLL_PORT + 1)):NS_PORT(pass2)" "$((POLL_PORT + 2)):CS_PORT(pass5)" "$((POLL_PORT + 3)):SS_PORT(pass6)")
+FREE_PROBES=("${POLL_PORT}:target(pass1)" "$((POLL_PORT + 1)):NS_PORT(pass2)" "$((POLL_PORT + 2)):CS_PORT(pass5)" "$((POLL_PORT + 3)):SS_PORT(pass6)" "$((POLL_PORT + 4)):MP_A_HTTP(pass7)" "$((POLL_PORT + 5)):MP_B_HTTP(pass7)" "$((POLL_PORT + 6)):MP_C_HTTP(pass7)")
 if [ "${#PI_ARGS_VALIDATE[@]}" -gt 0 ]; then
     FREE_PROBES+=("${PI_PORT}:PI_PORT(peer-issued registry)")
 fi
@@ -405,7 +404,7 @@ TARGET_ADDR=$(go run ./cmd/peer-manager start --name "$TARGET" --type "$TYPE" --
     --publish-descriptors \
     "${PI_ARGS_PEER[@]}" \
     "${HASH_ARGS_PEER[@]}" \
-    "${PT_PEER[@]}" \
+    "${CH_PEER[@]}" \
     --keepalive 2000,1000,2 \
     | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
 echo "    $TARGET_ADDR"
@@ -481,7 +480,8 @@ go run ./cmd/validate-peer \
     -poll-url "http://127.0.0.1:${POLL_PORT}" \
     "${PI_ARGS_VALIDATE[@]}" \
     "${HASH_ARGS_VALIDATE[@]}" \
-    "${PT_VALIDATE[@]}" \
+    "${CH_VALIDATE[@]}" \
+    "${PLAIN_REFUSED_VALIDATE[@]}" \
     -keepalive-envelope-ms 6000 \
     -exclude "$T4_UNSATISFIABLE,$PASS3_ONLY,$PASS4_ONLY" \
     ${EXTRA:-}
@@ -515,7 +515,7 @@ go run ./cmd/validate-peer \
     -poll-url "http://127.0.0.1:${POLL_PORT}" \
     "${PI_ARGS_VALIDATE[@]}" \
     "${HASH_ARGS_VALIDATE[@]}" \
-    "${PT_VALIDATE[@]}" \
+    "${CH_VALIDATE[@]}" \
     -keepalive-envelope-ms 6000 \
     -profile core \
     -exclude "$T4_UNSATISFIABLE,$PASS3_ONLY,$PASS4_ONLY" \
@@ -549,14 +549,14 @@ NS_ADDR=$(go run ./cmd/peer-manager start --name "$NS_TARGET" --type "$TYPE" --d
     --http-poll-addr "127.0.0.1:${NS_PORT}" \
     --serve-namespace system/content/public \
     "${HASH_ARGS_PEER[@]}" \
-    "${PT_PEER[@]}" \
+    "${CH_PEER[@]}" \
     | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
 set +e
 go run ./cmd/validate-peer \
     -addr "$NS_ADDR" \
     -poll-url "http://127.0.0.1:${NS_PORT}" \
     "${HASH_ARGS_VALIDATE[@]}" \
-    "${PT_VALIDATE[@]}" \
+    "${CH_VALIDATE[@]}" \
     -category serving_mode
 RC2=$?
 set -e
@@ -593,13 +593,13 @@ REG_ADDR=$(go run ./cmd/peer-manager start --name "$REG_TARGET" --type "$TYPE" -
     --issuer-policy-default-ttl 720h \
     --issuer-policy-max-ttl 8760h \
     "${HASH_ARGS_PEER[@]}" \
-    "${PT_PEER[@]}" \
+    "${CH_PEER[@]}" \
     | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
 set +e
 go run ./cmd/validate-peer \
     -addr "$REG_ADDR" \
     "${HASH_ARGS_VALIDATE[@]}" \
-    "${PT_VALIDATE[@]}" \
+    "${CH_VALIDATE[@]}" \
     -category registry_issuer
 RC3=$?
 # EXTENSION-SUBSTITUTE §7 — the http convention, on the same peer for the
@@ -609,7 +609,7 @@ RC3=$?
 go run ./cmd/validate-peer \
     -addr "$REG_ADDR" \
     "${HASH_ARGS_VALIDATE[@]}" \
-    "${PT_VALIDATE[@]}" \
+    "${CH_VALIDATE[@]}" \
     -category substitute
 RC3S=$?
 if [ "$RC3" -eq 0 ]; then RC3=$RC3S; fi
@@ -639,13 +639,13 @@ RSB_TARGET="vcrsb-${STAMP}"
 RSB_ADDR=$(go run ./cmd/peer-manager start --name "$RSB_TARGET" --type "$TYPE" --debug \
     --relay-store-retention-ms 3600000 \
     "${HASH_ARGS_PEER[@]}" \
-    "${PT_PEER[@]}" \
+    "${CH_PEER[@]}" \
     | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
 set +e
 go run ./cmd/validate-peer \
     -addr "$RSB_ADDR" \
     "${HASH_ARGS_VALIDATE[@]}" \
-    "${PT_VALIDATE[@]}" \
+    "${CH_VALIDATE[@]}" \
     -category relay_store_bounds
 RC4=$?
 set -e
@@ -676,14 +676,14 @@ if [ "$TYPE" = "go" ]; then
         --http-poll-addr "127.0.0.1:${CS_PORT}" \
         --serve-cap-scope 'system/validate/served/*:system/validate/served/secret' \
         "${HASH_ARGS_PEER[@]}" \
-        "${PT_PEER[@]}" \
+        "${CH_PEER[@]}" \
         | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
     set +e
     go run ./cmd/validate-peer \
         -addr "$CS_ADDR" \
         -poll-url "http://127.0.0.1:${CS_PORT}" \
         "${HASH_ARGS_VALIDATE[@]}" \
-        "${PT_VALIDATE[@]}" \
+        "${CH_VALIDATE[@]}" \
         -category serving_cap_scope
     RC5=$?
     set -e
@@ -696,28 +696,42 @@ else
     echo "==> PASS 5/5 — serving_cap_scope SKIPPED for type=$TYPE (--serve-cap-scope is Go-only; rust/py inherit the category once they land the flag)"
 fi
 
-# PASS 6 — every surface again, in TEMPORARY PLAINTEXT.
+# PASS 6 and PASS 8 — every surface again, over a second and a third binding.
 #
-# Passes 1-5 run go over the encrypted session, the default since 2026-10-13
-# (core post-0.8.3.25 S-1/S-2/S-12, 0.8.3.26). The spec has no plaintext mode,
-# but go keeps one behind --temporary-plaintext so it can still talk to and
-# validate rust and py, which have not built the session. This pass keeps that
-# path honest while it exists: the same armed suite, plaintext, including the
-# pre-session hello/authenticate probes that cannot run on a session.
-# session_layer reports not measured here by design, so that one row is
-# allowed to skip in this pass and nowhere else. Delete the pass with the flag.
-# For rust/py, passes 1-5 already ARE this pass, so it does not run.
-RC6=0
-if [ "$TYPE" = "go" ]; then
+# The contract (channel DRAFT 3 §3) is validated only when the same layer A
+# and S checks pass over more than one binding (§5, §9): one binding cannot
+# show that nothing above it depends on its details. So pass 1 runs again,
+# every surface armed and nothing allowed to skip, over plain (§4.4: no
+# protection, layer A/S unchanged) as PASS 6 and over tls13 (§4.2: TLS 1.3,
+# X25519MLKEM768, the RFC 9266 exporter) as PASS 8. session_layer swaps
+# ecs's two binding-specific rows for each binding's own.
+#
+# Each runs for a target type that serves the binding (go, today: it serves
+# tls13 by default and plain under --accept-plain). A type that has not
+# built it is NOT RUN, and says so.
+binding_pass() {
+    local label=$1 channel=$2 port=$3 stamp=$4
+    shift 4
+    local peer_flags=("$@")
+    if [ "${TARGET_CHANNEL:-ecs}" = "$channel" ]; then
+        echo
+        echo "==> $label — $channel NOT RUN separately: TARGET_CHANNEL=$channel already ran passes 1-5 over it"
+        return 99
+    fi
+    if [ "$TYPE" != "go" ]; then
+        echo
+        echo "==> $label — $channel NOT RUN for type=$TYPE (it has not built the $channel binding)"
+        return 99
+    fi
     echo
-    echo "==> PASS 6/6 — every surface in temporary plaintext (the mode go keeps for rust/py until they build the session)"
-    SS_PORT=$((POLL_PORT + 3))
-    SS_REF_ADDR=$(go run ./cmd/peer-manager start --name "vcssref-${STAMP}" --type go --debug --temporary-plaintext \
+    echo "==> $label — every surface over $channel (channel DRAFT 3)"
+    local ref addr rc
+    ref=$(go run ./cmd/peer-manager start --name "${stamp}ref-${STAMP}" --type go --debug "${peer_flags[@]}" \
         "${HASH_ARGS_PEER[@]}" \
         | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
-    SS_ADDR=$(go run ./cmd/peer-manager start --name "vcss-${STAMP}" --type go --debug --temporary-plaintext \
+    addr=$(go run ./cmd/peer-manager start --name "${stamp}-${STAMP}" --type "$TYPE" --debug "${peer_flags[@]}" \
         --signaling-node --validate --publish-root \
-        --http-poll-addr "127.0.0.1:${SS_PORT}" \
+        --http-poll-addr "127.0.0.1:${port}" \
         --serve-closure-root \
         --files "docs:${FILES_DIR}/docs:local/files/docs/" \
         --publish-descriptors \
@@ -725,28 +739,91 @@ if [ "$TYPE" = "go" ]; then
         "${HASH_ARGS_PEER[@]}" \
         --keepalive 2000,1000,2 \
         | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
-    echo "    $SS_ADDR (reference $SS_REF_ADDR)"
+    echo "    $addr (reference $ref)"
     set +e
-    go run ./cmd/validate-peer -temporary-plaintext \
-        -addr "$SS_ADDR" \
-        -reference-peer "$SS_REF_ADDR" \
-        -poll-url "http://127.0.0.1:${SS_PORT}" \
+    go run ./cmd/validate-peer -channel "$channel" \
+        -addr "$addr" \
+        -reference-peer "$ref" \
+        -poll-url "http://127.0.0.1:${port}" \
         "${PI_ARGS_VALIDATE[@]}" \
         "${HASH_ARGS_VALIDATE[@]}" \
         -keepalive-envelope-ms 6000 \
-        -allow-skip session_layer_measured \
         -exclude "$T4_UNSATISFIABLE,$PASS3_ONLY,$PASS4_ONLY" \
         ${EXTRA:-}
-    RC6=$?
+    rc=$?
     set -e
     if [ "${KEEP:-0}" != "1" ]; then
-        go run ./cmd/peer-manager stop "vcss-${STAMP}" >/dev/null 2>&1 || true
-        go run ./cmd/peer-manager stop "vcssref-${STAMP}" >/dev/null 2>&1 || true
+        go run ./cmd/peer-manager stop "${stamp}-${STAMP}" >/dev/null 2>&1 || true
+        go run ./cmd/peer-manager stop "${stamp}ref-${STAMP}" >/dev/null 2>&1 || true
     fi
+    return $rc
+}
+
+set +e
+binding_pass "PASS 6/6" plain $((POLL_PORT + 3)) vcss --accept-plain
+RC6=$?
+set -e
+if [ "$RC6" -eq 99 ]; then RC6=0; SKIP6=1; fi
+
+# PASS 7 — the multi-peer suite: the target as peer A of a three-peer cohort.
+#
+# Passes 0-6 score one peer. Everything that crosses peers — relay forwarding
+# and its terminal hop, source routing, controller delegation carried by
+# another peer, signature publishing into another peer's tree — runs only
+# under `validate-peer -peers`, and until 2026-10-15 this gate ran none of
+# it. 566da02 made the session go's default with nine new multi-peer reds
+# and no instrument reported them; they were found by hand.
+#
+# The cohort is the target's type as A plus two go peers as B and C, so a
+# rust or py target is measured cross-impl, against go, in the roles where
+# it originates. Fresh peers, every run: the route and relay checks write
+# state a second run would read (route.go now removes its routes, but a
+# cohort reused across runs is not what this pass measures). It runs in the
+# target's binding (TARGET_CHANNEL applies here as everywhere) and counts
+# toward the exit.
+#
+# Posture the multi-peer categories need, armed at start:
+#   B --inbox-relay-registry A   relay_offline_delivery_registry: B consults
+#                                A's tree for inbox-relay declarations. Without
+#                                it odr2 reports "default convention fired".
+#   --http-addr on each, and     cross_peer_http_subscription (five checks
+#   -http-peers to the validator skip without it).
+# Not armed: role_stage2_recognize_on_attest_* (three) need a peer that does
+# not grant unknown peers open access, and every other multi-peer category
+# relies on that grant today. They skip, and the skip fails the pass, which
+# is what it should do until the cohort is built without open access.
+MP_HA=$((POLL_PORT + 4)); MP_HB=$((POLL_PORT + 5)); MP_HC=$((POLL_PORT + 6))
+echo
+echo "==> PASS 7/7 — multi-peer: $TYPE as A, go as B and C"
+MP_A=$(go run ./cmd/peer-manager start --name "vcmpa-${STAMP}" --type "$TYPE" --debug \
+    --http-addr "127.0.0.1:${MP_HA}" \
+    "${HASH_ARGS_PEER[@]}" "${CH_PEER[@]}" | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
+MP_B=$(go run ./cmd/peer-manager start --name "vcmpb-${STAMP}" --type go --debug \
+    --http-addr "127.0.0.1:${MP_HB}" \
+    --inbox-relay-registry "vcmpa-${STAMP}" \
+    "${HASH_ARGS_PEER[@]}" "${CH_PEER[@]}" | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
+MP_C=$(go run ./cmd/peer-manager start --name "vcmpc-${STAMP}" --type go --debug \
+    --http-addr "127.0.0.1:${MP_HC}" \
+    "${HASH_ARGS_PEER[@]}" "${CH_PEER[@]}" | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
+echo "    A $MP_A · B $MP_B · C $MP_C"
+RC7=0
+if [ -z "$MP_A" ] || [ -z "$MP_B" ] || [ -z "$MP_C" ]; then
+    # A cohort that did not start is a failed pass, never a skipped one.
+    echo "ERROR: a multi-peer cohort peer did not start (A='$MP_A' B='$MP_B' C='$MP_C')" >&2
+    RC7=2
 else
-    SKIP6=1
-    echo
-    echo "==> PASS 6/6 — temporary plaintext NOT RUN for type=$TYPE (passes 1-5 already ran it plaintext: $TYPE has no session yet)"
+    set +e
+    go run ./cmd/validate-peer \
+        -peers "$MP_A,$MP_B,$MP_C" \
+        -http-peers "http://127.0.0.1:${MP_HA}/entity,http://127.0.0.1:${MP_HB}/entity,http://127.0.0.1:${MP_HC}/entity" \
+        "${HASH_ARGS_VALIDATE[@]}" \
+        "${CH_VALIDATE[@]}" \
+        ${EXTRA:-}
+    RC7=$?
+    set -e
+fi
+if [ "${KEEP:-0}" != "1" ]; then
+    for m in a b c; do go run ./cmd/peer-manager stop "vcmp${m}-${STAMP}" >/dev/null 2>&1 || true; done
 fi
 
 # A pass that did not run is reported as NOT RUN, never as "exit 0". Until
@@ -757,13 +834,19 @@ fi
 # sibling's failure. The claim is what changes.
 outcome() { if [ "${1:-0}" = "1" ]; then echo "NOT RUN"; else echo "exit $2"; fi; }
 echo
-echo "PASS 0 $(outcome "${SKIP0:-0}" "$RC0") (conformance corpora, static) · PASS 0b $(outcome "${SKIP0B:-0}" "$RC0B") (conformance register, static) · PASS 1 exit $RC1 (all surfaces, closure scope) · PASS 1b exit $RC1B (core profile, same target) · PASS 2 exit $RC2 (serving_mode, namespace scope) · PASS 3 exit $RC3 (registry_issuer, registry posture) · PASS 4 exit $RC4 (relay_store_bounds, §8.1 armed) · PASS 5 $(outcome "${SKIP5:-0}" "$RC5") (serving_cap_scope, cap-token scope) · PASS 6 $(outcome "${SKIP6:-0}" "$RC6") (every surface, temporary plaintext)"
-NOT_RUN=$(( ${SKIP0:-0} + ${SKIP0B:-0} + ${SKIP5:-0} + ${SKIP6:-0} ))
+set +e
+binding_pass "PASS 8/8" tls13 $((POLL_PORT + 3)) vctl  # pass 6 has stopped its peers
+RC8=$?
+set -e
+if [ "$RC8" -eq 99 ]; then RC8=0; SKIP8=1; fi
+
+echo "PASS 0 $(outcome "${SKIP0:-0}" "$RC0") (conformance corpora, static) · PASS 0b $(outcome "${SKIP0B:-0}" "$RC0B") (conformance register, static) · PASS 1 exit $RC1 (all surfaces, closure scope) · PASS 1b exit $RC1B (core profile, same target) · PASS 2 exit $RC2 (serving_mode, namespace scope) · PASS 3 exit $RC3 (registry_issuer, registry posture) · PASS 4 exit $RC4 (relay_store_bounds, §8.1 armed) · PASS 5 $(outcome "${SKIP5:-0}" "$RC5") (serving_cap_scope, cap-token scope) · PASS 6 $(outcome "${SKIP6:-0}" "$RC6") (every surface, plain) · PASS 7 exit $RC7 (multi-peer, $TYPE as A) · PASS 8 $(outcome "${SKIP8:-0}" "$RC8") (every surface, tls13)"
+NOT_RUN=$(( ${SKIP0:-0} + ${SKIP0B:-0} + ${SKIP5:-0} + ${SKIP6:-0} + ${SKIP8:-0} ))
 if [ "$NOT_RUN" -gt 0 ]; then
-    echo "⚠ $NOT_RUN of the nine passes did NOT RUN against this $TYPE peer. Quote this run as"
-    echo "  \"$((9 - NOT_RUN)) of nine passes ran and exited 0\", never as \"all nine passes exit 0\"."
+    echo "⚠ $NOT_RUN of the ten passes did NOT RUN against this $TYPE peer. Quote this run as"
+    echo "  \"$((10 - NOT_RUN)) of ten passes ran and exited 0\", never as \"all ten passes exit 0\"."
 fi
-echo "Zero failures AND zero skips is the bar for passes 1, 2, 3, 4, 5 and 6 — read each COVERAGE"
+echo "Zero failures AND zero skips is the bar for passes 1, 2, 3, 4, 5, 6 and 7 — read each COVERAGE"
 echo "block for anything that did not run, and close it rather than allowlisting it."
 echo
 echo "PASS 1b is the one pass that legitimately reports skips (~100), and the distinction"
@@ -771,5 +854,5 @@ echo "matters: they are PROFILE-KEYED skips — the extension surface that sits 
 echo "v7.72 §9.0 core tier by definition, exempted in HasFailures via isProfileKeyedSkip,"
 echo "NOT by an -allow-skip allowlist. A skip there that is not profile-keyed still fails"
 echo "the pass. Read 1b's exit code, not its skip count."
-[ "$RC0" -eq 0 ] && [ "$RC0B" -eq 0 ] && [ "$RC1" -eq 0 ] && [ "$RC1B" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "$RC3" -eq 0 ] && [ "$RC4" -eq 0 ] && [ "$RC5" -eq 0 ] && [ "$RC6" -eq 0 ] || exit 1
+[ "$RC0" -eq 0 ] && [ "$RC0B" -eq 0 ] && [ "$RC1" -eq 0 ] && [ "$RC1B" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "$RC3" -eq 0 ] && [ "$RC4" -eq 0 ] && [ "$RC5" -eq 0 ] && [ "$RC6" -eq 0 ] && [ "$RC7" -eq 0 ] && [ "$RC8" -eq 0 ] || exit 1
 exit 0

@@ -88,6 +88,10 @@ type Peer struct {
 	// session is WithSession: every connection runs over an encrypted
 	// session (core post-0.8.3.25 S-1).
 	session bool
+	// acceptPlain is WithAcceptPlain: a listener answers a plain open.
+	acceptPlain bool
+	// acceptTLS13 is WithAcceptTLS13: a listener answers a tls13 ClientHello.
+	acceptTLS13 bool
 	// unestablished counts session handshakes in progress — §4.10(e).
 	unestablished atomic.Int64
 	// handshakes is §4.10(h)'s rate bound.
@@ -402,6 +406,8 @@ func New(opts ...Option) (*Peer, error) {
 		p.maxInboundConns = *cfg.maxInboundConns
 	}
 	p.session = cfg.session
+	p.acceptPlain = cfg.acceptPlain
+	p.acceptTLS13 = cfg.acceptTLS13
 
 	// S-6: connect:renew counts against §4.10(h)'s handshake rate — the same
 	// counter the transport accept path admits a handshake through.
@@ -622,13 +628,18 @@ func (p *Peer) Addr() net.Addr {
 	return p.listener.Addr()
 }
 
-// Connect dials a remote peer.
+// Connect dials a remote peer. An address that names its channel
+// (SplitChannelAddress) is dialed over that binding and no other.
 func (p *Peer) Connect(ctx context.Context, addr string) (*Connection, error) {
-	conn, err := net.Dial("tcp", addr)
+	channel, hostport, err := SplitChannelAddress(addr)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := net.Dial("tcp", hostport)
 	if err != nil {
 		return nil, fmt.Errorf("dial: %w", err)
 	}
-	c, err := p.newOutbound(conn)
+	c, err := p.newOutboundOn(conn, channel)
 	if err != nil {
 		return nil, err
 	}

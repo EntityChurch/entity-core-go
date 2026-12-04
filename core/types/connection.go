@@ -18,16 +18,16 @@ import (
 // conformance (§12.1), NOT part of the §A3 liveness floor — a consumer of a
 // floor-only peer MUST NOT assume this entity exists.
 //
-// Write discipline is §3.13's write-on-transition: written on connection
-// establishment (status "active"), updated on close or failure (status
-// "closed") — never per-activity.
+// Write discipline (core post-0.8.3.25 B C-2): the entity lives as long as
+// its session — written at establishment (status "active"), removed at close
+// or failure, never persisted, never per-activity. No closed entry exists, so
+// there is no "closed" status (DRAFT 3).
 const TypeConnection = "system/connection"
 
 // Connection lifecycle values (§3.13 enum).
 const (
 	ConnectionStatusActive   = "active"
 	ConnectionStatusDraining = "draining"
-	ConnectionStatusClosed   = "closed"
 )
 
 // ConnectionData is the system/connection entity payload (§3.13).

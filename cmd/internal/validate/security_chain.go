@@ -81,6 +81,7 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	r.Declare("revocation_without_revoke_scope_denied", "V7 §6.2 Authorization on `revoke` as amended by core post-0.8.3.25 rev 12 S-7 (K-23) — delegate conn→L0→L1, both covering only tree:get; a revoke of L1 under L0, and under L1 itself (revisions 3–11's granter form), is 403 capability_denied each time, and the chain stays admitted")
 	r.Declare("restriction_undeclared_constraint_entry_skipped", "V7 §5.6 constraints as amended by core post-0.8.3.25 rev 4 S-13 (K-29) — a grant entry whose constraints carry a key the target handler does not declare is SKIPPED, not a deny of the request: an unreadable entry beside a readable one still authorizes through the readable one (a union term contributes nothing and takes nothing from its siblings)")
 	r.Declare("restriction_undeclared_constraint_denied", "V7 §5.6 constraints as amended by core post-0.8.3.25 rev 3 S-13 (K-29) — a tree:get grant whose constraints carry a key the tree handler does not declare MUST be denied (positive control: the same grant without it is admitted)")
+	r.Declare("presented_capability_minted_under_403", c10Ref)
 	r.Declare("restriction_unknown_caveat_denied", "V7 §5.7 delegation_caveats as amended by core post-0.8.3.25 rev 3 S-13 (K-29) — a link carrying a delegation_caveats field the verifier does not implement MUST be denied (positive control: the same link with known caveats only is admitted)")
 	r.Declare("signature_junk_does_not_suppress_genuine", "V7 §3.5 Signature storage as amended by core post-0.8.3.25 rev 3 S-10 (K-28) — a junk signature put first at a signer's invariant-pointer slot MUST NOT suppress the genuine signature put after it, and MUST NOT displace it afterwards")
 	r.Declare("revocation_by_holder_with_own_token", "V7 §6.2 Authorization on `revoke` (K-23) — a holder whose own token covers system/capability:revoke revokes that token with it: 200, and the token no longer authorizes")
@@ -233,6 +234,12 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 			return SkipCheck(admitSkip)
 		}
 		return probeUnknownCaveatDenied(client)
+	})
+	r.Run("presented_capability_minted_under_403", func() CheckOutcome {
+		if admitSkip != "" {
+			return SkipCheck(admitSkip)
+		}
+		return probeMintedUnderPresentedDenied(client)
 	})
 	// K-28 (S-10). Not gated on admit: it writes at the client's own
 	// signature slot, and SKIPs if the connection cap cannot tree:put there.

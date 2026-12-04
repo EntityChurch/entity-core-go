@@ -111,7 +111,7 @@ func TestCarriedRequestCrossesARelayOverSessions(t *testing.T) {
 		Algorithm: crypto.KeyTypeString(dKP.KeyType), Signature: dKP.Sign(decl.ContentHash.Bytes())}.ToEntity()
 	for path, e := range map[string]entity.Entity{
 		"/" + rPID + "/" + types.InboxRelayStoragePath(dPID):          decl,
-		"/" + rPID + "/" + types.LocalSignaturePath(decl.ContentHash): declSig,
+		"/" + dPID + "/" + types.LocalSignaturePath(decl.ContentHash): declSig, // the signer's slot (S-10)
 	} {
 		if _, err := rp.Store().Put(e); err != nil {
 			t.Fatal(err)

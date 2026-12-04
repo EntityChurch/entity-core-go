@@ -1,7 +1,6 @@
 package session
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -30,6 +29,8 @@ const agePoll = time.Minute
 // authentically.
 type Conn struct {
 	raw     net.Conn
+	channel string
+	suite   string
 	binding [32]byte
 	started time.Time
 
@@ -39,6 +40,7 @@ type Conn struct {
 	writeErr error
 
 	rmu  sync.Mutex
+	recv Unprotector
 	rcv  *Receiver
 	rbuf []byte
 	rerr error
@@ -50,13 +52,20 @@ type Conn struct {
 // ErrSessionEnded is a Write after this end sent CLOSE or the session failed.
 var ErrSessionEnded = errors.New("session: ended")
 
-func newConn(raw net.Conn, s *Session) *Conn {
+// NewConn runs layer S over an established channel on raw. The binding's
+// exchange is done: whatever it wrote and read on raw is behind it, and the
+// caller writes its first frame next. ecs establishes through Client and
+// Server; another binding establishes its own channel and hands it here.
+func NewConn(raw net.Conn, ch Channel) *Conn {
 	c := &Conn{
 		raw:     raw,
-		binding: s.Binding,
+		channel: ch.Name,
+		suite:   ch.Suite,
+		binding: ch.Value,
 		started: time.Now(),
-		snd:     NewSender(s.Send),
-		rcv:     NewReceiver(s.Recv),
+		snd:     NewSender(ch.Send),
+		recv:    ch.Recv,
+		rcv:     NewReceiver(ch.Recv),
 		stop:    make(chan struct{}),
 	}
 	go c.ageTimer()
@@ -95,7 +104,7 @@ func Client(raw net.Conn) (*Conn, error) {
 		raw.Close()
 		return nil, err
 	}
-	return newConn(raw, s), nil
+	return NewConn(raw, s.Channel()), nil
 }
 
 // Server runs the responder's side: it reads flight 1 and answers it. A
@@ -148,12 +157,18 @@ func Server(raw net.Conn) (*Conn, error) {
 		raw.Close()
 		return nil, fmt.Errorf("session: write flight 2: %w", err)
 	}
-	return newConn(raw, s), nil
+	return NewConn(raw, s.Channel()), nil
 }
 
-// Binding is the session's channel binding — the final handshake hash h,
-// which both identity proofs sign (S-2).
+// Binding is the channel's binding value (for ecs, the final handshake hash
+// h), which both identity proofs sign (S-2).
 func (c *Conn) Binding() [32]byte { return c.binding }
+
+// Channel is the name of the binding the session runs over.
+func (c *Conn) Channel() string { return c.channel }
+
+// Suite is the binding's own negotiated suite (Channel.Suite).
+func (c *Conn) Suite() string { return c.suite }
 
 // Read returns DATA bodies in order. The peer's CLOSE ends its direction: Read returns io.EOF once what preceded it
 // has been read. Any decryption failure or malformed message ends the
@@ -165,17 +180,12 @@ func (c *Conn) Read(p []byte) (int, error) {
 		if c.rerr != nil {
 			return 0, c.rerr
 		}
-		var l [2]byte
-		if _, err := io.ReadFull(c.raw, l[:]); err != nil {
+		msg, err := c.recv.ReadMessage(c.raw)
+		if err != nil {
 			c.rerr = err
 			return 0, err
 		}
-		ct := make([]byte, binary.BigEndian.Uint16(l[:]))
-		if _, err := io.ReadFull(c.raw, ct); err != nil {
-			c.rerr = err
-			return 0, err
-		}
-		typ, body, err := c.rcv.Open(ct)
+		typ, body, err := c.rcv.Open(msg)
 		if err != nil {
 			c.rerr = err
 			c.fail()
@@ -193,8 +203,8 @@ func (c *Conn) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// Write seals p as DATA, split across transport messages of at most
-// MaxPlaintext − 1 body bytes, each written whole (one WebSocket message per
+// Write seals p as DATA, split across transport messages of at most the
+// binding's largest DATA body, each written whole (one WebSocket message per
 // transport message on a message binding).
 func (c *Conn) Write(p []byte) (int, error) {
 	c.wmu.Lock()
@@ -208,8 +218,8 @@ func (c *Conn) Write(p []byte) (int, error) {
 	written := 0
 	for len(p) > 0 || written == 0 {
 		n := len(p)
-		if n > MaxPlaintext-1 {
-			n = MaxPlaintext - 1
+		if max := c.snd.MaxBody(); n > max {
+			n = max
 		}
 		if err := c.sealLocked(TypeData, p[:n]); err != nil {
 			return written, err

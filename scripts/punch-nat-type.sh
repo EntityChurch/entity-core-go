@@ -87,8 +87,11 @@ fi
 
 BIN="$_NATTYPE_BIN"
 PUNCH="$BIN/signaling-punch"
-PT=()
-if [ -n "$CROSSIMPL" ]; then PT=(-temporary-plaintext); fi
+# Every piece runs the session; TARGET_CHANNEL names its binding, ecs unless
+# plain (scripts/lib/channel.sh).
+# shellcheck source=lib/channel.sh
+. "$(dirname "$0")/lib/channel.sh"
+PT=("${CH_VALIDATE[@]}")
 PEER="$BIN/entity-peer"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nat-type-run.XXXXXX")"
 R1_PID=""; R2_PID=""
@@ -144,9 +147,8 @@ nat_symmetric() {
 }
 
 # ---- stage 3: the two reflectors on the bridge -------------------------------
-# go's reflectors and driver run the encrypted session by default. The rust
-# driver has no session yet, so with --crossimpl every go piece runs
-# -temporary-plaintext (a session peer cannot talk to a plaintext one).
+# go's reflectors and driver run the encrypted session by default; under
+# TARGET_CHANNEL=plain every go piece dials -channel plain.
 "$PEER" -addr "$R1_ADDR" -signaling-node -open-access -storage memory "${PT[@]}" \
 	-ready-file "$WORK/r1.ready" >"$WORK/r1.log" 2>&1 &
 R1_PID=$!

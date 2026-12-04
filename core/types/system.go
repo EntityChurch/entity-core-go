@@ -232,10 +232,15 @@ type HandlerOperationSpec struct {
 // (multi-sig, root-only per M3). The two shapes are distinguished on the wire
 // by CBOR major type — see core/types/granter.go.
 type CapabilityTokenData struct {
-	Grants            []GrantEntry       `cbor:"grants"`
-	Granter           Granter            `cbor:"granter"`
-	Grantee           hash.Hash          `cbor:"grantee"`
-	Parent            *hash.Hash         `cbor:"parent,omitempty"`
+	Grants  []GrantEntry `cbor:"grants"`
+	Granter Granter      `cbor:"granter"`
+	Grantee hash.Hash    `cbor:"grantee"`
+	Parent  *hash.Hash   `cbor:"parent,omitempty"`
+	// MintedUnder is S-15 rule 3's link (core post-0.8.3.25 B C-10, ruled):
+	// on a grant minted at a caller's request, the caller's token that
+	// authorized it. Not a §5.5 chain link — that is Parent. A presented
+	// capability that carries it is refused 403 capability_denied.
+	MintedUnder       *hash.Hash         `cbor:"minted_under,omitempty"`
 	CreatedAt         uint64             `cbor:"created_at"`
 	ExpiresAt         *uint64            `cbor:"expires_at,omitempty"`
 	NotBefore         *uint64            `cbor:"not_before,omitempty"`
@@ -597,12 +602,13 @@ type CapabilityPolicyEntryData struct {
 	Grants      []GrantEntry `cbor:"grants"`
 	TTLMs       *uint64      `cbor:"ttl_ms,omitempty"`
 	Notes       string       `cbor:"notes,omitempty"`
-	// ExpiresAt and Parent are core post-0.8.3.25 rev 14 S-15 rules 2 and 3:
-	// set by `configure` at a caller's request from the caller's presented
-	// capability, and absent on an entry the peer writes itself. A mint under
-	// the entry treats it as absent once either fails.
-	ExpiresAt *uint64    `cbor:"expires_at,omitempty"`
-	Parent    *hash.Hash `cbor:"parent,omitempty"`
+	// ExpiresAt and MintedUnder are core post-0.8.3.25 rev 14 S-15 rules 2
+	// and 3 (the field named minted_under by B C-10): set by `configure` at a
+	// caller's request from the caller's presented capability, and absent on
+	// an entry the peer writes itself. A mint under the entry treats it as
+	// absent once either fails.
+	ExpiresAt   *uint64    `cbor:"expires_at,omitempty"`
+	MintedUnder *hash.Hash `cbor:"minted_under,omitempty"`
 }
 
 // ToEntity creates a system/capability/policy-entry entity.

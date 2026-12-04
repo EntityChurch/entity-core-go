@@ -37,13 +37,10 @@ ALT_FORMAT="${ALT_FORMAT:-sha384}"
 CATEGORY="${CATEGORY:-origination}"
 KEEP="${KEEP:-0}"
 
-# go runs the encrypted session by default; rust and py have not built it.
-# All three peers are PEER_TYPE, so only the validator changes mode: against
-# rust/python it runs -temporary-plaintext. The flag goes when they build it.
-PT_VALIDATE=()
-if [ "$PEER_TYPE" != "go" ]; then
-    PT_VALIDATE=(-temporary-plaintext)
-fi
+# Every peer runs the session; TARGET_CHANNEL=plain says PEER_TYPE was
+# started accepting plain, and the validator dials it (scripts/lib/channel.sh).
+# shellcheck source=lib/channel.sh
+. "$(dirname "$0")/lib/channel.sh"
 
 cleanup() {
     if [ "$KEEP" != "1" ]; then
@@ -81,7 +78,7 @@ echo
 # --- CONTROL: same home. Must pass, or nothing below is attributable. -----
 echo "--- CONTROL  sha256 -> sha256  (category=$CATEGORY)"
 set +e
-go run ./cmd/validate-peer -addr "$FLOOR_ADDR" -reference-peer "$CTRL_ADDR" "${PT_VALIDATE[@]}" -category "$CATEGORY" >/tmp/mh-control.txt 2>&1
+go run ./cmd/validate-peer -addr "$FLOOR_ADDR" -reference-peer "$CTRL_ADDR" "${CH_VALIDATE[@]}" -category "$CATEGORY" >/tmp/mh-control.txt 2>&1
 CONTROL_RC=$?
 set -e
 grep -E "^Summary:" /tmp/mh-control.txt || true
@@ -99,7 +96,7 @@ echo
 # --- EXPERIMENT: differing homes. -----------------------------------------
 echo "--- MIXED    sha256 -> $ALT_FORMAT  (category=$CATEGORY)"
 set +e
-go run ./cmd/validate-peer -addr "$FLOOR_ADDR" -reference-peer "$ALT_ADDR" "${PT_VALIDATE[@]}" -category "$CATEGORY" >/tmp/mh-mixed.txt 2>&1
+go run ./cmd/validate-peer -addr "$FLOOR_ADDR" -reference-peer "$ALT_ADDR" "${CH_VALIDATE[@]}" -category "$CATEGORY" >/tmp/mh-mixed.txt 2>&1
 MIXED_RC=$?
 set -e
 grep -E "^Summary:" /tmp/mh-mixed.txt || true

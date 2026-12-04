@@ -39,7 +39,7 @@ func TestFindProofRequiresExactlyOne(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hello fixture: %v", err)
 	}
-	if _, err := VerifySessionHello(entity.NewEnvelope(hello, map[hash.Hash]entity.Entity{pa.ContentHash: pa, pb.ContentHash: pb}), "", make([]byte, 32)); err == nil {
+	if _, err := VerifySessionHello(entity.NewEnvelope(hello, map[hash.Hash]entity.Entity{pa.ContentHash: pa, pb.ContentHash: pb}), "", "ecs", make([]byte, 32)); err == nil {
 		t.Fatal("the initiator accepted a first frame carrying two proofs (B C-5: the session ends)")
 	}
 }

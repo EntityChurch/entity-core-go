@@ -1,7 +1,7 @@
 // Command probe-files issues a single local/files operation against a peer for
 // diagnostics.
 //
-// Usage: probe-files [-temporary-plaintext] <addr> <operation> <tree-path> [content].
+// Usage: probe-files [-channel=ecs|plain] <addr> <operation> <tree-path> [content].
 package main
 
 import (
@@ -21,13 +21,16 @@ import (
 )
 
 func main() {
-	// Encrypted by default, like every go tool that dials a peer; a leading
-	// -temporary-plaintext dials plaintext (validate.TemporaryPlaintextUsage).
-	if len(os.Args) > 1 && os.Args[1] == "-temporary-plaintext" {
+	// ecs by default, like every go tool that dials a peer; a leading
+	// -channel=<name> names another binding (validate.ChannelUsage).
+	channel := "ecs"
+	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "-channel=") {
+		channel = strings.TrimPrefix(os.Args[1], "-channel=")
 		os.Args = append(os.Args[:1], os.Args[2:]...)
-		validate.UseSession(true)
-	} else {
-		validate.UseSession(false)
+	}
+	if err := validate.UseChannel(channel); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 	if len(os.Args) < 4 {
 		fmt.Fprintf(os.Stderr, "Usage: probe-files <addr> <operation> <tree-path> [content]\n")

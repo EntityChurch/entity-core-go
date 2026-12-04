@@ -119,7 +119,7 @@ _Moved verbatim from `AGENTS.md` during the 2026-09 memory split; content unchan
 
 ## Session mode doubles the gate, it does not fork the suite
 
-- **(Inverted 2026-10-13: the session is now the default, passes 1–5 run it, and PASS 6 is the same armed suite in `--temporary-plaintext`. The point below stands with the modes swapped.)** **PASS 6 runs the SAME armed suite with `--session` on, rather than a session-only subset (2026-10-07).** The validator adapts below the probes: every client, every client it opens and every peer it embeds run the session; an EXECUTE authored by another key travels on that key's own session (`sendAs`, keyed by `signEntity`'s record of the key); S-5's fields are stamped by `types.ExecuteDefaults`; a deliberately resent envelope is re-minted under a fresh request_id. Only the nonce handshake's probes are replaced (by `session_layer`). The payoff was immediate: pass 6 found the signaling punch dialing without naming its peer, the reentry echo answering without `request`, and the records-in-the-tree serving break — none of which a session-only category would have reached.
+- **(Inverted 2026-10-13, then replaced 2026-10-15: passes 1–5 run the session over `ecs`, and PASS 6 is the same armed suite over the `plain` binding — a second binding under the same layer A and S checks, which is what channel DRAFT 3 §5 says validates the seam. `--temporary-plaintext` is deleted. The point below stands.)** **PASS 6 runs the SAME armed suite with `--session` on, rather than a session-only subset (2026-10-07).** The validator adapts below the probes: every client, every client it opens and every peer it embeds run the session; an EXECUTE authored by another key travels on that key's own session (`sendAs`, keyed by `signEntity`'s record of the key); S-5's fields are stamped by `types.ExecuteDefaults`; a deliberately resent envelope is re-minted under a fresh request_id. Only the nonce handshake's probes are replaced (by `session_layer`). The payoff was immediate: pass 6 found the signaling punch dialing without naming its peer, the reentry echo answering without `request`, and the records-in-the-tree serving break — none of which a session-only category would have reached.
 
 ## A bound the gate's posture already satisfies is unmeasured — present a narrowed capability (2026-10-11)
 
@@ -175,3 +175,74 @@ proposal residue in general.
 
 - **Flipping go to encrypted-by-default at `entity-peer` and `validate-peer` left every other go tool plaintext.** The `probe-*` tools, `signaling-punch`, `signaling-meet`, `entity-sync` and `compare-types` built their own clients, so they could not reach a default go peer. One sweep had already worked around it by making the punch nodes plaintext, which is the default inverted. **Fix:** `validate.UseSession(plaintext)` is the one switch, and every tool that dials calls it after parsing its flags. A new tool that dials and does not call it is the same defect.
 - **`session_layer` returned `nil` when the session was off, which printed exactly like a clean category.** Once the session became core (B C-11), that was a control reporting clean while switched off. It now returns one SKIP row, `session_layer_measured`, which fails the run unless a pass allows it on purpose (PASS 6 does, and nothing else). **Any category gated on a run mode returns a row saying it was not measured, never nothing.**
+
+## A default flipped under a gate that never drives the path it changes (2026-10-15)
+
+- **`566da02` made the session the default with `validate-complete.sh` green, and go's own multi-peer suite went from
+  13 F to 22 F.** The gate runs no multi-peer category, so relay terminal hops, source routes and delegated
+  controllers, which are refused under the session by §4.2a, broke with nothing reporting them. Found by running
+  `validate-peer -peers a,b,c` encrypted and `-temporary-plaintext` side by side. **Before flipping a default, run every
+  suite the change can reach in both modes and diff the sets.** A green gate means only "green on what the gate
+  drives". **Owed:** a multi-peer pass in `validate-complete.sh` (go `ROUTING-2026-10-15-a-…` §6).
+- **A constant that stands for "not this one" breaks the day the set grows to include it** (2026-10-15).
+  `session_authenticate_other_channel_401` signed its proof under `"tls13"` as "a binding the session does not run
+  over", which was true while every run was `ecs`, then false on the first `tls13` run: a peer answering 200 to a
+  proof that correctly named its own channel scored as the peer's FAIL. The row now picks the other binding from the
+  run's own. **When a check needs "anything but X", derive it from X, never write the complement down.** Same
+  family as the proxy switch below: both encode a relation as a value.
+- **A binding value checked against its own stack proves only that the stack agrees with itself** (keystone F104).
+  `TestTLS13ExporterAgreesWithOpenSSL` compares go's exporter with OpenSSL's in both directions, and its mutation
+  (a one-byte context) is executed, not described. Without an `openssl` that has `X25519MLKEM768` it SKIPs with
+  "NOT A PASS" in the message.
+- **A harness switch keyed on a proxy goes wrong the day the proxy stops correlating.** `TYPE != go` stood for "has no
+  session" and kept forcing plaintext after rust and py built the session, so the gate measured them in a mode they
+  do not have (py: 35 total, FAIL). The switch became `TARGET_PLAINTEXT=1`, and is now `TARGET_CHANNEL=ecs|plain`
+  (`scripts/lib/channel.sh`), which states the property itself and exits 2 on any other value — and on any
+  `TARGET_PLAINTEXT` at all, so an old invocation is refused rather than silently run on `ecs`.
+- **An oracle that drives only the inbound half hides a peer's outbound omission** (rust `-15-a` §3). rust never
+  emitted `audience` and never refused its absence either, so rust↔rust passed, and every rust→go dispatch was
+  refused. go's checks showed it only as an unattributable delivery failure. **Owed:** an emit-side `audience` row.
+- **A check that one try can pass by luck is a coin toss, not a check.** `session_authenticate_two_proofs_401` passed a
+  peer that picked a proof by `HashMap` order about half the time. It now drives both ECF orders, twice each.
+
+## A probe that draws its own input must not fail on its own draw (2026-10-15)
+
+`session_authenticate_two_proofs_401` (added `e903b6e`) needs a second key whose proof hash sorts on
+a chosen side of ours, and tried 64 random keys before failing. When our own hash sits near an end
+of the range, all 64 can miss: about 1 attempt in 65, four attempts a run, so roughly one run in
+sixteen went red against a conformant peer. It surfaced on the first run after the `core/session`
+split and nearly got blamed on it; 8 + 10 further runs, and three at the parent, put it on the
+probe. **A rejection-sampled setup with a fixed cap is a probabilistic FAIL.** When the probe's own
+draw is what failed, redraw the whole attempt (a fresh session and key), never report it as the
+peer's answer, and keep the redraw keyed to the build error alone so a peer's real refusal cannot
+trigger it.
+
+## A check that leaves state behind fails the next run, and reads like a peer defect (2026-10-15)
+
+`route6`/`route7` published a `*` default route on B and never removed it. A `*` route matches
+every destination, so on any cohort that was not fresh the next run's `route2`, `route5` and
+`relay_source_route`'s `srcr6` answered 200 (or 500 on the onward store) where they want
+`502 no_route`. They were the session differential's three *"not traced"* failures, and they came
+and went with cohort reuse. **Proof it was state:** fresh cohort 0 F, same peers again 3 F. Fixed:
+`route.go` removes every route it publishes. **Any check that writes shared state the peer
+consults for other checks (routes, policy, grants) removes it, or the category runs on a
+cohort no one reuses.** PASS 7 starts fresh peers every run for this reason.
+
+## A ruling that moves where something lives breaks the fixtures before it breaks a peer (2026-10-15)
+
+S-10 put a signature at its signer's slot. The validator's relay and grant fixtures kept
+publishing foreign signatures at the receiving peer's own `system/signature/{hex}`, so 13
+multi-peer checks died at setup with 403, in both modes, against a conformant peer, and the cause
+looked like "signature publishing is broken". Worse, go's own remote inbox-relay resolver read at
+the registry's own slot, so the one thing that could have shown the defect (`odr2`) was blocked
+behind the broken fixture. **When a ruling moves a home, grep the validator AND the product for the
+old home in the same change** (`LocalSignaturePath` was the tell). Helper: `signature_slot.go`.
+
+## Measure a gate run from a commit, never from a tree you are editing (2026-10-15)
+
+`validate-complete.sh` uses `go run` per pass, and `peer-manager` builds each go peer at start: a
+gate running while you edit measures a mix of trees. Two runs were muddied that way. Run it from a
+worktree at the commit (`git worktree add --detach <dir> <sha>`). Under `/tmp` the sibling repos
+are absent, so PASS 0/0b report NOT RUN (correctly). And `peer-manager` built every go peer into
+ONE shared `~/.entity/bin/entity-peer` until `9698086`: a start in any tree replaced the binary
+the next start, in any other tree or session, would exec. It is per-tree now.

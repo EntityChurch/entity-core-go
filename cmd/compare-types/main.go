@@ -9,6 +9,7 @@ import (
 	"os"
 	"reflect"
 	"sort"
+	"strings"
 
 	"go.entitychurch.org/entity-core-go/cmd/internal/validate"
 	"go.entitychurch.org/entity-core-go/core/ecf"
@@ -16,16 +17,19 @@ import (
 )
 
 func main() {
-	// Encrypted by default, like every go tool that dials a peer; a leading
-	// -temporary-plaintext dials plaintext (validate.TemporaryPlaintextUsage).
-	if len(os.Args) > 1 && os.Args[1] == "-temporary-plaintext" {
+	// ecs by default, like every go tool that dials a peer; a leading
+	// -channel=<name> names another binding (validate.ChannelUsage).
+	channel := "ecs"
+	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "-channel=") {
+		channel = strings.TrimPrefix(os.Args[1], "-channel=")
 		os.Args = append(os.Args[:1], os.Args[2:]...)
-		validate.UseSession(true)
-	} else {
-		validate.UseSession(false)
+	}
+	if err := validate.UseChannel(channel); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "usage: compare-types [-temporary-plaintext] <peer1-addr> <peer2-addr>\n")
+		fmt.Fprintf(os.Stderr, "usage: compare-types [-channel=ecs|plain] <peer1-addr> <peer2-addr>\n")
 		os.Exit(1)
 	}
 	peer1Addr := os.Args[1]

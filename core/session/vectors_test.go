@@ -110,8 +110,8 @@ func genVectors(t testing.TB) vectorSet {
 	_, ie2, re2 := vectorInputs()
 	retry, _, _ := runHandshake(t, offer, 1, ie2, re2)
 
-	snd := map[string]*Sender{"i2r": NewSender(is.Send), "r2i": NewSender(rs.Send)}
-	rcv := map[string]*Receiver{"i2r": NewReceiver(rs.Recv), "r2i": NewReceiver(is.Recv)}
+	snd := map[string]*Sender{"i2r": NewSender(is.Channel().Send), "r2i": NewSender(rs.Channel().Send)}
+	rcv := map[string]*Receiver{"i2r": NewReceiver(rs.Channel().Recv), "r2i": NewReceiver(is.Channel().Recv)}
 	var tr []vecTransport
 	emit := func(dir string, typ byte, body []byte) {
 		ts, err := snd[dir].Seal(typ, body)

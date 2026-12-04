@@ -422,6 +422,9 @@ func RegisterCoreTypes(r *TypeRegistry) {
 	r.ReflectType("system/handler/manifest", reflect.TypeOf(HandlerManifestData{}))
 	r.ReflectType("system/protocol/resource-target", reflect.TypeOf(ResourceTarget{}))
 	r.ReflectType("system/protocol/execute", reflect.TypeOf(ExecuteData{}))
+	// §4.2a's field table types audience system/peer-id (0.8.3.26); a bare
+	// string reflected primitive/string? and diverged on the type hash.
+	r.OverrideField("system/protocol/execute", "audience", FieldSpec{TypeRef: "system/peer-id", Optional: true})
 	r.ReflectType("system/handler/register-request", reflect.TypeOf(RegisterRequestData{}))
 	r.ReflectType("system/handler/register-result", reflect.TypeOf(RegisterResultData{}))
 

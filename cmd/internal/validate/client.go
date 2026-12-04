@@ -178,7 +178,7 @@ func (c *PeerClient) Connect(ctx context.Context) error {
 	}
 	if SessionMode {
 		_ = t.conn.SetDeadline(time.Now().Add(10 * time.Second))
-		sc, err := session.Client(t.conn)
+		sc, err := sessionClient(t.conn)
 		if err != nil {
 			return fmt.Errorf("session handshake: %w", err)
 		}

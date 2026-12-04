@@ -103,8 +103,11 @@ fi
 
 BIN="$_PUNCH_BIN"
 PUNCH="$BIN/signaling-punch"
-PT=()
-if [ -n "$CROSSIMPL" ] || [ -n "$RUST_REFLECTOR" ]; then PT=(-temporary-plaintext); fi
+# Every piece runs the session; TARGET_CHANNEL names its binding, ecs unless
+# plain (scripts/lib/channel.sh).
+# shellcheck source=lib/channel.sh
+. "$(dirname "$0")/lib/channel.sh"
+PT=("${CH_VALIDATE[@]}")
 PEER="$BIN/entity-peer"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/punch-nat-run.XXXXXX")"
 NODE_PID=""
@@ -164,9 +167,8 @@ make_peer peerA 10.0.0.1 10.1.0.2
 make_peer peerB 10.0.0.2 10.2.0.2
 
 # ---- stage 3: the node (lobby + reflector) on the bridge --------------------
-# go's node and driver run the encrypted session by default. A rust driver or
-# rust reflector has no session yet, so in those modes every go piece runs
-# -temporary-plaintext (a session peer cannot talk to a plaintext one).
+# go's node and driver run the encrypted session by default; under
+# TARGET_CHANNEL=plain every go piece dials -channel plain.
 "$PEER" -addr 10.0.0.254:$NODE_PORT -signaling-node -open-access -storage memory "${PT[@]}" \
 	-ready-file "$WORK/node.ready" >"$WORK/node.log" 2>&1 &
 NODE_PID=$!

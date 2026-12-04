@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -55,6 +58,7 @@ func runLiveness(ctx context.Context, client *PeerClient, keepaliveEnvelopeMs in
 
 	r.Declare("liveness_dialback_establish", "EXTENSION-NETWORK §6.2 + §10 dial-out (harness setup; reverse-direction connected write)")
 	r.Declare("liveness_connected_on_establish", "Amendment 12 §A3 rung 1 / ENTITY-CORE-PROTOCOL §3.13")
+	r.Declare("liveness_delivery_names_its_audience", "V7 §4.2a/§6.5, core post-0.8.3.25 S-5 — EMIT side: every authored EXECUTE the target sends the counterpart (its subscription delivery) names the counterpart as audience")
 	r.Declare("liveness_no_cadence_write", "EXTENSION-NETWORK §5.4.1 [MUST] — status is transition-written; a healthy keepalive tick writes nothing")
 	r.Declare("liveness_suspect_on_transport_error", "Amendment 12 §A1 — direct-dispatch demotion seam")
 	r.Declare("liveness_disconnected_on_keepalive_miss", "EXTENSION-NETWORK §5.4 / Amendment 12 rung 2 + §A4 last_seen snapshot")
@@ -120,6 +124,33 @@ func runLiveness(ctx context.Context, client *PeerClient, keepaliveEnvelopeMs in
 			time.Sleep(100 * time.Millisecond)
 		}
 		return FailCheck("target never dialed the counterpart (no inbound establish observed within 15s) — subscription-delivery dial-out did not happen; check the target's outbound TCP dispatch")
+	})
+
+	// The emit side of S-5. Every other audience row drives the target as a
+	// RECEIVER; nothing else observes a request the target authors. A target
+	// that omits audience is refused at the counterpart's address gate (400),
+	// and multi-peer checks then read it only as "no delivery".
+	r.Run("liveness_delivery_names_its_audience", func() CheckOutcome {
+		if out, ok := r.Require("liveness_dialback_establish"); !ok {
+			return out
+		}
+		var seen []authoredSeen
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if seen = counterpart.authoredSeen(); len(seen) > 0 {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if len(seen) == 0 {
+			return FailCheck("the counterpart received no authored EXECUTE from the target within 10s of establish: the delivery this row observes never arrived, so the emit side is unmeasured")
+		}
+		for _, a := range seen {
+			if a.audience != counterpart.peerID {
+				return FailCheck(fmt.Sprintf("the target's %s to %s carried audience %q, want the counterpart %s: a signed request names its receiver (S-5), and the receiver refuses it 400 invalid_request", a.operation, a.uri, a.audience, counterpart.peerID))
+			}
+		}
+		return PassCheck(fmt.Sprintf("%d authored EXECUTE(s) from the target, each naming the counterpart as audience", len(seen)))
 	})
 
 	r.Run("liveness_connected_on_establish", func() CheckOutcome {
@@ -358,6 +389,37 @@ type livenessCounterpart struct {
 	addr   string
 	peerID string // Base58
 	hexID  string // lowercase hex identity hash (66-char, format byte included)
+
+	mu       sync.Mutex
+	authored []authoredSeen // every authored EXECUTE received, by the wire hook
+}
+
+// authoredSeen is one authored EXECUTE the counterpart received.
+type authoredSeen struct{ operation, uri, audience string }
+
+func (lc *livenessCounterpart) authoredSeen() []authoredSeen {
+	lc.mu.Lock()
+	defer lc.mu.Unlock()
+	return append([]authoredSeen(nil), lc.authored...)
+}
+
+// noteInbound records an inbound authored EXECUTE. The wire hook sees the
+// frame before dispatch, so a request the address gate refuses is recorded.
+func (lc *livenessCounterpart) noteInbound(evt peer.WireEvent) {
+	if evt.Direction != peer.WireInbound || evt.RootType != types.TypeExecute {
+		return
+	}
+	var env entity.Envelope
+	if ecf.Decode(evt.FrameBytes, &env) != nil {
+		return
+	}
+	var ed types.ExecuteData
+	if ecf.Decode(env.Root.Data, &ed) != nil || ed.Author.IsZero() {
+		return
+	}
+	lc.mu.Lock()
+	lc.authored = append(lc.authored, authoredSeen{ed.Operation, ed.URI, ed.Audience})
+	lc.mu.Unlock()
 }
 
 func startLivenessCounterpart() (*livenessCounterpart, error) {
@@ -365,10 +427,12 @@ func startLivenessCounterpart() (*livenessCounterpart, error) {
 	if err != nil {
 		return nil, fmt.Errorf("generate counterpart keypair: %w", err)
 	}
+	lc := &livenessCounterpart{}
 	p, err := peer.New(
 		peer.WithIdentity(kp),
 		peer.WithListenAddr("127.0.0.1:0"),
 		peer.WithConnectionGrants(peer.OpenAccessGrants()),
+		peer.WithWireHook("liveness-authored", lc.noteInbound),
 		// A real inbox so the target's subscription deliveries land 200 —
 		// the establish/dispatch path stays indistinguishable from a
 		// production peer's.
@@ -394,13 +458,9 @@ func startLivenessCounterpart() (*livenessCounterpart, error) {
 		p.Close()
 		return nil, fmt.Errorf("derive counterpart identity hash: %w", err)
 	}
-	return &livenessCounterpart{
-		peer:   p,
-		cancel: cancel,
-		addr:   p.Addr().String(),
-		peerID: string(p.PeerID()),
-		hexID:  types.PeerIdentityHashHex(h),
-	}, nil
+	lc.peer, lc.cancel = p, cancel
+	lc.addr, lc.peerID, lc.hexID = p.Addr().String(), string(p.PeerID()), types.PeerIdentityHashHex(h)
+	return lc, nil
 }
 
 // kill tears the counterpart down abruptly: listener and every live

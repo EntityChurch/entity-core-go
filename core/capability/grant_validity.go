@@ -163,12 +163,13 @@ func VerifyHandlerGrant(
 	}
 
 	// (6a) S-15 rule 3 (core post-0.8.3.25 rev 14): a grant minted at a
-	// caller's request records the caller's token as `parent`; the grant is
-	// honoured only while that link is valid and unrevoked. Checked before
-	// the grant's own interval — the two share an expires_at, and the parent
-	// is the cause (K-38). Not a §5.5 link: no linkage across it.
-	if tok.Parent != nil {
-		if err := CheckParentLink(*tok.Parent, cs, li); err != nil {
+	// caller's request records the caller's token as `minted_under` (B
+	// C-10); the grant is honoured only while that link is valid and
+	// unrevoked. Checked before the grant's own interval — the two share an
+	// expires_at, and the link is the cause (K-38). Not a §5.5 link: no
+	// linkage across it.
+	if tok.MintedUnder != nil {
+		if err := CheckParentLink(*tok.MintedUnder, cs, li); err != nil {
 			return err
 		}
 	}

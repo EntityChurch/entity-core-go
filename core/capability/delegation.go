@@ -169,6 +169,17 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 			return fmt.Errorf("%w: %w", ecerrors.ErrCapabilityDenied, err)
 		}
 
+		// Core post-0.8.3.25 B C-10 (ruled): a presented capability that
+		// carries minted_under is refused. minted_under marks a grant minted
+		// at a caller's request — the handler's own dispatch authority, its
+		// grantee this peer — which is never presented. Without the refusal
+		// such a grant, signed by its peer, verifies as a root token and its
+		// registering token is never consulted. Every link: a stored grant
+		// reached as an ancestor is presented as much as the leaf.
+		if capData.MintedUnder != nil {
+			return fmt.Errorf("%w: capability %s carries minted_under: a grant minted at a caller's request is never presented (B C-10)", ecerrors.ErrCapabilityDenied, current.ContentHash)
+		}
+
 		// Core rev 3 S-13: a delegation caveat the verifier does not
 		// implement denies — MUST-ignore is the rule for extensibility and
 		// the wrong one for restriction, where skipping is widening.

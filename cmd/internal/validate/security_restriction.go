@@ -116,6 +116,12 @@ func probeUnknownCaveatDenied(client *PeerClient) CheckOutcome {
 // caveat field no specification defines, written into the raw map (typed
 // encoding cannot carry it). Signed by us like every self-chain link.
 func mintCaveatLink(client *PeerClient, caveats *types.DelegationCaveats, extra string) (selfChain, error) {
+	return mintSelfLink(client, caveats, extra, nil)
+}
+
+// mintSelfLink is mintCaveatLink plus top-level fields written into the raw
+// token map, for a field the typed encoding does not carry.
+func mintSelfLink(client *PeerClient, caveats *types.DelegationCaveats, extra string, top map[string]any) (selfChain, error) {
 	kp := client.Keypair()
 	identity := client.IdentityEntity()
 	now := uint64(time.Now().UnixMilli())
@@ -134,17 +140,22 @@ func mintCaveatLink(client *PeerClient, caveats *types.DelegationCaveats, extra 
 	if err != nil {
 		return selfChain{}, err
 	}
-	if extra != "" {
+	if extra != "" || len(top) > 0 {
 		var m map[string]any
 		if err := cbor.Unmarshal(raw, &m); err != nil {
 			return selfChain{}, err
 		}
-		cav, _ := m["delegation_caveats"].(map[any]any)
-		if cav == nil {
-			cav = map[any]any{}
+		if extra != "" {
+			cav, _ := m["delegation_caveats"].(map[any]any)
+			if cav == nil {
+				cav = map[any]any{}
+			}
+			cav[extra] = uint64(1)
+			m["delegation_caveats"] = cav
 		}
-		cav[extra] = uint64(1)
-		m["delegation_caveats"] = cav
+		for k, v := range top {
+			m[k] = v
+		}
 		if raw, err = ecf.Encode(m); err != nil {
 			return selfChain{}, err
 		}
@@ -161,4 +172,50 @@ func mintCaveatLink(client *PeerClient, caveats *types.DelegationCaveats, extra 
 		links:    []hash.Hash{link.ContentHash},
 		included: map[hash.Hash]entity.Entity{link.ContentHash: link, sig.ContentHash: sig},
 	}, nil
+}
+
+// c10Ref cites C-10 as ruled.
+const c10Ref = "V7 §5.2 step 3 / §5.2a as amended by core post-0.8.3.25 B C-10 (DRAFT 3, ruled): a presented capability that carries minted_under → 403 capability_denied"
+
+// probeMintedUnderPresentedDenied is C-10's refusal row. S-15's link from a
+// grant minted at a caller's request to the token that authorized it is
+// `minted_under`, never §5.5's `parent`; such a grant is the handler's own
+// dispatch authority and is never presented. A presented capability that
+// carries the field is refused 403 capability_denied, so a stored grant
+// cannot verify as a root token once the walker no longer reads its link as
+// a chain link. The field is written into the raw map, so the row needs no
+// typed support for it. Control: the same link without the field is admitted.
+func probeMintedUnderPresentedDenied(client *PeerClient) CheckOutcome {
+	const name = "presented_capability_minted_under_403"
+	ctl, err := mintSelfLink(client, nil, "", nil)
+	if err != nil {
+		return FailCheck("mint control: " + err.Error())
+	}
+	ctlEnv, err := executeWithSelfChain(client, ctl, serverTreeURI(client), "get", admitResource())
+	if err != nil {
+		return FailCheck("build control: " + err.Error())
+	}
+	if c := admitOutcome(client, ctlEnv, "C-10 positive control: the same link with no minted_under"); c.Severity != Pass {
+		return FailCheck("positive control failed, so the arm cannot discriminate: " + c.Message)
+	}
+	bad, err := mintSelfLink(client, nil, "", map[string]any{"minted_under": client.CapEntity().ContentHash})
+	if err != nil {
+		return FailCheck("mint: " + err.Error())
+	}
+	env, err := executeWithSelfChain(client, bad, serverTreeURI(client), "get", admitResource())
+	if err != nil {
+		return FailCheck("build: " + err.Error())
+	}
+	respEnv, _, err := client.SendRawEnvelope(env)
+	if err != nil {
+		return FailCheck("no answer: " + err.Error())
+	}
+	st, code, _, err := extractStatusAndCode(respEnv)
+	if err != nil {
+		return FailCheck("decode the answer: " + err.Error())
+	}
+	if st != 403 || code != "capability_denied" {
+		return FailCheck(fmt.Sprintf("a presented capability carrying minted_under answered %d/%q, want 403/\"capability_denied\" (%s)", st, code, c10Ref))
+	}
+	return PassCheck(fmt.Sprintf("%s: 403/\"capability_denied\"; the same link without it admitted", name))
 }

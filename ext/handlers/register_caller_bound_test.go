@@ -101,8 +101,11 @@ func TestRegisterIsBoundedByTheCaller(t *testing.T) {
 	if td.ExpiresAt == nil || *td.ExpiresAt != exp {
 		t.Fatalf("the grant's expires_at is %v, want the token's %d (rule 2)", td.ExpiresAt, exp)
 	}
-	if td.Parent == nil || *td.Parent != callerCap.ContentHash {
-		t.Fatalf("the grant's parent is %v, want the registrant's token (rule 3)", td.Parent)
+	if td.MintedUnder == nil || *td.MintedUnder != callerCap.ContentHash {
+		t.Fatalf("the grant's minted_under is %v, want the registrant's token (rule 3, B C-10)", td.MintedUnder)
+	}
+	if td.Parent != nil {
+		t.Fatalf("the grant carries parent %v: parent is §5.5's chain link only, S-15's is minted_under (B C-10)", *td.Parent)
 	}
 	verify := func() error {
 		return corecap.VerifyHandlerGrant(grantEnt, types.LocalSignaturePath(grantEnt.ContentHash), identity.ContentHash, cs, li)
@@ -127,8 +130,8 @@ func TestRegisterIsBoundedByTheCaller(t *testing.T) {
 	if resp, _ := register("app/s15-own", wide, false); resp.Status != 200 {
 		t.Fatalf("the peer's own registration is not bounded by a caller: %d", resp.Status)
 	}
-	if _, own := grantTokenFor(t, cs, li, "app/s15-own"); own.Parent != nil || own.ExpiresAt != nil {
-		t.Fatalf("the peer's own registration carries parent %v / expires_at %v; want neither", own.Parent, own.ExpiresAt)
+	if _, own := grantTokenFor(t, cs, li, "app/s15-own"); own.MintedUnder != nil || own.Parent != nil || own.ExpiresAt != nil {
+		t.Fatalf("the peer's own registration carries minted_under %v / parent %v / expires_at %v; want none", own.MintedUnder, own.Parent, own.ExpiresAt)
 	}
 }
 

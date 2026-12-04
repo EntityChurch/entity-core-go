@@ -131,7 +131,7 @@ func (p *Peer) acceptSession(raw net.Conn) *Connection {
 	}
 	_ = raw.SetDeadline(time.Now().Add(sessionHandshakeDeadline))
 	counted := &preAuthConn{Conn: raw}
-	sc, err := session.Server(counted)
+	sc, err := session.Accept(counted, session.Accepting{Plain: p.acceptPlain, TLS13: p.acceptTLS13})
 	if err != nil {
 		p.unestablished.Add(-1)
 		p.debugf("session: handshake from %s failed: %v", raw.RemoteAddr(), err)
@@ -139,11 +139,11 @@ func (p *Peer) acceptSession(raw net.Conn) *Connection {
 	}
 	c := newConnection(p, sc)
 	b := sc.Binding()
-	c.connState.SessionBinding = b[:]
+	c.connState.SessionBinding, c.connState.SessionChannel, c.connState.SessionSuite = b[:], sc.Channel(), sc.Suite()
 	c.sessionPending = true
 	c.preAuth = counted
 	c.scheduleReplacement()
-	hello, err := p.connectHandler.SessionHelloEnvelope(b[:])
+	hello, err := p.connectHandler.SessionHelloEnvelope(sc.Channel(), b[:])
 	if err == nil {
 		err = c.SendEnvelope(hello)
 	}
@@ -156,20 +156,39 @@ func (p *Peer) acceptSession(raw net.Conn) *Connection {
 	return c
 }
 
-// newOutbound wraps a dialed transport as a Connection: in session mode it
-// runs the initiator's handshake first, bounded by the handshake deadline.
+// newOutbound wraps a dialed transport as a Connection over ecs, the floor.
 func (p *Peer) newOutbound(raw net.Conn) (*Connection, error) {
+	return p.newOutboundOn(raw, session.ChannelECS)
+}
+
+// newOutboundOn wraps a dialed transport as a Connection: in session mode it
+// runs the named binding's initiator first, bounded by the handshake
+// deadline. A failed dial is never redialed over another binding (§4.4 rule
+// 2): the error is the caller's.
+func (p *Peer) newOutboundOn(raw net.Conn, channel string) (*Connection, error) {
 	if !p.session {
 		return newConnection(p, raw), nil
 	}
 	_ = raw.SetDeadline(time.Now().Add(sessionHandshakeDeadline))
-	sc, err := session.Client(raw)
+	var sc *session.Conn
+	var err error
+	switch channel {
+	case session.ChannelECS:
+		sc, err = session.Client(raw)
+	case session.ChannelPlain:
+		sc, err = session.PlainClient(raw)
+	case session.ChannelTLS13:
+		sc, err = session.TLS13Client(raw)
+	default:
+		raw.Close()
+		return nil, fmt.Errorf("session: channel %q is not a binding this peer dials", channel)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("session handshake: %w", err)
 	}
 	c := newConnection(p, sc)
 	b := sc.Binding()
-	c.connState.SessionBinding = b[:]
+	c.connState.SessionBinding, c.connState.SessionChannel, c.connState.SessionSuite = b[:], sc.Channel(), sc.Suite()
 	c.scheduleReplacement()
 	return c, nil
 }
@@ -232,7 +251,7 @@ func (c *Connection) sessionConnect(kp crypto.Keypair, addr net.Addr) (crypto.Pe
 	if err := c.validateRecv("session_hello", first); err != nil {
 		return "", entity.Envelope{}, fmt.Errorf("session hello: %w", err)
 	}
-	sh, err := protocol.VerifySessionHello(first, c.expectPeer, c.connState.SessionBinding)
+	sh, err := protocol.VerifySessionHello(first, c.expectPeer, c.connState.SessionChannel, c.connState.SessionBinding)
 	if err != nil {
 		return "", entity.Envelope{}, err
 	}
@@ -255,7 +274,7 @@ func (c *Connection) sessionConnect(kp crypto.Keypair, addr net.Addr) (crypto.Pe
 		_, _ = st.Put(sh.Identity)
 	}
 	grant, grantInc := c.sessionGrantFor(sh)
-	auth, err := protocol.CreateSessionAuthenticate(kp, sh.PeerID, c.connState.SessionBinding,
+	auth, err := protocol.CreateSessionAuthenticate(kp, sh.PeerID, c.connState.SessionChannel, c.connState.SessionBinding,
 		protocol.DefaultAdvertisedHashFormats(), protocol.DefaultAdvertisedKeyTypes(), grant, grantInc)
 	if err != nil {
 		return "", entity.Envelope{}, fmt.Errorf("create authenticate: %w", err)

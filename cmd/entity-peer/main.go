@@ -73,7 +73,8 @@ func main() {
 	name := flag.String("name", "", "peer name from ~/.entity/peers/{name}/ (persistent identity + grants)")
 	addr := flag.String("addr", "", "TCP listen address (overrides config.toml)")
 	debug := flag.Bool("debug", false, "enable debug protocol logging")
-	temporaryPlaintext := flag.Bool("temporary-plaintext", false, "TEMPORARY, removed once entity-core-rust and entity-core-py run the session: run plaintext §1.6 frames and the pre-session hello/authenticate exchange instead of the encrypted session. The spec has no plaintext mode (0.8.3.26); this exists only so go can still talk to, and validate, peers that have not built the session. Encrypted is the default.")
+	acceptTLS13 := flag.Bool("accept-tls13", true, "answer a tls13 ClientHello on this peer's listeners (channel DRAFT 3 §4.2: TLS 1.3, X25519MLKEM768 only, ALPN entity-core/1, binding value = the RFC 9266 exporter). A secure binding, served beside ecs by default; false closes a ClientHello with no byte. A dial speaks tls13 only to an address that names it (tls13://host:port).")
+	acceptPlain := flag.Bool("accept-plain", false, "answer a plain open on this peer's listeners (channel DRAFT 3 §4.4): the session with NO confidentiality — paths, operations and identities cross in the clear; identity, declarations, authority and requests stay signed. Off, a plain open is closed with no byte. ecs, the floor, is always served. A dial speaks plain only to an address that names it (plain://host:port).")
 	openAccess := flag.Bool("open-access", false, "[DEPRECATED in v7.74; removed in v7.75] grant full access to connecting peers (degenerate seed policy default → *). Migrate to --seed-policy / WithSeedPolicy.")
 	seedPolicyFile := flag.String("seed-policy-file", "", "path to a seed-policy JSON file in the KEYSTONE CANONICAL format ({\"version\":1,\"entries\":[{\"grantee\":\"<self|default|hex|base58>\",\"grants\":[<§3.6 grant>...]}]}) — protocol-generator/shared/seed-policy/seed-policy.schema.json, per V7 v7.74 §6.9a; the v7.75 replacement for --open-access. Seeds system/capability/policy/{grantee} entries at L0. A per-identity hex grantee grants ONLY that peer, so unknown peers stay gated by the initial-grant policy — the posture a recognize-on-attest gating check needs. `self` entries are ignored (the peer-owner cap is materialized from --name).")
 	readyFile := flag.String("ready-file", "", "write JSON {addr, peer_id} to this file when ready")
@@ -218,11 +219,13 @@ func main() {
 	if debugLog != nil {
 		opts = append(opts, peer.WithDebugLog(debugLog))
 	}
-	// Encrypted by default (operator, 2026-10-13): every TCP and WebSocket
-	// connection runs the session. Plaintext only behind the temporary flag.
-	opts = append(opts, peer.WithSession(!*temporaryPlaintext))
-	if *temporaryPlaintext {
-		log.Printf("WARNING: --temporary-plaintext: this peer runs WITHOUT the encrypted session, a mode the spec does not have; it can talk only to peers that have not built the session")
+	// Every TCP and WebSocket connection runs the session (operator,
+	// 2026-10-13). Its binding is ecs unless the dial's address names
+	// another; a listener serves ecs and tls13, and plain only when its
+	// operator enabled it (§4.4).
+	opts = append(opts, peer.WithSession(true), peer.WithAcceptPlain(*acceptPlain), peer.WithAcceptTLS13(*acceptTLS13))
+	if *acceptPlain {
+		log.Printf("WARNING: --accept-plain: this peer also answers plain, the session with no confidentiality (channel DRAFT 3 §4.4)")
 	}
 	if *openAccess {
 		opts = append(opts, peer.WithConnectionGrants(peer.OpenAccessGrants()))

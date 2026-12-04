@@ -26,13 +26,37 @@ import (
 // a list — every declaration crosses inside the session, under keys only the
 // two proven peers hold. There is no nonce: h is unique per session.
 
+// proofChannelHolds is K-1's check on a session proof's channel: a proof that
+// names a binding is refused unless it is the one the session runs over. A
+// proof that names none is accepted while rust and py have not built K-1
+// (py CH-PY-1, carry the mismatch row before enforcing absence); the proposal
+// makes absence a failed proof too, and that half is owed at the cohort's
+// cut.
+func proofChannelHolds(pd types.SessionProofData, channel string) bool {
+	return pd.Channel == "" || pd.Channel == channel
+}
+
+// proofDeclarationsHold is K-2's check: a proof that names declarations must
+// name the declaration entity it arrived with, hashed as the proof's own hash
+// is (§4.5a, the floor) from its type and data — never the carried
+// content_hash. Absence is tolerated as for channel.
+func proofDeclarationsHold(pd types.SessionProofData, declared entity.Entity) bool {
+	if pd.Declarations == nil {
+		return true
+	}
+	h, err := entity.NewEntityFormat(hash.AlgorithmSHA256, declared.Type, declared.Data)
+	return err == nil && h.ContentHash == *pd.Declarations
+}
+
 // ErrSessionHello is an initiator's refusal of the responder's first frame.
 // Any failure ends the session with no frame (§4.7).
 var ErrSessionHello = errors.New("session hello refused")
 
-// sessionProof builds kp's proof for role over binding, and its signature.
-func sessionProof(kp crypto.Keypair, identity entity.Entity, role string, binding []byte) (entity.Entity, entity.Entity, error) {
-	proof, err := types.SessionProofData{Role: role, PeerID: string(kp.PeerID()), Binding: binding}.ToEntity()
+// sessionProof builds kp's proof for role over the binding value of the
+// channel binding named channel (K-1), covering the declaration entity it is
+// sent with (K-2), and its signature.
+func sessionProof(kp crypto.Keypair, identity entity.Entity, role, channel string, declarations hash.Hash, binding []byte) (entity.Entity, entity.Entity, error) {
+	proof, err := types.SessionProofData{Role: role, PeerID: string(kp.PeerID()), Channel: channel, Declarations: &declarations, Binding: binding}.ToEntity()
 	if err != nil {
 		return entity.Entity{}, entity.Entity{}, err
 	}
@@ -51,7 +75,7 @@ func sessionProof(kp crypto.Keypair, identity entity.Entity, role string, bindin
 // SessionHelloEnvelope is the responder's first frame on a session: its
 // hello as the root, and in `included` its system/peer, its session-proof
 // (role "responder") and the signature over it. Not an EXECUTE; no response.
-func (h *ConnectHandler) SessionHelloEnvelope(binding []byte) (entity.Envelope, error) {
+func (h *ConnectHandler) SessionHelloEnvelope(channel string, binding []byte) (entity.Envelope, error) {
 	skew := capability.Skew()
 	hello, err := types.SessionHelloData{
 		PeerID:      string(h.localPeerID),
@@ -64,7 +88,7 @@ func (h *ConnectHandler) SessionHelloEnvelope(binding []byte) (entity.Envelope, 
 	if err != nil {
 		return entity.Envelope{}, err
 	}
-	proof, sig, err := sessionProof(h.localKeypair, h.localIdentity, types.SessionRoleResponder, binding)
+	proof, sig, err := sessionProof(h.localKeypair, h.localIdentity, types.SessionRoleResponder, channel, hello.ContentHash, binding)
 	if err != nil {
 		return entity.Envelope{}, err
 	}
@@ -127,7 +151,7 @@ func proofSignedBy(included map[hash.Hash]entity.Entity, proof hash.Hash, signer
 // its key_type is one this peer verifies; the proof's role is "responder" and
 // its binding is our h; the signature's signer is that system/peer and it
 // verifies; and the hello's peer_id equals the proof's and is canonical.
-func VerifySessionHello(env entity.Envelope, dialed crypto.PeerID, binding []byte) (SessionHello, error) {
+func VerifySessionHello(env entity.Envelope, dialed crypto.PeerID, channel string, binding []byte) (SessionHello, error) {
 	fail := func(f string, a ...any) (SessionHello, error) {
 		return SessionHello{}, fmt.Errorf("%w: "+f, append([]any{ErrSessionHello}, a...)...)
 	}
@@ -174,6 +198,12 @@ func VerifySessionHello(env entity.Envelope, dialed crypto.PeerID, binding []byt
 	if pd.Role != types.SessionRoleResponder || !bytes.Equal(pd.Binding, binding) {
 		return fail("the proof's role is %q or its binding is not this session's h", pd.Role)
 	}
+	if !proofChannelHolds(pd, channel) {
+		return fail("the proof names channel %q, and this session runs over %q (K-1)", pd.Channel, channel)
+	}
+	if !proofDeclarationsHold(pd, env.Root) {
+		return fail("the proof's declarations are not the hello it arrived with (K-2)")
+	}
 	if !proofSignedBy(env.Included, proof.ContentHash, peerEnt.ContentHash, kt, peerData.PublicKey) {
 		return fail("no signature by the responder's system/peer over its proof verifies")
 	}
@@ -207,7 +237,7 @@ func NewRequestID() string {
 // declarations and whose included carries its session-proof (role
 // "initiator") and the signature over it. extra is added to included — the
 // S-4 grant's token, signature and granter identity.
-func CreateSessionAuthenticate(kp crypto.Keypair, remote crypto.PeerID, binding []byte, hashFormats, keyTypes []string, grant *types.CapabilityGrantData, extra map[hash.Hash]entity.Entity) (entity.Envelope, error) {
+func CreateSessionAuthenticate(kp crypto.Keypair, remote crypto.PeerID, channel string, binding []byte, hashFormats, keyTypes []string, grant *types.CapabilityGrantData, extra map[hash.Hash]entity.Entity) (entity.Envelope, error) {
 	identity, err := kp.IdentityEntity()
 	if err != nil {
 		return entity.Envelope{}, err
@@ -225,7 +255,7 @@ func CreateSessionAuthenticate(kp crypto.Keypair, remote crypto.PeerID, binding 
 	if err != nil {
 		return entity.Envelope{}, err
 	}
-	proof, sig, err := sessionProof(kp, identity, types.SessionRoleInitiator, binding)
+	proof, sig, err := sessionProof(kp, identity, types.SessionRoleInitiator, channel, params.ContentHash, binding)
 	if err != nil {
 		return entity.Envelope{}, err
 	}
@@ -308,6 +338,14 @@ func (h *ConnectHandler) handleSessionAuthenticate(req *handler.Request, cs *Con
 	if !ok || pd.Role != types.SessionRoleInitiator || pd.PeerID != ad.PeerID || !bytes.Equal(pd.Binding, cs.SessionBinding) {
 		return handler.NewErrorResponse(401, "authentication_failed",
 			"the session-proof is absent, or its role, peer_id or binding is not this session's initiator (S-2 step 1)")
+	}
+	if !proofChannelHolds(pd, cs.SessionChannel) {
+		return handler.NewErrorResponse(401, "authentication_failed",
+			fmt.Sprintf("the session-proof names channel %q, and this session runs over %q (K-1, step 1)", pd.Channel, cs.SessionChannel))
+	}
+	if !proofDeclarationsHold(pd, req.Params) {
+		return handler.NewErrorResponse(401, "authentication_failed",
+			"the session-proof's declarations are not the authenticate it arrived with (K-2, step 1)")
 	}
 	// Step 2 — proof of possession: the signer is the identity built from
 	// {public_key, key_type}, and the signature over the proof verifies.

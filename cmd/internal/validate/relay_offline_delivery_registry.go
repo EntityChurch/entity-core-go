@@ -177,37 +177,17 @@ func runRelayOfflineDeliveryRegistry(ctx context.Context, clients []*PeerClient,
 			return FailCheck("build decl: " + derr.Error())
 		}
 
-		// Forge: sign with a STRANGER's key, not destKP. The signer-hash
-		// cross-check in the resolver compares against destPeerID's identity
-		// hash, so this is the canonical forged-redirection vector but at
-		// the registry layer (R itself is compromised, in spirit).
-		strangerKP, derr := crypto.Generate()
-		if derr != nil {
-			return FailCheck("generate stranger keypair: " + derr.Error())
-		}
-		strangerHash, ihErr := types.ComputePeerIdentityHash(strangerKP.PublicKey, strangerKP.KeyType)
-		if ihErr != nil {
-			return FailCheck("compute stranger identity hash: " + ihErr.Error())
-		}
-		sig := types.SignatureData{
-			Target:    declEnt.ContentHash,
-			Signer:    strangerHash,
-			Algorithm: keyTypeToAlgorithmName(strangerKP.KeyType),
-			Signature: strangerKP.Sign(declEnt.ContentHash.Bytes()),
-		}
-		sigEnt, derr := sig.ToEntity()
-		if derr != nil {
-			return FailCheck("build sig: " + derr.Error())
-		}
-
-		// Publish forged decl + sig on R's tree at the canonical paths.
+		// Forge at the registry layer (R itself is compromised, in spirit):
+		// the forged decl at the canonical path, and a stranger's VALID
+		// signature over it. Under S-10 that signature is refused at the
+		// destination's slot and binds only at the stranger's own, where a
+		// resolver reading the destination's slot must not find it.
 		declPath := types.InboxRelayStoragePath(destForged)
 		if _, err := regClient.TreePut(ctx, declPath, declEnt); err != nil {
 			return FailCheck(fmt.Sprintf("publish forged decl on R/%s: %v", declPath, err))
 		}
-		sigPath := types.LocalSignaturePath(declEnt.ContentHash)
-		if _, err := regClient.TreePut(ctx, sigPath, sigEnt); err != nil {
-			return FailCheck(fmt.Sprintf("publish forged sig on R/%s: %v", sigPath, err))
+		if err := plantForgedSignature(ctx, regClient, destKP.PeerID(), declEnt.ContentHash); err != nil {
+			return FailCheck("on R: " + err.Error())
 		}
 
 		// Now :forward and gate. Default convention (stored_at == destForged)
@@ -270,7 +250,7 @@ const catRelayOfflineDeliveryRegistry = "relay_offline_delivery_registry"
 
 // publishSignedDeclTo builds + signs an inbox-relay decl naming `relayPeerID`
 // as the relay with the given namespace, signs it with destKP, and PUTs the
-// decl + sig on `client`'s tree at the canonical paths.
+// decl on `client`'s tree and the signature at the destination's slot there.
 func publishSignedDeclTo(ctx context.Context, client *PeerClient, destKP crypto.Keypair, relayPeerID, namespace string) error {
 	destPeerID := string(destKP.PeerID())
 	decl := types.InboxRelayData{
@@ -280,26 +260,12 @@ func publishSignedDeclTo(ctx context.Context, client *PeerClient, destKP crypto.
 	if err != nil {
 		return fmt.Errorf("build decl entity: %w", err)
 	}
-	signerHash, err := types.ComputePeerIdentityHash(destKP.PublicKey, destKP.KeyType)
-	if err != nil {
-		return fmt.Errorf("compute identity hash: %w", err)
-	}
-	sig := types.SignatureData{
-		Target:    declEnt.ContentHash,
-		Signer:    signerHash,
-		Algorithm: keyTypeToAlgorithmName(destKP.KeyType),
-		Signature: destKP.Sign(declEnt.ContentHash.Bytes()),
-	}
-	sigEnt, err := sig.ToEntity()
-	if err != nil {
-		return fmt.Errorf("build sig entity: %w", err)
-	}
 	declPath := types.InboxRelayStoragePath(destPeerID)
 	if _, err := client.TreePut(ctx, declPath, declEnt); err != nil {
 		return fmt.Errorf("publish decl at %s: %w", declPath, err)
 	}
-	sigPath := types.LocalSignaturePath(declEnt.ContentHash)
-	if _, err := client.TreePut(ctx, sigPath, sigEnt); err != nil {
+	// The destination's signature at the destination's slot (S-10).
+	if sigPath, err := bindSignature(ctx, client, destKP, declEnt.ContentHash); err != nil {
 		return fmt.Errorf("publish sig at %s: %w", sigPath, err)
 	}
 	return nil

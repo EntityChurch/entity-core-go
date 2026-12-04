@@ -33,9 +33,12 @@ import (
 func main() {
 	addr := flag.String("addr", "", "peer address (host:port)")
 	pattern := flag.String("pattern", "app/probe-grant/sample", "pattern to register at")
-	temporaryPlaintext := flag.Bool("temporary-plaintext", false, validate.TemporaryPlaintextUsage)
+	channel := flag.String("channel", "ecs", validate.ChannelUsage)
 	flag.Parse()
-	validate.UseSession(*temporaryPlaintext)
+	if err := validate.UseChannel(*channel); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	if *addr == "" {
 		log.Fatal("usage: probe-grant -addr host:port [-pattern path]")
 	}

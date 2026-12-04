@@ -73,25 +73,14 @@ func (r *TreeInboxRelayResolver) Resolve(destinationPeerID string) (types.InboxR
 		return types.InboxRelayData{}, false
 	}
 
-	// 3) Locate the V7 §5.2 invariant-pointer signature for the declaration
-	//    under the local peer's namespace. The destination peer signed the
-	//    declaration; the signature is bound at the destination's pointer
-	//    (not ours). The cross-peer convention: the destination's namespace
-	//    served by REGISTRY (or, in our test fixture, replicated locally).
-	//
-	//    For v1 we look first under the local peer's namespace (where the
-	//    fixture publishes for B's view) and fall back to a peer-relative
-	//    form when not found.
-	sigPathLocal := "/" + r.localPeerID + "/system/signature/" + hex.EncodeToString(declHash.Bytes())
-	sigHash, ok := r.index.Get(sigPathLocal)
+	// 3) Locate the declaration's signature at its SIGNER's invariant
+	//    pointer, /{destination}/system/signature/{hex(decl)} (core §3.5;
+	//    S-10: a signature is bound only at its signer's slot). This peer's
+	//    own slot can hold only this peer's signature, which step 5 would
+	//    refuse; looking there first was a pre-S-10 fixture convention.
+	sigHash, ok := r.index.Get("/" + destinationPeerID + "/system/signature/" + hex.EncodeToString(declHash.Bytes()))
 	if !ok {
-		// Try under the destination's namespace (REGISTRY would replicate
-		// the signature under its publisher's authority).
-		sigPathDest := "/" + destinationPeerID + "/system/signature/" + hex.EncodeToString(declHash.Bytes())
-		sigHash, ok = r.index.Get(sigPathDest)
-		if !ok {
-			return types.InboxRelayData{}, false
-		}
+		return types.InboxRelayData{}, false
 	}
 	sigEnt, ok := r.store.Get(sigHash)
 	if !ok {

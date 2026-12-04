@@ -1213,6 +1213,7 @@ func (c *Connection) PerformConnect(ctx context.Context) error {
 					Address:       addr.String(),
 					Status:        types.ConnectionStatusActive,
 					EstablishedAt: grantedAt,
+					Parameters:    c.channelParameters(),
 				},
 			); connErr != nil {
 				c.debugf("[%s] connection-state active write: %v", addr, connErr)
@@ -2090,3 +2091,17 @@ func isSessionAuthenticate(env entity.Envelope) bool {
 	return err == nil && ed.Operation == "authenticate" && entity.ExtractHandlerPath(ed.URI) == "system/protocol/connect"
 }
 
+
+// channelParameters is system/connection.parameters' record of the binding
+// (channel DRAFT 3 §4.3): channel is required on every record, ecs included,
+// and suite is the binding's own. A connection with no session has neither.
+func (c *Connection) channelParameters() map[string]any {
+	if c.connState.SessionChannel == "" {
+		return nil
+	}
+	params := map[string]any{"channel": c.connState.SessionChannel}
+	if c.connState.SessionSuite != "" {
+		params["suite"] = c.connState.SessionSuite
+	}
+	return params
+}

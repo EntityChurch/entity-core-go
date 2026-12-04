@@ -170,21 +170,6 @@ type ExecuteOpts struct {
 	Capability entity.Entity
 	DeliverTo  *types.DeliverySpec
 	Bounds     *types.BoundsData
-	// MintDeliverToken opts this dispatch into EXTENSION-CONTINUATION §4.2
-	// Step 4's `generate_internal_deliver_token`: the dispatcher mints a
-	// capability naming the SERVICING peer as grantee, so that peer can
-	// author the result delivery back to us. Without it the servicing peer
-	// improvises, and what it improvises differs per implementation (see
-	// Dispatcher.mintDeliverToken).
-	//
-	// OPT-IN, and deliberately not the default for every `deliver_to`
-	// dispatch. A minted token is correctly SCOPED — one handler, one path,
-	// one operation — where the pre-existing fallback rides the connection's
-	// broad session authority. Flows whose onward work inherits authority
-	// from the delivery therefore behave differently under it, so the switch
-	// belongs to the caller that knows its own authority model. §4.2 pins it
-	// for continuation advance; that is where it is set.
-	MintDeliverToken bool
 	// CallerCapabilityOverride re-roots the propagated chain initiator for
 	// this dispatch and everything below it.
 	//
@@ -253,13 +238,6 @@ func WithDeliverTo(spec *types.DeliverySpec) ExecuteOption {
 // advance per EXTENSION-CONTINUATION §3.6b.
 func WithCallerCapability(cap entity.Entity) ExecuteOption {
 	return func(o *ExecuteOpts) { o.CallerCapabilityOverride = cap }
-}
-
-// WithDeliverTokenMint opts the dispatch into minting a real deliver_token for
-// the servicing peer (EXTENSION-CONTINUATION §4.2 Step 4). See
-// ExecuteOpts.MintDeliverToken for why this is opt-in.
-func WithDeliverTokenMint() ExecuteOption {
-	return func(o *ExecuteOpts) { o.MintDeliverToken = true }
 }
 
 // WithIncludedChain attaches extra entities (a capability's full authority

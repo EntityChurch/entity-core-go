@@ -57,7 +57,7 @@ func TestConfigureIsBoundedByTheCaller(t *testing.T) {
 	bogusExp, bogusParent := uint64(1), hash.Hash{Algorithm: 0}
 	configure := func(grants []types.GrantEntry, author bool) *handler.Response {
 		t.Helper()
-		ent, err := types.CapabilityPolicyEntryData{PeerPattern: "default", Grants: grants, ExpiresAt: &bogusExp, Parent: &bogusParent}.ToEntity()
+		ent, err := types.CapabilityPolicyEntryData{PeerPattern: "default", Grants: grants, ExpiresAt: &bogusExp, MintedUnder: &bogusParent}.ToEntity()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,8 +87,8 @@ func TestConfigureIsBoundedByTheCaller(t *testing.T) {
 	if stored.ExpiresAt == nil || *stored.ExpiresAt != exp {
 		t.Fatalf("the entry's expires_at is %v, want the token's %d (rule 2)", stored.ExpiresAt, exp)
 	}
-	if stored.Parent == nil || *stored.Parent != callerCap.ContentHash {
-		t.Fatalf("the entry's parent is %v, want the caller's token (rule 3)", stored.Parent)
+	if stored.MintedUnder == nil || *stored.MintedUnder != callerCap.ContentHash {
+		t.Fatalf("the entry's minted_under is %v, want the caller's token (rule 3)", stored.MintedUnder)
 	}
 	if !cs.Has(callerCap.ContentHash) {
 		t.Fatal("the caller's token was not persisted, so the parent link cannot be read after the request")
@@ -108,8 +108,8 @@ func TestConfigureIsBoundedByTheCaller(t *testing.T) {
 	if resp := configure([]types.GrantEntry{g("/*/*")}, false); resp.Status != 200 {
 		t.Fatalf("the peer's own configure is not bounded by a caller: %d", resp.Status)
 	}
-	if own := boundEntry(t, cs, li); own.ExpiresAt != nil || own.Parent != nil {
-		t.Fatalf("the peer's own entry carries expires_at %v / parent %v; want neither", own.ExpiresAt, own.Parent)
+	if own := boundEntry(t, cs, li); own.ExpiresAt != nil || own.MintedUnder != nil {
+		t.Fatalf("the peer's own entry carries expires_at %v / minted_under %v; want neither", own.ExpiresAt, own.MintedUnder)
 	}
 }
 

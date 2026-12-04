@@ -28,9 +28,13 @@ func open1(t *testing.T, r *Receiver, ts []byte) (byte, []byte, error) {
 func TestBothDirections(t *testing.T) {
 	is, rs := sessions(t)
 	pairs := []struct {
-		s *Sender
-		r *Receiver
-	}{{NewSender(is.Send), NewReceiver(rs.Recv)}, {NewSender(rs.Send), NewReceiver(is.Recv)}}
+		s      *Sender
+		r      *Receiver
+		sc, rc *CipherState
+	}{
+		{NewSender(is.Channel().Send), NewReceiver(rs.Channel().Recv), is.Send, rs.Recv},
+		{NewSender(rs.Channel().Send), NewReceiver(is.Channel().Recv), rs.Send, is.Recv},
+	}
 	for d, p := range pairs {
 		for round := range 3 {
 			ts, err := p.s.Seal(TypeData, []byte{byte(round)})
@@ -40,7 +44,7 @@ func TestBothDirections(t *testing.T) {
 			if typ, body, err := open1(t, p.r, ts); err != nil || typ != TypeData || !bytes.Equal(body, []byte{byte(round)}) {
 				t.Fatalf("dir %d round %d: %d %x %v", d, round, typ, body, err)
 			}
-			if p.s.cs.Nonce() != uint64(round+1) || p.r.cs.Nonce() != uint64(round+1) {
+			if p.sc.Nonce() != uint64(round+1) || p.rc.Nonce() != uint64(round+1) {
 				t.Fatal("the nonce is the count of messages in that direction")
 			}
 		}
@@ -61,7 +65,7 @@ func mustSeal(t *testing.T, s *Sender, typ byte, body []byte) []byte {
 // trailing type byte.
 func TestPlaintextIsTypeThenBody(t *testing.T) {
 	is, rs := sessions(t)
-	ct, _, _ := SplitTransport(mustSeal(t, NewSender(is.Send), TypeData, []byte("ab")))
+	ct, _, _ := SplitTransport(mustSeal(t, NewSender(is.Channel().Send), TypeData, []byte("ab")))
 	pt, err := rs.Recv.DecryptWithAd(nil, ct)
 	if err != nil {
 		t.Fatal(err)
@@ -87,12 +91,12 @@ func TestMalformedTransport(t *testing.T) {
 		{"revision 5's REKEY type", []byte{0x03}, nil, ErrMalformedTransport},
 		{"CLOSE with a body", []byte{TypeClose, 'a'}, nil, ErrMalformedTransport},
 		{"ciphertext of 16 bytes", nil, make([]byte, 16), ErrMalformedTransport},
-		{"ciphertext over 65,535", nil, make([]byte, MaxCiphertext+1), ErrMalformedTransport},
+		{"ciphertext over 65,535", nil, make([]byte, ECSMaxCiphertext+1), ErrMalformedTransport},
 		{"a flipped tag", nil, nil, ErrDecrypt},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			is, rs := sessions(t)
-			r := NewReceiver(rs.Recv)
+			r := NewReceiver(rs.Channel().Recv)
 			ct := c.raw
 			if c.pt != nil {
 				ct = seal(is.Send, c.pt)
@@ -112,12 +116,12 @@ func TestMalformedTransport(t *testing.T) {
 // direction, at either end.
 func TestClose(t *testing.T) {
 	is, rs := sessions(t)
-	s, r := NewSender(is.Send), NewReceiver(rs.Recv)
+	s, r := NewSender(is.Channel().Send), NewReceiver(rs.Channel().Recv)
 	ts := mustSeal(t, s, TypeData, []byte{'x', 0, 0})
 	if _, body, err := open1(t, r, ts); err != nil || !bytes.Equal(body, []byte{'x', 0, 0}) {
 		t.Fatalf("body: %x %v", body, err)
 	}
-	if _, err := s.Seal(TypeData, make([]byte, MaxPlaintext)); !errors.Is(err, ErrMalformedTransport) {
+	if _, err := s.Seal(TypeData, make([]byte, ECSMaxPlaintext)); !errors.Is(err, ErrMalformedTransport) {
 		t.Fatalf("oversized plaintext sealed: %v", err)
 	}
 	ts = mustSeal(t, s, TypeClose, nil)

@@ -30,9 +30,12 @@ func main() {
 	identity := flag.String("identity", "", "named identity for authentication")
 	bidirectional := flag.Bool("bidirectional", false, "set up sync in both directions")
 	ttl := flag.Duration("ttl", 24*time.Hour, "delivery token TTL (default: 24h)")
-	temporaryPlaintext := flag.Bool("temporary-plaintext", false, validate.TemporaryPlaintextUsage)
+	channel := flag.String("channel", "ecs", validate.ChannelUsage)
 	flag.Parse()
-	validate.UseSession(*temporaryPlaintext)
+	if err := validate.UseChannel(*channel); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 
 	// Check for list subcommand.
 	if len(os.Args) > 1 && os.Args[1] == "list" {

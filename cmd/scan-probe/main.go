@@ -19,9 +19,11 @@ import (
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:9212", "peer addr to dispatch :scan against")
-	temporaryPlaintext := flag.Bool("temporary-plaintext", false, validate.TemporaryPlaintextUsage)
+	channel := flag.String("channel", "ecs", validate.ChannelUsage)
 	flag.Parse()
-	validate.UseSession(*temporaryPlaintext)
+	if err := validate.UseChannel(*channel); err != nil {
+		log.Fatal(err)
+	}
 
 	client, err := validate.NewPeerClient(*addr)
 	if err != nil {

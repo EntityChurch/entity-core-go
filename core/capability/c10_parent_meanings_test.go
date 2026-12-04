@@ -1,26 +1,29 @@
 package capability
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// TestStoredGrantPresentedAsTokenFailsLinkage is the evidence for core
-// post-0.8.3.25 B C-10 (`parent` has two meanings). A grant minted at a
-// caller's request (register, S-15) records the caller's token as `parent`,
-// which S-15 says is not a §5.5 link. Presented as a token, the chain walker
-// reads it as one: the caller's token's grantee is the caller, not the stored
-// grant's granter, so linkage fails. Today that fails CLOSED. Without a
-// `parent` the same grant verifies. If the field is renamed (C-10 reading a),
-// the walker no longer sees the link, so the grant would verify with its
-// registering token never consulted — rule 3 must then be applied by every
-// verifier that admits it, or the rename turns this fail-closed into fail-open.
-func TestStoredGrantPresentedAsTokenFailsLinkage(t *testing.T) {
+// TestStoredGrantPresentedAsTokenIsRefused is core post-0.8.3.25 B C-10 as
+// ruled (DRAFT 3): S-15's link is `minted_under`, never §5.5's `parent`, and a
+// presented capability that carries it is refused 403 capability_denied.
+//
+// It began as the evidence for the ruling. Under the shared `parent`, a stored
+// grant presented as a token was chain-walked across the S-15 link and failed
+// linkage: closed. Renamed, the walker no longer sees a link, and the same
+// grant — signed by its peer — verifies as a root token with its registering
+// token never consulted: open. The refusal is what keeps it closed.
+// Mutation: drop the MintedUnder refusal in verifyChain → the stored grant
+// verifies and this test fails.
+func TestStoredGrantPresentedAsTokenIsRefused(t *testing.T) {
 	now := uint64(time.Now().UnixMilli())
 	localKP, _ := crypto.Generate()
 	callerKP, _ := crypto.Generate()
@@ -32,8 +35,8 @@ func TestStoredGrantPresentedAsTokenFailsLinkage(t *testing.T) {
 	callerTok, _ := types.CapabilityTokenData{Grants: scope, Granter: types.SingleSigGranter(localID.ContentHash), Grantee: callerID.ContentHash, CreatedAt: now, ExpiresAt: &future}.ToEntity()
 	callerSig := signCap(t, localKP, callerTok, localID.ContentHash)
 
-	stored := func(parent *hash.Hash) (entity.Entity, entity.Entity) {
-		g, _ := types.CapabilityTokenData{Grants: scope, Granter: types.SingleSigGranter(localID.ContentHash), Grantee: localID.ContentHash, CreatedAt: now, ExpiresAt: &future, Parent: parent}.ToEntity()
+	stored := func(mintedUnder *hash.Hash) (entity.Entity, entity.Entity) {
+		g, _ := types.CapabilityTokenData{Grants: scope, Granter: types.SingleSigGranter(localID.ContentHash), Grantee: localID.ContentHash, CreatedAt: now, ExpiresAt: &future, MintedUnder: mintedUnder}.ToEntity()
 		return g, signCap(t, localKP, g, localID.ContentHash)
 	}
 	included := func(extra ...entity.Entity) map[hash.Hash]entity.Entity {
@@ -44,13 +47,14 @@ func TestStoredGrantPresentedAsTokenFailsLinkage(t *testing.T) {
 		return m
 	}
 
-	parent := callerTok.ContentHash
-	g, gs := stored(&parent)
-	if err := VerifyChain(g, included(g, gs), localKP.PeerID()); err == nil {
-		t.Fatal("a stored grant with an S-15 parent verified as a presented token; C-10's premise (it fails linkage) no longer holds")
+	under := callerTok.ContentHash
+	g, gs := stored(&under)
+	err := VerifyChain(g, included(g, gs), localKP.PeerID())
+	if !errors.Is(err, ecerrors.ErrCapabilityDenied) {
+		t.Fatalf("a stored grant carrying minted_under, presented as a token: got %v, want ErrCapabilityDenied (C-10)", err)
 	}
 	g0, gs0 := stored(nil)
 	if err := VerifyChain(g0, included(g0, gs0), localKP.PeerID()); err != nil {
-		t.Fatalf("control: the same grant without parent does not verify (%v), so the failure above is not about parent", err)
+		t.Fatalf("control: the same grant without minted_under does not verify (%v), so the refusal above is not about minted_under", err)
 	}
 }

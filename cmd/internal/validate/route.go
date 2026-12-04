@@ -123,13 +123,29 @@ func runRoute(ctx context.Context, clients []*PeerClient) []CheckResult {
 	// publishRoute publishes a system/route entity on B's tree under the
 	// canonical RoutePath. Returns the route's content hash so callers
 	// can identify which routes they put if needed.
+	//
+	// Every route published is removed when the category ends. route6 and
+	// route7 publish a `*` default, which matches every destination: left on
+	// B it turned the next run's absent-table and expired-route checks (and
+	// relay_source_route's srcr6) from 502 no_route into 200 or 500 against
+	// a conformant peer, for any cohort that was not fresh (2026-10-15).
+	var published []string
+	defer func() {
+		for _, p := range published {
+			_, _ = b.TreeRemove(ctx, p)
+		}
+	}()
 	publishRoute := func(rd types.RouteData) (hash.Hash, error) {
 		ent, err := rd.ToEntity()
 		if err != nil {
 			return hash.Hash{}, err
 		}
 		path := types.RoutePath(ent.ContentHash)
-		return b.TreePut(ctx, path, ent)
+		h, err := b.TreePut(ctx, path, ent)
+		if err == nil {
+			published = append(published, path)
+		}
+		return h, err
 	}
 
 	// probeForward sends a :forward to B with no Route, no NextHop, ttl=4,

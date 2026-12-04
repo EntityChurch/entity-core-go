@@ -513,13 +513,13 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 	}
 	// Core post-0.8.3.25 rev 14 S-15: at a caller's request the entry is
 	// attenuated from the caller's presented capability — rule 1, its grants
-	// are within it; rule 2, expires_at no later; rule 3, parent = the token,
+	// are within it; rule 2, expires_at no later; rule 3, minted_under = the token,
 	// and a mint under the entry treats it as absent once that link fails.
 	// The peer sets both fields; whatever the caller supplied is dropped, and
 	// an entry the peer writes itself carries neither. (A raw tree:put on
 	// system/capability/policy/ is not bounded here: write authority over
 	// that subtree is authority over everything an entry there can grant.)
-	pe.ExpiresAt, pe.Parent = nil, nil
+	pe.ExpiresAt, pe.MintedUnder = nil, nil
 	if corecap.AtCallersRequest(hctx.AuthorHash, localID) {
 		frame, ferr := hctx.CallerGranterFrame()
 		if ferr != nil {
@@ -541,7 +541,7 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 			return handler.NewErrorResponse(500, "internal_error",
 				"failed to persist the caller's capability chain (S-15 rule 3): "+err.Error())
 		}
-		pe.ExpiresAt, pe.Parent = bound.ExpiresAt, &bound.Parent
+		pe.ExpiresAt, pe.MintedUnder = bound.ExpiresAt, &bound.MintedUnder
 	}
 	// An empty `grants` array is VALID and meaningful — the *withdrawal* form
 	// (PROPOSAL-CAPABILITY-EMPTY-GRANTS-AND-POLICY-WITHDRAWAL / arch ROUTING-2026-08-17-f

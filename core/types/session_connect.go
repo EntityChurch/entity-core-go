@@ -28,11 +28,27 @@ const (
 
 // SessionProofData is system/protocol/connect/session-proof: signed by its
 // peer's identity key over its content hash. It cannot be reflected (role),
-// replayed on another session (binding) or claimed by another key (peer_id).
+// replayed on another session (binding) or claimed by another key (peer_id),
+// and it names the channel binding its binding value came from (channel,
+// keystone K-1: the signature does not rest on two bindings' values never
+// colliding).
+//
+// Channel is the channel proposal's §3 field. A peer emits it always. A proof
+// naming a binding other than the session's is refused; one that omits it is
+// accepted for now, because rust has not built it (py CH-PY-1: carry the
+// mismatch row before enforcing absence). omitempty here is that tolerance on
+// decode, not a license to omit it on encode.
+//
+// Declarations is K-2 (channel DRAFT 3): the content hash of the declaration
+// entity the proof travels with — the responder's hello, the initiator's
+// authenticate params — so no binding can alter them. Same two steps: always
+// emitted, a mismatch refused, absence tolerated until the cohort builds it.
 type SessionProofData struct {
-	Role    string `cbor:"role"`
-	PeerID  string `cbor:"peer_id"`
-	Binding []byte `cbor:"binding"`
+	Role         string     `cbor:"role"`
+	PeerID       string     `cbor:"peer_id"`
+	Channel      string     `cbor:"channel,omitempty"`
+	Declarations *hash.Hash `cbor:"declarations,omitempty"`
+	Binding      []byte     `cbor:"binding"`
 }
 
 // ToEntity authors the proof at the floor (§4.5a item 1a: connect frames are

@@ -47,21 +47,10 @@ if [[ ${#specs[@]} -eq 0 ]]; then
     specs=(go go)
 fi
 
-# go runs the encrypted session by default; rust and py have not built it,
-# and a session peer cannot talk to a plaintext one. So if any spec is not
-# go (rust, python, or a raw address), every managed go peer and the
-# validator run --temporary-plaintext; an all-go run stays encrypted.
-# Against a plaintext peer session_layer.session_layer_measured reports SKIP —
-# the session is core and was not measured; that is the honest result.
-# The flag goes when rust and py build the session.
-PT_PEER=()
-PT_VALIDATE=()
-for spec in "${specs[@]}"; do
-    if [[ "$spec" != "go" ]]; then
-        PT_PEER=(--temporary-plaintext)
-        PT_VALIDATE=(-temporary-plaintext)
-    fi
-done
+# Every peer runs the session; TARGET_CHANNEL=plain puts every managed go
+# peer on --accept-plain and the validator on -channel plain.
+# shellcheck source=lib/channel.sh
+. "$(dirname "$0")/lib/channel.sh"
 
 # --- Resolve peers ---
 # Each spec becomes an address. "go" specs get managed peers.
@@ -80,7 +69,7 @@ resolve_spec() {
         local debug_flag=""
         [[ "$DEBUG" == "1" ]] && debug_flag="--debug"
         echo "Starting managed Go peer: $name"
-        go run ./cmd/peer-manager start --name "$name" --type go $debug_flag "${PT_PEER[@]}" 2>/dev/null
+        go run ./cmd/peer-manager start --name "$name" --type go $debug_flag "${CH_PEER[@]}" 2>/dev/null
         local addr
         addr=$(go run ./cmd/peer-manager addr "$name")
         managed_peers+=("$name")
@@ -150,7 +139,7 @@ echo ""
 
 # --- Build validator args ---
 
-validator_args=(-identity framework-admin -timeout "$TIMEOUT" "${PT_VALIDATE[@]}")
+validator_args=(-identity framework-admin -timeout "$TIMEOUT" "${CH_VALIDATE[@]}")
 [[ -n "$CATEGORY" ]] && validator_args+=(-category "$CATEGORY")
 
 # --- Run tests ---

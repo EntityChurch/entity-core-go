@@ -155,7 +155,7 @@ func TestInboxRelayFallback_SeamFiresAndRelayStores(t *testing.T) {
 	// Bind D's decl + sig in S's local tree (this is what REGISTRY would
 	// publish in production; we synthesize the local-tree resolver fallback).
 	declPathLocal := "/" + sPeerID + "/" + types.InboxRelayStoragePath(dPeerID)
-	sigPathLocal := "/" + sPeerID + "/" + types.LocalSignaturePath(declEnt.ContentHash)
+	sigPathLocal := "/" + dPeerID + "/" + types.LocalSignaturePath(declEnt.ContentHash) // the signer's slot (S-10)
 	if _, err := sp.Store().Put(declEnt); err != nil {
 		t.Fatalf("S.cs.Put(decl): %v", err)
 	}

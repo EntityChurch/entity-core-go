@@ -2,7 +2,9 @@ package validate
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
+	"net"
 	"sync"
 	"time"
 
@@ -12,14 +14,17 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/protocol"
+	"go.entitychurch.org/entity-core-go/core/session"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// SessionMode makes every PeerClient run the encrypted session (core
-// post-0.8.3.25 S-1) and the session-proof connect exchange (S-2) — the
-// validator's side of a go peer's default. UseSession sets it unless a tool
-// was run -temporary-plaintext. A plaintext peer cannot be validated in this
-// mode, nor a session peer without it.
+// SessionMode makes every PeerClient run the session (core post-0.8.3.25 S-1)
+// over the run's Channel and the session-proof connect exchange (S-2).
+// UseChannel sets it, and no tool unsets it: --temporary-plaintext, the
+// pre-session mode, was deleted when plain landed (channel DRAFT 3 §4.4). The
+// branches that read it false are reachable only from a caller that never
+// called UseChannel, and are owed deletion with the library's pre-session
+// path.
 var SessionMode bool
 
 // performSessionHandshake is PerformHandshake on a session: the responder's
@@ -40,7 +45,7 @@ func (c *PeerClient) performSessionHandshake(ctx context.Context) []CheckResult 
 		return append(checks, fail(cat, "session_hello_decode", "S-2", "first frame does not decode: "+err.Error()))
 	}
 	binding := c.sessionConn.Binding()
-	sh, err := protocol.VerifySessionHello(env, "", binding[:])
+	sh, err := protocol.VerifySessionHello(env, "", c.sessionConn.Channel(), binding[:])
 	if err != nil {
 		return append(checks, fail(cat, "session_hello_verified", "S-2", err.Error()))
 	}
@@ -52,7 +57,7 @@ func (c *PeerClient) performSessionHandshake(ctx context.Context) []CheckResult 
 		return append(checks, fail(cat, "negotiate_active_hash_format", "V7 §4.5", "no common content_hash_format with the responder"))
 	}
 	c.activeHashFormat = active
-	auth, err := protocol.CreateSessionAuthenticate(c.keypair, sh.PeerID, binding[:],
+	auth, err := protocol.CreateSessionAuthenticate(c.keypair, sh.PeerID, c.sessionConn.Channel(), binding[:],
 		protocol.DefaultAdvertisedHashFormats(), protocol.DefaultAdvertisedKeyTypes(), nil, nil)
 	if err != nil {
 		return append(checks, fail(cat, "authenticate_create", "S-2", "build session authenticate: "+err.Error()))
@@ -134,11 +139,11 @@ func sessionAuthenticateAs(ctx context.Context, addr string, kp crypto.Keypair) 
 		return 0, "session hello does not decode: " + err.Error(), false
 	}
 	b := pc.sessionConn.Binding()
-	sh, err := protocol.VerifySessionHello(hello, "", b[:])
+	sh, err := protocol.VerifySessionHello(hello, "", pc.sessionConn.Channel(), b[:])
 	if err != nil {
 		return 0, err.Error(), false
 	}
-	auth, err := protocol.CreateSessionAuthenticate(kp, sh.PeerID, b[:], protocol.DefaultAdvertisedHashFormats(), protocol.DefaultAdvertisedKeyTypes(), nil, nil)
+	auth, err := protocol.CreateSessionAuthenticate(kp, sh.PeerID, pc.sessionConn.Channel(), b[:], protocol.DefaultAdvertisedHashFormats(), protocol.DefaultAdvertisedKeyTypes(), nil, nil)
 	if err != nil {
 		return 0, err.Error(), false
 	}
@@ -162,24 +167,104 @@ func sessionAuthenticateAs(ctx context.Context, addr string, kp crypto.Keypair) 
 	return status, code, true
 }
 
-// TemporaryPlaintextUsage is the help text every go tool that dials a peer
-// gives its -temporary-plaintext flag.
-const TemporaryPlaintextUsage = "TEMPORARY, removed once entity-core-rust and entity-core-py run the session: dial plaintext instead of the encrypted session, to reach a peer that has not built it (or a go peer started --temporary-plaintext). Encrypted is the default."
+// Channel is the binding every PeerClient and every raw session probe dials
+// (channel DRAFT 3 §4.3): ecs, the floor, unless the run names another.
+// UseChannel sets it.
+var Channel = session.ChannelECS
 
-// UseSession sets the run's transport: the encrypted session unless
-// plaintext. Every go tool that dials a peer calls it once, after parsing its
-// flags, so all of them share validate-peer's default (operator, 2026-10-13).
-func UseSession(plaintext bool) {
-	if !plaintext {
-		EnableSessionDefaults()
+// ChannelUsage is the help text every go tool that dials a peer gives its
+// -channel flag.
+const ChannelUsage = "the channel binding every dial runs over: ecs (the floor, the default), tls13 (channel DRAFT 3 §4.2: TLS 1.3, X25519MLKEM768, ALPN entity-core/1, RFC 9266 exporter) or plain (§4.4: no confidentiality, accepted only by a peer started --accept-plain)"
+
+// UseChannel sets the run's binding. Every go tool that dials a peer calls it
+// once, after parsing its flags, so all of them share validate-peer's
+// default. An unknown name is an error, never ecs.
+func UseChannel(name string) error {
+	switch name {
+	case session.ChannelECS, session.ChannelPlain, session.ChannelTLS13:
+	default:
+		return fmt.Errorf("-channel %q: not a binding go dials (ecs, tls13, plain)", name)
 	}
+	Channel = name
+	EnableSessionDefaults()
+	return nil
 }
 
-// EnableSessionDefaults stamps S-5's audience onto every
-// authored EXECUTE the validator builds, by hand or through a helper — what a
-// session peer requires of every signed request. UseSession calls it.
+// sessionClient runs the run's binding's initiator over conn.
+func sessionClient(conn net.Conn) (*session.Conn, error) {
+	switch Channel {
+	case session.ChannelPlain:
+		return session.PlainClient(conn)
+	case session.ChannelTLS13:
+		return session.TLS13Client(conn)
+	}
+	return session.Client(conn)
+}
+
+// sessionInitiate is sessionClient's exchange alone, for a probe that runs
+// layer S itself. It returns the stream layer S reads and writes — conn
+// itself, or for tls13 the TLS connection over it — and the channel.
+func sessionInitiate(conn net.Conn) (net.Conn, session.Channel, error) {
+	return sessionInitiateWith(conn, session.TLS13ClientConfig())
+}
+
+// sessionInitiateWith is sessionInitiate with tls13's client configuration
+// supplied, so a probe can offer what a conformant initiator would not.
+func sessionInitiateWith(conn net.Conn, tlsCfg *tls.Config) (net.Conn, session.Channel, error) {
+	switch Channel {
+	case session.ChannelPlain:
+		ch, err := session.PlainInitiate(conn)
+		return conn, ch, err
+	case session.ChannelTLS13:
+		tc := tls.Client(conn, tlsCfg)
+		if err := tc.Handshake(); err != nil {
+			return nil, session.Channel{}, err
+		}
+		ch, err := session.TLS13Channel(tc.ConnectionState())
+		return tc, ch, err
+	}
+	offer, _ := session.EncodeOffer([]string{session.SuiteName})
+	init, err := session.NewInitiator(offer, 0)
+	if err != nil {
+		return nil, session.Channel{}, err
+	}
+	m1, err := init.WriteM1()
+	if err != nil {
+		return nil, session.Channel{}, err
+	}
+	if _, err := conn.Write(session.EncodeFlight1(offer, m1)); err != nil {
+		return nil, session.Channel{}, err
+	}
+	f2, err := session.ReadFlight2(conn, 1, false)
+	if err != nil {
+		return nil, session.Channel{}, err
+	}
+	s, err := init.ReadM2(f2.M2)
+	if err != nil {
+		return nil, session.Channel{}, err
+	}
+	return conn, s.Channel(), nil
+}
+
+// ExpectPlainRefused declares session_layer's plain_refused_unless_enabled
+// row: the run knows the target was started without plain. Unset, the row is
+// not declared — the validator cannot tell an enabled plain from a refused
+// one by itself, so it never guesses.
+var ExpectPlainRefused bool
+
+
+// EnableSessionDefaults switches every PeerClient to the session.
+// UseSession calls it.
 func EnableSessionDefaults() {
 	SessionMode = true
+	EnableAudienceDefaults()
+}
+
+// EnableAudienceDefaults stamps S-5's audience onto every authored EXECUTE
+// the validator builds, by hand or through a helper. Audience is a field of
+// the signed request, required on every channel (§6.5), so it is stamped in
+// both modes.
+func EnableAudienceDefaults() {
 	types.ExecuteDefaults = func(d *types.ExecuteData) {
 		if d.Author.IsZero() {
 			return

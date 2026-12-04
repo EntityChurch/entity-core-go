@@ -25,7 +25,7 @@ import (
 //
 // The resolver does not depend on any particular REGISTRY binding shape.
 // It expects the registry peer to expose the same canonical path
-// `system/peer/inbox-relay/{dest_peer_id}` + `system/signature/{decl_hash}`
+// `system/peer/inbox-relay/{dest_peer_id}` + `/{dest_peer_id}/system/signature/{decl_hash}`
 // in its tree as the local-tree resolver does. Per spec §3.5 the
 // REGISTRY is named as the primary HOLDER (not as a binding-shape), so
 // any registry-substrate impl that exposes the standard tree under
@@ -102,10 +102,12 @@ func (r *RemoteTreeInboxRelayResolver) resolveFrom(registryPeerID, destinationPe
 		return types.InboxRelayData{}, false
 	}
 
-	// 2) Fetch the V7 §5.2 signature for the decl from the registry's
-	//    tree. Same convention as the local-tree resolver:
-	//    system/signature/{decl_hash_hex}.
-	sigPath := "system/signature/" + hex.EncodeToString(declEnt.ContentHash.Bytes())
+	// 2) Fetch the decl's signature from the registry's tree at its
+	//    SIGNER's invariant pointer, /{destination}/system/signature/{hex}
+	//    (core §3.5; S-10). The registry holds it there: its own slot,
+	//    system/signature/{hex} relative, binds only the registry's own
+	//    signature, so a decl the destination signed could never resolve.
+	sigPath := "/" + destinationPeerID + "/system/signature/" + hex.EncodeToString(declEnt.ContentHash.Bytes())
 	sigEnt, err := r.fetchTree(ctx, registryPeerID, sigPath)
 	if err != nil {
 		return types.InboxRelayData{}, false

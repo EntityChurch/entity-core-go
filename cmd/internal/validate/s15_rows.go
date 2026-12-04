@@ -131,10 +131,15 @@ func runS15Rows(ctx context.Context, client *PeerClient) []CheckResult {
 		if res.Grant.ExpiresAt == nil || leafData.ExpiresAt == nil || *res.Grant.ExpiresAt != *leafData.ExpiresAt {
 			return FailCheck(fmt.Sprintf("the handler's grant expires_at is %v, want the presented token's %v (rule 2)", res.Grant.ExpiresAt, leafData.ExpiresAt))
 		}
-		if res.Grant.Parent == nil || *res.Grant.Parent != leaf {
-			return FailCheck(fmt.Sprintf("the handler's grant parent is %v, want the presented token %s (rule 3)", res.Grant.Parent, leaf))
+		// Rule 3's link is minted_under (B C-10, ruled); parent is §5.5's
+		// chain link only and a minted grant carries none.
+		if res.Grant.MintedUnder == nil || *res.Grant.MintedUnder != leaf {
+			return FailCheck(fmt.Sprintf("the handler's grant minted_under is %v, want the presented token %s (rule 3, B C-10)", res.Grant.MintedUnder, leaf))
 		}
-		return PassCheck("200, and the grant is exactly the requested scope, expiring with the presented token and naming it as parent")
+		if res.Grant.Parent != nil {
+			return FailCheck(fmt.Sprintf("the handler's grant carries parent %s: S-15's link is minted_under, and parent is §5.5's chain link only (B C-10)", *res.Grant.Parent))
+		}
+		return PassCheck("200, and the grant is exactly the requested scope, expiring with the presented token and naming it as minted_under")
 	})
 	r.Run("s15_register_no_scope_empty_grant", func() CheckOutcome {
 		pattern := "app/k37-none-" + stamp

@@ -225,7 +225,7 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 				"failed to persist the registrant's capability chain (S-15 rule 3): "+err.Error())
 		}
 		grantData.ExpiresAt = bound.ExpiresAt
-		grantData.Parent = &bound.Parent
+		grantData.MintedUnder = &bound.MintedUnder
 	}
 	grantEnt, err := grantData.ToEntity()
 	if err != nil {

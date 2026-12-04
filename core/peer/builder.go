@@ -52,6 +52,8 @@ type config struct {
 	ownerIdentityHash      *hash.Hash
 	seedPolicy             []SeedPolicyEntry
 	session                bool
+	acceptPlain            bool
+	acceptTLS13            bool
 }
 
 // handlerEntry preserves WithHandler insertion order so type registration
@@ -70,13 +72,29 @@ type handlerEntry struct {
 type Option func(*config)
 
 // WithSession runs every TCP and WebSocket connection, in both directions,
-// over an encrypted session (core post-0.8.3.25 S-1, S-2, S-12): a hybrid
-// Noise handshake, then the §1.6 frame stream inside transport messages, then
-// the session-proof connect exchange. The library leaves it to the embedder;
-// go's CLIs turn it on by default (2026-10-13) and off only under
-// --temporary-plaintext. A session peer and a plaintext peer cannot talk.
+// over a session (core post-0.8.3.25 S-1, S-2, S-12): a channel binding's
+// exchange (ecs, or plain where the address names it and the listener
+// accepts it), then the §1.6 frame stream inside transport messages, then the
+// session-proof connect exchange. go's CLIs always turn it on. Off is the
+// library's pre-session path, which no CLI reaches since --temporary-plaintext
+// was deleted; it remains for in-process tests and is owed deletion.
 func WithSession(on bool) Option {
 	return func(c *config) { c.session = on }
+}
+
+// WithAcceptPlain lets this peer's listeners answer a plain open (channel
+// DRAFT 3 §4.4 rule 3: accepted only by configuration). Off, a plain open is
+// closed with no byte. It changes nothing this peer dials: a dial speaks
+// plain only to an address that names it (PlainAddressScheme).
+func WithAcceptPlain(on bool) Option {
+	return func(c *config) { c.acceptPlain = on }
+}
+
+// WithAcceptTLS13 lets this peer's listeners answer a tls13 ClientHello
+// (channel DRAFT 3 §4.2), beside ecs. Off, a ClientHello is closed with no
+// byte. A dial speaks tls13 only to an address that names it.
+func WithAcceptTLS13(on bool) Option {
+	return func(c *config) { c.acceptTLS13 = on }
 }
 
 // WithIdentity sets the peer's keypair.

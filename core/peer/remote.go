@@ -16,6 +16,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/protocol"
+	"go.entitychurch.org/entity-core-go/core/session"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -429,10 +430,18 @@ func seamConsultInterval(step int) time.Duration {
 // like "tcp://x:9002" is rejected because the cohort wire shape pins
 // the scheme position.
 func (p *Peer) RegisterRemote(peerID crypto.PeerID, addr string) error {
+	channel, addr, err := SplitChannelAddress(addr)
+	if err != nil {
+		return fmt.Errorf("RegisterRemote: %w", err)
+	}
 	if strings.Contains(addr, "://") {
 		return fmt.Errorf("RegisterRemote: addr %q already carries a scheme; pass host:port only", addr)
 	}
+	if channel == session.ChannelECS {
+		channel = "" // absent is ecs (§4.3)
+	}
 	data := types.TCPProfileData{
+		Channel:       channel,
 		PeerID:        string(peerID),
 		TransportType: "tcp",
 		Endpoint:      types.TransportEndpointURL{URL: "tcp://" + addr},
@@ -1229,6 +1238,16 @@ func (p *Peer) resolveTransportTarget(peerID crypto.PeerID) (transportTarget, er
 			if err != nil {
 				p.debugf("remote: %s endpoint %q: %v, skipping", c.entry.Path, data.Endpoint.URL, err)
 				continue
+			}
+			// The profile names its binding; Connect dials that one and
+			// no other (§4.3), so a channel go does not dial skips the
+			// profile rather than falling back to ecs.
+			if data.Channel != "" {
+				host = data.Channel + "://" + host
+				if _, _, err := SplitChannelAddress(host); err != nil {
+					p.debugf("remote: %s: %v, skipping", c.entry.Path, err)
+					continue
+				}
 			}
 			return transportTarget{typeURI: types.TypePeerTransportTCP, endpoint: host}, nil
 		case types.TypePeerTransportHTTP:

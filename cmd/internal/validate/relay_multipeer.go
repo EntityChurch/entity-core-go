@@ -328,39 +328,19 @@ func runRelayMultiPeer(ctx context.Context, clients []*PeerClient, httpURLs, wsU
 			return FailCheck("build forged decl entity: " + err.Error())
 		}
 
-		// Sign with the WRONG keypair (the validator's connection keypair —
-		// emphatically NOT the destination's). The resolver computes the
-		// destination's identity hash from its peer-id and checks that the
-		// signer hash matches; the validator's identity hash WILL NOT
-		// match. Even if it did (impossibly), the destination's pub key
-		// would fail crypto.Verify on the validator's signature. Two
-		// independent fences; both fail-closed.
-		//
-		// We don't actually need a real signature here — the resolver also
-		// rejects a missing-signer-hash mismatch. But we publish one anyway
-		// to exercise the full path including crypto.Verify.
-		validatorIdentityHash, _ := types.ComputePeerIdentityHashFromPeerID(a.LocalPeerID())
-		sig := types.SignatureData{
-			Target:    declEnt.ContentHash,
-			Signer:    validatorIdentityHash, // WRONG signer (not the destination)
-			Algorithm: "ed25519",
-			Signature: make([]byte, 64), // garbage bytes; bound to fail Verify
-		}
-		sigEnt, err := sig.ToEntity()
-		if err != nil {
-			return FailCheck("build forged signature entity: " + err.Error())
-		}
-
-		// Publish forged decl + sig at B (anchored under B's local namespace
-		// since the TreeInboxRelayResolver looks up "/" + localPeerID + "/" +
-		// InboxRelayStoragePath(destPeerID)).
+		// Publish the forged decl at B, and a stranger's VALID signature over
+		// it. Under S-10 that signature is refused at the destination's slot
+		// and binds only at the stranger's own; the resolver reads the
+		// destination's slot and checks the signer is the destination, two
+		// independent fences, both fail-closed. (This row signed with the
+		// validator's key and garbage bytes at B's own slot until 2026-10-15,
+		// which S-10 refuses before the resolver is ever consulted.)
 		declPath := types.InboxRelayStoragePath(destPeerID)
 		if _, err := b.TreePut(ctx, declPath, declEnt); err != nil {
 			return FailCheck(fmt.Sprintf("publish forged decl at B/%s: %v", declPath, err))
 		}
-		sigPath := types.LocalSignaturePath(declEnt.ContentHash)
-		if _, err := b.TreePut(ctx, sigPath, sigEnt); err != nil {
-			return FailCheck(fmt.Sprintf("publish forged sig at B/%s: %v", sigPath, err))
+		if err := plantForgedSignature(ctx, b, crypto.PeerID(destPeerID), declEnt.ContentHash); err != nil {
+			return FailCheck("on B: " + err.Error())
 		}
 
 		// Trigger fallback by forwarding to destPeerID (unreachable — no

@@ -620,8 +620,8 @@ func (s *ValidationSuite) Run(ctx context.Context) (*Report, error) {
 	// disjoint reject = 400 unsupported_key_type). This is the v7.69
 	// landing gate that closes the M3 seam.
 	runCat(catNegotiation, func() []CheckResult { return runNegotiation(ctx, client) })
-	// Core post-0.8.3.25 S-1/S-2/S-6/S-12: the encrypted session. A
-	// -temporary-plaintext run reports it not measured (a SKIP).
+	// Core post-0.8.3.25 S-1/S-2/S-6/S-12: the session, over the run's
+	// channel. A run with no session reports it not measured (a SKIP).
 	runCat(catSessionLayer, func() []CheckResult { return runSessionLayer(ctx, client) })
 
 	// Category 33: V7 v7.71 §A4-AUTHZ authorization-denial status+code matrix.
@@ -1010,6 +1010,10 @@ func (s *ValidationSuite) RunCategory(ctx context.Context, category string) (*Re
 		// the single-peer path is a usage error. The category runs from
 		// RunConvergence (use -peers host1:port,host2:port).
 		return nil, fmt.Errorf("convergent_mirror is a multi-peer category — pass -peers host1:port,host2:port (not -addr)")
+	case catConvergence, catRelayMultiPeer:
+		// Listed as valid, so "unknown category" would read as a harness
+		// defect. They run from RunConvergence.
+		return nil, fmt.Errorf("%s is a multi-peer category — pass -peers host1:port,host2:port[,...] (not -addr)", category)
 	default:
 		return nil, fmt.Errorf("unknown category: %q (valid: %s)", category, strings.Join(AllCategories(), ", "))
 	}

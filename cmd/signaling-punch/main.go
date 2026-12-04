@@ -701,9 +701,12 @@ func main() {
 	trust := flag.String("trust", "require", "§6.3 collect posture: tolerant|require. This seat always DEPOSITS sealed; --trust selects what it ACCEPTS. Defaults to `require`, matching the production posture (peerwiring.DefaultTrust) now that the §6.1 flag day is closed. `tolerant` remains for negative controls and for meeting a pre-flip build on purpose.")
 	debug := flag.Bool("debug", false, "log the peer's activity to stderr; stdout stays the JSON line")
 	timeout := flag.Float64("timeout", 20.0, "seconds to run")
-	temporaryPlaintext := flag.Bool("temporary-plaintext", false, validate.TemporaryPlaintextUsage)
+	channel := flag.String("channel", "ecs", validate.ChannelUsage)
 	flag.Parse()
-	validate.UseSession(*temporaryPlaintext)
+	if err := validate.UseChannel(*channel); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 
 	fail := func(msg string) {
 		out, _ := json.Marshal(map[string]any{"ok": false, "role": *role, "error": msg})

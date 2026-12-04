@@ -192,7 +192,9 @@ func peerManagerForwardedFlags() (map[string]bool, error) {
 			if err != nil {
 				return true
 			}
-			out[strings.TrimLeft(s, "-")] = true
+			// "-flag=value" forwards flag as surely as "-flag" does.
+			name, _, _ := strings.Cut(strings.TrimLeft(s, "-"), "=")
+			out[name] = true
 			return true
 		})
 	}

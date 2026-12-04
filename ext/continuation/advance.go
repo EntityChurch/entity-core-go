@@ -594,8 +594,9 @@ func (h *Handler) executeDispatch(ctx context.Context, hctx *handler.HandlerCont
 		// absent-field case differently — go fell back to connection
 		// authority (which is why go→go passed), rust presented the inbound
 		// dispatch cap and was refused `grantee != author`. §3.6a now makes
-		// both the mint and the receiver's refusal MUSTs.
-		opts = append(opts, handler.WithDeliverTokenMint())
+		// both the mint and the receiver's refusal MUSTs. The dispatcher
+		// mints it for every deliver_to dispatch since B C-10 (a stored grant
+		// is never presented), so there is no opt-in here any more.
 	}
 
 	// Step 5: Capability — dispatch_capability is required (W9).

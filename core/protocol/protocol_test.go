@@ -582,11 +582,23 @@ func TestMakeLocalExecuteEntityNativeWithDeliverTo(t *testing.T) {
 	}
 	execute := d.makeLocalExecute(context.Background(), parentCtx)
 
-	// Use a non-existent local URI for deliver_to — deliverToInbox will
-	// log and fail, which is fine; we're testing that the async path
-	// fires and the handler is invoked. deliverToInbox correctness is
-	// covered by its own tests.
-	deliverSpec := &types.DeliverySpec{URI: "test/recording-handler"}
+	// A delivery target this peer serves: since B C-10 the dispatcher mints
+	// the deliver_token for the delivery rather than presenting the stored
+	// HandlerGrant, and it can mint only for a path a handler here serves.
+	// deliverToInbox correctness is covered by its own tests.
+	reg.Register("test/recording-handler", &fnHandler{name: "recording", fn: func(ctx context.Context, req *handler.Request) (*handler.Response, error) {
+		return &handler.Response{Status: 200}, nil
+	}})
+	deliverSpec := &types.DeliverySpec{URI: entity.PathToURI("/" + string(localKP.PeerID()) + "/test/recording-handler"), Operation: "receive"}
+
+	// A delivery it cannot authorize — a path no handler serves — is refused
+	// at the source, never accepted to fail later (B C-10: the stored grant
+	// is no longer presented in its place).
+	if bad, err := execute(context.Background(), pattern, "compute", entity.Entity{},
+		handler.WithDeliverTo(&types.DeliverySpec{URI: entity.PathToURI("/" + string(localKP.PeerID()) + "/test/no-such-handler"), Operation: "receive"})); err != nil || bad.Status != 400 {
+		t.Fatalf("unauthorizable deliver_to: status %v err %v, want 400 missing_deliver_token", bad, err)
+	}
+
 	resp, err := execute(context.Background(), pattern, "compute", entity.Entity{},
 		handler.WithDeliverTo(deliverSpec))
 	if err != nil {

@@ -1221,7 +1221,7 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 			return PassCheck("peer A dispatched remote tree.get to B and delivered result")
 		}
 		contEntries, _, _ := a.TreeListing(ctx, contPath+"/")
-		return FailCheck(fmt.Sprintf("no delivery at result inbox after 6s (cont_inbox=%d entries). The dispatch spans BOTH peers — A hosts the continuation, B serves the tree:get — so this names neither. Bisect with a same-impl control (A→A) before routing it at either side: it read \"peer A may not support remote execute\" until 2026-08-13, when the A→A control passed in 201ms and the actual seam was B.", len(contEntries)))
+		return FailCheck(fmt.Sprintf("no delivery at result inbox after 6s (cont_inbox=%d entries). The dispatch spans BOTH peers — A hosts the continuation, B serves the tree:get — so this names neither. Bisect with a same-impl control (A→A) before routing it at either side: it read \"peer A may not support remote execute\" until 2026-08-13, when the A→A control passed in 201ms and the actual seam was B. One cause this run cannot see: B refusing A's authored EXECUTE at its address gate — an absent or wrong audience is 400 invalid_request (§4.2a, §6.5), and no check here drives A's emit side; rust's missing audience read exactly like this.", len(contEntries)))
 	})
 
 	// --- Level 2b: Cross-peer C-3 dispatch-capability scope enforcement ---
@@ -2563,22 +2563,35 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 			pattern,                     // handler entity
 			"system/handler/" + pattern, // interface entity
 			grantPath,                   // grant entity
-			signaturePath,               // signature (v7.74 v0.4 §3.4)
 			exprPath,                    // expression entity
 		}
 		for _, p := range paths {
 			ent, _, err := a.TreeGet(ctx, p)
 			if err != nil {
-				// signature path may not exist on impls that haven't landed
-				// the grant-signing fix yet — skip-not-fail on read failure
-				// for the signature only; everything else is required.
-				if p == signaturePath {
-					continue
-				}
 				return FailCheck(fmt.Sprintf("read %s from A: %v", p, err))
 			}
 			if _, err := b.TreePut(ctx, p, ent); err != nil {
 				return FailCheck(fmt.Sprintf("plant %s on B: %v", p, err))
+			}
+		}
+		// A's signature over the grant (v7.74 v0.4 §3.4) is copied to A's
+		// slot on B, /{A}/system/signature/{hex}: S-10 binds a signature only
+		// at its signer's slot, and B's own slot refuses A's. B gets A's
+		// identity in included, rebuilt from A's peer id, to verify it.
+		// Absent on A (an impl that has not landed grant signing) is not
+		// copied: B must refuse the foreign grant either way.
+		if sigEnt, _, err := a.TreeGet(ctx, signaturePath); err == nil {
+			pub, kt, ok := crypto.DerivePeerFromPeerID(crypto.PeerID(peerAID))
+			if !ok {
+				return FailCheck("derive A's key from its peer id " + peerAID)
+			}
+			aID, err := crypto.Keypair{KeyType: kt, PublicKey: pub}.IdentityEntity()
+			if err != nil {
+				return FailCheck("rebuild A's identity: " + err.Error())
+			}
+			slot := signerSlot(crypto.PeerID(peerAID), grantEnt.ContentHash)
+			if st, err := putSignatureAt(ctx, b, slot, sigEnt, aID); err != nil || st != 200 {
+				return FailCheck(fmt.Sprintf("plant A's grant signature at %s on B: status %d, %v", slot, st, err))
 			}
 		}
 
@@ -3620,7 +3633,7 @@ func checkRemoteExecute(ctx context.Context, a, b *PeerClient, suffix string) []
 	} else {
 		contEntries, _, _ := a.TreeListing(ctx, contPath+"/")
 		checks = append(checks, fail(catConvergence, "rexec_delivered", "REMOTE §3",
-			fmt.Sprintf("no delivery at result inbox after 6s (cont_inbox=%d entries). The dispatch spans BOTH peers — A hosts the continuation, B serves the tree:get — so this names neither. Bisect with a same-impl control (A→A) before routing it at either side: it read \"peer A may not support remote execute\" until 2026-08-13, when the A→A control passed in 201ms and the actual seam was B.", len(contEntries))))
+			fmt.Sprintf("no delivery at result inbox after 6s (cont_inbox=%d entries). The dispatch spans BOTH peers — A hosts the continuation, B serves the tree:get — so this names neither. Bisect with a same-impl control (A→A) before routing it at either side: it read \"peer A may not support remote execute\" until 2026-08-13, when the A→A control passed in 201ms and the actual seam was B. One cause this run cannot see: B refusing A's authored EXECUTE at its address gate — an absent or wrong audience is 400 invalid_request (§4.2a, §6.5), and no check here drives A's emit side; rust's missing audience read exactly like this.", len(contEntries))))
 	}
 
 	return checks

@@ -47,11 +47,11 @@ func WithinCaller(grants []types.GrantEntry, caller entity.Entity, callerFrame, 
 
 // CallerBound is what S-15 rules 2 and 3 stamp on a mint at a caller's
 // request: expires_at no later than the presented capability's (nil when it
-// has none), and parent = its content hash. The peer sets both; whatever the
-// caller supplied for either is dropped.
+// has none), and minted_under = its content hash (B C-10). The peer sets
+// both; whatever the caller supplied for either is dropped.
 type CallerBound struct {
-	ExpiresAt *uint64
-	Parent    hash.Hash
+	ExpiresAt   *uint64
+	MintedUnder hash.Hash
 }
 
 // BoundFromCaller reads rules 2 and 3 of 0.8.3.26 §6.2 *Mints at a caller's
@@ -74,7 +74,7 @@ func BoundFromCaller(caller entity.Entity) (CallerBound, error) {
 		}
 		exp = &e
 	}
-	return CallerBound{ExpiresAt: exp, Parent: caller.ContentHash}, nil
+	return CallerBound{ExpiresAt: exp, MintedUnder: caller.ContentHash}, nil
 }
 
 // ErrParentLink is S-15 rule 3's refusal: the capability a mint recorded as
@@ -157,7 +157,7 @@ func PolicyEntryLive(e types.CapabilityPolicyEntryData, cs store.ContentStore, l
 	if e.ExpiresAt != nil && ValidityAt(0, e.ExpiresAt, FreshnessNow(), Skew()) != Valid {
 		return false
 	}
-	if e.Parent != nil && CheckParentLink(*e.Parent, cs, li) != nil {
+	if e.MintedUnder != nil && CheckParentLink(*e.MintedUnder, cs, li) != nil {
 		return false
 	}
 	return true

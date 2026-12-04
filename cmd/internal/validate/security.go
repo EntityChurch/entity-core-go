@@ -44,6 +44,11 @@ func runSecurity(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("signer_author_mismatch", "V7 §3.5")
 	r.Declare("tampered_signature", "V7 §5.2")
 	r.Declare("grantee_author_mismatch", "V7 §5.2")
+	// S-5's audience is a field of the signed EXECUTE (§4.2a's field table),
+	// checked at §6.5's address gate on every authored EXECUTE — over every
+	// channel, so these run in both modes.
+	r.Declare("request_audience_other_400", "V7 §6.5/§4.2a, core post-0.8.3.25 S-5: a signed request whose audience is another peer → 400 invalid_request, on every channel")
+	r.Declare("request_audience_absent_400", "V7 §6.5/§4.2a, core post-0.8.3.25 S-5: a signed request with no audience → 400 invalid_request, on every channel")
 	r.Declare("forged_root_capability", "V7 §5.5")
 
 	// Phase 2: Scope enforcement (restricted delegated capabilities).
@@ -98,6 +103,15 @@ func runSecurity(ctx context.Context, client *PeerClient) []CheckResult {
 
 	r.Run("tampered_signature", func() CheckOutcome {
 		return toOutcome(checkTamperedSignature(ctx, client))
+	})
+
+	r.Run("request_audience_other_400", func() CheckOutcome {
+		other, _ := crypto.Generate()
+		return s5Outcome(client, func(e *types.ExecuteData) { e.Audience = string(other.PeerID()) }, 400, "invalid_request")
+	})
+
+	r.Run("request_audience_absent_400", func() CheckOutcome {
+		return s5Outcome(client, func(e *types.ExecuteData) { e.Audience = "" }, 400, "invalid_request")
 	})
 
 	r.Run("grantee_author_mismatch", func() CheckOutcome {

@@ -57,15 +57,9 @@
 #   KEEP=1               Don't tear peers down at end (for follow-up probing)
 #   FAILURES_ONLY=1      Only print failed/skipped/warned checks
 #
-# Session: go runs the encrypted session by default; rust and py have not
-# built it. The reference peer is shared, so a run is in ONE mode: if any
-# target is not go, every go peer (reference, and go's main + closure) runs
-# --temporary-plaintext and every validate-peer -temporary-plaintext. That
-# includes go's own row in a mixed run; for go measured encrypted, run
-# `./scripts/validate-peers-green.sh go` alone (or validate-complete.sh).
-# Against a plaintext peer session_layer.session_layer_measured reports SKIP —
-# the session is core and was not measured; that is the honest result, so it
-# is not allowed away. The flag goes when rust and py build the session.
+# Session: every target runs it — go, rust and python. The reference peer is
+# shared, so a run is on ONE binding: TARGET_CHANNEL=plain (scripts/lib/channel.sh)
+# puts every go peer on --accept-plain and every validate-peer on -channel plain.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -137,9 +131,9 @@ start_target() {
     # check does not fail — it WARNs, which reads as green, so nothing forces
     # a re-measure. Same class as the `failing_since` WARN.
     local extra_args=(--publish-descriptors)
-    # --temporary-plaintext is go-only (rust/python run plaintext regardless).
+    # --accept-plain is go-only: rust/python have not built plain.
     local pt_args=()
-    [[ "$peer_type" == "go" ]] && pt_args=("${PT_PEER[@]}")
+    [[ "$peer_type" == "go" ]] && pt_args=("${CH_PEER[@]}")
     # PI_ARGS_PEER is set before any target starts; empty if the fixture
     # bundle failed, in which case the vectors SKIP loudly rather than fail.
     if [[ ${#PI_ARGS_PEER[@]} -gt 0 ]]; then
@@ -170,7 +164,7 @@ start_closure() {
     local poll_port
     poll_port=$(free_port)
     local pt_args=()
-    [[ "$peer_type" == "go" ]] && pt_args=("${PT_PEER[@]}")
+    [[ "$peer_type" == "go" ]] && pt_args=("${CH_PEER[@]}")
 
     echo "--- Starting closure peer $logical ($peer_type, closure-root + publish-root) ---"
     go run ./cmd/peer-manager start \
@@ -190,7 +184,7 @@ start_closure() {
 start_reference() {
     REF_NAME="green-ref-$$"
     echo "--- Starting Go reference peer ($REF_NAME) ---"
-    go run ./cmd/peer-manager start --name "$REF_NAME" --type go "${PT_PEER[@]}" 2>&1 | sed 's/^/  /'
+    go run ./cmd/peer-manager start --name "$REF_NAME" --type go "${CH_PEER[@]}" 2>&1 | sed 's/^/  /'
 }
 
 validate_target_main() {
@@ -220,7 +214,7 @@ validate_target_main() {
         -reference-peer "$ref_addr"
         -poll-url "$poll_url"
         -timeout "${VALIDATOR_TIMEOUT:-300s}"
-        "${PT_VALIDATE[@]}"
+        "${CH_VALIDATE[@]}"
     )
     # The fixture bundle is served to the target for the duration of the run;
     # without it the six REG-PEERISSUED-* vectors have no registry to resolve.
@@ -276,7 +270,7 @@ validate_target_closure() {
         -reference-peer "$ref_addr"
         -poll-url "$poll_url"
         -timeout "${VALIDATOR_TIMEOUT:-300s}"
-        "${PT_VALIDATE[@]}"
+        "${CH_VALIDATE[@]}"
         -category published_root
     )
     [[ "${FAILURES_ONLY:-}" == "1" ]] && args+=(-failures-only)
@@ -299,15 +293,9 @@ if [[ ${#targets[@]} -eq 0 ]]; then
     targets=(go rust python)
 fi
 
-# One mode per run (see the header): plaintext unless every target is go.
-PT_PEER=()
-PT_VALIDATE=()
-for t in "${targets[@]}"; do
-    if [[ "$t" != "go" ]]; then
-        PT_PEER=(--temporary-plaintext)
-        PT_VALIDATE=(-temporary-plaintext)
-    fi
-done
+# One mode per run (see the header).
+# shellcheck source=lib/channel.sh
+. "$(dirname "$0")/lib/channel.sh"
 
 # Stop any leftover green peers from a prior run (other peers untouched).
 for t in "${targets[@]}"; do

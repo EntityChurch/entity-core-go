@@ -242,45 +242,37 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			// inherited resource would populate the remote child's context with a
 			// target the caller never named. Explicit opt only, nil otherwise.
 			resource := execOpts.Resource
-			// Pass deliver_to for async delivery on the remote peer.
-			// The deliver_token is the handler grant for the inbox handler —
-			// authorizes the remote peer to deliver the result back.
-			// Carry deliver_to (async result return) AND, for cross-peer
-			// continuation dispatch, the scoped dispatch_capability + its
-			// full authority chain (EXTENSION-CONTINUATION §4.2 case 3 /
-			// §4.3 / §8.1). All ride the existing AsyncDelivery carrier;
-			// nil when none apply (ordinary remote dispatch, unchanged).
+			// Pass deliver_to for async delivery on the remote peer, with a
+			// deliver_token minted for it (EXTENSION-CONTINUATION §4.2 Step 4,
+			// generate_internal_deliver_token): rooted here, granted to the
+			// servicing peer, scoped to this one delivery. Carry deliver_to
+			// AND, for cross-peer continuation dispatch, the scoped
+			// dispatch_capability + its full authority chain (§4.2 case 3 /
+			// §4.3 / §8.1). All ride the existing AsyncDelivery carrier; nil
+			// when none apply (ordinary remote dispatch, unchanged).
+			//
+			// Core post-0.8.3.25 B C-10: a stored grant is never presented.
+			// This site used to present callerCtx.HandlerGrant as the token
+			// and mint only on an opt-in. That grant's grantee is this peer,
+			// never the servicing peer, so no delivery could be authored
+			// under it; go's servicing side fell back to its session cap
+			// ("works by accident"), rust's did not. A delivery we cannot
+			// authorize is refused here.
 			var ad *AsyncDelivery
 			if execOpts.DeliverTo != nil {
-				ad = &AsyncDelivery{
-					DeliverTo:    execOpts.DeliverTo,
-					DeliverToken: callerCtx.HandlerGrant,
+				targetURI, uerr := entity.ParseURI(uri)
+				if uerr != nil {
+					return handler.NewErrorResponse(400, "invalid_request", "sub-dispatch uri: "+uerr.Error())
 				}
-				// §4.2 Step 4 line 2: generate_internal_deliver_token. The
-				// caller's HandlerGrant above is NOT a deliver_token — its
-				// grantee is the caller, so the peer we are dispatching to
-				// cannot author the delivery under it and has to improvise
-				// (see mintDeliverToken for what each impl improvises, and
-				// why go→go passed while go→rust did not). Mint the real
-				// one: self-rooted, granted to THAT peer, scoped to this one
-				// delivery.
-				//
-				// Fail-soft by design. A mint failure leaves the pre-existing
-				// HandlerGrant in place, so this is strictly additive: the
-				// paths that worked before still take exactly the route they
-				// took before, and nothing new can 500 a dispatch that used
-				// to succeed.
-				if targetURI, uerr := entity.ParseURI(uri); execOpts.MintDeliverToken && uerr == nil {
-					dtCap, dtSig, dtIdent, mintErr := d.mintDeliverToken(crypto.PeerID(targetURI.PeerID), execOpts.DeliverTo)
-					if mintErr != nil {
-						d.debugf("deliver_token: not minted, falling back to caller handler grant: %v", mintErr)
-					} else {
-						ad.DeliverToken = dtCap
-						deliverTokenExtras(ad, dtCap, dtSig, dtIdent)
-						d.debugf("deliver_token: minted for %s scoped to %s:%s",
-							targetURI.PeerID, execOpts.DeliverTo.URI, execOpts.DeliverTo.Operation)
-					}
+				dtCap, dtSig, dtIdent, mintErr := d.mintDeliverToken(crypto.PeerID(targetURI.PeerID), execOpts.DeliverTo)
+				if mintErr != nil {
+					return handler.NewErrorResponse(400, "missing_deliver_token",
+						"cannot authorize the result delivery (a stored grant is never presented, B C-10): "+mintErr.Error())
 				}
+				ad = &AsyncDelivery{DeliverTo: execOpts.DeliverTo, DeliverToken: dtCap}
+				deliverTokenExtras(ad, dtCap, dtSig, dtIdent)
+				d.debugf("deliver_token: minted for %s scoped to %s:%s",
+					targetURI.PeerID, execOpts.DeliverTo.URI, execOpts.DeliverTo.Operation)
 			}
 			if execOpts.Capability.Type != "" || len(execOpts.IncludedChain) > 0 {
 				if ad == nil {
@@ -540,39 +532,23 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		// symmetric deliver_to semantics across compiled and entity-
 		// native handlers.
 		if execOpts.DeliverTo != nil {
-			deliverTokenEntity := callerCtx.HandlerGrant
-			if deliverTokenEntity.ContentHash.IsZero() {
+			// Core post-0.8.3.25 B C-10: a stored grant is never presented,
+			// so the token is minted for this delivery — this peer is both the
+			// inbox's owner and the deliverer, so it is the grantee. It used to
+			// be callerCtx.HandlerGrant.
+			deliverTokenEntity, dtSig, dtIdent, mintErr := d.mintDeliverToken(d.LocalPeerID, execOpts.DeliverTo)
+			if mintErr != nil {
 				resp, _ := handler.NewErrorResponse(400, "missing_deliver_token",
-					"deliver_to set on local execute but caller has no handler grant to use as deliver_token")
+					"cannot authorize the local delivery: "+mintErr.Error())
 				return resp, nil
 			}
-			// The deliver-EXECUTE's envelope auth check (VerifyRequest)
-			// requires the deliver_token cap's signature to be in
-			// env.Included. Reconstruct it here and prepend to the
-			// originalIncluded map deliverToInbox carries through.
-			localIdentity, idErr := d.LocalKeypair.IdentityEntity()
-			if idErr != nil {
-				resp, _ := handler.NewErrorResponse(500, "internal_error",
-					"derive local identity for deliver_token signature")
-				return resp, nil
-			}
-			capSig := d.LocalKeypair.Sign(deliverTokenEntity.ContentHash.Bytes())
-			capSigEntity, sigErr := types.SignatureData{
-				Target:    deliverTokenEntity.ContentHash,
-				Signer:    localIdentity.ContentHash,
-				Algorithm: crypto.KeyTypeString(d.LocalKeypair.KeyType),
-				Signature: capSig,
-			}.ToEntity()
-			if sigErr != nil {
-				resp, _ := handler.NewErrorResponse(500, "internal_error",
-					"build deliver_token signature entity")
-				return resp, nil
-			}
-			extendedIncluded := make(map[hash.Hash]entity.Entity, len(callerCtx.Included)+1)
+			extendedIncluded := make(map[hash.Hash]entity.Entity, len(callerCtx.Included)+3)
 			for h, ent := range callerCtx.Included {
 				extendedIncluded[h] = ent
 			}
-			extendedIncluded[capSigEntity.ContentHash] = capSigEntity
+			for _, e := range []entity.Entity{deliverTokenEntity, dtSig, dtIdent} {
+				extendedIncluded[e.ContentHash] = e
+			}
 			synthExecData := types.ExecuteData{
 				RequestID:    callerCtx.RequestID,
 				URI:          handlerPath,

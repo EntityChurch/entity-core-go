@@ -73,6 +73,11 @@ type ConnectionState struct {
 	// (nonce-handshake) connection. Session mode changes the connect
 	// exchange (S-2) and adds the authorship rule (S-12).
 	SessionBinding []byte
+	// SessionChannel names the channel binding SessionBinding came from
+	// ("ecs"); a session proof's channel must match it (K-1).
+	SessionChannel string
+	// SessionSuite is the binding's own negotiated suite (empty for plain).
+	SessionSuite string
 	// RemoteIdentityHash is the authenticated peer's system/peer content
 	// hash, set when authenticate succeeds: S-12 compares every EXECUTE's
 	// author against it.
@@ -366,8 +371,8 @@ func (h *ConnectHandler) Manifest() types.HandlerManifestData {
 // RegisterTypes registers the connect types as landed 0.8.3.26 §3.8 defines
 // them: the session's hello, authenticate and session-proof. The pre-session
 // plaintext exchange (HelloData/AuthenticateData, with a nonce) is still
-// spoken under --temporary-plaintext, but it is not what the spec defines, so
-// it is not what this peer serves.
+// spoken by a peer built WithSession(false), which only in-process tests do,
+// but it is not what the spec defines, so it is not what this peer serves.
 func (h *ConnectHandler) RegisterTypes(r *types.TypeRegistry) {
 	r.ReflectType(types.TypeHello, reflect.TypeOf(types.SessionHelloData{}))
 	r.ReflectType(types.TypeAuthenticate, reflect.TypeOf(types.SessionAuthenticateData{}))

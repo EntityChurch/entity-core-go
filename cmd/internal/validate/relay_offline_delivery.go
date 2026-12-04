@@ -140,36 +140,19 @@ func runRelayOfflineDelivery(ctx context.Context, clients []*PeerClient) []Check
 			return FailCheck("build inbox-relay decl entity: " + err.Error())
 		}
 
-		// 3) Sign the decl with the DESTINATION's keypair (V7 §5.2 invariant-
-		//    pointer signature; signature target = declEnt.ContentHash).
-		signerHash, ihErr := types.ComputePeerIdentityHash(destKP.PublicKey, destKP.KeyType)
-		if ihErr != nil {
-			return FailCheck("compute destination identity hash: " + ihErr.Error())
-		}
-		sigBytes := destKP.Sign(declEnt.ContentHash.Bytes())
-		sig := types.SignatureData{
-			Target:    declEnt.ContentHash,
-			Signer:    signerHash,
-			Algorithm: keyTypeToAlgorithmName(destKP.KeyType),
-			Signature: sigBytes,
-		}
-		sigEnt, err := sig.ToEntity()
-		if err != nil {
-			return FailCheck("build signature entity: " + err.Error())
-		}
-
-		// 4) Publish decl + sig at B. The TreeInboxRelayResolver looks up
-		//    "/" + localPeerID + "/" + InboxRelayStoragePath(destPeerID) and
-		//    the matching invariant-pointer signature at LocalSignaturePath.
+		// 3) Publish the decl at B, and the DESTINATION's signature over it at
+		//    the destination's slot on B, /{dest}/system/signature/{hex}
+		//    (core §3.5; S-10 binds a signature only at its signer's slot).
+		//    The TreeInboxRelayResolver reads it there.
 		declPath := types.InboxRelayStoragePath(destPeerID)
 		if _, err := b.TreePut(ctx, declPath, declEnt); err != nil {
 			return FailCheck(fmt.Sprintf("publish decl at B/%s: %v", declPath, err))
 		}
-		sigPath := types.LocalSignaturePath(declEnt.ContentHash)
-		if _, err := b.TreePut(ctx, sigPath, sigEnt); err != nil {
-			return FailCheck(fmt.Sprintf("publish signature at B/%s: %v", sigPath, err))
+		sigPath, err := bindSignature(ctx, b, destKP, declEnt.ContentHash)
+		if err != nil {
+			return FailCheck(fmt.Sprintf("publish signature at B%s: %v", sigPath, err))
 		}
-		return PassCheck(fmt.Sprintf("ephemeral destPeerID=%s; signed decl(relay=B, namespace=%s) published at B/%s; sig at B/%s",
+		return PassCheck(fmt.Sprintf("ephemeral destPeerID=%s; signed decl(relay=B, namespace=%s) published at B/%s; sig at B%s",
 			destPeerID, customNS, declPath, sigPath))
 	})
 

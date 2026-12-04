@@ -60,13 +60,13 @@ func TestParentLinkAndEntryLiveness(t *testing.T) {
 	if !PolicyEntryLive(types.CapabilityPolicyEntryData{}, cs, li) {
 		t.Error("an entry with no expires_at and no parent read as dead")
 	}
-	if !PolicyEntryLive(types.CapabilityPolicyEntryData{ExpiresAt: &future, Parent: &live}, cs, li) {
+	if !PolicyEntryLive(types.CapabilityPolicyEntryData{ExpiresAt: &future, MintedUnder: &live}, cs, li) {
 		t.Error("a live entry read as dead")
 	}
 	if PolicyEntryLive(types.CapabilityPolicyEntryData{ExpiresAt: &past}, cs, li) {
 		t.Error("an entry past its expires_at read as live")
 	}
-	if PolicyEntryLive(types.CapabilityPolicyEntryData{ExpiresAt: &future, Parent: &revoked}, cs, li) {
+	if PolicyEntryLive(types.CapabilityPolicyEntryData{ExpiresAt: &future, MintedUnder: &revoked}, cs, li) {
 		t.Error("an entry whose parent is revoked read as live")
 	}
 	if got := ClampToEntry(nil, types.CapabilityPolicyEntryData{ExpiresAt: &future}); got == nil || *got != future {

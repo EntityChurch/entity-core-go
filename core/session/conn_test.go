@@ -36,7 +36,7 @@ func pair(t *testing.T) (cli, srv *Conn, rawCli, rawSrv net.Conn) {
 
 func TestConnCarriesBothDirectionsAcrossFrames(t *testing.T) {
 	cli, srv, _, _ := pair(t)
-	big := make([]byte, 3*MaxPlaintext+17) // spans four transport messages
+	big := make([]byte, 3*ECSMaxPlaintext+17) // spans four transport messages
 	_, _ = rand.Read(big)
 	done := make(chan error, 1)
 	go func() {

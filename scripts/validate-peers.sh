@@ -22,8 +22,8 @@
 #   SAVE=1               Save JSON reports to docs/validation/reports/.
 #   NO_REFERENCE=1       Skip A-role checks (responder-side only — not recommended).
 #   REFERENCE_ADDR=host:port   Use an externally-managed Go reference instead of starting one.
-#                        (It must match the run's mode: plaintext unless every
-#                        target is go — see PT_PEER below.)
+#                        (It must serve the run's binding: plain needs it
+#                        started --accept-plain — see CH_PEER below.)
 #
 # Known peers:
 #   rust   = 127.0.0.1:9000
@@ -81,7 +81,7 @@ start_reference_if_needed() {
         return
     fi
     echo "Starting Go reference peer for A-role validation..."
-    go run ./cmd/peer-manager start --name "$REF_NAME" --type go "${PT_PEER[@]}" 2>&1 | sed 's/^/  /'
+    go run ./cmd/peer-manager start --name "$REF_NAME" --type go "${CH_PEER[@]}" 2>&1 | sed 's/^/  /'
     REF_ADDR=$(go run ./cmd/peer-manager addrs "$REF_NAME")
     STARTED_REF=1
     echo "Reference peer ready at $REF_ADDR"
@@ -106,7 +106,7 @@ validate_peer() {
     echo "=== Validating $name @ $addr ==="
     echo
 
-    local peer_args=(-addr "$addr" "${PT_VALIDATE[@]}" "${ARGS[@]}")
+    local peer_args=(-addr "$addr" "${CH_VALIDATE[@]}" "${ARGS[@]}")
     if [[ -n "$REF_ADDR" ]]; then
         peer_args+=(-reference-peer "$REF_ADDR")
     fi
@@ -129,21 +129,10 @@ if [[ ${#targets[@]} -eq 0 ]]; then
     targets=(rust python)
 fi
 
-# go runs the encrypted session by default; rust and py have not built it,
-# and a session peer cannot talk to a plaintext one. So unless every target
-# is go, the reference peer and the validator run --temporary-plaintext
-# (a literal address counts as not-go). Against a plaintext peer
-# session_layer.session_layer_measured reports SKIP: the session is core and
-# was not measured — that is the honest result, so it is not allowed away.
-# The flag goes when rust and py build the session.
-PT_PEER=()
-PT_VALIDATE=()
-for target in "${targets[@]}"; do
-    if [[ "$target" != "go" ]]; then
-        PT_PEER=(--temporary-plaintext)
-        PT_VALIDATE=(-temporary-plaintext)
-    fi
-done
+# Every target is measured over the session; TARGET_CHANNEL names the
+# binding, ecs unless plain (scripts/lib/channel.sh), for the whole run.
+# shellcheck source=lib/channel.sh
+. "$(dirname "$0")/lib/channel.sh"
 
 start_reference_if_needed
 

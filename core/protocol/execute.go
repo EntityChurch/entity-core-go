@@ -117,11 +117,13 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// not_session_author; one with no author whose target is not
 	// system/protocol/connect is 401 authentication_failed (B C-14). A relay writing a stranger's envelope onto its own
 	// session is exactly the first case.
-	// Core post-0.8.3.25 S-5 (rev 13): an authored EXECUTE on a session that
-	// does not name this peer as its audience is 400 invalid_request, ahead
-	// of authorship and the signature. request_id is landed's: the
+	// Core post-0.8.3.25 S-5 (rev 13): an authored EXECUTE that does not name
+	// this peer as its audience is 400 invalid_request, ahead of authorship
+	// and the signature. Audience is a field of the signed request, so §6.5
+	// checks it on every channel, not only a session. Wire dispatch only:
+	// internal dispatch builds its own requests. request_id is landed's: the
 	// per-connection correlation key.
-	if connState != nil && connState.SessionBinding != nil && !execData.Author.IsZero() {
+	if connState != nil && !execData.Author.IsZero() {
 		if execData.Audience != string(d.LocalPeerID) {
 			return d.makeErrorResponse(execData.RequestID, 400, "invalid_request",
 				fmt.Sprintf("audience %q is not this peer; a signed request names its receiver (S-5)", execData.Audience))

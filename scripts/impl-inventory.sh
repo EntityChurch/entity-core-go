@@ -28,7 +28,7 @@
 # Usage:
 #   ./scripts/impl-inventory.sh            # start peers, measure, report
 #   REUSE=1 ./scripts/impl-inventory.sh    # reuse managed peers named go/rust/python
-#                                          (go must be encrypted, its default — not --temporary-plaintext)
+#                                          (every peer on ecs, its default)
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -47,14 +47,8 @@ echo "==> register (static: what the oracle claims, and whether it resolves)"
 go run ./cmd/conformance-register -json > "$OUT/register.json" 2>/dev/null
 
 echo "==> peers (runtime: what each impl actually answers)"
-# Each peer is measured alone, so each runs in its own mode: go encrypted (its
-# default), rust and python plaintext — they have not built the session, so
-# the validator runs -temporary-plaintext against them and their
-# session_layer.session_layer_measured reads SKIP. That is the honest result:
-# the session is core and was not measured. The flag goes when they build it.
+# Every peer is measured over the session — go, rust and python all run it.
 for t in go rust python; do
-    pt=()
-    if [ "$t" != "go" ]; then pt=(-temporary-plaintext); fi
     addr=$(go run ./cmd/peer-manager list 2>/dev/null | awk -v n="$t" '$1==n{print $4}')
     if [ -z "$addr" ]; then
         echo "    $t: NOT RUNNING — its column will read as absent, which is not the same as failing"
@@ -62,7 +56,7 @@ for t in go rust python; do
         continue
     fi
     echo "    $t @ $addr"
-    go run ./cmd/validate-peer -addr "$addr" "${pt[@]}" -keepalive-envelope-ms 2000 -json \
+    go run ./cmd/validate-peer -addr "$addr" -keepalive-envelope-ms 2000 -json \
         > "$OUT/impl-$t.json" 2>/dev/null || true
 done
 

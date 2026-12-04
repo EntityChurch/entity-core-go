@@ -220,9 +220,12 @@ func main() {
 	mode := flag.String("mode", "", "tag|secret|lobby|pair")
 	input := flag.String("input", "", "the mode's input; 'pair' takes 'peer-a,peer-b'; literal SELF -> this peer-id")
 	timeout := flag.Float64("timeout", 15.0, "seconds to run")
-	temporaryPlaintext := flag.Bool("temporary-plaintext", false, validate.TemporaryPlaintextUsage)
+	channel := flag.String("channel", "ecs", validate.ChannelUsage)
 	flag.Parse()
-	validate.UseSession(*temporaryPlaintext)
+	if err := validate.UseChannel(*channel); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 
 	fail := func(msg string) {
 		out, _ := json.Marshal(map[string]any{"ok": false, "role": *role, "error": msg})
