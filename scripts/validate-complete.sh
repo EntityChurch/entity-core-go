@@ -467,7 +467,17 @@ for probe in "${FREE_PROBES[@]}"; do
         echo "       continued, the target's http-poll listener would fail to bind, serving_mode would 404" >&2
         echo "       every in-scope serve, and the gate would score ~23 FALSE conformance FAILs." >&2
         echo "       Re-run on free ports:  POLL_PORT=<free> PI_PORT=<free> $0 $TYPE" >&2
-        echo "       Find the squatter:     ss -ltnp | grep :${p}" >&2
+        # The operator stops it, so hand over the exact command, never a
+        # port to resolve. A PID that cannot be read says so; it is never
+        # printed as a command that would do nothing.
+        sq_pid=$(ss -ltnpH "sport = :${p}" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
+        if [ -n "$sq_pid" ]; then
+            echo "       The squatter is:       $(ps -o pid=,user=,args= -p "$sq_pid" 2>/dev/null | cut -c1-120)" >&2
+            echo "       To stop it (operator): kill ${sq_pid}" >&2
+        else
+            echo "       The squatter's PID could not be read (another user's process, or ss missing)." >&2
+            echo "       To find it (operator): sudo ss -ltnp 'sport = :${p}'" >&2
+        fi
         exit 2
     fi
 done

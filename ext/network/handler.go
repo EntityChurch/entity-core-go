@@ -29,11 +29,11 @@
 //     advanced by a second lifecycle subscription on the same status path;
 //     dispatches the internal `restore-subscriptions` operation (§7.2).
 //
-// Failed reconnect dispatches deliberately carry NO on_error: a forward
-// non-2xx with no on_error binds the §3.10 lost-error marker under the
-// continuation handler's own authority, keyed by RequestID — the
-// PROPOSAL-CONTINUATION-LOST-ERROR-MARKER-MUST observability surface this
-// rung is the named test subject for.
+// A failed reconnect is delivered to the on-disconnect continuation's
+// on_error, the internal reconnect-failed operation on
+// system/network/peers/{peer}, which re-arms the paced retry (CONTINUATION
+// 1.33). A handled loop binds no §3.10 lost-error marker; one is bound only
+// when that delivery itself fails (A.1).
 package network
 
 import (
@@ -153,6 +153,10 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			"restore-subscriptions": {
 				InputType: "primitive/any",
 			},
+			// The on-disconnect continuation's on_error (CONTINUATION 1.33).
+			"reconnect-failed": {
+				InputType: types.TypeInboxDelivery,
+			},
 		},
 		InternalScope: []types.GrantEntry{
 			// §3.1 block.
@@ -184,7 +188,7 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 				Resources: types.CapabilityScope{Include: []string{"system/network", "system/network/*", "system/inbox/network/*"}},
 				Operations: types.CapabilityScope{Include: []string{
 					"maintain-peer", "release-peer", "status", "close",
-					"reconnect", "restore-subscriptions",
+					"reconnect", "restore-subscriptions", "reconnect-failed",
 				}},
 			},
 			{
@@ -218,6 +222,8 @@ func (h *Handler) Handle(ctx context.Context, req *handler.Request) (*handler.Re
 		return h.handleReconnect(ctx, req)
 	case "restore-subscriptions":
 		return h.handleRestoreSubscriptions(ctx, req)
+	case "reconnect-failed":
+		return h.handleReconnectFailed(ctx, req)
 	default:
 		return handler.NewErrorResponse(501, "unsupported_operation",
 			"network handler does not support operation: "+req.Operation)

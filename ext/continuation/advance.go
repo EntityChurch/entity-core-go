@@ -133,34 +133,8 @@ func (h *Handler) advanceForward(ctx context.Context, hctx *handler.HandlerConte
 
 	// Error path: if delivery status >= 400 and on_error is set.
 	if status >= 400 && cont.OnError != nil {
-		// Mirror the wire-entry async delivery pattern (core/protocol/dispatch.go:844):
-		// the OnError.URI is exposed to the receiving handler as the resource target
-		// so inbox.receive (and similar receivers) can extract a write path.
-		onErrorResource := &types.ResourceTarget{Targets: []string{cont.OnError.URI}}
-		errResp, dispatchErr := h.executeDispatch(ctx, hctx, types.ContinuationData{
-			Target:             cont.OnError.URI,
-			Operation:          cont.OnError.Operation,
-			Resource:           onErrorResource,
-			DispatchCapability: cont.DispatchCapability,
-		}, result, chainID)
-		// A malformed on_error continuation (e.g. no dispatch_capability) is a
-		// genuine misconfiguration with an observable surface — surface 400.
-		if configErr, ok := dispatchErr.(*errInvalidContinuation); ok {
-			return handler.NewErrorResponse(400, "invalid_continuation", configErr.msg)
-		}
-		// on_error delivery is best-effort (§3.4: "dispatch result is not
-		// checked"); a transient/permanent failure is silently lost. A.1: the
-		// hazard that leaves — a chain whose on_error itself fails having NO
-		// observable surface — is closed by binding an informational
-		// lost-error marker (§3.4). No reactive behavior: we still treat the
-		// advance as error-routed and do not propagate.
-		if dispatchErr != nil || (errResp != nil && errResp.Status >= 400) {
-			// v1.20 §3.10.6 timestamp-capture discipline: capture at
-			// failure-origination, NOT regenerated at marker-bind site.
-			// Origination here is the moment we observe the on_error
-			// dispatch failed.
-			originTS := uint64(time.Now().UnixMilli())
-			h.bindLostErrorMarker(hctx, chainID, cont.OnError.URI, status, result, types.ChainErrorReasonOnErrorDispatchFailed, originTS, hash.Hash{})
+		if resp := h.routeToOnError(ctx, hctx, cont, status, result, chainID); resp != nil {
+			return resp, nil
 		}
 		// Only handle remaining_executions after the error-path dispatch
 		// (best-effort — the error was routed or recorded as lost).
@@ -176,6 +150,20 @@ func (h *Handler) advanceForward(ctx context.Context, hctx *handler.HandlerConte
 	}
 	if err != nil {
 		return nil, err
+	}
+	// v1.33 (A-FORWARD-STEP-S-OWN-FAILURE-REACHES-ITS-ON-ERROR): a step's
+	// own delivered non-2xx reaches its on_error, best-effort, as a
+	// permanent failure does. A forward failure is observed once: on_error
+	// when the step has one (A.1's marker if that dispatch fails), the v1.13
+	// marker below when it has none. v1.10 is unchanged: decrement, advance.
+	if cont.OnError != nil && dispatchResp != nil && dispatchResp.Status >= 400 {
+		var dispatchResultRaw cbor.RawMessage
+		if dispatchResp.Result.Type != "" {
+			dispatchResultRaw = dispatchResp.Result.Data
+		}
+		if resp := h.routeToOnError(ctx, hctx, cont, uint(dispatchResp.Status), dispatchResultRaw, chainID); resp != nil {
+			return resp, nil
+		}
 	}
 	// v1.13 / I-8: forward dispatch with NO on_error that returns a
 	// handler-level non-2xx — bind an informational lost-error marker so
@@ -210,6 +198,52 @@ func (h *Handler) advanceForward(ctx context.Context, hctx *handler.HandlerConte
 	// Only handle remaining_executions after successful dispatch.
 	h.handleRemainingExecutions(hctx, path, cont.RemainingExecutions)
 	return advancementOK()
+}
+
+// routeToOnError delivers a failure to cont's on_error (§3.4) as a
+// system/inbox/delivery {original_request_id, status, result}, so an inbox
+// receiver unwraps the status and a continuation there advances as an
+// inbound error. Delivery is best-effort; when it fails, A.1's marker is
+// bound. It returns a response only for a malformed on_error continuation,
+// which surfaces as 400; nil means the advance proceeds.
+func (h *Handler) routeToOnError(ctx context.Context, hctx *handler.HandlerContext, cont types.ContinuationData, status uint, result cbor.RawMessage, chainID string) *handler.Response {
+	delivery, err := types.InboxDeliveryData{
+		OriginalRequestID: hctx.RequestID,
+		Status:            status,
+		Result:            result,
+	}.ToEntity()
+	var errResp *handler.Response
+	var dispatchErr error
+	if err != nil {
+		dispatchErr = err
+	} else {
+		// Mirror the wire-entry async delivery pattern (core/protocol/async.go
+		// deliverToInbox): the OnError.URI is the resource target, so
+		// inbox.receive (and similar receivers) can extract a write path.
+		errResp, dispatchErr = h.dispatchParams(ctx, hctx, types.ContinuationData{
+			Target:             cont.OnError.URI,
+			Operation:          cont.OnError.Operation,
+			Resource:           &types.ResourceTarget{Targets: []string{cont.OnError.URI}},
+			DispatchCapability: cont.DispatchCapability,
+		}, delivery, delivery.Data, chainID)
+	}
+	// A malformed on_error continuation (e.g. no dispatch_capability) is a
+	// genuine misconfiguration with an observable surface — surface 400.
+	if configErr, ok := dispatchErr.(*errInvalidContinuation); ok {
+		resp, _ := handler.NewErrorResponse(400, "invalid_continuation", configErr.msg)
+		return resp
+	}
+	// on_error delivery is best-effort (§3.4: "dispatch result is not
+	// checked"). A.1: a chain whose on_error itself fails would have NO
+	// observable surface, so an informational lost-error marker is bound.
+	// No reactive behavior.
+	if dispatchErr != nil || (errResp != nil && errResp.Status >= 400) {
+		// v1.20 §3.10.6: capture at failure-origination, the moment we
+		// observe the on_error dispatch failed.
+		originTS := uint64(time.Now().UnixMilli())
+		h.bindLostErrorMarker(hctx, chainID, cont.OnError.URI, status, result, types.ChainErrorReasonOnErrorDispatchFailed, originTS, hash.Hash{})
+	}
+	return nil
 }
 
 // extractReasonFromResult returns the canonical {reason} value for a
@@ -540,7 +574,12 @@ func (h *Handler) executeDispatch(ctx context.Context, hctx *handler.HandlerCont
 	if err != nil {
 		return nil, fmt.Errorf("create params entity: %w", err)
 	}
+	return h.dispatchParams(ctx, hctx, cont, paramsEntity, value, chainID)
+}
 
+// dispatchParams is executeDispatch from its step 3 on: cont's dispatch,
+// carrying paramsEntity as built. value is what the result transform reads.
+func (h *Handler) dispatchParams(ctx context.Context, hctx *handler.HandlerContext, cont types.ContinuationData, paramsEntity entity.Entity, value cbor.RawMessage, chainID string) (*handler.Response, error) {
 	// Step 3: Resolve dynamic EXECUTE fields from the transform, falling back
 	// to static values on the continuation entity (spec §3.5 step 3).
 	uri := cont.Target

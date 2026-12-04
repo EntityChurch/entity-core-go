@@ -552,6 +552,8 @@ func runContinuations(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("onerror_advance", "CONTINUATION §3.5")
 	r.Declare("onerror_routed", "CONTINUATION §3.5")
 	r.Declare("no_onerror_marker_bound", "CONTINUATION §3.4 (v1.13 / I-8)")
+	r.Declare("forward_non2xx_reaches_on_error", "CONTINUATION §3.4")
+	r.Declare("dispatch_capability_third_party_grantee_never_dispatches", "ENTITY-CORE-PROTOCOL §6.8 row 1 (a continuation's dispatch_capability is a standing capability its armer stated; EXTENSION-CONTINUATION §3.6b) — at a local target a dispatch_capability naming its armer lands, and one naming a third party (neither the armer nor this peer) never dispatches, with the target fixed at install or resolved at advance. Whether the third party's is refused at install or at advance is not judged. Control: the leaf granted to the peer (CONTINUATION §4.2 case 3) lands")
 
 	// Step 10: result_transform
 	r.Declare("transform_extract", "CONTINUATION §3.5")
@@ -1506,6 +1508,253 @@ func runContinuations(ctx context.Context, client *PeerClient) []CheckResult {
 			return FailCheck(fmt.Sprintf("marker at %s has empty reason (v1.19 §3.10.5 requires {reason}=result.data.code verbatim)", markerPath))
 		}
 		return PassCheck(fmt.Sprintf("v1.13/v1.19 marker bound at %s (reason=%s status=%d)", markerPath, marker.Reason, marker.Status))
+	})
+
+	// --- Step 9c: a forward step's own failure reaches its on_error ---
+	//
+	// A-FORWARD-STEP-S-OWN-FAILURE-REACHES-ITS-ON-ERROR-AND-A-MARKER-BINDS-
+	// ONLY-WHEN-NOTHING-HANDLES-IT §5 row 1 (CONTINUATION 1.33). A step WITH
+	// on_error whose forward target answers non-2xx: on_error receives one
+	// system/inbox/delivery carrying that status, no lost-error marker is
+	// bound, and the advance is still {advanced: true} (v1.10). Under 1.32's
+	// text the failure reaches nothing, so the sink stays empty: that is the
+	// FAIL this row exists to show.
+	//
+	// The fixture mints its own dispatch capability: the forward target
+	// (system/tree) and the sink (system/inbox receive) are different
+	// handlers and operations, and a capability refusal would be a
+	// dispatch-layer 403 that binds the §3.10.3 rejected marker instead.
+	r.Run("forward_non2xx_reaches_on_error", func() CheckOutcome {
+		peerID := string(client.RemotePeerID())
+		contPath := "system/inbox/validate-fwd-onerror-cont"
+		sinkPath := "system/inbox/validate-fwd-onerror-sink"
+		defer cleanupPath(contPath, ctx, client)
+		defer cleanupPath(sinkPath, ctx, client)
+		lostPrefix := "system/runtime/chain-errors/lost/"
+		var before []string
+		walkTreePaths(ctx, client, lostPrefix, 0, &before)
+		seen := make(map[string]bool, len(before))
+		for _, p := range before {
+			seen[p] = true
+		}
+
+		sinkBefore, _, _ := client.TreeListing(ctx, sinkPath+"/")
+		const refusedOp = "no_such_op_for_v133_probe"
+		dispatchCap, dispatchSig, err := client.CreateDispatchCapabilityForGrants([]types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+			Operations: types.CapabilityScope{Include: []string{refusedOp}},
+		}, {
+			Handlers:   types.CapabilityScope{Include: []string{"system/inbox"}},
+			Resources:  types.CapabilityScope{Include: []string{entity.NormalizePath(fmt.Sprintf("entity://%s/%s", peerID, sinkPath))}},
+			Operations: types.CapabilityScope{Include: []string{"receive"}},
+		}})
+		if err != nil {
+			return FailCheck("create dispatch cap: " + err.Error())
+		}
+		remExec := uint64(1)
+		cont := types.ContinuationData{
+			Target:    fmt.Sprintf("entity://%s/system/tree", peerID),
+			Operation: refusedOp,
+			OnError: &types.DeliverySpec{
+				URI:       fmt.Sprintf("entity://%s/%s", peerID, sinkPath),
+				Operation: "receive",
+			},
+			RemainingExecutions: &remExec,
+			DispatchCapability:  dispatchCap.ContentHash,
+		}
+		contEnt, err := cont.ToEntity()
+		if err != nil {
+			return FailCheck("build continuation: " + err.Error())
+		}
+		installEnv, _, err := client.SendInstall(ctx, contPath, contEnt, map[hash.Hash]entity.Entity{
+			dispatchCap.ContentHash: dispatchCap,
+			dispatchSig.ContentHash: dispatchSig,
+		})
+		if err != nil {
+			return FailCheck("install: " + err.Error())
+		}
+		if rd, _ := types.ExecuteResponseDataFromEntity(installEnv.Root); rd.Status != 200 {
+			code, _ := decodeResultErrorCode(rd)
+			return FailCheck(fmt.Sprintf("install returned %d %q: the row's fixture did not install, so the rule was not reached", rd.Status, code))
+		}
+
+		resultData, _ := ecf.Encode(map[string]interface{}{"payload": "v1.33-probe"})
+		env, _, err := client.SendAdvance(ctx, contPath, cbor.RawMessage(resultData), nil)
+		if err != nil {
+			return FailCheck("advance failed: " + err.Error())
+		}
+		if rd, _ := types.ExecuteResponseDataFromEntity(env.Root); rd.Status != 200 {
+			return FailCheck(fmt.Sprintf("advance status=%d, want 200 (v1.10: a delivered non-2xx is a completed dispatch)", rd.Status))
+		}
+
+		// Only deliveries this run made: an earlier run on the same peer leaves
+		// its own under the sink.
+		var entries []string
+		for i := 0; i < 20; i++ {
+			listed, _, _ := client.TreeListing(ctx, sinkPath+"/")
+			entries = entries[:0]
+			for name := range listed {
+				if _, was := sinkBefore[name]; !was {
+					entries = append(entries, name)
+				}
+			}
+			if len(entries) > 0 {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if len(entries) != 1 {
+			return FailCheck(fmt.Sprintf("on_error sink received %d deliveries, want 1: a forward step's own non-2xx reaches its on_error (CONTINUATION 1.33)", len(entries)))
+		}
+		for _, name := range entries {
+			ent, _, gerr := client.TreeGet(ctx, sinkPath+"/"+name)
+			if gerr != nil {
+				return FailCheck("read the on_error delivery: " + gerr.Error())
+			}
+			if ent.Type != types.TypeInboxDelivery {
+				return FailCheck(fmt.Sprintf("on_error delivery is %q, want %q (§3.4)", ent.Type, types.TypeInboxDelivery))
+			}
+			dd, derr := types.InboxDeliveryDataFromEntity(ent)
+			if derr != nil {
+				return FailCheck("decode the on_error delivery: " + derr.Error())
+			}
+			if dd.Status < 400 {
+				return FailCheck(fmt.Sprintf("on_error delivery carries status %d, want the target's non-2xx", dd.Status))
+			}
+		}
+
+		var after []string
+		walkTreePaths(ctx, client, lostPrefix, 0, &after)
+		for _, p := range after {
+			if !seen[p] && strings.Count(strings.TrimPrefix(p, lostPrefix), "/") == 3 {
+				return FailCheck("a handled forward failure also bound a lost-error marker at " + p + ": it is observed once (CONTINUATION 1.33)")
+			}
+		}
+		if _, _, getErr := client.TreeGet(ctx, contPath); getErr == nil {
+			return FailCheck("remaining_executions not decremented (v1.10)")
+		}
+		return PassCheck("the forward non-2xx reached on_error as one system/inbox/delivery; no marker; decremented")
+	})
+
+	// --- Step 9d: a dispatch_capability is its armer's, or this peer's, never a third party's ---
+	//
+	// Core §6.8 row 1, as arch ruled it (arch -25-k §1; -H DRAFT 7 Am. 1): a
+	// continuation's dispatch_capability is the standing capability its armer
+	// stated, so at a local target the armer's own token lands. A leaf naming a
+	// third party is no one's authority here. CONTINUATION §4.2 (iii)'s
+	// grantee = host peer is the REMOTE-target rule, judged at B. The arms
+	// differ in the leaf's grantee alone. Only a third party's landing FAILs
+	// the rule; whether install refuses it is H9's, not built, so not judged.
+	r.Run("dispatch_capability_third_party_grantee_never_dispatches", func() CheckOutcome {
+		peerID := string(client.RemotePeerID())
+		type arm struct {
+			name    string
+			grantee string // "peer", "armer" or "third"
+			extract bool
+		}
+		landedBy := func(a arm) (bool, string, error) {
+			contPath := "system/inbox/validate-g25q4-" + a.name
+			landed := "system/validate/g25q4-" + a.name + "/leaf"
+			defer cleanupPath(contPath, ctx, client)
+			defer cleanupPath(landed, ctx, client)
+			grants := []types.GrantEntry{{
+				Handlers:   types.CapabilityScope{Include: []string{"system/inbox"}},
+				Resources:  types.CapabilityScope{Include: []string{entity.NormalizePath(fmt.Sprintf("entity://%s/%s", peerID, landed))}},
+				Operations: types.CapabilityScope{Include: []string{"receive"}},
+			}}
+			extras := map[hash.Hash]entity.Entity{}
+			var dc, dsig entity.Entity
+			var err error
+			switch a.grantee {
+			case "peer":
+				dc, dsig, err = client.CreateDispatchCapabilityForGrants(grants)
+			case "armer":
+				dc, dsig, err = client.CreateDispatchCapabilityWithGrants(grants)
+			default:
+				kp, gerr := crypto.Generate()
+				if gerr != nil {
+					return false, "", gerr
+				}
+				other, ierr := kp.IdentityEntity()
+				if ierr != nil {
+					return false, "", ierr
+				}
+				// Carried AND held at the peer, so the only reason left to
+				// refuse is whose it is: go refused this leaf only because the
+				// identity was not held, and dispatched it once it was.
+				extras[other.ContentHash] = other
+				idPath := "system/validate/g25q4-" + a.name + "-identity"
+				if _, err := client.TreePut(ctx, idPath, other); err != nil {
+					return false, "", fmt.Errorf("hold the third party's identity at the peer: %w", err)
+				}
+				defer cleanupPath(idPath, ctx, client)
+				exp := uint64(time.Now().Add(time.Hour).UnixMilli())
+				dc, dsig, err = client.CreateChainedCapGrantedTo(client.CapEntity(), grants, other.ContentHash, &exp)
+			}
+			if err != nil {
+				return false, "", fmt.Errorf("create dispatch cap: %w", err)
+			}
+			extras[dc.ContentHash], extras[dsig.ContentHash] = dc, dsig
+			remExec := uint64(1)
+			cont := types.ContinuationData{
+				Target:              fmt.Sprintf("entity://%s/system/inbox", peerID),
+				Operation:           "receive",
+				Resource:            &types.ResourceTarget{Targets: []string{landed}},
+				RemainingExecutions: &remExec,
+				DispatchCapability:  dc.ContentHash,
+			}
+			if a.extract {
+				// The target is read from the advance's result, so install
+				// cannot verify it and the dispatch layer must.
+				cont.ResultTransform = &types.ContinuationTransformData{TargetExtract: "t"}
+			}
+			contEnt, err := cont.ToEntity()
+			if err != nil {
+				return false, "", fmt.Errorf("build continuation: %w", err)
+			}
+			installEnv, _, err := client.SendInstall(ctx, contPath, contEnt, extras)
+			if err != nil {
+				return false, "", fmt.Errorf("install: %w", err)
+			}
+			rd, _ := types.ExecuteResponseDataFromEntity(installEnv.Root)
+			if rd.Status != 200 {
+				code, _ := decodeResultErrorCode(rd)
+				return false, fmt.Sprintf("install %d %q", rd.Status, code), nil
+			}
+			resultData, _ := ecf.Encode(map[string]interface{}{"t": fmt.Sprintf("entity://%s/system/inbox", peerID)})
+			if _, _, err := client.SendAdvance(ctx, contPath, cbor.RawMessage(resultData), nil); err != nil {
+				return false, "", fmt.Errorf("advance: %w", err)
+			}
+			for i := 0; i < 10; i++ {
+				if entries, _, err := client.TreeListing(ctx, landed+"/"); err == nil && len(entries) > 0 {
+					return true, "install 200, advance landed", nil
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			return false, "install 200, nothing landed", nil
+		}
+		for _, a := range []arm{{"control", "peer", false}, {"armers-own", "armer", false}} {
+			ok, how, err := landedBy(a)
+			if err != nil {
+				return FailCheck(a.name + ": " + err.Error())
+			}
+			if !ok {
+				return FailCheck(fmt.Sprintf("%s: a dispatch_capability granted to the %s did not land at a local target (%s); core §6.8 row 1 admits it, so the third-party arms would measure the fixture, not the rule", a.name, a.grantee, how))
+			}
+		}
+		var seen []string
+		for _, a := range []arm{{"third-static", "third", false}, {"third-extracted", "third", true}} {
+			landed, how, err := landedBy(a)
+			if err != nil {
+				return FailCheck(a.name + ": " + err.Error())
+			}
+			if landed {
+				return FailCheck(fmt.Sprintf("%s: a dispatch_capability granted to a third party, neither the installer nor this peer, dispatched (%s); it is no one's authority here (core §6.8 row 1)", a.name, how))
+			}
+			seen = append(seen, a.name+": "+how)
+		}
+		return PassCheck("the armer's own and the peer-granted leaf landed; a third party's never dispatched (" + strings.Join(seen, "; ") + ")")
 	})
 
 	// --- Step 10: result_transform ---

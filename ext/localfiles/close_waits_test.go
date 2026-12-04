@@ -23,7 +23,7 @@ type heldFileStore struct {
 }
 
 func (s *heldFileStore) Put(e entity.Entity) (hash.Hash, error) {
-	if e.Type == TypeFile {
+	if e.Type == TypeAppFile {
 		s.once.Do(func() {
 			close(s.inPut)
 			<-s.release

@@ -2327,7 +2327,7 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 		if aToB {
 			return PassCheck("from-a.txt synced to B's tree")
 		}
-		return WarnCheck("from-a.txt not found on B after 6s (bidirectional prefix sync may need oscillation handling)")
+		return FailCheck(bisyncNotDelivered("from-a.txt", "A", "B"))
 	})
 
 	r.Run("bisync_b_to_a", func() CheckOutcome {
@@ -2357,7 +2357,7 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 		if bToA {
 			return PassCheck("from-b.txt synced to A's tree")
 		}
-		return WarnCheck("from-b.txt not found on A after 6s (bidirectional prefix sync may need oscillation handling)")
+		return FailCheck(bisyncNotDelivered("from-b.txt", "B", "A"))
 	})
 
 	// --- Entity-Native Handler Cross-Peer Convergence ---
@@ -4131,16 +4131,16 @@ func checkBidirectionalFileSync(ctx context.Context, a, b *PeerClient, suffix st
 		checks = append(checks, pass(catConvergence, "bisync_a_to_b", "LOCAL-FILES",
 			"from-a.txt synced to B's tree"))
 	} else {
-		checks = append(checks, warn(catConvergence, "bisync_a_to_b", "LOCAL-FILES",
-			"from-a.txt not found on B after 6s (bidirectional prefix sync may need oscillation handling)"))
+		checks = append(checks, fail(catConvergence, "bisync_a_to_b", "LOCAL-FILES",
+			bisyncNotDelivered("from-a.txt", "A", "B")))
 	}
 
 	if bToA {
 		checks = append(checks, pass(catConvergence, "bisync_b_to_a", "LOCAL-FILES",
 			"from-b.txt synced to A's tree"))
 	} else {
-		checks = append(checks, warn(catConvergence, "bisync_b_to_a", "LOCAL-FILES",
-			"from-b.txt not found on A after 6s (bidirectional prefix sync may need oscillation handling)"))
+		checks = append(checks, fail(catConvergence, "bisync_b_to_a", "LOCAL-FILES",
+			bisyncNotDelivered("from-b.txt", "B", "A")))
 	}
 
 	b.Unsubscribe(ctx, subIDAB)
@@ -4256,4 +4256,21 @@ func checkSyncedPathOwnership(ctx context.Context, client *PeerClient, localPeer
 	}
 
 	return checks
+}
+
+// bisyncNotDelivered is the bisync rows' failure. It says what the row
+// observed and the road the file takes, and claims nothing it did not see: the
+// validator watches the destination tree, not the source's outbound delivery.
+//
+// These rows were WARNs reading "not found after 6s (… may need oscillation
+// handling)": the wait is 30 s, and the measured cause at py (go -25-z §2) was
+// the source refusing its own result delivery for want of a handler grant.
+// Arch ruled that refusal wrong (A-25z-1, arch -25-q §1): a §3.6a result
+// delivery is the answer to a request the source already admitted, authorized
+// at the recipient by the deliver_token it minted, and it spends no handler
+// grant. Both directions are the same road, so both are FAILs.
+func bisyncNotDelivered(file, src, dst string) string {
+	return fmt.Sprintf("%s written on %s did not reach %s's tree within 30 s. The road: %s's subscription notifies %s; %s's continuation dispatches system/tree:extract at %s with deliver_to %s's merge inbox and a %s-minted deliver_token; %s delivers the extract result. "+
+		"A result delivery is authorized at the recipient by that deliver_token and spends no handler grant at %s (CONTINUATION §3.6a, INBOX §2.3). A source that refuses its own delivery for want of a handler grant fails here; read %s's log for the refusal",
+		file, src, dst, src, dst, dst, src, dst, dst, src, src, src)
 }

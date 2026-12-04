@@ -32,12 +32,30 @@ func TestChunkFastCDCZeroTargetReturnsNil(t *testing.T) {
 	}
 }
 
+// TestChunkFastCDCRefusesOutsideItsDomain is the chunk-size proposal's CS-1:
+// FastCDC at a target of 0, 1, 2, 3 or ≥ 2^62 is refused promptly.
+func TestChunkFastCDCRefusesOutsideItsDomain(t *testing.T) {
+	data := make([]byte, 4096)
+	rand.New(rand.NewSource(7)).Read(data)
+	for _, target := range []uint64{1, 2, 3, 1 << 62, 1<<64 - 1} {
+		if got := chunkWithin(data, target); got != nil {
+			t.Fatalf("ChunkFastCDC(data, %d) = %d ranges, want nil (outside 4 ≤ target < 2^62)", target, len(got))
+		}
+		if p := DeriveFastCDC(target); p != (FastCDCParams{}) {
+			t.Fatalf("DeriveFastCDC(%d) = %+v, want no parameters", target, p)
+		}
+	}
+	if got := chunkWithin(data, 1<<62-1); len(got) != 1 {
+		t.Fatalf("ChunkFastCDC(data, 2^62 − 1) = %d ranges, want the input as one range", len(got))
+	}
+}
+
 // TestChunkFastCDCSmallTargetsCover: every target the derivation accepts,
-// down to 1, yields ranges that tile the input with no empty range.
+// down to 4, yields ranges that tile the input with no empty range.
 func TestChunkFastCDCSmallTargetsCover(t *testing.T) {
 	data := make([]byte, 2048)
 	rand.New(rand.NewSource(11)).Read(data)
-	for _, target := range []uint64{1, 2, 3, 4, 5, 7, 8, 64, 1000, 4096} {
+	for _, target := range []uint64{4, 5, 7, 8, 64, 1000, 4096} {
 		ranges := chunkWithin(data, target)
 		next := uint64(0)
 		for i, r := range ranges {

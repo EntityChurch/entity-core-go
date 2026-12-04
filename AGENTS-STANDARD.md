@@ -61,6 +61,10 @@ with an independent lifecycle. You are working inside one of them; see its `AGEN
 - **Never lose or rewrite history.** No history-destroying rebase or reset on shared
   branches. No clobbering remote refs. **Never force-push** (`--force` /
   `--force-with-lease`), anywhere. If a non-fast-forward seems necessary, **stop and ask.**
+- **You do not end processes, and the operator does not look anything up.** When a process
+  must stop and your own tooling cannot stop it, hand the operator the exact command:
+  `kill <pid>` per process, the PID found yourself (`ss -ltnp`, `ps`), and one line on what
+  it is. Never a port number or a description in its place.
 - **Stay in your tree.** Do not reach changes into sibling or meta repos. Cross-repo
   coordination goes through a review hand-off. If you read a sibling repo, treat its git as
   read-only: `git status` first, stage **specific paths**, never `git add -A` in a repo that

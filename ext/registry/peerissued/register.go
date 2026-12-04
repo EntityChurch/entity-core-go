@@ -352,6 +352,12 @@ func (i *Issuer) handleRegisterRequest(_ context.Context, req *handler.Request) 
 	if len(body.Nonce) == 0 {
 		return handler.NewErrorResponse(400, "invalid_request", "register-request requires a non-empty nonce")
 	}
+	// An absent issued_at decodes as 0. Without this it reached checkReplay as
+	// an instant older than the window and was refused 409 replay_detected: a
+	// missing field reported as a replay.
+	if body.IssuedAt == 0 {
+		return handler.NewErrorResponse(400, "invalid_request", "register-request requires issued_at")
+	}
 
 	// Name-path safety + NFC per §6.3.
 	normalized, err := normalizeName(body.Name)
@@ -1270,6 +1276,10 @@ func (i *Issuer) handleRenewRequest(_ context.Context, req *handler.Request) (*h
 	if len(body.Nonce) == 0 {
 		return handler.NewErrorResponse(400, "invalid_request",
 			"renew-request requires a non-empty nonce")
+	}
+	if body.IssuedAt == 0 {
+		return handler.NewErrorResponse(400, "invalid_request",
+			"renew-request requires issued_at")
 	}
 	bindingEnt, ok := hctx.Store.Get(body.BindingHash)
 	if !ok {

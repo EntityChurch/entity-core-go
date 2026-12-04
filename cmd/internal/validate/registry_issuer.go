@@ -32,6 +32,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -85,6 +86,10 @@ func runRegistryIssuer(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("renew_ttl_clamped_to_max", "EXTENSION-REGISTRY §6a.9 v1.11 REG-TTL-CLAMP-1 (renew) — a renew carrying ttl above max_ttl is likewise clamped: 200/202, successor carries exactly max_ttl")
 	r.Declare("layer1_unsigned_revoke_rejected", "EXTENSION-REGISTRY §6a.9 REG-REVOKE-PROOF-1 [added 2026-08-11] — revoke-request is \"Signed by target_peer_id or the operator\". An unsigned revoke MUST be refused: revocation is monotonic and cannot be undone, so an unauthenticated one is a permanent denial-of-name against any binding in the registry")
 	r.Declare("layer1_unsigned_renew_rejected", "EXTENSION-REGISTRY §6a.9 REG-RENEW-PROOF-1 [added 2026-08-11] — renew-request is \"Signed by target_peer_id (layer-1)\". Replay defense is not authorization: it stops a CAPTURED request being re-run while leaving a fresh unsigned one accepted")
+	r.Declare("register_missing_replay_fields_rejected", "EXTENSION-REGISTRY §6a.9 — register-request's type block carries nonce and issued_at, and register is replay-defended because its replay rolls a name back. A signed request missing either is structurally invalid: 400 (core §3.3), and nothing is bound. The code is not asserted; the spec pins none for this row")
+	r.Declare("renew_missing_replay_fields_rejected", "EXTENSION-REGISTRY §6a.9 renew-request — carries the same nonce + issued_at defense as register. A signed renew missing either is refused 400 (core §3.3), and the by-name pointer does not move")
+	r.Declare("register_replayed_nonce_rejected", "EXTENSION-REGISTRY §6a.9 REG-REGISTER-REPLAY-1 — a nonce the registry has seen from this requester is refused, and nothing is bound. Driven at a second NAME under the seen nonce, so a name_taken refusal cannot pass it, with a fresh-nonce control on that name. Status class only: the spec pins no status or code for a replay")
+	r.Declare("renew_replayed_nonce_rejected", "EXTENSION-REGISTRY §6a.9 renew-request — replay-defended like register: a renew reusing a nonce seen from this target is refused and the pointer does not move. Driven on the CURRENT head, so a superseded-binding refusal cannot pass it, with a fresh-nonce control. Status class only, as for register")
 	r.Declare("unknown_operation_rejected", "EXTENSION-REGISTRY §6a.9 — an operation the issuer does not implement MUST be refused, not silently accepted")
 	r.Declare("set_issuer_policy_round_trip", "EXTENSION-REGISTRY §6a.9.2 — set-issuer-policy stores the policy and get-issuer-policy returns it as written. Before this ruling the capability system/capability/registry-manage-issuer-policy named an act the corpus never defined, and a client had nothing to call")
 	r.Declare("set_issuer_policy_replaces_whole", "EXTENSION-REGISTRY §6a.9.2 [MUST] — set replaces the policy WHOLE; an absent optional field means *unset*, not *unchanged*. A merge would make the result depend on write order, which two peers cannot reconstruct")
@@ -1256,6 +1261,180 @@ func runRegistryIssuer(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck("unsigned renew-request refused 401/signature_invalid")
 	}))
 
+	// Replay defense, the four rows arch -25-r put in the release. What the
+	// spec pins: register and renew carry nonce + issued_at, and a seen nonce
+	// is refused (REG-REGISTER-REPLAY-1). What it does NOT pin, and so these
+	// rows do not assert: a status or code for a replay (go answers 409
+	// replay_detected, rust and py 401 stale_request), and any bound on the
+	// issued_at window. A stale-issued_at row would test a value no text sets;
+	// it waits on arch.
+	r.Run("register_missing_replay_fields_rejected", gate(func() CheckOutcome {
+		if out := setIssuerPolicy(ctx, client, types.IssuerPolicyData{Mode: types.IssuerPolicyModeOpen}); out != nil {
+			return *out
+		}
+		for _, missing := range []string{"nonce", "issued_at"} {
+			name := issuerName("no-" + strings.ReplaceAll(missing, "_", "-"))
+			data := map[string]any{
+				"name":           name,
+				"target_peer_id": string(client.LocalPeerID()),
+				"nonce":          issuerNonce(),
+				"issued_at":      uint64(time.Now().UnixMilli()),
+			}
+			delete(data, missing)
+			reqEnt := mustCreateEntity(types.TypeRegistryRegisterRequest, data)
+			status, code, err := issuerDispatchProved(ctx, client, uri, peerissued.OpRegisterRequest, reqEnt)
+			if err != nil {
+				return FailCheck(fmt.Sprintf("register-request without %s: %v", missing, err))
+			}
+			if status != 400 {
+				return FailCheck(fmt.Sprintf("a signed register-request without %s → %d/%q, want 400: the field is in the type block, and without it the request cannot be replay-defended", missing, status, code))
+			}
+			bound, err := issuerNameResolves(ctx, client, name)
+			if err != nil {
+				return FailCheck("read back by-name binding: " + err.Error())
+			}
+			if bound {
+				return FailCheck(fmt.Sprintf("register-request without %s was refused %d and the name is bound anyway", missing, status))
+			}
+		}
+		return PassCheck("a signed register-request missing nonce, then issued_at, is refused 400 and binds nothing")
+	}))
+
+	r.Run("renew_missing_replay_fields_rejected", gate(func() CheckOutcome {
+		if out := setIssuerPolicy(ctx, client, types.IssuerPolicyData{Mode: types.IssuerPolicyModeOpen}); out != nil {
+			return *out
+		}
+		name := issuerName("renew-no-fields")
+		status, code, bindingHash, err := issuerRegisterBound(ctx, client, uri, name)
+		if err != nil || status != 200 {
+			return FailCheck(fmt.Sprintf("setup: register %q → %d/%q err=%v", name, status, code, err))
+		}
+		for _, missing := range []string{"nonce", "issued_at"} {
+			data := map[string]any{
+				"binding_hash": bindingHash,
+				"nonce":        issuerNonce(),
+				"issued_at":    uint64(time.Now().UnixMilli()),
+			}
+			delete(data, missing)
+			renewEnt := mustCreateEntity(types.TypeRegistryRenewRequest, data)
+			rStatus, rCode, err := issuerDispatchProved(ctx, client, uri, peerissued.OpRenewRequest, renewEnt)
+			if err != nil {
+				return FailCheck(fmt.Sprintf("renew-request without %s: %v", missing, err))
+			}
+			if rStatus != 400 {
+				return FailCheck(fmt.Sprintf("a signed renew-request without %s → %d/%q, want 400: renew is replay-defended like register", missing, rStatus, rCode))
+			}
+			if out := issuerHeadIs(ctx, client, name, bindingHash, "renew without "+missing); out != nil {
+				return *out
+			}
+		}
+		return PassCheck("a signed renew-request missing nonce, then issued_at, is refused 400 and the pointer does not move")
+	}))
+
+	r.Run("register_replayed_nonce_rejected", gate(func() CheckOutcome {
+		if out := setIssuerPolicy(ctx, client, types.IssuerPolicyData{Mode: types.IssuerPolicyModeOpen}); out != nil {
+			return *out
+		}
+		nonce := issuerNonce()
+		build := func(name string, n []byte) (entity.Entity, error) {
+			return types.RegistryRegisterRequestData{
+				Name: name, TargetPeerID: string(client.LocalPeerID()),
+				Nonce: n, IssuedAt: uint64(time.Now().UnixMilli()),
+			}.ToEntity()
+		}
+		first, second := issuerName("replay-first"), issuerName("replay-second")
+		req1, err := build(first, nonce)
+		if err != nil {
+			return FailCheck("build register-request: " + err.Error())
+		}
+		if status, code, err := issuerDispatchProved(ctx, client, uri, peerissued.OpRegisterRequest, req1); err != nil || status != 200 {
+			return FailCheck(fmt.Sprintf("setup: register %q → %d/%q err=%v", first, status, code, err))
+		}
+		req2, err := build(second, nonce)
+		if err != nil {
+			return FailCheck("build register-request: " + err.Error())
+		}
+		status, code, err := issuerDispatchProved(ctx, client, uri, peerissued.OpRegisterRequest, req2)
+		if err != nil {
+			return FailCheck("replayed-nonce register-request: " + err.Error())
+		}
+		if status >= 200 && status < 300 {
+			return FailCheck(fmt.Sprintf("a register-request reusing a nonce this requester already spent was accepted (%d) — a captured request can be re-run", status))
+		}
+		if status < 400 || status >= 500 {
+			return FailCheck(fmt.Sprintf("replayed-nonce register-request → %d/%q, want a 4xx refusal", status, code))
+		}
+		bound, err := issuerNameResolves(ctx, client, second)
+		if err != nil {
+			return FailCheck("read back by-name binding: " + err.Error())
+		}
+		if bound {
+			return FailCheck(fmt.Sprintf("replayed-nonce register-request was refused %d and %q is bound anyway", status, second))
+		}
+		// Control: the same name under a fresh nonce is admitted, so the
+		// refusal above was the nonce and nothing else about the name.
+		req3, err := build(second, issuerNonce())
+		if err != nil {
+			return FailCheck("build register-request: " + err.Error())
+		}
+		if cStatus, cCode, err := issuerDispatchProved(ctx, client, uri, peerissued.OpRegisterRequest, req3); err != nil || cStatus != 200 {
+			return FailCheck(fmt.Sprintf("control: %q under a fresh nonce → %d/%q err=%v, want 200 — the replay refusal cannot be attributed to the nonce", second, cStatus, cCode, err))
+		}
+		return PassCheck(fmt.Sprintf("a seen nonce is refused %d/%q and binds nothing; the same name under a fresh nonce binds", status, code))
+	}))
+
+	r.Run("renew_replayed_nonce_rejected", gate(func() CheckOutcome {
+		if out := setIssuerPolicy(ctx, client, types.IssuerPolicyData{Mode: types.IssuerPolicyModeOpen}); out != nil {
+			return *out
+		}
+		name := issuerName("renew-replay")
+		status, code, bindingHash, err := issuerRegisterBound(ctx, client, uri, name)
+		if err != nil || status != 200 {
+			return FailCheck(fmt.Sprintf("setup: register %q → %d/%q err=%v", name, status, code, err))
+		}
+		nonce := issuerNonce()
+		renew := func(target hash.Hash, n []byte) (uint, string, types.ExecuteResponseData, error) {
+			ent, err := types.RegistryRenewRequestData{
+				BindingHash: target, Nonce: n, IssuedAt: uint64(time.Now().UnixMilli()),
+			}.ToEntity()
+			if err != nil {
+				return 0, "", types.ExecuteResponseData{}, err
+			}
+			return issuerDispatchFullProved(ctx, client, uri, peerissued.OpRenewRequest, ent)
+		}
+		s1, c1, resp1, err := renew(bindingHash, nonce)
+		if err != nil || (s1 != 200 && s1 != 202) {
+			return FailCheck(fmt.Sprintf("setup: renew → %d/%q err=%v", s1, c1, err))
+		}
+		var resultEnt entity.Entity
+		if err := ecf.Decode(resp1.Result, &resultEnt); err != nil {
+			return FailCheck("decode renew result: " + err.Error())
+		}
+		head, err := types.LocalNameBindResultDataFromEntity(resultEnt)
+		if err != nil {
+			return FailCheck("decode successor binding_hash: " + err.Error())
+		}
+		// The replay goes at the successor, the current head, so a refusal
+		// for renewing a superseded binding cannot pass this row.
+		s2, c2, _, err := renew(head.BindingHash, nonce)
+		if err != nil {
+			return FailCheck("replayed-nonce renew-request: " + err.Error())
+		}
+		if s2 >= 200 && s2 < 300 {
+			return FailCheck(fmt.Sprintf("a renew-request reusing a nonce this target already spent was accepted (%d) — a captured renew keeps a binding alive past its registrant's intended lapse", s2))
+		}
+		if s2 < 400 || s2 >= 500 {
+			return FailCheck(fmt.Sprintf("replayed-nonce renew-request → %d/%q, want a 4xx refusal", s2, c2))
+		}
+		if out := issuerHeadIs(ctx, client, name, head.BindingHash, "replayed-nonce renew"); out != nil {
+			return *out
+		}
+		if s3, c3, _, err := renew(head.BindingHash, issuerNonce()); err != nil || (s3 != 200 && s3 != 202) {
+			return FailCheck(fmt.Sprintf("control: renew of the head under a fresh nonce → %d/%q err=%v, want 200/202 — the replay refusal cannot be attributed to the nonce", s3, c3, err))
+		}
+		return PassCheck(fmt.Sprintf("a renew reusing a seen nonce is refused %d/%q and the pointer does not move; a fresh nonce renews", s2, c2))
+	}))
+
 	r.Run("unknown_operation_rejected", gate(func() CheckOutcome {
 		status, code, err := issuerDispatch(ctx, client, uri, "definitely-not-an-issuer-op",
 			mustCreateEntity(types.TypeRegistryRegisterRequest, map[string]any{}))
@@ -1856,6 +2035,21 @@ func issuerBindingTTL(ctx context.Context, client *PeerClient, bindingHash hash.
 		return nil, fmt.Errorf("decode binding: %w", err)
 	}
 	return bd.TTL, nil
+}
+
+// issuerHeadIs asserts the by-name pointer for name still holds want: a
+// refused write that moved it anyway would pass a status-only check.
+func issuerHeadIs(ctx context.Context, client *PeerClient, name string, want hash.Hash, what string) *CheckOutcome {
+	ent, _, err := client.TreeGet(ctx, types.PeerIssuedByNamePath(name))
+	if err != nil {
+		out := FailCheck(fmt.Sprintf("%s: read back by-name pointer: %v", what, err))
+		return &out
+	}
+	if ent.ContentHash != want {
+		out := FailCheck(fmt.Sprintf("%s was refused and the by-name pointer moved anyway: %s, want %s", what, ent.ContentHash, want))
+		return &out
+	}
+	return nil
 }
 
 // issuerNameResolves reports whether the registry currently binds `name` in

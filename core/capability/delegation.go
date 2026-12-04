@@ -70,7 +70,7 @@ func ResolveGranterPeerIDFromIncluded(granter types.Granter, included map[hash.H
 // validation runs). Both fail closed; the difference is which error code
 // fires for compound-failure cases.
 func VerifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, localPeerID crypto.PeerID) error {
-	return verifyChain(capEntity, included, localPeerID, true)
+	return verifyChain(capEntity, included, localPeerID, chainFull)
 }
 
 // VerifyChainStructure is VerifyChain without the per-link validity step:
@@ -79,8 +79,32 @@ func VerifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 // its scope check, so an expired capability presented outside its scope is
 // capability_denied at every seat.
 func VerifyChainStructure(capEntity entity.Entity, included map[hash.Hash]entity.Entity, localPeerID crypto.PeerID) error {
-	return verifyChain(capEntity, included, localPeerID, false)
+	return verifyChain(capEntity, included, localPeerID, chainStructure)
 }
+
+// VerifyChainAsSender is the chain check a sender runs on a credential the
+// target minted (core §1.4; post-0.8.3.37 -A): only the checks whose answer
+// the credential's bytes fix. It reads no clock — no validity step, and
+// max_delegation_ttl measured from the link's own created_at, unclamped (A1,
+// A2). The clock halves are the target's, on arrival, against its own clock:
+// a sender whose clock runs behind would otherwise refuse a link the target
+// accepts.
+func VerifyChainAsSender(capEntity entity.Entity, included map[hash.Hash]entity.Entity, minter crypto.PeerID) error {
+	return verifyChain(capEntity, included, minter, chainBytes)
+}
+
+// chainMode says which of the chain's checks verifyChain runs.
+type chainMode int
+
+const (
+	// chainFull runs every check, validity included, on this peer's clock.
+	chainFull chainMode = iota
+	// chainStructure leaves the validity step to its caller (S-5, core rev
+	// 7 G-1). It is still this peer's verdict, so the TTL clamp stays.
+	chainStructure
+	// chainBytes reads no clock at all: a sender's check (-A).
+	chainBytes
+)
 
 // ChainValidity is S-5's validity step (core rev 7 G-1): S-8's predicate on
 // every link of capEntity's chain, leaf first. Not yet valid — including a
@@ -123,7 +147,7 @@ func linkValidity(h hash.Hash, capData types.CapabilityTokenData) error {
 	return nil
 }
 
-func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, localPeerID crypto.PeerID, validity bool) error {
+func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, localPeerID crypto.PeerID, mode chainMode) error {
 	// Bind every included map key to the entity it addresses before any
 	// resolution. Chain-granter, per-link signer identity, and grantee
 	// resolution all read entities BY HASH out of `included`; a mis-keyed entry
@@ -203,7 +227,7 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 		// Per-link temporal validity (F3 / V7 §5.5) — every link, not just
 		// the leaf. Skipped by VerifyChainStructure, whose caller applies it
 		// as its own step after scope (core rev 7 G-1).
-		if validity {
+		if mode == chainFull {
 			if err := linkValidity(current.ContentHash, capData); err != nil {
 				return err
 			}
@@ -269,7 +293,7 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 		if !IsAttenuated(capData, parentData, childGranterPeerID, parentGranterPeerID, localPeerID) {
 			return fmt.Errorf("%w: capability not properly attenuated", ecerrors.ErrCapabilityDenied)
 		}
-		if err := checkDelegationCaveats(parentData, capData, i); err != nil {
+		if err := checkDelegationCaveats(parentData, capData, i, mode != chainBytes); err != nil {
 			return err
 		}
 	}
@@ -708,7 +732,9 @@ func decodeCBORMap(raw cbor.RawMessage) map[string]cbor.RawMessage {
 	return m
 }
 
-func checkDelegationCaveats(parent types.CapabilityTokenData, child types.CapabilityTokenData, depth int) error {
+// clamp bounds created_at by this peer's F + S. A sender passes false (-A A2):
+// the bound reads its clock, and the target applies it on arrival.
+func checkDelegationCaveats(parent types.CapabilityTokenData, child types.CapabilityTokenData, depth int, clamp bool) error {
 	if parent.DelegationCaveats == nil {
 		return nil
 	}
@@ -729,11 +755,12 @@ func checkDelegationCaveats(parent types.CapabilityTokenData, child types.Capabi
 		// unbounded TTL, so it is refused (it used to skip the check). The TTL
 		// is measured from min(created_at, F + S): the delegator writes
 		// created_at, and a future-dated one would otherwise buy any lifetime.
+		// Unclamped, it is the link's bytes alone (-A A1).
 		if child.ExpiresAt == nil {
 			return fmt.Errorf("%w: delegation TTL caveat and the link has no expires_at", ecerrors.ErrCapabilityDenied)
 		}
 		from := child.CreatedAt
-		if bound := FreshnessNow() + Skew(); from > bound {
+		if bound := FreshnessNow() + Skew(); clamp && from > bound {
 			from = bound
 		}
 		if *child.ExpiresAt > from && *child.ExpiresAt-from > *caveats.MaxDelegationTTL {

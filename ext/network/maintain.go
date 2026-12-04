@@ -214,14 +214,15 @@ func (h *Handler) installReconnectContinuations(hctx *handler.HandlerContext, se
 	// working as if it were breaking, and is what produced the notif-sub-*
 	// marker family.
 	//
-	// What on_error does here, exactly: it is NOT dispatched on a failed
-	// reconnect. The reconnect's 502 is a delivered handler-level non-2xx,
-	// a completed dispatch under CONTINUATION v1.10, and ext/continuation
-	// routes on_error only on an incoming error status. The backoff is
-	// driven by the handler's own timer. What on_error does is take the
-	// step out of §3.4's no-on_error marker case ("a handled loop MUST NOT
-	// manufacture markers"). Whether on_error should also be dispatched on a
-	// forward non-2xx is routed to arch (workbench W-22b-1).
+	// What on_error does here, exactly (CONTINUATION 1.33): the reconnect's
+	// 502 is a forward step's own failure, so it is delivered to on_error,
+	// which re-arms the paced retry (reconnect-failed). That is §3.4's
+	// prescription for a retry loop, "give the loop an on_error that re-arms
+	// it", and it is why no marker is bound. handleReconnect arms the same
+	// timer itself, so an on_error delivery that is lost costs an A.1 marker
+	// and never the loop; arming twice replaces one timer at one derived
+	// time. on_error never targets the backoff continuation itself: advancing
+	// it would redial at once and skip the §2.2 wait.
 	//
 	// The marker-proposal §5 blanket "MUST NOT route to system/inbox/*" does
 	// not bite: backoffPath is the managed namespace, not an inbox resident.
@@ -232,8 +233,8 @@ func (h *Handler) installReconnectContinuations(hctx *handler.HandlerContext, se
 		Params:             cbor.RawMessage(reconnectParams),
 		DispatchCapability: hctx.HandlerGrant.ContentHash,
 		OnError: &types.DeliverySpec{
-			URI:       backoffPath(sess.peerID),
-			Operation: "advance",
+			URI:       peerPath(sess.peerID),
+			Operation: "reconnect-failed",
 		},
 	}
 	if err := h.bindContinuation(hctx, onDisconnectPath(sess.peerID), onDisconnect); err != nil {
@@ -489,9 +490,9 @@ func (h *Handler) handleReconnect(ctx context.Context, req *handler.Request) (*h
 	}
 
 	if err := p.EnsureConnected(ctx, peerID); err != nil {
-		// Schedule the paced retry, then surface 502 — the advancing
-		// continuation has no on_error, so this binds the §3.10 lost-error
-		// marker (reason connection_failed) as the observability record.
+		// Schedule the paced retry, then surface 502. The advancing
+		// continuation delivers it to its on_error (reconnect-failed), which
+		// re-arms the same timer, so no lost-error marker is bound.
 		if sess.params.ReconnectEnabled() {
 			if aerr := h.armBackoffRetry(hctx, sess); aerr != nil {
 				h.debugf("reconnect %s: arm backoff failed: %v", peerID, aerr)
@@ -504,6 +505,38 @@ func (h *Handler) handleReconnect(ctx context.Context, req *handler.Request) (*h
 	sess.failingSince = 0
 	sess.mu.Unlock()
 	return reconnectResult("reconnected")
+}
+
+// handleReconnectFailed is the on-disconnect continuation's on_error
+// (CONTINUATION 1.33): a failed reconnect is delivered here, and the paced
+// retry is re-armed. The peer is named by the delivery's resource,
+// system/network/peers/{peer}; the delivery itself carries the failure.
+func (h *Handler) handleReconnectFailed(ctx context.Context, req *handler.Request) (*handler.Response, error) {
+	hctx := req.Context
+	if hctx == nil || hctx.Store == nil || hctx.LocationIndex == nil {
+		return handler.NewErrorResponse(500, "internal_error", "missing store or location index")
+	}
+	var peerID crypto.PeerID
+	if hctx.Resource != nil {
+		for _, t := range hctx.Resource.Targets {
+			if id := peerFromPath(t); id != "" {
+				peerID = id
+			}
+		}
+	}
+	if peerID == "" {
+		return handler.NewErrorResponse(400, "invalid_params", "reconnect-failed requires a system/network/peers/{peer} resource")
+	}
+	sess := h.recoverSession(peerID, hctx.LocationIndex)
+	if sess == nil {
+		return handler.NewErrorResponse(404, "not_found", "no maintain session for peer "+string(peerID))
+	}
+	if sess.params.ReconnectEnabled() {
+		if err := h.armBackoffRetry(hctx, sess); err != nil {
+			return handler.NewErrorResponse(500, "internal_error", "arm backoff: "+err.Error())
+		}
+	}
+	return reconnectResult("rearmed")
 }
 
 // handleRestoreSubscriptions is the internal §7.2 operation the on-reconnect

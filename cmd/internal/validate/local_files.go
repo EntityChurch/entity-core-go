@@ -90,6 +90,9 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 		r.Declare("write_read_back_blob_hash", "LOCAL-FILES v1.3 §5.4")
 		r.Declare(rowBoundRecordIsAppFile, lfL1Declaration)
 		r.Declare(rowUnchangedBytesNotRebound, lfL2Declaration)
+		r.Declare(rowCS3, lfCS3Declaration)
+		r.Declare(rowCS4, lfCS4Declaration)
+		r.Declare(rowCS6, lfCS6Declaration)
 		r.Declare("write_content_mode_dedup", "LOCAL-FILES v1.3 §5.4")
 		r.Declare("write_content_mode_held_not_admitted", "LOCAL-FILES v1.3 §4.3")
 		r.Declare("write_blob_in_included", "LOCAL-FILES v1.3 §10.1 MUST")
@@ -374,6 +377,10 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			}
 			return unchangedBytesNotRebound(ctx, client, roundTripBase+"validate-write.txt", []byte(writeBody))
 		})
+
+		// CS-3, CS-4, CS-6: a remote write's chunk_size and chunking are the
+		// sender's claim, and the reverse write survives both.
+		runLocalFilesChunkSize(ctx, r, client, roundTripBase)
 
 		// Write-side inline-include: DOMAIN-LOCAL-FILES v1.3 §10.1 promotes
 		// CONTENT v3.6 §4.3 SHOULD → MUST at the local/files surface for BOTH

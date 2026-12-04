@@ -461,6 +461,10 @@ func TestReconnectLifecycle(t *testing.T) {
 	waitFor(t, 10*time.Second, "reconnect dispatch", func() bool {
 		return a.rec.count("reconnect") >= 1
 	})
+	// CONTINUATION 1.33: the failed reconnect reaches the step's on_error.
+	waitFor(t, 10*time.Second, "on_error delivery to reconnect-failed", func() bool {
+		return a.rec.count("reconnect-failed") >= 1
+	})
 	// The reconnect failure must NOT leave a lost-error marker: the
 	// on-disconnect continuation carries on_error, so the failure ROUTES to
 	// the managed-namespace backoff seam instead of being recorded as a lost

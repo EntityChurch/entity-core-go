@@ -20,7 +20,7 @@ type installTestEnv struct {
 	hctx    *handler.HandlerContext
 	writer  entity.Entity // identity entity for the writer
 	other   entity.Entity // a separate identity (for adversary scenarios)
-	handler entity.Entity // identity for the handler-wielder grantee
+	handler entity.Entity // this peer's identity: the grantee, granted by the armer
 }
 
 func newInstallEnv(t *testing.T) *installTestEnv {
@@ -38,6 +38,10 @@ func newInstallEnv(t *testing.T) *installTestEnv {
 	hctx.Included[writerID.ContentHash] = writerID
 	hctx.Included[otherID.ContentHash] = otherID
 	hctx.Included[handlerID.ContentHash] = handlerID
+	// The grantee the deferred dispatch runs under is this peer, granted by
+	// the armer (CONTINUATION §4.2 case 3; core §6.8 row 1): a leaf granted
+	// to anyone else is a third party's and refused at install.
+	hctx.LocalIdentityHash = handlerID.ContentHash
 
 	return &installTestEnv{
 		h:       NewHandler(),
@@ -192,42 +196,74 @@ func TestInstallForwardAttenuatedChainAccepted(t *testing.T) {
 	}
 }
 
-// TestInstallInChainNotRootGranter is the N1 regression guard
-// (EXTENSION-CONTINUATION §3.1a / §8.1, v1.9). The writer is a STRICT
-// middle granter — neither the chain root nor the leaf granter. A
-// chain-*root* check (the pre-correction reading) would reject this
-// because the root granter is `other`, not the writer; the required
-// in-chain check accepts it because the writer appears as a granter
-// somewhere in the chain. This is exactly the cross-peer shape
-// (B-rooted, installer in-chain as a re-attenuation granter): if this
-// test ever fails, the install check has regressed to a root check and
-// every cross-peer continuation is broken.
-func TestInstallInChainNotRootGranter(t *testing.T) {
+// The armer as a strict MIDDLE granter is not the armer's authority: the
+// leaf below it was granted by someone else (core §6.8 row 1; arch
+// A-25o-2). This test asserted the opposite, the in-chain rule, until the
+// third-party fix; the cross-peer shape it protected is the next test.
+func TestInstallMidChainGranterIsNotTheArmersAuthority(t *testing.T) {
 	env := newInstallEnv(t)
 
 	interKP, _ := crypto.Generate()
 	interID, _ := interKP.IdentityEntity()
 	env.hctx.Included[interID.ContentHash] = interID
 
-	// root:  other  -> writer        (root granter = other, NOT writer)
-	// mid:   writer -> intermediate  (writer is a strict middle granter)
-	// leaf:  inter  -> handler       (leaf granter = intermediate)
+	// root:  other  -> writer
+	// mid:   writer -> intermediate
+	// leaf:  inter  -> this peer   (leaf granter is not the armer)
 	root := env.makeCap(t, env.other.ContentHash, env.writer.ContentHash, nil)
 	rootHash := root.ContentHash
 	mid := env.makeCap(t, env.writer.ContentHash, interID.ContentHash, &rootHash)
 	midHash := mid.ContentHash
 	leaf := env.makeCap(t, interID.ContentHash, env.handler.ContentHash, &midHash)
 
-	cont := makeForward(t, "/peer/system/tree", "put", leaf.ContentHash)
+	assertInstallStatus(t, env, leaf, "midchain", 403, "capability_denied")
+}
+
+// The cross-peer shape (CONTINUATION §4.2 case 3): B-rooted, B grants the
+// armer, and the armer re-attenuates to this peer. Rooted elsewhere, so a
+// chain-ROOT check would refuse it; the armer granted the leaf, so it lands.
+func TestInstallCrossPeerShapeArmerGrantsThisPeer(t *testing.T) {
+	env := newInstallEnv(t)
+	root := env.makeCap(t, env.other.ContentHash, env.writer.ContentHash, nil)
+	rootHash := root.ContentHash
+	leaf := env.makeCap(t, env.writer.ContentHash, env.handler.ContentHash, &rootHash)
+
+	assertInstallStatus(t, env, leaf, "case3", 200, "")
+}
+
+// A third party's token: granted to neither the armer nor this peer, even
+// when the armer granted it (arch A-25o-2; the wire row is
+// continuations.dispatch_capability_third_party_grantee_never_dispatches).
+func TestInstallThirdPartyGranteeRefused(t *testing.T) {
+	env := newInstallEnv(t)
+	byArmer := env.makeCap(t, env.writer.ContentHash, env.other.ContentHash, nil)
+	assertInstallStatus(t, env, byArmer, "third-by-armer", 403, "capability_denied")
+
+	// Granted to the third party below the armer: the armer is in the chain
+	// as a granter, which is what the in-chain check alone admitted.
+	root := env.makeCap(t, env.writer.ContentHash, env.other.ContentHash, nil)
+	rootHash := root.ContentHash
+	below := env.makeCap(t, env.other.ContentHash, env.other.ContentHash, &rootHash)
+	assertInstallStatus(t, env, below, "third-below-armer", 403, "capability_denied")
+}
+
+func assertInstallStatus(t *testing.T, env *installTestEnv, dispatchCap entity.Entity, name string, status uint, code string) {
+	t.Helper()
+	cont := makeForward(t, "/peer/system/tree", "put", dispatchCap.ContentHash)
 	resp, err := env.h.handleInstall(context.Background(),
-		makeInstallRequest(t, env.hctx, "/peer/system/continuation/midchain", cont))
+		makeInstallRequest(t, env.hctx, "/peer/system/continuation/"+name, cont))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if resp.Status != 200 {
+	if uint(resp.Status) != status {
 		errData, _ := types.ErrorDataFromEntity(resp.Result)
-		t.Fatalf("in-chain (mid-granter) install must succeed, got %d %q — install check regressed to a chain-ROOT check, which breaks cross-peer continuations (§3.1a)",
-			resp.Status, errData.Code)
+		t.Fatalf("%s: got %d %q, want %d %q", name, resp.Status, errData.Code, status, code)
+	}
+	if code != "" {
+		errData, _ := types.ErrorDataFromEntity(resp.Result)
+		if errData.Code != code {
+			t.Fatalf("%s: code %q, want %q", name, errData.Code, code)
+		}
 	}
 }
 

@@ -2228,6 +2228,37 @@ func (c *PeerClient) CreateDispatchCapabilityWithGrants(grants []types.GrantEntr
 	return tokenEntity, sigEntity, nil
 }
 
+// CreateDispatchCapabilityForGrants is CreateDispatchCapability with several
+// grants: a continuation's dispatch_capability, granted to the target peer,
+// which is the party that dispatches under it. CreateDispatchCapabilityWithGrants
+// is a self-cap the validator wields, and a peer that checks a stored
+// capability's grantee at install refuses it as a continuation's authority.
+func (c *PeerClient) CreateDispatchCapabilityForGrants(grants []types.GrantEntry) (entity.Entity, entity.Entity, error) {
+	now := uint64(time.Now().UnixMilli())
+	expiresMs := now + uint64(time.Hour.Milliseconds())
+	parentHash := c.capEntity.ContentHash
+	tokenEntity, err := types.CapabilityTokenData{
+		Grants:    grants,
+		Granter:   types.SingleSigGranter(c.identityEntity.ContentHash),
+		Grantee:   c.remotePeerIdentityHash,
+		Parent:    &parentHash,
+		CreatedAt: now,
+		ExpiresAt: &expiresMs,
+	}.ToEntity()
+	if err != nil {
+		return entity.Entity{}, entity.Entity{}, fmt.Errorf("create dispatch cap entity: %w", err)
+	}
+	sigEntity, err := types.SignatureData{
+		Target:    tokenEntity.ContentHash,
+		Signer:    c.identityEntity.ContentHash,
+		Signature: c.keypair.Sign(tokenEntity.ContentHash.Bytes()),
+	}.ToEntity()
+	if err != nil {
+		return entity.Entity{}, entity.Entity{}, fmt.Errorf("create dispatch cap signature: %w", err)
+	}
+	return tokenEntity, sigEntity, nil
+}
+
 // CreateDispatchCapabilityWithGrantsExpiry is the explicit-expiry
 // variant of CreateDispatchCapabilityWithGrants. Equivalent to
 // CreateChainedCap(connectionCap, grants, expiresAt).

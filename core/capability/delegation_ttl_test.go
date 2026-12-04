@@ -13,14 +13,14 @@ func TestMaxDelegationTTLNeedsExpiresAt(t *testing.T) {
 	ttl := uint64(3_600_000)
 	now := FreshnessNow()
 	parent := types.CapabilityTokenData{DelegationCaveats: &types.DelegationCaveats{MaxDelegationTTL: &ttl}}
-	if err := checkDelegationCaveats(parent, types.CapabilityTokenData{CreatedAt: now}, 1); err == nil {
+	if err := checkDelegationCaveats(parent, types.CapabilityTokenData{CreatedAt: now}, 1, true); err == nil {
 		t.Fatal("a link with no expires_at under max_delegation_ttl was accepted")
 	}
 	within := now + 60_000
-	if err := checkDelegationCaveats(parent, types.CapabilityTokenData{CreatedAt: now, ExpiresAt: &within}, 1); err != nil {
+	if err := checkDelegationCaveats(parent, types.CapabilityTokenData{CreatedAt: now, ExpiresAt: &within}, 1, true); err != nil {
 		t.Fatalf("a link within max_delegation_ttl was refused: %v", err)
 	}
-	if err := checkDelegationCaveats(types.CapabilityTokenData{}, types.CapabilityTokenData{CreatedAt: now}, 1); err != nil {
+	if err := checkDelegationCaveats(types.CapabilityTokenData{}, types.CapabilityTokenData{CreatedAt: now}, 1, true); err != nil {
 		t.Fatalf("with no caveat a link with no expires_at was refused: %v", err)
 	}
 }

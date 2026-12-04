@@ -200,6 +200,17 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 			"writer identity not in dispatch_capability authority chain")
 	}
 
+	// A dispatch_capability is the authority of the principal who armed it
+	// (core §6.8, first row: "a standing capability a principal armed").
+	// Being a granter somewhere in its chain, above, is not that: a token
+	// granted to a third party is readable by anyone and names the armer as
+	// an upstream granter whenever the armer delegated to that party. So the
+	// leaf is the armer's own, or the armer granted it to this peer, at
+	// every target (arch A-25o-2).
+	if resp := armersOwnDispatchCapability(hctx, capEnt); resp != nil {
+		return resp, nil
+	}
+
 	// A continuation whose target is fixed at install and is this peer's own
 	// is verified here too, as its every advance will be (§3.6 step 5, §4.2:
 	// the dispatch layer's verify_request): the in-chain check above says
@@ -308,6 +319,26 @@ func boundDeliverToByInstaller(hctx *handler.HandlerContext, deliverTo *types.De
 		return refuse("deliver_to " + deliverTo.URI + " " + deliverTo.Operation + " is beyond the installer's capability (EXTENSION-CONTINUATION §3.6a): " + err.Error())
 	}
 	return nil
+}
+
+// armersOwnDispatchCapability admits a dispatch_capability whose leaf is
+// granted to the armer, or granted to this peer by the armer, and refuses
+// any other 403 capability_denied.
+func armersOwnDispatchCapability(hctx *handler.HandlerContext, capEnt entity.Entity) *handler.Response {
+	data, err := types.CapabilityTokenDataFromEntity(capEnt)
+	if err != nil {
+		resp, _ := handler.NewErrorResponse(403, "capability_denied", "dispatch_capability does not decode: "+err.Error())
+		return resp
+	}
+	if data.Grantee == hctx.AuthorHash {
+		return nil
+	}
+	if granter, single := data.Granter.SingleHash(); single && data.Grantee == hctx.LocalIdentityHash && granter == hctx.AuthorHash {
+		return nil
+	}
+	resp, _ := handler.NewErrorResponse(403, "capability_denied",
+		"dispatch_capability is granted to neither the armer nor, by the armer, this peer")
+	return resp
 }
 
 // verifyLocalDispatchAuthority runs verify_request's steps on a

@@ -245,6 +245,27 @@ func backoffPath(peerID crypto.PeerID) string {
 	return "system/network/peers/" + string(peerID) + "/on-reconnect-backoff"
 }
 
+// peerPath is the managed-namespace path naming one peer: the resource the
+// on-disconnect continuation's on_error delivers to.
+func peerPath(peerID crypto.PeerID) string {
+	return "system/network/peers/" + string(peerID)
+}
+
+// peerFromPath is the peer a system/network/peers/{peer}[/...] path names,
+// qualified or not, or "" when it names none.
+func peerFromPath(p string) crypto.PeerID {
+	const seg = "system/network/peers/"
+	i := strings.Index(p, seg)
+	if i < 0 || (i > 0 && p[i-1] != '/') {
+		return ""
+	}
+	rest := p[i+len(seg):]
+	if j := strings.IndexByte(rest, '/'); j >= 0 {
+		rest = rest[:j]
+	}
+	return crypto.PeerID(rest)
+}
+
 func inboxPrefix(peerID crypto.PeerID) string {
 	return "system/inbox/network/" + string(peerID) + "/"
 }

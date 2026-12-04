@@ -23,7 +23,7 @@ type FastCDCParams struct {
 // For the default 4 MiB target, the spec's expected values are:
 // min=1 MiB, max=8 MiB, mask_s=0x00FFFFFF (24 bits), mask_l=0x000FFFFF (20 bits).
 func DeriveFastCDC(target uint64) FastCDCParams {
-	if target == 0 {
+	if !InFastCDCDomain(target) {
 		return FastCDCParams{}
 	}
 	logBits := uint64(bits.Len64(target) - 1)
@@ -37,6 +37,14 @@ func DeriveFastCDC(target uint64) FastCDCParams {
 	}
 }
 
+// InFastCDCDomain reports whether §3.6.2's derivation is defined at target:
+// 4 ≤ target < 2^62, where bits ≥ NC and every mask fits in 64 bits (CONTENT
+// §3.6.2 Domain; the chunk-size proposal's C1). Below it bits − NC is
+// negative; at or above it mask_s and max_size overflow.
+func InFastCDCDomain(target uint64) bool {
+	return target >= 4 && target < 1<<62
+}
+
 // ChunkFastCDC applies the §3.6.3 FastCDC boundary algorithm and returns
 // the resulting chunk byte ranges. Empty input → zero ranges. Input of
 // length ≤ min_size is emitted as a single range (the final-piece branch).
@@ -44,13 +52,13 @@ func DeriveFastCDC(target uint64) FastCDCParams {
 // Implementations producing chunking: 1 (FastCDC/NC2) blobs MUST produce
 // byte-identical chunk boundaries for the same input + target_size.
 //
-// A target of zero is invalid and returns nil, as ChunkFixed does: §3.6.2
-// derives nothing from it, and a boundary scan over zero parameters never
-// advances. A boundary that fails to advance for any other target also
+// A target outside InFastCDCDomain is refused and returns nil, as ChunkFixed
+// refuses zero (C1): §3.6.2 derives nothing there, and a boundary scan over
+// zero parameters never advances. A boundary that fails to advance for any other target also
 // returns nil rather than looping. BuildBlob refuses ranges that do not
 // cover their input, so nil fails closed there.
 func ChunkFastCDC(data []byte, target uint64) []ChunkRange {
-	if len(data) == 0 || target == 0 {
+	if len(data) == 0 || !InFastCDCDomain(target) {
 		return nil
 	}
 	p := DeriveFastCDC(target)

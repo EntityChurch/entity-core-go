@@ -294,6 +294,13 @@ func (c *PeerClient) mintReentryCapEdited(ops []string, edit func(g map[interfac
 // validator's echo path and the grantee the target, so a row whose root is a
 // third peer differs from the target-minted control in the root alone.
 func (c *PeerClient) mintReentryCapBy(ops []string, edit func(g map[interface{}]interface{}), rootKP crypto.Keypair, rootIdentity entity.Entity) (cap, granter, sig entity.Entity, err error) {
+	return c.mintReentryCapToken(ops, edit, nil, rootKP, rootIdentity)
+}
+
+// mintReentryCapToken is mintReentryCapBy with tokenEdit (nil = none) applied
+// to the whole raw token map after the grant edit, for a row whose variable is
+// a token field (expires_at, not_before) rather than the grant.
+func (c *PeerClient) mintReentryCapToken(ops []string, edit func(g map[interface{}]interface{}), tokenEdit func(m map[interface{}]interface{}), rootKP crypto.Keypair, rootIdentity entity.Entity) (cap, granter, sig entity.Entity, err error) {
 	if c.identityEntity.ContentHash.IsZero() || rootIdentity.ContentHash.IsZero() {
 		return entity.Entity{}, entity.Entity{}, entity.Entity{},
 			fmt.Errorf("validator identity not initialized")
@@ -329,20 +336,25 @@ func (c *PeerClient) mintReentryCapBy(ops []string, edit func(g map[interface{}]
 		return entity.Entity{}, entity.Entity{}, entity.Entity{},
 			fmt.Errorf("build reentry capability entity: %w", encErr)
 	}
-	if edit != nil {
+	if edit != nil || tokenEdit != nil {
 		var m map[interface{}]interface{}
 		if err := ecf.Decode(capEnt.Data, &m); err != nil {
 			return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("decode reentry capability: %w", err)
 		}
-		grants, ok := m["grants"].([]interface{})
-		if !ok || len(grants) != 1 {
-			return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("unexpected grants shape %T", m["grants"])
+		if edit != nil {
+			grants, ok := m["grants"].([]interface{})
+			if !ok || len(grants) != 1 {
+				return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("unexpected grants shape %T", m["grants"])
+			}
+			g, ok := grants[0].(map[interface{}]interface{})
+			if !ok {
+				return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("unexpected grant shape %T", grants[0])
+			}
+			edit(g)
 		}
-		g, ok := grants[0].(map[interface{}]interface{})
-		if !ok {
-			return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("unexpected grant shape %T", grants[0])
+		if tokenEdit != nil {
+			tokenEdit(m)
 		}
-		edit(g)
 		raw, err := ecf.Encode(m)
 		if err != nil {
 			return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("re-encode reentry capability: %w", err)
@@ -934,6 +946,40 @@ func (c *PeerClient) SendDispatchOutboundUnreadableCredential(ctx context.Contex
 	os2, oc2, is2, err := c.sendDispatchOutboundPresented(ctx, "echo", bCap, []entity.Entity{bGranter}, []entity.Entity{bSig})
 	if err != nil {
 		return out, fmt.Errorf("unreadable arm (op=echo): %w", err)
+	}
+	out.outerStatus, out.outerCode, out.innerStatus, out.hitsAfter = os2, oc2, is2, echoSt.Hits()
+	return out, nil
+}
+
+// SendDispatchOutboundClockArm drives the sender rows whose only variable
+// is a credential the target minted reading as invalid on a clock, or as not
+// covering the request: -A A-a (not_before ahead), and -I's acceptance rows
+// (expired, not covering). Each is SENT: what the credential covers, and
+// whether it is valid now, are the target's to decide on arrival (§1.4 as
+// -I and -A amend it). The control is the plain target-minted credential
+// on the same probe, so a sender that refuses everything cannot pass.
+func (c *PeerClient) SendDispatchOutboundClockArm(ctx context.Context, echoSt *reentryEchoState, ops []string, tokenEdit func(m map[interface{}]interface{})) (v4aOutcome, error) {
+	var out v4aOutcome
+	if echoSt == nil {
+		return out, fmt.Errorf("reentry echo not armed (call ArmReentryEcho before this probe)")
+	}
+	ctlCap, ctlGranter, ctlSig, err := c.mintReentryCapForOps([]string{"echo"})
+	if err != nil {
+		return out, fmt.Errorf("mint control credential: %w", err)
+	}
+	os1, _, is1, err := c.sendDispatchOutboundPresented(ctx, "echo", ctlCap, []entity.Entity{ctlGranter}, []entity.Entity{ctlSig})
+	if err != nil {
+		return out, fmt.Errorf("control (op=echo): %w", err)
+	}
+	out.ctlOuterStatus, out.ctlInnerStatus, out.hitsAfterCtl = os1, is1, echoSt.Hits()
+
+	aCap, aGranter, aSig, err := c.mintReentryCapToken(ops, nil, tokenEdit, c.keypair, c.identityEntity)
+	if err != nil {
+		return out, fmt.Errorf("mint the arm's credential: %w", err)
+	}
+	os2, oc2, is2, err := c.sendDispatchOutboundPresented(ctx, "echo", aCap, []entity.Entity{aGranter}, []entity.Entity{aSig})
+	if err != nil {
+		return out, fmt.Errorf("arm (op=echo): %w", err)
 	}
 	out.outerStatus, out.outerCode, out.innerStatus, out.hitsAfter = os2, oc2, is2, echoSt.Hits()
 	return out, nil

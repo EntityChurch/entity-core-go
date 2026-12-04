@@ -13,7 +13,7 @@ import (
 // minter, and that root is a SINGLE-signature root (E3/F66: a K-of-N root
 // merely including minter is not minter's sole authority).
 //
-// It reads no clock and no marker. What the credential covers, and whether it
+// It reads no clock and no marker (-A: VerifyChainAsSender). What the credential covers, and whether it
 // is unexpired and unrevoked, are minter's to decide when it is presented
 // there (-I I1).
 //
@@ -24,7 +24,7 @@ func MintedFor(capEnt entity.Entity, included map[hash.Hash]entity.Entity, minte
 	if err != nil || grantee.IsZero() || capData.Grantee != grantee {
 		return false
 	}
-	if err := VerifyChainStructure(capEnt, included, minter); err != nil {
+	if err := VerifyChainAsSender(capEnt, included, minter); err != nil {
 		return false
 	}
 	chain, err := CollectAuthorityChain(capEnt, IncludedResolver(included))

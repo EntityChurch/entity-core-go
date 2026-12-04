@@ -465,3 +465,21 @@ func TestGA5_DeliverToBeyondTheInstallerIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// TestG25q4_ArmersOwnTokenLandsAtALocalTarget is arch A-25k-1 (core §6.8
+// row 1; -H DRAFT 7 Amendment 1): at a local target a dispatch_capability
+// naming its armer is the armer's standing capability and lands. dc43a957
+// refused it, reading CONTINUATION §4.2 (iii)'s remote-target rule as
+// general; this pins the revert. The third-party case is the wire row
+// continuations.dispatch_capability_third_party_grantee_never_dispatches.
+func TestG25q4_ArmersOwnTokenLandsAtALocalTarget(t *testing.T) {
+	e := newGA4Env(t, true)
+	conn := e.client.CapEntity().ContentHash
+	leaf, sig := e.mint(&conn, []types.GrantEntry{e.sinkGrantFor()}, nil, e.client.IdentityEntity().ContentHash, true)
+	path := "system/continuation/g25q4-own"
+	is, ic := e.install(path, leaf, []entity.Entity{leaf, sig}, false)
+	as, ac := e.advance(path)
+	if e.sink.hits.Load() != 1 {
+		t.Fatalf("the armer's own token at a local target did not land (install %d %q, advance %d %q); core §6.8 row 1 admits it", is, ic, as, ac)
+	}
+}

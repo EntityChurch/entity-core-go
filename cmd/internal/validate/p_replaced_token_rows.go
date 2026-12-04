@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -36,6 +37,8 @@ const (
 	rowPReplacedResponder = "handshake_token_replaced_by_scope_change_is_revoked"
 	rowPReplacedDialer    = "handshake_token_the_dialer_replaced_is_revoked"
 	rowPReplacedHalfLife  = "handshake_token_replaced_at_half_life_is_revoked"
+	rowServingDialerGrant = "serving_dialer_sends_authenticate_grant"
+	rowRootNoRecord       = "handshake_token_presented_after_its_record_is_dropped_is_denied"
 
 	// pProbePath is covered by both the wide and the narrow grant below.
 	pProbePath = kProbeTarget
@@ -65,6 +68,10 @@ func runPReplacedTokenRows(ctx context.Context, client *PeerClient) []CheckResul
 	r.Run(rowPReplacedResponder, func() CheckOutcome { return probePReplacedByScopeChange(ctx, client) })
 	r.Run(rowPReplacedDialer, func() CheckOutcome { return probePReplacedByDialer(ctx, client) })
 	r.Run(rowPReplacedHalfLife, func() CheckOutcome { return probePReplacedAtHalfLife(ctx, client) })
+	r.Declare(rowServingDialerGrant, "ENTITY-CORE-PROTOCOL §4, Both ends grant by one rule (0.8.3.26) — \"A serving peer that dials sends grant with at least its floor\": the target, whose policy entry for the harness identity grants tree and capability get, dials it; its authenticate carries a grant the target signed, granted to the harness identity, covering tree get. A dial with no grant FAILs, on whatever road the dial takes (arch A-25i-2)")
+	r.Run(rowServingDialerGrant, func() CheckOutcome { return probeServingDialerGrant(ctx, client) })
+	r.Declare(rowRootNoRecord, "ENTITY-CORE-PROTOCOL §5.5 root trust as amended by core -K (0.8.3.34; K2, K3) — a handshake token is a root its holder presents directly: live, unrevoked and in scope, it is admitted while its issuance record is held and is 403 capability_denied once the record is dropped. The root presented itself, not through a child's chain walk (arch A-25i-1). Control: the same token on the same path before the drop")
+	r.Run(rowRootNoRecord, func() CheckOutcome { return probeRootPresentedAfterRecordDropped(ctx, client) })
 	return r.Results()
 }
 
@@ -429,4 +436,97 @@ func probePReplacedByDialer(ctx context.Context, client *PeerClient) CheckOutcom
 		return FailCheck("the target's second dial, after the entry was narrowed, delivered T1 again; §4.2 reuses a token only for the same scope")
 	}
 	return pPresentReplaced(ctx, client, kp, t1, "dialing end")
+}
+
+// probeServingDialerGrant is A-25i-2: the target dials the harness under an
+// entry that grants it more than nothing, so core §4 has it send a grant.
+func probeServingDialerGrant(ctx context.Context, client *PeerClient) CheckOutcome {
+	if !client.GrantsAllow("system/peer/transport/*") {
+		return SkipCheck("connection grants do not allow writes under system/peer/transport/* — run with -identity framework-admin")
+	}
+	kp, pattern, err := pIdentity()
+	if err != nil {
+		return FailCheck("generate the harness identity: " + err.Error())
+	}
+	id, err := kp.IdentityEntity()
+	if err != nil {
+		return FailCheck("harness identity: " + err.Error())
+	}
+	if err := pConfigure(ctx, client, pattern, pWideGrants(), nil); err != nil {
+		return FailCheck("configure the entry for the harness peer: " + err.Error())
+	}
+	g, err := startGrantCatcher(kp)
+	if err != nil {
+		return FailCheck(err.Error())
+	}
+	defer g.close()
+	if err := dialHarness(ctx, client, g, 1); err != nil {
+		if err != errNoDial {
+			return FailCheck(err.Error())
+		}
+		if n := g.authenticates(); n > 0 {
+			return FailCheck(fmt.Sprintf("the target dialed the harness peer (%d authenticate(s)) and sent no grant, though its policy entry for that identity grants tree and capability get; core §4: a serving peer that dials sends grant", n))
+		}
+		return WarnCheck("INCONCLUSIVE: the target never dialed the harness peer, so a dialer's grant cannot be driven here")
+	}
+	tok := g.delivered()[0]
+	target := client.RemotePeerID()
+	// MintedFor reads the grantee's identity too; the harness holds its own.
+	tok.included[id.ContentHash] = id
+	if !capability.MintedFor(tok.cap, tok.included, target, id.ContentHash) {
+		return FailCheck("the authenticate's grant is not a capability the target signed and granted to the identity it dialed")
+	}
+	cd, err := types.CapabilityTokenDataFromEntity(tok.cap)
+	if err != nil {
+		return FailCheck("decode the grant: " + err.Error())
+	}
+	probe := types.ExecuteData{Operation: "get", Resource: &types.ResourceTarget{Targets: []string{"/" + string(target) + "/" + pProbePath}}}
+	if !capability.CheckPermission(probe, cd, "system/tree", target, target) {
+		return FailCheck("the authenticate's grant does not cover tree get on " + pProbePath + ", which the target's entry for the dialed identity grants")
+	}
+	return PassCheck("the target's authenticate carried a grant it signed for the identity it dialed, covering its entry's tree get")
+}
+
+// probeRootPresentedAfterRecordDropped is A-25i-1. The token is presented on
+// the session it was delivered on: a fresh authenticate would mint anew and
+// revoke it (-P), which is a different refusal.
+func probeRootPresentedAfterRecordDropped(ctx context.Context, client *PeerClient) CheckOutcome {
+	kp, pattern, err := pIdentity()
+	if err != nil {
+		return FailCheck("generate identity: " + err.Error())
+	}
+	if err := pConfigure(ctx, client, pattern, pWideGrants(), nil); err != nil {
+		return FailCheck("configure the entry: " + err.Error())
+	}
+	z, err := connectAsKeypair(ctx, client.addr, kp)
+	if err != nil {
+		return FailCheck("authenticate under the entry: " + err.Error())
+	}
+	defer z.Close()
+	t := holdToken(z)
+	st, code, out := useUnder(ctx, z, serverTreeURI(z), pProbePath, t.cap, entity.Entity{}, t.included)
+	if out != nil {
+		return *out
+	}
+	if st < 200 || st >= 300 {
+		return FailCheck(fmt.Sprintf("control: the handshake token, record held, answered %d %q on %s", st, code, pProbePath))
+	}
+	recPath := capability.IssuancePathFor(t.cap.ContentHash)
+	rst, err := client.recordWriter().TreeRemove(ctx, recPath)
+	switch {
+	case err != nil:
+		return FailCheck("drop the issuance record: " + err.Error())
+	case rst == 404:
+		return FailCheck(fmt.Sprintf("no issuance record at %s (404): the peer did not record the handshake token it minted (core -K K3)", recPath))
+	case rst < 200 || rst >= 300:
+		return FailCheck(fmt.Sprintf("dropping the issuance record at %s under the owner's authority answered %d", recPath, rst))
+	}
+	st, code, out = useUnder(ctx, z, serverTreeURI(z), pProbePath, t.cap, entity.Entity{}, t.included)
+	if out != nil {
+		return *out
+	}
+	if st == 403 && code == "capability_denied" {
+		return PassCheck("the handshake token, admitted with its record held, is 403 capability_denied presented directly once the record is dropped")
+	}
+	return FailCheck(fmt.Sprintf("the handshake token, live and unrevoked, presented directly after its issuance record was dropped answered %d %q; want 403 capability_denied (core -K K2: a root with no record is not trusted)", st, code))
 }

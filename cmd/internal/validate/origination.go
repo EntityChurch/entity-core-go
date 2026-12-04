@@ -40,6 +40,9 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 	r.Declare("dispatch_outbound_ambient_refused", "ENTITY-CORE-PROTOCOL §5.2 PD-2 (0.8.2.17) negative arm — an outbound sub-dispatch to a foreign peer on ambient handler authority (no target-minted capability presented) MUST be refused")
 	r.Declare("dispatch_outbound_narrow_grant_refuses_out_of_scope", "GUIDE-CONFORMANCE §7a.1 ⛔ + §7a.1a + ENTITY-CORE-PROTOCOL §6.8 (0.8.2.19 E1/F67) — the F63 compose-vs-bypass discriminator: a valid target-minted credential presented to dispatch-outbound (narrow grant = echo only) MUST NOT authorize an OUT-OF-SCOPE sub-dispatch. The credential relaxes Dimension 4 (WHERE); the handler grant still gates operations (WHAT). Paired with an in-scope positive control on the SAME credential so the refusal is attributable to the narrow grant, not a bad credential")
 	r.Declare(rowV4aPeers, "ENTITY-CORE-PROTOCOL §1.4 / §6.8 as amended by core PROPOSAL-POST-0.8.3.33-I DRAFT 1 (I1, §6) — a credential the target minted for this peer whose one grant has an unreadable `peers` value is SENT: the sender judges provenance only (chain, single-sig root = target, grantee = this peer), and what the credential covers, readable or not, is the target's to decide on arrival. Before -I this row (keystone V4a, 0.8.3.24) asserted a refusal at the sender. Control: the same credential readable reaches the target.")
+	r.Declare(rowSenderNotBefore, "ENTITY-CORE-PROTOCOL §1.4 as amended by core PROPOSAL-POST-0.8.3.37-A DRAFT 1 (A2, row A-a) — a credential the target minted for this peer whose not_before is an hour ahead is SENT: a chain check that reads the sender's clock is the target's, on arrival. Control: the same credential with no not_before reaches the target.")
+	r.Declare(rowSenderExpired, "ENTITY-CORE-PROTOCOL §1.4 as amended by core PROPOSAL-POST-0.8.3.33-I (0.8.3.37; its §8 acceptance half, expired) — a credential the target minted for this peer whose expires_at has passed is SENT: the sender MUST NOT refuse on expiry. Control: the same credential unexpired reaches the target.")
+	r.Declare(rowSenderNotCovering, "ENTITY-CORE-PROTOCOL §1.4 as amended by core PROPOSAL-POST-0.8.3.33-I (0.8.3.37; its §8 acceptance half, not covering) — a credential the target minted for this peer that grants an operation other than the one sent is SENT: what it covers is the target's to decide. Control: the same credential granting the operation reaches the target.")
 	r.Declare(rowV4aConstraints, "ENTITY-CORE-PROTOCOL §1.4 / §6.8 as amended by core PROPOSAL-POST-0.8.3.33-I DRAFT 1 (I1, §6) — the same with `constraints: 7` on the credential's grant (keystone V2e/V-4): sent, the target's to judge")
 	r.Declare("dispatch_outbound_third_peer_root_refused", "ENTITY-CORE-PROTOCOL §1.4 PD-2 (0.8.2.19) chain-ROOT granter = target (keystone F196, G-K41-1) — a single-signer credential whose chain root is a third peer C (neither the target nor the peer under test), grantee this peer, otherwise valid and covering, relaxes nothing: the sub-dispatch falls to the handler grant and is refused before it reaches the target. Control: the same credential minted by the target relaxes Dimension 4 and reaches it")
 	r.Declare("dispatch_outbound_multisig_root_refused", "GUIDE-CONFORMANCE §7a.1 plural carrier + §2.4b + §7a.1a + ENTITY-CORE-PROTOCOL §1.4 (0.8.2.19 E3/F66) — a K-of-2 multi-sig-rooted credential (the target is one of two signers) is NOT the target's sole authority and MUST NOT relax Dimension 4, even though VerifyChain accepts the root; the sub-dispatch falls to ambient and the foreign target is refused. That antecedent — VerifyChain accepting the root — is ESTABLISHED, not merely asserted, by the single-sig target-minted positive control on the SAME probe (granter form the only variable): the credential is otherwise valid and covering, so the deny is attributable to the multi-sig root and not to any unrelated defect in the mint. A deny-only check MUST establish its own antecedent, and this row names the arm that does (the single-sig control)")
@@ -313,6 +316,44 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 			return v4a("`constraints: 7`", func(g map[interface{}]interface{}) { g["constraints"] = uint64(7) })
 		})
 
+		// -A A-a and -I's acceptance half. The arm's only variable is the
+		// clock-read field, or the operation granted; arrival is the measure,
+		// as in V4a above: the validator's echo judges nothing.
+		sentArm := func(label string, ops []string, tokenEdit func(m map[interface{}]interface{})) CheckOutcome {
+			if !target.HasConformanceHandlers(ctx) {
+				return SkipCheck("target peer not run with --validate (system/validate/dispatch-outbound absent; §7a.4 falls back to code-attestation floor)")
+			}
+			st := target.ArmReentryEcho()
+			defer target.DisarmReentryEcho()
+			o, err := target.SendDispatchOutboundClockArm(ctx, st, ops, tokenEdit)
+			if err != nil {
+				return FailCheck(err.Error())
+			}
+			if o.ctlOuterStatus != 200 || o.ctlInnerStatus != 200 || o.hitsAfterCtl != 1 {
+				return FailCheck(fmt.Sprintf("positive control failed: the target-minted credential gave outer=%d inner=%d hits=%d, want 200/200/1 — without it the arm below is not attributable to %s", o.ctlOuterStatus, o.ctlInnerStatus, o.hitsAfterCtl, label))
+			}
+			if o.hitsAfter == o.hitsAfterCtl+1 {
+				return PassCheck(fmt.Sprintf("a credential the target minted, %s, was sent (hits %d→%d, outer=%d inner=%d): the target decides it on arrival", label, o.hitsAfterCtl, o.hitsAfter, o.outerStatus, o.innerStatus))
+			}
+			return FailCheck(fmt.Sprintf("the sender refused a credential the target minted for it, %s (outer=%d %q inner=%d, hits %d→%d). The sender MUST NOT refuse on it (§1.4, -I, -A)", label, o.outerStatus, o.outerCode, o.innerStatus, o.hitsAfterCtl, o.hitsAfter))
+		}
+		hourAhead := func() uint64 { return uint64(time.Now().Add(time.Hour).UnixMilli()) }
+		r.Run(rowSenderNotBefore, func() CheckOutcome {
+			return sentArm("whose not_before is an hour ahead", []string{"echo"}, func(m map[interface{}]interface{}) {
+				m["not_before"] = hourAhead()
+			})
+		})
+		r.Run(rowSenderExpired, func() CheckOutcome {
+			return sentArm("whose expires_at has passed", []string{"echo"}, func(m map[interface{}]interface{}) {
+				now := uint64(time.Now().UnixMilli())
+				m["created_at"] = now - uint64(2*time.Hour/time.Millisecond)
+				m["expires_at"] = now - uint64(time.Hour/time.Millisecond)
+			})
+		})
+		r.Run(rowSenderNotCovering, func() CheckOutcome {
+			return sentArm("that grants another operation", []string{"not-echo"}, nil)
+		})
+
 		// reference is connected to keep the gate's input shape
 		// (`-reference-peer required`) consistent with the full-profile
 		// suite below. The §7a.2a probe is intrinsically validator-as-B
@@ -347,6 +388,10 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 const (
 	rowV4aPeers       = "dispatch_outbound_target_minted_unreadable_peers_is_sent"
 	rowV4aConstraints = "dispatch_outbound_target_minted_unreadable_constraints_is_sent"
+
+	rowSenderNotBefore   = "dispatch_outbound_target_minted_not_yet_valid_is_sent"
+	rowSenderExpired     = "dispatch_outbound_target_minted_expired_is_sent"
+	rowSenderNotCovering = "dispatch_outbound_target_minted_not_covering_is_sent"
 )
 
 func runOrigination(ctx context.Context, target *PeerClient, referenceAddr string, identityName string) []CheckResult {
