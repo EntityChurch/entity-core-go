@@ -36,6 +36,7 @@ func runEntityNative(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("lookup_tree_outside_scope", "PROPOSAL §7.2")
 	r.Declare("dual_check_handler_grant_blocks", "PROPOSAL §3.2")
 	r.Declare("dual_check_both_pass", "PROPOSAL §3.2")
+	r.Declare("handler_grant_must_cover_its_program", "COMPUTE §4.1 D6")
 	r.Declare("multiple_operations", "PROPOSAL §2 (E1)")
 	r.Declare("hot_swap_expression", "PROPOSAL §1, §5")
 	r.Declare("dispatch_with_deliver_to", "V7 §6.6, PROPOSAL-DISPATCH-CONTRACT-SCOPE A.2")
@@ -272,11 +273,25 @@ func runEntityNative(ctx context.Context, client *PeerClient) []CheckResult {
 			return FailCheck("put expression: " + err.Error())
 		}
 
-		// Handler grant covers only system/clock — system/tree is OUT of scope.
+		// Handler grant covers system/clock, and system/tree `get` of exactly
+		// its own program's nodes — the target slot/data/x is OUT of scope.
+		// A-67 §15.4: the evaluation runs under the handler's grant (§7.2),
+		// and a compute node it names resolves only when supplied, created by
+		// the evaluation, sealed, or bound at a path that grant may `get`; a
+		// handler whose grant cannot read its own program stops at not_found
+		// before the dual-check this row drives.
 		scope := []types.GrantEntry{{
 			Operations: types.CapabilityScope{Include: []string{"now"}},
 			Handlers:   types.CapabilityScope{Include: []string{"system/clock"}},
 			Resources:  types.CapabilityScope{Include: []string{"*"}},
+		}, {
+			Operations: types.CapabilityScope{Include: []string{"get"}},
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Resources: types.CapabilityScope{Include: []string{
+				fmt.Sprintf("/%s/%s", peerID, exprPath),
+				fmt.Sprintf("/%s/%s/cap-lookup", peerID, slot),
+				fmt.Sprintf("/%s/%s/res-lit", peerID, slot),
+			}},
 		}}
 		if err := registerHandler(ctx, client, peerID, slot, exprPath, scope); err != nil {
 			return FailCheck("register handler: " + err.Error())
@@ -290,6 +305,90 @@ func runEntityNative(ctx context.Context, client *PeerClient) []CheckResult {
 			return FailCheck(err.Error())
 		}
 		return PassCheck("handler-grant escape attempt surfaced as 200 + compute/error{permission_denied} (in-eval dual-check denial per §3.2 / F10)")
+	})
+
+	// 8b. handler_grant_must_cover_its_program (COMPUTE §4.1 D6, A-67 Am. 3 §15.4):
+	// a handler's authority is its grant, and that includes reading its own
+	// program. Registration admits nothing; the registrant declares a grant
+	// that covers the nodes it names. A program whose operand nodes sit
+	// outside the grant stops at compute/error{not_found}; the same program
+	// under a grant that covers them evaluates, so the refusal is the grant's.
+	r.Run("handler_grant_must_cover_its_program", func() CheckOutcome {
+		if out, ok := r.Require("dispatch_basic"); !ok {
+			return out
+		}
+		run := func(sub string, coverOperands bool) (types.ExecuteResponseData, error) {
+			slot := root + "/" + sub
+			exprPath := slot + "/expr"
+			one, _ := types.ComputeLiteralData{Value: uint64(1)}.ToEntity()
+			two, _ := types.ComputeLiteralData{Value: uint64(2)}.ToEntity()
+			left := putCE(ctx, client, slot+"/a", one)
+			right := putCE(ctx, client, slot+"/b", two)
+			add, _ := types.ComputeArithmeticData{Op: "add", Left: left, Right: right}.ToEntity()
+			if _, err := client.TreePut(ctx, exprPath, add); err != nil {
+				return types.ExecuteResponseData{}, fmt.Errorf("put expression: %w", err)
+			}
+			paths := []string{fmt.Sprintf("/%s/%s", peerID, exprPath)}
+			if coverOperands {
+				paths = append(paths,
+					fmt.Sprintf("/%s/%s/a", peerID, slot),
+					fmt.Sprintf("/%s/%s/b", peerID, slot))
+			}
+			scope := []types.GrantEntry{{
+				Operations: types.CapabilityScope{Include: []string{"get"}},
+				Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+				Resources:  types.CapabilityScope{Include: paths},
+			}}
+			if err := registerHandler(ctx, client, peerID, slot, exprPath, scope); err != nil {
+				return types.ExecuteResponseData{}, fmt.Errorf("register handler: %w", err)
+			}
+			return executeRaw(ctx, client, peerID, slot, "compute", nil)
+		}
+		resultOf := func(resp types.ExecuteResponseData) (entity.Entity, error) {
+			var ent entity.Entity
+			if resp.Status != 200 {
+				return ent, fmt.Errorf("status %d", resp.Status)
+			}
+			if err := ecf.Decode(resp.Result, &ent); err != nil {
+				return ent, fmt.Errorf("decode result: %w", err)
+			}
+			return ent, nil
+		}
+
+		// Control: the grant covers the program, so it evaluates.
+		resp, err := run("own-prog-covered", true)
+		if err != nil {
+			return FailCheck("control: " + err.Error())
+		}
+		ent, err := resultOf(resp)
+		if err != nil {
+			return FailCheck("control (grant covers the program): " + err.Error())
+		}
+		if ent.Type == types.TypeComputeError {
+			e, _ := types.ComputeErrorDataFromEntity(ent)
+			return FailCheck(fmt.Sprintf("control (grant covers the program) answered compute/error{%s}; the row cannot tell a grant refusal from a broken program", e.Code))
+		}
+
+		// The same program under a grant that names only its root node.
+		resp, err = run("own-prog-uncovered", false)
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		ent, err = resultOf(resp)
+		if err != nil {
+			return FailCheck("expected 200 + compute/error{not_found}: " + err.Error())
+		}
+		if ent.Type != types.TypeComputeError {
+			return FailCheck(fmt.Sprintf("operands outside the handler grant resolved (type=%s): registration admitted the program it names (A-67 §15.4: a handler's authority is its grant)", ent.Type))
+		}
+		e, err := types.ComputeErrorDataFromEntity(ent)
+		if err != nil {
+			return FailCheck("decode compute/error: " + err.Error())
+		}
+		if e.Code != "not_found" {
+			return FailCheck(fmt.Sprintf("expected compute/error{not_found}, got %s", e.Code))
+		}
+		return PassCheck("a handler whose grant does not cover its program's operands stops at compute/error{not_found}; covered, the same program evaluates")
 	})
 
 	// 9. dual_check_both_pass: both handler grant and provided cap cover target.

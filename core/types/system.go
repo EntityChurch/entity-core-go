@@ -312,6 +312,17 @@ func (d CapabilityTokenData) ToEntity() (entity.Entity, error) {
 	return entity.NewEntity(TypeCapToken, cbor.RawMessage(raw))
 }
 
+// ToEntityFormat creates a system/capability/token entity under format alg —
+// a token minted for a connection is authored under its active format (V7
+// §4.5a item 1), and a child under its chain's (item 5).
+func (d CapabilityTokenData) ToEntityFormat(alg byte) (entity.Entity, error) {
+	raw, err := ecf.Encode(d)
+	if err != nil {
+		return entity.Entity{}, err
+	}
+	return entity.NewEntityFormat(alg, TypeCapToken, cbor.RawMessage(raw))
+}
+
 // CapabilityTokenDataFromEntity decodes a capability token entity's data.
 func CapabilityTokenDataFromEntity(e entity.Entity) (CapabilityTokenData, error) {
 	var d CapabilityTokenData

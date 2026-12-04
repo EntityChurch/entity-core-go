@@ -1035,5 +1035,5 @@ var _ = hash.Hash{}
 // its own key and naming the request it answers (carried-request DRAFT 2
 // §3a), as any peer's is.
 func (c *PeerClient) signResponse(resp entity.Entity, request entity.Envelope) (entity.Envelope, error) {
-	return protocol.SignResponse(c.keypair, c.identityEntity.ContentHash, entity.Envelope{Root: resp}, protocol.RequestName(request))
+	return protocol.SignResponse(c.keypair, c.identityEntity.ContentHash, entity.Envelope{Root: resp}, protocol.RequestName(request), c.activeHashFormat)
 }

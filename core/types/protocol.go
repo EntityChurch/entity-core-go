@@ -137,6 +137,13 @@ var ExecuteDefaults func(*ExecuteData)
 
 // ToEntity creates a system/protocol/execute entity.
 func (d ExecuteData) ToEntity() (entity.Entity, error) {
+	return d.ToEntityFormat(entity.DefaultHashAlgorithm())
+}
+
+// ToEntityFormat authors the EXECUTE under content_hash_format alg: the
+// framing of a request on a connection is the connection's active format
+// (§4.5a item 1), and a session authenticate the floor (item 1b).
+func (d ExecuteData) ToEntityFormat(alg byte) (entity.Entity, error) {
 	if ExecuteDefaults != nil {
 		ExecuteDefaults(&d)
 	}
@@ -144,7 +151,7 @@ func (d ExecuteData) ToEntity() (entity.Entity, error) {
 	if err != nil {
 		return entity.Entity{}, err
 	}
-	return entity.NewEntity(TypeExecute, cbor.RawMessage(raw))
+	return entity.NewEntityFormat(alg, TypeExecute, cbor.RawMessage(raw))
 }
 
 // ExecuteDataFromEntity decodes an execute entity's data. Its error is core
@@ -178,11 +185,17 @@ type ExecuteResponseData struct {
 
 // ToEntity creates a system/protocol/execute/response entity.
 func (d ExecuteResponseData) ToEntity() (entity.Entity, error) {
+	return d.ToEntityFormat(entity.DefaultHashAlgorithm())
+}
+
+// ToEntityFormat authors the EXECUTE_RESPONSE under content_hash_format alg:
+// on a wire, the connection's active format (§4.5a item 1).
+func (d ExecuteResponseData) ToEntityFormat(alg byte) (entity.Entity, error) {
 	raw, err := ecf.Encode(d)
 	if err != nil {
 		return entity.Entity{}, err
 	}
-	return entity.NewEntity(TypeExecuteResponse, cbor.RawMessage(raw))
+	return entity.NewEntityFormat(alg, TypeExecuteResponse, cbor.RawMessage(raw))
 }
 
 // ExecuteResponseDataFromEntity decodes an execute response entity's data.

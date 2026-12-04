@@ -2551,6 +2551,9 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck("merge and pull with deletion_resolution keep-both / lww answer 400 invalid_strategy and move no head; the valid twin answers 200 (REV-PER-CALL-REJECTS)")
 	})
 
+	// A-67 §15.3 under a least grant (arch -22-a §2 G-21b-9).
+	revisionLeastGrantRows(ctx, r, client)
+
 	return r.Results()
 }
 

@@ -36,7 +36,7 @@ func (d *Dispatcher) DispatchEnvelope(ctx context.Context, env entity.Envelope, 
 		if err != nil {
 			return resp, err
 		}
-		return d.SignWireResponse(resp, RequestName(env))
+		return d.SignWireResponse(resp, RequestName(env), connState.ActiveHashFormat)
 	}
 	if err != nil || connState == nil {
 		return resp, err
@@ -49,16 +49,17 @@ func (d *Dispatcher) DispatchEnvelope(ctx context.Context, env entity.Envelope, 
 	// DRAFT 6: the name is the envelope's. Every caller of DispatchEnvelope
 	// decoded through wire.DecodeFrame (canonical), and dispatchEnvelope's
 	// ValidateAll bound every hash, so the envelope is established here.
-	return d.SignWireResponse(resp, RequestName(env))
+	return d.SignWireResponse(resp, RequestName(env), connState.ActiveHashFormat)
 }
 
 // SignWireResponse signs resp as this peer, naming request (zero: §4.11's
 // uncorrelated refusal, which has none). The signer is the keypair's own
 // identity: LocalIdentityHash when wired (cmd/entity-peer wires it), derived
 // from the keypair when not — a library-built peer leaves it zero, which must
-// not leave its responses unsigned. A dispatcher with no keypair returns resp
-// unchanged.
-func (d *Dispatcher) SignWireResponse(resp entity.Envelope, request hash.Hash) (entity.Envelope, error) {
+// not leave its responses unsigned. format is the connection's active
+// content_hash_format (§4.5a item 1); before negotiation it is the floor. A
+// dispatcher with no keypair returns resp unchanged.
+func (d *Dispatcher) SignWireResponse(resp entity.Envelope, request hash.Hash, format byte) (entity.Envelope, error) {
 	if d.LocalKeypair.PrivateKey == nil {
 		return resp, nil
 	}
@@ -70,7 +71,7 @@ func (d *Dispatcher) SignWireResponse(resp entity.Envelope, request hash.Hash) (
 		}
 		id = e.ContentHash
 	}
-	return SignResponse(d.LocalKeypair, id, resp, request)
+	return SignResponse(d.LocalKeypair, id, resp, request, format)
 }
 
 func (d *Dispatcher) dispatchEnvelope(ctx context.Context, env entity.Envelope, connState *ConnectionState) (entity.Envelope, error) {
@@ -130,6 +131,15 @@ func (d *Dispatcher) handleSessionConnect(ctx context.Context, handlerPath strin
 	}
 	if st, code, msg := OnceStructuralRefusal(execData, d.Once, capability.FreshnessNow()); st != 0 {
 		return d.makeErrorResponse(execData.RequestID, st, code, msg)
+	}
+	// §4.7 step 4, §4.5a item 1b: authenticate crosses before a format is
+	// negotiated, so it is authored under the floor. A format this peer does
+	// not run was refused at step 1 (§1.2); a supported non-floor one is
+	// structure. Without this a SHA-384 initiator's authenticate was admitted
+	// and only a peer that shares its home could ever answer it.
+	if execData.Operation == "authenticate" && env.Root.ContentHash.Algorithm != hash.AlgorithmSHA256 {
+		return d.makeErrorResponse(execData.RequestID, 400, "invalid_request",
+			fmt.Sprintf("authenticate is authored under content_hash_format 0x%02x; it crosses before negotiation and is authored under the floor, 0x00 (§4.5a item 1b, §4.7 step 4)", env.Root.ContentHash.Algorithm))
 	}
 	return d.dispatchToHandler(ctx, handlerPath, execData, env, cs)
 }

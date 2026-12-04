@@ -96,7 +96,10 @@ func (h *Handler) handleRevert(ctx context.Context, req *handler.Request) (*hand
 	if parentVer, ok := loadVersion(hctx, parentHash); ok {
 		parentRoot = parentVer.Root
 	} else {
-		resp, _ := handler.NewErrorResponse(404, "parent_not_found", "parent version not available locally")
+		// A parent is a version, and a version not held has one answer
+		// (KEPT §3g.4; A-67 §14.1; arch -22-a G-21b-8): parent_not_found
+		// retires.
+		resp, _ := handler.NewErrorResponse(404, "version_not_found", "parent version not held")
 		return resp, nil
 	}
 

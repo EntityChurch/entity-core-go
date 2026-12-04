@@ -978,6 +978,8 @@ func (s *ValidationSuite) RunCategory(ctx context.Context, category string) (*Re
 		report.AddAll(runPeerCanonicalization(ctx, client))
 	case catFormatAgility:
 		report.AddAll(runFormatAgility(ctx, client))
+	case catActiveFormat:
+		report.AddAll(runActiveFormat(ctx, client))
 	case catCryptoAgility:
 		report.AddAll(runCryptoAgility(ctx, client))
 	case catNegotiation:

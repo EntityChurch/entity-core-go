@@ -142,7 +142,11 @@ func TestSubscribeIncludePayloadWithoutGetCapRejects(t *testing.T) {
 		LocationIndex: li,
 		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
 		Included:      included,
-		// No CallerCapability — should reject with 403 payload_unauthorized.
+		// No CallerCapability, as the peer's own act — should reject with
+		// 403 payload_unauthorized: include_payload's read fails closed
+		// with no capability to read under. (Not the peer's own act, it is
+		// refused earlier, 403 capability_denied: TestNoPrincipal_*.)
+		Origin: handler.OriginPeer,
 	}
 	req := &handler.Request{
 		Path: "system/subscription", Operation: "subscribe",

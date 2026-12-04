@@ -51,6 +51,55 @@ type EvalContext struct {
 	// any other scope was reached by a hash the request names, and its
 	// bindings are admitted one by one (LoadScope, A-67 DRAFT 3 §12.3).
 	createdScopes map[hash.Hash]bool
+
+	// PeerOwnAct marks an evaluation that serves no principal and is the
+	// peer's own act (core -C Amendment 1; handler.HandlerContext.PeerOwnAct).
+	// Only it is unscoped by core -L: holding admits under it, as nowhere
+	// else. An evaluation with no Capability that is not marked admits by
+	// supplied, created and sealed only.
+	PeerOwnAct bool
+
+	// created is every entity this evaluation wrote to its content store
+	// (materialize, CaptureScope, a system/hash apply argument): N4, an entity
+	// the peer computed from admitted values (A-67 Am. 3 §15.4). Recorded by
+	// the recordingStore beginEvaluation installs.
+	created map[hash.Hash]bool
+	// readable caches boundReadable's answer per hash for this evaluation.
+	readable map[hash.Hash]bool
+}
+
+// recordingStore records every entity an evaluation puts, so the evaluation
+// can tell what it created from what it merely finds held.
+type recordingStore struct {
+	store.ContentStore
+	ctx *EvalContext
+}
+
+func (r *recordingStore) Put(ent entity.Entity) (hash.Hash, error) {
+	h, err := r.ContentStore.Put(ent)
+	if err == nil {
+		r.ctx.recordCreated(h)
+	}
+	return h, err
+}
+
+// beginEvaluation routes the evaluation's writes through a recordingStore.
+// Idempotent: Evaluate calls it at every entry.
+func (ctx *EvalContext) beginEvaluation() {
+	if ctx.ContentStore == nil {
+		return
+	}
+	if rs, ok := ctx.ContentStore.(*recordingStore); ok && rs.ctx == ctx {
+		return
+	}
+	ctx.ContentStore = &recordingStore{ContentStore: ctx.ContentStore, ctx: ctx}
+}
+
+func (ctx *EvalContext) recordCreated(h hash.Hash) {
+	if ctx.created == nil {
+		ctx.created = make(map[hash.Hash]bool)
+	}
+	ctx.created[h] = true
 }
 
 // recordCreatedScope marks h as a scope this evaluation captured.
@@ -69,6 +118,7 @@ func (ctx *EvalContext) recordCreatedScope(h hash.Hash) {
 // in evaluateInner return tailCall continuations instead of recursing, so
 // tail-recursive iteration uses O(1) depth and O(n) budget.
 func Evaluate(ent entity.Entity, scope *Scope, budget *Budget, ctx *EvalContext) (interface{}, error) {
+	ctx.beginEvaluation()
 	if budget.Depth <= 0 {
 		return nil, newComputeError(ErrDepthExceeded, "Maximum evaluation depth exceeded")
 	}
@@ -362,38 +412,88 @@ func evalLambda(ent entity.Entity, scope *Scope, ctx *EvalContext) (interface{},
 // --- Resolution ---
 
 // resolve resolves a hash to an entity through the layered access model (§4.2)
-// with expression-graph scoping (v3.6 D2).
+// with expression-graph scoping (v3.6 D2) and A-67 Amendment 3 §15.4: a hash
+// the expression names admits nothing by itself (core -L). An entity in
+// `included` counts as supplied only under the hash the peer computes.
 func resolve(h hash.Hash, ctx *EvalContext) (entity.Entity, bool) {
-	// Tier 1: envelope included map.
 	if ctx.Included != nil {
-		if ent, ok := ctx.Included[h]; ok {
-			return validateComputeResolvable(ent, h, ctx)
+		if ent, ok := ctx.Included[h]; ok && ent.ContentHash == h {
+			return validateComputeResolvable(ent, h, ctx, true)
 		}
 	}
-	// Tier 2/3: content store (tree-scoped or direct depending on access model).
 	if ctx.ContentStore != nil {
 		if ent, ok := ctx.ContentStore.Get(h); ok {
-			return validateComputeResolvable(ent, h, ctx)
+			return validateComputeResolvable(ent, h, ctx, false)
 		}
 	}
 	return entity.Entity{}, false
 }
 
-// validateComputeResolvable checks that a resolved entity is part of the
-// compute expression subgraph (v3.6 D2). Non-compute entities are rejected
-// to prevent the evaluator from being used as a content store oracle.
-func validateComputeResolvable(ent entity.Entity, h hash.Hash, ctx *EvalContext) (entity.Entity, bool) {
+// validateComputeResolvable is EXTENSION-COMPUTE §4.2's three tiers, with
+// Tier 1 as A-67 Amendment 3 §15.4 rewrites it: being a compute type admits
+// nothing by itself. A compute-typed entity resolves when it was supplied in
+// `included`, created by this evaluation (N4), sealed into the installed
+// subgraph (Tier 2), or bound at a path the principal may `get`. Non-compute
+// entities stay unresolvable outside Tier 0 and Tier 2 (v3.6 D2). Anything
+// else is unresolved, which every caller answers exactly as not held.
+func validateComputeResolvable(ent entity.Entity, h hash.Hash, ctx *EvalContext, supplied bool) (entity.Entity, bool) {
 	if ctx.HasContentStoreAccess {
-		return ent, true
-	}
-	if isComputeType(ent) {
 		return ent, true
 	}
 	// Tier 2: sealed set from installed subgraph (D5).
 	if ctx.AuthorizedDataHashes != nil && ctx.AuthorizedDataHashes[h] {
 		return ent, true
 	}
+	if !isComputeType(ent) {
+		return entity.Entity{}, false
+	}
+	// Tier 1: membership in the expression the caller supplied.
+	if supplied || ctx.PeerOwnAct || ctx.created[h] || ctx.createdScopes[h] || ctx.boundReadable(h) {
+		return ent, true
+	}
 	return entity.Entity{}, false
+}
+
+// boundReadable reports whether h is bound at a path the evaluation's
+// principal may `get` (the authority lookup/tree reads under, ctx.Capability).
+// No capability reads nothing: the peer's own act is decided before this, by
+// its mark, never by a capability's absence (core -C Amendment 1). An index
+// that cannot say which paths bind h admits nothing: the lookup fails closed,
+// and answers as not held.
+func (ctx *EvalContext) boundReadable(h hash.Hash) bool {
+	if v, ok := ctx.readable[h]; ok {
+		return v
+	}
+	v := ctx.computeBoundReadable(h)
+	if ctx.readable == nil {
+		ctx.readable = make(map[hash.Hash]bool)
+	}
+	ctx.readable[h] = v
+	return v
+}
+
+func (ctx *EvalContext) computeBoundReadable(h hash.Hash) bool {
+	if ctx.LocationIndex == nil || ctx.Capability.ContentHash.IsZero() {
+		return false
+	}
+	paths, err := store.PathsBinding(ctx.LocationIndex, h)
+	if err != nil || len(paths) == 0 {
+		return false
+	}
+	capData, err := types.CapabilityTokenDataFromEntity(ctx.Capability)
+	if err != nil {
+		return false
+	}
+	granterPeerID, gerr := capability.ResolveGranterPeerID(capData.Granter, ctx.ContentStore, crypto.PeerID(ctx.LocalPeerID))
+	if gerr != nil {
+		return false
+	}
+	for _, p := range paths {
+		if capability.CheckPathPermission("get", p, capData, "system/tree", crypto.PeerID(ctx.LocalPeerID), granterPeerID) {
+			return true
+		}
+	}
+	return false
 }
 
 // isComputeType returns true if the entity is a compute expression, value,

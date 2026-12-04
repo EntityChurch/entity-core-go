@@ -157,3 +157,44 @@ func TestRevFFRecordsOwnConflict(t *testing.T) {
 		t.Errorf("the two orders gave caller_side %v; one must be local and the other remote", sides)
 	}
 }
+
+// TestRevFFSettlesAnyConflictAtARebindPath — KEPT §3g.3 (arch -22-a
+// G-21b-7 ②): a fast-forward that rebinds a path settles *a* conflict
+// recorded there, not only one a follower recorded. The leader's own
+// three-way merge leaves doc open; the follower takes the merge, edits doc
+// and commits; the leader fast-forwards onto that version, made by someone
+// who held the conflict's head and chose a value, and its own conflict at
+// doc is settled.
+func TestRevFFSettlesAnyConflictAtARebindPath(t *testing.T) {
+	cs := store.NewMemoryContentStore()
+	doc := func(v string) hash.Hash { return storeTestEntity(t, cs, "app/doc", map[string]string{"c": v}) }
+	leader, follower := newFFPeer(cs), newFFPeer(cs)
+
+	leader.write(t, "doc", doc("base"))
+	v0 := commitPrefix(t, leader.h, leader.hctx, "data/")
+	follower.take(t, v0, "")
+	leader.write(t, "doc", doc("leader's"))
+	commitPrefix(t, leader.h, leader.hctx, "data/")
+	follower.write(t, "doc", doc("follower's"))
+	vF := commitPrefix(t, follower.h, follower.hctx, "data/")
+
+	m := leader.take(t, vF, "manual")
+	if m.Status != "merged_with_conflicts" {
+		t.Fatalf("rig: the leader's merge is %q, want merged_with_conflicts", m.Status)
+	}
+	if _, ok := leader.conflict(t, "doc"); !ok {
+		t.Fatal("rig: the leader's own merge recorded no conflict at doc")
+	}
+	if r := follower.take(t, m.Version, "manual"); r.Status != "fast_forward" {
+		t.Fatalf("rig: the follower took the merge as %q", r.Status)
+	}
+	follower.write(t, "doc", doc("chosen"))
+	vS := commitPrefix(t, follower.h, follower.hctx, "data/")
+
+	if r := leader.take(t, vS, ""); r.Status != "fast_forward" {
+		t.Fatalf("rig: the leader took vS as %q, want fast_forward", r.Status)
+	}
+	if _, ok := leader.conflict(t, "doc"); ok {
+		t.Error("a fast-forward that rebound doc left the leader's own conflict there unsettled")
+	}
+}

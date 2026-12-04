@@ -74,7 +74,22 @@ func TestLoadScope_AClosureThisEvaluationCreatedKeepsN4(t *testing.T) {
 
 	// The same closure reached in a FRESH evaluation is request-named: the
 	// held-only binding is scope_unreachable, as an unheld one.
+	// The closure, its body and its scope are supplied (A-67 Am. 3 §15.4:
+	// a held compute-typed entity is not resolvable by hash alone), so the
+	// binding is the only thing in question.
 	fresh := &EvalContext{ContentStore: cs, Included: map[hash.Hash]entity.Entity{}}
+	var cd types.ComputeClosureData
+	derr := ecf.Decode(closure.Data, &cd)
+	if derr != nil || cd.Env == nil {
+		t.Fatalf("closure has no env: %v", derr)
+	}
+	for _, h := range []hash.Hash{cH, body, *cd.Env} {
+		e, ok := cs.Get(h)
+		if !ok {
+			t.Fatalf("%s not held", h)
+		}
+		fresh.Included[h] = e
+	}
 	if _, err := Evaluate(apply, NewScope(), DefaultBudget(), fresh); err == nil {
 		t.Fatal("a request-named closure resolved a binding that was neither supplied nor readable")
 	} else if ce, ok := err.(*ComputeError); !ok || ce.Code != ErrScopeUnreachable {

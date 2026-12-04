@@ -89,6 +89,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 		r.Declare("write_written_flag", "LOCAL-FILES v1.3 §5.4")
 		r.Declare("write_read_back_blob_hash", "LOCAL-FILES v1.3 §5.4")
 		r.Declare("write_content_mode_dedup", "LOCAL-FILES v1.3 §5.4")
+		r.Declare("write_content_mode_held_not_admitted", "LOCAL-FILES v1.3 §4.3")
 		r.Declare("write_blob_in_included", "LOCAL-FILES v1.3 §10.1 MUST")
 		r.Declare("write_chunks_in_included_small", "LOCAL-FILES v1.3 §10.1 MUST")
 		r.Declare("write_inline_include_above_boundary", "LOCAL-FILES v1.3 §10.1 MUST")
@@ -303,8 +304,11 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 
 		const writeBody = "write validation round-trip"
 		var writeBlobHash hash.Hash
+		// The write's §4.3 inline-include (the blob, and its chunks: the body
+		// is far under the threshold) — what write_content_mode_dedup carries.
+		var writeIncluded map[hash.Hash]entity.Entity
 		r.Run("write_status_200", func() CheckOutcome {
-			respData, _, err := localFilesExecuteWrite(ctx, client, []byte(writeBody), nil, false, roundTripBase+"validate-write.txt")
+			respData, wenv, err := localFilesExecuteWrite(ctx, client, []byte(writeBody), nil, false, roundTripBase+"validate-write.txt")
 			if err != nil {
 				return FailCheck("write failed: " + err.Error())
 			}
@@ -312,6 +316,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck(fmt.Sprintf("write returned status %d", respData.Status))
 			}
 			r.Store("write_resp", respData)
+			writeIncluded = wenv.Included
 			return PassCheck("write operation returned 200")
 		})
 
@@ -522,14 +527,41 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			return PassCheck(fmt.Sprintf("empty write succeeded — file size 0, blob total_size 0, chunks=%d", len(blob.Chunks)))
 		})
 
+		r.Run("write_content_mode_held_not_admitted", func() CheckOutcome {
+			if out, ok := r.Require("write_written_flag"); !ok {
+				return out
+			}
+			// A-67 §15.5: the blob the earlier bytes-mode write stored is
+			// HELD, but bound at neither system/content/{hex(H)} nor supplied
+			// here, so naming its hash admits it for no caller, whatever its
+			// grant: 404 content_not_found, the answer for not held. A 200 is
+			// a write grant reading the store by hash.
+			respData, _, err := localFilesExecuteWriteCarrying(ctx, client, nil, &writeBlobHash, false, roundTripBase+"validate-not-admitted.txt", nil)
+			if err != nil {
+				return FailCheck("content-mode write failed: " + err.Error())
+			}
+			if respData.Status != 404 {
+				return FailCheck(fmt.Sprintf("content-mode write of a held, unsupplied, unbound blob returned %d, want 404 content_not_found", respData.Status))
+			}
+			if code := errorCodeOf(respData); code != "content_not_found" {
+				return FailCheck(fmt.Sprintf("content-mode write of a held, unsupplied, unbound blob: code %q, want content_not_found", code))
+			}
+			return PassCheck("a held blob named by hash, neither supplied nor readable in system/content, is 404 content_not_found")
+		})
+
 		r.Run("write_content_mode_dedup", func() CheckOutcome {
 			if out, ok := r.Require("write_written_flag"); !ok {
 				return out
 			}
 			// Reuse the blob from the previous write — content-mode write
 			// projects the same bytes to a new path via hash reference, no
-			// re-transmit of the payload.
-			respData, _, err := localFilesExecuteWrite(ctx, client, nil, &writeBlobHash, false, roundTripBase+"validate-dedup.txt")
+			// re-transmit of the payload. A-67 §15.5: a held blob is admitted
+			// by its hash only when supplied, or bound at
+			// system/content/{hex(H)} and readable there; the earlier write
+			// binds it at neither, so the row carries the blob and chunks
+			// that write returned. A 404 content_not_found without them is
+			// the hole closed, not a regression.
+			respData, _, err := localFilesExecuteWriteCarrying(ctx, client, nil, &writeBlobHash, false, roundTripBase+"validate-dedup.txt", writeIncluded)
 			if err != nil {
 				return FailCheck("content-mode write failed: " + err.Error())
 			}
@@ -1220,6 +1252,14 @@ func localBuildBlobHash(data []byte) hash.Hash {
 // localFilesExecuteWrite sends a write request. Exactly one of bytes /
 // contentRef MUST be set (the §5.4 input-mode invariant).
 func localFilesExecuteWrite(ctx context.Context, client *PeerClient, bodyBytes []byte, contentRef *hash.Hash, createDirs bool, resourcePath string) (types.ExecuteResponseData, entity.Envelope, error) {
+	return localFilesExecuteWriteCarrying(ctx, client, bodyBytes, contentRef, createDirs, resourcePath, nil)
+}
+
+// localFilesExecuteWriteCarrying is localFilesExecuteWrite with entities
+// carried in the request's `included` — how a content-mode write supplies the
+// blob and chunks it names (A-67 §15.5: a held blob is not admitted by its
+// hash alone).
+func localFilesExecuteWriteCarrying(ctx context.Context, client *PeerClient, bodyBytes []byte, contentRef *hash.Hash, createDirs bool, resourcePath string, carried map[hash.Hash]entity.Entity) (types.ExecuteResponseData, entity.Envelope, error) {
 	wr := localfiles.WriteRequestData{
 		Bytes:      bodyBytes,
 		Content:    contentRef,
@@ -1235,7 +1275,12 @@ func localFilesExecuteWrite(ctx context.Context, client *PeerClient, bodyBytes [
 	}
 	resource := &types.ResourceTarget{Targets: []string{resourcePath}}
 	uri := fmt.Sprintf("entity://%s/local/files", client.RemotePeerID())
-	env, _, err := client.SendExecute(ctx, uri, "write", paramsEnt, resource)
+	var env entity.Envelope
+	if len(carried) > 0 {
+		env, _, err = client.SendExecuteWithIncluded(ctx, uri, "write", paramsEnt, resource, carried)
+	} else {
+		env, _, err = client.SendExecute(ctx, uri, "write", paramsEnt, resource)
+	}
 	if err != nil {
 		return types.ExecuteResponseData{}, entity.Envelope{}, err
 	}

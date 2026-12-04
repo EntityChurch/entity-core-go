@@ -106,6 +106,23 @@ func CreateAuthenticatedExecute(
 	resource *types.ResourceTarget,
 	async ...*AsyncDelivery,
 ) (entity.Envelope, error) {
+	return CreateAuthenticatedExecuteFormat(entity.DefaultHashAlgorithm(), kp, identityEntity, capEntity, requestID, uri, operation, params, resource, async...)
+}
+
+// CreateAuthenticatedExecuteFormat is CreateAuthenticatedExecute with the
+// EXECUTE and its signature authored under format — on a connection, its
+// active content_hash_format (§4.5a item 1), which a home that negotiated down
+// does not share. params and the carried entities keep their own format.
+func CreateAuthenticatedExecuteFormat(
+	format byte,
+	kp crypto.Keypair,
+	identityEntity entity.Entity,
+	capEntity entity.Entity,
+	requestID, uri, operation string,
+	params entity.Entity,
+	resource *types.ResourceTarget,
+	async ...*AsyncDelivery,
+) (entity.Envelope, error) {
 	paramsRaw, err := ecf.Encode(params)
 	if err != nil {
 		return entity.Envelope{}, err
@@ -131,7 +148,7 @@ func CreateAuthenticatedExecute(
 		execData.Bounds = async[0].Bounds
 		execData.ExpiresAt = async[0].ExpiresAt
 	}
-	execEntity, err := execData.ToEntity()
+	execEntity, err := execData.ToEntityFormat(format)
 	if err != nil {
 		return entity.Envelope{}, err
 	}
@@ -143,7 +160,7 @@ func CreateAuthenticatedExecute(
 
 		Signature: sig,
 	}
-	sigEntity, err := sigData.ToEntity()
+	sigEntity, err := sigData.ToEntityFormat(format)
 	if err != nil {
 		return entity.Envelope{}, err
 	}

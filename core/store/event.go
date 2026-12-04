@@ -1,6 +1,7 @@
 package store
 
 import (
+	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 
 	"github.com/fxamacker/cbor/v2"
@@ -47,6 +48,18 @@ type MutationContext struct {
 	// after the write's last binding. Nil when the write binds one entity —
 	// judge now.
 	Scope *WriteScope `cbor:"-"`
+	// Supplied returns an entity the request making this write carried in
+	// `included`, by the hash the peer recomputes, never by the map key the
+	// request chose. Nil when the write has no request.
+	Supplied func(h hash.Hash) (entity.Entity, bool) `cbor:"-"`
+	// PrincipalMay reports whether the principal whose request made this
+	// write may perform operation on path in handlerPattern's frame: its own
+	// capability read in its granter frame, never a handler's grant or serve
+	// bound. With no principal it passes only on the peer's own act (core -C
+	// Amendment 1). It is resolved when the write is made, so a consumer
+	// reading the event later judges the writer, not its own context. Nil
+	// when unknown: a consumer grants nothing on a nil PrincipalMay.
+	PrincipalMay func(handlerPattern, operation, path string) bool `cbor:"-"`
 }
 
 // WriteScope is one write that binds many entities, in no fixed order. A

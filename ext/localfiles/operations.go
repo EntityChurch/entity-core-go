@@ -198,10 +198,10 @@ func (h *Handler) handleWrite(ctx context.Context, req *handler.Request) (*handl
 		}
 	} else {
 		blobHash = *params.Content
-		var ok bool
-		blobEnt, ok = hctx.Store.Get(blobHash)
-		if !ok {
-			return handler.NewErrorResponse(404, "content_not_found", "blob not found in content store")
+		var resp *handler.Response
+		blobEnt, resp, err = admitContentBlob(hctx, blobHash)
+		if resp != nil || err != nil {
+			return resp, err
 		}
 	}
 
@@ -228,7 +228,7 @@ func (h *Handler) handleWrite(ctx context.Context, req *handler.Request) (*handl
 			return handler.NewErrorResponse(500, "io_error", "write: "+err.Error())
 		}
 	} else {
-		if err := streamReassembleToFile(hctx.Store, blobEnt, fsPath); err != nil {
+		if err := streamReassembleToFile(hctx.Store.Get, blobEnt, fsPath); err != nil {
 			return handler.NewErrorResponse(500, "io_error", "write: "+err.Error())
 		}
 	}
@@ -553,6 +553,91 @@ func pickMediaType(supplied *string, path string) *string {
 	return guessMediaType(path)
 }
 
+// admitContentBlob is A-67 §15.5 at DOMAIN-LOCAL-FILES §4.3 content mode: the
+// blob hash the caller names, and every chunk hash the blob lists, is admitted
+// only as core -L Amendment 5 item 3 says —
+//
+//	(a) bound at {system/content}/{hex(H)} with the principal's `get` of that
+//	    leaf passing in system/content's frame (content.Readable), or
+//	(b) supplied in this request's `included`, keyed by the hash the peer
+//	    recomputes, never by the map key the request chose.
+//
+// That this peer HOLDS a hash admits it for no one. Anything not admitted is
+// answered 404 content_not_found, the answer for a blob not held, and nothing
+// is persisted or written. A chunk is a hash the blob's author wrote, so it
+// admits nothing by riding inside an admitted blob (Amendment 5 item 4).
+//
+// A supplied entity that is not a blob is 400 invalid_params: the caller sent
+// its bytes, so naming its type discloses nothing (A-67 §15.6, wrong-type
+// row), and so is a supplied listed chunk that is not a chunk. A named,
+// unsupplied entity of the wrong type is the not-held answer.
+//
+// Only once every hash is admitted is each supplied entity persisted, so the
+// file entity the write binds references a blob this peer holds, and
+// reassembly reads exactly the admitted hashes from the store.
+func admitContentBlob(hctx *handler.HandlerContext, blobHash hash.Hash) (entity.Entity, *handler.Response, error) {
+	notHeld := func() (entity.Entity, *handler.Response, error) {
+		resp, err := handler.NewErrorResponse(404, "content_not_found", "blob not found in content store")
+		return entity.Entity{}, resp, err
+	}
+	carried := make(map[hash.Hash]entity.Entity, len(hctx.Included))
+	for _, e := range hctx.Included {
+		if e.Validate() == nil {
+			carried[e.ContentHash] = e
+		}
+	}
+	admit := func(h hash.Hash) (ent entity.Entity, ok, supplied bool) {
+		if e, ok := carried[h]; ok {
+			return e, true, true
+		}
+		e, ok := content.Readable(hctx, contentNamespace, h)
+		return e, ok, false
+	}
+
+	blobEnt, ok, supplied := admit(blobHash)
+	if !ok {
+		return notHeld()
+	}
+	var blob types.ContentBlobData
+	if blobEnt.Type != types.TypeContentBlob || ecf.Decode(blobEnt.Data, &blob) != nil {
+		if supplied {
+			resp, err := handler.NewErrorResponse(400, "invalid_params", "content does not name a system/content/blob")
+			return entity.Entity{}, resp, err
+		}
+		return notHeld()
+	}
+	var toPersist []entity.Entity
+	if supplied {
+		toPersist = append(toPersist, blobEnt)
+	}
+	for _, c := range blob.Chunks {
+		ce, ok, sup := admit(c)
+		if !ok {
+			return notHeld()
+		}
+		// The wrong-type row holds for a chunk as for the blob, and is
+		// decided here, before anything is persisted: a refused write
+		// persists none of what it was supplied (A-67 §14.1).
+		if ce.Type != types.TypeContentChunk {
+			if sup {
+				resp, err := handler.NewErrorResponse(400, "invalid_params", "a listed chunk is not a system/content/chunk")
+				return entity.Entity{}, resp, err
+			}
+			return notHeld()
+		}
+		if sup {
+			toPersist = append(toPersist, ce)
+		}
+	}
+	for _, e := range toPersist {
+		if _, err := hctx.Store.Put(e); err != nil {
+			resp, rerr := handler.NewErrorResponse(500, "internal_error", "store supplied content: "+err.Error())
+			return entity.Entity{}, resp, rerr
+		}
+	}
+	return blobEnt, nil, nil
+}
+
 // reassembleBlob loads a blob entity's chunks from the content store and
 // returns the concatenated payload bytes. Per CONTENT v3.6 §3.4,
 // reassembly is byte-concatenation in chunks-list order; FastCDC is
@@ -652,7 +737,7 @@ func atomicWriteFileFrom(fsPath string, r io.Reader) error {
 // Per CONTENT v3.6 §7.2 streaming-reassembly SHOULD ≥ 64 MiB; this
 // closes the "10 GB OOMs the receiver" cliff DOMAIN-LOCAL-FILES v1.3
 // Amendment 1 L4 named.
-func streamReassembleToFile(cs store.ContentStore, blobEnt entity.Entity, fsPath string) error {
+func streamReassembleToFile(get func(hash.Hash) (entity.Entity, bool), blobEnt entity.Entity, fsPath string) error {
 	var blob types.ContentBlobData
 	if err := ecf.Decode(blobEnt.Data, &blob); err != nil {
 		return fmt.Errorf("decode blob: %w", err)
@@ -667,7 +752,7 @@ func streamReassembleToFile(cs store.ContentStore, blobEnt entity.Entity, fsPath
 
 	var written uint64
 	for i, chunkHash := range blob.Chunks {
-		ent, ok := cs.Get(chunkHash)
+		ent, ok := get(chunkHash)
 		if !ok {
 			tmp.Close()
 			cleanup()

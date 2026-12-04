@@ -842,6 +842,8 @@ func (hctx *HandlerContext) mutationContext(writePath, operation string) *store.
 		ctx.WriteBinds = func(h hash.Hash) bool { _, ok := binds[h]; return ok }
 	}
 	ctx.Scope = hctx.WriteScope
+	ctx.Supplied = hctx.suppliedByContentHash()
+	ctx.PrincipalMay = hctx.principalMay()
 	// CallerCapabilityHash is only stored when it differs from CapabilityHash
 	// (W6) — i.e., handler-authorized writes within externally-triggered chains.
 	// Absent when redundant (caller-authorized, where capability IS the caller's
@@ -855,6 +857,52 @@ func (hctx *HandlerContext) mutationContext(writePath, operation string) *store.
 		ctx.CascadeDepth = hctx.Bounds.CascadeDepth
 	}
 	return ctx
+}
+
+// suppliedByContentHash returns the request's `included` keyed by the hash
+// the peer recomputes: an entry whose map key is not its content hash
+// supplies nothing (the -L Amendment 5 item 3 reading of "supplied").
+func (hctx *HandlerContext) suppliedByContentHash() func(hash.Hash) (entity.Entity, bool) {
+	inc := hctx.Included
+	if len(inc) == 0 {
+		return nil
+	}
+	return func(h hash.Hash) (entity.Entity, bool) {
+		e, ok := inc[h]
+		if !ok || e.ContentHash != h || e.Validate() != nil {
+			return entity.Entity{}, false
+		}
+		return e, true
+	}
+}
+
+// principalMay snapshots the principal's own authority for a consumer that
+// reads the write's event after this request has returned (the local-files
+// reverse write, binding-admission §16.1). The capability is decoded and its
+// granter frame resolved now, in this request's view; the closure is pure.
+// It is the principal's capability alone, as content.Readable asks it, not
+// under this handler's serve bound. An undecodable principal, or one whose
+// granter does not resolve, may do nothing.
+func (hctx *HandlerContext) principalMay() func(handlerPattern, operation, path string) bool {
+	deny := func(string, string, string) bool { return false }
+	if hctx.CallerCapability.ContentHash.IsZero() {
+		if hctx.PeerOwnAct() {
+			return func(string, string, string) bool { return true }
+		}
+		return deny
+	}
+	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	if err != nil {
+		return deny
+	}
+	frame, err := hctx.callerGranterFrame(capData)
+	if err != nil {
+		return deny
+	}
+	local := hctx.LocalPeerID
+	return func(handlerPattern, operation, path string) bool {
+		return capability.CheckPathPermission(operation, path, capData, handlerPattern, local, frame)
+	}
 }
 
 // callerGranterFrame is the peer the caller capability's resource patterns

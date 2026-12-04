@@ -112,6 +112,7 @@ func TestStoreErrorCrossingIsCodeOnly(t *testing.T) {
 				ContentStore:  cs,
 				LocationIndex: li,
 				LocalPeerID:   "peer1",
+				PeerOwnAct:    true, // no principal: the fixture's meaning (core -C Am. 1)
 				DispatchExecute: func(path, op string, resource *types.ResourceTarget, p entity.Entity, override *entity.Entity) (*handler.Response, error) {
 					var pr types.PutRequestData
 					if err := ecf.Decode(p.Data, &pr); err == nil {

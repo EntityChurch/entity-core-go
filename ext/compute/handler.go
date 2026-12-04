@@ -186,6 +186,7 @@ func (h *Handler) makeEvalContext(hctx *handler.HandlerContext, registerDep func
 		CallerCapability: hctx.CallerCapability,
 		Author:           hctx.Author,
 		Included:         hctx.Included,
+		PeerOwnAct:       hctx.PeerOwnAct(),
 		RegisterDep:      registerDep,
 		DispatchExecute: func(path, op string, resource *types.ResourceTarget, params entity.Entity, override *entity.Entity) (*handler.Response, error) {
 			cap := hctx.CallerCapability

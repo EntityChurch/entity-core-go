@@ -275,6 +275,12 @@ are absent, so PASS 0/0b report NOT RUN (correctly). And `peer-manager` built ev
 ONE shared `~/.entity/bin/entity-peer` until `9698086`: a start in any tree replaced the binary
 the next start, in any other tree or session, would exec. It is per-tree now.
 
+**Put the worktree in a scratch directory with the siblings symlinked beside it** (2026-11-23), so every `../entity-*`
+path the gate and `peer-manager` read resolves and PASS 0/0b run: `~/.cache/scratch/freeze-<sha>/entity-core-go` (the
+worktree) plus `ln -s <real>/entity-core-{rust,py,protocol} …` next to it. Never `/tmp` (tmpfs). This is how a freeze is
+measured while go's own tree keeps moving: the 2026-11-23 cohort run at `6bd9be7f` did it after an edit mid-run had
+voided the first attempt (`tree_sig` would have refused it).
+
 ## A rule enforced at the caller binds the oracle too, wherever the oracle answers (2026-10-15)
 
 - **go's caller started discarding unsigned responses over `plain` (carried-request DRAFT 2 §3a), and PASS 6 lost
@@ -822,3 +828,103 @@ same rows at any seat (`HOLES_ADDR=host:port`). It is a `_test.go`, so the confo
 `check_set_digest` do not move, and it **fails** when `HOLES_ADDR` is unset, because a register pointed at nothing must
 not read as no holes. Every row carries a control that must pass first, so a peer that refuses everything reads
 `SETUP`, never `HOLDS`.
+
+## 2026-11-22 — a least-grant row presents its own root; the connection token reads through every exclude
+
+**Symptom:** a wire row built to drive a per-path filter (a grant `include *`, `exclude secret/*`) PASSES against a peer
+that has the hole. **Cause:** the row's caller connected with a policy entry naming the narrow grant, but under the
+gate's open admission posture the connection token also carries `{handlers * resources * operations *}`, and any grant
+covering a path admits it. A caller that may read everything cannot tell a filter from no filter. Measured: the first
+draft of `revision.diff_answers_per_path_under_an_exclude` and `compute.tier1_held_literal_bound_only_where_excluded_is_not_found`
+— the message printed the caller's grants, and the fourth was `*` on `*`.
+
+**Rule:** a row whose verdict turns on what a grant does NOT cover presents a root the target mints on
+`capability:request` with exactly the grants it names (`requestLeastRoot` + `sendUnder`,
+`cmd/internal/validate/least_grant_reads.go`), never the connection token. Its FAIL message prints the presented grants
+with their excludes (`describeGrantsWithExcludes`). **And run it against the commit before the fix** — the
+discrimination run is what found this; a row green at the fix proves nothing about the hole.
+
+## 2026-11-22 (c) — a row is not in a freeze set until go has run it at BOTH formats
+
+**What happened.** The first SHA-384 freeze run against rust (go `776c6378`) went red on three rows, and none of the
+three was rust's. Two attestation rows built a `system/peer` with `entity.NewEntity`, which uses the run's format, and
+go's own constructor refuses a `system/peer` off the SHA-256 floor (§4.5a item 1a). They FAILed before sending a byte.
+The F160 row ground its decoy to sort before *every* included key, but under SHA-384 the 33-byte floor-pinned identity
+key sorts before every 49-byte key (ECF orders length-first), so the fixture was unbuildable and the row SKIPped as
+unmeasured. Each had been green at SHA-256 since it landed, and **go never ran itself at SHA-384 before naming the
+set a freeze candidate**. Fixed at `98527c7d`.
+
+**The rule (candidate).**
+- **Before a set is named a freeze candidate, run `HASH_TYPE=sha384 ./scripts/validate-complete.sh go` as well as the
+  default.** A red row at go-on-go SHA-384 is go's own probe until shown otherwise.
+- **A probe that authors a floor-pinned type (`system/peer`) names the format**: `entity.NewEntityFormat(hash.AlgorithmSHA256, …)`,
+  never `entity.NewEntity`. "Sort first/last" fixtures compare only against keys of their own width.
+
+**Also from this round.** G-22a-2 said `create` "returns no hash" without go reading `branchCreate`'s result struct.
+**A reading of the form *X discloses nothing* is checked against what X returns before it is stated.** Rust caught it.
+
+## 2026-11-22 (d) — a new pass does not keep a freeze: `check_set_digest` covers every shared helper
+
+**What happened.** The active-format fix added a category in no default run and a PASS 9, on the reasoning that the
+frozen passes' digests would not move. Every one moved. `buildAssertionIndex` (`checkset.go`) hashes every non-declaring
+function body in the validator into the shared hash, so a change to any helper — here `signResponse`'s new argument and
+the session-layer authenticate builder — re-anchors every pass. That is the design (the digest is over what the checks
+*do*), not a defect.
+
+**The rule.** Any validator change that touches a helper starts a new freeze; say so to the cohort in the same packet,
+and never tell a seat its measured numbers "carry over" without comparing the digests first. Comparing them is one
+`diff` of the gate logs' `check_set_digest` lines.
+
+**Also from this round.** The peer-side floor check (§4.7 step 4) turned twelve session-layer rows red at go-on-go SHA-384:
+the validator built its probe authenticates under the run's format, and every one of them was measuring step 4's refusal
+instead of its own step. **A new receive-side refusal re-runs the cohort's probes against it** — a probe the peer never
+judged was not known to be right.
+
+## The "nested tcp_connect fails right after churn" flake is the peer's own §4.10(h) handshake rate, tripped by the validator (2026-11-23)
+
+- **Seen three times as unexplained:** pass 6 `r1_payload_over_limit` (2026-10-25), pass 6 `r2_chain_depth_over_limit`
+  (2026-11-20), pass 8 `r1_payload_over_limit` (2026-11-23, at `312266df`, SHA-256). Each time a fresh client's
+  nested `connectivity.tcp_connect` failed in 0 s on the row after `concurrency.t2_2_connection_churn`.
+- **The cause, from the peer log:** `session: §4.10(h) handshake rate reached; closing 127.0.0.1:… with no byte`, at
+  the failing second. `handshakesPerSourcePerSecond = 200` (`core/peer/session_conn.go`). `t2_2` runs `t22Cycles = 100`
+  cycles with nested reconnects, all from 127.0.0.1, and the next row's connect lands in the same one-second window.
+  **The peer is right:** the bound is the spec's. The validator exceeds it.
+- **Why it looked random:** most runs trip it too (one 2026-11-23 pass-1 log has 146 refusals), but the refusals land
+  on nested checks that are not scored. Only when one lands on a scored row's first connect does a pass go red.
+- **Classify it by the log line, not by a re-run.** `grep -c "handshake rate reached" ~/.entity/logs/<peer>.log`. If
+  the failing row's timestamp matches a refusal, it is this, not a defect.
+- **Owed, after the tag (it moves `check_set_digest`):** the validator waits out the window after `t2_2`, or paces
+  churn under the bound. §4.10(h) lets any peer enforce such a bound, so a sibling with a tighter one will
+  hit it deterministically.
+
+## A single-format run cannot see a peer that re-addresses what it received; `C1=1` can, and half of what it reports is the validator's (2026-11-23)
+
+- **The class.** A peer that rebuilds a received entity from `{type, data}` gives it a hash under its **home** format.
+  When the home equals the sender's format, the rebuilt hash equals the carried one and every check passes. The defect
+  is invisible in every pass that runs the target and the validator at one format, which was every pass but the
+  four-row `active_format` one. At go it was `ext/conformance`'s re-entry arm rebuilding a presented capability and its
+  signatures with `entity.NewEntity`. At another seat it was a capability's child link, and a COMPUTE standing grant,
+  hashed under the home.
+- **The configuration that drives it:** `C1=1 ./scripts/validate-complete.sh <impl>`. Pass 1's whole surface runs with the
+  target at a SHA-384 home and the validator at the floor. The connection then negotiates down, and every surface that
+  keeps or forwards what it received is exercised across a format boundary. The evidence that it discriminates: with
+  the re-entry fix reverted, it adds exactly `t1_2_concurrent_reentry` (downstream 403). With the fix, that row passes.
+- **Read its FAILs in three bins before routing any of them.**
+  1. **The validator's floor assumption.** It compares a hash it computed at its own format with content the **target
+     authors**, which §1.2 puts at the target's home: a deletion marker, a stored signature built from
+     `keep-request.signature` data, a content blob, a compute-materialized entity, the served trie, a relay store entry.
+     These are not peer findings. The fix is to compare by content.
+  2. **A signer and an author who compute different hashes.** The caller signs an attestation or identity cert, and the
+     peer authors it from the fields under its home. The carried signature then targets a hash the stored entity never
+     has. Every seat fails it and none is wrong under the text. It is a spec question.
+  3. **What is left** is a real re-addressing defect at that seat. In practice it is the rows one seat fails and the
+     others pass.
+- **It is a diagnostic, not the gate.** It runs two passes and prints that it is not the release gate. Quote its numbers
+  only as a diagnostic. It refuses before any peer starts if `C1` is not 0 or 1, or if `HASH_TYPE` is also set.
+
+## A suite quoted as green is run with `-count=1` (2026-11-23)
+
+`go test ./...` reported `cmd/internal/hygiene` as `(cached) ok` while `TestNoAbsentCapabilityReadsAsThePeersOwnAct`
+was red on a site added earlier the same day. The hygiene gates read source files as data, and a cached result is a
+claim about an earlier tree. **A close-out that says "full suite green" ran `go test -count=1` over all three modules**,
+and says so.

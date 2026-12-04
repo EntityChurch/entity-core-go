@@ -142,7 +142,7 @@ func BuildReentryGrantEnvelope(kp crypto.Keypair, granteeHash hash.Hash, grants 
 		URI:       connectPath,
 		Operation: ReentryGrantOperation,
 		Params:    cbor.RawMessage(paramsRaw),
-	}.ToEntity()
+	}.ToEntityFormat(activeFormat) // §4.5a item 1: the framing, like the cap, is the connection's
 	if err != nil {
 		return entity.Envelope{}, fmt.Errorf("reentry grant: build execute: %w", err)
 	}

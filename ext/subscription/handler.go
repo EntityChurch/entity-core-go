@@ -27,6 +27,13 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 	if hctx == nil || hctx.Store == nil || hctx.LocationIndex == nil {
 		return handler.NewErrorResponse(500, "internal_error", "missing store or location index")
 	}
+	// A-67 Amendment 3 §15.6 (A-S21-1/2): a subscribe that serves no principal
+	// and is not the peer's own act refuses before anything is read or
+	// stored (H-13). The peer's own is the other case, below.
+	if hctx.NoAuthority() {
+		return handler.NewErrorResponse(403, "capability_denied",
+			"subscribe: no principal, and not the peer's own act")
+	}
 
 	// Decode subscribe request params.
 	var subReq types.SubscriptionRequestData
@@ -143,16 +150,21 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 	disclosure := decideDisclosure(hctx.CallerCapability, hctx.Store, hctx.ServeBound, hctx.LocalPeerID, target)
 	// The verdict is stored with the capability it was reached under (A-67
 	// DRAFT 3 Amendment 1 §13.1), and a loading engine arms nothing without
-	// both. A verified request always carries one; a context without it is
-	// not a request this handler can answer.
+	// both. A request that serves no principal reaches here only as the
+	// peer's own act (NoAuthority refused above): A-67 Amendment 3 §15.6
+	// arms it for the process and stores no record, because a record would
+	// carry no capability to re-decide from. Its owner re-makes it at start.
 	callerCap := hctx.CallerCapability
-	if callerCap.ContentHash.IsZero() {
-		return handler.NewErrorResponse(500, "internal_error", "subscribe: no caller capability in the request context")
-	}
+	peerOwn := hctx.PeerOwnAct()
 
-	// Check for renewal: same subscriber + pattern + deliver_uri.
+	// Check for renewal: same subscriber + pattern + deliver_uri. A
+	// subscription of the peer's own renews only as its own act, and a
+	// recorded one only as a request: the two never stand in for each other.
 	existingID := e.FindRenewal(hctx.AuthorHash, pattern, subReq.DeliverTo.URI)
-	if existingID != "" {
+	if existingID != "" && e.IsPeerOwn(existingID) != peerOwn {
+		existingID = ""
+	}
+	if existingID != "" && !peerOwn {
 		return e.handleRenewal(hctx, existingID, subReq, deliverTokenEntity, callerCap, events, limits, disclosure)
 	}
 
@@ -176,8 +188,11 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 		}
 	}
 
-	// Generate subscription ID.
+	// Generate subscription ID (a peer-own renewal keeps its own).
 	subscriptionID := fmt.Sprintf("sub-%d", time.Now().UnixNano())
+	if existingID != "" {
+		subscriptionID = existingID
+	}
 
 	// Create subscription entity.
 	now := uint64(time.Now().UnixMilli())
@@ -194,6 +209,18 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 		IncludePayload:       subReq.IncludePayload,
 		Disclosure:           disclosure,
 		SubscriberCapability: callerCap.ContentHash,
+	}
+	if peerOwn {
+		// Armed for the process only: no record, no retention under a
+		// binding. Delivery presents the token from the store.
+		if _, err := hctx.Store.Put(deliverTokenEntity); err != nil {
+			return handler.NewErrorResponse(500, "storage_error", "store deliver_token: "+err.Error())
+		}
+		if existingID != "" {
+			e.Remove(existingID)
+		}
+		e.RegisterPeerOwn(subData)
+		return subscribeResult(subscriptionID, pattern, events, limits)
 	}
 	subEntity, err := subData.ToEntity()
 	if err != nil {
@@ -239,8 +266,11 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 
 	// Register in engine.
 	e.Register(subData)
+	return subscribeResult(subscriptionID, pattern, events, limits)
+}
 
-	// Build response.
+// subscribeResult is subscribe's 200 answer.
+func subscribeResult(subscriptionID, pattern string, events []string, limits *types.SubscriptionLimitsData) (*handler.Response, error) {
 	resultMap := map[string]interface{}{
 		"subscription_id": subscriptionID,
 		"pattern":         pattern,
@@ -361,6 +391,19 @@ func (e *Engine) HandleUnsubscribe(ctx context.Context, req *handler.Request) (*
 	}
 	if cancelReq.SubscriptionID == "" {
 		return handler.NewErrorResponse(400, "invalid_params", "missing subscription_id")
+	}
+
+	// The peer's own subscription has no record (A-67 Amendment 3 §15.6),
+	// and is ended by the peer's own act only.
+	if own, ok := e.peerOwnSubscriber(cancelReq.SubscriptionID); ok {
+		if !hctx.PeerOwnAct() || own != hctx.AuthorHash {
+			return handler.NewErrorResponse(403, "not_subscription_owner",
+				"only the original subscriber can unsubscribe")
+		}
+		e.Remove(cancelReq.SubscriptionID)
+		resultRaw, _ := ecf.Encode(map[string]interface{}{"removed": true})
+		resultEntity, _ := entity.NewEntity("system/subscription/cancel-result", cbor.RawMessage(resultRaw))
+		return &handler.Response{Status: 200, Result: resultEntity}, nil
 	}
 
 	// Look up subscription.

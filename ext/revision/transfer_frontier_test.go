@@ -17,6 +17,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -55,8 +56,8 @@ func fetchResultOf(t *testing.T, resp *handler.Response) (types.RevisionFetchRes
 // readable through data/'s history, so the follower asks the remote for the
 // parent's trie; the remote does not have it in its history and answers
 // fetch-entities 404 snapshot_not_found, and the transfer answers
-// 502 remote_fetch_failed: no reference, no merge. What was received is
-// persisted (an incomplete transfer persists, and writes no reference).
+// 502 remote_fetch_failed: no reference, no merge, and nothing received is
+// persisted (A-67 §15.1: an incomplete transfer keeps nothing it received).
 // Without the row, only H's root was walked, the reference was written, and
 // pull merged.
 func TestTransfer_AParentRootedInAnotherPrincipalsTrieWritesNoReference(t *testing.T) {
@@ -113,8 +114,8 @@ func TestTransfer_AParentRootedInAnotherPrincipalsTrieWritesNoReference(t *testi
 				if _, ok := p.local.LocationIndex.Get("data/secret"); ok {
 					t.Error("the other principal's binding was bound under data/")
 				}
-				if !p.local.Store.Has(head.ContentHash) {
-					t.Error("an incomplete transfer did not persist the version it received")
+				if store.DurableContent(p.local.Store).Has(head.ContentHash) {
+					t.Error("an incomplete transfer persisted the version it received (A-67 §15.1)")
 				}
 				// The reference never written, the other principal's
 				// entity reads nowhere in data/'s history.

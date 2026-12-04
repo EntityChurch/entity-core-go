@@ -486,3 +486,35 @@ reasonable, and the defect was in the interface. Compile-time assertions in `cor
 
 **Not yet a check:** nothing finds an authority-deciding call site that still uses plain `Get`. That is the remaining
 gap, and the next bite should make it a gate.
+
+## The wire surface is authored under the connection's active format, never the home — and only a mixed-format run can see it (2026-11-22)
+
+**What happened.** py asked whether go reads the negotiated format before the frame that negotiates it (py's R3a guard
+did). go does not — every read of `ConnectionState.ActiveHashFormat` follows its store — but the audit found the mirror
+defect: **go authored its wire surface under the HOME format**, through every `ToEntity()` that defaults to
+`entity.DefaultHashAlgorithm()`. On a SHA-384 home that negotiated down to SHA-256 (a SHA-384 go advertises
+`[sha384, sha256]`, so it does), measured on the wire: the EXECUTE_RESPONSE root and its signature at `0x01`, every
+outbound EXECUTE and its signature at `0x01`, and the responder's first frame carrying a `0x01` signature over its proof.
+§4.5a item 1 (framing under the active format), item 2 (never outside it) and item 1b (first frame and authenticate under
+the floor) — all three broken. And go's responder judged no format on a session authenticate at all: §4.7 step 4's
+"authenticate authored under a supported format other than the floor" was admitted.
+
+**Why nothing caught it.** Every run sets the target and the validator to ONE format (`HASH_TYPE` sets both), so active =
+home = floor-or-not together, and "under the active format" and "under the home format" are the same byte. Same class as
+the ratified *a "for every X" MUST is driven at a non-cheapest X*: a rule that tells two values apart is driven only by a
+run in which they differ.
+
+**The rule.**
+- A wire-surface entity (EXECUTE / EXECUTE_RESPONSE root, the signature over it, a connect EXECUTE) names its format:
+  `ToEntityFormat(c.activeFormat())` / `SignResponse(…, format)` / `CreateAuthenticatedExecuteFormat(format, …)`. The
+  zero `ActiveHashFormat` is the floor, which is what item 1b wants before negotiation.
+- The session handshake's first frame and authenticate are `hash.AlgorithmSHA256` explicitly.
+- Content (handler results, carried entities) keeps its own format (item 2) — do not "fix" it.
+- **Gates:** `TestWireSurfaceFollowsTheActiveFormatNotTheHome` (core/peer, negotiated-down arm + SHA-384 control),
+  `TestSessionAuthenticateOutsideTheFloorIsStructure` (core/protocol, incl. 409-before-400 order), and the wire category
+  `active_format`, scored by `validate-complete.sh` PASS 9 (target at a SHA-384 home, validator at the floor). Its posture
+  row FAILs when the run does not negotiate down. All three wire rows were red against `56a9aca0`, green after.
+
+**Not done here (named, not swept):** the dialer's held-cap reuse (`selectOutboundCapability`) has no format guard (the
+responder's R3a guard does); and item 5 — a cap or deliver token minted under the home, carried on a connection that
+negotiated down — is unaudited (`protocol/async.go` delivery, `ext/subscription/delivery.go`).

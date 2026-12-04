@@ -62,7 +62,7 @@ func sessionProof(kp crypto.Keypair, identity entity.Entity, role, channel strin
 		Signer: identity.ContentHash,
 
 		Signature: kp.Sign(proof.ContentHash.Bytes()),
-	}.ToEntity()
+	}.ToEntityFormat(hash.AlgorithmSHA256) // §4.5a item 1b: no format is negotiated yet
 	if err != nil {
 		return entity.Entity{}, entity.Entity{}, err
 	}
@@ -309,7 +309,7 @@ func CreateSessionAuthenticate(kp crypto.Keypair, remote crypto.PeerID, channel 
 		URI:       connectPath, // §4.3: peer-relative during setup
 		Operation: "authenticate",
 		Params:    cbor.RawMessage(raw),
-	}.ToEntity()
+	}.ToEntityFormat(hash.AlgorithmSHA256) // §4.5a item 1b: authenticate crosses before a format is negotiated
 	if err != nil {
 		return entity.Envelope{}, err
 	}

@@ -88,15 +88,64 @@ func (h *Handler) reverseWriteLoop(ctx context.Context, events <-chan store.Tree
 				continue
 			}
 
-			h.reverseWrite(root, barePath, ent, cs)
+			h.reverseWrite(root, barePath, ent, h.reverseAdmission(evt.Context, cs, li))
 		}
 	}
 }
 
-// reverseWrite resolves the file entity's blob from the content store
-// and writes the reassembled bytes to disk (§5.3). Skips when the
-// on-disk content already matches the blob hash — the circuit breaker
-// for write/notify loops.
+// reverseAdmission is binding-admission Amendment 4 (§16.1) for the reverse
+// write: a tree write that binds a file entity under a mapped prefix names a
+// blob, and its chunks, by hash, and writing those bytes to disk is a read of
+// this peer's store on the writer's behalf. So a hash is admitted only for
+// the principal whose tree write placed the binding (core -L Amendment 5
+// item 3), exactly as the content-mode write admits it (admitContentBlob):
+//
+//	(a) supplied in that write's `included`, by recomputed hash, or
+//	(b) bound at {system/content}/{hex(H)} with that principal's `get` of the
+//	    leaf passing in system/content's frame.
+//
+// That this peer HOLDS the hash admits it for no one. A write whose writer is
+// unknown (no mutation context, or one that names no principal) admits
+// nothing: the file is not written, and the next event for the path retries.
+// The §16.1 own-record arm (a chunk this handler's own record references in
+// the same root) is not built; without it the rule still fails closed.
+func (h *Handler) reverseAdmission(mc *store.MutationContext, cs store.ContentStore, li store.LocationIndex) func(hash.Hash) (entity.Entity, bool) {
+	return func(hh hash.Hash) (entity.Entity, bool) {
+		if mc == nil || hh.IsZero() {
+			return entity.Entity{}, false
+		}
+		if mc.Supplied != nil {
+			if e, ok := mc.Supplied(hh); ok {
+				return e, true
+			}
+		}
+		if mc.PrincipalMay == nil || li == nil {
+			return entity.Entity{}, false
+		}
+		leaf := content.BindingPath(contentNamespace, hh)
+		// The principal is asked BEFORE the binding is looked up, as
+		// content.Readable does (A-67 §15.6).
+		if !mc.PrincipalMay("system/content", "get", leaf) {
+			return entity.Entity{}, false
+		}
+		h.mu.Lock()
+		ns := h.localNS
+		h.mu.Unlock()
+		bound, held := li.Get(store.QualifyPath(ns, leaf))
+		if !held || bound != hh {
+			return entity.Entity{}, false
+		}
+		return cs.Get(hh)
+	}
+}
+
+// reverseWrite resolves the file entity's blob through admit and writes the
+// reassembled bytes to disk (§5.3). Skips when the on-disk content already
+// matches the blob hash — the circuit breaker for write/notify loops.
+//
+// Every hash is read through admit (reverseAdmission), never from the store
+// directly: the blob first, then every chunk it lists, all before anything
+// is written. Anything not admitted writes nothing.
 //
 // Per DOMAIN-LOCAL-FILES v1.3 Amendment 3 (§5.5 chunk_size MUST): the
 // circuit-breaker recompute MUST use the incoming blob's chunk_size
@@ -106,7 +155,7 @@ func (h *Handler) reverseWriteLoop(ctx context.Context, events <-chan store.Tree
 // "diverges" verdict on identical content). Spec restructure: fetch
 // blob early, extract chunk_size, pass through to circuit breaker.
 func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity entity.Entity,
-	cs store.ContentStore) {
+	admit func(hash.Hash) (entity.Entity, bool)) {
 	fileData, err := FileDataFromEntity(fileEntity)
 	if err != nil {
 		h.logf("localfiles: reverse write decode error for %s: %v", treePath, err)
@@ -123,13 +172,16 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 	}
 
 	// §5.3 restructure: fetch incoming blob early so we can extract its
-	// chunk_size for the §5.5 circuit-breaker recompute. Missing blob
-	// surfaces as silent return per the existing partial-sync convention
-	// (CONTENT v3.6 503 blob_pending_sync semantic; reverse-write is
-	// event-driven, not request-shaped — next subscription event retries).
-	blobEnt, ok := cs.Get(fileData.Content)
+	// chunk_size for the §5.5 circuit-breaker recompute. A blob not
+	// admitted (not held, or not readable by the writer) is a silent
+	// return: reverse-write is event-driven, not request-shaped, so the
+	// next event for the path retries once the bytes arrive.
+	blobEnt, ok := admit(fileData.Content)
 	if !ok {
-		h.logf("localfiles: reverse write blob not found for %s (partial sync — will retry on next event)", treePath)
+		h.logf("localfiles: reverse write blob not admitted for %s (not held, or not readable by the writer — nothing written)", treePath)
+		return
+	}
+	if blobEnt.Type != types.TypeContentBlob {
 		return
 	}
 	var blobData types.ContentBlobData
@@ -151,6 +203,19 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 		}
 	}
 
+	// A chunk is a hash the blob's author wrote, so it admits nothing by
+	// riding inside an admitted blob (-L Amendment 5 item 4): each one is
+	// admitted on its own, all of them before the file is touched.
+	// Each is re-read through admit while streaming, so no chunk is held
+	// in memory past its write.
+	for _, c := range blobData.Chunks {
+		ce, ok := admit(c)
+		if !ok || ce.Type != types.TypeContentChunk {
+			h.logf("localfiles: reverse write chunk not admitted for %s (nothing written)", treePath)
+			return
+		}
+	}
+
 	if err := os.MkdirAll(filepath.Dir(fsPath), 0755); err != nil {
 		h.logf("localfiles: reverse write mkdir error: %v", err)
 		return
@@ -162,7 +227,7 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 	// ~1× + one chunk in flight — addresses workbench's Stage 3 Case 5
 	// heap delta observation and satisfies CONTENT v3.6 §7.2 streaming
 	// reassembly SHOULD ≥ 64 MiB.
-	if err := streamReassembleToFile(cs, blobEnt, fsPath); err != nil {
+	if err := streamReassembleToFile(admit, blobEnt, fsPath); err != nil {
 		h.logf("localfiles: reverse write error for %s: %v", fsPath, err)
 		return
 	}

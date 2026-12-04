@@ -475,3 +475,20 @@ written) and `TestEveryLocalChainCheckReadsTheIssuanceRecord`.
 - **A shortened listing is an absence.** Tree listing, snapshot, extract and `BuildTrieForPrefix` read through
   `store.ListChecked`, so a store read that stops partway answers `500 storage_error`. The other ~130 `List` callers
   have not moved yet (workbench-go K-3).
+
+## A consumer of a tree event judges the writer the event carries, resolved when the write was made (binding-admission §16.1, 2026-11-23) — CANDIDATE
+
+- **The hole:** the local-files reverse write read a blob from the store because a tree write named its hash, and
+  wrote the bytes to disk. Every request-shaped road already admitted a named hash for the principal
+  (`admitContentBlob`, `content.Readable`). The event-driven road had no principal at all, so it admitted everything.
+  The sibling seats had the same shape (arch `-23-a` §2.1): a road ruled for one entry point and not enumerated for
+  the asynchronous one.
+- **The rule:** a consumer that acts on a tree-change event on someone's behalf asks
+  `MutationContext.PrincipalMay` and `Supplied`. It never asks its own context, and never the store's contents. Both
+  are set by `HandlerContext.mutationContext` on every `TreeSet`. `PrincipalMay` is resolved at write time, because
+  the request's view (R-1 overlay, granter frame) is gone by the time the event is read. **A nil context or a nil
+  `PrincipalMay` admits nothing.** The writes that build a `MutationContext` by hand (`ext/compute` reactive-eval,
+  watchers) therefore admit nothing at such a consumer, which is the fail-closed answer.
+- **Gate:** `TestReverseWrite_ABlobTheWriterCannotReadLeavesTheDiskUnchanged` (`ext/localfiles`), through core's
+  `TreeSet`. Other event consumers that read entities a write names (history, subscription, publishers) have **not**
+  been swept for this shape.

@@ -37,7 +37,7 @@ func TestVerifyResponse(t *testing.T) {
 	sent := hash.Hash{Digest: [64]byte{7}}
 	other := hash.Hash{Digest: [64]byte{8}}
 
-	signed, err := SignResponse(responder, rid.ContentHash, responseFixture(t, 200), sent)
+	signed, err := SignResponse(responder, rid.ContentHash, responseFixture(t, 200), sent, hash.AlgorithmSHA256)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,13 +54,13 @@ func TestVerifyResponse(t *testing.T) {
 		}
 	})
 	t.Run("signed by another key", func(t *testing.T) {
-		forged, _ := SignResponse(stranger, sid.ContentHash, responseFixture(t, 200), sent)
+		forged, _ := SignResponse(stranger, sid.ContentHash, responseFixture(t, 200), sent, hash.AlgorithmSHA256)
 		if err := VerifyResponse(forged, rid, sent); !errors.Is(err, ErrResponseSignature) {
 			t.Fatalf("got %v, want ErrResponseSignature", err)
 		}
 	})
 	t.Run("signer field names the responder, key is another", func(t *testing.T) {
-		forged, _ := SignResponse(stranger, rid.ContentHash, responseFixture(t, 200), sent)
+		forged, _ := SignResponse(stranger, rid.ContentHash, responseFixture(t, 200), sent, hash.AlgorithmSHA256)
 		if err := VerifyResponse(forged, rid, sent); !errors.Is(err, ErrResponseSignature) {
 			t.Fatalf("got %v, want ErrResponseSignature", err)
 		}

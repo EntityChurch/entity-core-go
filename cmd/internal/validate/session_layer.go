@@ -50,21 +50,41 @@ type rawSession struct {
 }
 
 // dialRawSession runs the run's binding's initiator over a fresh TCP
-// connection.
+// connection. A peer that bounds handshakes begun per second (§4.10(h))
+// closes a session past the bound with no byte, and the rows before this one
+// can spend a second's budget from this host; so a handshake that read no
+// byte at all is tried once more after the window (as
+// connectPastHandshakeRate does). Any refusal that sent a byte is the first
+// attempt's answer.
 func dialRawSession(addr string) (*rawSession, error) {
+	rs, silent, err := dialRawSessionOnce(addr)
+	if err == nil || !silent {
+		return rs, err
+	}
+	time.Sleep(handshakeRateWindow)
+	if rs, _, err2 := dialRawSessionOnce(addr); err2 == nil {
+		return rs, nil
+	} else {
+		return nil, fmt.Errorf("%v; again after the handshake-rate window: %v", err, err2)
+	}
+}
+
+// dialRawSessionOnce is one attempt; silent reports a handshake the peer
+// closed before sending any byte.
+func dialRawSessionOnce(addr string) (*rawSession, bool, error) {
 	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
 	tap := &tapConn{Conn: conn}
 	s, ch, err := sessionInitiate(tap)
 	if err != nil {
 		conn.Close()
-		return nil, err
+		return nil, len(tap.wire()) == 0, err
 	}
 	_ = s.SetDeadline(time.Now().Add(20 * time.Second))
-	return &rawSession{conn: s, under: conn, tap: tap, binding: ch.Value, ch: ch, snd: session.NewSender(ch.Send), rcv: session.NewReceiver(ch.Recv)}, nil
+	return &rawSession{conn: s, under: conn, tap: tap, binding: ch.Value, ch: ch, snd: session.NewSender(ch.Send), rcv: session.NewReceiver(ch.Recv)}, false, nil
 }
 
 // tapConn keeps a copy of every byte read through it: what crossed the wire,
@@ -231,7 +251,13 @@ func sessionAuthEnvelopeDeclaring(remote crypto.PeerID, params entity.Entity, de
 	if err != nil {
 		return entity.Envelope{}, err
 	}
-	sig, err := signEntity(proof.ContentHash, signer, sid)
+	// §4.5a item 1b: authenticate and its proof's signature cross before a
+	// format is negotiated and are authored under the floor, whatever this
+	// run's home. Under -hash-format sha384 these were 0x01, and every row
+	// built here measured §4.7 step 4's format refusal instead of its own step
+	// once the peer judged it (2026-11-22).
+	sig, err := types.SignatureData{Target: proof.ContentHash, Signer: sid.ContentHash,
+		Signature: signer.Sign(proof.ContentHash.Bytes())}.ToEntityFormat(hash.AlgorithmSHA256)
 	if err != nil {
 		return entity.Envelope{}, err
 	}
@@ -240,7 +266,7 @@ func sessionAuthEnvelopeDeclaring(remote crypto.PeerID, params entity.Entity, de
 		return entity.Envelope{}, err
 	}
 	exec, err := types.ExecuteData{RequestID: protocol.NewRequestID(), URI: "system/protocol/connect",
-		Operation: "authenticate", Params: cbor.RawMessage(raw)}.ToEntity()
+		Operation: "authenticate", Params: cbor.RawMessage(raw)}.ToEntityFormat(hash.AlgorithmSHA256)
 	if err != nil {
 		return entity.Envelope{}, err
 	}

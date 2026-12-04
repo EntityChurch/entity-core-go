@@ -158,6 +158,26 @@ if [ -n "${HASH_TYPE:-}" ]; then
     HASH_ARGS_VALIDATE=(-hash-format "$HASH_TYPE")
 fi
 
+# C1=1 — a DIAGNOSTIC, not the gate (py -23-b §4 item 1). Pass 1's whole
+# surface with the target at a SHA-384 home and the validator and reference
+# peer at the floor, so every connection negotiates below the target's home.
+# PASS 9 drives only active_format in this configuration; a defect that
+# re-addresses a received entity under the home (subscribe, continuation,
+# capability, attestation) shows only here. Runs passes 1 and 1b, then stops.
+# It sets the formats itself, so HASH_TYPE is refused rather than half-applied.
+C1="${C1:-0}"
+TARGET_HASH_ARGS=("${HASH_ARGS_PEER[@]}")
+if [ "$C1" = "1" ]; then
+    if [ -n "${HASH_TYPE:-}" ]; then
+        echo "FATAL: C1=1 runs the target at sha384 and the validator at the floor; unset HASH_TYPE." >&2
+        exit 2
+    fi
+    TARGET_HASH_ARGS=(--hash-type sha384)
+elif [ "$C1" != "0" ]; then
+    echo "FATAL: C1=$C1 — the only values are 0 and 1." >&2
+    exit 2
+fi
+
 # Every pass runs the session (operator, 2026-10-13). Passes 1-5 and 7 run
 # over TARGET_CHANNEL's binding, ecs unless the operator names plain
 # (scripts/lib/channel.sh); pass 6 runs plain for a target that has built it.
@@ -454,7 +474,7 @@ TARGET_ADDR=$(go run ./cmd/peer-manager start --name "$TARGET" --type "$TYPE" --
     --files "docs:${FILES_DIR}/docs:local/files/docs/" \
     --publish-descriptors \
     "${PI_ARGS_PEER[@]}" \
-    "${HASH_ARGS_PEER[@]}" \
+    "${TARGET_HASH_ARGS[@]}" \
     "${CH_PEER[@]}" \
     "${ONCE_ARGS_PEER[@]}" \
     $(ws_peer_args "$POLL_PORT") \
@@ -576,6 +596,14 @@ go run ./cmd/validate-peer \
     ${EXTRA:-}
 RC1B=$?
 set -e
+
+if [ "$C1" = "1" ]; then
+    echo
+    echo "C1 DIAGNOSTIC — NOT THE RELEASE GATE: $TYPE at a SHA-384 home, the validator at the floor."
+    echo "PASS 1 exit $RC1 · PASS 1b exit $RC1B. Passes 2-9 did not run. Do not quote this as a gate result."
+    [ "$RC1" -eq 0 ] && [ "$RC1B" -eq 0 ] && exit 0
+    exit 1
+fi
 
 # PASS 2 — serving_mode ONLY, against a namespace-scoped peer.
 #
@@ -1001,16 +1029,45 @@ RC8=0
 binding_pass "PASS 8/8" tls13 $((POLL_PORT + 3)) vctl || RC8=$?  # pass 6 has stopped its peers
 if [ "$RC8" -eq 99 ]; then RC8=0; SKIP8=1; fi
 
-echo "PASS 0 $(outcome "${SKIP0:-0}" "$RC0") (conformance corpora, static) · PASS 0b $(outcome "${SKIP0B:-0}" "$RC0B") (conformance register, static) · PASS 1 exit $RC1 (all surfaces, closure scope) · PASS 1b exit $RC1B (core profile, same target) · PASS 2 exit $RC2 (serving_mode, namespace scope) · PASS 3 exit $RC3 (registry_issuer, registry posture) · PASS 4 exit $RC4 (relay_store_bounds, §8.1 armed) · PASS 5 $(outcome "${SKIP5:-0}" "$RC5") (serving_cap_scope, cap-token scope) · PASS 6 $(outcome "${SKIP6:-0}" "$RC6") (every surface, plain) · PASS 7 exit $RC7 (multi-peer, $TYPE as A) · PASS 7c-B exit $RC7CB (relay rotation, $TYPE as the relay) · PASS 7c-C exit $RC7CC (relay rotation, $TYPE as the destination) · PASS 7b exit $RC7B (role gating and relay destination grant, restrictive posture) · PASS 8 $(outcome "${SKIP8:-0}" "$RC8") (every surface, tls13)"
+# PASS 9 — active_format: a home that negotiated down (§4.5a items 1, 1b, 2;
+# §4.7 step 4). Every other pass runs the target and the validator at ONE
+# format (HASH_TYPE sets both), where active = home = floor and no §4.5a
+# authoring row can fail. Here the target always runs --hash-type sha384 and
+# the validator runs at the floor, whatever HASH_TYPE says, so the connection
+# negotiates below the target's home. go authored its whole wire surface under
+# its home until 2026-11-22 and every SHA-384 run was green. The category is in
+# no other pass (it is not in ValidationSuite.Run), so it moves no frozen
+# pass's check_set_digest. Its posture row FAILs if the target does not
+# negotiate down: a pass that measured nothing does not exit 0.
+RC9=0
+echo
+echo "==> PASS 9 — active_format: $TYPE at a SHA-384 home, the validator at the floor (§4.5a)"
+AF_TARGET="vcaf-${STAMP}"
+AF_ADDR=$(go run ./cmd/peer-manager start --name "$AF_TARGET" --type "$TYPE" --debug \
+    --hash-type sha384 \
+    "${CH_PEER[@]}" \
+    | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
+set +e
+go run ./cmd/validate-peer \
+    -addr "$AF_ADDR" \
+    "${CH_VALIDATE[@]}" \
+    -category active_format
+RC9=$?
+set -e
+if [ "${KEEP:-0}" != "1" ]; then
+    go run ./cmd/peer-manager stop "$AF_TARGET" >/dev/null 2>&1 || true
+fi
+
+echo "PASS 0 $(outcome "${SKIP0:-0}" "$RC0") (conformance corpora, static) · PASS 0b $(outcome "${SKIP0B:-0}" "$RC0B") (conformance register, static) · PASS 1 exit $RC1 (all surfaces, closure scope) · PASS 1b exit $RC1B (core profile, same target) · PASS 2 exit $RC2 (serving_mode, namespace scope) · PASS 3 exit $RC3 (registry_issuer, registry posture) · PASS 4 exit $RC4 (relay_store_bounds, §8.1 armed) · PASS 5 $(outcome "${SKIP5:-0}" "$RC5") (serving_cap_scope, cap-token scope) · PASS 6 $(outcome "${SKIP6:-0}" "$RC6") (every surface, plain) · PASS 7 exit $RC7 (multi-peer, $TYPE as A) · PASS 7c-B exit $RC7CB (relay rotation, $TYPE as the relay) · PASS 7c-C exit $RC7CC (relay rotation, $TYPE as the destination) · PASS 7b exit $RC7B (role gating and relay destination grant, restrictive posture) · PASS 8 $(outcome "${SKIP8:-0}" "$RC8") (every surface, tls13) · PASS 9 exit $RC9 (active_format, SHA-384 home negotiated down)"
 NOT_RUN=$(( ${SKIP0:-0} + ${SKIP0B:-0} + ${SKIP5:-0} + ${SKIP6:-0} + ${SKIP8:-0} ))
 if [ "$NOT_RUN" -gt 0 ]; then
-    echo "⚠ $NOT_RUN of the eleven passes did NOT RUN against this $TYPE peer. Quote this run as"
-    echo "  \"$((11 - NOT_RUN)) of eleven passes ran and exited 0\", never as \"all eleven passes exit 0\"."
+    echo "⚠ $NOT_RUN of the twelve passes did NOT RUN against this $TYPE peer. Quote this run as"
+    echo "  \"$((12 - NOT_RUN)) of twelve passes ran and exited 0\", never as \"all twelve passes exit 0\"."
 fi
 echo "Every pass prints its check_set_digest under its Summary line. A published number is that pass's"
 echo "P/W/F/S, this go commit and that digest (GUIDE-CONFORMANCE rule 7); a pass whose digest line reads"
 echo "UNAVAILABLE has no second anchor and is not publishable."
-echo "Zero failures AND zero skips is the bar for passes 1, 2, 3, 4, 5, 6, 7 and 7b — read each COVERAGE"
+echo "Zero failures AND zero skips is the bar for passes 1, 2, 3, 4, 5, 6, 7, 7b and 9 — read each COVERAGE"
 echo "block for anything that did not run, and close it rather than allowlisting it."
 echo
 echo "PASS 1b is the one pass that legitimately reports skips (~100), and the distinction"
@@ -1025,5 +1082,5 @@ if [ "$TREE_AT_END" != "$TREE_AT_START" ]; then
     echo "  either tree: re-run it with the tree left alone (docs may change; Go, go.mod and HEAD may not)."
     exit 1
 fi
-[ "$RC0" -eq 0 ] && [ "$RC0B" -eq 0 ] && [ "$RC1" -eq 0 ] && [ "$RC1B" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "$RC3" -eq 0 ] && [ "$RC4" -eq 0 ] && [ "$RC5" -eq 0 ] && [ "$RC6" -eq 0 ] && [ "$RC7" -eq 0 ] && [ "$RC7C" -eq 0 ] && [ "$RC7B" -eq 0 ] && [ "$RC8" -eq 0 ] || exit 1
+[ "$RC0" -eq 0 ] && [ "$RC0B" -eq 0 ] && [ "$RC1" -eq 0 ] && [ "$RC1B" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "$RC3" -eq 0 ] && [ "$RC4" -eq 0 ] && [ "$RC5" -eq 0 ] && [ "$RC6" -eq 0 ] && [ "$RC7" -eq 0 ] && [ "$RC7C" -eq 0 ] && [ "$RC7B" -eq 0 ] && [ "$RC8" -eq 0 ] && [ "$RC9" -eq 0 ] || exit 1
 exit 0

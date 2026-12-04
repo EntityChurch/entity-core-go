@@ -19,10 +19,22 @@ import (
 // testCtx creates a minimal EvalContext backed by a memory content store.
 func testCtx() (*EvalContext, store.ContentStore) {
 	cs := store.NewMemoryContentStore()
+	// No principal: these fixtures exercise evaluation semantics as the
+	// peer's own act (core -C Amendment 1), the meaning they were written
+	// under. Admission is driven in tier1_admission_test.go.
 	return &EvalContext{
 		ContentStore: cs,
 		Included:     make(map[hash.Hash]entity.Entity),
+		PeerOwnAct:   true,
 	}, cs
+}
+
+// supplyTo puts ents in ctx.Included, keyed by the hash the peer computes:
+// the expression nodes a caller supplied (A-67 Amendment 3 §15.4).
+func supplyTo(ctx *EvalContext, ents ...entity.Entity) {
+	for _, e := range ents {
+		ctx.Included[e.ContentHash] = e
+	}
 }
 
 // mustPut stores an entity and returns its content hash.
@@ -967,6 +979,8 @@ func TestEvalApplyDualCheckHandlerGrantBlocksEscape(t *testing.T) {
 			return &handler.Response{Status: 200}, nil
 		},
 	}
+	// The expression's nodes are the caller's: supplied (A-67 Am. 3 §15.4).
+	supplyTo(ctx, lookupCapEnt, resourceLit)
 	scope := NewScope()
 	scope.Set("admin_cap", adminCap)
 
@@ -1018,6 +1032,8 @@ func TestEvalApplyDualCheckProvidedCapBlocks(t *testing.T) {
 			return &handler.Response{Status: 200}, nil
 		},
 	}
+	// The expression's nodes are the caller's: supplied (A-67 Am. 3 §15.4).
+	supplyTo(ctx, lookupCapEnt, resourceLit)
 	scope := NewScope()
 	scope.Set("caller_cap", callerCap)
 
@@ -1069,6 +1085,8 @@ func TestEvalApplyDualCheckBothPassDispatchesWithOverride(t *testing.T) {
 			return &handler.Response{Status: 200}, nil
 		},
 	}
+	// The expression's nodes are the caller's: supplied (A-67 Am. 3 §15.4).
+	supplyTo(ctx, lookupCapEnt, resourceLit)
 	scope := NewScope()
 	scope.Set("caller_cap", callerCap)
 
@@ -1155,6 +1173,8 @@ func TestEvalApplyDualCheckResourceCeiling(t *testing.T) {
 			return &handler.Response{Status: 200}, nil
 		},
 	}
+	// The expression's nodes are the caller's: supplied (A-67 Am. 3 §15.4).
+	supplyTo(ctx, lookupCapEnt, resourceLit)
 	scope := NewScope()
 	scope.Set("caller_cap", callerCap)
 
@@ -1198,6 +1218,8 @@ func TestEvalApplyF5RuntimeRejectsCapabilityWithoutResource(t *testing.T) {
 			return nil, nil
 		},
 	}
+	// The expression's nodes are the caller's: supplied (A-67 Am. 3 §15.4).
+	supplyTo(ctx, lookupCapEnt)
 	scope := NewScope()
 	scope.Set("caller_cap", callerCap)
 
@@ -1239,6 +1261,8 @@ func TestEvalApplyDispatchedExecuteCarriesResource(t *testing.T) {
 			return &handler.Response{Status: 200}, nil
 		},
 	}
+	// The expression's nodes are the caller's: supplied (A-67 Am. 3 §15.4).
+	supplyTo(ctx, resourceLit)
 
 	_, err := Evaluate(applyEnt, NewScope(), DefaultBudget(), ctx)
 	if err != nil {

@@ -41,6 +41,9 @@ func (h *Handler) handleFindAncestor(ctx context.Context, req *handler.Request) 
 	if resp := hctx.CheckCallerPath("find-ancestor", params.Prefix); resp != nil {
 		return resp, nil
 	}
+	if resp := historyRefusal(hctx, params.Prefix, "find-ancestor"); resp != nil {
+		return resp, nil
+	}
 
 	// Both versions are admitted in the prefix's history (admitVersion) and
 	// held. An inadmissible one answers as a version not held: 404

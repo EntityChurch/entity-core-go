@@ -35,6 +35,12 @@ func (h *Handler) handleBranch(ctx context.Context, req *handler.Request) (*hand
 	if resp := hctx.CheckCallerPath("branch", params.Prefix); resp != nil {
 		return resp, nil
 	}
+	// A-67 §15.3: list discloses the history's version hashes.
+	if params.Action == "list" {
+		if resp := historyRefusal(hctx, params.Prefix, "branch list"); resp != nil {
+			return resp, nil
+		}
+	}
 
 	// H-11 item 3: an apply left unfinished at this prefix completes before
 	// the prefix is served.
@@ -93,6 +99,12 @@ func (h *Handler) branchCreate(hctx *handler.HandlerContext, params types.Revisi
 		Status:  "created",
 		Branch:  params.Name,
 		Version: targetVersion,
+	}
+	// create is a write and is not read-gated, but the head is a version of
+	// the prefix: a caller the history gate refuses is not told it (A-67
+	// §15.3; rust -22-a §3.1). `version` is optional in the result.
+	if !historyReadable(hctx, params.Prefix) {
+		result.Version = hash.Hash{}
 	}
 	resultEntity, _ := result.ToEntity()
 	return &handler.Response{Status: 200, Result: resultEntity}, nil

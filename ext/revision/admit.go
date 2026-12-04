@@ -60,7 +60,9 @@ func historyReadable(hctx *handler.HandlerContext, prefix string) bool {
 }
 
 // historyRefusal is core -L Amendment 5 item 2 at an operation that reads a
-// prefix's history from its head (fetch, fetch-diff, log): a history is
+// prefix's history, its references or walks from them — log, fetch,
+// fetch-diff, diff, find-ancestor, status, and branch and tag list (A-67
+// §15.3): a history is
 // readable only to a principal whose `get` of the prefix itself passes
 // check_caller_path. A version is metadata about the whole prefix, so `get`
 // under a subtree does not read it. The refusal is check_caller_path's own,
@@ -390,6 +392,23 @@ func newPathReader(hctx *handler.HandlerContext, prefix string) *pathReader {
 	}
 }
 
+// mayRead reports (memoized) whether the principal may `get` the binding
+// whose key, relative to the prefix, is key — the per-path readability of
+// -L Amendment 3 item 6, at every operation that answers per path (fetch,
+// fetch-diff, diff, status; A-67 §15.3).
+func (r *pathReader) mayRead(key string) bool {
+	if r.all {
+		return true
+	}
+	path := r.prefix + key
+	ok, seen := r.mayGet[path]
+	if !seen {
+		ok = principalMayGet(r.hctx, path)
+		r.mayGet[path] = ok
+	}
+	return ok
+}
+
 // walk computes (and memoizes, across every root this reader is asked
 // about) the stat of the trie node h. A node not held binds nothing here.
 func (r *pathReader) walk(h hash.Hash) nodeStat {
@@ -407,13 +426,7 @@ func (r *pathReader) walk(h hash.Hash) nodeStat {
 	for _, entry := range node.Data {
 		if entry.IsBucket() {
 			for _, t := range entry.Bucket {
-				path := r.prefix + t.Key
-				ok, seen := r.mayGet[path]
-				if !seen {
-					ok = principalMayGet(r.hctx, path)
-					r.mayGet[path] = ok
-				}
-				if ok {
+				if r.mayRead(t.Key) {
 					s.readable = true
 					r.leaves[t.ValueHash] = true
 				} else {

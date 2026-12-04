@@ -46,12 +46,23 @@ func mkConsultCapForIntegration(t *testing.T) entity.Entity {
 		Resources:  types.CapabilityScope{Include: []string{"system/content/*", "system/content"}},
 		Operations: types.CapabilityScope{Include: []string{storagesubstitutesources.OperationConsult}},
 	}
+	// Zero granter: the cap's patterns read in the local frame
+	// (ResolveGranterPeerID). The content get's leaf check reads the
+	// caller's grant in its granter frame, and a synthetic granter whose
+	// identity this store does not hold is unresolvable and refuses.
 	granterHash := hash.Hash{Algorithm: hash.AlgorithmSHA256}
-	granterHash.Digest[0] = 0xa1
 	granteeHash := hash.Hash{Algorithm: hash.AlgorithmSHA256}
 	granteeHash.Digest[0] = 0xa2
+	// The content get itself: A-67 §15.6 runs the caller's check on
+	// {namespace}/{hex(H)} BEFORE the binding lookup, so a caller the leaf
+	// is refused to never reaches the substitute chain, bound or not.
+	read := types.GrantEntry{
+		Handlers:   types.CapabilityScope{Include: []string{"system/content"}},
+		Resources:  types.CapabilityScope{Include: []string{"system/content/*", "system/content"}},
+		Operations: types.CapabilityScope{Include: []string{"get"}},
+	}
 	tokenData := types.CapabilityTokenData{
-		Grants:    []types.GrantEntry{g},
+		Grants:    []types.GrantEntry{g, read},
 		Granter:   types.SingleSigGranter(granterHash),
 		Grantee:   granteeHash,
 		CreatedAt: 1,

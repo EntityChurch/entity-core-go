@@ -13,6 +13,7 @@ import "sort"
 // constant here. TestAllCategoriesSortedUnique guards the shape of this list.
 func AllCategories() []string {
 	cats := []string{
+		catActiveFormat,
 		catAttestation,
 		catAuthz,
 		catAutoVersion,

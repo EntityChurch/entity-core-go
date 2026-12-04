@@ -3587,6 +3587,9 @@ func runCompute(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck(fmt.Sprintf("field(lookup_tree('%s'), 'inner') → bare %d-byte system/hash ref (N3 read-back ruling: no auto-resolve, no shape-sniff). Caller follows via explicit compute/lookup/hash.", wrapperTreePath, len(bs)))
 	})
 
+	// A-67 §15.4 under a least grant (arch -22-a §3 A-LC-1).
+	computeLeastGrantRows(ctx, r, client, peerID, tp)
+
 	return r.Results()
 }
 

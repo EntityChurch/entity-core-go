@@ -203,3 +203,52 @@ func TestContentGet_AnExcludedLeafIsNotFetchedFromASubstituteSource(t *testing.T
 		t.Fatalf("control: found=%d missing=%d, want the substitute's hash found", len(cd.Found), len(cd.Missing))
 	}
 }
+
+// TestContentGet_TheCallersCheckRunsBeforeTheBindingLookup — A-67 §15.6
+// (CONTENT get, check order; arch -22-a A-L21-1): the caller's
+// check_caller_path on {ns}/{hex(H)} runs before the binding lookup, so an
+// unauthorized caller gets the identical answer whether or not the leaf is
+// bound. go looked the binding up first: an unbound leaf the caller is
+// excluded from took the miss branch and the substitute chain served it,
+// while a bound one did not — the difference disclosed the binding.
+func TestContentGet_TheCallersCheckRunsBeforeTheBindingLookup(t *testing.T) {
+	env := newTestEnv(t)
+	const ns = "system/content/public"
+
+	bound, _ := entity.NewEntity("test/marker", cbor.RawMessage{0x61, 'b'})
+	env.cs.Put(bound)
+	env.bindInNamespace(t, ns, bound.ContentHash)
+	unbound, _ := entity.NewEntity("test/marker", cbor.RawMessage{0x61, 'u'})
+
+	src := &everyHashSource{ents: map[hash.Hash]entity.Entity{
+		bound.ContentHash:   bound,
+		unbound.ContentHash: unbound,
+	}}
+	env.handler.missResolver = src
+
+	capEnt := probeOnlyCap(t, ns, leafOf(ns, bound.ContentHash), leafOf(ns, unbound.ContentHash))
+
+	bResp, bd := env.getAs(t, capEnt, ns, bound.ContentHash)
+	uResp, ud := env.getAs(t, capEnt, ns, unbound.ContentHash)
+	if bResp.Status != uResp.Status || len(bd.Found) != len(ud.Found) || len(bd.Missing) != len(ud.Missing) ||
+		len(bResp.Included) != len(uResp.Included) {
+		t.Fatalf("bound vs unbound leaf the caller is refused: status %d/%d found %d/%d missing %d/%d included %d/%d, want identical",
+			bResp.Status, uResp.Status, len(bd.Found), len(ud.Found), len(bd.Missing), len(ud.Missing),
+			len(bResp.Included), len(uResp.Included))
+	}
+	if uResp.Status != 200 || len(ud.Found) != 0 || len(ud.Missing) != 1 || len(uResp.Included) != 0 {
+		t.Fatalf("unbound refused leaf: status=%d found=%d missing=%d included=%d, want 200 / 0 / 1 / 0",
+			uResp.Status, len(ud.Found), len(ud.Missing), len(uResp.Included))
+	}
+	if len(src.asked) != 0 {
+		t.Fatalf("the substitute chain was asked for %d leaves the caller is refused, want 0", len(src.asked))
+	}
+
+	// Control: a caller whose grant covers the unbound leaf still reaches
+	// the chain, and the bound one is served from the binding.
+	open := probeOnlyCap(t, ns)
+	_, od := env.getAs(t, open, ns, bound.ContentHash, unbound.ContentHash)
+	if len(od.Found) != 2 {
+		t.Fatalf("control: found=%d, want both (binding + substitute)", len(od.Found))
+	}
+}

@@ -53,6 +53,7 @@ import (
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -901,7 +902,8 @@ func (h *Handler) mintAndReturn(
 	identity entity.Entity,
 	childData types.CapabilityTokenData,
 ) (*handler.Response, error) {
-	capEnt, err := childData.ToEntity()
+	format := mintFormat(hctx, childData)
+	capEnt, err := childData.ToEntityFormat(format)
 	if err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
 			"failed to build token entity: "+err.Error())
@@ -912,7 +914,7 @@ func (h *Handler) mintAndReturn(
 		Signer: identity.ContentHash,
 
 		Signature: sig,
-	}.ToEntity()
+	}.ToEntityFormat(format)
 	if err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
 			"failed to build signature entity: "+err.Error())
@@ -962,6 +964,21 @@ func (h *Handler) mintAndReturn(
 		}
 	}
 	return resp, nil
+}
+
+// mintFormat is the content_hash_format a minted token is authored under.
+// V7 §4.5a item 5: a child keeps its parent's, so the chain stays one format.
+// Item 1: a root returned to a caller on a negotiated connection is minted
+// for that connection, under its active format. Otherwise — a local caller,
+// or a binding that negotiates nothing — the home.
+func mintFormat(hctx *handler.HandlerContext, childData types.CapabilityTokenData) byte {
+	if childData.Parent != nil {
+		return childData.Parent.Algorithm
+	}
+	if cs, ok := hctx.ConnectionState.(*protocol.ConnectionState); ok && cs != nil && cs.Completed {
+		return cs.ActiveHashFormat
+	}
+	return entity.DefaultHashAlgorithm()
 }
 
 // capabilityChainResolver resolves cap-chain ancestors out of the local

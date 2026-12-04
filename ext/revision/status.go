@@ -37,6 +37,10 @@ func (h *Handler) handleStatus(ctx context.Context, req *handler.Request) (*hand
 	if resp := hctx.CheckCallerPath("status", params.Prefix); resp != nil {
 		return resp, nil
 	}
+	// A-67 §15.3: status discloses the history's references (head, remotes).
+	if resp := historyRefusal(hctx, params.Prefix, "status"); resp != nil {
+		return resp, nil
+	}
 
 	// H-11 item 3: an apply left unfinished at this prefix completes before
 	// the prefix is served.
@@ -58,10 +62,19 @@ func (h *Handler) handleStatus(ctx context.Context, req *handler.Request) (*hand
 		remotes[rest] = entry.Hash
 	}
 
+	// A-67 §15.3 (-L Amendment 3 item 6): status answers per path. A path
+	// the principal may not `get` is not counted as a conflict or as
+	// pending, and is not named as a keep-both path.
+	rd := newPathReader(hctx, params.Prefix)
+
 	// Count conflicts.
 	var conflicts uint64
-	conflictEntries := hctx.LocationIndex.List(conflictListPrefix(ph))
-	conflicts = uint64(len(conflictEntries))
+	cPrefix := conflictListPrefix(ph)
+	for _, entry := range hctx.LocationIndex.List(cPrefix) {
+		if rd.mayRead(trimPrefix(entry.Path, cPrefix, hctx.LocalPeerID)) {
+			conflicts++
+		}
+	}
 
 	// Pending changes: compare current trie root against head's root.
 	var pending uint64
@@ -81,7 +94,7 @@ func (h *Handler) handleStatus(ctx context.Context, req *handler.Request) (*hand
 					return walkFailure("status", werr), nil
 				}
 				currentBindings := computeBindingsMap(hctx, params.Prefix)
-				pending = countDifferences(headBindings, currentBindings)
+				pending = countDifferences(readableBindings(rd, headBindings), readableBindings(rd, currentBindings))
 			}
 		}
 	}
@@ -90,7 +103,7 @@ func (h *Handler) handleStatus(ctx context.Context, req *handler.Request) (*hand
 	var keepBothPaths []string
 	currentBindings := computeBindingsMap(hctx, params.Prefix)
 	for path := range currentBindings {
-		if strings.Contains(path, ".keep-both-") {
+		if strings.Contains(path, ".keep-both-") && rd.mayRead(path) {
 			keepBothPaths = append(keepBothPaths, path)
 		}
 	}
@@ -114,6 +127,21 @@ func (h *Handler) handleStatus(ctx context.Context, req *handler.Request) (*hand
 		Status: 200,
 		Result: resultEntity,
 	}, nil
+}
+
+// readableBindings is the subset of bindings (keys relative to rd's prefix)
+// the principal may read.
+func readableBindings(rd *pathReader, bindings map[string]hash.Hash) map[string]hash.Hash {
+	if rd.all {
+		return bindings
+	}
+	out := make(map[string]hash.Hash, len(bindings))
+	for k, v := range bindings {
+		if rd.mayRead(k) {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // countDifferences counts the number of differences between two binding maps.

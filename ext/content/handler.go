@@ -327,16 +327,71 @@ func getAdmitted(hctx *handler.HandlerContext, namespace string, h hash.Hash) (e
 	if namespace == "" || h.IsZero() || hctx.LocationIndex == nil {
 		return entity.Entity{}, false, false
 	}
-	leaf := BindingPath(namespace, h)
-	bound, held := hctx.LocationIndex.Get(leaf)
-	if !held || bound != h {
-		return entity.Entity{}, false, false
-	}
-	if hctx.CheckCallerPathIn(handlerPattern, "get", leaf) != nil {
+	// The caller's check runs BEFORE the binding lookup (A-67 §15.6, CONTENT
+	// get check order): an order whose answer differs by whether the leaf is
+	// bound discloses that it is bound. A refused leaf is refused whether or
+	// not anything is bound there, and never reaches the substitute chain.
+	if hctx.CheckCallerPathIn(handlerPattern, "get", BindingPath(namespace, h)) != nil {
 		return entity.Entity{}, false, true
 	}
-	ent, ok = hctx.Store.Get(h)
+	ent, ok = boundAt(hctx, namespace, h)
 	return ent, ok, false
+}
+
+// boundAt is the binding half of Readable: h is bound at {namespace}/{hex(H)}
+// and held. It checks no principal; every caller runs its check first.
+func boundAt(hctx *handler.HandlerContext, namespace string, h hash.Hash) (entity.Entity, bool) {
+	if hctx.Store == nil {
+		return entity.Entity{}, false
+	}
+	bound, held := hctx.LocationIndex.Get(BindingPath(namespace, h))
+	if !held || bound != h {
+		return entity.Entity{}, false
+	}
+	return hctx.Store.Get(h)
+}
+
+// Readable is core -L Amendment 5 item 3 for a handler OTHER than
+// system/content that resolves a content hash its caller names (A-67 §15.5:
+// DOMAIN-LOCAL-FILES §4.3 content-mode write): h is readable to the
+// principal when it is bound at {namespace}/{hex(H)} AND a `get` of that leaf
+// by the principal passes in system/content's frame. The question is what
+// the principal could already read through system/content:get, so it is
+// asked of the principal's own capability in that frame, not under the
+// calling handler's serve bound (the same reading as REVISION's
+// historyReadable). As in getAdmitted, the principal is checked BEFORE the
+// binding is looked up (A-67 §15.6), so a refused hash is refused whether or
+// not it is bound. No principal reads only on the peer's own act (core -C
+// Amendment 1); a principal that does not decode, or whose granter frame
+// does not resolve, reads nothing.
+//
+// The hash being HELD admits it for no one: a false answer is the caller's
+// not-held answer.
+func Readable(hctx *handler.HandlerContext, namespace string, h hash.Hash) (entity.Entity, bool) {
+	if hctx == nil || namespace == "" || h.IsZero() || hctx.LocationIndex == nil {
+		return entity.Entity{}, false
+	}
+	if !principalMayGet(hctx, BindingPath(namespace, h)) {
+		return entity.Entity{}, false
+	}
+	return boundAt(hctx, namespace, h)
+}
+
+// principalMayGet reports whether the principal's own capability covers
+// system/content `get` on path, read in its granter frame.
+func principalMayGet(hctx *handler.HandlerContext, path string) bool {
+	if hctx.CallerCapability.ContentHash.IsZero() {
+		return hctx.PeerOwnAct()
+	}
+	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	if err != nil {
+		return false
+	}
+	frame, err := hctx.CallerGranterFrame()
+	if err != nil {
+		return false
+	}
+	return capability.CheckPathPermission("get", path, capData, handlerPattern, hctx.LocalPeerID, frame)
 }
 
 // buildIncludeGroup returns the atomic add-group for one resolved hash:

@@ -7,6 +7,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
+	"go.entitychurch.org/entity-core-go/core/hash"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -135,5 +136,132 @@ func TestDispatchOutboundAmbientProceeds(t *testing.T) {
 	}
 	if !called {
 		t.Fatalf("ambient dispatch did not reach Execute (status %d) — the ambient arm must proceed to the sub-dispatch so the outbound gate can evaluate it", resp.Status)
+	}
+}
+
+// capturingExecute is recordingExecute that also keeps the options the
+// sub-dispatch was given, so a row can read the capability and chain it carried.
+func capturingExecute(called *bool, got *handler.ExecuteOpts) *handler.HandlerContext {
+	return &handler.HandlerContext{
+		Execute: func(ctx context.Context, uri, operation string, params entity.Entity, opts ...handler.ExecuteOption) (*handler.Response, error) {
+			*called = true
+			for _, o := range opts {
+				o(got)
+			}
+			return &handler.Response{Status: 200, Result: entity.Entity{}}, nil
+		},
+	}
+}
+
+// presentedTriple encodes a reentry capability, granter and signature at the
+// floor, plus an edit applied to the capability before it is encoded.
+func presentedTriple(t *testing.T, editCap func(*entity.Entity)) (capEnt, sigEnt entity.Entity, params entity.Entity) {
+	t.Helper()
+	mk := func(typ string, v interface{}) entity.Entity {
+		raw, err := ecf.Encode(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := entity.NewEntityFormat(hash.AlgorithmSHA256, typ, cbor.RawMessage(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	capEnt = mk("system/capability/token", map[string]interface{}{"grants": []interface{}{"echo"}})
+	granter := mk("system/peer", map[string]interface{}{"public_key": []byte{1, 2, 3}})
+	sigEnt = mk("system/signature", map[string]interface{}{"target": capEnt.ContentHash})
+	if editCap != nil {
+		editCap(&capEnt)
+	}
+	enc := func(e entity.Entity) cbor.RawMessage {
+		raw, err := ecf.Encode(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	valueRaw, err := ecf.Encode(map[string]interface{}{"value": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	params = mustDispatchParams(t, map[string]interface{}{
+		"target":                 "entity://peer/system/validate/echo",
+		"operation":              "echo",
+		"value":                  cbor.RawMessage(valueRaw),
+		"reentry_capability":     enc(capEnt),
+		"reentry_granters":       []cbor.RawMessage{enc(granter)},
+		"reentry_cap_signatures": []cbor.RawMessage{enc(sigEnt)},
+	})
+	return capEnt, sigEnt, params
+}
+
+// atHome runs the row on a peer whose home is SHA-384, the only configuration in
+// which a home rebuild and the carried hash differ.
+func atHome(t *testing.T) {
+	t.Helper()
+	prev := entity.DefaultHashAlgorithm()
+	entity.SetDefaultHashAlgorithm(hash.AlgorithmSHA384)
+	t.Cleanup(func() { entity.SetDefaultHashAlgorithm(prev) })
+}
+
+// TestDispatchOutboundAPresentedFloorCapabilityKeepsItsHash: on a SHA-384-home
+// peer, a capability and signature presented at the floor are sent on under the
+// content_hash they carried. The signature targets that hash, so a rebuild under
+// the home sends a capability no signature in the chain targets.
+//
+// Mutation witness: rebuilding either with entity.NewEntity (the home) reddens.
+func TestDispatchOutboundAPresentedFloorCapabilityKeepsItsHash(t *testing.T) {
+	atHome(t)
+	capEnt, sigEnt, params := presentedTriple(t, nil)
+	var called bool
+	var got handler.ExecuteOpts
+	resp, err := NewDispatchOutboundHandler().Handle(context.Background(), &handler.Request{
+		Operation: "dispatch", Params: params, Context: capturingExecute(&called, &got),
+	})
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if !called {
+		t.Fatalf("a valid presented triple did not reach Execute (status %d)", resp.Status)
+	}
+	if got.Capability.ContentHash != capEnt.ContentHash {
+		t.Fatalf("the capability was sent under %s, want the carried %s: its signature targets the carried hash", got.Capability.ContentHash, capEnt.ContentHash)
+	}
+	var sent bool
+	for _, e := range got.IncludedChain {
+		if e.ContentHash == sigEnt.ContentHash {
+			sent = true
+		}
+	}
+	if !sent {
+		t.Fatal("the signature was not sent under the hash it carried")
+	}
+}
+
+// TestDispatchOutboundRefusesAPresentedCapabilityThatDoesNotBind: a carried
+// content_hash that does not verify under the format it declares, or none at
+// all, is refused before the sub-dispatch. Without this row the keep above
+// could be met by forwarding any claimed hash.
+func TestDispatchOutboundRefusesAPresentedCapabilityThatDoesNotBind(t *testing.T) {
+	atHome(t)
+	for name, edit := range map[string]func(*entity.Entity){
+		"a hash that does not bind": func(e *entity.Entity) { e.ContentHash.Digest[0] ^= 0xff },
+		"no hash":                   func(e *entity.Entity) { e.ContentHash = hash.Hash{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, params := presentedTriple(t, edit)
+			var called bool
+			var got handler.ExecuteOpts
+			resp, err := NewDispatchOutboundHandler().Handle(context.Background(), &handler.Request{
+				Operation: "dispatch", Params: params, Context: capturingExecute(&called, &got),
+			})
+			if err != nil {
+				t.Fatalf("handle: %v", err)
+			}
+			if called || resp.Status != 400 {
+				t.Fatalf("status %d, reached Execute %v: want 400 and no sub-dispatch", resp.Status, called)
+			}
+		})
 	}
 }

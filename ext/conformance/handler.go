@@ -230,19 +230,23 @@ func (h *DispatchOutboundHandler) Handle(ctx context.Context, req *handler.Reque
 	// grant, which PD-2 (§5.2) evaluates on Dimension 4.
 	var execOpts []handler.ExecuteOption
 	if !ambient {
-		// Re-canonicalize so each entity carries the right ContentHash before
-		// dispatch — ECF decode populates type+data; NewEntity recomputes the
-		// hash deterministically.
+		// The capability and its signatures keep the content_hash they
+		// carried, verified under the format it declares (§1.8 item 1). The
+		// signatures target that hash, so rebuilding the capability under this
+		// peer's home would give it a second address no signature targets: on
+		// a SHA-384-home peer presented a floor capability, the chain the far
+		// peer receives never verifies. An entity with no content_hash is not
+		// an entity (§6.3 put step 1), so it is refused, never computed.
 		var capEnt entity.Entity
 		if err := ecf.Decode(d.ReentryCapability, &capEnt); err != nil {
 			resp, _ := handler.NewErrorResponse(400, "invalid_params",
 				"decode reentry_capability: "+err.Error())
 			return resp, nil
 		}
-		cap, err := entity.NewEntity(capEnt.Type, capEnt.Data)
+		cap, err := capEnt, capEnt.Validate()
 		if err != nil {
 			resp, _ := handler.NewErrorResponse(400, "invalid_params",
-				"rebuild reentry_capability entity: "+err.Error())
+				"verify reentry_capability: "+err.Error())
 			return resp, nil
 		}
 
@@ -280,10 +284,10 @@ func (h *DispatchOutboundHandler) Handle(ctx context.Context, req *handler.Reque
 					fmt.Sprintf("decode reentry_cap_signatures[%d]: %v", i, err))
 				return resp, nil
 			}
-			sig, err := entity.NewEntity(sigEnt.Type, sigEnt.Data)
+			sig, err := sigEnt, sigEnt.Validate()
 			if err != nil {
 				resp, _ := handler.NewErrorResponse(400, "invalid_params",
-					fmt.Sprintf("rebuild reentry_cap_signatures[%d] entity: %v", i, err))
+					fmt.Sprintf("verify reentry_cap_signatures[%d]: %v", i, err))
 				return resp, nil
 			}
 			chain = append(chain, sig)

@@ -183,7 +183,7 @@ func probeAttRelabelIsSigners(ctx context.Context, client *PeerClient) CheckOutc
 	if err != nil {
 		return FailCheck(err.Error())
 	}
-	second, err := entity.NewEntity(types.TypePeer, raw)
+	second, err := entity.NewEntityFormat(hash.AlgorithmSHA256, types.TypePeer, raw) // a system/peer is pinned to the floor (§4.5a item 1a), whatever the run's format
 	if err != nil {
 		return FailCheck(err.Error())
 	}
@@ -233,7 +233,7 @@ func probeAttCarriedRelabel(ctx context.Context, client *PeerClient) CheckOutcom
 	if err != nil {
 		return FailCheck(err.Error())
 	}
-	second, err := entity.NewEntity(types.TypePeer, raw)
+	second, err := entity.NewEntityFormat(hash.AlgorithmSHA256, types.TypePeer, raw) // a system/peer is pinned to the floor (§4.5a item 1a), whatever the run's format
 	if err != nil {
 		return FailCheck(err.Error())
 	}

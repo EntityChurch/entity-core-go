@@ -214,6 +214,17 @@ func addPlannedSignatures(o *store.RequestOverlay, plan []PlannedSignature) {
 	}
 }
 
+// CarriedSignatures is what an operation that received `included` from
+// somewhere other than its own request carries (A-67 §15.1: what a REVISION
+// transfer receives is supplied to that operation as `included` is): every
+// signature PlanEnvelopeSignatures would plan, indexed by the entity it is
+// over, for HandlerContext.CarriedSignatures. It persists and binds nothing:
+// a hook that relies on one keeps it through keep (KeepCarriedSignature),
+// and the rest is discarded with the operation.
+func CarriedSignatures(cs store.ContentStore, li store.LocationIndex, included map[hash.Hash]entity.Entity) map[hash.Hash][]handler.CarriedSignature {
+	return carriedByTarget(PlanEnvelopeSignatures(cs, li, included, hash.Hash{}))
+}
+
 // carriedByTarget indexes a plan by the entity each signature is over, for a
 // handler that keeps one as its own effect (HandlerContext.KeepCarriedSignature).
 func carriedByTarget(plan []PlannedSignature) map[hash.Hash][]handler.CarriedSignature {

@@ -10,14 +10,19 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/protocol"
+	"go.entitychurch.org/entity-core-go/core/store"
+	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
 // handlePull implements the pull operation per EXTENSION-REVISION
 // §4.4.8: the convenience composition of cross-peer fetch +
 // incremental fetch-entities trie walk + local merge. Input type is
-// `system/revision/pull-params` (H-7, PROPOSAL-A-KEPT-VERSION-… §3c.3):
-// fetch-params' fields, with `Remote` identifying the peer to pull from,
+// `system/revision/pull-params` (H-7, PROPOSAL-A-KEPT-VERSION-… §3c.3, §3g.2):
+// fetch-params' fields except `frontier` — the cursor pull drives itself, so
+// a caller's is neither read nor forwarded — with `Remote` identifying the
+// peer to pull from,
 // plus an optional per-call `strategy` and `deletion_resolution` forwarded
 // unchanged to the merge. Output is `system/revision/merge-result`.
 //
@@ -116,8 +121,37 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 	}
 	mergeReq.Params = mergeEnt
 	// What the remote sent in this same operation is supplied (A-67 §1:
-	// "received by pull").
+	// "received by pull"), and its signatures are carried, as `included`'s
+	// are to a request (A-67 §15.1, §15.2; arch -22-a G-21b-5, G-21b-6): a
+	// hook that keeps a statement's signature as the merge binds it finds
+	// the one the remote sent, and keeping it is that hook's binding — part
+	// of the operation's bound set. A signature no hook keeps is discarded.
+	defer carryReceivedSignatures(hctx, tr.staged)()
 	return h.merge(ctx, mergeReq, tr.received)
+}
+
+// carryReceivedSignatures adds to hctx's carried signatures every
+// `system/signature` a transfer received that passes §3.5's read recipe for
+// its own signer and target, exactly as the dispatcher plans an inbound
+// EXECUTE's `included` (protocol.CarriedSignatures). Nothing is bound: a hook
+// that relies on one keeps it through keep. It returns the function that
+// restores the context's own set.
+func carryReceivedSignatures(hctx *handler.HandlerContext, staged map[hash.Hash]entity.Entity) func() {
+	prev := hctx.CarriedSignatures
+	restore := func() { hctx.CarriedSignatures = prev }
+	recv := protocol.CarriedSignatures(store.DurableContent(hctx.Store), store.DurableIndex(hctx.LocationIndex), staged)
+	if len(recv) == 0 {
+		return restore
+	}
+	carried := make(map[hash.Hash][]handler.CarriedSignature, len(prev)+len(recv))
+	for t, cs := range prev {
+		carried[t] = append([]handler.CarriedSignature(nil), cs...)
+	}
+	for t, cs := range recv {
+		carried[t] = append(carried[t], cs...)
+	}
+	hctx.CarriedSignatures = carried
+	return restore
 }
 
 // handleFetchClient is `fetch` in CLIENT mode (params.remote set): it runs on
@@ -218,6 +252,9 @@ type transferResult struct {
 	// received is every entity received from the remote in this operation,
 	// keyed by the hash this peer computed (A-67 §1, "supplied").
 	received supplied
+	// staged is what was received, by the same hash: supplied to this
+	// operation, and persisted only where it is bound (A-67 §14.1).
+	staged map[hash.Hash]entity.Entity
 	// pages is how many fetch pages were read.
 	pages int
 }
@@ -247,18 +284,39 @@ func (tr *transferResult) envelope() (entity.Entity, error) {
 // the operation began was admitted by the operation that wrote the reference
 // reaching it, and is not walked again.
 //
-// A transfer that ends with anything missing writes no reference and answers
-// 502. It does persist what it received (ingest → Store.Put): holding admits
-// nothing (core -L L3), so that is harmless, and a standing chain retries on
-// the next head notification.
+// What the remote sends is STAGED, never stored on receipt (A-67 §14.1's
+// staging row, whose sites include `pull` and `fetch`'s client half; §15.1;
+// arch -22-a G-21b-2, G-21b-5): it is resolvable by hash for this operation
+// alone, as `included` is to a request, through a request-scoped overlay over
+// the store. Only the bound set — every entry, trie node and leaf of the
+// versions the reference makes reachable — is persisted, as one step, after
+// every check has passed and before the reference, the transfer's first
+// binding. A transfer that ends with anything missing is a refused
+// operation: it writes no reference, answers 502, and persists nothing it
+// received. An entity received and reached by no binding is discarded.
+//
+// Until 2026-11-22 every page and round was Store.Put as it arrived, on a
+// ruling (-21-r) that holding it was harmless. §15.1 withdrew it: an
+// existing reference can reach a version whose entry is not held, below a
+// `since`, and persisting that entry makes a root the remote chose readable
+// through the reference.
 func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p transferParams) (*transferResult, *handler.Response) {
 	remoteURI := fmt.Sprintf("entity://%s/system/revision", p.remote)
-	tr := &transferResult{included: map[hash.Hash]entity.Entity{}, received: supplied{}}
+	tr := &transferResult{included: map[hash.Hash]entity.Entity{}, received: supplied{}, staged: map[hash.Hash]entity.Entity{}}
 	ph := PrefixHash(p.localPrefix)
 	// This prefix's history as it stood before anything was received: what
 	// pages need not ask for, and what the admission walk need not re-admit.
 	localHistory := historySet(hctx, versionAnchors(hctx, ph))
-	// ingest stores what the remote sent and records it as received, by the
+
+	// Every read of the transfer goes through the staging overlay. The
+	// context reads its own store again before anything is persisted or
+	// bound, and on every return.
+	stage := store.NewRequestOverlay(string(hctx.LocalPeerID))
+	own := hctx.Store
+	hctx.Store = stage.Content(own)
+	defer func() { hctx.Store = own }()
+
+	// ingest stages what the remote sent and records it as received, by the
 	// hash this peer computes. It reports how many entities were new to
 	// this operation.
 	ingest := func(ents map[hash.Hash]entity.Entity) (int, *handler.Response) {
@@ -267,14 +325,11 @@ func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p 
 			if ent.Validate() != nil {
 				continue
 			}
-			if _, err := hctx.Store.Put(ent); err != nil {
-				resp, _ := handler.NewErrorResponse(500, "internal_error",
-					"write fetched entity to local store: "+err.Error())
-				return n, resp
-			}
 			if _, dup := tr.received[ent.ContentHash]; !dup {
 				n++
 				tr.received[ent.ContentHash] = struct{}{}
+				tr.staged[ent.ContentHash] = ent
+				stage.Hold(ent)
 			}
 		}
 		return n, nil
@@ -310,13 +365,37 @@ func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p 
 	// complete holds every node of a trie already found whole and admitted in
 	// this operation; a later version's walk does not re-enter it.
 	complete := map[hash.Hash]bool{}
-	for _, v := range versionsToAdmit(hctx, tr.head, localHistory) {
+	toAdmit := versionsToAdmit(hctx, tr.head, localHistory)
+	for _, v := range toAdmit {
 		if resp := h.transferTrie(ctx, hctx, p, remoteURI, v.Root, admitted, complete, ingest); resp != nil {
 			return nil, resp
 		}
 	}
 
-	// 3. The remote-tracking reference, under the handler grant, now that the
+	// 3. The bound set, persisted as one step now that every check has
+	//    passed, before the first binding (A-67 §14.1): what this operation
+	//    received of every version the reference makes reachable and of
+	//    every node and leaf of its trie. The rest of what was staged is
+	//    discarded with the overlay.
+	bound := map[hash.Hash]bool{}
+	for _, v := range toAdmit {
+		bound[v.hash] = true
+		tree.CollectReachableHashes(hctx.Store, v.Root, bound)
+	}
+	hctx.Store = own
+	for bh := range bound {
+		ent, ok := tr.staged[bh]
+		if !ok {
+			continue
+		}
+		if _, err := hctx.Store.Put(ent); err != nil {
+			resp, _ := handler.NewErrorResponse(500, "storage_error",
+				"persist the transfer's bound set: "+err.Error())
+			return nil, resp
+		}
+	}
+
+	// 4. The remote-tracking reference, under the handler grant, now that the
 	//    trie of every version it reaches is in (ext §13.1/§14.1 `fetch`
 	//    rows; §9.5's table).
 	if _, resp := bind(hctx, remotePath(ph, p.remote), tr.head, "fetch"); resp != nil {
@@ -357,12 +436,18 @@ func historySet(hctx *handler.HandlerContext, anchors []hash.Hash) map[hash.Hash
 	return in
 }
 
+// admitEntry is a version entry and the hash it is held under.
+type admitEntry struct {
+	hash hash.Hash
+	types.RevisionEntryData
+}
+
 // versionsToAdmit is every version held here and reachable by parent links
 // from head that is not in history, head first. A parent not held is not
 // reachable and admits nothing; a parent held for another history IS
 // reachable once the reference is written, and so is returned.
-func versionsToAdmit(hctx *handler.HandlerContext, head hash.Hash, history map[hash.Hash]bool) []types.RevisionEntryData {
-	var out []types.RevisionEntryData
+func versionsToAdmit(hctx *handler.HandlerContext, head hash.Hash, history map[hash.Hash]bool) []admitEntry {
+	var out []admitEntry
 	seen := map[hash.Hash]bool{head: true}
 	queue := []hash.Hash{head}
 	for len(queue) > 0 {
@@ -375,7 +460,7 @@ func versionsToAdmit(hctx *handler.HandlerContext, head hash.Hash, history map[h
 		if !ok {
 			continue
 		}
-		out = append(out, v)
+		out = append(out, admitEntry{hash: cur, RevisionEntryData: v})
 		for _, p := range v.Parents {
 			if !seen[p] {
 				seen[p] = true
@@ -391,6 +476,12 @@ func versionsToAdmit(hctx *handler.HandlerContext, head hash.Hash, history map[h
 // receives none of them ends the transfer (502 incomplete_fetch): the remote
 // does not hold what its own version names (a commit race), or withholds it.
 // The trie is fixed by root's hash, so the rounds end.
+//
+// This round-progress rule is kept (KEPT §3g.2; arch -22-a G-21b-1). What
+// went was the page cap, not this stop. The code is go's: §4.4.8 and the
+// proposals name no answer for a transfer whose remote stops supplying what
+// it asked for, and §15.1 says only that it is a refused operation that
+// keeps nothing. Reported to arch; not renamed here.
 func (h *Handler) transferTrie(ctx context.Context, hctx *handler.HandlerContext, p transferParams, remoteURI string, root hash.Hash,
 	admitted func(hash.Hash, bool) bool, complete map[hash.Hash]bool,
 	ingest func(map[hash.Hash]entity.Entity) (int, *handler.Response)) *handler.Response {
@@ -581,9 +672,11 @@ func (h *Handler) transferRemainingPages(ctx context.Context, hctx *handler.Hand
 }
 
 // pageFrontier is §3f.4's next cursor: the parents named by received
-// versions that are neither received nor in the local history (nor `since`,
-// where the walk stops anyway), in a stable order.
+// versions that are neither received nor in the local history (nor at or
+// behind `since`, KEPT §3g.1, where the walk returns nothing), in a stable
+// order.
 func pageFrontier(hctx *handler.HandlerContext, received []hash.Hash, localHistory map[hash.Hash]bool, since hash.Hash) []hash.Hash {
+	behind := behindSince(hctx.Store, since)
 	got := make(map[hash.Hash]bool, len(received))
 	for _, v := range received {
 		got[v] = true
@@ -596,7 +689,7 @@ func pageFrontier(hctx *handler.HandlerContext, received []hash.Hash, localHisto
 			continue
 		}
 		for _, parent := range ver.Parents {
-			if parent.IsZero() || got[parent] || localHistory[parent] || parent == since || seen[parent] {
+			if parent.IsZero() || got[parent] || localHistory[parent] || behind[parent] || seen[parent] {
 				continue
 			}
 			seen[parent] = true

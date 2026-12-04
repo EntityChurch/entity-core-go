@@ -30,6 +30,7 @@ func stageFile(t *testing.T, cs store.ContentStore, li store.LocationIndex, tree
 		PeerID:     revTestPeerID,
 		Hash:       fh,
 		ChangeType: store.ChangeModified,
+		Context:    ownActWrite(t, cs, li, blobHash),
 	}
 }
 

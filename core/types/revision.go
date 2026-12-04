@@ -554,10 +554,16 @@ func (d RevisionFetchParamsData) ToEntity() (entity.Entity, error) {
 
 // RevisionPullParamsData is `system/revision/pull-params` (H-7,
 // PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX
-// §3c.3 item 1): every field of fetch-params with the same meaning, plus the
-// two halves of a per-call merge rule, forwarded unchanged to pull's merge.
-// The fetch fields share fetch-params' CBOR keys, so a fetch-params entity
-// decodes into this type with both rule fields absent.
+// §3c.3 item 1, as §3g.2 corrects it): every field of
+// `system/revision/fetch-params` (§4.4.6) except `frontier`, with the same
+// meaning, plus the two halves of a per-call merge rule, forwarded unchanged
+// to pull's merge. `frontier` is the cursor pull drives itself, recomputed
+// from the versions it has received (§3f.4), so a caller has nothing to put
+// in it: this type declares no such field, a caller's is ignored as unknown,
+// and pull's first page carries none. An interrupted pull does not resume
+// from a caller's cursor; it starts again (A-67 §15.1). The fetch fields
+// share fetch-params' CBOR keys, so a fetch-params entity decodes into this
+// type with both rule fields absent and its frontier dropped.
 type RevisionPullParamsData struct {
 	Prefix             string    `cbor:"prefix"`
 	RemotePrefix       string    `cbor:"remote_prefix,omitempty"`

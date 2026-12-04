@@ -682,9 +682,11 @@ func PatternsOverlap(a, b string) bool {
 
 // afterPeer is -M's after_peer: p without its first segment, "/{seg}/rest"
 // -> "rest". A path of one segment has nothing after it: "". Bare "*" is
-// unchanged.
+// unchanged. "/*" is one segment and a pattern — every path of every peer —
+// so what follows its peer is every path: "*" (-M §8 Amendment 1; as "" it
+// overlapped nothing and "/*" was admitted over a "/*/secret/*" exclude).
 func afterPeer(p string) string {
-	if p == "*" {
+	if p == "*" || p == "/*" {
 		return "*"
 	}
 	if len(p) == 0 {

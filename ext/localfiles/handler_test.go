@@ -270,18 +270,35 @@ func TestWrite(t *testing.T) {
 
 // TestWriteContentMode exercises the v1.2 dedup write: a blob already
 // in the content store can be projected to disk by hash reference,
-// without re-sending the bytes.
+// without re-sending the bytes — when it is readable to the caller in
+// system/content (A-67 §15.5: bound at system/content/{hex(H)}, the leaf
+// covered by the caller's system/content get). Holding it alone is not
+// enough: a67_admit_test.go.
 func TestWriteContentMode(t *testing.T) {
 	h, hctx, tmpDir := newTestHandler(t)
 
 	body := []byte("dedup write payload\n")
+	f := &contentWriteFixture{t: t, h: h, hctx: hctx, dir: tmpDir}
 	blobHash := ingestTestBlob(t, hctx.Store, body)
+	f.blob, f.chunks = blobHash, map[hash.Hash]entity.Entity{}
+	blobEnt, _ := hctx.Store.Get(blobHash)
+	var bd types.ContentBlobData
+	if err := ecf.Decode(blobEnt.Data, &bd); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range bd.Chunks {
+		ce, _ := hctx.Store.Get(c)
+		f.chunks[c] = ce
+	}
+	f.bindInContent()
 
 	params := makeWriteParamsContent(blobHash, false)
+	wctx := withResource(hctx, "local/files/test/dedup.txt")
+	wctx.CallerCapability = writerCap(t)
 	resp, err := h.Handle(context.Background(), &handler.Request{
 		Operation: "write",
 		Params:    params,
-		Context:   withResource(hctx, "local/files/test/dedup.txt"),
+		Context:   wctx,
 	})
 	if err != nil {
 		t.Fatalf("error: %v", err)
@@ -607,6 +624,7 @@ func TestReverseWrite(t *testing.T) {
 		PeerID:     testPeerID,
 		Hash:       fh,
 		ChangeType: store.ChangeCreated,
+		Context:    ownActWrite(t, cs, li, blobHash),
 	}
 
 	// Wait for the reverse write loop to process.
@@ -665,6 +683,7 @@ func TestReverseWriteSkipsIdentical(t *testing.T) {
 		PeerID:     testPeerID,
 		Hash:       fh,
 		ChangeType: store.ChangeModified,
+		Context:    ownActWrite(t, cs, li, blobHash),
 	}
 
 	time.Sleep(200 * time.Millisecond)

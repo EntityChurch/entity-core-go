@@ -19,9 +19,13 @@ import (
 
 // SignResponse returns resp with `request` set to request (left absent when
 // request is zero: a refusal of a frame this peer could not establish, which
-// names nothing and ends nothing, DRAFT 6 §3a) and signed by kp as identity. A root that is not an
-// EXECUTE_RESPONSE is returned unchanged.
-func SignResponse(kp crypto.Keypair, identity hash.Hash, resp entity.Envelope, request hash.Hash) (entity.Envelope, error) {
+// names nothing and ends nothing, DRAFT 6 §3a) and signed by kp as identity,
+// its root and signature authored under format: the connection's active
+// content_hash_format (§4.5a item 1), never the home format by default — a
+// home that negotiated down authors its framing under what it negotiated. The
+// result and anything else in `included` is content and keeps its own format
+// (item 2). A root that is not an EXECUTE_RESPONSE is returned unchanged.
+func SignResponse(kp crypto.Keypair, identity hash.Hash, resp entity.Envelope, request hash.Hash, format byte) (entity.Envelope, error) {
 	if resp.Root.Type != types.TypeExecuteResponse {
 		return resp, nil
 	}
@@ -30,7 +34,7 @@ func SignResponse(kp crypto.Keypair, identity hash.Hash, resp entity.Envelope, r
 		return entity.Envelope{}, fmt.Errorf("sign response: decode: %w", err)
 	}
 	rd.Request = request
-	root, err := rd.ToEntity()
+	root, err := rd.ToEntityFormat(format)
 	if err != nil {
 		return entity.Envelope{}, fmt.Errorf("sign response: encode: %w", err)
 	}
@@ -39,7 +43,7 @@ func SignResponse(kp crypto.Keypair, identity hash.Hash, resp entity.Envelope, r
 		Signer: identity,
 
 		Signature: kp.Sign(root.ContentHash.Bytes()),
-	}.ToEntity()
+	}.ToEntityFormat(format)
 	if err != nil {
 		return entity.Envelope{}, fmt.Errorf("sign response: %w", err)
 	}

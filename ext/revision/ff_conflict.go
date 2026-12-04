@@ -16,11 +16,18 @@ import (
 // merge's paths three-way under its own merge configuration, and records a
 // conflict (§2.2) at each path it classifies as conflicted, with caller_side
 // naming its own previous head's side (H-9). It changes no binding and mints
-// no version. When a later fast-forward rebinds a path holding such a
-// conflict, by a version that is not a merge leaving that path conflicted,
-// the conflict is settled by that version and removed.
+// no version. When a later fast-forward rebinds a path holding a conflict,
+// by a version that is not a merge leaving that path conflicted, the
+// conflict is settled by that version and removed.
 //
-// The trigger is the fast-forward's tip only: a merge of the peer's own head
+// "A conflict", whoever recorded it (§3g.3; arch -22-a G-21b-7 ②): a
+// fast-forward descends from the head that recorded it, so its version was
+// made by someone who held that head and chose a value. go's settlement has
+// always read every conflict at a rebound path (recordFollowerConflicts);
+// TestRevFFSettlesAnyConflictAtARebindPath pins it for one the peer's own
+// three-way merge recorded.
+//
+// The trigger is the fast-forward's tip only (§3g.3 ①): a merge of the peer's own head
 // deeper in the span than the tip is left to the builds by §3f.2, and go
 // does not classify it.
 

@@ -263,8 +263,8 @@ var errProofDecoyGrind = fmt.Errorf("%w: no forged signature ground", errOracleF
 
 // plantProofDecoys adds forged signatures over env's session-proof under the
 // honest signer, ground until one sorts before every included entry (first)
-// or after every one (!first) in ECF map order — which for keys of one width
-// is byte order. With dropHonest the honest signature is removed.
+// or after every one (!first) of its own width in ECF map order — which for
+// keys of one width is byte order. With dropHonest the honest signature is removed.
 func plantProofDecoys(env entity.Envelope, first, dropHonest bool) (entity.Envelope, error) {
 	var proof hash.Hash
 	var honest entity.Entity
@@ -285,8 +285,17 @@ func plantProofDecoys(env entity.Envelope, first, dropHonest bool) (entity.Envel
 		return env, fmt.Errorf("%w: the authenticate carries no proof, or no signature over it", errOracleFixture)
 	}
 	sd, _ := types.SignatureDataFromEntity(honest)
+	// ECF orders map keys length-first, so only a key of the decoy's own width
+	// competes with it. Under a SHA-384 run the system/peer stays at the
+	// SHA-256 floor (§4.5a item 1a) and always sorts before every 49-byte key:
+	// requiring the decoy to beat it made the fixture unbuildable. The honest
+	// signature is always the decoy's width, so beating every same-width key
+	// is still "before / after the honest one".
 	beats := func(h hash.Hash) bool {
 		for k := range env.Included {
+			if len(k.Bytes()) != len(h.Bytes()) {
+				continue
+			}
 			c := bytes.Compare(h.Bytes(), k.Bytes())
 			if (first && c >= 0) || (!first && c <= 0) {
 				return false

@@ -40,6 +40,9 @@ func (h *Handler) handleDiff(ctx context.Context, req *handler.Request) (*handle
 	if resp := hctx.CheckCallerPath("diff", params.Prefix); resp != nil {
 		return resp, nil
 	}
+	if resp := historyRefusal(hctx, params.Prefix, "diff"); resp != nil {
+		return resp, nil
+	}
 
 	// Load both versions.
 	// A-67 §3: each version named is admitted, or answered as not held.
@@ -62,6 +65,44 @@ func (h *Handler) handleDiff(ctx context.Context, req *handler.Request) (*handle
 			werr = iw.WithDeclarer(verA.Root, params.Base).WithDeclarer(verB.Root, params.Target)
 		}
 		return walkFailure("diff", werr), nil
+	}
+
+	// A-67 §15.3 (-L Amendment 3 item 6): within an admitted history diff
+	// answers per path. A path the principal may not `get` does not appear
+	// in added, removed or changed, and is not counted as unchanged. An
+	// emptied readable set is answered 200 with what it may read: there is
+	// no withheld count (§15.8).
+	if rd := newPathReader(hctx, params.Prefix); !rd.all {
+		targetBindings, werr := trieToBindings(hctx.Store, verB.Root)
+		if werr != nil {
+			if iw, ok := tree.AsIncompleteWalk(werr); ok {
+				werr = iw.WithDeclarer(verB.Root, params.Target)
+			}
+			return walkFailure("diff", werr), nil
+		}
+		unchanged = 0
+		for k := range targetBindings {
+			_, isAdded := added[k]
+			_, isChanged := changed[k]
+			if !isAdded && !isChanged && rd.mayRead(k) {
+				unchanged++
+			}
+		}
+		for k := range added {
+			if !rd.mayRead(k) {
+				delete(added, k)
+			}
+		}
+		for k := range removed {
+			if !rd.mayRead(k) {
+				delete(removed, k)
+			}
+		}
+		for k := range changed {
+			if !rd.mayRead(k) {
+				delete(changed, k)
+			}
+		}
 	}
 
 	diff := types.DiffData{

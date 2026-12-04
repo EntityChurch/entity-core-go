@@ -9,7 +9,7 @@ import (
 
 // walkHistory performs a BFS traversal of the version DAG starting from head.
 // Returns up to limit versions (0 = unlimited) and their hashes in order visited.
-// If since is non-zero, stops before visiting that version.
+// If since is non-zero, returns nothing at or behind it (walkHistoryFrom).
 func walkHistory(cs store.ContentStore, head hash.Hash, limit int, since hash.Hash) ([]types.RevisionEntryData, []hash.Hash) {
 	versions, hashes, _ := walkHistoryFrom(cs, []hash.Hash{head}, limit, since)
 	return versions, hashes
@@ -17,14 +17,22 @@ func walkHistory(cs store.ContentStore, head hash.Hash, limit int, since hash.Ha
 
 // walkHistoryFrom is walkHistory from a SET of starting versions, each
 // inclusive (fetch's `frontier`, KEPT §3f.4), and also reports has_more: true
-// exactly when a version reachable from the walk's start, and not at `since`,
-// was not returned (§3f.4's definition — the walk stopped at limit with such
-// a version still queued).
+// exactly when a version reachable from the walk's start, and not at or
+// behind `since`, was not returned (§3f.4's definition — the walk stopped at
+// limit with such a version still queued).
+//
+// Behind `since` is `since` and every version reachable from it through any
+// parent (KEPT §3g.1, REV-FETCH-SINCE-MERGE; arch -22-a G-21b-3). The walk
+// returns what is reachable from its start and not reachable from `since`:
+// skipping `since` alone returned the ancestors of `since` a merge reaches
+// through its other parent — versions the caller said it holds.
 func walkHistoryFrom(cs store.ContentStore, starts []hash.Hash, limit int, since hash.Hash) ([]types.RevisionEntryData, []hash.Hash, bool) {
 	var versions []types.RevisionEntryData
 	var hashes []hash.Hash
 
-	visited := make(map[hash.Hash]bool)
+	// visited starts as everything behind `since`, so the walk neither
+	// returns nor counts toward has_more any version there.
+	visited := behindSince(cs, since)
 	var queue []hash.Hash
 	for _, s := range starts {
 		if !s.IsZero() {
@@ -35,7 +43,7 @@ func walkHistoryFrom(cs store.ContentStore, starts []hash.Hash, limit int, since
 	for len(queue) > 0 {
 		if limit > 0 && len(versions) >= limit {
 			for _, rest := range queue {
-				if visited[rest] || (!since.IsZero() && rest == since) {
+				if visited[rest] {
 					continue
 				}
 				if _, ok := loadVersionFromStore(cs, rest); ok {
@@ -52,10 +60,6 @@ func walkHistoryFrom(cs store.ContentStore, starts []hash.Hash, limit int, since
 			continue
 		}
 		visited[current] = true
-
-		if !since.IsZero() && current == since {
-			continue
-		}
 
 		ent, ok := cs.Get(current)
 		if !ok {
@@ -76,6 +80,33 @@ func walkHistoryFrom(cs store.ContentStore, starts []hash.Hash, limit int, since
 		}
 	}
 	return versions, hashes, false
+}
+
+// behindSince is `since` and every held version reachable from it by parent
+// links (KEPT §3g.1). A zero `since` is behind nothing. An ancestor that is
+// not held cannot be walked past, and is not returned by any walk either.
+func behindSince(cs store.ContentStore, since hash.Hash) map[hash.Hash]bool {
+	behind := make(map[hash.Hash]bool)
+	if since.IsZero() {
+		return behind
+	}
+	behind[since] = true
+	queue := []hash.Hash{since}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		v, ok := loadVersionFromStore(cs, cur)
+		if !ok {
+			continue
+		}
+		for _, p := range v.Parents {
+			if !p.IsZero() && !behind[p] {
+				behind[p] = true
+				queue = append(queue, p)
+			}
+		}
+	}
+	return behind
 }
 
 // findCommonAncestor finds the lowest common ancestor of two version hashes

@@ -1649,8 +1649,15 @@ type Session struct {
 // Every slot travels fully inlined, the reciprocal grant included
 // (EXTENSION-SIGNALING §6.5 carriage, step 1 of 2: an acceptor carries the
 // grant, its signature and the granter identity when it wields).
+//
+// V7 §4.5a item 5: a chain does not cross a format boundary. Slots 1 and 2
+// are read only when the cap's own content_hash format is this connection's
+// active format; a durable cap minted on an earlier connection that agreed
+// another format is skipped, never transmitted (item 2). Slot 3 was minted
+// for this connection's authenticate, under its active format.
 func (c *Connection) selectOutboundCapability() (entity.Entity, map[hash.Hash]entity.Entity) {
-	if cap, supporting, ok := c.OriginatingCapability(); ok {
+	active := c.activeFormat()
+	if cap, supporting, ok := c.OriginatingCapability(); ok && cap.ContentHash.Algorithm == active {
 		return cap, supporting
 	}
 	if c.peer != nil {
@@ -1663,7 +1670,7 @@ func (c *Connection) selectOutboundCapability() (entity.Entity, map[hash.Hash]en
 				c.peer.LocationIndex(),
 				string(c.peer.PeerID()),
 				remoteHash,
-			); heldOK {
+			); heldOK && heldCap.ContentHash.Algorithm == active {
 				return heldCap, nil
 			}
 		}
@@ -1717,7 +1724,7 @@ func (c *Connection) Execute(ctx context.Context, uri, operation string, params 
 	var env entity.Envelope
 	if isConnectURI(uri) {
 		var err error
-		if env, err = bareConnectExecute(requestID, uri, operation, params, resource); err != nil {
+		if env, err = bareConnectExecute(c.activeFormat(), requestID, uri, operation, params, resource); err != nil {
 			return entity.Envelope{}, fmt.Errorf("create execute: %w", err)
 		}
 	} else {
@@ -1727,7 +1734,8 @@ func (c *Connection) Execute(ctx context.Context, uri, operation string, params 
 			capSupporting = nil
 		}
 		var err error
-		env, err = protocol.CreateAuthenticatedExecute(
+		env, err = protocol.CreateAuthenticatedExecuteFormat(
+			c.activeFormat(),
 			c.peer.keypair,
 			c.peer.identity,
 			effectiveCap,
@@ -1898,13 +1906,14 @@ func isConnectURI(uri string) bool {
 }
 
 // bareConnectExecute is a connect operation's EXECUTE: request_id, uri,
-// operation, params and resource, and nothing that names an author.
-func bareConnectExecute(requestID, uri, operation string, params entity.Entity, resource *types.ResourceTarget) (entity.Envelope, error) {
+// operation, params and resource, and nothing that names an author, authored
+// under format (the connection's active value; the floor before negotiation).
+func bareConnectExecute(format byte, requestID, uri, operation string, params entity.Entity, resource *types.ResourceTarget) (entity.Envelope, error) {
 	raw, err := ecf.Encode(params)
 	if err != nil {
 		return entity.Envelope{}, err
 	}
-	root, err := types.ExecuteData{RequestID: requestID, URI: uri, Operation: operation, Params: cbor.RawMessage(raw), Resource: resource}.ToEntity()
+	root, err := types.ExecuteData{RequestID: requestID, URI: uri, Operation: operation, Params: cbor.RawMessage(raw), Resource: resource}.ToEntityFormat(format)
 	if err != nil {
 		return entity.Envelope{}, err
 	}
@@ -1935,7 +1944,8 @@ func (c *Connection) ExecuteWithIncluded(
 		effectiveCap = *async[0].CapabilityOverride
 		capSupporting = nil
 	}
-	env, err := protocol.CreateAuthenticatedExecute(
+	env, err := protocol.CreateAuthenticatedExecuteFormat(
+		c.activeFormat(),
 		c.peer.keypair,
 		c.peer.identity,
 		effectiveCap,
@@ -2066,7 +2076,7 @@ func (c *Connection) signRefusal(request hash.Hash) func(entity.Envelope, error)
 		if err != nil || c.peer == nil || c.peer.dispatcher == nil {
 			return resp, err
 		}
-		return c.peer.dispatcher.SignWireResponse(resp, request)
+		return c.peer.dispatcher.SignWireResponse(resp, request, c.activeFormat())
 	}
 }
 
@@ -2088,7 +2098,17 @@ func (c *Connection) sessionClosing(requestID string, request hash.Hash) (entity
 	if err != nil || c.peer == nil || c.peer.dispatcher == nil {
 		return resp, err
 	}
-	return c.peer.dispatcher.SignWireResponse(resp, request)
+	return c.peer.dispatcher.SignWireResponse(resp, request, c.activeFormat())
+}
+
+// activeFormat is the content_hash_format this connection's wire surface is
+// authored under (§4.5a item 1): the negotiated active value, and the floor
+// before negotiation (item 1b) — the zero value of ActiveHashFormat.
+func (c *Connection) activeFormat() byte {
+	if c.connState == nil {
+		return hash.AlgorithmSHA256
+	}
+	return c.connState.ActiveHashFormat
 }
 
 func buildDecodeRefusalResponse(requestID string, cause error) (entity.Envelope, error) {

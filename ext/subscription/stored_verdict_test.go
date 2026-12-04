@@ -122,8 +122,8 @@ func TestStoredVerdict_SubscribeWithoutACallerCapabilityStoresNothing(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Status == 200 {
-		t.Fatal("subscribe with no caller capability was accepted")
+	if resp.Status != 403 {
+		t.Fatalf("subscribe with no caller capability, not the peer's own act: %d, want 403 (A-67 Am. 3 §15.6, H-13)", resp.Status)
 	}
 	if n := len(r.engine.locationIndex.List("system/subscription/")); n != 0 {
 		t.Fatalf("%d subscriptions bound", n)

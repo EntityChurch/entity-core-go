@@ -181,11 +181,19 @@ type SignatureData struct {
 
 // ToEntity creates a system/signature entity.
 func (d SignatureData) ToEntity() (entity.Entity, error) {
+	return d.ToEntityFormat(entity.DefaultHashAlgorithm())
+}
+
+// ToEntityFormat authors the signature under content_hash_format alg. A
+// signature on the wire surface is authored under the connection's active
+// format, and one in the responder's first frame or authenticate under the
+// floor (§4.5a items 1, 1b), whatever the home format.
+func (d SignatureData) ToEntityFormat(alg byte) (entity.Entity, error) {
 	raw, err := ecf.Encode(d)
 	if err != nil {
 		return entity.Entity{}, err
 	}
-	return entity.NewEntity(TypeSignature, cbor.RawMessage(raw))
+	return entity.NewEntityFormat(alg, TypeSignature, cbor.RawMessage(raw))
 }
 
 // SignatureDataFromEntity decodes a signature entity's data.

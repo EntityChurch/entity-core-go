@@ -45,7 +45,7 @@ func TestForgedResponseIsDiscardedAndCounted(t *testing.T) {
 	stranger, _ := crypto.Generate()
 	sid, _ := stranger.IdentityEntity()
 	root, _ := types.ExecuteResponseData{RequestID: "forge-1", Status: 200, Result: cbor.RawMessage{0xf6}}.ToEntity()
-	forged, err := protocol.SignResponse(stranger, sid.ContentHash, entity.NewEnvelope(root, nil), protocol.RequestName(sentEnv))
+	forged, err := protocol.SignResponse(stranger, sid.ContentHash, entity.NewEnvelope(root, nil), protocol.RequestName(sentEnv), hash.AlgorithmSHA256)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestForgedResponseIsDiscardedAndCounted(t *testing.T) {
 		t.Fatalf("discarded responses counted %d, want 1", got)
 	}
 
-	real, err := server.Dispatcher().SignWireResponse(entity.NewEnvelope(root, nil), protocol.RequestName(sentEnv))
+	real, err := server.Dispatcher().SignWireResponse(entity.NewEnvelope(root, nil), protocol.RequestName(sentEnv), hash.AlgorithmSHA256)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestKeptSessionClosingIsDiscardedOnResend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kept, err := server.Dispatcher().SignWireResponse(closing, protocol.RequestName(entity.NewEnvelope(first, nil)))
+	kept, err := server.Dispatcher().SignWireResponse(closing, protocol.RequestName(entity.NewEnvelope(first, nil)), hash.AlgorithmSHA256)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestNoNameEndsNothing(t *testing.T) {
 			ch, _ := c.registerPending(rid, entity.NewEnvelope(sent, nil))
 			defer c.pending.Delete(rid)
 			root, _ := types.ExecuteResponseData{RequestID: rid, Status: status, Result: cbor.RawMessage{0xf6}}.ToEntity()
-			noName, err := server.Dispatcher().SignWireResponse(entity.NewEnvelope(root, nil), hash.Hash{})
+			noName, err := server.Dispatcher().SignWireResponse(entity.NewEnvelope(root, nil), hash.Hash{}, hash.AlgorithmSHA256)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -231,7 +231,7 @@ func TestBrokenCopysRefusalIsDiscarded(t *testing.T) {
 			ch, _ := c.registerPending(rid, r)
 			defer c.pending.Delete(rid)
 			// The responder names what it received: the copy.
-			copysRefusal, err := server.Dispatcher().SignWireResponse(entity.NewEnvelope(refusal, nil), protocol.RequestName(copy.env))
+			copysRefusal, err := server.Dispatcher().SignWireResponse(entity.NewEnvelope(refusal, nil), protocol.RequestName(copy.env), hash.AlgorithmSHA256)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -241,7 +241,7 @@ func TestBrokenCopysRefusalIsDiscarded(t *testing.T) {
 				t.Fatalf("the copy's refusal ended R's wait: %+v", res)
 			case <-time.After(50 * time.Millisecond):
 			}
-			real, err := server.Dispatcher().SignWireResponse(entity.NewEnvelope(answer, nil), protocol.RequestName(r))
+			real, err := server.Dispatcher().SignWireResponse(entity.NewEnvelope(answer, nil), protocol.RequestName(r), hash.AlgorithmSHA256)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -50,6 +50,10 @@ type activeSubscription struct {
 	deliveredCount uint64
 	lastDelivery   time.Time
 	createdAt      time.Time
+	// peerOwn marks the peer's own subscription (A-67 Amendment 3 §15.6):
+	// armed for this process by the peer's own act, with no record and no
+	// capability, so delivery checks no capability's liveness for it.
+	peerOwn bool
 }
 
 // Engine manages active subscriptions and delivers notifications on tree changes.
@@ -435,6 +439,46 @@ func (e *Engine) Register(sub types.SubscriptionData) {
 	e.debugf("registered subscription %s for pattern=%s", sub.SubscriptionID, sub.Pattern)
 }
 
+// RegisterPeerOwn arms the peer's own subscription for this process (A-67
+// Amendment 3 §15.6). It is never written as a record, so no Load re-arms
+// it; its owner re-makes it at start.
+func (e *Engine) RegisterPeerOwn(sub types.SubscriptionData) {
+	e.Register(sub)
+	e.mu.Lock()
+	if s, ok := e.subscriptions[sub.SubscriptionID]; ok {
+		s.peerOwn = true
+	}
+	e.mu.Unlock()
+}
+
+// IsPeerOwn reports whether id names an armed subscription of the peer's own.
+func (e *Engine) IsPeerOwn(id string) bool {
+	_, ok := e.peerOwnSubscriber(id)
+	return ok
+}
+
+// peerOwnSubscriber returns the subscriber identity of an armed peer-own
+// subscription.
+func (e *Engine) peerOwnSubscriber(id string) (hash.Hash, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	s, ok := e.subscriptions[id]
+	if !ok || !s.peerOwn {
+		return hash.Hash{}, false
+	}
+	return s.data.SubscriberIdentity, true
+}
+
+// liveAtDelivery is subscriberLive for a recorded subscription. The peer's
+// own carries no capability: its authority is the peer's, for this process
+// (A-67 Amendment 3 §15.6), and nothing about it can lapse.
+func (e *Engine) liveAtDelivery(sub types.SubscriptionData, peerOwn bool) error {
+	if peerOwn {
+		return nil
+	}
+	return e.subscriberLive(sub)
+}
+
 // Remove removes a subscription from the engine's index.
 func (e *Engine) Remove(subscriptionID string) {
 	e.mu.Lock()
@@ -770,15 +814,17 @@ func (e *Engine) deliveryLoop(ctx context.Context, shard chan pendingDelivery) {
 			e.mu.RLock()
 			activeSub, registered := e.subscriptions[pd.subscriptionID]
 			var subData types.SubscriptionData
+			peerOwn := false
 			if registered {
 				subData = activeSub.data
+				peerOwn = activeSub.peerOwn
 			}
 			e.mu.RUnlock()
 			if !registered {
 				e.debugf("subscription %s ended; dropping a queued notification", pd.subscriptionID)
 				continue
 			}
-			if err := e.subscriberLive(subData); err != nil {
+			if err := e.liveAtDelivery(subData, peerOwn); err != nil {
 				// A liveness end binds §4.7's `lost` marker, its {reason}
 				// the code the failed check answers (A-67 §14.1, G-20d-3):
 				// no new vocabulary, as §4.7 already requires a marker on a

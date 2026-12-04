@@ -202,3 +202,9 @@ func fileSkipped(name string, exclude, include []string) bool {
 	}
 	return false
 }
+
+// contentNamespace is the system/content namespace this handler persists
+// blobs and chunks through (DOMAIN-LOCAL-FILES §4 grants: system/content
+// ingest/get on `system/content`). A content-mode write admits a named blob
+// that is bound here (A-67 §15.5; core -L Amendment 5 item 3).
+const contentNamespace = "system/content"
