@@ -54,6 +54,8 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	r.Declare("chain_parent_exclude_drop_denied", "V7 §5.6 (F4)")
 	r.Declare("chain_malformed_resource_pattern", "V7 §1.11 fail-closed (F5)")
 	r.Declare("chain_content_hash_substitution", "V7 §5.2 (F6)")
+	r.Declare("grant_missing_resources_denied", "V7 §3.6/§5.2 grant_readable (0.8.3.24, G-2)")
+	r.Declare("grant_missing_operations_denied", "V7 §3.6/§5.2 grant_readable (0.8.3.24, G-2)")
 	r.Declare("captok_form_dispatch_minted_pl_presented_xpeer", "V7 §3.6 / §5.2 PR-8 / §5.5 (V2a peer-local mint, cross-peer presentation)")
 	r.Declare("captok_form_dispatch_minted_xpeer_presented_pl", "V7 §3.6 / §5.2 PR-8 / §4.5a (V2b cross-peer mint, peer-local presentation — informative)")
 	r.Declare("authz_attenuation_foreign_granter_1", "V7 §5.5a (Amendment 1, per-link chain-walk granter frame, V1')")
@@ -100,6 +102,12 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	})
 	r.Run("captok_form_dispatch_minted_xpeer_presented_pl", func() CheckOutcome {
 		return toOutcome(probeCaptokFormDispatchMintedXpeerPresentedPL(client))
+	})
+	r.Run("grant_missing_resources_denied", func() CheckOutcome {
+		return toOutcome(probeMissingDimensionDenied(client, "resources"))
+	})
+	r.Run("grant_missing_operations_denied", func() CheckOutcome {
+		return toOutcome(probeMissingDimensionDenied(client, "operations"))
 	})
 	r.Run("authz_attenuation_foreign_granter_1", func() CheckOutcome {
 		return toOutcome(probeAuthzAttenuationForeignGranter1(client))
@@ -161,12 +169,17 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 // by us) and returns the cap entity + its signature. Used by probes that need
 // to present a narrow authority (e.g. the capability scope-widening check).
 func buildAttenuatedChildCap(client *PeerClient, grant types.GrantEntry) (entity.Entity, entity.Entity, error) {
-	kp := client.Keypair()
+	return createCapabilityToken(selfChildTokenData(client, grant), client.Keypair(), client.IdentityEntity())
+}
+
+// selfChildTokenData is the token data buildAttenuatedChildCap signs: one grant,
+// granter = grantee = our identity, parent = the connection cap, ~5 min expiry.
+func selfChildTokenData(client *PeerClient, grant types.GrantEntry) types.CapabilityTokenData {
 	identity := client.IdentityEntity()
 	parentCap := client.CapEntity()
 	now := uint64(time.Now().UnixMilli())
 	fiveMin := now + 5*60*1000
-	td := types.CapabilityTokenData{
+	return types.CapabilityTokenData{
 		Grants:    []types.GrantEntry{grant},
 		Granter:   types.SingleSigGranter(identity.ContentHash),
 		Grantee:   identity.ContentHash,
@@ -174,7 +187,6 @@ func buildAttenuatedChildCap(client *PeerClient, grant types.GrantEntry) (entity
 		CreatedAt: now,
 		ExpiresAt: &fiveMin,
 	}
-	return createCapabilityToken(td, kp, identity)
 }
 
 // chainCap describes one cap in a self-delegated chain (granter=grantee=us),

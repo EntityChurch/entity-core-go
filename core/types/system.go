@@ -327,7 +327,155 @@ type GrantEntry struct {
 	// cross-impl seed-policy report). The operator-admin/floor grants carry none.
 	Constraints cbor.RawMessage `cbor:"constraints,omitempty" json:"-"` // primitive/map — narrowing fields
 	Allowances  cbor.RawMessage `cbor:"allowances,omitempty" json:"-"`  // primitive/map — expanding fields
+
+	// unreadable records that the received bytes failed §5.2 grant_readable's
+	// shape test (0.8.3.24). It is set only by UnmarshalCBOR; a grant built in
+	// code is readable. capability.GrantReadable is the predicate every grant
+	// loop opens with.
+	unreadable bool
 }
+
+// ShapeReadable reports whether the grant passed the shape half of §5.2
+// grant_readable when it was decoded: it was a map; handlers, resources and
+// operations were each PRESENT and a readable scope; peers, if present and not
+// null, was a readable scope; constraints and allowances, if present and not
+// null, were maps. The other half — every peers value is "*" or a canonical
+// peer-id — needs core/crypto, so capability.GrantReadable adds it.
+func (g GrantEntry) ShapeReadable() bool { return !g.unreadable }
+
+// ErrUnreadableGrant is returned when encoding a grant that was decoded
+// unreadable. Re-encoding one would emit a well-formed grant the granter never
+// signed — repairing a received capability — so it is refused.
+var ErrUnreadableGrant = fmt.Errorf("grant is unreadable (§5.2 grant_readable): it is not re-encoded")
+
+// MarshalCBOR encodes the grant field-for-field, and refuses an unreadable one.
+func (g GrantEntry) MarshalCBOR() ([]byte, error) {
+	if g.unreadable {
+		return nil, ErrUnreadableGrant
+	}
+	type wire GrantEntry // drops the methods, keeps the tags
+	return ecf.Encode(wire(g))
+}
+
+// UnmarshalCBOR implements the received-grant half of §3.6/§5.2 (ENTITY-CORE-
+// PROTOCOL 0.8.3.24, grant_readable). It never fails on a grant's SHAPE: an
+// unreadable grant decodes, is marked, and satisfies nothing, while a readable
+// sibling in the same token still authorizes (per grant, and per grant pair at
+// attenuation — keystone G-5). Before 0.8.3.24 an ill-typed scope failed the
+// whole token's decode, which voided readable siblings, and a MISSING or null
+// dimension decoded silently to an empty scope, which authorized a request
+// carrying no resource (keystone G-2, measured live in go).
+//
+// The test reads CBOR major types on the raw bytes rather than trusting a typed
+// decode, because the decoder turns a null into a nil slice without error.
+// An unreadable grant is zeroed apart from its mark, so a consumer that forgot
+// the gate still finds empty includes.
+func (g *GrantEntry) UnmarshalCBOR(data []byte) error {
+	*g = GrantEntry{}
+	if !g.decodeReadable(data) {
+		*g = GrantEntry{unreadable: true}
+	}
+	return nil
+}
+
+func (g *GrantEntry) decodeReadable(data []byte) bool {
+	if cborMajor(data) != cborMajorMap {
+		return false
+	}
+	var m map[interface{}]cbor.RawMessage
+	if err := ecf.Decode(data, &m); err != nil {
+		return false
+	}
+	for _, d := range []struct {
+		key string
+		dst *CapabilityScope
+	}{{"handlers", &g.Handlers}, {"resources", &g.Resources}, {"operations", &g.Operations}} {
+		raw, ok := m[d.key]
+		if !ok || !scopeShapeReadable(raw) { // required, no default
+			return false
+		}
+		if err := ecf.Decode(raw, d.dst); err != nil {
+			return false
+		}
+	}
+	if raw, ok := m["peers"]; ok && !cborIsNull(raw) {
+		if !scopeShapeReadable(raw) {
+			return false
+		}
+		var s CapabilityScope
+		if err := ecf.Decode(raw, &s); err != nil {
+			return false
+		}
+		g.Peers = &s
+	}
+	for _, d := range []struct {
+		key string
+		dst *cbor.RawMessage
+	}{{"constraints", &g.Constraints}, {"allowances", &g.Allowances}} {
+		raw, ok := m[d.key]
+		if !ok || cborIsNull(raw) { // a present null on an optional field is absent
+			continue
+		}
+		if cborMajor(raw) != cborMajorMap {
+			return false
+		}
+		*d.dst = append(cbor.RawMessage(nil), raw...)
+	}
+	return true
+}
+
+// scopeShapeReadable is §5.2 scope_readable without the peers clause: a map
+// whose include is an array of text strings, and whose exclude, if present and
+// not null, is one too.
+func scopeShapeReadable(raw []byte) bool {
+	if cborMajor(raw) != cborMajorMap {
+		return false
+	}
+	var m map[interface{}]cbor.RawMessage
+	if err := ecf.Decode(raw, &m); err != nil {
+		return false
+	}
+	inc, ok := m["include"]
+	if !ok || !textArray(inc) {
+		return false
+	}
+	if exc, ok := m["exclude"]; ok && !cborIsNull(exc) && !textArray(exc) {
+		return false
+	}
+	return true
+}
+
+func textArray(raw []byte) bool {
+	if cborMajor(raw) != cborMajorArray {
+		return false
+	}
+	var items []cbor.RawMessage
+	if err := ecf.Decode(raw, &items); err != nil {
+		return false
+	}
+	for _, it := range items {
+		if cborMajor(it) != cborMajorText {
+			return false
+		}
+	}
+	return true
+}
+
+const (
+	cborMajorText  = 3
+	cborMajorArray = 4
+	cborMajorMap   = 5
+)
+
+// cborMajor returns the major type of the first data item, or -1 for no bytes.
+func cborMajor(raw []byte) int {
+	if len(raw) == 0 {
+		return -1
+	}
+	return int(raw[0] >> 5)
+}
+
+func cborIsNull(raw []byte) bool { return len(raw) == 1 && raw[0] == 0xf6 }
 
 // CapabilityGrantData is the data payload for system/capability/grant.
 type CapabilityGrantData struct {

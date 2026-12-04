@@ -9,7 +9,6 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
-	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/wire"
 )
 
@@ -254,20 +253,25 @@ func runPreadmissionRefusal(ctx context.Context, newClient func() (*PeerClient, 
 		// NOT be required across the three resolution-integrity rows — testing the
 		// unreferenced case would score a conformant (b) peer non-conformant (AP-2).
 		// A mis-key on a RESOLVED entry is the AGREED forgery both mechanisms MUST
-		// refuse (the wrong entity resolves for the authority decision). Pick the
-		// target deterministically (min hash bytes) for a reproducible recorded code.
+		// refuse (the wrong entity resolves for the authority decision).
 		// (formalization ROUTING-2026-09-16-a corrected go's earlier "enforcement-point"
 		// framing to this mechanism framing; only a one-sentence §1.8 note for the
 		// unreferenced case remains owed by arch.)
-		var target hash.Hash
-		haveTarget := false
-		for k := range env.Included {
-			if !haveTarget || string(k.Bytes()) < string(target.Bytes()) {
-				target, haveTarget = k, true
-			}
-		}
-		if !haveTarget {
-			return SkipCheck("no resolved included entry to mis-key (authenticate response carried none) — cannot build a resolved-hash forgery that both boundary and resolve-time peers must refuse")
+		//
+		// The target is chosen by ROLE — the capability token the root presents —
+		// never by position in the map. Resolvedness is a property of the RECEIVING
+		// peer's verification graph, and env.Included is the PROBER's superset (it
+		// also carries every authenticate-response entity). This check used to pick
+		// min(hash bytes) over the whole map, which under fresh keypairs landed on an
+		// entry a mechanism-(b) peer never resolves about 2 runs in 5 — an
+		// unreferenced mis-key, which this arm exists not to test. py measured it
+		// as 2 FAIL / 3 PASS on an unchanged peer (ROUTING-2026-10-05-a-entity-core-go-
+		// py-built-all-of-0-8-3-24-gate-green-and-your-miskeyed-check-is-a-coin §2).
+		// The presented capability is resolved by every mechanism: no peer can
+		// authorize the request without it.
+		target := c.capEntity.ContentHash
+		if _, ok := env.Included[target]; !ok {
+			return FailCheck("harness: the presented capability token is not in the envelope's included map — the resolved-entry forgery cannot be built (BuildAuthenticatedExecute changed shape?)")
 		}
 		env.Included[target] = other // key stays `target`, value now hashes elsewhere
 		respEnv, _, err := c.SendRawEnvelope(env)

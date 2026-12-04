@@ -18,22 +18,15 @@ import (
 // 0.8.2.21 sentinel shape reached through the TYPE of the value: an unreadable
 // exclude carves out nothing (narrows nothing) and the include still grants.
 //
-// Go cannot reach that fail-open, and this test is the proof arch asked for.
-// CapabilityScope is `{Include, Exclude []string}` and the decoder is
-// fxamacker's strict mode (core/ecf), so an exclude that is a text string or an
-// array of ints is an UnmarshalTypeError at the receive boundary: the whole
-// capability fails to decode, and every authority site maps that decode error to
-// capability_denied (core/protocol/auth.go VerifyRequest step 4;
-// delegation.go / chainbundle.go / revoked.go on the chain path). The ill-typed
-// value is unrepresentable in the typed model, so there is no "drop the entry and
-// keep the include" path to fail open through. The spec text (scope_readable)
-// still lands at the fold; go needs no code change, and this test locks that in.
-//
-// Each case asserts the DECODE boundary rejects the bytes. The control proves the
-// bytes are otherwise a grant that WOULD authorize — i.e. the harness drives a
-// real "200 but for the ill-typing", so a decoder that silently dropped the bad
-// exclude would be caught here, not papered over.
-func TestP1_IllTypedScope_FailsClosedAtDecodeBoundary(t *testing.T) {
+// Until 0.8.3.24 go met this by failing the WHOLE token's decode on an ill-typed
+// scope. That is fail-closed but too strict: it voids a readable sibling grant in
+// the same token, and §5.6 is per grant pair (keystone G-5). Since 0.8.3.24 the
+// grant decodes, is marked unreadable (types.GrantEntry.UnmarshalCBOR), and
+// satisfies nothing (GrantReadable at every grant loop). Each case asserts that:
+// the token decodes, the grant is unreadable, and both the op the include grants
+// and the op the bad exclude meant to remove are denied. The control proves the
+// harness reaches an allow with the same shape well-typed.
+func TestP1_IllTypedScope_SatisfiesNothing(t *testing.T) {
 	// A well-typed scope map, used for the two dimensions that are NOT under test
 	// in a given case so the only variable is the ill-typed one.
 	okScope := func() map[string]any {
@@ -41,9 +34,9 @@ func TestP1_IllTypedScope_FailsClosedAtDecodeBoundary(t *testing.T) {
 	}
 	// decode drives the real receive-boundary path: build the token entity's data
 	// map, marshal it, and decode through CapabilityTokenDataFromEntity.
-	decode := func(t *testing.T, operations, handlers, resources any) error {
+	decode := func(t *testing.T, operations, handlers, resources any) types.CapabilityTokenData {
 		t.Helper()
-		tok := map[string]any{
+		tokMap := map[string]any{
 			"grants": []any{map[string]any{
 				"handlers":   handlers,
 				"resources":  resources,
@@ -53,13 +46,32 @@ func TestP1_IllTypedScope_FailsClosedAtDecodeBoundary(t *testing.T) {
 			"grantee":    []byte{},
 			"created_at": uint64(0),
 		}
-		raw, err := cbor.Marshal(tok)
+		raw, err := cbor.Marshal(tokMap)
 		if err != nil {
 			t.Fatalf("marshal probe token: %v", err)
 		}
 		ent := entity.Entity{Type: types.TypeCapToken, Data: raw}
-		_, derr := types.CapabilityTokenDataFromEntity(ent)
-		return derr
+		tok, derr := types.CapabilityTokenDataFromEntity(ent)
+		if derr != nil {
+			t.Fatalf("token must decode — an unreadable grant is marked, not a decode error: %v", derr)
+		}
+		return tok
+	}
+	// deniesAll asserts the grant is unreadable and authorizes neither op.
+	deniesAll := func(t *testing.T, tok types.CapabilityTokenData) {
+		t.Helper()
+		if len(tok.Grants) != 1 || tok.Grants[0].ShapeReadable() {
+			t.Fatal("the grant must decode as unreadable")
+		}
+		pid := testPeerID
+		for _, op := range []string{"get", "delete"} {
+			if CheckPathPermission(op, "system/tree/x", tok, "system/tree", pid, pid) {
+				t.Fatalf("FAIL-OPEN: an unreadable grant authorized %q", op)
+			}
+			if CheckPermission(types.ExecuteData{Operation: op}, tok, "system/tree", pid, pid) {
+				t.Fatalf("FAIL-OPEN: an unreadable grant authorized %q at dispatch", op)
+			}
+		}
 	}
 
 	// exclude as a text string "delete" (keystone input 1) and as an array of a
@@ -81,25 +93,18 @@ func TestP1_IllTypedScope_FailsClosedAtDecodeBoundary(t *testing.T) {
 				case "resources":
 					resources = ill
 				}
-				if err := decode(t, operations, handlers, resources); err == nil {
-					t.Fatalf("%s %s: ill-typed exclude decoded without error — a scope the "+
-						"verifier cannot read must satisfy nothing (P-1 fail-open)", dim, name)
-				}
+				deniesAll(t, decode(t, operations, handlers, resources))
 			})
 		}
 	}
 
 	// include that is not an array, and a whole scope that is not a map: both are
-	// unreadable per scope_readable and both must be rejected at decode.
+	// unreadable per scope_readable and both satisfy nothing.
 	t.Run("include not an array", func(t *testing.T) {
-		if err := decode(t, map[string]any{"include": "notarray"}, okScope(), okScope()); err == nil {
-			t.Fatal("non-array include must fail to decode (P-1 unreadable scope)")
-		}
+		deniesAll(t, decode(t, map[string]any{"include": "notarray"}, okScope(), okScope()))
 	})
 	t.Run("scope not a map", func(t *testing.T) {
-		if err := decode(t, 7, okScope(), okScope()); err == nil {
-			t.Fatal("non-map scope dimension must fail to decode (P-1 unreadable scope)")
-		}
+		deniesAll(t, decode(t, 7, okScope(), okScope()))
 	})
 
 	// Control: the SAME shape with a well-typed exclude decodes AND authorizes,

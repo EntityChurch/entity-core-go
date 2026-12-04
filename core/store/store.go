@@ -133,10 +133,17 @@ func ValidateAbsolutePath(p string) error {
 	// peer-id of an allocated key_type is left to it (not every tree path's first
 	// segment is a real minted peer-id in internal use). There is no second
 	// spelling of an identity, so no path can be rooted at one.
+	//
+	// 0.8.3.24 (P-3 / U-1): the guard fires for every key_type with a DECLARED
+	// form — §1.5's canonical-form table, 0x01–0x0A and 0xFE, reserved codes
+	// included — and tests in_declared_form, which checks the digest length as
+	// well as the hash_type. It fired only for the three key types go implements
+	// until 0.8.3.24, which left a non-canonical spelling under 0x03–0x0A
+	// addressable. A key_type with no declared form stays addressable (§1.4).
 	if dec, derr := crypto.PeerID(firstSeg).Decode(); derr == nil {
-		if _, allocErr := crypto.CanonicalHashType(dec.KeyType); allocErr == nil &&
-			!crypto.IsCanonicalPeerID(crypto.PeerID(firstSeg)) {
-			return fmt.Errorf("not absolute: first segment %q decodes as a peer-id but is not in its key_type's canonical form (§5.4, §1.5, 0.8.3.21)", firstSeg)
+		if crypto.HasDeclaredForm(dec.KeyType) &&
+			!crypto.InDeclaredForm(dec.KeyType, dec.HashType, dec.Digest) {
+			return fmt.Errorf("not absolute: first segment %q decodes as a peer-id of a key_type with a declared form but is not in that form (§5.4, §1.5, 0.8.3.24)", firstSeg)
 		}
 	}
 	return nil

@@ -70,6 +70,31 @@ func TestP4_InitiatorRejectsResponseHelloWithoutTimestamp(t *testing.T) {
 		}
 	})
 
+	// §3.8 binds every non-optional member, not only timestamp. Each row was
+	// accepted until 2026-10-05; an omitted peer_id completed the handshake with
+	// an empty remote identity.
+	for _, tc := range []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{"omitted peer_id", func(d map[string]any) { delete(d, "peer_id") }},
+		{"omitted nonce", func(d map[string]any) { delete(d, "nonce") }},
+		{"omitted protocols", func(d map[string]any) { delete(d, "protocols") }},
+		{"null protocols", func(d map[string]any) { d["protocols"] = nil }},
+		{"null peer_id", func(d map[string]any) { d["peer_id"] = nil }},
+		{"peer_id that is not a peer-id", func(d map[string]any) { d["peer_id"] = "not-a-peer-id" }},
+		{"timestamp of the wrong type", func(d map[string]any) { d["timestamp"] = "yesterday" }},
+	} {
+		t.Run(tc.name+" fails the handshake", func(t *testing.T) {
+			d := base()
+			d["timestamp"] = uint64(1700000000000)
+			tc.mutate(d)
+			if _, _, _, err := extractHelloResponse(buildHelloResponse(t, d)); err == nil {
+				t.Fatalf("P-4: a response hello with %s must fail the handshake (§3.8)", tc.name)
+			}
+		})
+	}
+
 	t.Run("control: timestamp:0 present is accepted (presence, not value)", func(t *testing.T) {
 		d := base()
 		d["timestamp"] = uint64(0)

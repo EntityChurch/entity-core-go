@@ -560,14 +560,16 @@ func (h *ConnectHandler) handleHello(ctx context.Context, req *handler.Request) 
 		HashFormats: h.advertisedHashFormats,
 		KeyTypes:    h.advertisedKeyTypes,
 	}
-	// Author the hello-response entity under the negotiated active format
-	// (V7 v7.69 §4.5a item 1) — the responder knows the active format by
-	// the time it builds its response.
+	// Author the hello-response entity under the FLOOR (§4.7 / §8.5, 0.8.3.14:
+	// both legs of hello). This read "under the negotiated active format
+	// (v7.69 §4.5a item 1)" until 0.8.3.24's build: 0.8.3.14 superseded it, and
+	// a responder that negotiated SHA-384 sent a non-floor hello. The active
+	// format still governs every entity AFTER the hello (authenticate onward).
 	rawHello, err := ecf.Encode(helloData)
 	if err != nil {
 		return nil, err
 	}
-	helloEntity, err := entity.NewEntityFormat(activeFormat, types.TypeHello, cbor.RawMessage(rawHello))
+	helloEntity, err := entity.NewEntityFormat(hash.AlgorithmSHA256, types.TypeHello, cbor.RawMessage(rawHello))
 	if err != nil {
 		return nil, err
 	}
@@ -964,7 +966,19 @@ func CreateHelloExecute(kp crypto.Keypair, protocols []string) (entity.Envelope,
 		HashFormats: DefaultAdvertisedHashFormats(),
 		KeyTypes:    DefaultAdvertisedKeyTypes(),
 	}
-	helloEntity, err := helloData.ToEntity()
+	// §4.7 / §8.5 (0.8.3.14): both legs of hello are authored under the FLOOR,
+	// ECFv1-SHA-256 — there is no active format yet. helloData.ToEntity() used
+	// the process default, so a peer started --hash-type sha384 authored its
+	// outbound hello at SHA-384 and every 0.8.3.14 responder (go's own included)
+	// refused it 400 invalid_request: a go SHA-384 peer could not dial out from
+	// 8a86a88 until this. The EXECUTE that carries it is floor-authored too: a
+	// responder must be able to read the first frame before anything is
+	// negotiated, and the floor is the one format every party supports.
+	rawHello, err := ecf.Encode(helloData)
+	if err != nil {
+		return entity.Envelope{}, nil, err
+	}
+	helloEntity, err := entity.NewEntityFormat(hash.AlgorithmSHA256, types.TypeHello, cbor.RawMessage(rawHello))
 	if err != nil {
 		return entity.Envelope{}, nil, err
 	}
@@ -980,7 +994,11 @@ func CreateHelloExecute(kp crypto.Keypair, protocols []string) (entity.Envelope,
 		Operation: "hello",
 		Params:    cbor.RawMessage(paramsRaw),
 	}
-	execEntity, err := execData.ToEntity()
+	rawExec, err := ecf.Encode(execData)
+	if err != nil {
+		return entity.Envelope{}, nil, err
+	}
+	execEntity, err := entity.NewEntityFormat(hash.AlgorithmSHA256, types.TypeExecute, cbor.RawMessage(rawExec))
 	if err != nil {
 		return entity.Envelope{}, nil, err
 	}

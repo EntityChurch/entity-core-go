@@ -96,6 +96,9 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 	// it: that check is blind on three axes (canonical fixture · same-peer copy ·
 	// harness re-encode). This one closes all three.
 	r.Declare("merge_noncanonical_ecf_refused", "ENTITY-CBOR-ENCODING §1.11/§9.2, V7 §4.11 (0.8.2.27; 0.8.3.23)")
+	r.Declare("merge_p6_undefined_refused", "ENTITY-CORE-PROTOCOL §4.7/§4.11, ECF §3.5/§9.2 (0.8.3.24 P-6)")
+	r.Declare("merge_p6_invalid_utf8_refused", "ENTITY-CORE-PROTOCOL §4.7/§4.11, ECF §9.2 (0.8.3.24 P-6)")
+	r.Declare("merge_p6_unassigned_simple_refused", "ENTITY-CORE-PROTOCOL §4.7/§4.11, ECF §9.2 (0.8.3.24 P-6)")
 	r.Declare("merge_canonical_byte_fidelity", "TREE §5.2, V7 §1.8")
 
 	// Step 9: CAS semantics
@@ -865,6 +868,32 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		return PassCheck("non-canonical ECF leaf in a merge source_envelope refused 400 non_canonical_ecf")
 	})
+
+	// 0.8.3.24 P-6 (check-set requirement C-3): the invalid_request /
+	// non_canonical_ecf line is RFC 8949 well-formedness. These three leaves are
+	// well-formed CBOR that is not ECF, so each is 400 non_canonical_ecf. The
+	// not-well-formed side (a two-byte simple value below 32) is a unit row in
+	// core/ecf, not a wire row: a malformed frame need not be correlatable.
+	for _, p6 := range []struct {
+		name, desc string
+		leaf       []byte
+	}{
+		{"merge_p6_undefined_refused", "undefined (f7) — not an ECF value", []byte{0xA1, 0x61, 0x76, 0xF7}},
+		{"merge_p6_invalid_utf8_refused", "invalid UTF-8 in a text string", []byte{0xA1, 0x61, 0x76, 0x62, 0xC3, 0x28}},
+		{"merge_p6_unassigned_simple_refused", "an unassigned simple value (e0)", []byte{0xA1, 0x61, 0x76, 0xE0}},
+	} {
+		p6 := p6
+		r.Run(p6.name, func() CheckOutcome {
+			status, code, _, err := mergeOneFidelityEntity("system/validate/fidelity-p6/", cbor.RawMessage(p6.leaf))
+			if err != nil {
+				return FailCheck("merge send failed: " + err.Error())
+			}
+			if status != 400 || code != "non_canonical_ecf" {
+				return FailCheck(fmt.Sprintf("merge leaf with %s: got %d/%q, want 400/non_canonical_ecf (0.8.3.24 P-6; ECF 1.11 §3.5/§9.2 — well-formed CBOR that is not ECF)", p6.desc, status, code))
+			}
+			return PassCheck("merge leaf with " + p6.desc + " refused 400 non_canonical_ecf")
+		})
+	}
 
 	r.Run("merge_canonical_byte_fidelity", func() CheckOutcome {
 		// Carry-the-teeth, now on a CANONICAL fixture: the data is canonical ECF

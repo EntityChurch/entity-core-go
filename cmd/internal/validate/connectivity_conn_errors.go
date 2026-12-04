@@ -2,6 +2,7 @@ package validate
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
@@ -9,6 +10,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/protocol"
+	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 
 	"github.com/fxamacker/cbor/v2"
@@ -759,9 +761,188 @@ func probeExecuteBeforeEstablished(ctx context.Context, addr string) CheckResult
 	return scoreConnErr(name, desc, 401, "authentication_failed", sendConnectAndRead(ctx, pc, entity.NewEnvelope(execEnt, nil)))
 }
 
+// coveredSignedExecute builds a SIGNED, COVERED non-connect EXECUTE for kp: it
+// completes a full handshake on a separate connection, takes that connection's
+// grant, and proves coverage with a control — the same request on the
+// established connection must answer 200. The returned builder mints further
+// envelopes (fresh request_ids) that carry the same signer and capability, so
+// they can be replayed onto a connection that never completed the handshake.
+//
+// It exists because the unsigned probe above cannot see the defect C-9 names
+// (ENTITY-CORE-PROTOCOL 0.8.3.24 §6.5, keystone I-1): a peer whose dispatch chain
+// goes from the connect branch straight to verify_request refuses an UNSIGNED
+// pre-handshake EXECUTE for having no signer, and SERVES a signed one. All five
+// of keystone's generated peers passed the unsigned row while doing exactly that.
+func coveredSignedExecute(ctx context.Context, addr string, kp crypto.Keypair) (build func(requestID string) (entity.Envelope, error), cleanup func(), warnMsg string) {
+	pc, err := NewPeerClientWithKeypair(addr, kp)
+	if err != nil {
+		return nil, nil, "could not create control client: " + err.Error()
+	}
+	if err := pc.Connect(ctx); err != nil {
+		return nil, nil, "control connect failed: " + err.Error()
+	}
+	pc.PerformHandshake(ctx)
+	if !pc.Connected() {
+		pc.Close()
+		return nil, nil, "control handshake did not complete"
+	}
+	params, resource, err := tree.CreateGetRequest("system/type/system/peer", "entity")
+	if err != nil {
+		pc.Close()
+		return nil, nil, "build tree get: " + err.Error()
+	}
+	uri := fmt.Sprintf("entity://%s/system/tree", pc.RemotePeerID())
+	build = func(requestID string) (entity.Envelope, error) {
+		return pc.BuildAuthenticatedExecute(requestID, uri, "get", params, resource)
+	}
+	// Control: the request is covered on the established connection.
+	ctrl, err := build("c9-control-established")
+	if err != nil {
+		pc.Close()
+		return nil, nil, "build control execute: " + err.Error()
+	}
+	raw, err := pc.sendAndReadResponse(ctx, "c9-control-established", ctrl)
+	if err != nil {
+		pc.Close()
+		return nil, nil, "control execute: " + err.Error()
+	}
+	var respEnv entity.Envelope
+	if err := ecf.Decode(raw, &respEnv); err != nil {
+		pc.Close()
+		return nil, nil, "decode control response: " + err.Error()
+	}
+	resp, err := types.ExecuteResponseDataFromEntity(respEnv.Root)
+	if err != nil {
+		pc.Close()
+		return nil, nil, "decode control execute_response: " + err.Error()
+	}
+	if resp.Status != 200 {
+		pc.Close()
+		return nil, nil, fmt.Sprintf("control: the request answered %d on an ESTABLISHED connection, so it is not a covered request and cannot discriminate the state gate", resp.Status)
+	}
+	return build, func() { pc.Close() }, ""
+}
+
+// probeSignedExecuteBeforeHello — C-9 arm 1 (0.8.3.24 §6.5 "Connection
+// established?", §4.2 since 0.8.1). A signed, covered non-connect EXECUTE as the
+// FIRST frame on a fresh connection, before any hello → 401 authentication_failed.
+func probeSignedExecuteBeforeHello(ctx context.Context, addr string) CheckResult {
+	const name = "execute_signed_covered_before_hello_refused"
+	const desc = "a signed, covered non-connect EXECUTE before any hello"
+	kp, err := crypto.Generate()
+	if err != nil {
+		return warn(catConnectivity, name, catConnErrRef, "generate keypair: "+err.Error())
+	}
+	build, cleanup, w := coveredSignedExecute(ctx, addr, kp)
+	if w != "" {
+		return warn(catConnectivity, name, catConnErrRef, w)
+	}
+	defer cleanup()
+	env, err := build("c9-signed-before-hello")
+	if err != nil {
+		return warn(catConnectivity, name, catConnErrRef, "build execute: "+err.Error())
+	}
+	pc, err := NewPeerClientWithKeypair(addr, kp)
+	if err != nil {
+		return warn(catConnectivity, name, catConnErrRef, "could not create probe client: "+err.Error())
+	}
+	defer pc.Close()
+	if err := pc.Connect(ctx); err != nil {
+		return warn(catConnectivity, name, catConnErrRef, "probe connect failed: "+err.Error())
+	}
+	return scoreConnErr(name, desc, 401, "authentication_failed", sendConnectAndRead(ctx, pc, env))
+}
+
+// probeSignedExecuteAfterHelloOnly — C-9 arm 2. A valid hello, then the same
+// signed, covered EXECUTE with no authenticate → 401 authentication_failed. The
+// hello proves nothing about the caller's key; only authenticate does (§4.6).
+func probeSignedExecuteAfterHelloOnly(ctx context.Context, addr string) CheckResult {
+	const name = "execute_signed_covered_after_hello_without_authenticate_refused"
+	const desc = "a signed, covered non-connect EXECUTE after hello, without authenticate"
+	kp, err := crypto.Generate()
+	if err != nil {
+		return warn(catConnectivity, name, catConnErrRef, "generate keypair: "+err.Error())
+	}
+	build, cleanup, w := coveredSignedExecute(ctx, addr, kp)
+	if w != "" {
+		return warn(catConnectivity, name, catConnErrRef, w)
+	}
+	defer cleanup()
+	env, err := build("c9-signed-after-hello")
+	if err != nil {
+		return warn(catConnectivity, name, catConnErrRef, "build execute: "+err.Error())
+	}
+	pc, _, hw := helloLeg(ctx, addr, kp)
+	if hw != "" {
+		return warn(catConnectivity, name, catConnErrRef, hw)
+	}
+	defer pc.Close()
+	return scoreConnErr(name, desc, 401, "authentication_failed", sendConnectAndRead(ctx, pc, env))
+}
+
+// probeInvalidPathBeforeEstablished — 0.8.3.24 P-5 (§4.7 address table, §6.5
+// "Connection not established?" arm). A non-connect EXECUTE before the handshake
+// whose handler path fails §5.4 validate_absolute_path → 400 invalid_path, ahead
+// of the foreign-namespace row and the 401. Two shapes: the SHA-256-form spelling
+// of a real Ed25519 key (a declared-form key_type in a non-canonical form, which
+// passes a shape-only peer-id test and reads as "foreign"), and a first segment
+// that is no peer-id at all (which four of keystone's five resolved to a 404). A
+// control drives a CANONICAL foreign peer-id, which keeps the foreign row's 400
+// invalid_request, so a peer answering invalid_path to everything does not pass.
+func probeInvalidPathBeforeEstablished(ctx context.Context, addr string) []CheckResult {
+	kp, err := crypto.Generate()
+	if err != nil {
+		return []CheckResult{warn(catConnectivity, "execute_invalid_path_before_established", catConnErrRef, "generate keypair: "+err.Error())}
+	}
+	other, err := crypto.Generate()
+	if err != nil {
+		return []CheckResult{warn(catConnectivity, "execute_invalid_path_before_established", catConnErrRef, "generate keypair: "+err.Error())}
+	}
+	sum := sha256.Sum256(other.PublicKey)
+	sha256Form := crypto.Base58EncodeForTests(append([]byte{crypto.KeyTypeEd25519, crypto.HashTypeSHA256}, sum[:]...))
+
+	rows := []struct {
+		name, desc, uri string
+		status          uint
+		code            string
+	}{
+		{"execute_noncanonical_peer_segment_before_established_invalid_path",
+			"a pre-handshake EXECUTE rooted at the SHA-256-form spelling of an Ed25519 key",
+			"entity://" + sha256Form + "/system/tree", 400, "invalid_path"},
+		{"execute_non_peer_segment_before_established_invalid_path",
+			"a pre-handshake EXECUTE whose absolute path's first segment is no peer-id",
+			"/not-a-peer-id/system/tree", 400, "invalid_path"},
+		{"execute_canonical_foreign_before_established_invalid_request",
+			"control: a pre-handshake EXECUTE rooted at a CANONICAL foreign peer-id (the foreign row)",
+			"entity://" + string(other.PeerID()) + "/system/tree", 400, "invalid_request"},
+	}
+	out := make([]CheckResult, 0, len(rows))
+	for _, r := range rows {
+		pc, err := NewPeerClientWithKeypair(addr, kp)
+		if err != nil {
+			out = append(out, warn(catConnectivity, r.name, catConnErrRef, "could not create probe client: "+err.Error()))
+			continue
+		}
+		if err := pc.Connect(ctx); err != nil {
+			pc.Close()
+			out = append(out, warn(catConnectivity, r.name, catConnErrRef, "probe connect failed: "+err.Error()))
+			continue
+		}
+		execEnt, err := types.ExecuteData{RequestID: "p5-" + r.name, URI: r.uri, Operation: "get"}.ToEntity()
+		if err != nil {
+			pc.Close()
+			out = append(out, warn(catConnectivity, r.name, catConnErrRef, "build execute: "+err.Error()))
+			continue
+		}
+		out = append(out, scoreConnErr(r.name, r.desc, r.status, r.code, sendConnectAndRead(ctx, pc, entity.NewEnvelope(execEnt, nil))))
+		pc.Close()
+	}
+	return out
+}
+
 // runConnectErrorChecks drives the §4.7 rows this suite gates on the wire.
 func runConnectErrorChecks(ctx context.Context, addr string) []CheckResult {
-	return []CheckResult{
+	out := []CheckResult{
 		probeAuthenticateBadSignature(ctx, addr),
 		probeAuthenticateIdentityMismatch(ctx, addr),
 		probeSecondHelloAfterEstablished(ctx, addr),
@@ -773,5 +954,8 @@ func runConnectErrorChecks(ctx context.Context, addr string) []CheckResult {
 		probePingBeforeHello(ctx, addr),
 		probeAuthenticatePeerIDMismatchHello(ctx, addr),
 		probeExecuteBeforeEstablished(ctx, addr),
+		probeSignedExecuteBeforeHello(ctx, addr),
+		probeSignedExecuteAfterHelloOnly(ctx, addr),
 	}
+	return append(out, probeInvalidPathBeforeEstablished(ctx, addr)...)
 }

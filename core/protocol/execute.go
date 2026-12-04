@@ -66,6 +66,18 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// and stays conformant — ExtractPeer reads the handler uri, which is local
 	// there. Same extract_peer as §5.2 Dimension 4 (core/capability), one
 	// implementation, so routing and authorization cannot diverge.
+	//
+	// 0.8.3.24 (P-5, §4.7 address table, §6.5): a wire EXECUTE whose handler
+	// path fails validate_absolute_path is 400 invalid_path, ordered BEFORE the
+	// foreign-namespace row. Without it a non-canonical peer-id segment passed
+	// isPeerID's shape test and was answered as foreign (400 invalid_request),
+	// and a segment that is no peer-id at all fell through to handler
+	// resolution. Wire dispatch only (connState != nil): internal dispatch
+	// builds its own URIs and is §1.4's other class.
+	if connState != nil && absoluteURIPathInvalid(execData.URI) {
+		return d.makeErrorResponse(execData.RequestID, 400, "invalid_path",
+			"EXECUTE handler uri "+execData.URI+" is not a valid absolute path (§5.4 validate_absolute_path; §4.7, §6.5, 0.8.3.24)")
+	}
 	if target := capability.ExtractPeer(execData.URI, d.LocalPeerID); target != d.LocalPeerID {
 		return d.makeErrorResponse(execData.RequestID, 400, "invalid_request",
 			"EXECUTE handler uri targets non-local peer_id "+string(target)+
@@ -201,9 +213,13 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	//     failures: missing author / signer-author mismatch / signature
 	//     verify fail / unsupported key_type)
 	//
-	// The historical 403-authentication_failed path is preserved for the
-	// auth-class fallback (no matching sentinel — defensive default) so a
-	// brand-new failure mode never reads as silent-pass.
+	// An error matching no sentinel still fails closed, as 403 capability_denied
+	// — the §5.2 authorization-domain default above, and a pair §4.7's registry
+	// has. This read 403 authentication_failed until 2026-10-05: a 401 code on a
+	// 403, the very pair our own AUTHZ-NO-CATCHALL-1 scores as a FAIL. No error
+	// reached it at that date; the default is what a NEW unwrapped error would
+	// get, so it must be a pair a client can act on (rust found its own
+	// status-blind default emitting a forbidden code on seven 403 paths).
 	if err := VerifyRequestWithBinding(env, d.LocalPeerID, d.LocalIdentityHash, d.IdentityBindingChecker); err != nil {
 		d.debugf("execute: auth failed: %s", err)
 		switch {
@@ -224,7 +240,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 		case errors.Is(err, ecerrors.ErrAuthenticationFailed):
 			return d.makeErrorResponse(execData.RequestID, 401, "authentication_failed", err.Error())
 		default:
-			return d.makeErrorResponse(execData.RequestID, 403, "authentication_failed", err.Error())
+			return d.makeErrorResponse(execData.RequestID, 403, "capability_denied", err.Error())
 		}
 	}
 	d.debugf("execute: auth ok")
@@ -934,4 +950,18 @@ func (d *Dispatcher) treeWalkHandler(qualifiedPath string) (string, entity.Entit
 		}
 		path = path[:idx]
 	}
+}
+
+// absoluteURIPathInvalid reports whether an inbound EXECUTE's handler locator is
+// ABSOLUTE (an entity:// URI or a leading "/") and fails §5.4
+// validate_absolute_path — the same validator the tree applies, so the address
+// table and the store cannot disagree about what a valid path is. A
+// peer-relative locator ("system/tree") qualifies to the local namespace and is
+// valid by construction, so it is not tested here.
+func absoluteURIPathInvalid(uri string) bool {
+	p := entity.NormalizePath(uri)
+	if !strings.HasPrefix(p, "/") {
+		return false
+	}
+	return store.ValidateAbsolutePath(p) != nil
 }

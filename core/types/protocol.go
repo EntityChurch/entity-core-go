@@ -31,12 +31,19 @@ type HelloData struct {
 }
 
 // ToEntity creates a system/protocol/connect/hello entity.
+//
+// A hello is authored under the FLOOR, ECFv1-SHA-256, whatever the process
+// default (§4.7 / §8.5, 0.8.3.14: both legs of hello; there is no active
+// format yet). Every hello in go is built here or beside it, so the rule lives
+// in the constructor: the validator's custom hellos called this under
+// -hash-format sha384 and were refused at the floor check before reaching the
+// step each probe tested — three FAILs and one vacuous PASS on that gate.
 func (d HelloData) ToEntity() (entity.Entity, error) {
 	raw, err := ecf.Encode(d)
 	if err != nil {
 		return entity.Entity{}, err
 	}
-	return entity.NewEntity(TypeHello, cbor.RawMessage(raw))
+	return entity.NewEntityFormat(hash.AlgorithmSHA256, TypeHello, cbor.RawMessage(raw))
 }
 
 // HelloDataFromEntity decodes a hello entity's data.

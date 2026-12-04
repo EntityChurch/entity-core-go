@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"unicode/utf8"
 
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 )
@@ -22,14 +23,17 @@ import (
 //   - a non-minimal integer / length argument (a wider encoding than needed);
 //   - map keys out of §1.3 (RFC 8949 §4.2.1 core-deterministic) order;
 //   - a duplicate map key;
-//   - a non-shortest float (a float wider than its shortest lossless form).
+//   - a non-shortest float (a float wider than its shortest lossless form);
+//   - invalid UTF-8 in a text string, undefined, or an unassigned simple value
+//     (0.8.3.24 P-6: the line is RFC 8949 well-formedness — these are
+//     well-formed and not ECF).
 //
 // IT IS A CANONICITY CHECK, NOT A WELL-FORMEDNESS CHECK. The caller MUST run it
 // only on bytes ecf.Decode has already accepted as well-formed CBOR, so that a
 // malformed frame is the §4.11 "undecodable" arm (400 invalid_request), not this
-// one (400 non_canonical_ecf). On a structural surprise — a truncation or a
-// reserved additional-info value that a well-formed decode would already have
-// rejected — the walk DEFERS (returns nil), leaving fxamacker as the single
+// one (400 non_canonical_ecf). On a structural surprise — a truncation, a
+// reserved additional-info value, or a two-byte simple value below 32, each of
+// which a well-formed decode rejects — the walk DEFERS (returns nil), leaving fxamacker as the single
 // authority on well-formedness so the two can never disagree and reject a frame
 // go's own encoder produced.
 func RequireCanonical(data []byte) error {
@@ -83,10 +87,13 @@ func scanCanonical(data []byte, off, depth int) (int, error) {
 		arg = uint64(data[off])
 		off++
 		if major == 7 {
-			// Major-7 1-byte form is a simple value; 0..23 must be inline and
-			// 24..31 are reserved, so a 1-byte simple value MUST be >= 32.
+			// A two-byte simple value below 32 is NOT WELL-FORMED (RFC 8949
+			// §3.3), so it is the decoder's to refuse, 400 invalid_request
+			// (0.8.3.24 P-6, ECF §9.2). Defer. It was refused here as
+			// non_canonical_ecf until 0.8.3.24. A value >= 32 is well-formed and
+			// unassigned, and is refused below with the other simple values.
 			if arg < 32 {
-				return 0, nonCanon("reserved/ non-minimal simple value %d", arg)
+				return len(data), nil
 			}
 		} else if arg < 24 {
 			return 0, nonCanon("non-minimal integer/length: value %d encoded in 1 extra byte", arg)
@@ -132,6 +139,14 @@ func scanCanonical(data []byte, off, depth int) (int, error) {
 		if end > len(data) || end < off {
 			return len(data), nil // structural: defer
 		}
+		// Invalid UTF-8 in a text string is well-formed CBOR that is not ECF:
+		// 400 non_canonical_ecf (0.8.3.24 P-6). The decoder also refuses it, as
+		// a malformedness, so without this check go answered invalid_request.
+		// The length is fixed by the head, so a truncation was deferred above
+		// and never reaches the UTF-8 test.
+		if major == 3 && !utf8.Valid(data[off:end]) {
+			return 0, nonCanon("invalid UTF-8 in a text string at depth %d", depth)
+		}
 		return end, nil
 	case 4: // array
 		for i := uint64(0); i < arg; i++ {
@@ -171,6 +186,15 @@ func scanCanonical(data []byte, off, depth int) (int, error) {
 			if !isShortestFloat(data[itemStart:off]) {
 				return 0, nonCanon("non-shortest float encoding at depth %d", depth)
 			}
+			return off, nil
+		}
+		// ECF's simple values are false (20), true (21) and null (22). undefined
+		// (23) is not an ECF value — no ECF type maps to it, and whether a decoder
+		// admits it is a property of its in-memory model — and every other simple
+		// value is unassigned: all are 400 non_canonical_ecf (0.8.3.24 P-6, ECF
+		// §3.5/§9.2). go admitted undefined until 0.8.3.24.
+		if arg != 20 && arg != 21 && arg != 22 {
+			return 0, nonCanon("simple value %d at depth %d is not an ECF value (false, true and null are; undefined and unassigned values are not)", arg, depth)
 		}
 		return off, nil
 	default:

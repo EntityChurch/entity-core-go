@@ -43,7 +43,16 @@ func ForbidTags(data []byte) error {
 
 // forbidTagsScan scans one CBOR data item starting at off and returns the
 // offset just past it, erroring on the first tag (major 6) at any depth.
+//
+// depth is bounded by maxScanDepth (0.8.3.24 P-7: a finite bound at or before
+// EVERY walk of received bytes). ForbidTags has no production caller since
+// RequireCanonical superseded it, but it is exported and recursed unboundedly —
+// the shape of the 0.8.3.23 stack-exhaustion DoS — so it is bounded rather than
+// left as a trap for whoever wires it back in.
 func forbidTagsScan(data []byte, off, depth int) (int, error) {
+	if depth > maxScanDepth {
+		return 0, fmt.Errorf("CBOR nesting deeper than %d levels: refused before the walk recurses further (§4.10(d))", maxScanDepth)
+	}
 	if off >= len(data) {
 		return 0, fmt.Errorf("%w: unexpected end of CBOR at offset %d",
 			ecerrors.ErrNonCanonicalECF, off)

@@ -6,6 +6,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -206,4 +207,34 @@ func makeFakeHash(b byte) hash.Hash {
 	}
 	out, _ := hash.FromBytes(bs)
 	return out
+}
+
+// TestResolveTemplates_UnreadableGrantStaysUnreadable pins §3.6 (0.8.3.24): an
+// unreadable grant satisfies nothing and is never re-encoded. Template
+// resolution used to rebuild the grant field by field, which dropped the
+// unreadable mark and produced a readable empty grant that could then be minted.
+func TestResolveTemplates_UnreadableGrantStaysUnreadable(t *testing.T) {
+	raw, err := ecf.Encode(map[string]any{
+		"handlers":    map[string]any{"include": []any{"*"}},
+		"resources":   map[string]any{"include": []any{"{context}/*"}},
+		"operations":  map[string]any{"include": []any{"*"}},
+		"constraints": uint64(7), // non-map: unreadable
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g types.GrantEntry
+	if err := ecf.Decode(raw, &g); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if g.ShapeReadable() {
+		t.Fatal("control: constraints:7 must decode as unreadable")
+	}
+	got := resolveTemplates(g, "ctx", hash.Hash{})
+	if got.ShapeReadable() {
+		t.Fatal("resolveTemplates turned an unreadable grant into a readable one")
+	}
+	if _, err := ecf.Encode(got); err == nil {
+		t.Fatal("an unreadable grant must refuse re-encoding after template resolution")
+	}
 }

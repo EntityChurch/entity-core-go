@@ -3,6 +3,7 @@ package capability
 import (
 	"testing"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -73,8 +74,10 @@ func TestGrantCovers_OperationsAreIdScopeNotPathMatcher(t *testing.T) {
 // judged a valid subset (the escalation nobody re-checks down a chain).
 func TestGrantCovers_PeersDimensionAttenuated(t *testing.T) {
 	pid := testPeerID
-	const peerA = "peerAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-	const peerB = "peerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+	// Real peer-ids: since 0.8.3.24 grant_subset opens with grant_readable, whose
+	// peers clause refuses a value that is not "*" or a canonical peer-id — the
+	// placeholder strings this test used made both grants unreadable.
+	peerA, peerB := genPeerIDString(t), genPeerIDString(t)
 
 	mk := func(peers []string) types.CapabilityTokenData {
 		return types.CapabilityTokenData{Grants: []types.GrantEntry{{
@@ -102,4 +105,14 @@ func TestGrantCovers_PeersDimensionAttenuated(t *testing.T) {
 	if IsAttenuated(mk([]string{"*"}), parent, pid, pid, pid) {
 		t.Fatal("child with * peers must NOT be a subset of a parent scoped to one peer")
 	}
+}
+
+// genPeerIDString returns a fresh canonical peer-id.
+func genPeerIDString(t *testing.T) string {
+	t.Helper()
+	kp, err := crypto.Generate()
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	return string(kp.PeerID())
 }

@@ -58,3 +58,16 @@ func TestForbidTags(t *testing.T) {
 		})
 	}
 }
+
+// P-7: ForbidTags's walk is depth-bounded. A 1 MiB nest of one-element arrays
+// would recurse a million frames deep without the bound; with it, the walk
+// refuses at maxScanDepth and returns.
+func TestForbidTags_DepthBounded(t *testing.T) {
+	deep := make([]byte, 1<<20)
+	for i := range deep {
+		deep[i] = 0x81
+	}
+	if err := ForbidTags(deep); err == nil {
+		t.Fatal("a nest past the bound must be refused")
+	}
+}

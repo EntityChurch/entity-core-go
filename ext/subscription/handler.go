@@ -341,6 +341,10 @@ func validateDeliveryTokenScope(capData types.CapabilityTokenData, deliverURI, d
 	deliverPath := entity.ExtractHandlerPath(deliverURI)
 
 	for _, grant := range capData.Grants {
+		// §5.2 grant_readable (0.8.3.24): an unreadable grant satisfies nothing.
+		if !capability.GrantReadable(grant) {
+			continue
+		}
 		// Check handler scope includes system/inbox/*.
 		if !scopeIncludes(grant.Handlers, "system/inbox") {
 			continue

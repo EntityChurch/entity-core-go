@@ -132,6 +132,13 @@ func isExcluded(li store.LocationIndex, context string, peerHash hash.Hash) bool
 // {peer_id_hex}). Earlier drafts used Base58 PeerID — that was wrong;
 // every non-root peer reference in the system uses hex of system/hash.
 func resolveTemplates(g types.GrantEntry, ctxValue string, peerHash hash.Hash) types.GrantEntry {
+	// An unreadable grant satisfies nothing (§3.6, 0.8.3.24) and is never
+	// re-encoded. Rebuilding it field by field below would drop its unreadable
+	// mark and turn a dead grant into a readable empty one — narrower, but now
+	// mintable. Pass it through untouched so every downstream gate still sees it.
+	if !g.ShapeReadable() {
+		return g
+	}
 	repl := strings.NewReplacer(
 		"{context}", ctxValue,
 		"{peer_id}", HashHex(peerHash),

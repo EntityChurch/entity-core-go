@@ -34,6 +34,11 @@ func TestPOLDF6_ValidatePeerPattern_InvalidRejected(t *testing.T) {
 		// A-F at hex length is NOT a canonical identity hash (isHexChar
 		// lowercase-only, arch F6 / ROUTING-2026-08-17-f §4).
 		{"uppercase_hex_at_hex_length", strings.Repeat("0A", 33), "invalid_request"},
+		// U-2 (0.8.3.24 §6.2): the SHA-384 hex width on a peer whose identity
+		// hashes are floor-authored (§4.5a item 1a) can never match. Zero-free,
+		// so it would decode as Base58 if the hex test did not run first.
+		{"sha384_width_hex_U2", strings.Repeat("ab", 49), "invalid_request"},
+		{"sha384_width_hex_with_zeros_U2", strings.Repeat("0a", 49), "invalid_request"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

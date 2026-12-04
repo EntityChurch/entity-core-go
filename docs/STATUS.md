@@ -1,6 +1,6 @@
 # entity-core-go — status
 
-_Updated: 2026-10-03 · released version: the newest git tag on `master` (authoritative in `CHANGELOG.md` + `go.mod`) — deliberately not restated here, so it cannot go stale on a cut_
+_Updated: 2026-10-05 · released version: the newest git tag on `master` (authoritative in `CHANGELOG.md` + `go.mod`) — deliberately not restated here, so it cannot go stale on a cut_
 
 **This file is the canonical rolling log for this repo** — one file, re-measured
 rather than appended to, and the only status document that publishes. The dated
@@ -40,6 +40,57 @@ live-HTTP transport surfaces.
 
 ## Where we left off
 
+> **2026-10-05 — a capability grant the verifier cannot fully read now authorizes nothing, and a peer
+> on a SHA-384 home can complete a handshake again.** (1) **A grant missing one of its required
+> dimensions no longer authorizes anything.** A grant must say which handlers, resources and
+> operations it covers. A grant that omitted the resources dimension was read as an empty one, and
+> because that dimension is consulted only when a request names a resource, such a grant authorized
+> every request that named none. Readability is now checked for the whole grant before any dimension
+> is matched, everywhere a grant decides authority, including listings, delegation and delivery. One
+> unreadable grant no longer voids a readable one beside it in the same capability, and an unreadable
+> grant is never re-encoded. (2) **Issuing a capability or storing a policy refuses an unreadable
+> grant up front** with a standard error code, before the authority bound is checked, so "exceeds
+> authority" is reserved for a real excess. Storing a policy had not checked this at all. (3) **A
+> path rooted at a non-canonical spelling of a peer identity is refused for every key type the
+> protocol declares a form for**, not only the three this implementation can verify, and the
+> identity's length is checked too. A request addressed to such a path before authentication is now
+> answered as an invalid path, not as a foreign one. (4) **The line between a malformed frame and a
+> well-formed but non-canonical one now follows the CBOR standard's well-formedness test.** `undefined`,
+> unassigned simple values and invalid UTF-8 are refused as non-canonical, including inside entity
+> data, where some had been accepted. (5) **Both handshake greetings are always encoded in the base
+> hash format.** A peer configured for SHA-384 encoded its greeting in SHA-384, which every current
+> peer, this one included, must refuse, so such a peer could not connect to anything. (6) **Two new
+> checks drive a signed, otherwise-authorized request on a connection that never completed the
+> handshake**, which a check using an unsigned request cannot tell apart from a correct refusal. They
+> were proven to discriminate: with the not-yet-established gate disabled in a throwaway build, both
+> failed (the request was served) while the older unsigned check still passed; restored, both pass. (7) **The
+> attenuation check now treats an unmatchable scope pattern as covering nothing and covered by nothing,
+> including itself.** A pattern the protocol defines as unmatchable (one beginning `*/`, `./` or `../`) was
+> judged to cover an identical copy of itself, and a bare `*` handler scope was judged to cover it. Issuing
+> and delegating a capability already refused such patterns up front, but defining a role did not, so a role
+> definition could be accepted where the protocol refuses it. Every cell of the delegation-subset matrix
+> (36 cells, both arms) is now driven by a test. (8) **A received frame is checked for CBOR
+> well-formedness before it is checked for canonical form**, so the refusal code no longer depends on
+> which fault comes first in the bytes. A stray break byte, a frame cut off after a tag, and a malformed
+> frame that also had a non-canonical feature earlier in it had all been refused as non-canonical; they
+> are now refused as malformed, as the encoding specification draws the line. This check is also the
+> first pass over the received bytes, and it enforces the nesting-depth bound. (9) **A refused request keeps
+> its request id.** When a frame was refused for a bad value in one field, the id was recovered by a
+> decoder that the same bad value could defeat, so the refusal went out uncorrelated and the sender waited
+> for its own timeout. The id is now recovered on its own. (10) **When this peer opens a connection, it
+> checks every required member of the other side's greeting**, not only the timestamp. A greeting with no
+> peer identity, nonce or protocol list, or with an identity that does not decode, fails the handshake.
+> (11) **Resolving a role's templated grants no longer turns a grant that cannot be read into a readable
+> empty one**, which could then have been issued. (12) **A verification failure that matches no known
+> class is refused as an authorization failure**, with a status and code that agree; the previous
+> fallback paired an authorization status with an authentication code. No current failure reaches it.
+> (13) **The conformance check for a tampered entity in a request's included set now always tampers with
+> one the receiver must consult** (the presented capability). It had picked its target by position, which
+> sometimes landed on an entity a correct receiver never looks at, so its verdict varied between runs.
+> The full
+> conformance suite is a true green on every pass on both a SHA-256 and a SHA-384 home
+> (`1685 · 0F · 0S · 0W` each).
+>
 > **2026-10-03 — four access-control and connection-handling refinements landed together, and
 > all three reference implementations were re-measured against the suite.** (1) **A capability
 > scope the verifier cannot read now grants nothing** — in every dimension and on either side of

@@ -365,19 +365,11 @@ func (c *Connection) RecvEnvelope() (entity.Envelope, error) {
 	if err != nil {
 		return entity.Envelope{}, err
 	}
-	// §1.11/§9.2/§6.3 (0.8.3.23): the whole frame must be canonical ECF — a tag or
-	// non-canonical encoding anywhere (incl. the envelope wrapper) → non_canonical_ecf.
-	// Checked on the raw bytes before the struct decode; mirrors wire.ReadEnvelopeNoValidate.
-	if cerr := ecf.RequireCanonical(data); cerr != nil {
-		var env entity.Envelope
-		_ = ecf.Decode(data, &env)
-		return env, cerr
-	}
-	var env entity.Envelope
-	if err := ecf.Decode(data, &env); err != nil {
-		// §4.11 (0.8.2.25): a whole frame that will not decode is the framing/
-		// un-parseable arm; tag it so serve() answers 400 invalid_request.
-		return entity.Envelope{}, fmt.Errorf("decode envelope: %w: %w", ecerrors.ErrEnvelopeDecode, err)
+	// One receive-side decode for both readers (well-formedness, then canonicity,
+	// then the struct decode — see wire.DecodeFrame for why the order binds).
+	env, err := wire.DecodeFrame(data)
+	if err != nil {
+		return env, err
 	}
 	c.fireWireHooks(WireEvent{
 		Direction:   WireInbound,
@@ -1355,25 +1347,44 @@ func extractHelloResponse(env entity.Envelope) (nonce []byte, peerID crypto.Peer
 	// tests KEY PRESENCE in the raw hello map, not the value. A response hello
 	// failing §3.8 fails the handshake; no coded frame is owed — the dialer is
 	// answering no request, so PerformConnect's error simply closes the connection.
-	if err := requireHelloTimestamp(helloResultEntity); err != nil {
+	if err := requireHelloDeclarations(helloResultEntity, &helloData); err != nil {
 		return nil, "", nil, err
 	}
 
 	return helloData.Nonce, crypto.PeerID(helloData.PeerID), helloData.HashFormats, nil
 }
 
-// requireHelloTimestamp enforces §3.8's non-optional `timestamp` on a received
-// hello by checking the member is PRESENT in the entity's raw data map (a missing
-// uint64 decodes to a silent 0, so a typed read cannot see the omission). Used by
-// the initiator on the response hello (P-4); the responder's own §4.7 step-4
-// refusal of a request hello is separate.
-func requireHelloTimestamp(helloEnt entity.Entity) error {
+// requireHelloDeclarations enforces §3.8's declarations on a RECEIVED hello —
+// the initiator's check of the response leg (P-4, §4.7 step 4: "an initiator
+// that receives a hello response failing §3.8's declarations MUST treat the
+// handshake as failed and close").
+//
+// Membership is read from the raw data map, because a typed read cannot see an
+// omission (a missing uint64 decodes to 0, a missing slice to nil). Every member
+// §3.8 declares without optional:true — peer_id, nonce, protocols, timestamp —
+// must be present and non-null; member TYPES are enforced by the typed decode
+// the caller has already run (HelloDataFromEntity fails on a mistyped member).
+// peer_id is declared system/peer-id, so it must decode as one.
+//
+// Until 2026-10-05 this checked `timestamp` presence alone, so a response hello
+// with no peer_id completed the handshake with an empty remote identity, and the
+// session / reciprocal-grant writes were skipped behind a debug log.
+//
+// Whether the responder's peer_id must also be in §1.5's CANONICAL form is
+// routed to arch (keystone's 0.8.3.24 reading 8), not decided here.
+func requireHelloDeclarations(helloEnt entity.Entity, hd *types.HelloData) error {
 	var m map[string]cbor.RawMessage
 	if err := ecf.Decode(helloEnt.Data, &m); err != nil {
 		return fmt.Errorf("hello data is not a map (§3.8): %w", err)
 	}
-	if _, ok := m["timestamp"]; !ok {
-		return fmt.Errorf("response hello omits the §3.8-required `timestamp` member (P-4): handshake failed")
+	for _, member := range []string{"peer_id", "nonce", "protocols", "timestamp"} {
+		raw, ok := m[member]
+		if !ok || (len(raw) == 1 && raw[0] == 0xf6) {
+			return fmt.Errorf("response hello omits the §3.8-required %q member (P-4): handshake failed", member)
+		}
+	}
+	if _, err := crypto.PeerID(hd.PeerID).Decode(); err != nil {
+		return fmt.Errorf("response hello peer_id is not a system/peer-id (§3.8, P-4): handshake failed: %w", err)
 	}
 	return nil
 }

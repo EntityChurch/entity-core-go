@@ -3,6 +3,7 @@ package peer
 import (
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -50,16 +51,20 @@ type NamedWireHook struct {
 // bestEffortRequestID extracts request_id from the envelope root if the
 // root type is one of the request/response shapes that carries it. Returns
 // empty for handshake frames, error envelopes without request_id, or any
-// shape we don't recognize. Cheap — type-prefix dispatch with one decode
-// per known type.
+// shape we don't recognize.
+//
+// It decodes request_id ALONE, never the typed ExecuteData: on the §4.11
+// refusal path the frame is one that has just been refused, and a bad value in
+// any OTHER typed field (a uri carrying an unassigned simple value, say) would
+// defeat a typed decode and lose an id that is present — the coded refusal then
+// goes out uncorrelated and the sender waits to its own deadline.
 func bestEffortRequestID(root entity.Entity) string {
 	switch root.Type {
-	case types.TypeExecute:
-		if d, err := types.ExecuteDataFromEntity(root); err == nil {
-			return d.RequestID
+	case types.TypeExecute, types.TypeExecuteResponse:
+		var d struct {
+			RequestID string `cbor:"request_id"`
 		}
-	case types.TypeExecuteResponse:
-		if d, err := types.ExecuteResponseDataFromEntity(root); err == nil {
+		if err := ecf.Decode(root.Data, &d); err == nil {
 			return d.RequestID
 		}
 	}

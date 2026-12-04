@@ -154,6 +154,15 @@ func findMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData,
 	targetPeer := extractPeer(targetLocator, localPeerID)
 
 	for _, grant := range cap.Grants {
+		// §5.2 grant_readable (0.8.3.24), before any dimension. Dimension 3 is
+		// consulted only when the request carries a resource, so a grant missing
+		// `resources` authorized every resource-less EXECUTE here until this gate
+		// (keystone G-2, measured in go). It also carries the peers readability
+		// rule (0.8.3.21), and applies under relaxPeers too.
+		if !GrantReadable(grant) {
+			continue
+		}
+
 		// Dimension 1: Operations (include AND exclude — F2 / §5.2 / §5.6).
 		if !operationsAllow(grant.Operations, execute.Operation) {
 			continue
@@ -187,17 +196,11 @@ func findMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData,
 				peersScope = *grant.Peers
 			}
 			// 0.8.3.21 (§3.6 rule 2, check_permission): §1.5 admits one form per
-			// key_type, so equal identities are equal strings. A grant whose peers
-			// scope holds a value that is neither "*" nor a canonical peer-id
-			// satisfies no dispatch, whichever position the value sits in; and a
-			// target that is not a canonical peer-id satisfies no grant. On §1.4's
+			// key_type, so equal identities are equal strings. The grant's peers
+			// scope is already readable (GrantReadable above, 0.8.3.24). A target
+			// that is not a canonical peer-id satisfies no grant: on §1.4's
 			// internal-dispatch class the target comes from a URI a handler built,
-			// which nothing received and nothing validated — so it too must be a
-			// canonical peer-id. Both gates fail closed; a received capability is
-			// signed and is not repaired.
-			if !PeersScopeReadable(peersScope) {
-				continue
-			}
+			// which nothing received and nothing validated.
 			if !crypto.IsCanonicalPeerID(targetPeer) {
 				continue
 			}
@@ -512,6 +515,23 @@ func MatchesPeerScope(peerID string, scope types.CapabilityScope, localPeerID cr
 	return matchesPeerScope(peerID, scope)
 }
 
+// GrantReadable is §5.2 grant_readable (ENTITY-CORE-PROTOCOL 0.8.3.24): a grant
+// the verifier cannot read satisfies nothing, whichever dimension and whichever
+// position carries the defect, and a missing required dimension is not skipped.
+// Every algorithm that decides authority from a grant opens its grant loop with
+// it — findMatchingGrant (check_permission, check_grant_covers),
+// CheckPathPermission (check_path_permission, and so every listing) and
+// grantCovers (grant_subset, per grant pair). The shape half is recorded at
+// decode (types.GrantEntry.ShapeReadable); the peers half is PeersScopeReadable
+// on a present peers scope. An absent peers takes its default, which is
+// readable by construction.
+func GrantReadable(g types.GrantEntry) bool {
+	if !g.ShapeReadable() {
+		return false
+	}
+	return g.Peers == nil || PeersScopeReadable(*g.Peers)
+}
+
 // PeersScopeReadable implements §3.6's peers_scope_readable (0.8.3.21): every
 // include and exclude value is "*" or a canonical peer-id. A grant whose peers
 // scope fails this satisfies no dispatch — WHICHEVER position the unreadable
@@ -520,6 +540,9 @@ func MatchesPeerScope(peerID string, scope types.CapabilityScope, localPeerID cr
 // bytes are not repaired, so the verdict is "this grant authorizes nothing", not
 // "drop the offending entry". One disposition serves both positions and fails
 // closed in both.
+//
+// Since 0.8.3.24 it is the peers clause of GrantReadable and is not called on
+// its own at a grant loop.
 func PeersScopeReadable(scope types.CapabilityScope) bool {
 	for _, p := range scope.Include {
 		if p != "*" && !crypto.IsCanonicalPeerID(crypto.PeerID(p)) {
@@ -603,6 +626,10 @@ func CheckPathPermission(operation, path string, cap types.CapabilityTokenData, 
 	canonicalPath := Canonicalize(path, localPeerID)
 
 	for _, grant := range cap.Grants {
+		// §6.3 opens with §5.2 grant_readable (0.8.3.24); listings inherit it.
+		if !GrantReadable(grant) {
+			continue
+		}
 		if !operationsAllow(grant.Operations, operation) {
 			continue
 		}

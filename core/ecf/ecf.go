@@ -38,6 +38,15 @@ func Encode(v interface{}) ([]byte, error) {
 	return EncMode.Marshal(v)
 }
 
+// Wellformed reports whether data is exactly one RFC 8949 well-formed CBOR item,
+// within the received nesting bound (MaxNestedLevels — ENTITY-CORE-PROTOCOL
+// §4.10(d)). Syntax only: it does not interpret built-in tags, so a tag over the
+// wrong content type is well-formed (and refused by RequireCanonical as a tag).
+// Run it before RequireCanonical, which assumes well-formed input.
+func Wellformed(data []byte) error {
+	return DecMode.Wellformed(data)
+}
+
 // Decode deserializes CBOR data into v.
 func Decode(data []byte, v interface{}) error {
 	return DecMode.Unmarshal(data, v)

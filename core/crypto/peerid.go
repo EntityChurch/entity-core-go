@@ -425,6 +425,47 @@ func DerivePeerFromPeerID(p PeerID) (pub []byte, keyType byte, ok bool) {
 	return out, dec.KeyType, true
 }
 
+// declaredForms is §1.5's canonical-form table (ENTITY-CORE-PROTOCOL 0.8.3.24):
+// for every key_type it lists, the canonical hash_type and the digest length that
+// hash_type fixes — the public-key size for identity-multihash, 32 bytes for
+// SHA-256-form. Reserved codes are included, because the table fixes their form in
+// advance. It is a fact about the protocol version, not about which algorithms
+// this peer can sign or verify, so it is deliberately wider than
+// CanonicalHashType (the key types go implements).
+var declaredForms = map[byte]struct {
+	hashType  byte
+	digestLen int
+}{
+	0x01: {HashTypeIdentity, 32}, // Ed25519
+	0x02: {HashTypeSHA256, 32},   // Ed448
+	0x03: {HashTypeSHA256, 32},   // ML-DSA-65
+	0x04: {HashTypeIdentity, 32}, // SLH-DSA-SHA2-128s
+	0x05: {HashTypeSHA256, 32},   // ML-DSA-44
+	0x06: {HashTypeSHA256, 32},   // ML-DSA-87
+	0x07: {HashTypeSHA256, 32},   // FALCON-512
+	0x08: {HashTypeSHA256, 32},   // SLH-DSA-SHA2-192s
+	0x09: {HashTypeIdentity, 33}, // secp256k1 (compressed)
+	0x0A: {HashTypeIdentity, 33}, // P-256 (compressed)
+	0xFE: {HashTypeSHA256, 32},   // experimental-test
+}
+
+// HasDeclaredForm is §5.4's has_declared_form: true exactly for the key types in
+// §1.5's canonical-form table.
+func HasDeclaredForm(keyType byte) bool {
+	_, ok := declaredForms[keyType]
+	return ok
+}
+
+// InDeclaredForm is §1.5's in_declared_form (0.8.3.24, keystone U-1): the
+// canonical hash_type AND the digest length it fixes. A digest of any other
+// length names no key — Base58(0x01 0x00 ‖ 4 bytes) has Ed25519's canonical
+// hash_type and is not an Ed25519 peer-id. False for a key type with no
+// declared form.
+func InDeclaredForm(keyType, hashType byte, digest []byte) bool {
+	f, ok := declaredForms[keyType]
+	return ok && hashType == f.hashType && len(digest) == f.digestLen
+}
+
 // IsCanonicalPeerID reports whether p is a peer-id in the one form §1.5 admits
 // for its key_type (ENTITY-CORE-PROTOCOL §1.5 / §3.6, 0.8.3.21):
 //
@@ -454,6 +495,12 @@ func IsCanonicalPeerID(p PeerID) bool {
 		return false // unknown / unallocated key_type
 	}
 	if dec.HashType != ct {
+		return false
+	}
+	// 0.8.3.24 in_declared_form: the digest length too (keystone U-1).
+	// Validate already enforced it for every key type CanonicalHashType knows;
+	// stated here so the predicate is the spec's, not an effect of Validate.
+	if !InDeclaredForm(dec.KeyType, dec.HashType, dec.Digest) {
 		return false
 	}
 	return p.Validate() == nil

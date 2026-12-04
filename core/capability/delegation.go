@@ -405,12 +405,20 @@ func IsAttenuated(child, parent types.CapabilityTokenData, childGranterPeerID, p
 // covered), diverging from CheckPermission's own id-scope matcher. localPeerID
 // supplies the {include:[local_peer_id]} default for an absent peers scope.
 func grantCovers(parent, child types.GrantEntry, parentGranterPeerID, childGranterPeerID, localPeerID crypto.PeerID) bool {
+	// §5.6 grant_subset opens with §5.2 grant_readable (0.8.3.24), PER GRANT
+	// PAIR: an unreadable child grant is covered by nothing, and an unreadable
+	// parent grant covers nothing — but IsAttenuated still tries the child
+	// against every other parent grant, so a readable sibling may cover it
+	// (keystone G-5). That is the dispatch rule applied to attenuation.
+	if !GrantReadable(child) || !GrantReadable(parent) {
+		return false
+	}
 	// All child handlers must be covered by some parent handler pattern
 	// (path-scope, §5.4).
 	for _, childHandler := range child.Handlers.Include {
 		matched := false
 		for _, parentHandler := range parent.Handlers.Include {
-			if MatchesPattern(childHandler, parentHandler) {
+			if pathPatternCovers(parentHandler, childHandler) {
 				matched = true
 				break
 			}
@@ -438,7 +446,7 @@ func grantCovers(parent, child types.GrantEntry, parentGranterPeerID, childGrant
 		matched := false
 		for _, parentRes := range parent.Resources.Include {
 			canonParent := Canonicalize(parentRes, parentGranterPeerID)
-			if MatchesPattern(canonChild, canonParent) {
+			if pathPatternCovers(canonParent, canonChild) {
 				matched = true
 				break
 			}
@@ -545,6 +553,28 @@ func idScopeSubset(child, parent types.CapabilityScope) bool {
 	return true
 }
 
+// pathPatternCovers is §5.6 pattern_covers for a path-scope dimension: does
+// outer authorize at least everything inner does? Both operands arrive in the
+// form the caller compares (canonical for resources, raw for handlers).
+//
+// The unmatchable arm is FIRST and covers BOTH operands (§5.4: matches_pattern
+// is false when either side is NEVER_MATCH). go has no NEVER_MATCH sentinel —
+// Canonicalize passes "*/", "./", "../"-leading patterns through unchanged —
+// so without this arm MatchesPattern's exact-match branch judged an
+// unmatchable pattern to cover ITSELF, and a bare "*" handler parent to cover
+// it. On an include that let a child carry a pattern the parent never granted;
+// on an exclude it let a child "inherit" an exclude that carves out nothing.
+// The H1 gate refuses such a capability at mint and at chain verification, but
+// IsAttenuated is also called on grants nobody has gated (ext/role's define
+// and delegate checks), so the rule must hold here on its own input.
+// (CP-16 tranche D, the L4-*-NEVER_MATCH cells.)
+func pathPatternCovers(outer, inner string) bool {
+	if IsUnmatchablePattern(outer) || IsUnmatchablePattern(inner) {
+		return false
+	}
+	return MatchesPattern(inner, outer)
+}
+
 // excludesInherited reports whether the child's exclude patterns cover every
 // one of the parent's exclude patterns (F4 / V7 §5.6). For each parent exclude
 // Pe, some child exclude Ce must deny at least everything Pe does — i.e. Pe (as
@@ -559,7 +589,7 @@ func excludesInherited(parentExcludes, childExcludes []string, canonParent, cano
 		cpe := canonParent(pe)
 		covered := false
 		for _, ce := range childExcludes {
-			if MatchesPattern(cpe, canonChild(ce)) {
+			if pathPatternCovers(canonChild(ce), cpe) {
 				covered = true
 				break
 			}
