@@ -122,11 +122,6 @@ func (d *Dispatcher) authorizeOutboundSubdispatch(uri, operation string, resourc
 // carries a suffix — a deliver_token naming system/inbox, for a delivery to
 // system/inbox/{name}, was refused here before -I.
 func (d *Dispatcher) presentedAuthorizes(capEnt entity.Entity, includedChain []entity.Entity, targetPeer crypto.PeerID) bool {
-	capData, err := types.CapabilityTokenDataFromEntity(capEnt)
-	if err != nil {
-		return false
-	}
-
 	// Build the included map: the chain the caller carried in-band (granter
 	// identity + signatures), the presented cap itself, and this peer's own
 	// identity so the grantee resolves during chain validation.
@@ -139,46 +134,21 @@ func (d *Dispatcher) presentedAuthorizes(capEnt entity.Entity, includedChain []e
 		included[d.LocalIdentityHash] = localIdent
 	}
 
-	// grantee = local peer (§5.2). A cap not naming this peer as grantee is not
-	// presented authority FOR this peer.
-	if capData.Grantee != d.LocalIdentityHash {
+	// grantee = local peer (§5.2); granter = target peer (§3.6) as a property
+	// of the chain ROOT, not the leaf — a re-attenuated credential
+	// (EXTENSION-CONTINUATION §4.2 case 3, rooted at the target and delegated
+	// down to a leaf granted to this peer) is still one the target minted; the
+	// chain walk (§5.5), structure only, since each link's validity interval
+	// is the target's to judge (-I I1); and a SINGLE-sig root (E3 / F66,
+	// 0.8.2.19, fail-closed: a K-of-N root merely including the target is not
+	// the target's sole authority, and must not relax Dimension 4). This is
+	// also what rejects the confused-deputy caller_capability (§6.2/§6.20): a
+	// cap rooted at a peer other than the target falls back to the ambient
+	// arm. The predicate is capability.MintedFor, which the subscribe
+	// handler's deliver-token provenance check shares.
+	if !capability.MintedFor(capEnt, included, targetPeer, d.LocalIdentityHash) {
+		d.debugf("outbound sub-dispatch: the presented credential is not one %s minted for this peer", targetPeer)
 		return false
 	}
-
-	// granter = target peer (§3.6) AND the chain walk (§5.5), in one step.
-	// "Minted by the target" is a property of the chain ROOT, not the leaf: a
-	// re-attenuated credential (EXTENSION-CONTINUATION §4.2 case 3 — rooted at
-	// the target, delegated down to a leaf granted to this peer) is still a
-	// credential the target minted. verifyRootGranter requires the chain's ROOT
-	// granter to equal the passed peer, while the walk checks signatures,
-	// linkage and attenuation. Structure only: each link's validity interval is
-	// the target's to judge (-I I1). This is also what rejects the
-	// confused-deputy caller_capability (§6.2/§6.20): a cap rooted at a peer
-	// other than the target fails the root-granter check here and falls back to
-	// the ambient arm.
-	if err := capability.VerifyChainStructure(capEnt, included, targetPeer); err != nil {
-		d.debugf("outbound sub-dispatch: the presented credential does not verify to %s: %v", targetPeer, err)
-		return false
-	}
-
-	// E3 / F66 (0.8.2.19, fail-closed): "minted BY the target peer" (D1) means
-	// the target SOLELY minted the credential — a single-sig chain ROOT whose
-	// granter is the target. A multi-sig (K-of-N) root that merely INCLUDES the
-	// target as one signer is NOT the target's sole authority (the co-signers
-	// authorized it too), so it MUST NOT relax Dimension 4. VerifyChain's M6
-	// (verifyRootGranter) accepts such a root when the frame peer is a signer —
-	// correct for a peer participating in its OWN group root, but an
-	// over-acceptance HERE, where the frame is the TARGET: a K-of-2 credential
-	// merely including the target would relax. Reject at the gate (rust and py
-	// fix the same place, not in M6). This was a LIVE over-acceptance the
-	// cross-impl audit caught; go had it identically until this landed.
-	chain, cerr := capability.CollectAuthorityChain(capEnt, capability.IncludedResolver(included))
-	if cerr != nil || len(chain) == 0 {
-		return false
-	}
-	rootData, rerr := types.CapabilityTokenDataFromEntity(chain[len(chain)-1])
-	if rerr != nil {
-		return false
-	}
-	return !rootData.Granter.IsMulti()
+	return true
 }

@@ -321,17 +321,10 @@ func (c *Connection) sessionGrantFor(sh protocol.SessionHello) (*types.Capabilit
 	}
 	grants := c.peer.connectHandler.AssembleInboundGrants(c.peer.store, c.peer.locationIndex, sh.PeerID, sh.Identity.ContentHash)
 	lifetime := c.peer.connectHandler.HandshakeLifetime(c.peer.store, c.peer.locationIndex, sh.PeerID, sh.Identity.ContentHash)
-	env, err := protocol.BuildReentryGrantEnvelope(c.peer.keypair, sh.Identity.ContentHash, grants, c.connState.ActiveHashFormat, lifetime)
+	// Reused from the per-remote slot, or minted, recorded (-K K3), and
+	// revoking the token it replaces (-P); on any failure no grant is sent.
+	env, capEnt, err := c.peer.handshakeGrantFor(sh.PeerID, sh.Identity.ContentHash, grants, lifetime, c.connState.ActiveHashFormat)
 	if err != nil {
-		c.debugf("session: no grant for %s: %v", sh.PeerID, err)
-		return nil, nil
-	}
-	capEnt, ok := reciprocalCapEntity(env)
-	if !ok {
-		return nil, nil
-	}
-	// Core -K K3: recorded before it leaves, or no grant is sent.
-	if err := c.peer.recordIssuance(capEnt); err != nil {
 		c.debugf("session: no grant for %s: %v", sh.PeerID, err)
 		return nil, nil
 	}

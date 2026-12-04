@@ -87,6 +87,19 @@ type RootTracker struct {
 	// the cached root at system/tree/root/{prefix} may lag the live index, so
 	// CurrentRoot computes the authoritative root directly. See CurrentRoot.
 	pending map[string]int
+
+	// written is the root this tracker last wrote for each prefix — the only
+	// value it builds on, reports, or lets a publisher sign. The binding at
+	// system/tree/root/{prefix} is a tree path like any other: a principal
+	// holding put over it can bind a node of its own choosing there, and until
+	// 2026-11-24 the tracker took that node as the base of its next
+	// incremental root and the publisher signed it, so whatever hashes the
+	// node named entered the signed root and the served closure (arch -24-a
+	// §2.4, the reverse write's shape). Keyed by the root's storage path, not
+	// the prefix as written: a peer-relative and an absolute spelling of one
+	// prefix share a path (RootStoragePath), and either one's write is this
+	// tracker's. Guarded by mu.
+	written map[string]hash.Hash
 }
 
 // NewRootTracker creates a tracker that will read/write through the given
@@ -100,6 +113,7 @@ func NewRootTracker(cs store.ContentStore, localPeerID string, debugLog *log.Log
 		tracked:     make(map[string]bool),
 		prefixLocks: make(map[string]*sync.Mutex),
 		pending:     make(map[string]int),
+		written:     make(map[string]hash.Hash),
 	}
 }
 
@@ -177,6 +191,20 @@ func (t *RootTracker) Load() {
 // tracking never intentionally halts the cascade.
 func (t *RootTracker) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult {
 	if t.isSelfPath(evt.Path) {
+		// A binding at a tracked root path that this tracker did not write is
+		// repaired at once: the root is rebuilt from the live tree and written
+		// over it, so the foreign node is never read as the tracked root.
+		//
+		// Off this goroutine: the event may fire inside a write that holds a
+		// prefix lock, and a rebuild here would wait on it.
+		if prefix, ok := t.foreignRootWrite(evt); ok {
+			t.debugf("tracked root %s: a binding this tracker did not write (%s) is replaced by a rebuild", prefix, evt.Hash)
+			var depth uint64
+			if evt.Context != nil && evt.Context.CascadeDepth != nil {
+				depth = *evt.Context.CascadeDepth
+			}
+			go t.rebuildWithDepth(prefix, depth)
+		}
 		return nil
 	}
 
@@ -359,11 +387,15 @@ func (t *RootTracker) applyEventBody(prefix string, evt store.TreeChangeEvent, p
 
 	rootPath := RootStoragePath(prefix, pid)
 	currentRoot, hasRoot := li.Get(rootPath)
+	t.mu.RLock()
+	own, hasOwn := t.written[rootPath]
+	t.mu.RUnlock()
 
-	if !hasRoot {
-		// First event for this prefix — no root to update incrementally.
-		// Fall through to a full build so the root gets established;
-		// subsequent events go through the fast path.
+	if !hasRoot || !hasOwn || currentRoot != own {
+		// No root yet, or none this tracker wrote, or a binding it did not
+		// write: nothing to update incrementally. A full build from the live
+		// tree establishes the root, and replaces a foreign one rather than
+		// building on it.
 		t.rebuildLocked(prefix, parentDepth, li, ctx)
 		return
 	}
@@ -425,6 +457,13 @@ func (t *RootTracker) rebuildLocked(prefix string, parentDepth uint64, li store.
 // writeRoot persists the new tracked root with the appropriate mutation
 // context (cascade-depth incremented from parentDepth).
 func (t *RootTracker) writeRoot(li store.LocationIndex, ctx *store.MutationContext, rootPath string, root hash.Hash, parentDepth uint64, prefix string) {
+	// Recorded before the write, because the write's sync hooks (the
+	// publisher, this tracker's own self-path guard) fire inside it and ask
+	// whether the tracker wrote this root.
+	t.mu.Lock()
+	prev, hadPrev := t.written[rootPath]
+	t.written[rootPath] = root
+	t.mu.Unlock()
 	var setErr error
 	if cw, ok := li.(store.ContextualWriter); ok && ctx != nil {
 		nestedDepth := parentDepth + 1
@@ -440,6 +479,13 @@ func (t *RootTracker) writeRoot(li store.LocationIndex, ctx *store.MutationConte
 		// the operator sees that tracked-root state is now inconsistent
 		// with the live tree.
 		t.debugf("tracked root %s write failed: %v", prefix, setErr)
+		t.mu.Lock()
+		if hadPrev {
+			t.written[rootPath] = prev
+		} else {
+			delete(t.written, rootPath)
+		}
+		t.mu.Unlock()
 		return
 	}
 	t.debugf("tracked root %s = %s", prefix, root.String())
@@ -479,20 +525,63 @@ func (t *RootTracker) clear(prefix string) {
 	if li == nil {
 		return
 	}
+	t.mu.Lock()
+	delete(t.written, RootStoragePath(prefix, pid))
+	t.mu.Unlock()
 	li.Remove(RootStoragePath(prefix, pid))
 }
 
 // Root returns the current tracked trie root for a prefix, if enabled and
 // built. Consumers (e.g., the snapshot op) use this for O(1) lookup.
+//
+// It is the root this tracker wrote, and only while that is still what the
+// root path binds: a binding the tracker did not write is never reported as
+// the tracked root (see written).
 func (t *RootTracker) Root(prefix string) (hash.Hash, bool) {
 	t.mu.RLock()
 	li, pid := t.li, t.localPeerID
 	enabled := t.tracked[prefix]
+	own, hasOwn := t.written[RootStoragePath(prefix, pid)]
 	t.mu.RUnlock()
-	if li == nil || !enabled {
+	if li == nil || !enabled || !hasOwn {
 		return hash.Hash{}, false
 	}
-	return li.Get(RootStoragePath(prefix, pid))
+	bound, ok := li.Get(RootStoragePath(prefix, pid))
+	if !ok || bound != own {
+		return hash.Hash{}, false
+	}
+	return own, true
+}
+
+// Wrote reports whether root is the root this tracker last wrote for prefix:
+// what a consumer that signs or serves a tracked root asks of the value a
+// tree-change event carries, since anyone holding put over the root path can
+// bind one there.
+func (t *RootTracker) Wrote(prefix string, root hash.Hash) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	own, ok := t.written[RootStoragePath(prefix, t.localPeerID)]
+	return ok && !root.IsZero() && own == root
+}
+
+// foreignRootWrite is the tracked prefix whose root path evt binds, when the
+// value is not one this tracker wrote.
+func (t *RootTracker) foreignRootWrite(evt store.TreeChangeEvent) (string, bool) {
+	if evt.ChangeType == store.ChangeDeleted {
+		return "", false
+	}
+	_, bare := store.SplitNamespace(evt.Path)
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if own, ok := t.written[bare]; ok && own == evt.Hash {
+		return "", false
+	}
+	for prefix, enabled := range t.tracked {
+		if enabled && RootStoragePath(prefix, t.localPeerID) == bare {
+			return prefix, true
+		}
+	}
+	return "", false
 }
 
 // CurrentRoot returns the tracked root for prefix, guaranteed to reflect every

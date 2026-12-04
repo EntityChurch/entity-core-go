@@ -492,3 +492,15 @@ written) and `TestEveryLocalChainCheckReadsTheIssuanceRecord`.
 - **Gate:** `TestReverseWrite_ABlobTheWriterCannotReadLeavesTheDiskUnchanged` (`ext/localfiles`), through core's
   `TreeSet`. Other event consumers that read entities a write names (history, subscription, publishers) have **not**
   been swept for this shape.
+
+## A delegated link names its patterns in its own granter's frame, so "rooted here" does not mean "covers here" (2026-11-24) — CANDIDATE
+
+The subscribe-time check proved a deliver token was rooted at this peer, and read the leaf's coverage as the uri was
+spelled. This peer grants S `receive` on `/S/system/inbox/*`. S delegates back a leaf naming the bare
+`system/inbox/*`. In S's frame (§5.5a) those are the same paths, so the leaf attenuates. `deliver_to` then names this
+peer's `system/inbox/y`, the spelling matches, and the delivery lands in an inbox this peer never authorized S to reach.
+**Coverage is decided where the frame is this peer's: the root this peer issued must cover the canonical target**
+(`localRootCovers`, `ext/subscription/handler.go`). Read every spelling of the path at once, so an exclude written in
+another spelling is not missed. Gate: `TestDeliverTokenProvenance_ALeafInItsGrantersFrameCannotReachAnInboxTheRootDoesNotCover`.
+**It was found by writing down the claim "a frame mismatch only narrows" for another seat, and then trying to prove
+it.** Write out a residual's reasoning before you send it.

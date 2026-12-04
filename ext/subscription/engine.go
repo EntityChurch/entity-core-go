@@ -60,7 +60,10 @@ type activeSubscription struct {
 type Engine struct {
 	mu            sync.RWMutex
 	subscriptions map[string]*activeSubscription // id -> state
-	pathIndex     map[string][]string            // qualified pattern -> []subscription_id
+	// localPeer is this peer's id, recorded by Load and by HandleSubscribe:
+	// what localDelivery compares a delivery uri's peer against. Guarded by mu.
+	localPeer crypto.PeerID
+	pathIndex map[string][]string // qualified pattern -> []subscription_id
 
 	store         store.ContentStore
 	locationIndex store.LocationIndex
@@ -111,6 +114,13 @@ type Engine struct {
 	// SetDeliveryWorkers; default 0 → resolved at StartDelivery to
 	// min(runtime.NumCPU(), maxDeliveryShards).
 	deliveryWorkers int
+
+	// deliveryWG counts the shard goroutines StartDelivery spawned, and
+	// stopDelivery cancels the context they run under. Stop uses both: a
+	// cancel alone is a request, and a shard mid-iteration keeps reading and
+	// binding into the store until it next reaches its select. Guarded by mu.
+	deliveryWG   sync.WaitGroup
+	stopDelivery context.CancelFunc
 
 	// droppedDeliveries counts notifications dropped when a shard queue was
 	// full. Exposed via DroppedDeliveries() for monitoring. Operators should
@@ -275,6 +285,7 @@ func (e *Engine) Load(localPeerID crypto.PeerID) {
 		e.logf("not loading subscriptions: no local peer id to re-decide their disclosure under")
 		return
 	}
+	e.noteLocalPeer(localPeerID)
 	// Only what is bound at system/subscription/{subscription_id} is armed
 	// (SUBSCRIPTION §1.1, §2.1, §5.6). A subscription-typed entity bound
 	// anywhere else was written by whoever could write that path, never went
@@ -472,11 +483,58 @@ func (e *Engine) peerOwnSubscriber(id string) (hash.Hash, bool) {
 // liveAtDelivery is subscriberLive for a recorded subscription. The peer's
 // own carries no capability: its authority is the peer's, for this process
 // (A-67 Amendment 3 §15.6), and nothing about it can lapse.
+//
+// A delivery into a local inbox is also judged on the deliver token's own
+// lifetime: its chain unexpired and unrevoked, its root recorded here. This
+// peer is that inbox's peer, and a local delivery is dispatched under the
+// subscription handler's own grant, so nothing else would see a link revoked
+// or lapsed after subscribe (deliver-token DRAFT 2 §2.4 has the arrival
+// check it; that half is held for the next check set). A remote inbox's peer
+// judges its own token on arrival.
 func (e *Engine) liveAtDelivery(sub types.SubscriptionData, peerOwn bool) error {
 	if peerOwn {
 		return nil
 	}
-	return e.subscriberLive(sub)
+	if err := e.subscriberLive(sub); err != nil {
+		return err
+	}
+	if e.localDelivery(sub.DeliverURI) {
+		if sub.DeliverToken.IsZero() {
+			return fmt.Errorf("%w: no deliver token stored", ecerrors.ErrCapabilityDenied)
+		}
+		if err := e.storedCapabilityLive(sub.DeliverToken); err != nil {
+			return fmt.Errorf("deliver token: %w", err)
+		}
+	}
+	return nil
+}
+
+// localDelivery reports whether uri names an inbox on this peer. A bare path
+// is this peer's by construction. An absolute one is compared with this
+// peer's id, and with none recorded it is local too: the check it gates then
+// runs, and fails closed on a token this peer did not root, rather than a
+// missing id reading as "remote, not ours to judge".
+func (e *Engine) localDelivery(uri string) bool {
+	peer, absolute := capability.ExtractPeerStrict(uri)
+	if !absolute {
+		return true
+	}
+	e.mu.RLock()
+	local := e.localPeer
+	e.mu.RUnlock()
+	return local == "" || peer == local
+}
+
+// noteLocalPeer records this peer's id, the first time one is known.
+func (e *Engine) noteLocalPeer(id crypto.PeerID) {
+	if id == "" {
+		return
+	}
+	e.mu.Lock()
+	if e.localPeer == "" {
+		e.localPeer = id
+	}
+	e.mu.Unlock()
 }
 
 // Remove removes a subscription from the engine's index.
@@ -716,13 +774,57 @@ func (e *Engine) shardFor(subscriptionID string) int {
 // the EXTENSION-SUBSCRIPTION v3.15 §5.2 within-subscription ordering MUST.
 // Across shards, deliveries proceed concurrently (§5.2 cross-subscription
 // MAY parallelize; §11.2 SHOULD).
+//
+// The shards run until ctx is cancelled or Stop is called. Cancelling ctx
+// does not wait for them; a host that is about to close the store the engine
+// writes into calls Stop, which does.
 func (e *Engine) StartDelivery(ctx context.Context) {
 	workers := e.resolveDeliveryWorkers()
 	perShard := e.resolveShardCapacity(workers)
+	ctx, cancel := context.WithCancel(ctx)
+	e.mu.Lock()
+	if prev := e.stopDelivery; prev != nil {
+		e.stopDelivery = func() { prev(); cancel() }
+	} else {
+		e.stopDelivery = cancel
+	}
+	e.mu.Unlock()
 	e.deliveryShards = make([]chan pendingDelivery, workers)
+	e.deliveryWG.Add(workers)
 	for i := range e.deliveryShards {
 		e.deliveryShards[i] = make(chan pendingDelivery, perShard)
-		go e.deliveryLoop(ctx, e.deliveryShards[i])
+		go func(shard chan pendingDelivery) {
+			defer e.deliveryWG.Done()
+			e.deliveryLoop(ctx, shard)
+		}(e.deliveryShards[i])
+	}
+}
+
+// Stop ends the delivery shards and returns once every one of them has
+// returned, so that nothing in the engine reads or binds into the store after
+// it: the liveness read, the Deliver call and the §4.7 lost-marker bind all
+// run inside a shard. A delivery in flight is handed a cancelled context and
+// is waited for; notifications still queued are not delivered.
+//
+// If ctx ends first, Stop returns ctx.Err() and the shards are still
+// stopping. Stop is safe to call more than once, and before StartDelivery.
+func (e *Engine) Stop(ctx context.Context) error {
+	e.mu.Lock()
+	cancel := e.stopDelivery
+	e.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	done := make(chan struct{})
+	go func() {
+		e.deliveryWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -897,11 +999,18 @@ func (e *Engine) subscriberLive(sub types.SubscriptionData) error {
 	if sub.SubscriberCapability.IsZero() {
 		return fmt.Errorf("%w: no subscriber capability stored", ecerrors.ErrCapabilityDenied)
 	}
+	return e.storedCapabilityLive(sub.SubscriberCapability)
+}
+
+// storedCapabilityLive is subscriberLive's predicate over any capability the
+// subscription stored with its chain: held, every link in its interval, not
+// revoked, its root's issuance record held.
+func (e *Engine) storedCapabilityLive(capHash hash.Hash) error {
 	cs, li := e.store, e.locationIndex
 	if cs == nil || li == nil {
 		return ecerrors.Storage("subscriber liveness", fmt.Errorf("no store or tree to read it from"))
 	}
-	capEnt, ok, err := store.GetEntityChecked(cs, sub.SubscriberCapability)
+	capEnt, ok, err := store.GetEntityChecked(cs, capHash)
 	if err != nil {
 		return ecerrors.Storage("subscriber capability read", err)
 	}

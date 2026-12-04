@@ -17,7 +17,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
-	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -37,7 +36,7 @@ func holeMSubscribe(t *testing.T, target string, getExclude func(local crypto.Pe
 	}
 	excl := getExclude(kp.PeerID())
 	deliverURI := "system/inbox/hole-m"
-	token := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
+	token, chain := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
 	if _, err := cs.Put(token); err != nil {
 		t.Fatal(err)
 	}
@@ -77,14 +76,15 @@ func holeMSubscribe(t *testing.T, target string, getExclude func(local crypto.Pe
 	}
 
 	hctx := &handler.HandlerContext{
-		AuthorHash:       identity.ContentHash,
-		LocalPeerID:      kp.PeerID(),
-		Store:            cs,
-		LocationIndex:    engine.locationIndex,
-		Resource:         &types.ResourceTarget{Targets: []string{target}},
-		Included:         map[hash.Hash]entity.Entity{token.ContentHash: token, identity.ContentHash: identity},
-		CallerCapability: callerCap,
-		ServeBound:       NewHandler(engine).Manifest().MaxScope,
+		AuthorHash:        identity.ContentHash,
+		LocalPeerID:       kp.PeerID(),
+		LocalIdentityHash: identity.ContentHash,
+		Store:             cs,
+		LocationIndex:     engine.locationIndex,
+		Resource:          &types.ResourceTarget{Targets: []string{target}},
+		Included:          chain,
+		CallerCapability:  callerCap,
+		ServeBound:        NewHandler(engine).Manifest().MaxScope,
 	}
 	resp, err := engine.HandleSubscribe(context.Background(), &handler.Request{
 		Path: "system/subscription", Operation: "subscribe", Params: params, Context: hctx,
@@ -218,35 +218,5 @@ func TestHoleM_G3_SubscriptionMatcherReadsThePeerWildcard(t *testing.T) {
 	}
 	if !matchPattern("/*/data/*", "/"+P+"/data/x") {
 		t.Error("G-3: subscription pattern /*/data/* does not match /{P}/data/x (no peer-wildcard arm)")
-	}
-}
-
-// TestHoleM_DeliveryTokenScopeReadsThePeerWildcard probes the other matcher in
-// this extension, scopeIncludes (handler.go), used by
-// validateDeliveryTokenScope at subscribe.
-//
-// The hole (over-refusal, fail-closed): a delivery token granting receive on
-// "/*/system/inbox/*" — every peer's inbox — does not cover the deliver_to
-// URI "/{P}/system/inbox/x", because scopeIncludes compares "/*/" as
-// characters. A legitimate subscription is refused 403
-// deliver_token_insufficient. It also never reads the scope's exclude (no
-// exclude can narrow what this pre-check admits); the delivery itself is
-// dispatched under the token and re-checked there, so that half is not a leak.
-//
-// Spec: core §5.4 matches_pattern (resources are path-scope, §5.2 "Scope
-// types").
-//
-// The fix must make true: the token covers the inbox URI. Mutation
-// (2026-11-20): a "/*/" arm in scopeIncludes delegating to
-// capability.MatchesPattern turns it GREEN; reverted. -M does not touch it.
-func TestHoleM_DeliveryTokenScopeReadsThePeerWildcard(t *testing.T) {
-	P := "2K7cag36k7QtEtCaD7Ra5haWoJgUrzbAwebxtU2P9CyWa2"
-	tok := types.CapabilityTokenData{Grants: []types.GrantEntry{{
-		Handlers:   types.CapabilityScope{Include: []string{"system/inbox/*"}},
-		Operations: types.CapabilityScope{Include: []string{"receive"}},
-		Resources:  types.CapabilityScope{Include: []string{"/*/system/inbox/*"}},
-	}}}
-	if !validateDeliveryTokenScope(tok, "/"+P+"/system/inbox/x", "receive") {
-		t.Error("a delivery token on /*/system/inbox/* does not cover /{P}/system/inbox/x (scopeIncludes has no peer-wildcard arm)")
 	}
 }

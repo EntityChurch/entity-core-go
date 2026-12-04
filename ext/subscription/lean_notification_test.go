@@ -57,7 +57,10 @@ func newLeanRig(t *testing.T) *leanRig {
 func (r *leanRig) subscribe(t *testing.T, pattern string, callerCap entity.Entity, includePayload bool) uint {
 	t.Helper()
 	const deliverURI = "system/inbox/n"
-	token := makeDeliveryToken(t, r.kp, r.identity, deliverURI, "receive")
+	// Held and recorded in the engine's own store, as a root this peer
+	// issued is: a local delivery is live only while its deliver token is.
+	token, included := MintDeliveryToken(t, r.engine.store, r.engine.locationIndex, r.kp, r.identity, r.identity, deliverURI, "receive")
+	included[callerCap.ContentHash] = callerCap
 	params, _ := types.SubscriptionRequestData{
 		DeliverTo:      types.DeliverySpec{URI: deliverURI, Operation: "receive"},
 		DeliverToken:   token.ContentHash,
@@ -65,10 +68,10 @@ func (r *leanRig) subscribe(t *testing.T, pattern string, callerCap entity.Entit
 	}.ToEntity()
 	r.engine.store.Put(r.identity)
 	hctx := &handler.HandlerContext{
-		AuthorHash: r.identity.ContentHash, LocalPeerID: r.kp.PeerID(),
+		AuthorHash: r.identity.ContentHash, LocalPeerID: r.kp.PeerID(), LocalIdentityHash: r.identity.ContentHash,
 		Store: r.engine.store, LocationIndex: r.engine.locationIndex,
 		Resource:         &types.ResourceTarget{Targets: []string{pattern}},
-		Included:         map[hash.Hash]entity.Entity{token.ContentHash: token, r.identity.ContentHash: r.identity, callerCap.ContentHash: callerCap},
+		Included:         included,
 		CallerCapability: callerCap,
 	}
 	resp, err := r.engine.HandleSubscribe(context.Background(), &handler.Request{

@@ -206,14 +206,22 @@ func (h *Handler) installReconnectContinuations(hctx *handler.HandlerContext, se
 
 	// Standing on-disconnect trigger (result_field null, remaining null).
 	//
-	// on_error routes a failed reconnect to the managed-namespace backoff
-	// path — the §11 resident the handler advances on its own schedule. A
+	// on_error names the managed-namespace backoff path — the §11 resident
+	// the handler advances on its own schedule (armBackoffRetry, below). A
 	// reconnect failing against an offline peer is the EXPECTED path through
-	// this graph, not an anomaly: routing it to the retry seam is the graph
-	// describing its own recovery. Without on_error the failure fell through
+	// this graph, not an anomaly. Without on_error the failure fell through
 	// to a §3.10 lost marker per attempt, which recorded the lifecycle
 	// working as if it were breaking, and is what produced the notif-sub-*
 	// marker family.
+	//
+	// What on_error does here, exactly: it is NOT dispatched on a failed
+	// reconnect. The reconnect's 502 is a delivered handler-level non-2xx,
+	// a completed dispatch under CONTINUATION v1.10, and ext/continuation
+	// routes on_error only on an incoming error status. The backoff is
+	// driven by the handler's own timer. What on_error does is take the
+	// step out of §3.4's no-on_error marker case ("a handled loop MUST NOT
+	// manufacture markers"). Whether on_error should also be dispatched on a
+	// forward non-2xx is routed to arch (workbench W-22b-1).
 	//
 	// The marker-proposal §5 blanket "MUST NOT route to system/inbox/*" does
 	// not bite: backoffPath is the managed namespace, not an inbox resident.

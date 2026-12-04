@@ -25,6 +25,16 @@ func registerTestSub(t *testing.T, e *Engine, d types.SubscriptionData) {
 	if d.SubscriberCapability.IsZero() {
 		d.SubscriberCapability = MintSubscriberCap(t, e.store, e.locationIndex, d.SubscriberIdentity, []string{"*"}, "get").ContentHash
 	}
+	// A local delivery is live only while its deliver token is (liveAtDelivery):
+	// a stored token named here is a root this peer issued, so it carries the
+	// issuance record the peer writes for one (core -K K3).
+	if tok, ok := e.store.Get(d.DeliverToken); ok && !d.DeliverToken.IsZero() {
+		if !capability.HoldsIssuanceRecord(e.locationIndex, tok.ContentHash) {
+			if err := capability.RecordIssuance(e.store, e.locationIndex.Set, tok); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	e.Register(d)
 }
 
@@ -88,6 +98,118 @@ func signHeld(t *testing.T, cs store.ContentStore, li store.LocationIndex, kp cr
 	if err := li.Set(types.InvariantSignaturePath(string(kp.PeerID()), c.ContentHash), sig.ContentHash); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// signFor is kp's signature over c, as the identity granterID (core §3.5).
+func signFor(t *testing.T, kp crypto.Keypair, granterID, c entity.Entity) entity.Entity {
+	t.Helper()
+	sig, err := types.SignatureData{
+		Target: c.ContentHash, Signer: granterID.ContentHash, Signature: kp.Sign(c.ContentHash.Bytes()),
+	}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sig
+}
+
+// MintDeliveryToken mints a deliver_token: a root by kp (whose identity is
+// granterID) granting grantee `receive` (deliverOp) on deliverURI on the
+// system/inbox handler (the handler an arrival there resolves to), signed by
+// kp. It is one kp's peer minted for grantee, which is what subscribe's
+// provenance check asks of a token whose inbox is on kp's peer
+// (deliver-token DRAFT 2 §2). With cs and li it is also held as
+// HoldDeliveryToken holds it.
+//
+// It returns the token and the included a subscribe carries it in: the
+// token, its signature, and the granter and grantee identities. Exported for
+// the external integration tests.
+func MintDeliveryToken(t *testing.T, cs store.ContentStore, li store.LocationIndex, kp crypto.Keypair, granterID, grantee entity.Entity, deliverURI, deliverOp string) (entity.Entity, map[hash.Hash]entity.Entity) {
+	t.Helper()
+	now := uint64(time.Now().UnixMilli())
+	expires := now + 3600000 // 1 hour
+	return HoldDeliveryToken(t, cs, li, kp, granterID, grantee, types.CapabilityTokenData{
+		Grants: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"system/inbox"}},
+			Resources:  types.CapabilityScope{Include: []string{deliverURI}},
+			Operations: types.CapabilityScope{Include: []string{deliverOp}},
+		}},
+		CreatedAt: now,
+		ExpiresAt: &expires,
+	})
+}
+
+// HoldDeliveryToken is MintDeliveryToken over grants and interval the caller
+// writes (d's granter and grantee are set here). With cs and li the root is
+// held as a peer holds one it issued — signature bound at its invariant
+// pointer, both identities stored, its issuance record bound (core -K K3) —
+// which is what this peer's dispatch chain checks on a local arrival
+// (deliver-token DRAFT 2 §2.4). Exported for the external tests.
+func HoldDeliveryToken(t *testing.T, cs store.ContentStore, li store.LocationIndex, kp crypto.Keypair, granterID, grantee entity.Entity, d types.CapabilityTokenData) (entity.Entity, map[hash.Hash]entity.Entity) {
+	t.Helper()
+	d.Granter = types.SingleSigGranter(granterID.ContentHash)
+	d.Grantee = grantee.ContentHash
+	tok, err := d.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := signFor(t, kp, granterID, tok)
+	if cs != nil && li != nil {
+		signHeld(t, cs, li, kp, granterID, tok)
+		if _, err := cs.Put(grantee); err != nil {
+			t.Fatal(err)
+		}
+		if err := capability.RecordIssuance(cs, li.Set, tok); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return tok, map[hash.Hash]entity.Entity{
+		tok.ContentHash: tok, sig.ContentHash: sig,
+		granterID.ContentHash: granterID, grantee.ContentHash: grantee,
+	}
+}
+
+// DelegateDeliveryToken re-attenuates parent, held by the identity
+// granterID (kp), to grantee: parent's grants and interval, signed by kp. With cs and li its signature is bound at its invariant pointer and both
+// identities are stored, as a peer holds a link it received (a delegated link
+// has no issuance record of its own: the root's is the one checked). It
+// returns the link and its signature. Exported for the external tests.
+func DelegateDeliveryToken(t *testing.T, cs store.ContentStore, li store.LocationIndex, kp crypto.Keypair, granterID, grantee, parent entity.Entity) (entity.Entity, entity.Entity) {
+	t.Helper()
+	pd, err := types.CapabilityTokenDataFromEntity(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentHash := parent.ContentHash
+	link, err := types.CapabilityTokenData{
+		Grants:    pd.Grants,
+		Granter:   types.SingleSigGranter(granterID.ContentHash),
+		Grantee:   grantee.ContentHash,
+		Parent:    &parentHash,
+		CreatedAt: pd.CreatedAt,
+		ExpiresAt: pd.ExpiresAt,
+	}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs != nil && li != nil {
+		signHeld(t, cs, li, kp, granterID, link)
+		if _, err := cs.Put(grantee); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return link, signFor(t, kp, granterID, link)
+}
+
+// remoteInboxToken is a subscriber on another peer naming its own inbox
+// there: deliverURI is entity://{subscriber peer}/system/inbox/{name}, and
+// the token is a root the subscriber (subKP, subID) minted for the local peer
+// (localID) over it — the self-delivery shape deliver-token DRAFT 2 §2
+// accepts. It returns the uri, the token, and the included it rides in.
+func remoteInboxToken(t *testing.T, subKP crypto.Keypair, subID, localID entity.Entity, name string) (string, entity.Entity, map[hash.Hash]entity.Entity) {
+	t.Helper()
+	deliverURI := entity.Scheme + string(subKP.PeerID()) + "/system/inbox/" + name
+	tok, included := MintDeliveryToken(t, nil, nil, subKP, subID, localID, deliverURI, "receive")
+	return deliverURI, tok, included
 }
 
 // setupSigningEngine is setupEngine with the local keypair, for tests that

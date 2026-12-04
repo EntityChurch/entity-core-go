@@ -738,6 +738,23 @@ func requireEmbeddedCapUnauthorized(resp types.ExecuteResponseData, what string)
 	return PassCheck(fmt.Sprintf("%s rejected with 403 embedded_cap_unauthorized", what))
 }
 
+// requireRefusal passes when resp is the refusal status/code, and fails on a
+// success, an unreadable code, or any other refusal: a 4xx for an unrelated
+// reason does not show the rule the row drives.
+func requireRefusal(resp types.ExecuteResponseData, status uint, code, what string) CheckOutcome {
+	if resp.Status >= 200 && resp.Status < 300 {
+		return FailCheck(fmt.Sprintf("%s should be refused %d %s; got success status=%d", what, status, code, resp.Status))
+	}
+	got, err := decodeResultErrorCode(resp)
+	if err != nil {
+		return FailCheck(fmt.Sprintf("%s refused with status=%d but error code unreadable: %v", what, resp.Status, err))
+	}
+	if got != code || resp.Status != status {
+		return FailCheck(fmt.Sprintf("%s refused %d %q; expected %d %s", what, resp.Status, got, status, code))
+	}
+	return PassCheck(fmt.Sprintf("%s refused %d %s", what, status, code))
+}
+
 // mustCreateEntity creates a test entity from the given type name and data, panicking on failure.
 func mustCreateEntity(typeName string, data interface{}) entity.Entity {
 	raw, err := ecf.Encode(data)

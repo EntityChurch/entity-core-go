@@ -1822,6 +1822,15 @@ func (c *PeerClient) CreateDeliveryToken(deliverURI, deliverOp string) (entity.E
 }
 
 // CreateDeliveryTokenWithTTL creates a delivery token with a specified TTL.
+//
+// The token's resource names the inbox in the target's frame: a bare
+// deliverURI is qualified to /{target}/... (targetFrame). This token's granter
+// is the validator, and core §5.5a canonicalizes a capability's patterns in
+// its granter's frame, so a bare system/inbox/x here names the VALIDATOR's
+// inbox, not the target's. Until deliver-token DRAFT 2 the token was never
+// presented for a same-peer delivery, so a row expecting delivery into the
+// target's inbox passed only through that shortcut (DRAFT 2 Amendment 1,
+// row 1); under DRAFT 2 the target's arrival check refuses it.
 func (c *PeerClient) CreateDeliveryTokenWithTTL(deliverURI, deliverOp string, ttl time.Duration) (entity.Entity, entity.Entity, error) {
 	now := uint64(time.Now().UnixMilli())
 	expiresMs := now + uint64(ttl.Milliseconds())
@@ -1831,7 +1840,7 @@ func (c *PeerClient) CreateDeliveryTokenWithTTL(deliverURI, deliverOp string, tt
 		Grants: []types.GrantEntry{
 			{
 				Handlers:   types.CapabilityScope{Include: []string{"system/inbox"}},
-				Resources:  types.CapabilityScope{Include: []string{deliverURI}},
+				Resources:  types.CapabilityScope{Include: []string{c.targetFrame(deliverURI)}},
 				Operations: types.CapabilityScope{Include: []string{deliverOp}},
 			},
 		},
@@ -1861,6 +1870,16 @@ func (c *PeerClient) CreateDeliveryTokenWithTTL(deliverURI, deliverOp string, tt
 	}
 
 	return tokenEntity, sigEntity, nil
+}
+
+// targetFrame qualifies a bare path to the connected peer's frame,
+// /{target}/path. An absolute path or an entity:// URI already names its
+// peer and is returned unchanged.
+func (c *PeerClient) targetFrame(path string) string {
+	if strings.HasPrefix(path, "/") || strings.HasPrefix(path, entity.Scheme) || c.remotePeerID == "" {
+		return path
+	}
+	return "/" + string(c.remotePeerID) + "/" + path
 }
 
 // DeliveryChain is a deliver_token rooted at the peer that owns the target

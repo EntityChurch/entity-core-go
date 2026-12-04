@@ -133,6 +133,13 @@ func BuildReentryGrantEnvelope(kp crypto.Keypair, granteeHash hash.Hash, grants 
 		return entity.Envelope{}, fmt.Errorf("reentry grant: build cap signature entity: %w", err)
 	}
 
+	return ReentryGrantEnvelopeFor(capEntity, sigEntity, localIdentity, activeFormat)
+}
+
+// ReentryGrantEnvelopeFor frames a grant this peer already minted and signed
+// — the token ReusableHandshakeToken hands back — as the reciprocal-grant
+// frame BuildReentryGrantEnvelope sends for a fresh one.
+func ReentryGrantEnvelopeFor(capEntity, sigEntity, localIdentity entity.Entity, activeFormat byte) (entity.Envelope, error) {
 	paramsRaw, err := ecf.Encode(capEntity)
 	if err != nil {
 		return entity.Envelope{}, fmt.Errorf("reentry grant: encode params: %w", err)

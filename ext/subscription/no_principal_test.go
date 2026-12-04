@@ -5,9 +5,7 @@ import (
 	"testing"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
-	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
-	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -25,7 +23,7 @@ import (
 func (r *leanRig) subscribeNoPrincipal(t *testing.T, pattern string, origin handler.DispatchOrigin) *handler.Response {
 	t.Helper()
 	const deliverURI = "system/inbox/n"
-	token := makeDeliveryToken(t, r.kp, r.identity, deliverURI, "receive")
+	token, included := makeDeliveryToken(t, r.kp, r.identity, deliverURI, "receive")
 	params, _ := types.SubscriptionRequestData{
 		DeliverTo:    types.DeliverySpec{URI: deliverURI, Operation: "receive"},
 		DeliverToken: token.ContentHash,
@@ -33,10 +31,10 @@ func (r *leanRig) subscribeNoPrincipal(t *testing.T, pattern string, origin hand
 	r.engine.store.Put(r.identity)
 	r.engine.store.Put(token)
 	hctx := &handler.HandlerContext{
-		AuthorHash: r.identity.ContentHash, LocalPeerID: r.kp.PeerID(),
+		AuthorHash: r.identity.ContentHash, LocalPeerID: r.kp.PeerID(), LocalIdentityHash: r.identity.ContentHash,
 		Store: r.engine.store, LocationIndex: r.engine.locationIndex,
 		Resource: &types.ResourceTarget{Targets: []string{pattern}},
-		Included: map[hash.Hash]entity.Entity{token.ContentHash: token, r.identity.ContentHash: r.identity},
+		Included: included,
 		Origin:   origin,
 	}
 	resp, err := r.engine.HandleSubscribe(context.Background(), &handler.Request{

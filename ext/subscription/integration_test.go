@@ -62,47 +62,14 @@ func TestSubscribeAndNotify(t *testing.T) {
 	cs := p.Store()
 	li := p.LocationIndex()
 
-	// Create a delivery token for notification delivery.
-	now := uint64(time.Now().UnixMilli())
-	expires := now + 3600000
+	// The delivery token: a root this peer issued itself for its own inbox,
+	// signed and held as the peer holds a root it issued (signature at its
+	// invariant pointer, issuance record), so subscribe's provenance check
+	// and the local dispatch chain on each arrival both accept it
+	// (deliver-token DRAFT 2 §2, §2.4).
 	inboxURI := "system/inbox/test-notifications"
-	capData := types.CapabilityTokenData{
-		Grants: []types.GrantEntry{
-			{
-				Handlers:   types.CapabilityScope{Include: []string{"system/inbox/*"}},
-				Resources:  types.CapabilityScope{Include: []string{inboxURI}},
-				Operations: types.CapabilityScope{Include: []string{"receive"}},
-			},
-		},
-		Granter:   types.SingleSigGranter(identity.ContentHash),
-		Grantee:   identity.ContentHash,
-		CreatedAt: now,
-		ExpiresAt: &expires,
-	}
-	capEntity, err := capData.ToEntity()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Store the delivery token — needed by the engine during delivery.
-	tokenHash, err := cs.Put(capEntity)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Also need the capability token signature for chain verification.
-	sig := kp.Sign(capEntity.ContentHash.Bytes())
-	sigData := types.SignatureData{
-		Target: capEntity.ContentHash,
-		Signer: identity.ContentHash,
-
-		Signature: sig,
-	}
-	sigEntity, err := sigData.ToEntity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cs.Put(sigEntity)
+	capEntity, included := subscription.MintDeliveryToken(t, cs, li, kp, identity, identity, inboxURI, "receive")
+	tokenHash := capEntity.ContentHash
 
 	// Subscribe to "local/data/*" via the engine directly.
 	subReqData := types.SubscriptionRequestData{
@@ -114,20 +81,15 @@ func TestSubscribeAndNotify(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	included := map[hash.Hash]entity.Entity{
-		capEntity.ContentHash: capEntity,
-		sigEntity.ContentHash: sigEntity,
-		identity.ContentHash:  identity,
-	}
-
 	hctx := &handler.HandlerContext{
-		AuthorHash:       identity.ContentHash,
-		LocalPeerID:      kp.PeerID(),
-		Store:            cs,
-		LocationIndex:    li,
-		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		CallerCapability: subscription.MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"local/data/*"}, "get"),
-		Included:         included,
+		AuthorHash:        identity.ContentHash,
+		LocalPeerID:       kp.PeerID(),
+		LocalIdentityHash: identity.ContentHash,
+		Store:             cs,
+		LocationIndex:     li,
+		Resource:          &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability:  subscription.MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"local/data/*"}, "get"),
+		Included:          included,
 	}
 
 	req := &handler.Request{
@@ -196,39 +158,14 @@ func TestSubscribeMaxEventsTermination(t *testing.T) {
 	cs := p.Store()
 	li := p.LocationIndex()
 
-	// Create delivery token.
-	now := uint64(time.Now().UnixMilli())
-	expires := now + 3600000
+	// The delivery token: a root this peer issued itself for its own inbox,
+	// signed and held as the peer holds a root it issued (signature at its
+	// invariant pointer, issuance record), so subscribe's provenance check
+	// and the local dispatch chain on each arrival both accept it
+	// (deliver-token DRAFT 2 §2, §2.4).
 	inboxURI := "system/inbox/max-events"
-	capData := types.CapabilityTokenData{
-		Grants: []types.GrantEntry{
-			{
-				Handlers:   types.CapabilityScope{Include: []string{"system/inbox/*"}},
-				Resources:  types.CapabilityScope{Include: []string{inboxURI}},
-				Operations: types.CapabilityScope{Include: []string{"receive"}},
-			},
-		},
-		Granter:   types.SingleSigGranter(identity.ContentHash),
-		Grantee:   identity.ContentHash,
-		CreatedAt: now,
-		ExpiresAt: &expires,
-	}
-	capEntity, err := capData.ToEntity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tokenHash, _ := cs.Put(capEntity)
-
-	// Sign the token.
-	sig := kp.Sign(capEntity.ContentHash.Bytes())
-	sigData := types.SignatureData{
-		Target: capEntity.ContentHash,
-		Signer: identity.ContentHash,
-
-		Signature: sig,
-	}
-	sigEntity, _ := sigData.ToEntity()
-	cs.Put(sigEntity)
+	capEntity, included := subscription.MintDeliveryToken(t, cs, li, kp, identity, identity, inboxURI, "receive")
+	tokenHash := capEntity.ContentHash
 
 	// Subscribe with max_events=2.
 	maxEvents := uint64(2)
@@ -239,20 +176,15 @@ func TestSubscribeMaxEventsTermination(t *testing.T) {
 	}
 	params, _ := subReqData.ToEntity()
 
-	included := map[hash.Hash]entity.Entity{
-		capEntity.ContentHash: capEntity,
-		sigEntity.ContentHash: sigEntity,
-		identity.ContentHash:  identity,
-	}
-
 	hctx := &handler.HandlerContext{
-		AuthorHash:       identity.ContentHash,
-		LocalPeerID:      kp.PeerID(),
-		Store:            cs,
-		LocationIndex:    li,
-		Resource:         &types.ResourceTarget{Targets: []string{"local/limited/*"}},
-		CallerCapability: subscription.MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"local/limited/*"}, "get"),
-		Included:         included,
+		AuthorHash:        identity.ContentHash,
+		LocalPeerID:       kp.PeerID(),
+		LocalIdentityHash: identity.ContentHash,
+		Store:             cs,
+		LocationIndex:     li,
+		Resource:          &types.ResourceTarget{Targets: []string{"local/limited/*"}},
+		CallerCapability:  subscription.MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"local/limited/*"}, "get"),
+		Included:          included,
 	}
 
 	req := &handler.Request{
@@ -303,35 +235,14 @@ func TestUnsubscribeStopsNotifications(t *testing.T) {
 	cs := p.Store()
 	li := p.LocationIndex()
 
-	// Create delivery token.
-	now := uint64(time.Now().UnixMilli())
-	expires := now + 3600000
+	// The delivery token: a root this peer issued itself for its own inbox,
+	// signed and held as the peer holds a root it issued (signature at its
+	// invariant pointer, issuance record), so subscribe's provenance check
+	// and the local dispatch chain on each arrival both accept it
+	// (deliver-token DRAFT 2 §2, §2.4).
 	inboxURI := "system/inbox/unsub-test"
-	capData := types.CapabilityTokenData{
-		Grants: []types.GrantEntry{
-			{
-				Handlers:   types.CapabilityScope{Include: []string{"system/inbox/*"}},
-				Resources:  types.CapabilityScope{Include: []string{inboxURI}},
-				Operations: types.CapabilityScope{Include: []string{"receive"}},
-			},
-		},
-		Granter:   types.SingleSigGranter(identity.ContentHash),
-		Grantee:   identity.ContentHash,
-		CreatedAt: now,
-		ExpiresAt: &expires,
-	}
-	capEntity, _ := capData.ToEntity()
-	tokenHash, _ := cs.Put(capEntity)
-
-	sig := kp.Sign(capEntity.ContentHash.Bytes())
-	sigData := types.SignatureData{
-		Target: capEntity.ContentHash,
-		Signer: identity.ContentHash,
-
-		Signature: sig,
-	}
-	sigEntity, _ := sigData.ToEntity()
-	cs.Put(sigEntity)
+	capEntity, included := subscription.MintDeliveryToken(t, cs, li, kp, identity, identity, inboxURI, "receive")
+	tokenHash := capEntity.ContentHash
 
 	// Subscribe.
 	subReqData := types.SubscriptionRequestData{
@@ -340,20 +251,15 @@ func TestUnsubscribeStopsNotifications(t *testing.T) {
 	}
 	params, _ := subReqData.ToEntity()
 
-	included := map[hash.Hash]entity.Entity{
-		capEntity.ContentHash: capEntity,
-		sigEntity.ContentHash: sigEntity,
-		identity.ContentHash:  identity,
-	}
-
 	hctx := &handler.HandlerContext{
-		AuthorHash:       identity.ContentHash,
-		LocalPeerID:      kp.PeerID(),
-		Store:            cs,
-		LocationIndex:    li,
-		Resource:         &types.ResourceTarget{Targets: []string{"local/unsub/*"}},
-		CallerCapability: subscription.MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"local/unsub/*"}, "get"),
-		Included:         included,
+		AuthorHash:        identity.ContentHash,
+		LocalPeerID:       kp.PeerID(),
+		LocalIdentityHash: identity.ContentHash,
+		Store:             cs,
+		LocationIndex:     li,
+		Resource:          &types.ResourceTarget{Targets: []string{"local/unsub/*"}},
+		CallerCapability:  subscription.MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"local/unsub/*"}, "get"),
+		Included:          included,
 	}
 
 	subReq := &handler.Request{
@@ -396,13 +302,14 @@ func TestUnsubscribeStopsNotifications(t *testing.T) {
 	cancelParams, _ := cancelData.ToEntity()
 
 	cancelHctx := &handler.HandlerContext{
-		AuthorHash:       identity.ContentHash,
-		LocalPeerID:      kp.PeerID(),
-		Store:            cs,
-		LocationIndex:    li,
-		Resource:         &types.ResourceTarget{Targets: []string{"local/unsub/*"}},
-		CallerCapability: subscription.MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"local/unsub/*"}, "get"),
-		Included:         make(map[hash.Hash]entity.Entity),
+		AuthorHash:        identity.ContentHash,
+		LocalPeerID:       kp.PeerID(),
+		LocalIdentityHash: identity.ContentHash,
+		Store:             cs,
+		LocationIndex:     li,
+		Resource:          &types.ResourceTarget{Targets: []string{"local/unsub/*"}},
+		CallerCapability:  subscription.MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"local/unsub/*"}, "get"),
+		Included:          make(map[hash.Hash]entity.Entity),
 	}
 
 	cancelReq := &handler.Request{
@@ -443,38 +350,14 @@ func TestSubscriptionNamespaceIsolation(t *testing.T) {
 	li := p.LocationIndex()
 	localPeerID := string(kp.PeerID())
 
-	// Create a delivery token for notification delivery.
-	now := uint64(time.Now().UnixMilli())
-	expires := now + 3600000
+	// The delivery token: a root this peer issued itself for its own inbox,
+	// signed and held as the peer holds a root it issued (signature at its
+	// invariant pointer, issuance record), so subscribe's provenance check
+	// and the local dispatch chain on each arrival both accept it
+	// (deliver-token DRAFT 2 §2, §2.4).
 	inboxURI := "system/inbox/ns-isolation"
-	capData := types.CapabilityTokenData{
-		Grants: []types.GrantEntry{
-			{
-				Handlers:   types.CapabilityScope{Include: []string{"system/inbox/*"}},
-				Resources:  types.CapabilityScope{Include: []string{inboxURI}},
-				Operations: types.CapabilityScope{Include: []string{"receive"}},
-			},
-		},
-		Granter:   types.SingleSigGranter(identity.ContentHash),
-		Grantee:   identity.ContentHash,
-		CreatedAt: now,
-		ExpiresAt: &expires,
-	}
-	capEntity, err := capData.ToEntity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tokenHash, _ := cs.Put(capEntity)
-
-	sig := kp.Sign(capEntity.ContentHash.Bytes())
-	sigData := types.SignatureData{
-		Target: capEntity.ContentHash,
-		Signer: identity.ContentHash,
-
-		Signature: sig,
-	}
-	sigEntity, _ := sigData.ToEntity()
-	cs.Put(sigEntity)
+	capEntity, included := subscription.MintDeliveryToken(t, cs, li, kp, identity, identity, inboxURI, "receive")
+	tokenHash := capEntity.ContentHash
 
 	// Subscribe to "data/*" (local namespace).
 	subReqData := types.SubscriptionRequestData{
@@ -483,20 +366,15 @@ func TestSubscriptionNamespaceIsolation(t *testing.T) {
 	}
 	params, _ := subReqData.ToEntity()
 
-	included := map[hash.Hash]entity.Entity{
-		capEntity.ContentHash: capEntity,
-		sigEntity.ContentHash: sigEntity,
-		identity.ContentHash:  identity,
-	}
-
 	hctx := &handler.HandlerContext{
-		AuthorHash:       identity.ContentHash,
-		LocalPeerID:      kp.PeerID(),
-		Store:            cs,
-		LocationIndex:    li,
-		Resource:         &types.ResourceTarget{Targets: []string{"data/*"}},
-		CallerCapability: subscription.MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"data/*"}, "get"),
-		Included:         included,
+		AuthorHash:        identity.ContentHash,
+		LocalPeerID:       kp.PeerID(),
+		LocalIdentityHash: identity.ContentHash,
+		Store:             cs,
+		LocationIndex:     li,
+		Resource:          &types.ResourceTarget{Targets: []string{"data/*"}},
+		CallerCapability:  subscription.MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"data/*"}, "get"),
+		Included:          included,
 	}
 
 	req := &handler.Request{

@@ -268,6 +268,10 @@ func TestOnTreeChangeFiltersUnrelatedPaths(t *testing.T) {
 // RootHash assertion.
 func TestOnTreeChangeRecordsNewestInSlot(t *testing.T) {
 	p, kp := newTestPublisher(t)
+	// The tracker is not driven here: these roots are synthetic, so the
+	// publisher is told they are the tracker's (TestPublisherSignsOnlyARootTheTrackerWrote
+	// drives the real tracker).
+	p.trackerWrote = func(string, hash.Hash) bool { return true }
 	p.debounce = 0 // exercise the immediate (undebounced) path
 	rootPath := "/" + string(kp.PeerID()) + "/" + tree.RootStoragePath(PrefixForLocalPeer, string(kp.PeerID()))
 
@@ -310,6 +314,10 @@ func TestOnTreeChangeRecordsNewestInSlot(t *testing.T) {
 
 func TestOnTreeChangeTriggersPublish(t *testing.T) {
 	p, kp := newTestPublisher(t)
+	// The tracker is not driven here: these roots are synthetic, so the
+	// publisher is told they are the tracker's (TestPublisherSignsOnlyARootTheTrackerWrote
+	// drives the real tracker).
+	p.trackerWrote = func(string, hash.Hash) bool { return true }
 	root := fakeRoot(0xCC)
 
 	// Synthesize what RootTracker would emit: a binding at the cleaned

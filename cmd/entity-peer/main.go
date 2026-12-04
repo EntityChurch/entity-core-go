@@ -513,6 +513,15 @@ func main() {
 		peer.WithHandler("system/type", typeext.NewHandler()),
 		peer.WithHandler("system/type/constraint", constrainth.NewHandler()),
 		peer.WithCloseFunc(cancelEngine),
+		// Wait for the subscription delivery shards before the store closes
+		// under them (W-23b-1): the cancel above only asks them to stop.
+		peer.WithCloseFunc(func() {
+			stopCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			if err := engine.Stop(stopCtx); err != nil {
+				log.Printf("subscription delivery did not stop within 5s: %v", err)
+			}
+		}),
 	)
 
 	// Publisher hook fires AFTER rootTracker (RT writes the new trie root,

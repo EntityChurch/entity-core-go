@@ -7,6 +7,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -16,16 +17,13 @@ import (
 // MakeDeliveryFunc creates a DeliverFunc that dispatches notification
 // deliveries through the given dispatcher using the peer's handler grants.
 //
-// For local delivery (same-peer), the server presents the SUBSCRIPTION
-// handler's own grant — the handler that is delivering — not the subscriber's
-// delivery token. The subscriber's delivery token authorizes cross-peer delivery
-// (verified on the subscriber's side where granter == local_peer). For local
-// dispatch, the server is calling its own handler and needs a capability whose
-// root granter is itself. Until core post-0.8.3.25 rev 14 this presented the
-// INBOX handler's grant, which only authorized the delivery because every
-// built-in held the /*/* default self-grant; rev 14 deletes it, and the
-// subscription handler's manifest now declares exactly this reach
-// (`receive`). Still owed (above): deliver under the A-rooted deliver_token.
+// Every delivery, local or remote, is authorized by the subscription's
+// deliver_token, which the inbox's peer checks on arrival (deliver-token
+// proposal DRAFT 2 §2.4). For a local inbox that peer is this one, through
+// its own dispatch chain; the SUBSCRIPTION handler's own grant confines what
+// the engine may send (§6.8) and never authorizes the arrival. Until DRAFT 2
+// a local delivery was authorized by that grant, and the deliver token was
+// never presented.
 func MakeDeliveryFunc(
 	kp crypto.Keypair,
 	identity entity.Entity,
@@ -80,11 +78,20 @@ func MakeDeliveryFunc(
 			}
 		}
 
+		// The EXECUTE is authored under the deliver token: a local delivery
+		// presents it to this peer's own dispatch chain, which checks it as
+		// it checks any arrival (deliver-token DRAFT 2 §2.4), and a remote
+		// one is sent under it (below). The handler grant is the ceiling on
+		// what may be sent, never the authority an arrival is judged by.
+		authority := capEntity
+		if req.DeliverToken.Type != "" {
+			authority = req.DeliverToken
+		}
 		resource := req.Resource
 		env, err := protocol.CreateAuthenticatedExecute(
 			kp,
 			identity,
-			capEntity,
+			authority,
 			req.RequestID,
 			req.DeliverURI,
 			"receive",
@@ -96,8 +103,12 @@ func MakeDeliveryFunc(
 			return fmt.Errorf("create notification execute: %w", err)
 		}
 
-		// Include the handler grant signature (granter = local peer, passes VerifyChain).
-		env.Include(capSigEntity)
+		// The handler grant and its signature ride along only for an envelope
+		// authored under it, which DispatchLocalEnvelopePresenting refuses;
+		// a deliver token's chain is bundled by the dispatcher.
+		if authority.ContentHash == capEntity.ContentHash {
+			env.Include(capSigEntity)
+		}
 
 		// EXTENSION-SUBSCRIPTION v3.14 §4.2: when the subscription opted into
 		// include_payload, the engine attached the changed entity in req.Included.
@@ -117,8 +128,29 @@ func MakeDeliveryFunc(
 		// presented it. A token that is not rooted at the target, or does not
 		// name this peer, now delivers nothing. A local deliver_to dispatches
 		// as before.
-		_, err = dispatcher.DispatchLocalEnvelopePresenting(ctx, env, req.DeliverToken, capEntity)
-		return err
+		resp, err := dispatcher.DispatchLocalEnvelopePresenting(ctx, env, req.DeliverToken, capEntity)
+		if err != nil {
+			return err
+		}
+		// A local arrival this peer's dispatch chain refused is a delivery
+		// that did not happen, and the engine binds its §4.7 lost marker
+		// only on an error (deliver-token DRAFT 2 §4: refused on local
+		// arrival, and a lost marker). A remote inbox's refusal is that
+		// peer's to report (§2.3), as before.
+		if capability.ExtractPeer(req.DeliverURI, kp.PeerID()) != kp.PeerID() {
+			return nil
+		}
+		if rd, derr := types.ExecuteResponseDataFromEntity(resp.Root); derr == nil && rd.Status >= 300 {
+			code := ""
+			var re entity.Entity
+			if ecf.Decode(rd.Result, &re) == nil {
+				if ed, eerr := types.ErrorDataFromEntity(re); eerr == nil {
+					code = ed.Code
+				}
+			}
+			return fmt.Errorf("local delivery to %s refused on arrival: %d %s", req.DeliverURI, rd.Status, code)
+		}
+		return nil
 	}
 }
 

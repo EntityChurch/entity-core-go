@@ -19,6 +19,9 @@ _Moved verbatim from `AGENTS.md` during the 2026-09 memory split; content unchan
 
 ---
 
+- **The gate builds the validator on EVERY pass (`go run ./cmd/validate-peer`), so editing `cmd/` while it runs makes one run measure two check sets (2026-11-24).** Added a row mid-run; later passes would have scored a different set than earlier ones, under one reported result. That run was stopped and discarded. **Enforcement: freeze the tree for the whole gate run** (docs under `docs/status/`, `docs/outbox/` are safe); a run whose `cmd/` changed underneath it is not a result.
+- **Re-expecting a row to an EARLIER check's refusal code silently removes the LATER check's wire coverage (candidate, 2026-11-24).** DRAFT 2 put provenance before SB1, so `sb1_subscribe_adversary_rejected` now answers provenance's code, and nothing on the wire drove SB1's own refusal any more. Fix: a row that reaches the later check past the earlier one (`dt2_sb1_…`: a provenance-valid token held by another principal), with a control that the same token is accepted from its holder. **Enforcement: when a reorder moves a row's expected code, ask which check the old code proved, and drive it past the new one.**
+
 ## Scheduling races are invisible on a multi-core box — run the suite starved
 
 - **Removing a behaviour ripples to every consumer that relied on it, and a fixture is a consumer (2026-10-25, C DRAFT 2; no new discipline).** This is the producer-sweep rule above, run in reverse. Deleting auto-binding was unit-green, and every new row passed against a live peer. The first gate run then failed four `behavioral_v33` TV-A4 rows. Their fixture put each attestation with its signature carried, then verified it later with nothing carried, so it was asserting the removed behaviour as setup. **Enforcement:** when you delete a behaviour, `git grep` the validator for fixtures that depend on it, here *"carry it, read it back later"*. Then run the gate unpiped. A single-category run does not reach a fixture in another category.
@@ -928,3 +931,38 @@ judged was not known to be right.
 was red on a site added earlier the same day. The hygiene gates read source files as data, and a cached result is a
 claim about an earlier tree. **A close-out that says "full suite green" ran `go test -count=1` over all three modules**,
 and says so.
+
+## A frozen row can encode the shortcut it was meant to test (2026-11-24)
+
+Building deliver-token DRAFT 2 in full (a local delivery presents its token) turned frozen `subscriptions` from
+36 · 0 · 0 · 0 to 10 F. **The rows were not checking the peer's delivery. They were green only because of the same-peer
+shortcut the fix closes.** The validator's leaf names the target's inbox by a bare path, and the validator is that
+leaf's granter. Core §5.5a reads a bare path in its granter's frame, so the leaf names the validator's own inbox, and it
+reached the target's inbox only because nothing presented it. Naming the inbox in the target's frame then failed 27
+rows at subscribe, on the string-compare coverage check the same proposal removes.
+
+- **When a fix for a hole moves a frozen row, find out what the row was exercising before calling it a regression.**
+  Read the peer log for the refusal, then repeat the row with the validator's input made spec-correct, as a reverted
+  experiment. If both fail, the row and the hole are one shape.
+- **This is the operator's and arch's call, not the seat's:** re-freeze the category, or ship the half the frozen set
+  allows. Build both, measure both, and keep the half that moves frozen rows on its own pushed branch
+  (`deliver-token-draft2-full`), so the choice costs nothing to make either way.
+
+## Undo a mutation from a copy, never from git (2026-11-24, twice in one session)
+
+- **`git checkout <file>` to undo a mutation reverts every uncommitted edit in the file, the fix included.** It was
+  recovered only because a backup copy had been taken first. A mutation goes: `cp f ~/.cache/scratch/f.bak`, mutate,
+  run, `cp` back, `cmp`.
+- **`git cherry-pick --no-commit` stages every file it touches.** A later `git add <paths>` that leaves one out still
+  commits the staged version of it. A commit went in with a file the tests had never seen; it was caught by `MM` in
+  `git status` and amended before the push. After `--no-commit`, check `git diff --cached` file by file against what you
+  tested.
+
+## A gate run is what finds a lock re-entered through two spellings (2026-11-24)
+
+The tracker's "root I wrote" record was keyed by prefix as written. `system/` (the publisher) and `/{peer}/system/` (a
+revision config) are one storage path, so each spelling's write read as foreign to the other. The repair then deadlocked
+inside the other spelling's prefix lock. Every unit row passed. **The full surface (pass 1) has both configs live at
+once, and showed it as one `i/o timeout`** at `auto_version.rev_reqexcl_prefix_frame`. Key state about a path by the
+canonical path, never by the spelling that produced it. A fix that adds work inside a sync hook runs it off the
+writer's goroutine, or proves no lock is held.

@@ -13,9 +13,10 @@ import (
 
 // DispatchLocalEnvelopePresenting is DispatchLocalEnvelope for a delivery a
 // handler makes under a credential it was given: a subscription's
-// deliver_token (EXTENSION-SUBSCRIPTION §1.2). A local target dispatches as
-// before. A remote one goes through the §6.8 / §5.2 outbound gate
-// (authorizeOutboundSubdispatch), with handlerGrant as the ceiling on what the
+// deliver_token (EXTENSION-SUBSCRIPTION §1.2). A local target is dispatched
+// presenting that credential, and this peer's dispatch chain checks it as it
+// checks any arrival (dispatchLocalPresenting). A remote one goes through the
+// §6.8 / §5.2 outbound gate (authorizeOutboundSubdispatch), with handlerGrant as the ceiling on what the
 // delivery may do and presented as the target-rooted credential that lets it
 // reach the target. It is then sent under presented, with presented's chain in
 // included, so the receiver authorizes it by the token its own inbox's owner
@@ -37,7 +38,7 @@ func (d *Dispatcher) DispatchLocalEnvelopePresenting(ctx context.Context, env en
 		return entity.Envelope{}, fmt.Errorf("presenting dispatch: %w", err)
 	}
 	if !isRemoteURI(execData.URI, d.LocalPeerID) {
-		return d.DispatchEnvelope(ctx, env, nil)
+		return d.dispatchLocalPresenting(ctx, env, execData, presented, handlerGrant)
 	}
 	if d.RemoteExecute == nil {
 		return entity.Envelope{}, fmt.Errorf("remote execute not available for URI %s", execData.URI)
@@ -84,4 +85,48 @@ func (d *Dispatcher) DispatchLocalEnvelopePresenting(ctx context.Context, env en
 		return entity.Envelope{}, fmt.Errorf("remote dispatch: %w", err)
 	}
 	return d.makeResponse(execData.RequestID, resp)
+}
+
+// dispatchLocalPresenting is a delivery into a local target under presented
+// (deliver-token proposal DRAFT 2 §2.4; SUBSCRIPTION §4.2 v3.23, INBOX §4.3
+// v5.16). The envelope must be authored under presented; presented's chain is
+// carried with it; and the local dispatch chain judges it as it judges any
+// arriving request: chain to a root this peer issued, scope against the
+// resolved handler, path and operation, validity, revocation and the issuance
+// record. handlerGrant confines what the deliverer may SEND (§6.8); it never
+// authorizes the arrival.
+//
+// Until DRAFT 2 a local delivery dispatched under the subscription handler's
+// own grant (handlers *, op receive, resources /*/*) and the deliver token was
+// never presented, so a remote subscriber could write into any local inbox,
+// and advance the continuation bound there, under a token it minted itself.
+func (d *Dispatcher) dispatchLocalPresenting(ctx context.Context, env entity.Envelope, execData types.ExecuteData, presented, handlerGrant entity.Entity) (entity.Envelope, error) {
+	if presented.Type == "" {
+		return entity.Envelope{}, fmt.Errorf("refusing local delivery to %s: no deliver_token to present (a deliverer's own grant never authorizes an arrival)", execData.URI)
+	}
+	if execData.Capability != presented.ContentHash {
+		return entity.Envelope{}, fmt.Errorf("refusing local delivery to %s: the envelope is not authored under the deliver_token it presents", execData.URI)
+	}
+	if handlerGrant.Type == "" {
+		return entity.Envelope{}, fmt.Errorf("refusing local delivery to %s: the delivering handler holds no grant to confine what it sends (§6.8)", execData.URI)
+	}
+	hg, err := types.CapabilityTokenDataFromEntity(handlerGrant)
+	if err != nil {
+		return entity.Envelope{}, fmt.Errorf("refusing local delivery to %s: decode handler grant: %w", execData.URI, err)
+	}
+	hgGranter, err := capability.ResolveGranterPeerID(hg.Granter, d.Store, d.LocalPeerID)
+	if err != nil {
+		return entity.Envelope{}, fmt.Errorf("refusing local delivery to %s: handler-grant granter unresolvable: %w", execData.URI, err)
+	}
+	if !capability.CheckPermissionRelaxPeers(execData, hg, entity.ExtractHandlerPath(execData.URI), d.LocalPeerID, hgGranter, false) {
+		return entity.Envelope{}, fmt.Errorf("refusing local delivery to %s: the delivering handler's grant does not cover %s there (§6.8)", execData.URI, execData.Operation)
+	}
+	chain, err := capability.CollectChainBundle(presented, d.Store, d.LocationIndex)
+	if err != nil {
+		return entity.Envelope{}, fmt.Errorf("refusing local delivery to %s: bundle the deliver_token's chain: %w", execData.URI, err)
+	}
+	for _, e := range chain {
+		env.Include(e)
+	}
+	return d.DispatchEnvelope(ctx, env, nil)
 }

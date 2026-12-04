@@ -37,9 +37,12 @@ func TestEveryRootMintSiteWritesItsIssuanceRecord(t *testing.T) {
 			}
 		}
 	}
-	// Fail closed on its own inputs: nine record sites in eight root mint sites when written.
-	if roots < 9 {
-		t.Fatalf("only %d record sites named (9 when written) — mintSites.recorded is not being read", roots)
+	// Fail closed on its own inputs: eight record sites in eight root mint
+	// sites. Nine until 2026-11-24, when the dialer's two reciprocal-grant
+	// sites (connection.go, session_conn.go) became one, handshakeGrantFor in
+	// reciprocal_grant.go, under core -P.
+	if roots < 8 {
+		t.Fatalf("only %d record sites named (8 when written) — mintSites.recorded is not being read", roots)
 	}
 	sort.Strings(bad)
 	if len(bad) > 0 {

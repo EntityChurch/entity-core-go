@@ -2,6 +2,7 @@ package validate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"time"
@@ -54,8 +55,12 @@ func xsubDeliver(ctx context.Context, a, b *PeerClient, tag string, mint func(de
 		return false, fmt.Errorf("mint the deliver_token: %w", err)
 	}
 	prefix := "system/validate/xsubp-" + suffix + "/"
-	subID, _, _, err := b.SubscribeChained(ctx, prefix+"*", deliverURI, "receive", dc, []string{"created"}, nil)
+	subID, env, _, err := b.SubscribeChained(ctx, prefix+"*", deliverURI, "receive", dc, []string{"created"}, nil)
 	if err != nil {
+		if rd, derr := types.ExecuteResponseDataFromEntity(env.Root); derr == nil && rd.Status >= 400 {
+			code, _ := decodeResultErrorCode(rd)
+			return false, subscribeRefused{status: rd.Status, code: code}
+		}
 		return false, fmt.Errorf("subscribe on B: %w", err)
 	}
 	defer func() { _, _, _ = b.Unsubscribe(ctx, subID) }()
@@ -77,6 +82,17 @@ func xsubDeliver(ctx context.Context, a, b *PeerClient, tag string, mint func(de
 	return false, nil
 }
 
+// subscribeRefused is xsubDeliver's error when B refused the subscribe
+// itself: no subscription, so nothing could be delivered.
+type subscribeRefused struct {
+	status uint
+	code   string
+}
+
+func (e subscribeRefused) Error() string {
+	return fmt.Sprintf("subscribe on B refused %d %q", e.status, e.code)
+}
+
 func ownerRooted(a, b *PeerClient) func(string) (DeliveryChain, error) {
 	return func(uri string) (DeliveryChain, error) {
 		return a.DeliveryTokenFor(b.RemotePeerIdentityHash(), uri, "receive", 5*time.Minute)
@@ -87,7 +103,7 @@ func runSubscriptionPresented(ctx context.Context, clients []*PeerClient) []Chec
 	r := NewCheckRunner(catSubPresented)
 	r.Declare(rowSubControl, "EXTENSION-SUBSCRIPTION §1.2 with ENTITY-CORE-PROTOCOL §5.2 — the control: a deliver_token rooted at A, the inbox owner, delegated to B, is presented by B and the notification reaches A's inbox. The rows below are judged against it")
 	r.Declare(rowSubRevoked, "EXTENSION-SUBSCRIPTION §1.2 with ENTITY-CORE-PROTOCOL §5.1, §5.2 — the same token, revoked at A after the subscription: A refuses the presented token, and no notification reaches A's inbox")
-	r.Declare(rowSubNotOwner, "EXTENSION-SUBSCRIPTION §1.2 with ENTITY-CORE-PROTOCOL §6.8 — a deliver_token rooted at B, the delivering peer, not at the inbox owner: no notification reaches A's inbox")
+	r.Declare(rowSubNotOwner, "EXTENSION-SUBSCRIPTION §1.2 with ENTITY-CORE-PROTOCOL §6.8, deliver-token DRAFT 2 §2 — a deliver_token rooted at B, the delivering peer, not at the inbox owner: B refuses it at subscribe, 403 deliver_token_insufficient, and no notification reaches A's inbox")
 	if len(clients) < 2 {
 		for _, n := range []string{rowSubControl, rowSubRevoked, rowSubNotOwner} {
 			r.Run(n, func() CheckOutcome { return FailCheck(fmt.Sprintf("needs two peers (got %d)", len(clients))) })
@@ -131,7 +147,23 @@ func runSubscriptionPresented(ctx context.Context, clients []*PeerClient) []Chec
 			tok, sig, err := b.CreateDeliveryToken(uri, "receive") // a child of B's own grant: rooted at B
 			return DeliveryChain{Token: tok, Sig: sig}, err
 		}, nil, 3*time.Second)
-		return notDelivered(ok, err, "a token rooted at B")
+		// Deliver-token DRAFT 2 §2: B's provenance check refuses, at
+		// subscribe, a token not rooted at the peer the delivery uri names.
+		// That refusal is this row's pass; any other refusal is not.
+		var refused subscribeRefused
+		if errors.As(err, &refused) {
+			if out, req := r.Require(rowSubControl); !req {
+				return out
+			}
+			if refused.status == 403 && refused.code == "deliver_token_insufficient" {
+				return PassCheck("refused at subscribe, 403 deliver_token_insufficient: a token rooted at B is not one A minted")
+			}
+			return FailCheck(refused.Error() + "; expected 403 deliver_token_insufficient (provenance)")
+		}
+		if out := notDelivered(ok, err, "a token rooted at B"); out.Severity() != Pass {
+			return out
+		}
+		return FailCheck("B accepted the subscribe under a token rooted at B: nothing was delivered, but DRAFT 2 §2 refuses it at subscribe, 403 deliver_token_insufficient")
 	})
 	return r.Results()
 }

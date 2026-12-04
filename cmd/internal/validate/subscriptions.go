@@ -123,7 +123,12 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 	// §5.5 does not require and arch corrected at `7a71dea`. The pseudocode at
 	// §3.1 step 2a ("appears as granter anywhere in the chain") was always
 	// right and is the operative citation.
-	r.Declare("sb1_subscribe_adversary_rejected", "EXTENSION-SUBSCRIPTION §3.1 step 2a + §1.1 + §11.1 (v3.18+)")
+	r.Declare("sb1_subscribe_adversary_rejected", "EXTENSION-SUBSCRIPTION §3.1 step 2a + §1.1 + §11.1 (v3.18+), deliver-token DRAFT 2 §2: a foreign identity's own root is refused by provenance first, 403 deliver_token_insufficient")
+	// deliver-token DRAFT 2 Amendment 1 (subscription_arrival.go).
+	r.Declare(rowDT2TargetFrame, "EXTENSION-SUBSCRIPTION §1.2, ENTITY-CORE-PROTOCOL §5.5a — deliver-token DRAFT 2, the first amendment, row 2: the control: a token rooted at the target, its resource naming the inbox in the target's frame (/{target}/system/inbox/…) and deliver_to the bare path, is accepted at subscribe and delivered. A subscribe-time check comparing resources as written refuses it")
+	r.Declare(rowDT2SubscriberOwn, "EXTENSION-SUBSCRIPTION §1.2 + §4.7, ENTITY-CORE-PROTOCOL §5.5a — deliver-token DRAFT 2, the first amendment, row 1: the subscriber's own leaf names the inbox peer-relative, which in its granter's frame is the subscriber's inbox: accepted at subscribe, refused on arrival at the target's same-named inbox, a lost marker bound")
+	r.Declare(rowDT2LeafFrame, "EXTENSION-SUBSCRIPTION §1.2 + §4.7, ENTITY-CORE-PROTOCOL §5.5a — deliver-token DRAFT 2, the first amendment, row 3: a root the target grants over /{subscriber}/system/inbox/*, a leaf naming bare system/inbox/* (the same set in the subscriber's frame), deliver_to the target's own inbox: accepted at subscribe, refused on arrival, a lost marker bound")
+	r.Declare(rowDT2SB1Reached, "EXTENSION-SUBSCRIPTION §3.1 step 2a + §1.1 — SB1 past provenance: a deliver_token the target minted for another principal (a leaf of its root to X, granted to the target) is refused when the validator, a granter nowhere in its chain, presents it: 403 embedded_cap_unauthorized. The control, X presenting the same token, is accepted; if it is not the row SKIPs")
 
 	// EXTENSION-SUBSCRIPTION v3.14 include_payload diagnostic checks.
 	// These pinpoint feature presence/absence as Rust + Python land
@@ -852,8 +857,11 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 	})
 
 	// SB1 §10: subscriber references a deliver_token whose authority chain
-	// doesn't include the subscriber → 403 embedded_cap_unauthorized. Closes
-	// the spam exploit (Finding 4 in our security review).
+	// doesn't include the subscriber. Closes the spam exploit (Finding 4 in
+	// our security review). The token is a foreign identity's own root, so
+	// it is not one the inbox's peer minted: deliver-token DRAFT 2 §2 runs
+	// provenance first, and the refusal is 403 deliver_token_insufficient.
+	// Until DRAFT 2 it was SB1's 403 embedded_cap_unauthorized.
 	r.Run("sb1_subscribe_adversary_rejected", func() CheckOutcome {
 		deliverURI := "system/inbox/validate-sb1-foreign-target"
 		defer cleanupPath(deliverURI, ctx, client)
@@ -885,7 +893,7 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 			return FailCheck("send subscribe: " + sendErr.Error())
 		}
 		respData, _ := types.ExecuteResponseDataFromEntity(env.Root)
-		return requireEmbeddedCapUnauthorized(respData, "subscribe with foreign deliver_token")
+		return requireRefusal(respData, 403, "deliver_token_insufficient", "subscribe with foreign deliver_token")
 	})
 
 	// --- EXTENSION-SUBSCRIPTION v3.14 diagnostic checks ---
@@ -1245,6 +1253,8 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		return PassCheck(fmt.Sprintf("events=[created] subscription received the create (%d `created` delivered) and was NOT delivered the update (0 `updated`) — §4 delivery filter honored across the §11 vocabulary", created))
 	})
+
+	runDT2Arrival(ctx, client, r)
 
 	return r.Results()
 }

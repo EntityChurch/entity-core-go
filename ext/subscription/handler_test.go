@@ -30,39 +30,21 @@ func setupTestEngine(t *testing.T) (*Engine, crypto.Keypair, entity.Entity) {
 	return engine, kp, identity
 }
 
-func makeDeliveryToken(t *testing.T, kp crypto.Keypair, identity entity.Entity, deliverURI, deliverOp string) entity.Entity {
+// makeDeliveryToken is the deliver_token for an inbox on the local peer kp:
+// a root kp grants itself, signed, so it is one the inbox's peer minted for
+// this peer (deliver-token DRAFT 2 §2). It returns the token and the included
+// a subscribe carries it in. A test whose handler context names kp as the
+// local peer (LocalPeerID, LocalIdentityHash) subscribes under it.
+func makeDeliveryToken(t *testing.T, kp crypto.Keypair, identity entity.Entity, deliverURI, deliverOp string) (entity.Entity, map[hash.Hash]entity.Entity) {
 	t.Helper()
-	now := uint64(time.Now().UnixMilli())
-	expires := now + 3600000 // 1 hour
-	capData := types.CapabilityTokenData{
-		Grants: []types.GrantEntry{
-			{
-				Handlers:   types.CapabilityScope{Include: []string{"system/inbox/*"}},
-				Resources:  types.CapabilityScope{Include: []string{deliverURI}},
-				Operations: types.CapabilityScope{Include: []string{deliverOp}},
-			},
-		},
-		Granter:   types.SingleSigGranter(identity.ContentHash),
-		Grantee:   identity.ContentHash,
-		CreatedAt: now,
-		ExpiresAt: &expires,
-	}
-	ent, err := capData.ToEntity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ent
+	return MintDeliveryToken(t, nil, nil, kp, identity, identity, deliverURI, deliverOp)
 }
 
 func TestSubscribeCreatesEntity(t *testing.T) {
 	engine, kp, identity := setupTestEngine(t)
 
 	deliverURI := "system/inbox/my-notifications"
-	token := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
-
-	included := map[hash.Hash]entity.Entity{
-		token.ContentHash: token,
-	}
+	token, included := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
 
 	subReqData := types.SubscriptionRequestData{
 		DeliverTo:    types.DeliverySpec{URI: deliverURI, Operation: "receive"},
@@ -76,12 +58,14 @@ func TestSubscribeCreatesEntity(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 	hctx := &handler.HandlerContext{
-		AuthorHash:       identity.ContentHash,
-		Store:            cs,
-		LocationIndex:    li,
-		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
-		Included:         included,
+		AuthorHash:        identity.ContentHash,
+		LocalPeerID:       kp.PeerID(),
+		LocalIdentityHash: identity.ContentHash,
+		Store:             cs,
+		LocationIndex:     li,
+		Resource:          &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability:  MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:          included,
 	}
 
 	req := &handler.Request{
@@ -120,8 +104,7 @@ func TestSubscribeIncludePayloadWithoutGetCapRejects(t *testing.T) {
 	engine, kp, identity := setupTestEngine(t)
 
 	deliverURI := "system/inbox/my-notifications"
-	token := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
-	included := map[hash.Hash]entity.Entity{token.ContentHash: token}
+	token, included := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
 
 	subReqData := types.SubscriptionRequestData{
 		DeliverTo:      types.DeliverySpec{URI: deliverURI, Operation: "receive"},
@@ -136,12 +119,13 @@ func TestSubscribeIncludePayloadWithoutGetCapRejects(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 	hctx := &handler.HandlerContext{
-		AuthorHash:    identity.ContentHash,
-		LocalPeerID:   kp.PeerID(),
-		Store:         cs,
-		LocationIndex: li,
-		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:      included,
+		AuthorHash:        identity.ContentHash,
+		LocalPeerID:       kp.PeerID(),
+		LocalIdentityHash: identity.ContentHash,
+		Store:             cs,
+		LocationIndex:     li,
+		Resource:          &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		Included:          included,
 		// No CallerCapability, as the peer's own act — should reject with
 		// 403 payload_unauthorized: include_payload's read fails closed
 		// with no capability to read under. (Not the peer's own act, it is
@@ -172,7 +156,7 @@ func TestSubscribeIncludePayloadWithGetCapSucceeds(t *testing.T) {
 	engine, kp, identity := setupTestEngine(t)
 
 	deliverURI := "system/inbox/my-notifications"
-	token := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
+	token, included := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
 
 	// Build a caller cap with tree:get on local/data/* — must use the
 	// engine's content store so granter resolution finds the identity.
@@ -194,11 +178,6 @@ func TestSubscribeIncludePayloadWithGetCapSucceeds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	included := map[hash.Hash]entity.Entity{
-		token.ContentHash:    token,
-		identity.ContentHash: identity,
-	}
-
 	subReqData := types.SubscriptionRequestData{
 		DeliverTo:      types.DeliverySpec{URI: deliverURI, Operation: "receive"},
 		DeliverToken:   token.ContentHash,
@@ -215,13 +194,14 @@ func TestSubscribeIncludePayloadWithGetCapSucceeds(t *testing.T) {
 		t.Fatal(err)
 	}
 	hctx := &handler.HandlerContext{
-		AuthorHash:       identity.ContentHash,
-		LocalPeerID:      kp.PeerID(),
-		Store:            cs,
-		LocationIndex:    li,
-		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:         included,
-		CallerCapability: callerCap,
+		AuthorHash:        identity.ContentHash,
+		LocalPeerID:       kp.PeerID(),
+		LocalIdentityHash: identity.ContentHash,
+		Store:             cs,
+		LocationIndex:     li,
+		Resource:          &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		Included:          included,
+		CallerCapability:  callerCap,
 	}
 	req := &handler.Request{
 		Path: "system/subscription", Operation: "subscribe",
@@ -286,16 +266,18 @@ func TestSubscribeMissingDeliverToken(t *testing.T) {
 	}
 }
 
-func TestSubscribeInsufficientTokenScope(t *testing.T) {
+// Subscribe judges no coverage (deliver-token DRAFT 2 §3.1's MUST NOT): a
+// token rooted here and granted to this peer passes provenance, and whether
+// it covers the delivery uri is the inbox peer's to judge on each arrival
+// (TestDeliverTokenProvenance_ATokenRootedHereForXNamingLocalYIsRefusedOnArrival).
+// Until DRAFT 2 this refused 403 at subscribe, comparing resources as written,
+// which also refused a token naming the inbox in its own peer's frame.
+func TestSubscribeDoesNotJudgeDeliverTokenCoverage(t *testing.T) {
 	engine, kp, identity := setupTestEngine(t)
 
-	// Create a token that only covers a different URI.
+	// A token that only covers a different URI.
 	deliverURI := "system/inbox/wrong-path"
-	token := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
-
-	included := map[hash.Hash]entity.Entity{
-		token.ContentHash: token,
-	}
+	token, included := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
 
 	subReqData := types.SubscriptionRequestData{
 		DeliverTo:    types.DeliverySpec{URI: "system/inbox/my-notifications", Operation: "receive"},
@@ -307,12 +289,14 @@ func TestSubscribeInsufficientTokenScope(t *testing.T) {
 	}
 
 	hctx := &handler.HandlerContext{
-		AuthorHash:       identity.ContentHash,
-		Store:            store.NewMemoryContentStore(),
-		LocationIndex:    store.NewMemoryLocationIndex(),
-		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
-		Included:         included,
+		AuthorHash:        identity.ContentHash,
+		LocalPeerID:       kp.PeerID(),
+		LocalIdentityHash: identity.ContentHash,
+		Store:             store.NewMemoryContentStore(),
+		LocationIndex:     store.NewMemoryLocationIndex(),
+		Resource:          &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability:  MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:          included,
 	}
 
 	req := &handler.Request{
@@ -326,8 +310,8 @@ func TestSubscribeInsufficientTokenScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Status != 403 {
-		t.Fatalf("expected status 403, got %d", resp.Status)
+	if resp.Status != 200 {
+		t.Fatalf("expected status 200 (coverage is judged on arrival), got %d", resp.Status)
 	}
 }
 
@@ -335,11 +319,7 @@ func TestUnsubscribeRemovesEntity(t *testing.T) {
 	engine, kp, identity := setupTestEngine(t)
 
 	deliverURI := "system/inbox/my-notifications"
-	token := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
-
-	included := map[hash.Hash]entity.Entity{
-		token.ContentHash: token,
-	}
+	token, included := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
 
 	subReqData := types.SubscriptionRequestData{
 		DeliverTo:    types.DeliverySpec{URI: deliverURI, Operation: "receive"},
@@ -353,12 +333,14 @@ func TestUnsubscribeRemovesEntity(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 	hctx := &handler.HandlerContext{
-		AuthorHash:       identity.ContentHash,
-		Store:            cs,
-		LocationIndex:    li,
-		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
-		Included:         included,
+		AuthorHash:        identity.ContentHash,
+		LocalPeerID:       kp.PeerID(),
+		LocalIdentityHash: identity.ContentHash,
+		Store:             cs,
+		LocationIndex:     li,
+		Resource:          &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability:  MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:          included,
 	}
 
 	subReq := &handler.Request{
@@ -431,11 +413,7 @@ func TestUnsubscribeNonOwnerReturns403(t *testing.T) {
 	engine, kp, identity := setupTestEngine(t)
 
 	deliverURI := "system/inbox/my-notifications"
-	token := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
-
-	included := map[hash.Hash]entity.Entity{
-		token.ContentHash: token,
-	}
+	token, included := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
 
 	subReqData := types.SubscriptionRequestData{
 		DeliverTo:    types.DeliverySpec{URI: deliverURI, Operation: "receive"},
@@ -449,12 +427,14 @@ func TestUnsubscribeNonOwnerReturns403(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 	hctx := &handler.HandlerContext{
-		AuthorHash:       identity.ContentHash,
-		Store:            cs,
-		LocationIndex:    li,
-		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
-		Included:         included,
+		AuthorHash:        identity.ContentHash,
+		LocalPeerID:       kp.PeerID(),
+		LocalIdentityHash: identity.ContentHash,
+		Store:             cs,
+		LocationIndex:     li,
+		Resource:          &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability:  MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:          included,
 	}
 
 	subReq := &handler.Request{
@@ -522,8 +502,9 @@ func TestSubscribeAtCapacityReturnsRedirect(t *testing.T) {
 		otherKP, _ := crypto.Generate()
 		otherIdentity, _ := otherKP.IdentityEntity()
 
-		deliverURI := "system/inbox/other"
-		token := makeDeliveryToken(t, otherKP, otherIdentity, deliverURI, "receive")
+		// Each names its own inbox on its own peer (deliver-token DRAFT 2
+		// §2): a token it minted names no inbox here.
+		deliverURI, token, included := remoteInboxToken(t, otherKP, otherIdentity, identity, "other")
 
 		subReqData := types.SubscriptionRequestData{
 			DeliverTo:    types.DeliverySpec{URI: deliverURI, Operation: "receive"},
@@ -532,12 +513,14 @@ func TestSubscribeAtCapacityReturnsRedirect(t *testing.T) {
 		params, _ := subReqData.ToEntity()
 
 		hctx := &handler.HandlerContext{
-			AuthorHash:       otherIdentity.ContentHash,
-			Store:            cs,
-			LocationIndex:    li,
-			Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
-			CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
-			Included:         map[hash.Hash]entity.Entity{token.ContentHash: token},
+			AuthorHash:        otherIdentity.ContentHash,
+			LocalPeerID:       kp.PeerID(),
+			LocalIdentityHash: identity.ContentHash,
+			Store:             cs,
+			LocationIndex:     li,
+			Resource:          &types.ResourceTarget{Targets: []string{"local/data/*"}},
+			CallerCapability:  MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+			Included:          included,
 		}
 
 		resp, err := engine.HandleSubscribe(context.Background(), &handler.Request{
@@ -554,7 +537,7 @@ func TestSubscribeAtCapacityReturnsRedirect(t *testing.T) {
 
 	// Third subscription from the original identity should get 303 redirect.
 	deliverURI := "system/inbox/my-notifications"
-	token := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
+	token, included := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
 
 	subReqData := types.SubscriptionRequestData{
 		DeliverTo:    types.DeliverySpec{URI: deliverURI, Operation: "receive"},
@@ -563,12 +546,14 @@ func TestSubscribeAtCapacityReturnsRedirect(t *testing.T) {
 	params, _ := subReqData.ToEntity()
 
 	hctx := &handler.HandlerContext{
-		AuthorHash:       identity.ContentHash,
-		Store:            cs,
-		LocationIndex:    li,
-		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
-		Included:         map[hash.Hash]entity.Entity{token.ContentHash: token},
+		AuthorHash:        identity.ContentHash,
+		LocalPeerID:       kp.PeerID(),
+		LocalIdentityHash: identity.ContentHash,
+		Store:             cs,
+		LocationIndex:     li,
+		Resource:          &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability:  MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:          included,
 	}
 
 	resp, err := engine.HandleSubscribe(context.Background(), &handler.Request{
@@ -606,7 +591,7 @@ func TestSubscribeAtCapacityReturnsRedirect(t *testing.T) {
 }
 
 func TestSubscribeNoCapacityLimitAllowsUnlimited(t *testing.T) {
-	engine, _, _ := setupTestEngine(t)
+	engine, kp, identity := setupTestEngine(t)
 	// maxSubscribersPerPrefix defaults to 0 = no limit.
 
 	cs := store.NewMemoryContentStore()
@@ -617,8 +602,9 @@ func TestSubscribeNoCapacityLimitAllowsUnlimited(t *testing.T) {
 		otherKP, _ := crypto.Generate()
 		otherIdentity, _ := otherKP.IdentityEntity()
 
-		deliverURI := "system/inbox/other"
-		token := makeDeliveryToken(t, otherKP, otherIdentity, deliverURI, "receive")
+		// Each names its own inbox on its own peer (deliver-token DRAFT 2
+		// §2): a token it minted names no inbox here.
+		deliverURI, token, included := remoteInboxToken(t, otherKP, otherIdentity, identity, "other")
 
 		subReqData := types.SubscriptionRequestData{
 			DeliverTo:    types.DeliverySpec{URI: deliverURI, Operation: "receive"},
@@ -627,12 +613,14 @@ func TestSubscribeNoCapacityLimitAllowsUnlimited(t *testing.T) {
 		params, _ := subReqData.ToEntity()
 
 		hctx := &handler.HandlerContext{
-			AuthorHash:       otherIdentity.ContentHash,
-			Store:            cs,
-			LocationIndex:    li,
-			Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
-			CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
-			Included:         map[hash.Hash]entity.Entity{token.ContentHash: token},
+			AuthorHash:        otherIdentity.ContentHash,
+			LocalPeerID:       kp.PeerID(),
+			LocalIdentityHash: identity.ContentHash,
+			Store:             cs,
+			LocationIndex:     li,
+			Resource:          &types.ResourceTarget{Targets: []string{"local/data/*"}},
+			CallerCapability:  MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+			Included:          included,
 		}
 
 		resp, err := engine.HandleSubscribe(context.Background(), &handler.Request{
@@ -664,7 +652,7 @@ func TestSubscribeRenewalBypassesCapacity(t *testing.T) {
 	deliverURI := "system/inbox/my-notifications"
 
 	// First subscribe — succeeds and fills capacity.
-	token := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
+	token, included := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
 	subReqData := types.SubscriptionRequestData{
 		DeliverTo:    types.DeliverySpec{URI: deliverURI, Operation: "receive"},
 		DeliverToken: token.ContentHash,
@@ -672,12 +660,14 @@ func TestSubscribeRenewalBypassesCapacity(t *testing.T) {
 	params, _ := subReqData.ToEntity()
 
 	hctx := &handler.HandlerContext{
-		AuthorHash:       identity.ContentHash,
-		Store:            cs,
-		LocationIndex:    li,
-		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
-		Included:         map[hash.Hash]entity.Entity{token.ContentHash: token},
+		AuthorHash:        identity.ContentHash,
+		LocalPeerID:       kp.PeerID(),
+		LocalIdentityHash: identity.ContentHash,
+		Store:             cs,
+		LocationIndex:     li,
+		Resource:          &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability:  MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:          included,
 	}
 
 	resp, err := engine.HandleSubscribe(context.Background(), &handler.Request{
@@ -693,7 +683,7 @@ func TestSubscribeRenewalBypassesCapacity(t *testing.T) {
 
 	// Same subscriber renewing with a new token — should succeed (renewal
 	// is checked before capacity) even though capacity is now 1/1.
-	token2 := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
+	token2, included2 := makeDeliveryToken(t, kp, identity, deliverURI, "receive")
 	subReqData2 := types.SubscriptionRequestData{
 		DeliverTo:    types.DeliverySpec{URI: deliverURI, Operation: "receive"},
 		DeliverToken: token2.ContentHash,
@@ -701,12 +691,14 @@ func TestSubscribeRenewalBypassesCapacity(t *testing.T) {
 	params2, _ := subReqData2.ToEntity()
 
 	hctx2 := &handler.HandlerContext{
-		AuthorHash:       identity.ContentHash,
-		Store:            cs,
-		LocationIndex:    li,
-		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
-		Included:         map[hash.Hash]entity.Entity{token2.ContentHash: token2},
+		AuthorHash:        identity.ContentHash,
+		LocalPeerID:       kp.PeerID(),
+		LocalIdentityHash: identity.ContentHash,
+		Store:             cs,
+		LocationIndex:     li,
+		Resource:          &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability:  MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:          included2,
 	}
 
 	resp2, err := engine.HandleSubscribe(context.Background(), &handler.Request{

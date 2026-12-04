@@ -1485,17 +1485,10 @@ func (c *Connection) sendReciprocalGrant(addr net.Addr, remotePeerID crypto.Peer
 		granteeHash,
 	)
 	lifetime := c.peer.connectHandler.HandshakeLifetime(c.peer.store, c.peer.locationIndex, remotePeerID, granteeHash)
-	grantEnv, err := protocol.BuildReentryGrantEnvelope(c.peer.keypair, granteeHash, grants, c.connState.ActiveHashFormat, lifetime)
+	// Reused from the per-remote slot, or minted, recorded (-K K3), and
+	// revoking the token it replaces (-P); on any failure it is not sent.
+	grantEnv, _, err := c.peer.handshakeGrantFor(remotePeerID, granteeHash, grants, lifetime, c.connState.ActiveHashFormat)
 	if err != nil {
-		c.debugf("[%s] §6.5 reciprocal grant not minted: %v", addr, err)
-		return
-	}
-	// Core -K K3: recorded before it leaves, or it is not sent — this peer
-	// would refuse it when presented.
-	if capEnt, ok := reciprocalCapEntity(grantEnv); !ok {
-		c.debugf("[%s] §6.5 reciprocal grant not sent: the frame names no token", addr)
-		return
-	} else if err := c.peer.recordIssuance(capEnt); err != nil {
 		c.debugf("[%s] §6.5 reciprocal grant not sent: %v", addr, err)
 		return
 	}

@@ -43,7 +43,7 @@ var mintSites = map[string]struct {
 	recorded []string
 }{
 	"core/protocol/connect.go":       {1, "handshake: the granter's own policy (floor ∪ entry)", false, "", false, []string{"core/protocol/connect.go"}},
-	"core/protocol/reentry_grant.go": {1, "§6.5 (b) reciprocal: the same policy assembly as the handshake", false, "", false, []string{"core/peer/connection.go", "core/peer/session_conn.go"}},
+	"core/protocol/reentry_grant.go": {1, "§6.5 (b) reciprocal: the same policy assembly as the handshake", false, "", false, []string{"core/peer/reciprocal_grant.go"}},
 	"core/protocol/deliver_token.go": {1, "CONTINUATION §3.6a deliver_to, chosen by the installer or the resumer: bounded by that caller at install and at resume (boundDeliverToByInstaller); lifetime the dispatch window. One site, every road: a new road to it needs its own bound (AUDIT-2026-11-12-a F-1)", true, "TestGA5_DeliverToBeyondTheInstallerIsRefused", false, []string{"core/protocol/deliver_token.go"}},
 	"core/protocol/execute.go":       {1, "SeedHandlersFromRegistry: test-context grant seeding (zero granter, never verified)", false, "", false, nil},
 	"core/peer/peer.go":              {1, "compiled handler self-grants: the peer's own handlers, scope from code. Recorded (-K): ext/network presents one to this peer", false, "", false, []string{"core/peer/peer.go"}},

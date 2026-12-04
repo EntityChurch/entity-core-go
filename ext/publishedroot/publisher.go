@@ -88,6 +88,10 @@ type Publisher struct {
 	tracker  *tree.RootTracker
 	prefix   string
 	debugLog *log.Logger
+	// trackerWrote is the tracker's Wrote: whether a root the tree-change
+	// event carries is one the tracker itself wrote. A field so this
+	// package's tests can drive the coalescing path with synthetic roots.
+	trackerWrote func(prefix string, root hash.Hash) bool
 
 	mu         sync.Mutex
 	li         store.LocationIndex
@@ -184,6 +188,9 @@ func NewPublisher(cs store.ContentStore, tracker *tree.RootTracker, prefix strin
 		prefix:   prefix,
 		debugLog: debugLog,
 		debounce: DefaultDebounce,
+	}
+	if tracker != nil {
+		p.trackerWrote = tracker.Wrote
 	}
 	for _, opt := range opts {
 		opt(p)
@@ -569,7 +576,20 @@ func (p *Publisher) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResul
 	}
 	// Self-write guard: if the event was emitted by Publish itself (the
 	// signature/published-root paths), it won't match rootPath above, so we
-	// don't double-fire. The rootPath suffix can only be written by RootTracker.
+	// don't double-fire.
+	//
+	// The root path is a tree path like any other, so a principal holding put
+	// over it can bind there too. Only a root the tracker wrote is signed:
+	// until 2026-11-24 this read "the rootPath suffix can only be written by
+	// RootTracker", nothing enforced it, and a writer could bind a node naming
+	// any hash this peer holds and have the peer sign it and serve its closure
+	// (arch -24-a §2.4).
+	if p.trackerWrote == nil || !p.trackerWrote(p.prefix, evt.Hash) {
+		if p.debugLog != nil {
+			p.debugLog.Printf("[publishedroot] not publishing %s at %s: not a root the tracker wrote", evt.Hash, evt.Path)
+		}
+		return nil
+	}
 
 	p.mu.Lock()
 	ready := p.authorityOK

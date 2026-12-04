@@ -185,16 +185,20 @@ func TestLoadRedecide_ARemoteSubscribersSubscriptionSurvivesARestart(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	const deliverURI = "system/inbox/n"
-	token := makeDeliveryTokenWithGranterGrantee(t, remote.ContentHash, r.identity.ContentHash, nil, deliverURI, "receive")
+	// The remote subscriber names its own inbox, under a token it minted
+	// for this peer (deliver-token DRAFT 2 §2): a token it minted names no
+	// inbox here.
+	deliverURI, token, included := remoteInboxToken(t, remoteKP, remote, r.identity, "n")
+	included[c.ContentHash] = c
+	included[sig.ContentHash] = sig
 	params, _ := types.SubscriptionRequestData{
 		DeliverTo: types.DeliverySpec{URI: deliverURI, Operation: "receive"}, DeliverToken: token.ContentHash,
 	}.ToEntity()
 	hctx := &handler.HandlerContext{
-		AuthorHash: remote.ContentHash, LocalPeerID: r.kp.PeerID(),
+		AuthorHash: remote.ContentHash, LocalPeerID: r.kp.PeerID(), LocalIdentityHash: r.identity.ContentHash,
 		Store: r.engine.store, LocationIndex: r.engine.locationIndex,
 		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:         map[hash.Hash]entity.Entity{token.ContentHash: token, remote.ContentHash: remote, c.ContentHash: c, sig.ContentHash: sig},
+		Included:         included,
 		CallerCapability: c,
 		CarriedSignatures: map[hash.Hash][]handler.CarriedSignature{c.ContentHash: {{
 			Path:      types.InvariantSignaturePath(string(r.kp.PeerID()), c.ContentHash),
