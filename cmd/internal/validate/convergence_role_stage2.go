@@ -439,7 +439,7 @@ func addRoleStage2_CapSurvivesRevoke(r *CheckRunner, ctx context.Context, a *Pee
 		}
 
 		// Step 4 — revoke + K-of-N sign.
-		statusR, revResult, err := idClient.RevokeAttestation(ctx, controllerCertHash, "stage2 revoke test")
+		statusR, revResult, err := idClient.RevokeAttestationBy(ctx, controllerCertHash, "stage2 revoke test", qResult.QuorumID, carry(signers...)...)
 		if err != nil || statusR != 200 {
 			return FailCheck(fmt.Sprintf("revoke_attestation: status=%d err=%v", statusR, err))
 		}
@@ -453,14 +453,13 @@ func addRoleStage2_CapSurvivesRevoke(r *CheckRunner, ctx context.Context, a *Pee
 		if err != nil {
 			return FailCheck("post-revoke configure error: " + err.Error())
 		}
-		// Per addAcmeControllerRevocation, post-revocation configure
-		// returns either 200 with 0 caps OR 404 no_live_controller. Both
-		// satisfy the revocation-took-effect predicate.
-		if statusC2 == 200 && len(cfgResult2.LocalPeerToControllerCaps) != 0 {
-			return FailCheck(fmt.Sprintf("post-revoke configure issued %d caps (expected 0) — revocation didn't take effect", len(cfgResult2.LocalPeerToControllerCaps)))
+		// Post-revocation configure with no live controller → 200 with
+		// caps: [] (companion DRAFT 10 item 28).
+		if statusC2 != 200 {
+			return FailCheck(fmt.Sprintf("post-revoke configure returned %d; want 200 with caps: [] (companion DRAFT 10 item 28)", statusC2))
 		}
-		if statusC2 != 200 && statusC2 != 404 {
-			return FailCheck(fmt.Sprintf("post-revoke configure returned unexpected status %d", statusC2))
+		if len(cfgResult2.LocalPeerToControllerCaps) != 0 {
+			return FailCheck(fmt.Sprintf("post-revoke configure issued %d caps (expected 0) — revocation didn't take effect", len(cfgResult2.LocalPeerToControllerCaps)))
 		}
 
 		// Step 6 — controller cap unbound at its path. Some impls leave
@@ -802,8 +801,8 @@ func addRoleStage2_RecognizeOnAttest(r *CheckRunner, ctx context.Context, a *Pee
 			Attested:   kIdentity.ContentHash,
 			Properties: certProps,
 		}
-		statusA2, attResult, err := idClient.CreateAttestation(ctx, agentAtt)
-		if err != nil || statusA2 != 200 {
+		statusA2, attResult, err := idClient.CreateAttestation(ctx, agentAtt, carry(multiSigSigner{controllerKp, a.IdentityEntity()})...)
+		if err != nil || !fixtureCreated(statusA2, attResult.AttestationHash) {
 			return FailCheck(fmt.Sprintf("create_attestation agent-cert: status=%d err=%v", statusA2, err))
 		}
 		agentCertHash := attResult.AttestationHash
@@ -942,8 +941,8 @@ func addRoleStage2_RecognizeOnAttest(r *CheckRunner, ctx context.Context, a *Pee
 			Attested:   nIdentity.ContentHash,
 			Properties: certProps,
 		}
-		statusA2, attResult, err := idClient.CreateAttestation(ctx, agentAtt)
-		if err != nil || statusA2 != 200 {
+		statusA2, attResult, err := idClient.CreateAttestation(ctx, agentAtt, carry(multiSigSigner{rogueCtrlKp, rogueCtrlIdentity})...)
+		if err != nil || !fixtureCreated(statusA2, attResult.AttestationHash) {
 			return FailCheck(fmt.Sprintf("create rogue agent-cert: status=%d err=%v", statusA2, err))
 		}
 		rogueAgentCertHash := attResult.AttestationHash
@@ -1077,6 +1076,26 @@ func scopeEquals(a, b types.CapabilityScope) bool {
 // signAttestationKofN binds K-of-N signatures over an attestation hash.
 // Mirrors the inline pattern in addAcmeControllerRevocation; pulled out
 // to a helper so multiple Stage-2 fixtures can reuse it.
+// carry is signers as the identity SDK carries them: a local create runs
+// EXTENSION-IDENTITY §6.3 phase 1, so a statement's signatures travel with
+// the request (companion DRAFT 15 item 52). Every fixture still binds them
+// afterwards too, so a seat that does not keep carried signatures reads
+// what it read before.
+func carry(signers ...multiSigSigner) []identitysdk.Signer {
+	out := make([]identitysdk.Signer, 0, len(signers))
+	for _, s := range signers {
+		out = append(out, identitysdk.Signer{Keypair: s.kp, Identity: s.identity.ContentHash})
+	}
+	return out
+}
+
+// fixtureCreated: a fixture's create landed — 200, or 400
+// attestation_not_verified with the binding kept (§6.3 phase 2a; item 52),
+// for a fixture whose statement is deliberately unsigned or under-signed,
+// or is signed only afterwards. The SDK returns the hash it computed for
+// the second.
+func fixtureCreated(st uint, h hash.Hash) bool { return st == 200 || (st == 400 && !h.IsZero()) }
+
 func signAttestationKofN(ctx context.Context, a *PeerClient, attHash hash.Hash, signers []multiSigSigner) error {
 	for _, s := range signers {
 		sigBytes := s.kp.Sign(attHash.Bytes())

@@ -10,9 +10,12 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// TV-Q-V-IDENTITY-2 (per PROPOSAL-IDENTITY-V3.2-MIGRATION-FIXES.md §3.22):
-// resolver chain depth exceeds MaxResolverDepth → returns
-// identity_resolver_max_depth_exceeded error.
+// TV-Q-V-IDENTITY-2 (per PROPOSAL-IDENTITY-V3.2-MIGRATION-FIXES.md §3.22, as
+// companion DRAFT 11 item 29 restates it): a resolver chain deeper than
+// MaxResolverDepth fails the member slot that reached it — the slot
+// contributes no signer, and the set resolves without it. Here every set has
+// one member, so nothing verifies as Q_a: the top-level set is empty with no
+// error. Red with §5.2's error at the set, which gave one member a veto.
 //
 // We construct this by registering a resolver that recurses into
 // CurrentSignerSetCtx for a different quorum each step. After 8 levels of
@@ -58,6 +61,7 @@ func TestTV_Q_V_IDENTITY_2_DepthExceeded(t *testing.T) {
 	// recurse into the next quorum in the chain — using a pointer to a
 	// next-index counter.
 	idx := 0
+	sawDepth := false
 	f.q.RegisterResolver(types.SignerResolutionIdentityResolved,
 		func(ctx context.Context, ref hash.Hash, _ store.ContentStore, _ store.LocationIndex, _ uint64) (hash.Hash, error) {
 			i := idx
@@ -69,24 +73,31 @@ func TestTV_Q_V_IDENTITY_2_DepthExceeded(t *testing.T) {
 			}
 			next := quorumIDs[i+1]
 			signers, _, err := f.q.CurrentSignerSetCtx(ctx, next, 0)
+			var dep *ResolverDepthExceededError
+			if errors.As(err, &dep) {
+				sawDepth = true
+			}
 			if err != nil {
 				return hash.Hash{}, err
+			}
+			if len(signers) == 0 {
+				return hash.Hash{}, errors.New("resolves to nothing")
 			}
 			return signers[0], nil
 		})
 
-	_, _, err := f.q.CurrentSignerSet(quorumIDs[0])
-	if err == nil {
-		t.Fatal("expected ResolverDepthExceededError, got nil")
+	signers, _, err := f.q.CurrentSignerSet(quorumIDs[0])
+	if err != nil || len(signers) != 0 {
+		t.Fatalf("→ %v, %v; want an empty set and no error (nothing verifies as Q_a)", signers, err)
 	}
-	var dep *ResolverDepthExceededError
-	if !errors.As(err, &dep) {
-		t.Fatalf("expected *ResolverDepthExceededError, got %T: %v", err, err)
+	if !sawDepth {
+		t.Fatal("the depth bound never tripped: the chain resolved on its own")
 	}
 }
 
-// TV-Q-V-IDENTITY-2-cycle (per PROPOSAL §3.22): resolver chain revisits a
-// quorum_id → returns identity_resolver_cycle error.
+// TV-Q-V-IDENTITY-2-cycle (per PROPOSAL §3.22, as companion DRAFT 11 item
+// 29 restates it): a resolver chain that meets a resolution in progress voids
+// that member's slot. Every set has one member, so nothing verifies as Q_a.
 //
 // Setup: quorum A's resolver returns a signer that, when recursed,
 // resolves to quorum B; quorum B's resolver returns a signer that
@@ -100,6 +111,7 @@ func TestTV_Q_V_IDENTITY_2_Cycle(t *testing.T) {
 	// Toggle: each call alternates between resolving to qB and resolving
 	// to qA. Starting from qA → qB → qA → cycle on revisit.
 	visited := []hash.Hash{}
+	sawCycle := false
 	f.q.RegisterResolver(types.SignerResolutionIdentityResolved,
 		func(ctx context.Context, ref hash.Hash, _ store.ContentStore, _ store.LocationIndex, _ uint64) (hash.Hash, error) {
 			var next hash.Hash
@@ -110,18 +122,49 @@ func TestTV_Q_V_IDENTITY_2_Cycle(t *testing.T) {
 			}
 			visited = append(visited, next)
 			ss, _, err := f.q.CurrentSignerSetCtx(ctx, next, 0)
+			var cyc *ResolverCycleError
+			if errors.As(err, &cyc) {
+				sawCycle = true
+			}
 			if err != nil {
 				return hash.Hash{}, err
+			}
+			if len(ss) == 0 {
+				return hash.Hash{}, errors.New("resolves to nothing")
 			}
 			return ss[0], nil
 		})
 
-	_, _, err := f.q.CurrentSignerSet(qA)
-	if err == nil {
-		t.Fatal("expected ResolverCycleError, got nil")
+	signers, _, err := f.q.CurrentSignerSet(qA)
+	if err != nil || len(signers) != 0 {
+		t.Fatalf("→ %v, %v; want an empty set and no error (nothing verifies as Q_a)", signers, err)
 	}
-	var cyc *ResolverCycleError
-	if !errors.As(err, &cyc) {
-		t.Fatalf("expected *ResolverCycleError, got %T: %v", err, err)
+	if !sawCycle {
+		t.Fatal("the cycle was never met")
+	}
+}
+
+// Companion DRAFT 11 item 29's new control: in [A, B], K = 1,
+// identity-resolved, with A's resolution cyclic, B still resolves and counts.
+// Red with §5.2's error at the set: one cyclic member vetoed the quorum.
+func TestTV_Q_V_IDENTITY_2_AFailingMemberVoidsOnlyItsSlot(t *testing.T) {
+	f := newFixture()
+	refA, refB := makeFakeHash(0x0a), makeFakeHash(0x0b)
+	ctrlB := makeFakeHash(0xbb)
+	q := f.putQuorum(t, []hash.Hash{refA, refB}, 1, types.SignerResolutionIdentityResolved)
+	f.q.RegisterResolver(types.SignerResolutionIdentityResolved,
+		func(ctx context.Context, ref hash.Hash, _ store.ContentStore, _ store.LocationIndex, _ uint64) (hash.Hash, error) {
+			if ref == refB {
+				return ctrlB, nil
+			}
+			// A resolves through Q itself: a resolution in progress.
+			if _, _, err := f.q.CurrentSignerSetCtx(ctx, q, 0); err != nil {
+				return hash.Hash{}, err
+			}
+			return hash.Hash{}, errors.New("unreachable: Q is in progress")
+		})
+	signers, threshold, err := f.q.CurrentSignerSet(q)
+	if err != nil || threshold != 1 || len(signers) != 1 || signers[0] != ctrlB {
+		t.Fatalf("→ %v K=%d, %v; want [ctrlB] K=1", signers, threshold, err)
 	}
 }

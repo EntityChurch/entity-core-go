@@ -758,7 +758,8 @@ func main() {
 		return *addr
 	}, *httpAddr)
 	mdnsBackend := discoverymdns.New(string(p.PeerID()), mdnsResolver)
-	discoveryH.RegisterBackend(mdnsBackend)
+	// Registered below, once every tree hook is wired: registering starts
+	// the mDNS watcher, which binds discovered peers into the tree at once.
 
 	// Wire AUTHENTICATE-time role-aware grant resolver (EXTENSION-ROLE
 	// §4.7 / RA-6 — recognize-on-attestation policy mode). The resolver
@@ -947,6 +948,13 @@ func main() {
 		}
 		log.Printf("Local files: %s → %s (tree prefix: %s)", rootName, rootPath, rootPrefix)
 	}
+
+	// The mDNS watcher starts here, after every tree hook is wired. Its
+	// first browse binds discovered peers into the tree, firing the history
+	// recorder and root tracker; started at construction it raced their
+	// SetLocalPeerID and read a torn string (a SIGSEGV at startup, on any LAN
+	// where another peer answers within the window).
+	discoveryH.RegisterBackend(mdnsBackend)
 
 	log.Printf("Peer ID: %s", p.PeerID())
 	log.Printf("Listening on %s", *addr)

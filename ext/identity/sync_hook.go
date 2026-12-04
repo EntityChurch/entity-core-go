@@ -1,8 +1,10 @@
 package identity
 
 import (
+	"sort"
 	"strings"
 
+	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -26,61 +28,292 @@ func (h *Handler) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult 
 	if evt.ChangeType == store.ChangeDeleted {
 		return nil
 	}
-	_, barePath := store.SplitNamespace(evt.Path)
-	if !isIdentityCertPath(barePath) {
+	if evt.Context != nil && isInternalProcessAttestationOp(evt.Context.Operation) {
+		// Skip events the hook itself induced (fail-closed unbind, etc.)
+		// and local creates (see isInternalProcessAttestationOp).
 		return nil
 	}
+	_, barePath := store.SplitNamespace(evt.Path)
+	_, isPublish := quorumOfEventPath(barePath)
+	if !isPublish && !isIdentityCertPath(barePath) {
+		return nil
+	}
+	if evt.Context != nil && evt.Context.Scope != nil {
+		// One write binds many entities in no fixed order: a statement
+		// judged as it lands is judged against a tree missing what the same
+		// write binds after it — its quorum, or the publish that seeds its
+		// anchor — and an unbinding is never revisited. Judge once, after
+		// the write's last binding (§6.3 is the convergence point for what
+		// enters the tree, not for each step of entering it).
+		h.deferArrival(evt)
+		return nil
+	}
+	if isPublish {
+		h.seedArrivingPublish(evt)
+		return nil
+	}
+	if h.judgeArrival(evt) {
+		h.mu.RLock()
+		li := h.li
+		h.mu.RUnlock()
+		li.Remove(barePath)
+	}
+	return nil
+}
 
+// arrivalBatch is what one multi-binding write delivered to identity.
+type arrivalBatch struct {
+	events []store.TreeChangeEvent
+}
+
+// deferArrival queues evt on its write's scope; the first event of a write
+// registers the finisher that converges the batch.
+func (h *Handler) deferArrival(evt store.TreeChangeEvent) {
+	scope := evt.Context.Scope
+	h.arrivalsMu.Lock()
+	if h.arrivals == nil {
+		h.arrivals = make(map[*store.WriteScope]*arrivalBatch)
+	}
+	b, ok := h.arrivals[scope]
+	if !ok {
+		b = &arrivalBatch{}
+		h.arrivals[scope] = b
+	}
+	b.events = append(b.events, evt)
+	h.arrivalsMu.Unlock()
+	if !ok {
+		scope.Defer("identity/process-attestation", func() {
+			h.arrivalsMu.Lock()
+			delete(h.arrivals, scope)
+			h.arrivalsMu.Unlock()
+			h.convergeArrivals(b.events)
+		})
+	}
+}
+
+// convergeArrivals gives every deferred verdict of one write, over the tree
+// as the write left it: every publish seeds first (item 54: a recovery's
+// anchor is the publish's), then every statement is judged, certs before the
+// lifecycle events naming them, until two passes give the same verdicts.
+// What is refused at that fixed point is unbound.
+//
+// Every statement is judged again, accepted ones too (repair set §7.2: bind
+// order changes no verdict or side effect). Re-judging only what was refused
+// held only while accepting a statement changed nothing another verdict
+// reads, and item 54's entry move changes exactly that: Q′'s recovery judged
+// against the entry for k1 before Q's recovery moved it stayed bound, and in
+// the other order was refused (TestMergeOrder_TwoStatementsReadingOneEntry).
+// A side effect runs once, on a statement's first acceptance.
+func (h *Handler) convergeArrivals(events []store.TreeChangeEvent) {
+	var statements []store.TreeChangeEvent
+	for _, evt := range events {
+		_, barePath := store.SplitNamespace(evt.Path)
+		if _, ok := quorumOfEventPath(barePath); ok {
+			h.seedArrivingPublish(evt)
+			continue
+		}
+		statements = append(statements, evt)
+	}
+	sort.SliceStable(statements, func(i, j int) bool {
+		return h.arrivalTier(statements[i]) < h.arrivalTier(statements[j])
+	})
+	applied := make([]bool, len(statements))
+	var verdict []bool // refused, per statement; nil before the first pass
+	// Each pass that differs from the one before it accepted something new
+	// or applied an effect; that is bounded by the statements, plus the pass
+	// that confirms.
+	for pass := 0; pass <= len(statements)+1; pass++ {
+		cur := make([]bool, len(statements))
+		for i, evt := range statements {
+			if !h.stillBound(evt) {
+				continue
+			}
+			ent, a, ok := h.arrivingStatement(evt)
+			if !ok {
+				continue
+			}
+			if cur[i] = h.refuseArrival(evt, ent, a); !cur[i] && !applied[i] {
+				applied[i] = true
+				h.applyArrival(ent, a)
+			}
+		}
+		if verdict != nil && equalVerdicts(cur, verdict) {
+			break
+		}
+		verdict = cur
+	}
+	h.mu.RLock()
+	li := h.li
+	h.mu.RUnlock()
+	for i, evt := range statements {
+		if !verdict[i] || !h.stillBound(evt) {
+			continue
+		}
+		_, barePath := store.SplitNamespace(evt.Path)
+		li.Remove(barePath)
+	}
+}
+
+func equalVerdicts(a, b []bool) bool {
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// stillBound reports whether evt's binding is still the tree's: a later
+// write in the same batch, or a finisher, may have replaced or removed it.
+func (h *Handler) stillBound(evt store.TreeChangeEvent) bool {
+	h.mu.RLock()
+	li := h.li
+	h.mu.RUnlock()
+	if li == nil {
+		return false
+	}
+	_, barePath := store.SplitNamespace(evt.Path)
+	got, ok := li.Get(barePath)
+	return ok && got == evt.Hash
+}
+
+// arrivalTier orders one write's statements by what their verdicts read:
+// a cert first, then a handoff (a recovery may name one), then the rest.
+func (h *Handler) arrivalTier(evt store.TreeChangeEvent) int {
 	h.mu.RLock()
 	cs := h.cs
-	li := h.li
-	att := h.att
-	q := h.q
+	h.mu.RUnlock()
+	if cs == nil {
+		return 3
+	}
+	ent, ok := cs.Get(evt.Hash)
+	if !ok || ent.Type != types.TypeAttestation {
+		return 3
+	}
+	a, err := types.AttestationDataFromEntity(ent)
+	if err != nil {
+		return 3
+	}
+	switch a.Kind() {
+	case types.KindIdentityCert:
+		return 0
+	case types.KindIdentityRotationHandoff:
+		return 1
+	case types.KindIdentityRotationRecovery, types.KindIdentityRetirement:
+		return 2
+	}
+	return 3
+}
+
+// seedArrivingPublish: a quorum-publish arriving is seed_contacts_cache's
+// trigger (companion DRAFT 14 item 46; DRAFT 15 item 54 — its handle's
+// signature arrives with it, kept by the keeper before the bind).
+func (h *Handler) seedArrivingPublish(evt store.TreeChangeEvent) {
+	_, barePath := store.SplitNamespace(evt.Path)
+	q, ok := quorumOfEventPath(barePath)
+	if !ok {
+		return
+	}
+	h.mu.RLock()
+	cs := h.cs
+	h.mu.RUnlock()
+	if cs != nil && !evt.Hash.IsZero() {
+		if ent, ok := cs.Get(evt.Hash); ok && ent.Type == types.TypeAttestation {
+			if a, err := types.AttestationDataFromEntity(ent); err == nil && a.Kind() == types.KindQuorumPublish {
+				h.seedContactsCache(q)
+			}
+		}
+	}
+}
+
+// judgeArrival judges an identity statement arriving at a cert path and
+// applies its effects when it is accepted. It reports true when the
+// statement is refused — the caller unbinds it (fail-closed, §6.8 / §9.4).
+func (h *Handler) judgeArrival(evt store.TreeChangeEvent) (refuse bool) {
+	ent, a, ok := h.arrivingStatement(evt)
+	if !ok {
+		return false
+	}
+	if h.refuseArrival(evt, ent, a) {
+		return true
+	}
+	h.applyArrival(ent, a)
+	return false
+}
+
+// arrivingStatement is the identity statement evt binds, when the substrate
+// is wired and the binding is one; anything else is not identity's to judge.
+func (h *Handler) arrivingStatement(evt store.TreeChangeEvent) (entity.Entity, types.AttestationData, bool) {
+	h.mu.RLock()
+	cs, li, att, q := h.cs, h.li, h.att, h.q
 	h.mu.RUnlock()
 	if cs == nil || li == nil || att == nil || q == nil {
 		// Substrate not yet wired — skip; the post-state will reconverge
 		// when local writes from configure / create_attestation re-fire
 		// process_attestation.
-		return nil
+		return entity.Entity{}, types.AttestationData{}, false
 	}
-
-	// Skip events the hook itself induced (fail-closed unbind, etc.) to
-	// prevent re-entrant validation loops.
-	if evt.Context != nil && isInternalProcessAttestationOp(evt.Context.Operation) {
-		return nil
-	}
-
 	if evt.Hash.IsZero() {
-		return nil
+		return entity.Entity{}, types.AttestationData{}, false
 	}
 	ent, ok := cs.Get(evt.Hash)
 	if !ok || ent.Type != types.TypeAttestation {
 		// Path falls under cert/ but the binding is something else — skip.
-		return nil
+		return entity.Entity{}, types.AttestationData{}, false
 	}
 	a, err := types.AttestationDataFromEntity(ent)
-	if err != nil {
-		return nil
+	if err != nil || !isIdentityKind(a.Kind()) {
+		return entity.Entity{}, types.AttestationData{}, false
 	}
-	if !isIdentityKind(a.Kind()) {
-		return nil
-	}
+	return ent, a, true
+}
 
+// refuseArrival is phase 1's verdict on an arriving statement, with no side
+// effect but the keep. It reads the tree and changes nothing a verdict reads,
+// so a write's statements can be judged again until they agree.
+func (h *Handler) refuseArrival(evt store.TreeChangeEvent, ent entity.Entity, a types.AttestationData) bool {
+	h.mu.RLock()
+	cs, li, att, q := h.cs, h.li, h.att, h.q
+	h.mu.RUnlock()
 	// The receiving side keeps what it relies on (companion DRAFT 4 item
 	// 22): the cert's entitled signatures that the request binding it
 	// carries, through keep, before the cert is judged on them.
 	if evt.Context != nil && evt.Context.KeepCarried != nil {
-		_ = att.KeepEntitledCarried(evt.Context.KeepCarried, ent.ContentHash, a)
+		_ = att.KeepEntitledCarried(evt.Context.KeepCarried, evt.Context.WriteBinds, ent.ContentHash, a)
+	}
+	// Phase 2a does not unbind a revocation (repair set §7.4). Unbinding
+	// fails closed for a statement that grants and open for one that
+	// removes: a revocation that arrives ahead of its revoker's chain would
+	// be gone when the chain arrives, and its target live. It stays bound and
+	// counts toward nothing until it verifies — every reader judges it as it
+	// reads (items 15, 18, 56).
+	if a.Kind() == types.KindRevocation {
+		return false
 	}
 	if err := IdentityVerifyCert(cs, li, att.Index(), q, ent.ContentHash, a); err != nil {
-		// Fail-closed: remove the binding directly via the index. No
-		// HandlerContext is available in the hook.
-		li.Remove(barePath)
-		return nil
+		return true
 	}
-	// TODO(side-effects): cache contacts/{handle}/quorum-publish updates;
-	// cap issuance/revocation for agent certs and retirements.
-	return nil
+	// A lifecycle event answers to this reader's own anchor (companion
+	// DRAFT 15 item 55; §9.4 for a contact's recovery, items 46, 49, 50), or
+	// it is unbound.
+	if lifecycleApplies(cs, li, att.Index(), q, ent.ContentHash, a) != nil {
+		return true
+	}
+	// §9.2: no confined controller's signature under public/.
+	return confinementRefuses(cs, li, att, evt.Path, a)
+}
+
+// applyArrival runs an accepted statement's effects. The contacts entry
+// follows its handle where the new handle signed (item 54). A handle cert
+// arriving no longer seeds: only the handle's own signature over a publish
+// does.
+func (h *Handler) applyArrival(ent entity.Entity, a types.AttestationData) {
+	h.mu.RLock()
+	cs, li := h.cs, h.li
+	h.mu.RUnlock()
+	followHandle(cs, li, ent.ContentHash, a)
+	// TODO(side-effects): cap issuance/revocation for agent certs and
+	// retirements.
 }
 
 // KeepBeforeBind is identity's pre-bind hook (store.NamedPreBindHook): the
@@ -120,7 +353,7 @@ func (h *Handler) KeepBeforeBind(evt store.TreeChangeEvent) func() {
 	if err != nil {
 		return release
 	}
-	_ = att.KeepEntitledCarried(evt.Context.KeepCarried, ent.ContentHash, a)
+	_ = att.KeepEntitledCarried(evt.Context.KeepCarried, evt.Context.WriteBinds, ent.ContentHash, a)
 	return release
 }
 

@@ -79,6 +79,9 @@ const (
 	// probe is believed. A bounded peer legitimately refuses while at
 	// capacity; what it must not do is stay full after the load is gone.
 	r3RecoverySettle = 3 * time.Second
+
+	// handshakeRateWindow outlasts §4.10(h)'s one-second handshake window.
+	handshakeRateWindow = 1100 * time.Millisecond
 )
 
 // runResourceBounds is the entry point invoked by the suite. addr is the
@@ -105,6 +108,18 @@ func runResourceBounds(ctx context.Context, addr string, newClient func() (*Peer
 	r.Run("r3_connection_flood", func() CheckOutcome {
 		return runR3ConnectionFlood(ctx, addr, newClient)
 	})
+
+	// The flood spends this host's §4.10(h) handshake budget, and a peer that
+	// bounds handshakes per second closes every session past it with no byte.
+	// Whatever runs next must not inherit that: under --profile core the next
+	// session-opening category starts within milliseconds (the categories
+	// between are skipped), and py's bound refused 69 of session_layer's 79
+	// rows as "no flight 2: EOF" — the bound working, read as a peer defect.
+	// Wait out the window here, once, at the category that spent it.
+	select {
+	case <-ctx.Done():
+	case <-time.After(handshakeRateWindow):
+	}
 
 	return r.Results()
 }
@@ -537,7 +552,7 @@ func connectPastHandshakeRate(ctx context.Context, cli *PeerClient) error {
 	select {
 	case <-ctx.Done():
 		return err
-	case <-time.After(1100 * time.Millisecond):
+	case <-time.After(handshakeRateWindow):
 	}
 	if err2 := cli.Connect(ctx); err2 != nil {
 		return fmt.Errorf("%v; again after the handshake-rate window: %v", err, err2)

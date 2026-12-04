@@ -42,6 +42,7 @@ var signingSites = map[string]struct {
 	"ext/capability/handler.go":           {1, "a capability it mints (request/delegate) from its policy"},
 	"ext/handlers/handler.go":             {1, "a handler grant it mints at register"},
 	"ext/identity/configure.go":           {1, "an identity statement it builds at configure"},
+	"ext/identity/sdk/client.go":          {1, "an attestation it encodes for the caller to create, signed with the caller's own keys so the signatures travel with the request (companion DRAFT 15 item 52)"},
 	"ext/network/wiring.go":               {1, "a deliver token it mints"},
 	"ext/publishedroot/publisher.go":      {1, "a published root it builds"},
 	"ext/registry/peerissued/register.go": {3, "a binding, revocation and renewal it issues"},

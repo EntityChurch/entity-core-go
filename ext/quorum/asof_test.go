@@ -30,12 +30,12 @@ func TestTV_Q_V16a_HistoricalAtIntermediateTimestamp(t *testing.T) {
 	// u1: at t1, rotate to {a, b} threshold 2.
 	t1 := uint64(1_000_000)
 	s1 := []hash.Hash{a.idHash, b.idHash}
-	hU1 := f.publishQuorumUpdate(t, qID, s1, 2, nil, t1)
+	hU1 := f.publishQuorumUpdate(t, qID, s1, 2, nil, t1, a, b)
 
 	// u2: at t2 > t1, rotate to {a, c} threshold 2.
 	t2 := uint64(2_000_000)
 	s2 := []hash.Hash{a.idHash, c.idHash}
-	f.publishQuorumUpdate(t, qID, s2, 2, &hU1, t2)
+	f.publishQuorumUpdate(t, qID, s2, 2, &hU1, t2, a, b)
 
 	// At as_of=1.5e6 (t1 < as_of < t2): u2's not_before is t2; u2 is not
 	// yet effective. u1 should be live; signer set = S1.
@@ -66,11 +66,11 @@ func TestTV_Q_V16b_HistoricalAfterSuccessor(t *testing.T) {
 
 	t1 := uint64(1_000_000)
 	s1 := []hash.Hash{a.idHash, b.idHash}
-	hU1 := f.publishQuorumUpdate(t, qID, s1, 2, nil, t1)
+	hU1 := f.publishQuorumUpdate(t, qID, s1, 2, nil, t1, a, b)
 
 	t2 := uint64(2_000_000)
 	s2 := []hash.Hash{a.idHash, c.idHash}
-	f.publishQuorumUpdate(t, qID, s2, 2, &hU1, t2)
+	f.publishQuorumUpdate(t, qID, s2, 2, &hU1, t2, a, b)
 
 	asOf := t2 + 1
 	got, _, err := f.q.CurrentSignerSetAt(qID, asOf)
@@ -126,14 +126,14 @@ func TestTV_Q_V16c_IdentityResolvedHistorical(t *testing.T) {
 }
 
 // publishQuorumUpdate writes a quorum-update attestation at not_before=nb
-// for the given (newSigners, newThreshold, supersedes), signs it K-of-N
-// using the original signer set (or the predecessor's snapshot if
-// supersedes is set), and binds it at the canonical event path. Returns
-// the new attestation hash.
+// for the given (newSigners, newThreshold, supersedes), signs it with each of
+// signedBy, and binds it at the canonical event path. Returns the new
+// attestation hash.
 //
-// For these tests we sign with whichever signers are needed using the
-// known keypairs in the fixture's identity bindings — for simplicity we
-// sign with all three (a, b, c) so any K-of-2 dispatch works.
+// Until 2026-11-01 this comment said the helper signed K-of-N and it signed
+// nothing: the historical tests passed because the walk trusted any indexed
+// update. An update now counts only when it verifies as the quorum's, so a
+// caller passes the set before the update (§3.2).
 func (f *fixture) publishQuorumUpdate(
 	t *testing.T,
 	quorumID hash.Hash,
@@ -141,6 +141,7 @@ func (f *fixture) publishQuorumUpdate(
 	newThreshold uint64,
 	supersedes *hash.Hash,
 	notBefore uint64,
+	signedBy ...signer,
 ) hash.Hash {
 	t.Helper()
 	props, _ := types.EncodeProperties(types.QuorumUpdateProperties{
@@ -164,6 +165,11 @@ func (f *fixture) publishQuorumUpdate(
 	}
 	// Bind at the canonical event path.
 	f.li.Set(QuorumEventPath(quorumID, ent.ContentHash), ent.ContentHash)
+	// Signed by the set before it (§3.2): an unsigned update is not the
+	// quorum's statement and changes nothing.
+	for _, sg := range signedBy {
+		f.signTargetAt(t, sg, ent.ContentHash)
+	}
 	// Add to attestation index.
 	f.att.Index().Add(ent.ContentHash, att)
 	return ent.ContentHash

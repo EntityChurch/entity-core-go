@@ -29,6 +29,15 @@ const catTreeRemoveD = "V7 §6.3, §3.9 as amended by post-0.8.3.30 D §2 item 2
 // depends on what is bound at P.
 const catTreePathFirstD = "V7 §6.3, §3.9 as amended by post-0.8.3.30 D DRAFT 2 item 2 — put checks the path (§5.4), then expected_hash (§3.9), then the binding, for a write and a removal; a caller that may not write P → 403 whatever expected_hash says and whatever is bound at P"
 
+// catTreeAdmissionD cites D DRAFT 3 item 2: admission comes after the path
+// check and before the precondition. Its §4 row "the path check before
+// admission" needs a caller whose dispatch grant covers P while the tree
+// handler's serve bound does not, which no stock peer exposes on the wire: a
+// caller whose capability does not cover P is refused at dispatch, before any
+// handler order is reached, so a wire row would pass at every seat. It is
+// driven in-process (TestPut_PathCheckThenAdmissionThenPrecondition).
+const catTreeAdmissionD = "V7 §6.3, §3.9 as amended by post-0.8.3.30 D DRAFT 3 item 2 — admission before the precondition: a caller that may write a bound P sends a write whose entity does not hash to its content_hash, with a stale expected_hash → 400 hash_mismatch, not 409. Control: a valid entity with the same stale expected_hash → 409 hash_mismatch"
+
 // runTreePutErrorCodes gates the three `put` error rows EXTENSION-TREE v4.4 added
 // — the rows core-rust flagged as untested (tree_operations was green about a
 // surface it did not exercise). The discriminator is settled (v4.4) and agreed
@@ -61,6 +70,7 @@ func runTreePutErrorCodes(ctx context.Context, client *PeerClient) []CheckResult
 	r.Declare("put_remove_cas_unbound_409", catTreeRemoveD)
 	r.Declare("put_unwritable_zero_hash_403", catTreePathFirstD)
 	r.Declare("put_unwritable_guessed_hash_403", catTreePathFirstD)
+	r.Declare("put_admission_before_the_precondition", catTreeAdmissionD)
 
 	if !client.Connected() {
 		skip := func() CheckOutcome { return SkipCheck("client not connected/handshaked") }
@@ -76,6 +86,7 @@ func runTreePutErrorCodes(ctx context.Context, client *PeerClient) []CheckResult
 		r.Run("put_remove_cas_unbound_409", skip)
 		r.Run("put_unwritable_zero_hash_403", skip)
 		r.Run("put_unwritable_guessed_hash_403", skip)
+		r.Run("put_admission_before_the_precondition", skip)
 		return r.Results()
 	}
 
@@ -491,6 +502,53 @@ func runTreePutErrorCodes(ctx context.Context, client *PeerClient) []CheckResult
 			return out
 		}
 		return PassCheck("write and removal on a bound P with the right or a wrong expected_hash, by a caller that may not write P → 403 both times")
+	})
+
+	// D DRAFT 3 §4 "admission before the precondition": a submission that is
+	// not an entity fails on every retry, so it is refused as such before a
+	// 409 tells the caller it lost a race it could win by retrying.
+	r.Run("put_admission_before_the_precondition", func() CheckOutcome {
+		path := base + "/admission-first"
+		seed, err := marker("admission-seed")
+		if err != nil {
+			return FailCheck("build marker: " + err.Error())
+		}
+		if _, err := client.TreePut(ctx, path, seed); err != nil {
+			return FailCheck("bind " + path + ": " + err.Error())
+		}
+		defer func() { _, _ = client.TreeRemove(ctx, path) }()
+		stale, err := marker("admission-stale")
+		if err != nil {
+			return FailCheck("build marker: " + err.Error())
+		}
+		valid, err := marker("admission-valid")
+		if err != nil {
+			return FailCheck("build marker: " + err.Error())
+		}
+		tampered := valid
+		tampered.ContentHash = stale.ContentHash // claims a hash its {type, data} does not have
+		for _, c := range []struct {
+			name       string
+			ent        entity.Entity
+			wantStatus uint
+		}{{"control: a valid entity", valid, 409}, {"an entity that does not hash to its content_hash", tampered, 400}} {
+			ent, expected := c.ent, stale.ContentHash
+			params, resource, err := tree.CreatePutRequestCAS(path, &ent, &expected)
+			if err != nil {
+				return FailCheck("build put: " + err.Error())
+			}
+			status, code, err := sendPut(params, resource)
+			if err != nil {
+				return FailCheck(c.name + " send/recv: " + err.Error())
+			}
+			if status != c.wantStatus || code != "hash_mismatch" {
+				return FailCheck(fmt.Sprintf("%s with a stale expected_hash on a bound path the caller may write answered %d/%q, want %d/hash_mismatch (D DRAFT 3 item 2: admission, then the precondition)", c.name, status, code, c.wantStatus))
+			}
+		}
+		if got, _, err := client.TreeGet(ctx, path); err != nil || got.ContentHash != seed.ContentHash {
+			return FailCheck(fmt.Sprintf("a refused put changed the tree at %s (%v)", path, err))
+		}
+		return PassCheck("a tampered entity with a stale expected_hash → 400/hash_mismatch; control: a valid entity with the same → 409/hash_mismatch")
 	})
 
 	r.Run("put_remove_cas_unbound_409", func() CheckOutcome {

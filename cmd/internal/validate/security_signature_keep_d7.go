@@ -40,6 +40,9 @@ func declareSignatureKeepD7Rows(r *CheckRunner) {
 	r.Declare(rowKeepReleasedAtItsEnd, keepReleaseRef)
 	r.Declare(rowKeepReleasedWhenUnbound, keepReleaseUnboundRef)
 	r.Declare(rowKeepReleasedWhenReplaced, keepReleaseReplacedRef)
+	r.Declare(rowKeepHeldWhenRebound, keepHeldReboundRef)
+	r.Declare(rowKeepCoreRegisterEnds, keepCoreRegisterRef)
+	r.Declare(rowKeepCoreConfigureEnds, keepCoreConfigureRef)
 	r.Declare(rowKeepExactSet, "V7 §6.2, §7.3 as amended by post-0.8.3.30 C DRAFT 7 items 3c, 7 — keep over a held target of each case of §7.3's exact set, built over that target: S + L; the identity point as A and R with S = 0; a non-canonical A; a non-canonical R; a small-order A; a small-order R; an A and an R that decode to no point; a mixed-order R and a mixed-order A that verify only cofactored → 400 signature_unverified, nothing stored; a mixed-order A for which the cofactorless equation holds → 200; control: a signature valid under every rule → 200")
 }
 
@@ -60,6 +63,9 @@ func signatureKeepD7Probes(ctx context.Context, client *PeerClient) []struct {
 		{rowKeepReleasedAtItsEnd, func() CheckOutcome { return probeKeepReleasedAtItsEnd(ctx, client) }},
 		{rowKeepReleasedWhenUnbound, func() CheckOutcome { return probeKeepReleasedWhenUnbound(ctx, client) }},
 		{rowKeepReleasedWhenReplaced, func() CheckOutcome { return probeKeepReleasedWhenReplaced(ctx, client) }},
+		{rowKeepHeldWhenRebound, func() CheckOutcome { return probeKeepHeldWhenRebound(ctx, client) }},
+		{rowKeepCoreRegisterEnds, func() CheckOutcome { return probeKeepCoreRegisterEnds(ctx, client) }},
+		{rowKeepCoreConfigureEnds, func() CheckOutcome { return probeKeepCoreConfigureEnds(ctx, client) }},
 	}
 }
 

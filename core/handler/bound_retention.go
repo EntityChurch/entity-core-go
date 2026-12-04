@@ -56,10 +56,40 @@ func DispatchAuthority(cap hash.Hash) string {
 	return "continuation:" + cap.String()
 }
 
+// GrantAuthority names the authority `register` stores at a caller's
+// request: the handler's grant, minted under the registrant's capability
+// (core §6.2, S-15 rule 3). Bound at system/capability/grants/{pattern}.
+func GrantAuthority(mintedUnder hash.Hash) string {
+	return "register:" + mintedUnder.String()
+}
+
+// PolicyAuthority names the authority `configure` stores at a caller's
+// request: a policy entry minted under the caller's capability (core
+// §6.9a). Bound at the entry's policy path.
+func PolicyAuthority(mintedUnder hash.Hash) string {
+	return "configure:" + mintedUnder.String()
+}
+
 // BoundAuthority reports the authority e binds, for an entity whose binding
 // is a stored authority a retention serves; ok is false for any other entity.
+// The core's own retentions end by the same rule as an extension's (core C
+// DRAFT 10 item 3c): a grant or policy entry minted under a caller's
+// capability is the authority its chain's retention serves, and one the peer
+// minted for itself serves none.
 func BoundAuthority(e entity.Entity) (string, bool) {
 	switch e.Type {
+	case types.TypeCapToken:
+		d, err := types.CapabilityTokenDataFromEntity(e)
+		if err != nil || d.MintedUnder == nil || d.MintedUnder.IsZero() {
+			return "", false
+		}
+		return GrantAuthority(*d.MintedUnder), true
+	case types.TypeCapPolicyEntry:
+		d, err := types.CapabilityPolicyEntryDataFromEntity(e)
+		if err != nil || d.MintedUnder == nil || d.MintedUnder.IsZero() {
+			return "", false
+		}
+		return PolicyAuthority(*d.MintedUnder), true
 	case types.TypeComputeSubgraph:
 		var d types.ComputeSubgraphData
 		if ecf.Decode(e.Data, &d) != nil || d.InstallationGrant.IsZero() {

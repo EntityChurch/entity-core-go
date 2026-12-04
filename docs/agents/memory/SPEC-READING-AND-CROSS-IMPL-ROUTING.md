@@ -294,3 +294,46 @@ placeholder, and PASS 7 could not pass with them as A. **A by-hand sweep leaves 
 ## A "reading" is a claim that the text leaves a degree of freedom — grep for the clause first
 
 **We once reported "`connect:renew` is not counted against the handshake rate" as an interpretation of a silent clause.** The clause was not silent. It says *"`connect:renew` (S-6) counts against it too. Past it, … for `renew`, 429 `rate_limited`"*. It was unbuilt text presented as a reading, and that spends a spec author's ruling on something already ruled. **Before an item goes into a list of readings, grep the spec for the operation's name in the clause you believe is silent. If the text names it, it is a build item.** Fixed in `connect:renew`; `TestRenew_CountsAgainstHandshakeRate`. (Candidate, first bite.)
+
+## `ls ext/` is the source of truth for what go has built (moved from AGENTS.md, 2026-11-01)
+
+Until 2026-08-11 `AGENTS.md`'s project-structure line listed **eight of the twenty-eight** `ext/` packages, the shape
+that produces a confident false negative about what this repo has built. Answer *"is there an `ext/X`?"* by looking, and
+re-check the line when adding a package.
+
+## When a ruling is withdrawn, grep for its id: the code that obeyed it is the code that moves back (2026-11-03, candidate)
+
+Arch's F200 ruling (DRAFT 12, A-K42-4) put `put`'s entity admission ahead of the path check, and go built it. D DRAFT 3
+withdrew that reading and its packet said the order was *"unchanged at go"*. That was a build-state claim about go,
+made by another seat, about code that had moved to follow the very ruling being withdrawn. `handlePut`'s comment cited
+A-K42-4 by name, so one search found it.
+
+- **The rule:** when a packet withdraws or corrects a ruling, search go's tree for the ruling's ids (finding number,
+  ask id, item number) before accepting "go changes nothing". The comment that cites it marks the site.
+- **Why it is easy to miss:** the reversal arrives with a table that already says what each seat must do. Accepting
+  the table is the shortcut, and here the table was wrong about go.
+- **Not yet a check.** A grep for withdrawn ids is mechanical, but nothing lists withdrawn ids yet. Promote on a
+  second occurrence.
+
+## The seventh catch: a code comment that says a MUST runs is a build-state claim (2026-11-03)
+
+- **What happened.** Arch's DRAFT 14 asked every seat to check whether its `seed_contacts_cache` seeds by handle
+  alone. Reading go's tree for it found that go seeded nothing (a `TODO(side-effects)` in
+  `ext/identity/sync_hook.go`), and that §9.4's MUST — validate an arriving recovery K-of-N against the cached
+  `quorum-publish`, fail-closed when none is cached — was not built at all. Two comments said otherwise:
+  `ext/identity/ops.go` (*"the handle cache for old_handle was already validated in IdentityVerifyCert via §9.4
+  fail-closed"*) and `ext/identity/paths.go` (*"Consulted by §9.4 fail-closed validation"*). `IdentityVerifyCert`
+  judged a recovery over the quorum's current set and never read the cache.
+- **Why nobody saw it.** The comments were plausible and sat next to the code that would have done it. No row drove
+  a recovery across peers, so nothing was red. A peer did not catch it this time; a packet that asked every seat to
+  "check yours" did, because answering it meant opening the function.
+- **The rule (candidate, first bite as a comment).** A comment that names a spec section as already enforced is a
+  build-state claim about go's own code. Before relying on one — or answering a "check yours" — find the call that
+  does it. `grep` the section number across the package and open each hit that is code, not prose.
+- **Built at `e043077`:** `recoveryAnchored` and `seedContactsCache` (`ext/identity/contacts.go`), with the three
+  comments corrected. Teeth: `TestCompanionD14_APublishSeedsOnlyItsOwnHandle` (mutation-verified: fail-open on no
+  cache, and ignoring `attesting`, each go red).
+- **Same session, smaller:** the first fixture for the `attesting` comparison used a different key for the other
+  quorum, so its recovery failed K-of-N first and the comparison was never reached — the planted defect survived.
+  That is the existing "for every X, drive a non-cheapest X" rule: a refusal must be attributable to the check under
+  test. Fixed with a second quorum that shares the key.

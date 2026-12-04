@@ -24,7 +24,6 @@ import (
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
-	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -131,9 +130,9 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 	// (§5.2, 0.8.2.20) — never resource.Targets[0], which is the F68 bypass —
 	// and §3.3's cardinality is taken on the EFFECTIVE set: an ABSENT/fully
 	// self-excluded resource is path_required (remedy: supply a resource), MORE
-	// THAN ONE is ambiguous_resource (remedy: disambiguate). The malformed arm
-	// is register-specific (patternFromHandlerResource), not the generic
-	// is_pattern check — a handler pattern legitimately contains wildcards.
+	// THAN ONE is ambiguous_resource (remedy: disambiguate), and a single
+	// pattern target, or one that is not a local system/handler/ path, is
+	// malformed_resource.
 	eff := hctx.EffectiveTargets()
 	if len(eff) == 0 {
 		return handler.NewErrorResponse(400, "path_required",
@@ -143,7 +142,14 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 		return handler.NewErrorResponse(400, "ambiguous_resource",
 			"register requires exactly one resource = system/handler/{pattern}")
 	}
-	pattern, ok := patternFromHandlerResource(eff[0])
+	// A single PATTERN target is malformed_resource (§6.2, 0.8.2.20): the
+	// install path names one handler. go read a wildcard here as a handler
+	// pattern until 2026-11-03, and no row sent one.
+	if corecap.IsPattern(eff[0]) {
+		return handler.NewErrorResponse(400, "malformed_resource",
+			"register requires a concrete install path, not a pattern: "+eff[0])
+	}
+	pattern, ok := patternFromHandlerResource(eff[0], hctx.LocalPeerID)
 	if !ok {
 		return handler.NewErrorResponse(400, "malformed_resource",
 			"register resource must be system/handler/{pattern}: "+eff[0])
@@ -203,6 +209,8 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 	// the grant only while that link is valid and unrevoked. The token's chain
 	// is persisted so that reader can answer after this request (S-10). The
 	// peer's own registrations carry no parent.
+	grantPath := "system/capability/grants/" + pattern
+	var retention *handler.BoundRetention
 	if corecap.AtCallersRequest(hctx.AuthorHash, identity.ContentHash) {
 		frame, ferr := hctx.CallerGranterFrame()
 		if ferr != nil {
@@ -220,7 +228,16 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 		if err != nil {
 			return handler.NewErrorResponse(403, "scope_exceeds_authority", err.Error())
 		}
-		if err := corecap.PersistCallerChain(hctx.CallerCapability, hctx.Store, store.DurableContent(hctx.Store)); err != nil {
+		// The stored chain is authority register keeps for later, so it is
+		// held — retained under this grant's generation — and ends when the
+		// grant is no longer bound: unregister, a removal, a replacement
+		// (core C DRAFT 10 item 3c). Retained before the grant binds.
+		retention, err = hctx.BeginBoundRetention(grantPath, handler.GrantAuthority(bound.MintedUnder))
+		if err != nil {
+			return handler.NewErrorResponse(500, "internal_error", err.Error())
+		}
+		defer retention.Abandon()
+		if err := hctx.KeepCapability(hctx.CallerCapability, retention.Effect()); err != nil {
 			return handler.NewErrorResponse(500, "internal_error",
 				"failed to persist the registrant's capability chain (S-15 rule 3): "+err.Error())
 		}
@@ -288,9 +305,13 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 	if err := putAt(hctx, ifacePath, ifaceEnt, "register-interface"); err != nil {
 		return handler.NewErrorResponse(500, "internal_error", err.Error())
 	}
-	grantPath := "system/capability/grants/" + pattern
 	if err := putAt(hctx, grantPath, grantEnt, "register-grant"); err != nil {
 		return handler.NewErrorResponse(500, "internal_error", err.Error())
+	}
+	if retention != nil {
+		if err := retention.Bound(); err != nil {
+			return handler.NewErrorResponse(500, "internal_error", err.Error())
+		}
 	}
 	signaturePath := types.LocalSignaturePath(grantEnt.ContentHash)
 	if err := putAt(hctx, signaturePath, sigEnt, "register-grant-signature"); err != nil {
@@ -341,7 +362,14 @@ func (h *Handler) handleUnregister(ctx context.Context, req *handler.Request) (*
 		return handler.NewErrorResponse(400, "ambiguous_resource",
 			"unregister requires exactly one resource = system/handler/{pattern}")
 	}
-	pattern, ok := patternFromHandlerResource(eff[0])
+	// A single PATTERN target is malformed_resource (§6.2, 0.8.2.20): the
+	// install path names one handler. go read a wildcard here as a handler
+	// pattern until 2026-11-03, and no row sent one.
+	if corecap.IsPattern(eff[0]) {
+		return handler.NewErrorResponse(400, "malformed_resource",
+			"unregister requires a concrete install path, not a pattern: "+eff[0])
+	}
+	pattern, ok := patternFromHandlerResource(eff[0], hctx.LocalPeerID)
 	if !ok {
 		return handler.NewErrorResponse(400, "malformed_resource",
 			"unregister resource must be system/handler/{pattern}: "+eff[0])
@@ -373,6 +401,11 @@ func (h *Handler) handleUnregister(ctx context.Context, req *handler.Request) (*
 	hctx.TreeRemove(pattern, "unregister-handler")
 	hctx.TreeRemove("system/handler/"+pattern, "unregister-interface")
 	hctx.TreeRemove(grantPath, "unregister-grant")
+	// The grant is no longer bound, so the chain register retained for it
+	// is released: a link nothing else holds stops being held, and keep of
+	// its signature answers 404 target_not_held (core C DRAFT 10 item 3c).
+	// The peer's own grant signature is collectable now; nothing removes it.
+	_ = hctx.ReleaseBound(grantPath)
 
 	return &handler.Response{Status: 200}, nil
 }
@@ -394,21 +427,20 @@ func putAt(hctx *handler.HandlerContext, path string, ent entity.Entity, op stri
 // resource target of the form `system/handler/{pattern}` or
 // `/{peer_id}/system/handler/{pattern}`. Returns ("", false) if the path
 // doesn't match either shape or has an empty pattern segment.
-func patternFromHandlerResource(resourcePath string) (string, bool) {
-	bare := resourcePath
-	if strings.HasPrefix(bare, "/") {
-		rest := bare[1:]
-		idx := strings.IndexByte(rest, '/')
-		if idx < 0 {
-			return "", false
-		}
-		bare = rest[idx+1:]
-	}
-	const prefix = "system/handler/"
-	if !strings.HasPrefix(bare, prefix) {
+func patternFromHandlerResource(resourcePath string, local crypto.PeerID) (string, bool) {
+	// §6.2: the install path is effective_targets(resource, local)[0], read
+	// in its canonical form. Every spelling of a local path names the same
+	// handler (system/handler/x, /{local}/system/handler/x,
+	// entity://{local}/system/handler/x); a foreign one names none. Until
+	// 2026-11-03 this stripped whatever first segment it found, so the
+	// entity:// spelling was refused and a foreign peer's path read as local
+	// (keystone ROUTING-2026-11-03-a §2, the same shape at its five peers).
+	abs := corecap.Canonicalize(resourcePath, local)
+	prefix := "/" + string(local) + "/system/handler/"
+	if !strings.HasPrefix(abs, prefix) {
 		return "", false
 	}
-	pattern := bare[len(prefix):]
+	pattern := abs[len(prefix):]
 	if pattern == "" {
 		return "", false
 	}

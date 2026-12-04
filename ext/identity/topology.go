@@ -157,31 +157,27 @@ func IdentityConfersFunction(
 	return false
 }
 
-// IdentityIsAuthorizedRevoker returns true if `revoker` has authority to
-// revoke `targetCert` per identity's rules (§3.6). Identity rule: only the
-// quorum at the root of target_cert's chain may revoke it. Plus self-
-// revocation, handled at the primitive layer (IsAttestationLive).
+// IdentityIsAuthorizedRevoker returns true if quorum `revoker` may revoke
+// `targetCert` at this reader (§3.6, companion DRAFT 16 item 56): the
+// reader's own anchor for the target's identity is the revoker — item 55's
+// anchor, over the handle the target names (items 58–60). Self-revocation is
+// unchanged and handled at the primitive layer (IsAttestationLive).
+//
+// Until DRAFT 16 this accepted the quorum at the root of target_cert's
+// chain. A root is not an authority (item 55): Q′ certifies the victim's
+// controller key with a cert whose content hash sorts below Q's, the walk
+// ends every agent cert of that key at Q′, and Q′'s revocation of each one
+// counted. The chain walk is withdrawn.
 func IdentityIsAuthorizedRevoker(
 	cs store.ContentStore,
 	li store.LocationIndex,
 	ix *attestation.Index,
-	q *quorum.Handler,
 	revoker hash.Hash,
 	targetCertHash hash.Hash,
 	targetCert types.AttestationData,
 ) bool {
-	// Walk targetCert's chain via attesting until we hit a quorum link.
-	terminate := IdentityIsQuorumLink(cs, li)
-	find := attestation.DefaultFindAuthorizingWith(cs, li, ix, 0, identityPolicy(cs, li, q))
-	chain, ok := attestation.WalkAttestingChain(targetCertHash, targetCert, terminate, find, 0)
-	if !ok {
-		return false
-	}
-	if len(chain) == 0 {
-		return false
-	}
-	quorumID := chain[len(chain)-1].Data.Attesting
-	return revoker == quorumID
+	target := attestation.AttestationRef{Hash: targetCertHash, Data: targetCert}
+	return removalAnswersToAnchor(cs, li, ix, namedHandle(cs, li, target), revoker) == nil
 }
 
 type errString string

@@ -174,3 +174,115 @@ read after the authorization check?** Then build the input that tells the two or
 hash on an unwritable path, bound and unbound. If the text contradicts the safe order, hold that row and route the
 text (see `CONFORMANCE-GATE-AND-ORACLE-AUTHORING.md` on not gating an unruled discriminator). `keep` got this right:
 C's ruled order puts every check that reads only the request before the one that reads the peer.
+
+## A quorum's authority is what verifies, and a hook that resolves state carries the caller's bound (companion DRAFT 10, 2026-11-01)
+
+Two holes in one walk, both live at go until `94124b1`, both found by building item 26 and not by any review of it.
+
+**An index is not a validation.** QUORUM §4.2 reads the live `quorum-update` head out of
+`find_attestations_targeting`, and its trust model says every update there was validated on arrival. ATTESTATION's index
+holds every attestation bound anywhere, `attestation:create` writes without verifying, and go's `:update` binds before a
+signature exists and clears the cache itself. One unsigned update made any key the quorum. **The rule:** a statement is
+counted only where it is verified, every time it is read; *"it was checked when it came in"* is a premise to prove, never
+to assume. The tell was in our own tests: the historical fixture's comment said it signed K-of-N, and it signed nothing,
+so the tests passed *because* of the hole. Gate: `TestCompanionD10_AnUnverifiedQuorumUpdateChangesNothing`; wire row
+`convergence.quorum_unsigned_update_changes_nothing`.
+
+**A recursion bound that a hook restarts is not a bound.** QUORUM §5.2 bounds depth and cycles *per
+`current_signer_set` invocation*. Item 26 makes the default verifier resolve a signer set, and the walk runs liveness, which
+runs the default verifier: each hop started a fresh invocation, so one unsigned `{attesting: Q, supersedes: <Q's update>}`
+overflowed the stack and killed the process (a Go stack overflow is fatal, not a panic). **The rule:** any hook that can
+reach back into the computation that called it takes the caller's `ctx`, and the bound lives in the `ctx`. *Visited* means
+*in progress* (popped on return), or a diamond reads as a cycle and a genuine revocation stops counting. Gate:
+`TestCompanionD10_AStatementThatNeedsItsOwnSignerSetTerminates` (its plant kills the test binary); wire row
+`convergence.quorum_walk_terminates_on_a_statement_about_its_own_update`, run last because a peer that loops stops
+answering.
+
+**Where to look next time:** every place the substrate calls back into an extension that resolves state, which today is
+the registered attesting verifier and the signer resolver. The `ctx` parameter is the review question: a hook signature
+without one cannot carry the bound.
+
+## Live is not valid, and a link counts only from a counted parent (companion DRAFT 11, 2026-11-02)
+
+The 11-01 entry above fixed one instance of a class. Within a day, the same class turned up four more times in four
+shapes, all live at go through `b064d0d`, and three of them sat at authority sites:
+
+1. **The walk judged a link without asking whether its parent was a link.** The 11-01 fix verified each indexed
+   `quorum-update` over its predecessor's set, and it started a chain at every update in the index. An unsigned U1
+   naming X, then a U2 `{supersedes: U1}` signed by X: U2 verifies over U1's [X], and X owned the quorum in two writes.
+   **Forward from the root, and a link counts only if its parent counted.**
+2. **The identity-resolved resolver took a live controller cert as the controller.** IDENTITY §3.6's walk keeps
+   candidates by `is_attestation_live`, which never checks the statement's own signature (ATTESTATION §4.3, *"Signature
+   validation is not part of liveness"*). One unsigned cert made any key a member's controller in every group.
+3. **ROLE recognition read liveness and a field**, so two unsigned certs bypassed `identity_required`. Its docstring said
+   verification was *"the substrate's job at controller-cert ingestion"*, which is the very premise the 11-01 entry calls
+   one to prove.
+4. **The binding checker counted live certs**, so one unsigned cert re-bound a grantee whose agent cert had been revoked.
+
+**The rule:** *find the live X* is not *find X*. Every lookup that filters on liveness also verifies the statement as its
+`attesting` party's (item 26's default, with the reader's `ctx`), or names where that happens. Every walk counts a link
+only from a counted parent. **Enforced, not agreed:** `TestNoLivenessFilterCountsAnUnverifiedStatement`
+(`cmd/internal/hygiene`) fails any function outside `ext/attestation` that calls `IsAttestationLive*` without a
+verifier, unless a `liveness-only:` comment names where the verification happens (configure: phase 3). It fails closed
+below 6 call sites.
+
+**How it was found, which is the reusable part:** a unit row that should have recursed nine deep **passed when it should
+have failed**. Instrumented, it went one level deep: the resolver had never verified anything, so it never recursed. The
+11-01 tell was a fixture that signed nothing while its comment said it did. **Both were tests passing for the wrong
+reason. When a row about depth, cycles or refusal passes on the first try, trace how deep it actually went before you
+believe it.**
+
+**Related, also from DRAFT 11:** ATTESTATION §5.3's literal `find_live_head` drops any successor that has a live successor
+of its own, so started at the first update (item 30) it answers the entity's set for any chain of three updates. go
+walks over *branches with a head* (`headFrom`). Routed: go `-11-02-a` §2.
+
+## A derived write is §6.8 row 1, and the handler that serves the caller checks it (companion DRAFT 13 follow-up, 2026-11-03)
+
+**`hctx.TreeSet` refuses nothing.** It records which capability authorized a write (`selectCapability`): the caller's
+if it covers the path, otherwise the handler's own grant. Rev 14 / B-2 took most handlers' grants away, so "the
+handler's own grant" is often nothing, and the write still lands. QUORUM's `update` and `publish` bound their event at
+`system/quorum/{q}/event/{h}`, a path dispatch never saw, under no authority at all, until `428b73f` (rust G-R34-2
+found it by asking, not by a row).
+
+**The fix has three parts, and each one alone is wrong:**
+
+1. **Check the derived path with `hctx.CheckCallerPath`** (caller capability ∩ serve bound), before anything else
+   judges the request.
+2. **Declare a `max_scope`.** With no grant and no `max_scope`, the serve bound admits nothing and every check refuses
+   (rust's first fix: every wire update 403, every in-process row green on a fixture-supplied bound).
+3. **The call site decides the row, so the operation comes from the handler the caller INVOKED.** `428b73f` checked
+   inside QUORUM with `req.Operation`. IDENTITY's `create_quorum` composes QUORUM in-process with its own context, so
+   the check asked for `system/identity:create`, which nobody holds. go's gate went red in five passes. **Every
+   in-process row stayed green**: none presented a caller capability *through the composer*. `06dc70d`:
+   `quorum.Create(hctx, params, authorize)`, where the serving handler supplies the authorizer and a nil one refuses.
+
+**The test that would have caught it:** drive the composing operation (`identity:create_quorum`) with a real caller
+capability and the serve bound read from the real manifest (`capability.ServeBound(h.Manifest().MaxScope, …)`), never
+a hand-built one. `TestCreateQuorumChecksTheQuorumPathAsTheCallerInvokedIt`.
+
+**Open, unbuilt:** IDENTITY's other derived writes (`create_attestation`'s tier path, lifecycle events,
+`publish_attestation`) are still unchecked. Routed as A-G-03f-2 (go `-11-03-f` §3); do not build it before the ruling.
+
+## A certified key never agreed to anything; a lifecycle event answers to the reader's anchor (companion DRAFT 15, 2026-11-04)
+
+Both of DRAFT 15's holes were in the **landed** IDENTITY text and both had one root: **a quorum certifies any key
+without that key signing**. So "Q holds a cert naming h" proves only Q's claim. DRAFT 14 seeded a contact's anchor for
+h on exactly that claim (item 54), and a recovery or retirement by Q′ was judged only K-of-N over Q′ (item 55).
+Neither a cert nor a chain's root is authority over a key; a chain's root is whichever chain the walk finds, and
+anyone can add one.
+
+- **The rule:** the claim *"h's recovery authority is Q"* needs **h's** signature over the publish. A lifecycle
+  event by R is applied only where **the reader's own anchor** is R: a contacts entry for the **named** handle (named
+  from the target, never found by walking), else `trusts_quorum`. `ext/identity/lifecycle.go`.
+- **Where the door actually was at go:** not the controller walk arch asked about (configure counts a recovery only
+  under `trusts_quorum`), but **`process_attestation`'s phase-2 side effect**: a retirement revoked the cap for its
+  target's key. When a ruling says "check your walk", also check every side effect that acts on the event's target.
+  The same row measured it live at rust and py.
+- **The tell, at any reader:** a check that compares a statement to its own `attesting` (K-of-N over the event's own
+  quorum) and never to something the reader held beforehand.
+- **A verification with no attesting-verifier index reads a quorum as a key.** `identity_verify_cert` checked a
+  `revocation` through `VerifyAttestationSignature(…, nil, …)`, so no quorum's revocation ever verified as a
+  statement; step 3 verified revocations its own way and hid it for months. Item 52's phase 1 on a local revoke is
+  what exposed it. Pass the index, or call `attestation.VerifiedAs` with it.
+- **§5.1's MUST was not built either:** a retired controller cert was still enumerated live, so configure minted its
+  cap again. Enumeration now excludes a cert with a verified retirement by the quorum being configured.

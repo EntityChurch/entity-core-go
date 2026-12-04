@@ -340,8 +340,12 @@ func runEncCertLifecycleTierC(ctx context.Context, client *PeerClient) CheckOutc
 	if err != nil || statusQ != 200 {
 		return FailCheck(fmt.Sprintf("create_quorum: status=%d err=%v", statusQ, err))
 	}
-	if _, err := mintAndSignControllerCert(ctx, client, idClient, qResult.QuorumID,
-		controllerHash, []multiSigSigner{founders[0], founders[1]}); err != nil {
+	// The controller signs the encryption cert, which is public so that
+	// contacts can encrypt to it, so the controller is the handle: mode
+	// public, the three-key default. An internal (four-key) controller
+	// signing under public/ is what §9.2 refuses (identity repair set §7.1).
+	if _, err := mintAndSignControllerCertMode(ctx, client, idClient, qResult.QuorumID,
+		controllerHash, []multiSigSigner{founders[0], founders[1]}, types.ModePublic); err != nil {
 		return FailCheck("controller cert: " + err.Error())
 	}
 	statusC, cfgResult, err := idClient.Configure(ctx, types.IdentityConfigureRequestData{
@@ -376,11 +380,12 @@ func runEncCertLifecycleTierC(ctx context.Context, client *PeerClient) CheckOutc
 	if err := publishSigned(ctx, client, encPubkeyPath(pkEnt.ContentHash), pkEnt); err != nil {
 		return FailCheck(err.Error())
 	}
+	controller := multiSigSigner{client.Keypair(), client.IdentityEntity()}
 	statusCert, certResult, err := idClient.CreateAttestation(ctx, types.AttestationData{
 		Attesting:  controllerHash,
 		Attested:   pkEnt.ContentHash,
 		Properties: props,
-	})
+	}, carry(controller)...)
 	if err != nil || statusCert != 200 {
 		return FailCheck(fmt.Sprintf("create encryption cert: status=%d err=%v", statusCert, err))
 	}
@@ -417,13 +422,13 @@ func runEncCertLifecycleTierC(ctx context.Context, client *PeerClient) CheckOutc
 		Attesting:  controllerHash,
 		Attested:   newPkEnt.ContentHash,
 		Properties: props,
-	})
+	}, carry(controller)...)
 	if err != nil || statusNew != 200 {
 		return FailCheck(fmt.Sprintf("create successor encryption cert: status=%d err=%v", statusNew, err))
 	}
 
 	// Revoke the original cert under controller authority.
-	statusRev, _, err := idClient.RevokeAttestation(ctx, certResult.AttestationHash, "rotated")
+	statusRev, _, err := idClient.RevokeAttestationBy(ctx, certResult.AttestationHash, "rotated", qResult.QuorumID, carry(founders[0], founders[1])...)
 	if err != nil || statusRev != 200 {
 		return FailCheck(fmt.Sprintf("revoke encryption cert: status=%d err=%v%s", statusRev, err,
 			revokeRefusalDetail(ctx, client, certResult.AttestationHash)))
@@ -819,7 +824,7 @@ func runEncMultiDeviceTierC(ctx context.Context, client *PeerClient) CheckOutcom
 			Attesting:  controllerHash,
 			Attested:   dev.ent.ContentHash,
 			Properties: props,
-		})
+		}, carry(multiSigSigner{client.Keypair(), client.IdentityEntity()})...)
 		if err != nil || status != 200 {
 			return FailCheck(fmt.Sprintf("create device-%s encryption cert: status=%d err=%v",
 				dev.name, status, err))

@@ -1288,3 +1288,133 @@ func TestMergeSourceEnvelopeRejectsMisKeyedInclude(t *testing.T) {
 	}
 	_ = leaf
 }
+
+// TestMergeHandsItsHooksWhatItBinds: tree:merge binds in map order, so a hook
+// on one binding can run before the binding of an entity it depends on.
+// Every binding's MutationContext answers WriteBinds for each entity the
+// merge binds, and for nothing the source_envelope only carried (companion
+// DRAFT 13 item 42: a keeper selects from what the same write binds, never
+// from what it carries). Mutation: drop the WriteBinds set in handleMerge and
+// the first event sees nil.
+func TestMergeHandsItsHooksWhatItBinds(t *testing.T) {
+	src := store.NewMemoryContentStore()
+	a := makeEntity(t, "test/leaf", map[string]string{"k": "a"})
+	b := makeEntity(t, "test/leaf", map[string]string{"k": "b"})
+	carried := makeEntity(t, "test/leaf", map[string]string{"k": "carried, not bound"})
+	src.Put(a)
+	src.Put(b)
+	root, err := BuildTrie(src, []Binding{{Path: "a", Hash: a.ContentHash}, {Path: "b", Hash: b.ContentHash}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapEnt, _ := types.SnapshotData{Root: root}.ToEntity()
+	included := make(map[hash.Hash]entity.Entity)
+	CollectTrieEntitiesExcept(src, root, nil, included)
+	included[carried.ContentHash] = carried
+	envEnt, _ := (entity.Envelope{Root: snapEnt, Included: included}).ToEntity()
+	envRaw, _ := ecf.Encode(envEnt)
+	mergeEnt, _ := types.MergeRequestData{SourceEnvelope: cbor.RawMessage(envRaw), TargetPrefix: "mirror/"}.ToEntity()
+
+	h := NewHandler()
+	cs := store.NewMemoryContentStore()
+	kp, _ := crypto.Generate()
+	nli := store.NewNotifyingLocationIndex(store.NewMemoryLocationIndex(), make(chan store.TreeChangeEvent, 16), nil)
+	li := store.NewNamespacedIndex(nli, string(kp.PeerID()))
+	var seen []func(hash.Hash) bool
+	nli.AddPreBindHook("record", func(evt store.TreeChangeEvent) func() {
+		if evt.Context != nil {
+			seen = append(seen, evt.Context.WriteBinds)
+		}
+		return nil
+	})
+	req := makeRequest(cs, li, kp.PeerID(), "system/tree", "merge", mergeEnt,
+		&types.ResourceTarget{Targets: []string{"mirror/"}})
+	if resp, err := h.Handle(context.Background(), req); err != nil || resp.Status != 200 {
+		t.Fatalf("merge: %v %v", resp, err)
+	}
+	if len(seen) != 2 {
+		t.Fatalf("pre-bind hook saw %d bindings with a context, want 2", len(seen))
+	}
+	for i, binds := range seen {
+		if binds == nil {
+			t.Fatalf("binding %d: WriteBinds is nil", i)
+		}
+		if !binds(a.ContentHash) || !binds(b.ContentHash) {
+			t.Errorf("binding %d: WriteBinds does not report both entities the merge binds", i)
+		}
+		if binds(carried.ContentHash) {
+			t.Errorf("binding %d: WriteBinds reports an entity the envelope only carried", i)
+		}
+	}
+	if req.Context.WriteBinds != nil {
+		t.Errorf("WriteBinds outlived the merge")
+	}
+}
+
+// TestMergeFinishesItsScopeAfterItsLastBinding: a hook whose verdict on one
+// binding depends on another the same merge makes defers it to the merge's
+// WriteScope. Every binding carries the same scope; a finisher registered on
+// the first runs once, after the last binding, before the merge answers —
+// so it judges the tree the merge left, not a step of it. Mutation: drop
+// `defer scope.Finish()` in handleMerge and the finisher never runs; set no
+// scope and the hook sees nil.
+func TestMergeFinishesItsScopeAfterItsLastBinding(t *testing.T) {
+	src := store.NewMemoryContentStore()
+	a := makeEntity(t, "test/leaf", map[string]string{"k": "a"})
+	b := makeEntity(t, "test/leaf", map[string]string{"k": "b"})
+	src.Put(a)
+	src.Put(b)
+	root, err := BuildTrie(src, []Binding{{Path: "a", Hash: a.ContentHash}, {Path: "b", Hash: b.ContentHash}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapEnt, _ := types.SnapshotData{Root: root}.ToEntity()
+	included := make(map[hash.Hash]entity.Entity)
+	CollectTrieEntitiesExcept(src, root, nil, included)
+	envEnt, _ := (entity.Envelope{Root: snapEnt, Included: included}).ToEntity()
+	envRaw, _ := ecf.Encode(envEnt)
+	mergeEnt, _ := types.MergeRequestData{SourceEnvelope: cbor.RawMessage(envRaw), TargetPrefix: "mirror/"}.ToEntity()
+
+	h := NewHandler()
+	cs := store.NewMemoryContentStore()
+	kp, _ := crypto.Generate()
+	nli := store.NewNotifyingLocationIndex(store.NewMemoryLocationIndex(), make(chan store.TreeChangeEvent, 16), nil)
+	li := store.NewNamespacedIndex(nli, string(kp.PeerID()))
+	var scopes []*store.WriteScope
+	finished, boundAtFinish := 0, 0
+	nli.AddNamedSyncHook("record", func(evt store.TreeChangeEvent) *store.ConsumerResult {
+		if evt.Context == nil {
+			return nil
+		}
+		scopes = append(scopes, evt.Context.Scope)
+		if evt.Context.Scope != nil {
+			evt.Context.Scope.Defer("record", func() {
+				finished++
+				boundAtFinish = 0
+				for _, p := range []string{"mirror/a", "mirror/b"} {
+					if li.Has(p) {
+						boundAtFinish++
+					}
+				}
+			})
+		}
+		return nil
+	})
+	req := makeRequest(cs, li, kp.PeerID(), "system/tree", "merge", mergeEnt,
+		&types.ResourceTarget{Targets: []string{"mirror/"}})
+	if resp, err := h.Handle(context.Background(), req); err != nil || resp.Status != 200 {
+		t.Fatalf("merge: %v %v", resp, err)
+	}
+	if len(scopes) != 2 || scopes[0] == nil || scopes[0] != scopes[1] {
+		t.Fatalf("the merge's bindings carried scopes %v, want one shared non-nil scope on both", scopes)
+	}
+	if finished != 1 {
+		t.Fatalf("the finisher ran %d times by the time the merge answered, want once", finished)
+	}
+	if boundAtFinish != 2 {
+		t.Errorf("the finisher saw %d of the merge's 2 bindings, want both: it ran before the last", boundAtFinish)
+	}
+	if req.Context.WriteScope != nil {
+		t.Errorf("WriteScope outlived the merge")
+	}
+}

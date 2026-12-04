@@ -419,7 +419,7 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 	if err := store.ValidatePathChars(path); err != nil {
 		return handler.NewErrorResponse(400, "invalid_path", err.Error())
 	}
-	// Level 2 capability check.
+	// Level 2 capability check: put's path check, first (core D DRAFT 3).
 	if !hctx.CallerCapability.ContentHash.IsZero() {
 		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
 		if err == nil {
@@ -430,6 +430,77 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 			if !capability.CheckCallerPathBounded("put", path, capData, hctx.ServeBound, hctx.HandlerPattern, hctx.LocalPeerID, granterPeerID) {
 				return handler.NewErrorResponse(403, "capability_denied", "insufficient capability for path: "+path)
 			}
+		}
+	}
+
+	// Entity admission, after the path check and before the precondition
+	// (ENTITY-CORE-PROTOCOL §6.3, core D DRAFT 3 item 2): §5.2 runs every
+	// authority step before the handler judges params.data, the path check is
+	// put's authority step, and it reads no part of `entity`. A caller that
+	// may not write the path gets 403 whatever entity it sent. Admission still
+	// precedes the precondition: a submission that is not an entity fails on
+	// every retry, and a 409 would tell the caller it lost a race it can win.
+	// (D DRAFT 3 corrects the F200 ruling go followed at DRAFT 12, which put
+	// admission ahead of the path check.)
+	var ent entity.Entity
+	if len(putReq.Entity) > 0 {
+		// Decode the entity to store. A non-decoding submission is the generic
+		// structurally-invalid case → §3.3's 400 default `invalid_request`
+		// (EXTENSION-TREE Appendix A `put`/`set` row 1, v4.4). Note `put`/`get` are
+		// the two CORE tree operations (ENTITY-CORE-PROTOCOL §6.3), and §3.3 routes
+		// all tree-handler error codes to EXTENSION-TREE Appendix A (§3.3 line 851).
+		if err := ecf.Decode(putReq.Entity, &ent); err != nil {
+			// A content_hash whose leading format code the peer does not support is
+			// the §1.2 ingest-dispatch case → 400 `unsupported_content_hash_format`
+			// (EXTENSION-TREE Appendix A `put` row 4 / ENTITY-CORE-PROTOCOL §4.7
+			// row 5), NOT the generic structural row: the value IS a well-formed
+			// hash byte string, the peer simply cannot verify its format. A
+			// mis-sized hash under a KNOWN format is ErrInvalidHash (not
+			// ErrUnknownAlgorithm), so it correctly falls through to invalid_request.
+			if errors.Is(err, hash.ErrUnknownAlgorithm) || errors.Is(err, hash.ErrUnsupportedContentHashFormat) {
+				return handler.NewErrorResponse(400, "unsupported_content_hash_format", fmt.Sprintf("content_hash names an unsupported format: %v", err))
+			}
+			return handler.NewErrorResponse(400, "invalid_request", fmt.Sprintf("could not decode entity: %v", err))
+		}
+
+		// STRUCTURAL admission (step 1 of ENTITY-CORE-PROTOCOL §6.3's two-step
+		// ladder): the submitted value MUST be a `core/entity`, whose three fields
+		// — type, data, content_hash — are ALL required (ENTITY-NATIVE-TYPE-SYSTEM
+		// §8.1, no `optional` marker; §2.8 "all three keys are required"). An ABSENT
+		// (or null) content_hash is a structural defect → 400 `invalid_request`
+		// (EXTENSION-TREE Appendix A `put` row 1, v4.5), NOT a hash mismatch. go's
+		// decode maps an absent key to the zero Hash, which `hash.Validate` cannot
+		// tell from a present-but-wrong hash (both mismatch), so presence is
+		// detected here from the raw CBOR. The hash *value* comparison is step 2
+		// (below): only a PRESENT, well-formed, non-matching hash is `hash_mismatch`.
+		if present, err := entityCarriesContentHash(putReq.Entity); err != nil {
+			return handler.NewErrorResponse(400, "invalid_request", fmt.Sprintf("could not decode entity: %v", err))
+		} else if !present {
+			return handler.NewErrorResponse(400, "invalid_request", "entity missing required content_hash field")
+		}
+
+		// Validate the decoded entity. entity.Validate() covers two distinct §3.3
+		// rows, so the code MUST branch on which failed (Validate checks empty
+		// type/data BEFORE the hash — flipping wholesale to hash_mismatch, as the
+		// worklist prose read, would mis-code the structural cases):
+		//   - content-hash mismatch → 400 `hash_mismatch` (Appendix A row 2; the
+		//     same code EXTENSION-CONTENT §923 uses for this failure).
+		//   - empty type/data (structurally invalid) → §3.3's 400 default
+		//     `invalid_request`.
+		// (The 409 `hash_mismatch` CAS-race rows above are a different failure and
+		// were already conformant.)
+		if err := ent.Validate(); err != nil {
+			if errors.Is(err, hash.ErrHashMismatch) {
+				return handler.NewErrorResponse(400, "hash_mismatch", fmt.Sprintf("entity content hash does not match: %v", err))
+			}
+			// Defensive: a format that decoded (FromBytes accepted its length) but
+			// cannot be computed → unsupported_content_hash_format (row 4). Not
+			// reachable while FromBytes rejects every unallocated code first, but
+			// kept so the row's code is minted wherever the format is refused.
+			if errors.Is(err, hash.ErrUnknownAlgorithm) || errors.Is(err, hash.ErrUnsupportedContentHashFormat) {
+				return handler.NewErrorResponse(400, "unsupported_content_hash_format", fmt.Sprintf("content_hash names an unsupported format: %v", err))
+			}
+			return handler.NewErrorResponse(400, "invalid_request", fmt.Sprintf("entity validation failed: %v", err))
 		}
 	}
 
@@ -475,66 +546,6 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 			return cascadeToPartialResponse(cascadeResult, resultEntity)
 		}
 		return &handler.Response{Status: 200, Result: resultEntity}, nil
-	}
-
-	// Decode the entity to store. A non-decoding submission is the generic
-	// structurally-invalid case → §3.3's 400 default `invalid_request`
-	// (EXTENSION-TREE Appendix A `put`/`set` row 1, v4.4). Note `put`/`get` are
-	// the two CORE tree operations (ENTITY-CORE-PROTOCOL §6.3), and §3.3 routes
-	// all tree-handler error codes to EXTENSION-TREE Appendix A (§3.3 line 851).
-	var ent entity.Entity
-	if err := ecf.Decode(putReq.Entity, &ent); err != nil {
-		// A content_hash whose leading format code the peer does not support is
-		// the §1.2 ingest-dispatch case → 400 `unsupported_content_hash_format`
-		// (EXTENSION-TREE Appendix A `put` row 4 / ENTITY-CORE-PROTOCOL §4.7
-		// row 5), NOT the generic structural row: the value IS a well-formed
-		// hash byte string, the peer simply cannot verify its format. A
-		// mis-sized hash under a KNOWN format is ErrInvalidHash (not
-		// ErrUnknownAlgorithm), so it correctly falls through to invalid_request.
-		if errors.Is(err, hash.ErrUnknownAlgorithm) || errors.Is(err, hash.ErrUnsupportedContentHashFormat) {
-			return handler.NewErrorResponse(400, "unsupported_content_hash_format", fmt.Sprintf("content_hash names an unsupported format: %v", err))
-		}
-		return handler.NewErrorResponse(400, "invalid_request", fmt.Sprintf("could not decode entity: %v", err))
-	}
-
-	// STRUCTURAL admission (step 1 of ENTITY-CORE-PROTOCOL §6.3's two-step
-	// ladder): the submitted value MUST be a `core/entity`, whose three fields
-	// — type, data, content_hash — are ALL required (ENTITY-NATIVE-TYPE-SYSTEM
-	// §8.1, no `optional` marker; §2.8 "all three keys are required"). An ABSENT
-	// (or null) content_hash is a structural defect → 400 `invalid_request`
-	// (EXTENSION-TREE Appendix A `put` row 1, v4.5), NOT a hash mismatch. go's
-	// decode maps an absent key to the zero Hash, which `hash.Validate` cannot
-	// tell from a present-but-wrong hash (both mismatch), so presence is
-	// detected here from the raw CBOR. The hash *value* comparison is step 2
-	// (below): only a PRESENT, well-formed, non-matching hash is `hash_mismatch`.
-	if present, err := entityCarriesContentHash(putReq.Entity); err != nil {
-		return handler.NewErrorResponse(400, "invalid_request", fmt.Sprintf("could not decode entity: %v", err))
-	} else if !present {
-		return handler.NewErrorResponse(400, "invalid_request", "entity missing required content_hash field")
-	}
-
-	// Validate the decoded entity. entity.Validate() covers two distinct §3.3
-	// rows, so the code MUST branch on which failed (Validate checks empty
-	// type/data BEFORE the hash — flipping wholesale to hash_mismatch, as the
-	// worklist prose read, would mis-code the structural cases):
-	//   - content-hash mismatch → 400 `hash_mismatch` (Appendix A row 2; the
-	//     same code EXTENSION-CONTENT §923 uses for this failure).
-	//   - empty type/data (structurally invalid) → §3.3's 400 default
-	//     `invalid_request`.
-	// (The 409 `hash_mismatch` CAS-race rows above are a different failure and
-	// were already conformant.)
-	if err := ent.Validate(); err != nil {
-		if errors.Is(err, hash.ErrHashMismatch) {
-			return handler.NewErrorResponse(400, "hash_mismatch", fmt.Sprintf("entity content hash does not match: %v", err))
-		}
-		// Defensive: a format that decoded (FromBytes accepted its length) but
-		// cannot be computed → unsupported_content_hash_format (row 4). Not
-		// reachable while FromBytes rejects every unallocated code first, but
-		// kept so the row's code is minted wherever the format is refused.
-		if errors.Is(err, hash.ErrUnknownAlgorithm) || errors.Is(err, hash.ErrUnsupportedContentHashFormat) {
-			return handler.NewErrorResponse(400, "unsupported_content_hash_format", fmt.Sprintf("content_hash names an unsupported format: %v", err))
-		}
-		return handler.NewErrorResponse(400, "invalid_request", fmt.Sprintf("entity validation failed: %v", err))
 	}
 
 	// Store and bind.

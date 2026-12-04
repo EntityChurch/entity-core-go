@@ -18,7 +18,18 @@ import (
 // keeps the signature through keep before judging the cert, so the cert
 // stays bound and verifies afterwards with nothing carried. Control: the same
 // cert bound with no signature carried is unbound (fail-closed).
+//
+// The "put" arm pins go's side of a split arch has not ruled (rust A-R38-3,
+// py SA-PY-118): a remote tree:put is an arrival (repair set §7.3), and go
+// keeps its carried entitled signatures as a merge does — py's reading; rust
+// keeps nothing. No gate row drives it until arch rules.
 func TestCompanionD4_SyncedCertKeepsItsSignature(t *testing.T) {
+	for _, op := range []string{"merge", "put"} {
+		t.Run(op, func(t *testing.T) { companionD4SyncedCertKeepsItsSignature(t, op) })
+	}
+}
+
+func companionD4SyncedCertKeepsItsSignature(t *testing.T, op string) {
 	var seed [32]byte
 	seed[0] = 0x71
 	member := crypto.FromSeed(seed)
@@ -64,7 +75,7 @@ func TestCompanionD4_SyncedCertKeepsItsSignature(t *testing.T) {
 				Signature: sig, Signer: memberID}}}
 		}
 		path := PublicCertPath(certEnt.ContentHash)
-		if _, err := hctx.TreeSet(path, certEnt.ContentHash, "merge"); err != nil {
+		if _, err := hctx.TreeSet(path, certEnt.ContentHash, op); err != nil {
 			t.Fatal(err)
 		}
 		_, bound = li.Get(path)
@@ -86,6 +97,10 @@ func TestCompanionD4_SyncedCertKeepsItsSignature(t *testing.T) {
 // pointer, because identity keeps it in the pre-bind hook (retain, keep, bind,
 // release), and the retention that held the cert until its binding has ended.
 // With only the post-commit keep, that reader finds the pointer empty.
+//
+// Companion DRAFT 10 §4 satisfaction mode (GUIDE-CONFORMANCE §5.2b.1, no knob
+// exists): in-process, not a wire row. Mutation, executed 2026-11-01: the
+// pre-bind hook unwired (bound, then kept) → red, 1 read and 0 found.
 func TestCompanionD9_SyncedCertIsNotReachableBeforeItVerifies(t *testing.T) {
 	var seed [32]byte
 	seed[0] = 0x81

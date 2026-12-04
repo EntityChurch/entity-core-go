@@ -2,13 +2,16 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/attestation"
+	"go.entitychurch.org/entity-core-go/ext/quorum"
 )
 
 // handleCreateQuorum delegates to EXTENSION-QUORUM:create. Returns the new
@@ -31,15 +34,17 @@ func (h *Handler) handleCreateQuorum(ctx context.Context, req *handler.Request) 
 	innerReq := types.QuorumCreateRequestData{QuorumData: body.QuorumData}
 	innerEnt, err := innerReq.ToEntity()
 	if err != nil {
-		return handler.NewErrorResponse(500, "encode_failed", err.Error())
+		return handler.NewErrorResponse(500, "internal_error", err.Error())
 	}
-	innerHReq := &handler.Request{
-		Path:      "system/quorum",
-		Operation: "create",
-		Params:    innerEnt,
-		Context:   hctx,
-	}
-	resp, err := q.Handle(ctx, innerHReq)
+	// The quorum's path is §6.8 row 1 for THIS caller, in the frame of the
+	// extension whose namespace it lands in: system/quorum create, at
+	// system/quorum/{hex(q)}, under IDENTITY's serve bound (companion DRAFT
+	// 14 item 45; core §6.3's frame rule). Until 2026-11-03 it was checked
+	// as system/identity create_quorum, which made a grant on an IDENTITY
+	// operation a second grant of quorum creation.
+	resp, err := q.Create(hctx, innerEnt, func(path string) *handler.Response {
+		return hctx.CheckCallerPathIn(quorumHandlerPattern, "create", path)
+	})
 	if err != nil {
 		return resp, err
 	}
@@ -48,7 +53,7 @@ func (h *Handler) handleCreateQuorum(ctx context.Context, req *handler.Request) 
 	}
 	innerResult, err := types.QuorumCreateResultDataFromEntity(resp.Result)
 	if err != nil {
-		return handler.NewErrorResponse(500, "decode_failed",
+		return handler.NewErrorResponse(500, "internal_error",
 			"decode QuorumCreateResult: "+err.Error())
 	}
 	return handler.NewResponse(200, types.TypeIdentityCreateQuorumResult,
@@ -86,7 +91,7 @@ func (h *Handler) handleCreateAttestation(ctx context.Context, req *handler.Requ
 
 	// Phase 1a: structural invariants.
 	if err := validateIdentityCreateStructure(a); err != nil {
-		return handler.NewErrorResponse(400, "invalid_attestation", err.Error())
+		return handler.NewErrorResponse(400, "invalid_request", err.Error())
 	}
 
 	// Phase 1b: per-function valid-modes (PI-11). Only applies to
@@ -95,7 +100,7 @@ func (h *Handler) handleCreateAttestation(ctx context.Context, req *handler.Requ
 	if a.Kind() == types.KindIdentityCert {
 		var props types.IdentityCertProperties
 		if err := types.DecodeProperties(a.Properties, &props); err != nil {
-			return handler.NewErrorResponse(400, "invalid_attestation",
+			return handler.NewErrorResponse(400, "invalid_request",
 				"decode identity-cert properties: "+err.Error())
 		}
 		_ = q // q used to determine top-level vs sub-controller via quorum lookup.
@@ -111,7 +116,7 @@ func (h *Handler) handleCreateAttestation(ctx context.Context, req *handler.Requ
 	// Phase 2 + 3: substrate compose + per-mode dispatch.
 	path, embedded, err := derivePathForIdentity(a, hctx.Store)
 	if err != nil {
-		return handler.NewErrorResponse(400, "path_derivation_failed", err.Error())
+		return derivePathError(err), nil
 	}
 	if embedded {
 		// embedded mode: zero attestation_hash signals not-bound; the
@@ -119,9 +124,15 @@ func (h *Handler) handleCreateAttestation(ctx context.Context, req *handler.Requ
 		return handler.NewResponse(200, types.TypeIdentityCreateAttestationResult,
 			types.IdentityCreateAttestationResultData{EmbeddedAttestation: &a})
 	}
+	if resp := hctx.CheckCallerPath(req.Operation, path); resp != nil {
+		return resp, nil
+	}
 	attHash, err := att.Create(hctx, path, a)
 	if err != nil {
-		return handler.NewErrorResponse(400, "create_failed", err.Error())
+		return handler.NewErrorResponse(400, "invalid_request", err.Error())
+	}
+	if resp := localCreateVerified(hctx, att, q, path, attHash, a); resp != nil {
+		return resp, nil
 	}
 	return handler.NewResponse(200, types.TypeIdentityCreateAttestationResult,
 		types.IdentityCreateAttestationResultData{AttestationHash: attHash})
@@ -172,7 +183,7 @@ func (h *Handler) handleSupersedeAttestation(ctx context.Context, req *handler.R
 	if hctx == nil || hctx.Store == nil || hctx.LocationIndex == nil {
 		return handler.NewErrorResponse(500, "internal_error", "missing store or location index")
 	}
-	att, _, errResp := h.substrate()
+	att, q, errResp := h.substrate()
 	if errResp != nil {
 		return errResp, nil
 	}
@@ -183,15 +194,15 @@ func (h *Handler) handleSupersedeAttestation(ctx context.Context, req *handler.R
 	}
 	newAtt := body.AttestationData
 	if newAtt.Supersedes == nil || newAtt.Supersedes.IsZero() {
-		return handler.NewErrorResponse(400, "invalid_supersedes",
+		return handler.NewErrorResponse(400, "invalid_request",
 			"new_attestation.supersedes is required")
 	}
 	prevRef, err := loadAttestationRef(hctx.Store, *newAtt.Supersedes)
 	if err != nil {
-		return handler.NewErrorResponse(404, "previous_not_found", err.Error())
+		return handler.NewErrorResponse(404, "attestation_not_found", err.Error())
 	}
 	if prevRef.Data.Kind() != newAtt.Kind() {
-		return handler.NewErrorResponse(400, "kind_mismatch",
+		return handler.NewErrorResponse(400, "invalid_request",
 			fmt.Sprintf("supersede crosses kinds: prev=%s new=%s", prevRef.Data.Kind(), newAtt.Kind()))
 	}
 
@@ -201,31 +212,37 @@ func (h *Handler) handleSupersedeAttestation(ctx context.Context, req *handler.R
 	// rewriting — the caller asked for a specific shape.
 	if _, rebind := rebindKinds[newAtt.Kind()]; !rebind {
 		if newAtt.Attesting != prevRef.Data.Attesting {
-			return handler.NewErrorResponse(400, "supersede_attesting_mismatch",
+			return handler.NewErrorResponse(400, "invalid_request",
 				fmt.Sprintf("kind=%s requires preserved attesting; predecessor=%s new=%s",
 					newAtt.Kind(), prevRef.Data.Attesting, newAtt.Attesting))
 		}
 		if newAtt.Attested != prevRef.Data.Attested {
-			return handler.NewErrorResponse(400, "supersede_attested_mismatch",
+			return handler.NewErrorResponse(400, "invalid_request",
 				fmt.Sprintf("kind=%s requires preserved attested; predecessor=%s new=%s",
 					newAtt.Kind(), prevRef.Data.Attested, newAtt.Attested))
 		}
 	}
 
 	if err := validateIdentityCreateStructure(newAtt); err != nil {
-		return handler.NewErrorResponse(400, "invalid_attestation", err.Error())
+		return handler.NewErrorResponse(400, "invalid_request", err.Error())
 	}
 	path, embedded, err := derivePathForIdentity(newAtt, hctx.Store)
 	if err != nil {
-		return handler.NewErrorResponse(400, "path_derivation_failed", err.Error())
+		return derivePathError(err), nil
 	}
 	if embedded {
-		return handler.NewErrorResponse(400, "embedded_supersede",
+		return handler.NewErrorResponse(400, "invalid_request",
 			"embedded mode cannot be superseded (no tree path to bind successor)")
+	}
+	if resp := hctx.CheckCallerPath(req.Operation, path); resp != nil {
+		return resp, nil
 	}
 	attHash, err := att.Create(hctx, path, newAtt)
 	if err != nil {
-		return handler.NewErrorResponse(400, "create_failed", err.Error())
+		return handler.NewErrorResponse(400, "invalid_request", err.Error())
+	}
+	if resp := localCreateVerified(hctx, att, q, path, attHash, newAtt); resp != nil {
+		return resp, nil
 	}
 	return handler.NewResponse(200, types.TypeIdentitySupersedeAttestationResult,
 		types.IdentitySupersedeAttestationResultData{AttestationHash: attHash})
@@ -249,27 +266,28 @@ func (h *Handler) handleRevokeAttestation(ctx context.Context, req *handler.Requ
 	}
 	target, err := loadAttestationRef(hctx.Store, body.TargetHash)
 	if err != nil {
-		return handler.NewErrorResponse(404, "target_not_found", err.Error())
+		return handler.NewErrorResponse(404, "attestation_not_found", err.Error())
 	}
 	if !isIdentityKind(target.Data.Kind()) {
-		return handler.NewErrorResponse(400, "not_identity_attestation",
+		return handler.NewErrorResponse(400, "invalid_request",
 			"target is not an identity-context attestation")
 	}
-	terminate := IdentityIsQuorumLink(hctx.Store, hctx.LocationIndex)
-	find := attestation.DefaultFindAuthorizingWith(hctx.Store, hctx.LocationIndex, att.Index(), 0, identityPolicy(hctx.Store, hctx.LocationIndex, q))
-	chain, ok := attestation.WalkAttestingChain(target.Hash, target.Data, terminate, find, 0)
-	if !ok || len(chain) == 0 {
-		return handler.NewErrorResponse(400, "chain_to_quorum_not_found",
-			"target's chain does not terminate at a known quorum")
+	// The revoking quorum is this reader's anchor for the target's identity
+	// (companion DRAFT 16 item 56), never the root of the target's chain:
+	// a root is not an authority (item 55), and a revocation authored by one
+	// would not count here.
+	quorumID, ok := readerAnchorFor(hctx.Store, hctx.LocationIndex, att.Index(), namedHandle(hctx.Store, hctx.LocationIndex, target))
+	if !ok {
+		return handler.NewErrorResponse(400, "invalid_request",
+			"this peer holds no anchor for the target's identity")
 	}
-	quorumID := chain[len(chain)-1].Data.Attesting
 
 	props, err := types.EncodeProperties(types.RevocationProperties{
 		Kind:   types.KindRevocation,
 		Reason: body.Reason,
 	})
 	if err != nil {
-		return handler.NewErrorResponse(500, "encode_failed", err.Error())
+		return handler.NewErrorResponse(500, "internal_error", err.Error())
 	}
 	revAtt := types.AttestationData{
 		Attesting:  quorumID,
@@ -278,7 +296,7 @@ func (h *Handler) handleRevokeAttestation(ctx context.Context, req *handler.Requ
 	}
 	revEnt, err := revAtt.ToEntity()
 	if err != nil {
-		return handler.NewErrorResponse(500, "encode_failed", err.Error())
+		return handler.NewErrorResponse(500, "internal_error", err.Error())
 	}
 	// Revocation lives at the same audience tier as its target. Lifecycle
 	// events targeting an identity-cert use sameTierPath. Revocations
@@ -286,15 +304,22 @@ func (h *Handler) handleRevokeAttestation(ctx context.Context, req *handler.Requ
 	// for tier resolution.
 	tierTarget, err := resolveTierTarget(target.Data, hctx.Store)
 	if err != nil {
-		return handler.NewErrorResponse(400, "tier_resolution_failed", err.Error())
+		return handler.NewErrorResponse(400, "invalid_request", err.Error())
 	}
 	path, err := sameTierPath(tierTarget, revEnt.ContentHash)
 	if err != nil {
-		return handler.NewErrorResponse(400, "path_derivation_failed", err.Error())
+		return handler.NewErrorResponse(400, "invalid_request", err.Error())
+	}
+	if resp := hctx.CheckCallerPath(req.Operation, path); resp != nil {
+		return resp, nil
 	}
 	revHash, err := att.Create(hctx, path, revAtt)
 	if err != nil {
-		return handler.NewErrorResponse(400, "create_failed", err.Error())
+		return handler.NewErrorResponse(400, "invalid_request", err.Error())
+	}
+	if resp := localCreateVerified(hctx, att, q, path, revHash, revAtt); resp != nil {
+		// The revocation does not verify, so it revokes nothing: no cascade.
+		return resp, nil
 	}
 
 	// PI-13 (Rev 3): cascade cap cleanup. After a successful revoke of an
@@ -398,48 +423,66 @@ func (h *Handler) handlePublishAttestation(ctx context.Context, req *handler.Req
 		return handler.NewErrorResponse(400, "invalid_request",
 			"decode IdentityPublishAttestationRequest: "+err.Error())
 	}
-	if !isValidMode(body.NewMode) {
-		return handler.NewErrorResponse(400, "invalid_mode", body.NewMode)
+	if !isValidMode(body.NewMode) || body.NewMode == types.ModeEmbedded {
+		return handler.NewErrorResponse(400, "invalid_target_mode", body.NewMode)
 	}
 	if body.NewMode == types.ModePerRelationship && (body.ContactID == nil || body.ContactID.IsZero()) {
-		return handler.NewErrorResponse(400, "missing_contact_id",
+		return handler.NewErrorResponse(400, "invalid_request",
 			"per-relationship mode requires contact_id")
+	}
+	// new_path is computable from the hash and the mode, so it is §6.8 row 1
+	// for this caller BEFORE phase 1 answers (companion DRAFT 15 item 51): a
+	// caller whose grant does not reach the target tier gets 403 whether or
+	// not the attestation exists.
+	newPath := ""
+	switch body.NewMode {
+	case types.ModeInternal:
+		newPath = internalCertPath(body.AttestationHash)
+	case types.ModePublic:
+		newPath = publicCertPath(body.AttestationHash)
+	case types.ModePerRelationship:
+		newPath = relationshipCertPath(*body.ContactID, body.AttestationHash)
+	}
+	if resp := hctx.CheckCallerPath(req.Operation, newPath); resp != nil {
+		return resp, nil
 	}
 	target, err := loadAttestationRef(hctx.Store, body.AttestationHash)
 	if err != nil {
 		return handler.NewErrorResponse(404, "attestation_not_found", err.Error())
 	}
 	if target.Data.Kind() != types.KindIdentityCert {
-		return handler.NewErrorResponse(400, "not_identity_cert",
+		return handler.NewErrorResponse(400, "not_publishable_kind",
 			"publish_attestation only applies to identity-cert kinds")
 	}
 	var props types.IdentityCertProperties
 	if err := types.DecodeProperties(target.Data.Properties, &props); err != nil {
-		return handler.NewErrorResponse(400, "properties_decode", err.Error())
+		return handler.NewErrorResponse(400, "invalid_request", err.Error())
 	}
 	if props.Function != types.FunctionAgent {
-		return handler.NewErrorResponse(400, "not_agent",
+		return handler.NewErrorResponse(400, "not_publishable_kind",
 			"publish_attestation only applies to function=agent certs")
 	}
 
-	// Phase 2: compute_paths. Both old_path and new_path are derived; the
-	// new_path's hash segment MUST equal target.Hash (content-hash invariant
-	// under move). Both paths returned in absolute form per V7 §1.4 / PI-3.
-	oldPath, err := canonicalCertPath(target.Data)
-	if err != nil {
-		return handler.NewErrorResponse(400, "old_path_derivation", err.Error())
+	// Phase 2: compute_paths. old_path is where the attestation is bound
+	// NOW — after an earlier move that is not the tier its mode property
+	// names, which is what go read until DRAFT 15, so a move back to the
+	// declared tier read as a no-op while the cert sat elsewhere.
+	oldPath := currentCertPath(hctx.LocationIndex, target)
+
+	// The same mode is a no-op: 200, nothing bound or unbound (item 51).
+	// Phase 3 as written would bind the path and then unbind it, removing
+	// the attestation.
+	if oldPath == newPath {
+		return handler.NewResponse(200, types.TypeIdentityPublishAttestationResult,
+			types.IdentityPublishAttestationResultData{NewPath: newPath})
 	}
-	newPath := ""
-	switch body.NewMode {
-	case types.ModeInternal:
-		newPath = internalCertPath(target.Hash)
-	case types.ModePublic:
-		newPath = publicCertPath(target.Hash)
-	case types.ModePerRelationship:
-		newPath = relationshipCertPath(*body.ContactID, target.Hash)
-	case types.ModeEmbedded:
-		return handler.NewErrorResponse(400, "publish_to_embedded",
-			"cannot publish to embedded mode (no tree path)")
+	// unbind(old_path) is a write the caller's request decides as much as
+	// bind(new_path), and the caller does not name it: row 1 too, checked
+	// before phase 3 binds anything, so a refusal leaves both as they were.
+	if oldPath != "" {
+		if resp := hctx.CheckCallerPath(req.Operation, oldPath); resp != nil {
+			return resp, nil
+		}
 	}
 
 	// Phase 3: MOVE with tombstone-style recovery (PI-3 Rev 3 / Go feedback
@@ -449,13 +492,6 @@ func (h *Handler) handlePublishAttestation(ctx context.Context, req *handler.Req
 	// recovery_signal controller-event (PI-5) at
 	// system/identity/events/.../publish_attestation/{att_hash}/{event_hash}
 	// so the controller can complete the move via tree:put(old_path, null).
-	if oldPath == newPath {
-		// No-op move (mode unchanged or path coincides).
-		return handler.NewResponse(200, types.TypeIdentityPublishAttestationResult,
-			types.IdentityPublishAttestationResultData{NewPath: newPath})
-	}
-
-	// 3a. Bind at new path.
 	if _, err := hctx.TreeSet(newPath, target.Hash, "publish_attestation-new"); err != nil {
 		return handler.NewErrorResponse(500, "storage_error", "bind at new path: "+err.Error())
 	}
@@ -485,6 +521,25 @@ func (h *Handler) handlePublishAttestation(ctx context.Context, req *handler.Req
 		types.IdentityPublishAttestationResultData{NewPath: newPath})
 }
 
+// currentCertPath is where target is bound now among its tier paths —
+// internal, public, or under any relationship — or "" when it is bound at
+// none of them.
+func currentCertPath(li store.LocationIndex, target attestation.AttestationRef) string {
+	for _, p := range []string{internalCertPath(target.Hash), publicCertPath(target.Hash)} {
+		if h, ok := li.Get(p); ok && h == target.Hash {
+			return p
+		}
+	}
+	suffix := "/cert/" + hexHash(target.Hash)
+	for _, e := range li.List(identityRelationshipsPrefix + "/") {
+		_, bare := store.SplitNamespace(e.Path)
+		if e.Hash == target.Hash && strings.HasSuffix(bare, suffix) {
+			return bare
+		}
+	}
+	return ""
+}
+
 // handleProcessAttestation is the convergence point for any identity-
 // context attestation entering the local tree at the named subtrees per
 // EXTENSION-IDENTITY v3.3 §6.3 (SI-10). Three phases:
@@ -492,10 +547,9 @@ func (h *Handler) handlePublishAttestation(ctx context.Context, req *handler.Req
 //	Phase 1 — validate via IdentityVerifyCert.
 //	Phase 2a — fail-closed unbind on validation failure (return error).
 //	Phase 2b — side-effect dispatch (deterministic per kind).
-//	Phase 3 — quorum-publish caching (handled by quorum's sync hook for
-//	          system/quorum/{q}/event/... arrivals; identity caches the
-//	          contacts/{handle}/quorum-publish entry when published_handle
-//	          is set on a quorum-publish that targets a contact identity).
+//	Phase 3 — quorum-publish caching: seedContactsCache (contacts.go),
+//	          run from identity's tree hook when a quorum-publish or a handle
+//	          cert arrives (companion DRAFT 14 item 46).
 //
 // Side-effect failures are best-effort + logged; the attestation stays
 // tree-bound (validation succeeded; side-effect failure is recoverable;
@@ -521,15 +575,15 @@ func (h *Handler) handleProcessAttestation(ctx context.Context, req *handler.Req
 	}
 	entHash, ok := hctx.LocationIndex.Get(path)
 	if !ok {
-		return handler.NewErrorResponse(404, "path_not_bound", path)
+		return handler.NewErrorResponse(404, "attestation_not_found", path)
 	}
 	ent, ok := hctx.Store.Get(entHash)
 	if !ok || ent.Type != types.TypeAttestation {
-		return handler.NewErrorResponse(400, "not_an_attestation", path)
+		return handler.NewErrorResponse(400, "invalid_request", path)
 	}
 	a, err := types.AttestationDataFromEntity(ent)
 	if err != nil {
-		return handler.NewErrorResponse(400, "decode_failed", err.Error())
+		return handler.NewErrorResponse(400, "invalid_request", err.Error())
 	}
 	if !isIdentityKind(a.Kind()) {
 		// Non-identity kind that slipped through (e.g., a quorum-publish
@@ -537,13 +591,27 @@ func (h *Handler) handleProcessAttestation(ctx context.Context, req *handler.Req
 		return &handler.Response{Status: 200}, nil
 	}
 
-	// Phase 1 — validate.
+	// Phase 1 — validate: identity_verify_cert, then whether this reader
+	// applies it (companion DRAFT 15 item 55, with §9.4 for a contact's
+	// recovery). A statement whose own signatures fail is the request's
+	// fault, not an authorization verdict: 400 attestation_not_verified
+	// (item 52). No check of the caller ran, so it was never 403.
+	//
+	// No phase 2a here. §6.3 scopes the fail-closed unbind to a binding that
+	// ARRIVED (cross-peer sync, or a non-local-handler path that produces
+	// one), and OnTreeChange runs it for those. An invoked process_attestation
+	// produces no binding: unbinding on its failure let any caller granted
+	// the op delete an attestation a local create kept bound for its
+	// signatures (items 52 and 59; py SA-PY-112).
 	if err := IdentityVerifyCert(hctx.Store, hctx.LocationIndex, att.Index(), q, entHash, a); err != nil {
-		// Phase 2a — fail-closed unbind (cross-peer arrivals only per
-		// PR-8.3 / §6.3 — sync_hook filters out local-create ops via
-		// isInternalProcessAttestationOp before reaching here).
-		hctx.TreeRemove(path, "process_attestation-failed")
-		return handler.NewErrorResponse(403, "verify_failed", err.Error())
+		return handler.NewErrorResponse(400, "attestation_not_verified", err.Error())
+	}
+	if r := lifecycleApplies(hctx.Store, hctx.LocationIndex, att.Index(), q, entHash, a); r != nil {
+		return handler.NewErrorResponse(r.status, r.code, r.msg)
+	}
+	if confinementRefuses(hctx.Store, hctx.LocationIndex, att, path, a) {
+		return handler.NewErrorResponse(400, "attestation_not_verified",
+			"controller_confinement: an entitled signer is a controller confined to internal/ (§9.2)")
 	}
 
 	// Phase 2 — dispatch side-effects per (kind, function). Each handler
@@ -590,28 +658,14 @@ func (h *Handler) applyProcessAttestationSideEffects(
 		// success events are out of scope, and there's no failure path
 		// without a side-effect to fail.
 
-	case types.KindIdentityRotationHandoff:
-		// Dual-sig handoff — the new key chains via attesting back to
-		// the prior cert. No additional caches to update; chain walks
-		// already include handoffs via IdentityConfersFunction (SI-13).
-
-	case types.KindIdentityRotationRecovery:
-		// Compromise-recovery — the handle cache for old_handle was
-		// already validated in IdentityVerifyCert via §9.4 fail-closed.
-		// Update the handle cache to point at the new attested key.
-		var props types.IdentityRotationRecoveryProperties
-		if err := types.DecodeProperties(a.Properties, &props); err != nil {
-			failures = append(failures, sideEffectFailure{
-				subkind:   types.EventSubkindFailureObservation,
-				handlerID: HandlerIDUpdateHandleCacheTo,
-				errCode:   "properties_decode", errDetail: err.Error(),
-			})
-		} else if props.OldHandle != nil && !props.OldHandle.IsZero() {
-			if oldEntry, ok := hctx.LocationIndex.Get(contactsQuorumPublishPath(*props.OldHandle)); ok {
-				hctx.LocationIndex.Set(contactsQuorumPublishPath(a.Attested), oldEntry)
-				hctx.LocationIndex.Remove(contactsQuorumPublishPath(*props.OldHandle))
-			}
-		}
+	case types.KindIdentityRotationHandoff, types.KindIdentityRotationRecovery:
+		// update_handle_cache_to: the contacts entry for the target's
+		// handle follows it to the new key, only where the new key signed —
+		// a handoff's dual signature, or a recovery that also carries its
+		// attested key's signature (companion DRAFT 15 item 54). The entry
+		// for the old handle is kept (§5.1). Until DRAFT 15 go moved a
+		// recovery's entry on phase 1 alone and removed the old one.
+		followHandle(hctx.Store, hctx.LocationIndex, attHash, a)
 
 	case types.KindIdentityRetirement:
 		// Retirement — revoke local caps issued for the retired peer.
@@ -726,6 +780,10 @@ func validateIdentityCreateStructure(a types.AttestationData) error {
 // canonicalCertPath; lifecycle-event paths come from sameTierPath against
 // the resolved target cert. Returns embedded=true (with empty path) for
 // identity-cert mode=embedded.
+// maxRotationTierDepth bounds the walk from a rotation target to the cert
+// whose tier it sits in.
+const maxRotationTierDepth = 64
+
 func derivePathForIdentity(a types.AttestationData, cs store.ContentStore) (path string, embedded bool, err error) {
 	switch a.Kind() {
 	case types.KindIdentityCert:
@@ -751,7 +809,29 @@ func derivePathForIdentity(a types.AttestationData, cs store.ContentStore) (path
 		}
 		target, err := loadAttestationRef(cs, common.TargetCert)
 		if err != nil {
-			return "", false, fmt.Errorf("target cert lookup: %w", err)
+			return "", false, &targetNotFound{common.TargetCert}
+		}
+		// A rotation has no mode of its own: it sits in its target's tier,
+		// so an event whose target is a rotation (a recovery of a handoff,
+		// items 55 and 60) takes the tier of the cert the rotation chain
+		// ends at. IDENTITY §5.3's same_tier_path reads the target's mode
+		// and is silent on a rotation target; until 2026-11-05 go refused
+		// the create with 400, found by the companion DRAFT 17 two-peer row.
+		for depth := 0; target.Data.Kind() != types.KindIdentityCert; depth++ {
+			switch target.Data.Kind() {
+			case types.KindIdentityRotationHandoff, types.KindIdentityRotationRecovery:
+			default:
+				return "", false, fmt.Errorf("lifecycle target kind %q has no tier", target.Data.Kind())
+			}
+			if depth >= maxRotationTierDepth {
+				return "", false, errString("lifecycle target's rotation chain exceeds its depth bound")
+			}
+			if err := types.DecodeProperties(target.Data.Properties, &common); err != nil || common.TargetCert.IsZero() {
+				return "", false, errString("rotation target names no target_cert")
+			}
+			if target, err = loadAttestationRef(cs, common.TargetCert); err != nil {
+				return "", false, &targetNotFound{common.TargetCert}
+			}
 		}
 		ent, err := a.ToEntity()
 		if err != nil {
@@ -765,6 +845,48 @@ func derivePathForIdentity(a types.AttestationData, cs store.ContentStore) (path
 	default:
 		return "", false, errString("unsupported kind for create: " + a.Kind())
 	}
+}
+
+// targetNotFound: a lifecycle event's target_cert is not held. Item 55:
+// 404 attestation_not_found, and the event is not applied.
+type targetNotFound struct{ h hash.Hash }
+
+func (e *targetNotFound) Error() string { return "target_cert not found: " + e.h.String() }
+
+// derivePathError answers derivePathForIdentity's error: 404 for an absent
+// target, else 400 invalid_request.
+func derivePathError(err error) *handler.Response {
+	var nf *targetNotFound
+	if errors.As(err, &nf) {
+		resp, _ := handler.NewErrorResponse(404, "attestation_not_found", err.Error())
+		return resp
+	}
+	resp, _ := handler.NewErrorResponse(400, "invalid_request", err.Error())
+	return resp
+}
+
+// localCreateVerified is §6.3 phase 1 on a local create (create, supersede
+// and revoke_attestation): identity_verify_cert, then item 55's anchor. On
+// failure the binding STAYS — phase 2a is skipped for a local create, and
+// the caller re-submits with the signatures carried or rolls back — and the
+// answer is 400 attestation_not_verified (companion DRAFT 15 item 52), or
+// 404 for an absent lifecycle target. go never ran phase 1 here before
+// DRAFT 15: a create answered 200 whatever its signatures.
+func localCreateVerified(hctx *handler.HandlerContext, att *attestation.Handler, q *quorum.Handler, path string, h hash.Hash, a types.AttestationData) *handler.Response {
+	if err := IdentityVerifyCert(hctx.Store, hctx.LocationIndex, att.Index(), q, h, a); err != nil {
+		resp, _ := handler.NewErrorResponse(400, "attestation_not_verified", err.Error())
+		return resp
+	}
+	if r := lifecycleApplies(hctx.Store, hctx.LocationIndex, att.Index(), q, h, a); r != nil {
+		resp, _ := handler.NewErrorResponse(r.status, r.code, r.msg)
+		return resp
+	}
+	if confinementRefuses(hctx.Store, hctx.LocationIndex, att, path, a) {
+		resp, _ := handler.NewErrorResponse(400, "attestation_not_verified",
+			"controller_confinement: an entitled signer is a controller confined to internal/ (§9.2)")
+		return resp
+	}
+	return nil
 }
 
 // resolveTierTarget walks from a (possibly lifecycle-event) attestation

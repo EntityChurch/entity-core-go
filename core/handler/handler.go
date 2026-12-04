@@ -295,8 +295,18 @@ type HandlerContext struct {
 	// operation relies on one later keeps it as its own effect
 	// (KeepCarriedSignature).
 	CarriedSignatures map[hash.Hash][]CarriedSignature
-	Author            crypto.PeerID
-	AuthorHash        hash.Hash
+	// WriteBinds is the set of entities the write in progress binds, set
+	// by an operation that binds more than one (tree:merge) for the length
+	// of its bind loop, and handed to the hooks each binding runs
+	// (store.MutationContext.WriteBinds; companion DRAFT 13 item 42). Nil
+	// otherwise.
+	WriteBinds map[hash.Hash]struct{}
+	// WriteScope is the same write's scope (store.MutationContext.Scope):
+	// set alongside WriteBinds, finished by the operation after its last
+	// binding. Nil otherwise.
+	WriteScope *store.WriteScope
+	Author     crypto.PeerID
+	AuthorHash hash.Hash
 	// SessionPeerID is the authenticated session/connection peer — the
 	// peer that holds the underlying connection over which this EXECUTE
 	// arrived. For direct EXECUTE this equals Author (the wire-author);
@@ -494,6 +504,19 @@ func (hctx *HandlerContext) CheckPathCapability(operation, path string) *Respons
 // (a listing entry, an extract/snapshot binding, a merge expansion, a
 // subscription payload). The call site decides the row, not the helper (RZ-B).
 func (hctx *HandlerContext) CheckCallerPath(operation, path string) *Response {
+	return hctx.CheckCallerPathIn(hctx.HandlerPattern, operation, path)
+}
+
+// CheckCallerPathIn is CheckCallerPath in another extension's frame: a path
+// the serving handler derives in a namespace another extension owns, reached
+// by composition, is checked as THAT extension's operation that makes the
+// binding (core §6.3's frame rule; companion DRAFT 14 item 45). IDENTITY's
+// create_quorum binds a quorum as system/quorum create, never as
+// system/identity create_quorum: otherwise a grant on an IDENTITY operation
+// is a second grant of quorum creation that QUORUM's own grants cannot see.
+// The ceiling is still the executing handler's serve bound, read in the
+// same frame.
+func (hctx *HandlerContext) CheckCallerPathIn(handlerPattern, operation, path string) *Response {
 	if hctx.CallerCapability.ContentHash.IsZero() {
 		return nil
 	}
@@ -507,7 +530,7 @@ func (hctx *HandlerContext) CheckCallerPath(operation, path string) *Response {
 	// the granter's app) read as the local peer's. An unresolvable granter
 	// refuses (S-10), never falls back.
 	frame, ferr := hctx.callerGranterFrame(capData)
-	ok := ferr == nil && capability.CheckCallerPathBounded(operation, path, capData, hctx.ServeBound, hctx.HandlerPattern, hctx.LocalPeerID, frame)
+	ok := ferr == nil && capability.CheckCallerPathBounded(operation, path, capData, hctx.ServeBound, handlerPattern, hctx.LocalPeerID, frame)
 	if !ok {
 		resp, nerr := NewErrorResponse(403, "capability_denied",
 			"insufficient capability for path: "+path)
@@ -701,6 +724,10 @@ func (hctx *HandlerContext) mutationContext(writePath, operation string) *store.
 	if len(hctx.CarriedSignatures) > 0 {
 		ctx.KeepCarried = hctx.KeepCarriedSignature
 	}
+	if binds := hctx.WriteBinds; binds != nil {
+		ctx.WriteBinds = func(h hash.Hash) bool { _, ok := binds[h]; return ok }
+	}
+	ctx.Scope = hctx.WriteScope
 	// CallerCapabilityHash is only stored when it differs from CapabilityHash
 	// (W6) — i.e., handler-authorized writes within externally-triggered chains.
 	// Absent when redundant (caller-authorized, where capability IS the caller's

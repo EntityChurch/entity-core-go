@@ -2778,6 +2778,47 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 	// configure, the walk to the current controller, role recognition.
 	// Last: it rewrites peer-config and the initial-grant policy.
 	addQuorumRevocationCountsAtEveryReader(r, ctx, a, suffix)
+	// Companion DRAFT 10 §4: a quorum's statement verifies by default, and
+	// the quorum row's configure with its only controller revoked.
+	addQuorumSoleController(r, ctx, a, suffix)
+	// Companion DRAFT 11 §4: the set that judges a quorum's own event, the
+	// walk counting only verified links forward from the entity, a fork,
+	// void slots, and an identity-resolved member's controller verified.
+	addQuorumD11Rows(r, ctx, a, suffix)
+	// Companion DRAFT 12 §4: the walk follows a branch, a quorum's own
+	// revocation is final, a fork's wire answer, configure ignores an
+	// unverified controller, and a set resolved once.
+	addQuorumD12Rows(r, ctx, a, suffix)
+	// Companion DRAFT 13 §4: two handbacks on one chain, a publish names
+	// keys and its first is judged by the current set, and a keeper selects
+	// from what the merge binds.
+	addQuorumD13Rows(r, ctx, a, suffix)
+	// Companion DRAFT 14 §4: a publish is anchored at the reader's current
+	// set or continues one that verifies, what :publish names, QUORUM's
+	// codes, and the frame of IDENTITY's composed create_quorum.
+	addQuorumD14Rows(r, ctx, a, suffix)
+	// Companion DRAFT 15 §4: a statement that does not verify is 400, a
+	// move checks the path it leaves, configure's absent quorum, and a
+	// lifecycle event answers to the reader's own anchor. Rewrites
+	// peer-config.
+	addIdentityD15Rows(r, ctx, a, suffix)
+	addIdentityD16Rows(r, ctx, a, suffix)
+	// Companion DRAFT 17 §4, driven across two peers: items 49, 50, 54 and
+	// 58 at the target as the reader, every statement authored at B (the
+	// identity's peer) or C (an attacker's) and arriving by tree:merge.
+	// Rewrites peer-config.
+	var c *PeerClient
+	if len(clients) >= 3 {
+		c = clients[2]
+	}
+	addIdentityD17Rows(r, ctx, a, b, c, suffix)
+	// Recognition counts only signed certs. Rewrites peer-config and the
+	// initial-grant policy.
+	addRoleRecognitionSigned(r, ctx, a, suffix)
+	// QUORUM §4.2's walk: an unsigned update changes nothing, and a statement
+	// about the quorum's own update does not recurse. Last: a peer whose walk
+	// does not terminate stops answering.
+	addQuorumUpdateRows(r, ctx, a, suffix)
 
 	return r.Results()
 }

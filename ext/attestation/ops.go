@@ -191,7 +191,7 @@ func (h *Handler) handleRevoke(ctx context.Context, req *handler.Request) (*hand
 }
 
 // handleVerify wraps signature + liveness checks per §6.4. Looks up the
-// attestation by hash, runs VerifyAttestationSignature + IsAttestationLive,
+// attestation by hash, runs the default verification + IsAttestationLive,
 // returns {valid, reason}. Consumer-specific authority rules are NOT checked
 // here — see consumer extensions.
 func (h *Handler) handleVerify(ctx context.Context, req *handler.Request) (*handler.Response, error) {
@@ -210,13 +210,16 @@ func (h *Handler) handleVerify(ctx context.Context, req *handler.Request) (*hand
 		return handler.NewResponse(200, types.TypeAttestationVerifyResult,
 			types.AttestationVerifyResultData{Valid: false, Reason: "not_found"})
 	}
-	if !VerifyAttestationSignature(hctx.Store, hctx.LocationIndex, body.AttestationHash, att) {
-		return handler.NewResponse(200, types.TypeAttestationVerifyResult,
-			types.AttestationVerifyResultData{Valid: false, Reason: "invalid_signature"})
-	}
 	asOf := uint64(0)
 	if body.AsOf != nil {
 		asOf = *body.AsOf
+	}
+	// The default, by the attesting party's kind (companion DRAFT 10 item
+	// 26): a quorum's cert answers K-of-N here, not invalid_signature.
+	if !VerifiedAsAt(ctx, hctx.Store, hctx.LocationIndex, h.ix,
+		AttestationRef{Hash: body.AttestationHash, Data: att}, att.Attesting, asOf) {
+		return handler.NewResponse(200, types.TypeAttestationVerifyResult,
+			types.AttestationVerifyResultData{Valid: false, Reason: "invalid_signature"})
 	}
 	if !IsAttestationLive(hctx.Store, hctx.LocationIndex, h.ix, body.AttestationHash, att, asOf) {
 		return handler.NewResponse(200, types.TypeAttestationVerifyResult,

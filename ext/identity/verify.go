@@ -64,21 +64,33 @@ func IdentityVerifyCert(
 		if !attestation.IsAttestationLiveWith(cs, li, ix, revRef.Hash, revRef.Data, 0, pol) {
 			continue
 		}
-		if IdentityIsAuthorizedRevoker(cs, li, ix, q, revRef.Data.Attesting, attHash, att) {
+		if IdentityIsAuthorizedRevoker(cs, li, ix, revRef.Data.Attesting, attHash, att) {
 			return fmt.Errorf("authority_revoked")
 		}
 	}
 
 	// Step 4: topology dispatch + signature verification.
-	if err := identityTopologySignature(cs, li, q, attHash, att); err != nil {
+	if att.Kind() == types.KindRevocation {
+		// A revocation is verified as its attesting party's statement —
+		// K-of-N when that party is a quorum, through the attesting-verifier
+		// registry on ix, as step 3 verifies one. identity_topology_for's
+		// single-sig row checked it with no index, so no revocation by a
+		// quorum ever verified as a statement here: nothing ran phase 1 on
+		// a local revoke until companion DRAFT 15 item 52, and a synced one
+		// at an identity cert path was unbound by the hook.
+		if !attestation.VerifiedAs(cs, li, ix, attestation.AttestationRef{Hash: attHash, Data: att}, att.Attesting) {
+			return fmt.Errorf("invalid_signature")
+		}
+	} else if err := identityTopologySignature(cs, li, q, attHash, att); err != nil {
 		return err
 	}
 
 	// Step 5: chain walk back to quorum (for non-top-level certs), through
-	// links identity would accept.
+	// links identity would accept — never one this reader has seen
+	// recovered or retired (companion DRAFT 16 item 57).
 	if !quorum.IsQuorumID(cs, li, att.Attesting) {
 		terminate := IdentityIsQuorumLink(cs, li)
-		find := attestation.DefaultFindAuthorizingWith(cs, li, ix, 0, pol)
+		find := identityFindAuthorizing(cs, li, ix, q)
 		chain, ok := attestation.WalkAttestingChain(attHash, att, terminate, find, 0)
 		if !ok {
 			return fmt.Errorf("chain_to_quorum_not_found")
@@ -150,7 +162,7 @@ func identityTopologySignature(cs store.ContentStore, li store.LocationIndex, q 
 		if att.Attesting != topology.ExpectedSigner {
 			return fmt.Errorf("wrong_signer")
 		}
-		if !attestation.VerifyAttestationSignature(cs, li, attHash, att) {
+		if !attestation.VerifyAttestationSignature(cs, li, nil, attHash, att) {
 			return fmt.Errorf("invalid_signature")
 		}
 	case TopologyDual:

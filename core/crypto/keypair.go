@@ -367,8 +367,11 @@ func Verify(keyType byte, publicKey, message, signature []byte) bool {
 		if len(signature) != Ed448SignatureLen {
 			return false
 		}
+		// circl verifies the cofactored equation; the exact set refuses a
+		// signature that holds only there (core §7.3, C DRAFT 9 item 7).
 		return strictEd448Points(publicKey, signature) &&
-			ed448.Verify(ed448.PublicKey(publicKey), message, signature, "")
+			ed448.Verify(ed448.PublicKey(publicKey), message, signature, "") &&
+			ed448Cofactorless(publicKey, message, signature)
 	default:
 		return false
 	}

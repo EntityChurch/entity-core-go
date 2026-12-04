@@ -72,3 +72,7 @@ vendor/
 *.swo
 *~
 .DS_Store
+
+# Local agent context (AGENTS-STANDARD.md, ADR-0020): never committed.
+AGENTS.local.md
+.agents/

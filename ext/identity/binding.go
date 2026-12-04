@@ -107,6 +107,19 @@ func (b *BindingChecker) CheckGranteeBinding(grantee hash.Hash, env entity.Envel
 	// adds no security (the connection + chain already authenticate the
 	// grantee). Resolved the four §12.3-rooted failures in the round-2
 	// cross-impl convergent_mirror matrix.
+	// A cert counts only if it verifies as its attesting party's statement
+	// (companion DRAFT 3 item 15; item 26's default). Liveness does not
+	// verify a statement's own signature, so counting live candidates let
+	// one unsigned cert re-bind a grantee whose agent cert was revoked, and
+	// pull a remote grantee into scope. Unverified candidates are dropped
+	// before the scope decision.
+	verified := candidates[:0]
+	for _, c := range candidates {
+		if attestation.VerifiedAs(b.cs, b.li, b.att.Index(), c, c.Data.Attesting) {
+			verified = append(verified, c)
+		}
+	}
+	candidates = verified
 	if len(candidates) == 0 {
 		return nil
 	}

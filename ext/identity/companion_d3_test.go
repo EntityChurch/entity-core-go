@@ -84,6 +84,13 @@ func TestCompanionD3_IdentityAuthorityRevocationCountsOnlyWhenSigned(t *testing.
 	props, _ := types.EncodeProperties(struct {
 		Kind string `cbor:"kind"`
 	}{Kind: types.KindRevocation})
+	// The reader is one of the identity's agents: trusts_quorum is the
+	// quorum. Companion DRAFT 16 item 56 counts a quorum's revocation only
+	// where the reader's own anchor is that quorum; a reader with none does
+	// not count it.
+	pc, _ := types.IdentityPeerConfigData{TrustsQuorum: qID}.ToEntity()
+	cs.Put(pc)
+	li.Set(identityPeerConfigPath, pc.ContentHash)
 	rev := types.AttestationData{Attesting: qID, Attested: hCert, Properties: props}
 	hRev := put(rev)
 	if err := IdentityVerifyCert(cs, li, att.Index(), q, hCert, cert); err != nil {

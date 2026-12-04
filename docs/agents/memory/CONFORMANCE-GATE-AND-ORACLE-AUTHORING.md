@@ -351,6 +351,25 @@ exited 1 although every pass after pass 1 had said exit 0, and pass 1's 15 `serv
 probe peer. The run cost a re-run, not a false measurement. **Candidate:** a PreToolUse hook that refuses an edit to
 `*.go`/`*.mod` while a gate holds its ports would move the catch from the end of the run to the first keystroke.
 
+**Fourth bite, 2026-11-02, and the enforcement held again.** During py's gate at `6d93fce`, two `ext/quorum` fixes and a
+validator fix were committed between passes. The gate printed ⛔ (`tree … at start, … at end`). The run was used for
+information only, and both siblings were re-run back to back at the final tip with nothing else on the box. Four bites
+in three weeks, every one caught at the end and paid for with a re-run, is the case for the PreToolUse hook above. It
+is still unbuilt.
+
+## A failure that does not reproduce in isolation may be caused by what ran before it (2026-11-02)
+
+py's pass 1b failed 69 of 79 `session_layer` rows with `no flight 2: EOF` in 22 ms, at two go runs. go re-ran
+`-category session_layer` three times and got 79/79 each time, so it reported *"not reproduced"*. py reproduced the
+burst, saw no `[rate]` line, and blamed another seat's concurrent gate. **Both were wrong.** `resource_bounds`' flood
+spends the host's §4.10(h) per-source handshake budget, and under `--profile core` the categories in between are
+skipped, so `session_layer` starts inside the same second. The py peer's log said so: 367 `[rate] … PER-SOURCE limb
+refused` lines. **The rule:** before saying a failure did not reproduce, re-run it **with the category that ran before
+it in the failing pass**, and grep the peer's own log for its refusal lines (`[rate]`, `conn-close reason=`). Running a
+category alone removes its neighbours, and a neighbour may be the cause. **Enforcement point:** `runResourceBounds`
+waits out `handshakeRateWindow` after the flood (`cmd/internal/validate/resource_bounds.go`). The class has no gate: no
+check asserts that any other budget-spending check leaves the budget clean for whatever runs next.
+
 
 ## A refusal rule is built in two halves, and the admitted half is the one nobody drives (2026-10-18)
 
@@ -452,3 +471,130 @@ while the 73 other `tree_operations` rows stayed green. That includes `put_remov
 `expected_hash` and so never could tell the orders apart. **Before you read a green-under-plant as "the row has no
 teeth", trace where the refusal you planted against actually fires (the peer log names it), and plant there.** This
 is the plant-side mirror of line 108's fixture-side rule.
+
+## A control after an irreversible step is not the control on a fresh fixture (2026-11-02, candidate)
+
+Companion DRAFT 12's row *"a retired set cannot roll the chain back"* builds U1 → U2 → U3, has S2 revoke U2 (S3
+still holds), then gives a control: S3 revokes U3 → S2 holds. go's first unit test ran the control on the same
+chain and got **S1**, and go's code was right. S2's revocation of U2 is final (item 33), so once S3 hands back past
+U3 it takes effect. **When a row's earlier step is final, permanent, or otherwise not undone by the control, the
+control's expected answer holds only on its own fixture.** Build the control a fresh fixture, or derive its answer
+with the earlier step still in place. Before calling a red control a peer defect, ask what the row's earlier
+steps left behind. Routed to arch as go `ROUTING-2026-11-02-f-entity-system-architecture-entity-core-keystone-companion-draft-12-is-built-at-go-one-control-row-needs-its-own-chain-and-does-admission-precede-dispatch` §2.
+A second bite in another shape promotes this. The enforcement point would be a validator lint that a control
+named in a declaration runs on a fixture its row did not mutate.
+
+## Two links minted from one grant in the same millisecond are one token (2026-11-03, candidate)
+
+`buildAttenuatedChildCap(client, grant)` stamps `created_at` from the clock, so two calls in the same millisecond
+return the **same** content hash. The C DRAFT 10 retention row minted L and "an unrelated link" back to back. Its
+"replacement without L" arm then re-presented L under another name, and failed with keep `200` at go, whose retention
+code was right. The D8 rows mint their second link after several round trips, so they have not hit it, but they can.
+
+- **The rule:** a row that needs two distinct links makes them distinct by construction (a different `created_at`,
+  or a parent), and asserts `a.ContentHash != b.ContentHash` before relying on it. The C10 row now does both
+  (`coreRetentionLinks`).
+- **The tell:** an arm that is supposed to differ from the previous one answers exactly like it.
+
+## A bare-run FAIL is posture only once you have classified it (2026-11-03)
+
+At `428b73f` a bare two-peer `-category convergence` run showed twenty FAILs. They were read as posture (identity,
+role and configure rows "need an admin posture") **without classifying a single one.** They were the change: every
+`identity:create_quorum` answered 403. go's full gate caught it an hour later in five passes.
+
+**The rule this file already states, red ≠ defect when the harness never armed the surface, has a mirror: red is not
+posture until shown to be.** Classify each FAIL with `-only <category.row>` and read its message. A posture FAIL names
+a missing flag or a 501/404 from an unarmed surface. `create_quorum: status=403` names neither.
+
+**And a row that needs a NARROW caller cannot get one from a policy entry.** Under open access a connecting key's
+token is broad whatever its entry says, so the narrow arm of the first `quorum_event_path_is_checked_against_the_caller`
+answered 200 at a correct peer. Present an attenuated capability (`CreateDispatchCapabilityWithGrants` +
+`SendExecuteWithCap`), with **absolute** resource patterns: a self-minted chain's granter is the client, so a relative
+pattern reads in the client's namespace (§5.5a). And note that `X/*` does not cover `X` itself: the control needs both.
+
+## Two fixtures with the same content are one entity — the second instance (2026-11-04)
+
+The same shape as *two links in one millisecond* above, a day later and in a different place. DRAFT 15's "a dead
+entry is not replaced by an unsigned first publish" test built its "fresh" publish with the same quorum, signers,
+threshold and handle as the cached one: **the same content, so the same hash**. The planted defect survived. "P3
+continuing P1" with P2's exact content was P2. Both were caught only by planting the defect.
+
+- **Second time, different shape**, so by the ladder this is past candidate. **Owed before it is claimed as a
+  discipline: an enforcement point.** Until then: a row or test whose arms must differ asserts their hashes differ
+  before relying on it, and every new test is run against its planted defect.
+
+## A row a seat refuses at the request shape measures the shape (2026-11-04)
+
+go's item 55 row sent `process_attestation` a null params entity, which go ignores. rust answered `400
+invalid_params` and never reached item 55; the row's FAIL was true and meant nothing. IDENTITY defines no request
+type for the operation, and the three seats read three shapes (routed, go `-04-d` A-G-04d-4). **Before reading a
+sibling's FAIL as the item, read its code:** an `invalid_params` / `invalid_request` on a row about authorization is
+the request, not the item. Where the spec leaves the shape open, send every shape a seat reads
+(`processAttestationParams`) and route the gap.
+
+## A local create that never verified is a fixture that never signed (2026-11-04)
+
+IDENTITY §6.3 phase 2a always said a local create returns its verification error. go never ran phase 1 on one, so
+twenty validator fixtures created first and signed afterwards and answered `200`. Building item 52 moved every one
+to `400`. The identity SDK now **carries** signatures (`identitysdk.Signer`, computed from the entity it sends) and
+returns the hash on a `400` that kept its binding; fixtures still bind the signatures afterwards so a seat that keeps
+nothing carried reads the same. Deliberately unsigned fixtures accept `fixtureCreated` (`200` or `400` with the
+binding kept). **The lesson:** a fixture flow the peer never checked is not evidence the flow is right — it is
+evidence nothing looked.
+
+## An in-process row that writes the signature itself never meets the keeper (2026-11-05)
+
+**Symptom:** a take-side item is green in-process at every seat, and its first wire row is red at go on a *correct*
+event. Companion DRAFT 17's two-peer rows (`cmd/internal/validate/convergence_identity_d17.go`) found three go
+defects in their first run, all on this road:
+
+- a recovery after an update was refused at every contact, because the keeper kept only the quorum's current set
+  and never K of the cached publish's set (item 49);
+- a dual-signed handoff was never applied, because the keeper kept k0's signature and not k1's, and a recovery's
+  attested-key signature was dropped too (item 54);
+- a recovery of a handoff could not even be *created*, because `same_tier_path` read a `mode` that a rotation does
+  not have (items 55, 60).
+
+**Why nothing saw it:** the DRAFT 15/16 in-process rows (`contactSeat`) put each signature straight into the store
+with `s.sign`. **A synced signature has exactly one road, the keeper, and it keeps only what is *entitled*.** A
+fixture that writes the signature itself tests the reader's math and skips the road. The same holds at a seat whose
+in-process row seeds the reader. This is why arch's satisfaction mode for these rows is *"the publish arriving by
+sync; a reader seeded in-process does not count"*, and why it is right.
+
+**The rule (candidate):** a row for an item whose statement *arrives* must deliver it by merge with its signatures
+**carried**, never stored at the reader. Ask *"which signer's signature does the verdict need, and does the
+entitlement resolver name that signer?"* for every arm, including the control. The control of item 49 was the arm
+that went red. **Plant the defect the row exists for and see the row go red** before trusting a green; here eight
+plants each reddened only their own row.
+
+**And the third instance of *"two fixtures with the same content are one entity"*:** P3 continuing P1 was
+byte-identical to the revoked P2, because both named the same set and superseded the same publish. It was caught at
+writing time, not at run time. A "continuation" fixture must differ from its sibling in a field, so give it one.
+
+## When a MUST is first built, the rows that go red may be fixtures that broke it all along (2026-11-05)
+
+**What happened.** §9.2 landed at go `8e79d35` (identity repair set §7.1). The next gate exited 1 on passes 1, 6 and
+8: `encryption.cert_lifecycle_tier_c` answered `400` at its *"create encryption cert"* step. The fixture certified the
+validator's key as a controller in `mode=internal`, then had it sign a `mode=public` encryption cert. §9.2 refuses
+that whether read literally or as ruled. It had passed at every seat for months only because no seat built §9.2.
+
+- **Trace it before you fix anything** (A1). The failure message named the step, and the fixture named the mode. The
+  temptation is to loosen the new rule until the old row is green again. The fixture's identity was malformed under
+  the spec it cites.
+- **Fix the fixture to a conformant shape and re-measure the other seats**, because they run the same row:
+  `3e8e423` certifies the controller `public` (the three-key handle), and the row passed at go, rust and py.
+- **Then ask why the fixture had that shape.** Here it mirrored ENCRYPTION §4.2.c, which lets a sub-controller sign a
+  Tier-C cert in any mode, so the old fixture was a faithful reading of one spec and a violation of another.
+  **That is a cross-spec conflict, not a fixture bug, and it goes to arch** (A-G-05i-3). The fixture fix makes the
+  row conformant. It does not settle the conflict.
+
+## "Timeout waiting for peer to become ready" is a crash until its log says otherwise (2026-11-05)
+
+go's gate exited 1 on pass 8 only: the tls13 **reference** peer never became ready, origination went unexercised,
+and the one skip failed the pass. It reads like load. It was a `SIGSEGV` at the top of
+`~/.entity/logs/<peer>.log`: `entity-peer` registered the mDNS backend, whose watcher binds discovered LAN peers
+into the tree on its first browse, before the history recorder and root tracker had their peer id. A neighbour
+answering in that window tore a string read (fixed `b66e7eb`: registration moved to just before `Listen`).
+**Before re-running a pass whose peer timed out, `grep -n '^panic' ~/.entity/logs/<peer>.log`.** A re-run that
+goes green is luck in the window, not a fix. Rule of the startup path: **nothing that can write to the tree starts
+before every tree hook is wired.**

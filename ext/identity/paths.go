@@ -61,8 +61,8 @@ func relationshipCertPath(contactID, attHash hash.Hash) string {
 
 // contactsQuorumPublishPath returns the path where a contact identity's
 // most recent quorum-publish attestation is cached on the local peer per
-// §5.1. Consulted by §9.4 fail-closed validation when processing
-// identity-rotation-recovery attestations.
+// §5.1. Seeded by seedContactsCache and read by recoveryAnchored, §9.4's
+// fail-closed check on an arriving identity-rotation-recovery (contacts.go).
 func contactsQuorumPublishPath(publishedHandle hash.Hash) string {
 	return identityContactsPrefix + "/" + hexHash(publishedHandle) + "/quorum-publish"
 }

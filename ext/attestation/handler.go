@@ -30,29 +30,68 @@ type Handler struct {
 	// attesting identity alone. ext/quorum sets it so an attestation by a
 	// quorum names the signer set in effect for it (for a superseding
 	// quorum-publish, the previous publish's signers — QUORUM §3.3).
-	entitled func(att types.AttestationData) []hash.Hash
+	entitled func(att types.AttestationData, binds func(hash.Hash) bool) []hash.Hash
+	// also names signers an attestation's type entitles beyond its attesting
+	// party's: a consumer whose kinds name a second signer (IDENTITY's
+	// handoff dual signature; a recovery's attested key and cached anchor)
+	// adds them. Each answers nil for a kind it does not define.
+	also []func(att types.AttestationData, binds func(hash.Hash) bool) []hash.Hash
 }
 
 // SetEntitledSigners installs the resolver from an attestation's attesting
 // party to the signers whose signatures the creating operation keeps. A
 // consumer whose attesting parties are not identities (ext/quorum) installs
-// it; an attesting party it does not recognise must map to itself.
-func (h *Handler) SetEntitledSigners(f func(att types.AttestationData) []hash.Hash) {
+// it; an attesting party it does not recognise must map to itself. binds is
+// the write's store.MutationContext.WriteBinds (nil for a write that binds
+// one entity): f may select from bound state and from what the same write
+// binds, never from what it only carries (companion DRAFT 13 item 42).
+func (h *Handler) SetEntitledSigners(f func(att types.AttestationData, binds func(hash.Hash) bool) []hash.Hash) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.entitled = f
 }
 
-// EntitledSigners returns the signers whose signatures over att count as
-// its attesting party's: the installed resolver's answer, else attesting.
-func (h *Handler) EntitledSigners(att types.AttestationData) []hash.Hash {
+// AddEntitledSigners installs a resolver for signers att's type names in
+// addition to its attesting party's set (companion DRAFT 3's term: an
+// entitled signer is one the type's specification names). Without it a
+// statement whose type names two signers keeps one, and a sync never
+// delivers the second: an IDENTITY handoff arrived without its dual
+// signature, and a recovery without its second anchor's (items 49, 54).
+func (h *Handler) AddEntitledSigners(f func(att types.AttestationData, binds func(hash.Hash) bool) []hash.Hash) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.also = append(h.also, f)
+}
+
+// EntitledSigners returns the signers whose signatures over att its type
+// entitles: the installed resolver's answer (else attesting), and every
+// added resolver's, each signer once.
+func (h *Handler) EntitledSigners(att types.AttestationData, binds func(hash.Hash) bool) []hash.Hash {
 	h.mu.RLock()
-	entitled := h.entitled
+	entitled, also := h.entitled, h.also
 	h.mu.RUnlock()
+	var out []hash.Hash
 	if entitled != nil {
-		return entitled(att)
+		out = entitled(att, binds)
+	} else {
+		out = []hash.Hash{att.Attesting}
 	}
-	return []hash.Hash{att.Attesting}
+	if len(also) == 0 {
+		return out
+	}
+	seen := make(map[hash.Hash]bool, len(out))
+	for _, s := range out {
+		seen[s] = true
+	}
+	for _, f := range also {
+		for _, s := range f(att, binds) {
+			if !s.IsZero() && !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		}
+	}
+	return out
 }
 
 // KeepEntitledSignatures is what an operation that creates an attestation
@@ -63,7 +102,7 @@ func (h *Handler) EntitledSigners(att types.AttestationData) []hash.Hash {
 // whose signature is not carried is not an error: the signature can be
 // stored at its pointer, carried later, or fetched.
 func (h *Handler) KeepEntitledSignatures(hctx *handler.HandlerContext, attHash hash.Hash, att types.AttestationData) error {
-	return h.KeepEntitledCarried(hctx.KeepCarriedSignature, attHash, att)
+	return h.KeepEntitledCarried(hctx.KeepCarriedSignature, nil, attHash, att)
 }
 
 // keepEntitledAhead is KeepEntitledSignatures before the binding that makes
@@ -88,8 +127,9 @@ func (h *Handler) keepEntitledAhead(hctx *handler.HandlerContext, attHash hash.H
 // KeepEntitledCarried is KeepEntitledSignatures for a caller that holds only
 // the writing request's keep (store.MutationContext.KeepCarried): a sync hook
 // keeping a synced statement's signatures (companion DRAFT 4 item 22).
-func (h *Handler) KeepEntitledCarried(keep func(target, signer hash.Hash) (bool, error), attHash hash.Hash, att types.AttestationData) error {
-	for _, s := range h.EntitledSigners(att) {
+// binds is that write's store.MutationContext.WriteBinds.
+func (h *Handler) KeepEntitledCarried(keep func(target, signer hash.Hash) (bool, error), binds func(hash.Hash) bool, attHash hash.Hash, att types.AttestationData) error {
+	for _, s := range h.EntitledSigners(att, binds) {
 		if _, err := keep(attHash, s); err != nil {
 			return err
 		}

@@ -53,9 +53,10 @@ import (
 // The readers run after the revocation, against a peer-config written by a
 // configure that ran while R was live, so recognition reads the quorum the
 // fixture made. Each fixture uses its own quorum, controllers, agent and
-// group quorum: nothing one leaves behind is read by the other, and no
-// signer set of G is computed (and so cached, QUORUM §4.2.1) before its
-// fixture's revocation.
+// group quorums: nothing one leaves behind is read by the other. No signer
+// set of G is computed before its fixture's revocation; G' is the same group
+// shape whose set IS computed before it (companion DRAFT 10 item 27, a
+// resolved signer set is not cached), and must answer as G does.
 
 type qrevObservation struct {
 	sigs     int
@@ -75,6 +76,13 @@ type qrevObservation struct {
 	walkSCode   string
 	walkSValid  bool
 
+	primeErr      string
+	primedErr     string
+	primedRStatus uint
+	primedRValid  bool
+	primedSStatus uint
+	primedSValid  bool
+
 	recogSkip   string
 	recogErr    string
 	recogGuest  bool
@@ -84,6 +92,7 @@ type qrevObservation struct {
 func addQuorumRevocationCountsAtEveryReader(r *CheckRunner, ctx context.Context, a *PeerClient, suffix string) {
 	r.Declare("quorum_revocation_counts_configure", "IDENTITY §6.1 as amended by the post-0.8.3.30 C extension companion DRAFT 3 items 15 and 18 — a controller cert R revoked by its 2-of-3 quorum with 2 signatures, beside a live S: configure answers 200 with one cap (phase 2 enumerates S alone); control: 1 signature → 200 with two caps")
 	r.Declare("quorum_revocation_counts_walk_to_current_controller", "IDENTITY §3.6 walk_cert_chain_to_current_controller as amended by the post-0.8.3.30 C extension companion DRAFT 3 items 15 and 18 — R, the lower-hash controller, revoked by its 2-of-3 quorum with 2 signatures: quorum:verify on an identity-resolved group over the quorum verifies S's statement and not R's; control: 1 signature → R's and not S's")
+	r.Declare("quorum_resolved_signer_set_is_not_cached", "EXTENSION-QUORUM §4.2.1 as amended by the post-0.8.3.30 C extension companion DRAFT 10 item 27 — an identity-resolved group G' over Q whose signer set is computed while R is live (R's statement verifies); R then revoked by its 2-of-3 quorum with 2 signatures: quorum:verify on G' verifies S's statement and not R's, as on a group never computed before; control: 1 signature → R's and not S's")
 	r.Declare("quorum_revocation_counts_role_recognition", "ROLE §5.1 recognize-on-attestation as amended by the post-0.8.3.30 C extension companion DRAFT 3 item 15 — an agent under controller R, R revoked by its 2-of-3 quorum with 2 signatures: the agent is not recognized; control: 1 signature → recognized")
 
 	var (
@@ -151,6 +160,39 @@ func addQuorumRevocationCountsAtEveryReader(r *CheckRunner, ctx context.Context,
 				ctl.walkRValid, ctl.walkSValid))
 		}
 		return PassCheck("walk to the current controller: after the quorum's revocation it returns S (R-signed invalid, S-signed valid); control K−1 returns R (swapped)")
+	})
+
+	r.Run("quorum_resolved_signer_set_is_not_cached", func() CheckOutcome {
+		rev, ctl, err := fixtures()
+		if err != nil {
+			return FailCheck("fixture: " + err.Error())
+		}
+		for _, o := range []*qrevObservation{rev, ctl} {
+			if o.primeErr != "" {
+				return FailCheck(fmt.Sprintf("priming G' (sigs=%d): %s — the group does not resolve to the live lower-hash controller before any revocation, so what it caches cannot be measured", o.sigs, o.primeErr))
+			}
+		}
+		if rev.primedErr != "" {
+			return FailCheck("primed group: " + rev.primedErr)
+		}
+		if ctl.primedErr != "" {
+			return FailCheck("control primed group: " + ctl.primedErr)
+		}
+		if rev.primedRStatus != 200 || rev.primedSStatus != 200 || ctl.primedRStatus != 200 || ctl.primedSStatus != 200 {
+			return FailCheck(fmt.Sprintf("quorum:verify on the primed group answered R %d, S %d (control R %d, S %d); want 200 {valid} for all",
+				rev.primedRStatus, rev.primedSStatus, ctl.primedRStatus, ctl.primedSStatus))
+		}
+		if rev.primedRValid || !rev.primedSValid {
+			return FailCheck(fmt.Sprintf(
+				"after a K-of-N revocation of R, the group whose signer set was computed while R was live still resolves to R: R-signed valid=%v (want false), S-signed valid=%v (want true) — the resolved set is cached, and no QUORUM §4.2.1 trigger sees a member's revocation",
+				rev.primedRValid, rev.primedSValid))
+		}
+		if !ctl.primedRValid || ctl.primedSValid {
+			return FailCheck(fmt.Sprintf(
+				"control: after a K−1 revocation R is live and the primed group resolves to R; got R-signed valid=%v (want true), S-signed valid=%v (want false)",
+				ctl.primedRValid, ctl.primedSValid))
+		}
+		return PassCheck("a group whose signer set was computed while R was live: after the quorum's revocation it resolves to S; control K−1 to R")
 	})
 
 	r.Run("quorum_revocation_counts_role_recognition", func() CheckOutcome {
@@ -292,17 +334,29 @@ func runQuorumRevocationFixture(ctx context.Context, a *PeerClient, suffix strin
 	}
 	st, agentRes, err := idClient.CreateAttestation(ctx, types.AttestationData{
 		Attesting: ctrlR.identity.ContentHash, Attested: agentID.ContentHash, Properties: agentProps,
-	})
-	if err != nil || st != 200 {
+	}, carry(ctrlR)...)
+	if err != nil || !fixtureCreated(st, agentRes.AttestationHash) {
 		return nil, fmt.Errorf("create agent cert: status=%d err=%v", st, err)
 	}
 	if err := signAttestationKofN(ctx, a, agentRes.AttestationHash, []multiSigSigner{ctrlR}); err != nil {
 		return nil, fmt.Errorf("sign agent cert by R: %w", err)
 	}
 
+	// A second group G' over Q whose signer set is computed now, while R is
+	// live (companion DRAFT 10 item 27): R, the lower hash, is its
+	// controller, so R's statement verifies.
+	// Recorded, never fatal: the cache row alone judges it, and the other
+	// readers are measured whatever G' answered.
+	primedID, primedPath, err := qrevGroup(ctx, a, base+"/primed", qRes.QuorumID)
+	if err != nil {
+		obs.primeErr = "create G': " + err.Error()
+	} else if st, code, valid, err := qrevVerifyOn(ctx, a, base, "prime", ctrlR, primedID, primedPath); err != nil || st != 200 || !valid {
+		obs.primeErr = fmt.Sprintf("before the revocation, R live and the lower hash, R's statement on G' answered %d %q valid=%v (%v); want 200 valid", st, code, valid, err)
+	}
+
 	// The revocation: Q revokes R's cert, signed by `sigs` founders.
-	st, revRes, err := idClient.RevokeAttestation(ctx, obs.certR, "quorum revocation counts at every reader")
-	if err != nil || st != 200 || revRes.RevocationHash.IsZero() {
+	st, revRes, err := idClient.RevokeAttestationBy(ctx, obs.certR, "quorum revocation counts at every reader", qRes.QuorumID, carry(founders[:sigs]...)...)
+	if err != nil || !fixtureCreated(st, revRes.RevocationHash) {
 		return nil, fmt.Errorf("revoke_attestation: status=%d err=%v", st, err)
 	}
 	if err := signAttestationKofN(ctx, a, revRes.RevocationHash, founders[:sigs]); err != nil {
@@ -315,6 +369,11 @@ func runQuorumRevocationFixture(ctx context.Context, a *PeerClient, suffix strin
 	// Reader 2 — the walk to the current controller, through an
 	// identity-resolved group quorum over Q.
 	qrevWalk(ctx, a, base, obs, ctrlR, ctrlS)
+
+	// Reader 2b — the primed group.
+	if obs.primeErr == "" {
+		qrevPrimed(ctx, a, base, obs, primedID, primedPath, ctrlR, ctrlS)
+	}
 
 	// Reader 3 — configure.
 	cfgParams, err := cfgReq.ToEntity()
@@ -364,76 +423,96 @@ func qrevRecognition(ctx context.Context, a *PeerClient, agentKp crypto.Keypair,
 	return "", "", grantsMatchGuest(g, guestGrants), len(g)
 }
 
-func qrevWalk(ctx context.Context, a *PeerClient, base string, obs *qrevObservation, ctrlR, ctrlS multiSigSigner) {
+// qrevGroup creates an identity-resolved group quorum G = [Q], threshold 1.
+func qrevGroup(ctx context.Context, a *PeerClient, base string, quorumID hash.Hash) (hash.Hash, string, error) {
 	qURI := fmt.Sprintf("entity://%s/system/quorum", a.RemotePeerID())
 	g := types.QuorumData{
-		Signers:          []hash.Hash{obs.quorumID},
+		Signers:          []hash.Hash{quorumID},
 		Threshold:        1,
 		SignerResolution: types.SignerResolutionIdentityResolved,
 		Name:             "qrev-group-" + base,
 	}
 	gEnt, err := g.ToEntity()
 	if err != nil {
-		obs.walkErr = "encode group quorum: " + err.Error()
-		return
+		return hash.Hash{}, "", fmt.Errorf("encode group quorum: %w", err)
 	}
 	gPath := "system/quorum/" + hex.EncodeToString(gEnt.ContentHash.Bytes())
 	params, err := types.QuorumCreateRequestData{QuorumData: g}.ToEntity()
 	if err != nil {
-		obs.walkErr = "encode quorum:create: " + err.Error()
-		return
+		return hash.Hash{}, "", fmt.Errorf("encode quorum:create: %w", err)
 	}
 	resp, env, _, err := a.SendExecuteRaw(ctx, qURI, "create", params, &types.ResourceTarget{Targets: []string{gPath}})
 	if err != nil {
-		obs.walkErr = "quorum:create: " + err.Error()
-		return
+		return hash.Hash{}, "", fmt.Errorf("quorum:create: %w", err)
 	}
 	if resp.Status != 200 {
 		_, code, _, _ := extractStatusAndCode(env)
-		obs.walkErr = fmt.Sprintf("quorum:create (identity-resolved group) answered %d %q", resp.Status, code)
-		return
+		return hash.Hash{}, "", fmt.Errorf("quorum:create (identity-resolved group) answered %d %q", resp.Status, code)
 	}
 	var cres types.QuorumCreateResultData
 	if _, err := decodeResultData(resp, &cres); err != nil {
-		obs.walkErr = "decode quorum:create: " + err.Error()
-		return
+		return hash.Hash{}, "", fmt.Errorf("decode quorum:create: %w", err)
 	}
+	return cres.QuorumID, gPath, nil
+}
 
-	// One statement signed by R's key alone, one by S's key alone.
-	verify := func(signer multiSigSigner, tag string) (uint, string, bool, error) {
-		_, stmt, err := makeAuxSigner()
-		if err != nil {
-			return 0, "", false, err
-		}
-		if _, err := a.TreePut(ctx, base+"/statement-"+tag, stmt); err != nil {
-			return 0, "", false, fmt.Errorf("stage statement %s: %w", tag, err)
-		}
-		if err := signAttestationKofN(ctx, a, stmt.ContentHash, []multiSigSigner{signer}); err != nil {
-			return 0, "", false, fmt.Errorf("sign statement %s: %w", tag, err)
-		}
-		vp, err := types.QuorumVerifyRequestData{EntityHash: stmt.ContentHash, QuorumID: cres.QuorumID}.ToEntity()
-		if err != nil {
-			return 0, "", false, err
-		}
-		resp, env, _, err := a.SendExecuteRaw(ctx, qURI, "verify", vp, &types.ResourceTarget{Targets: []string{gPath}})
-		if err != nil {
-			return 0, "", false, fmt.Errorf("quorum:verify %s: %w", tag, err)
-		}
-		if resp.Status != 200 {
-			_, code, _, _ := extractStatusAndCode(env)
-			return resp.Status, code, false, nil
-		}
-		var vr types.QuorumVerifyResultData
-		if _, err := decodeResultData(resp, &vr); err != nil {
-			return 200, "", false, fmt.Errorf("decode quorum:verify %s: %w", tag, err)
-		}
-		return 200, "", vr.Valid, nil
+// qrevVerifyOn is quorum:verify on group G of a fresh statement signed by
+// signer's key alone.
+func qrevVerifyOn(ctx context.Context, a *PeerClient, base, tag string, signer multiSigSigner, gID hash.Hash, gPath string) (uint, string, bool, error) {
+	qURI := fmt.Sprintf("entity://%s/system/quorum", a.RemotePeerID())
+	_, stmt, err := makeAuxSigner()
+	if err != nil {
+		return 0, "", false, err
 	}
-	if obs.walkRStatus, obs.walkRCode, obs.walkRValid, err = verify(ctrlR, "r"); err != nil {
+	if _, err := a.TreePut(ctx, base+"/statement-"+tag, stmt); err != nil {
+		return 0, "", false, fmt.Errorf("stage statement %s: %w", tag, err)
+	}
+	if err := signAttestationKofN(ctx, a, stmt.ContentHash, []multiSigSigner{signer}); err != nil {
+		return 0, "", false, fmt.Errorf("sign statement %s: %w", tag, err)
+	}
+	vp, err := types.QuorumVerifyRequestData{EntityHash: stmt.ContentHash, QuorumID: gID}.ToEntity()
+	if err != nil {
+		return 0, "", false, err
+	}
+	resp, env, _, err := a.SendExecuteRaw(ctx, qURI, "verify", vp, &types.ResourceTarget{Targets: []string{gPath}})
+	if err != nil {
+		return 0, "", false, fmt.Errorf("quorum:verify %s: %w", tag, err)
+	}
+	if resp.Status != 200 {
+		_, code, _, _ := extractStatusAndCode(env)
+		return resp.Status, code, false, nil
+	}
+	var vr types.QuorumVerifyResultData
+	if _, err := decodeResultData(resp, &vr); err != nil {
+		return 200, "", false, fmt.Errorf("decode quorum:verify %s: %w", tag, err)
+	}
+	return 200, "", vr.Valid, nil
+}
+
+func qrevWalk(ctx context.Context, a *PeerClient, base string, obs *qrevObservation, ctrlR, ctrlS multiSigSigner) {
+	gID, gPath, err := qrevGroup(ctx, a, base, obs.quorumID)
+	if err != nil {
 		obs.walkErr = err.Error()
 		return
 	}
-	if obs.walkSStatus, obs.walkSCode, obs.walkSValid, err = verify(ctrlS, "s"); err != nil {
+	if obs.walkRStatus, obs.walkRCode, obs.walkRValid, err = qrevVerifyOn(ctx, a, base, "r", ctrlR, gID, gPath); err != nil {
 		obs.walkErr = err.Error()
+		return
+	}
+	if obs.walkSStatus, obs.walkSCode, obs.walkSValid, err = qrevVerifyOn(ctx, a, base, "s", ctrlS, gID, gPath); err != nil {
+		obs.walkErr = err.Error()
+	}
+}
+
+// qrevPrimed observes, after the revocation, the group G' whose signer set
+// was computed before it (companion DRAFT 10 item 27).
+func qrevPrimed(ctx context.Context, a *PeerClient, base string, obs *qrevObservation, gID hash.Hash, gPath string, ctrlR, ctrlS multiSigSigner) {
+	var err error
+	if obs.primedRStatus, _, obs.primedRValid, err = qrevVerifyOn(ctx, a, base, "primed-r", ctrlR, gID, gPath); err != nil {
+		obs.primedErr = err.Error()
+		return
+	}
+	if obs.primedSStatus, _, obs.primedSValid, err = qrevVerifyOn(ctx, a, base, "primed-s", ctrlS, gID, gPath); err != nil {
+		obs.primedErr = err.Error()
 	}
 }

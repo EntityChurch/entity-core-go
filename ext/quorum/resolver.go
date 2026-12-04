@@ -43,29 +43,70 @@ const MaxResolverDepth = 8
 // the same context through; the bound spans the resolver chain.
 type SignerResolver func(ctx context.Context, signerRef hash.Hash, cs store.ContentStore, li store.LocationIndex, asOf uint64) (hash.Hash, error)
 
-// resolverState carries recursion-bound state across the resolver chain.
-// Smuggled via context.Context with an unexported key. Resolvers retrieve
-// it via getResolverState; nested CurrentSignerSetCtx calls inherit it.
+// resolverState carries recursion-bound state across one top-level
+// resolution: its depth, the resolutions in progress (a revisit is a cycle),
+// and the ones finished (reused, so a set reached twice is neither a cycle
+// nor resolved twice). Smuggled via context.Context with an unexported key;
+// nested CurrentSignerSetCtx calls inherit it.
 type resolverState struct {
-	depth   int
-	visited map[hash.Hash]struct{}
+	depth      int
+	inProgress map[resolutionKey]struct{}
+	done       map[resolutionKey]resolution
+	// tainted marks resolutions in progress when one beneath them met a
+	// resolution in progress or the depth bound: their answer depends on
+	// where they were reached from, so they are not reused (companion DRAFT
+	// 11 item 29).
+	tainted map[resolutionKey]struct{}
+}
+
+// taintInProgress marks every resolution now in progress as not reusable.
+// Marking all of them, not only the one that was met, over-approximates;
+// reuse is a MAY.
+func (st *resolverState) taintInProgress() {
+	for k := range st.inProgress {
+		st.tainted[k] = struct{}{}
+	}
+}
+
+type resolutionKey struct {
+	quorumID hash.Hash
+	asOf     uint64
+}
+
+type resolution struct {
+	signers   []hash.Hash
+	threshold uint64
+	err       error
 }
 
 type resolverStateKey struct{}
 
-// withResolverState returns a context carrying a fresh resolver state seeded
-// with the given quorum_id as visited. Used by CurrentSignerSetCtx when no
-// state is already present.
-func withResolverState(parent context.Context, quorumID hash.Hash) context.Context {
-	st := &resolverState{
-		depth:   0,
-		visited: map[hash.Hash]struct{}{quorumID: {}},
+// ensureResolverState returns ctx carrying a resolver state, creating one
+// when ctx has none, so every hop of one top-level call shares one bound.
+func ensureResolverState(ctx context.Context) context.Context {
+	if _, ok := getResolverState(ctx); ok {
+		return ctx
 	}
-	return context.WithValue(parent, resolverStateKey{}, st)
+	ctx, _ = withResolverState(ctx)
+	return ctx
+}
+
+// withResolverState returns a context carrying a fresh resolver state, for a
+// top-level CurrentSignerSetCtx call.
+func withResolverState(parent context.Context) (context.Context, *resolverState) {
+	st := &resolverState{
+		inProgress: make(map[resolutionKey]struct{}),
+		done:       make(map[resolutionKey]resolution),
+		tainted:    make(map[resolutionKey]struct{}),
+	}
+	return context.WithValue(parent, resolverStateKey{}, st), st
 }
 
 // getResolverState returns the resolver state from ctx if present.
 func getResolverState(ctx context.Context) (*resolverState, bool) {
+	if ctx == nil {
+		return nil, false
+	}
 	st, ok := ctx.Value(resolverStateKey{}).(*resolverState)
 	return st, ok
 }

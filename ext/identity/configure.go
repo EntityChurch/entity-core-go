@@ -150,14 +150,17 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 // execute in order; failure at phase N short-circuits subsequent phases.
 //
 //	Phase 1: validate_inputs (purely structural)
-//	Phase 2: enumerate_live_controller_certs + binding-chain liveness check
-//	Phase 3: verify_each_controller_cert
+//	Phase 2: enumerate live, verified controller certs + binding-chain liveness check
 //	Phase 4: issue_local_caps
 //	Phase 5: register_bindings (persist peer_config)
 //
-// Empty bindings is a valid configure shape — phase 1 passes, phases 2-4
-// execute (caps issued for live controllers), phase 5 persists peer_config
-// with bindings: [].
+// Phase 3 is removed (companion DRAFT 12 item 36): its check moved into
+// phase 2, and 403 controller_invalid is retired. The numbering is kept so
+// the phases still match §6.0a's names.
+//
+// Empty bindings is a valid configure shape — phase 1 passes, phases 2 and
+// 4 execute (caps issued for verified live controllers), phase 5 persists
+// peer_config with bindings: [].
 func runConfigure(
 	ctx context.Context,
 	cs store.ContentStore,
@@ -184,13 +187,16 @@ func runConfigure(
 		}
 	}
 
-	// Phase 2: enumerate live controllers, then post-enumeration binding-
-	// liveness check (per Rev 3 phase-ordering fix).
+	// Phase 2: enumerate live, verified controllers, then post-enumeration
+	// binding-liveness check (per Rev 3 phase-ordering fix). A cert that does
+	// not verify is not a controller: it is ignored, never fatal, and a
+	// binding that chains to it gets 400 binding_controller_not_live
+	// (companion DRAFT 12 item 36).
+	// No live controller is not an error (companion DRAFT 10 item 28):
+	// phases 3 and 4 then do nothing, and configure answers 200 with
+	// caps: [] and persists peer_config. A binding still needs its
+	// controller live (400 binding_controller_not_live, below).
 	live := enumerateLiveControllerCerts(cs, li, att.Index(), q, params.TrustsQuorum)
-	if len(live) == 0 {
-		return zeroResult(), &configureErr{code: 404, kind: "no_live_controller",
-			msg: "no live top-level controller cert under quorum " + params.TrustsQuorum.String()}
-	}
 	for i, b := range params.Bindings {
 		if err := validateBindingControllerLive(cs, att.Index(), b, live); err != nil {
 			if ce, ok := err.(*configureErr); ok {
@@ -198,15 +204,6 @@ func runConfigure(
 				return zeroResult(), ce
 			}
 			return zeroResult(), err
-		}
-	}
-
-	// Phase 3: verify each live controller cert (K-of-N for top-level,
-	// signature-chain for sub-controllers via IdentityVerifyCert).
-	for _, c := range live {
-		if err := IdentityVerifyCert(cs, li, att.Index(), q, c.Hash, c.Data); err != nil {
-			return zeroResult(), &configureErr{code: 403, kind: "controller_invalid",
-				msg: err.Error()}
 		}
 	}
 
@@ -229,7 +226,7 @@ func runConfigure(
 		seen[controllerKey] = struct{}{}
 		capHash, err := issueLocalPeerToControllerCap(w, kp, localIdentity, controllerKey, params.ControllerGrants)
 		if err != nil {
-			return zeroResult(), &configureErr{code: 500, kind: "controller_cap_issue", msg: err.Error()}
+			return zeroResult(), &configureErr{code: 500, kind: "internal_error", msg: err.Error()}
 		}
 		caps = append(caps, capHash)
 	}
@@ -242,10 +239,10 @@ func runConfigure(
 	}
 	pcEnt, err := pc.ToEntity()
 	if err != nil {
-		return zeroResult(), &configureErr{code: 500, kind: "peer_config_build", msg: err.Error()}
+		return zeroResult(), &configureErr{code: 500, kind: "internal_error", msg: err.Error()}
 	}
 	if _, err := w.put(pcEnt, identityPeerConfigPath, "configure-peer-config"); err != nil {
-		return zeroResult(), &configureErr{code: 500, kind: "peer_config_write", msg: err.Error()}
+		return zeroResult(), &configureErr{code: 500, kind: "storage_error", msg: err.Error()}
 	}
 
 	return types.IdentityConfigureResultData{
@@ -254,11 +251,14 @@ func runConfigure(
 	}, nil
 }
 
-// enumerateLiveControllerCerts returns all live top-level identity-cert
-// (function=controller) attestations under the given quorum. Per v3.3
-// SI-13 the predicate uses IdentityConfersFunction so handoff/recovery
-// attestations that inherit the controller function from their target_cert
-// are included; retirements terminate.
+// enumerateLiveControllerCerts returns the live, verified top-level
+// identity-cert (function=controller) attestations under the given quorum.
+// Per v3.3 SI-13 the predicate uses IdentityConfersFunction so
+// handoff/recovery attestations that inherit the controller function from
+// their target_cert are included; retirements terminate. A candidate is kept
+// only if identity's admissible holds for it and it is live under that
+// admissible (companion DRAFT 12 items 35–36): one unsigned controller cert
+// under the trusted quorum is not a controller, and denies nothing.
 func enumerateLiveControllerCerts(
 	cs store.ContentStore,
 	li store.LocationIndex,
@@ -269,9 +269,29 @@ func enumerateLiveControllerCerts(
 	candidates := attestation.FindAttestationsBy(cs, ix, quorumID, func(_ hash.Hash, a types.AttestationData) bool {
 		return IdentityConfersFunction(cs, a, types.FunctionController)
 	})
+	pol := identityPolicy(cs, li, q)
 	var live []attestation.AttestationRef
 	for _, c := range candidates {
-		if attestation.IsAttestationLive(cs, li, ix, c.Hash, c.Data, 0) {
+		// identity's admissible for a controller cert: structure, then the
+		// topology signature (K-of-N over the quorum for a top-level one).
+		if identityStructure(c.Data) != nil || identityTopologySignature(cs, li, q, c.Hash, c.Data) != nil {
+			continue
+		}
+		// A recovery counts only where item 55 binds it: its old_handle is
+		// its target's attested, and its target is found. Its attesting is
+		// quorumID — this peer's trusts_quorum — by the enumeration itself.
+		if _, r := lifecycleBindings(cs, c.Data); r != nil {
+			continue
+		}
+		// A retired cert is not a live controller (§5.1, §4.5). Until
+		// 2026-11-04 go revoked the retired controller's cap in
+		// process_attestation and the next configure minted it again. A
+		// recovered one is treated the same (companion DRAFT 16 item 57):
+		// the recovery itself is enumerated and mints to its new key.
+		if endedUnder(cs, li, ix, q, c.Hash, quorumID) {
+			continue
+		}
+		if attestation.IsAttestationLiveWith(cs, li, ix, c.Hash, c.Data, 0, pol) {
 			live = append(live, c)
 		}
 	}

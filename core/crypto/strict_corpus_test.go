@@ -99,3 +99,54 @@ func TestStrictEd25519RefusesNoPoint(t *testing.T) {
 		t.Error("control: the genuine signature is refused")
 	}
 }
+
+// testdata/ed448-strict-vectors.json is entity-core-keystone's ed448-strict
+// corpus for core §7.3's exact set under C DRAFT 9 item 7
+// (protocol-generator/shared/test-vectors/ed448-strict/, copied 2026-11-01 at
+// keystone dev 1b034736, sha256 263285caedab31fd…). Copied, for the reason
+// the Ed25519 corpus is.
+
+// TestStrictEd448AgreesWithTheCorpus: Verify answers every vector's `expect`
+// (G-C-21). circl alone is cofactored, and keystone measured go lenient on
+// mixed_order_A_cofactored_only with only strict.go's checks in front of it:
+// that vector needs the cofactorless equation itself (ed448Cofactorless).
+func TestStrictEd448AgreesWithTheCorpus(t *testing.T) {
+	raw, err := os.ReadFile("testdata/ed448-strict-vectors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var corpus struct {
+		Variant string         `json:"variant"`
+		Vectors []strictVector `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &corpus); err != nil {
+		t.Fatal(err)
+	}
+	if len(corpus.Vectors) < 25 {
+		t.Fatalf("corpus has %d vectors, want at least 25 — the file is not the corpus", len(corpus.Vectors))
+	}
+	unhex := func(s string) []byte {
+		b, err := hex.DecodeString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	accepts, refuses := 0, 0
+	for _, v := range corpus.Vectors {
+		if v.Expect == "accept" {
+			accepts++
+		} else {
+			refuses++
+		}
+		t.Run(v.Name, func(t *testing.T) {
+			pub, msg, sig := unhex(v.PublicKey), unhex(v.Message), unhex(v.Signature)
+			if got, want := Verify(KeyTypeEd448, pub, msg, sig), v.Expect == "accept"; got != want {
+				t.Errorf("Verify = %v, corpus expects %s", got, v.Expect)
+			}
+		})
+	}
+	if accepts < 3 || refuses < 20 {
+		t.Fatalf("%d accepts, %d refuses: the corpus lost its controls or its refusals", accepts, refuses)
+	}
+}

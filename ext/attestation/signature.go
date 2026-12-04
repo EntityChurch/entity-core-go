@@ -62,23 +62,23 @@ func FindSignatureBySigner(
 	return sigEnt, true
 }
 
-// VerifyAttestationSignature validates that att is signed by att.Attesting
-// (single-sig). Per §4.1: locates the signature via the V7 invariant pointer
-// pattern, then verifies the signature over the attestation's content_hash
-// bytes using the signer's declared key_type (v7.67 §3 crypto-agility).
-//
-// This is the default single-sig validator. Used when the attestation's
-// expected topology is single-sig from att.Attesting (typical for sub-
-// controller certs, agent certs, peer-to-peer claims). Consumers needing
-// K-of-N call ext/quorum.VerifyKOfNSignatures; consumers needing dual-sig
-// call VerifySpecificSigner per signer.
+// VerifyAttestationSignature is §4.1's verify_attestation_signature: att is
+// verified as its attesting party's statement, by that party's kind
+// (companion DRAFT 10 item 26). A system/peer is verified single-sig by the
+// read recipe at its invariant pointer; a party a registered verifier claims
+// (a quorum: K-of-N over the signer set in effect) by that verifier; any
+// other party is not verified. A reader that passes nothing is right for a
+// quorum's statement — the case a single-sig default answered "not
+// verified" for, which made a quorum's revocation count for nothing and the
+// cert it revoked read live.
 func VerifyAttestationSignature(
 	cs store.ContentStore,
 	li store.LocationIndex,
+	ix *Index,
 	attHash hash.Hash,
 	att types.AttestationData,
 ) bool {
-	return VerifySpecificSigner(cs, li, attHash, att.Attesting)
+	return VerifiedAs(cs, li, ix, AttestationRef{Hash: attHash, Data: att}, att.Attesting)
 }
 
 // VerifySpecificSigner verifies that target has a valid signature from

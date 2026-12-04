@@ -1,6 +1,7 @@
 package attestation
 
 import (
+	"context"
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -59,31 +60,53 @@ func IsAttestationLiveWith(
 	asOf uint64,
 	p Policy,
 ) bool {
+	return IsAttestationLiveCtx(context.Background(), cs, li, ix, attHash, att, asOf, p)
+}
+
+// IsAttestationLiveCtx is IsAttestationLiveWith under the caller's context,
+// which reaches every verification liveness makes (companion DRAFT 10 item
+// 26). A signer resolver that runs liveness passes the context it received,
+// so the recursion bound of the resolution it is part of spans the hop.
+func IsAttestationLiveCtx(
+	ctx context.Context,
+	cs store.ContentStore,
+	li store.LocationIndex,
+	ix *Index,
+	attHash hash.Hash,
+	att types.AttestationData,
+	asOf uint64,
+	p Policy,
+) bool {
 	now := asOf
 	if now == 0 {
 		now = uint64(time.Now().UnixMilli())
 	}
-	if !shallowEffective(att, now) {
+	r := reader{ctx: ctx, cs: cs, li: li, ix: ix, asOf: asOf, p: p}
+	return r.liveAt(AttestationRef{Hash: attHash, Data: att}, now)
+}
+
+// liveAt is §4.3's composite at now, with every verification at r.asOf.
+func (r reader) liveAt(self AttestationRef, now uint64) bool {
+	if !shallowEffective(self.Data, now) {
 		return false
 	}
-	self := AttestationRef{Hash: attHash, Data: att}
 	// Transitive supersession: dead iff a descendant reached through
 	// successors that count is itself effectively live.
-	if hasEffectivelyLiveDescendant(cs, li, ix, self, now, p) {
+	if r.hasEffectivelyLiveDescendant(self, now) {
 		return false
 	}
 	// Self-revocation: dead iff a still-live revocation of it counts as
 	// att.Attesting's own.
-	for _, revHash := range FindRevocationsFor(ix, attHash) {
-		rev, err := loadAttestation(cs, revHash)
+	for _, revHash := range FindRevocationsFor(r.ix, self.Hash) {
+		rev, err := loadAttestation(r.cs, revHash)
 		if err != nil {
 			continue
 		}
 		revRef := AttestationRef{Hash: revHash, Data: rev}
-		if !p.selfRevokes(cs, li, ix, self, revRef) {
+		if !r.selfRevokes(self, revRef) {
 			continue
 		}
-		if IsAttestationLiveWith(cs, li, ix, revHash, rev, now, p) {
+		if r.liveAt(revRef, now) {
 			return false
 		}
 	}
@@ -115,33 +138,26 @@ func shallowEffective(att types.AttestationData, now uint64) bool {
 // per-outer-call — that's intentional. The bounded depth comes from the
 // finite forward chain length. Realistic deployments have chain depth ≪
 // 32 (the §5.1 max_depth default).
-func hasEffectivelyLiveDescendant(
-	cs store.ContentStore,
-	li store.LocationIndex,
-	ix *Index,
-	root AttestationRef,
-	now uint64,
-	p Policy,
-) bool {
+func (r reader) hasEffectivelyLiveDescendant(root AttestationRef, now uint64) bool {
 	visited := make(map[hash.Hash]struct{})
 	var walk func(cur AttestationRef) bool
 	walk = func(cur AttestationRef) bool {
-		for _, succHash := range ix.FindBySupersedes(cur.Hash) {
+		for _, succHash := range r.ix.FindBySupersedes(cur.Hash) {
 			if _, seen := visited[succHash]; seen {
 				continue
 			}
 			visited[succHash] = struct{}{}
-			succ, err := loadAttestation(cs, succHash)
+			succ, err := loadAttestation(r.cs, succHash)
 			if err != nil {
 				continue
 			}
 			succRef := AttestationRef{Hash: succHash, Data: succ}
 			// A successor that does not count supersedes nothing, and
 			// neither do its descendants through it.
-			if !p.supersedes(cs, li, ix, cur, succRef) {
+			if !r.supersedes(cur, succRef) {
 				continue
 			}
-			if IsAttestationLiveWith(cs, li, ix, succHash, succ, now, p) {
+			if r.liveAt(succRef, now) {
 				return true
 			}
 			// succ is dead — descend into its forward chain in case any

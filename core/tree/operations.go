@@ -340,6 +340,28 @@ func (h *Handler) handleMerge(_ context.Context, req *handler.Request) (*handler
 	conflicts := make(map[string]types.MergeConflictData)
 	var cascadeIncomplete []*store.CascadeResult
 
+	// What this merge binds, known before it binds any of it: map order is
+	// random, so a hook on one binding may run before the binding of an
+	// entity it depends on. A hook may select from these, and never from
+	// what source_envelope only carried (companion DRAFT 13 item 42).
+	if !dryRun {
+		binds := make(map[hash.Hash]struct{})
+		for relPath, incomingHash := range sourceBindings {
+			existing, exists := hctx.LocationIndex.Get(applyPrefix(relPath, mergeReq.SourcePrefix, mergeReq.TargetPrefix))
+			if !exists || (existing != incomingHash && strategy == "source-wins") {
+				binds[incomingHash] = struct{}{}
+			}
+		}
+		prev, prevScope := hctx.WriteBinds, hctx.WriteScope
+		scope := &store.WriteScope{}
+		hctx.WriteBinds, hctx.WriteScope = binds, scope
+		defer func() { hctx.WriteBinds, hctx.WriteScope = prev, prevScope }()
+		// After the last binding — and on a failure part-way, so nothing
+		// bound goes unjudged — the hooks that deferred a verdict to this
+		// write give it, over the whole of what it bound.
+		defer scope.Finish()
+	}
+
 	for relPath, incomingHash := range sourceBindings {
 		targetPath := applyPrefix(relPath, mergeReq.SourcePrefix, mergeReq.TargetPrefix)
 

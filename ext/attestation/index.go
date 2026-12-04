@@ -48,9 +48,9 @@ type Index struct {
 	// can locate the right buckets without re-decoding the entity.
 	indexed map[hash.Hash]indexedEntry
 
-	// party verifies a statement by a multi-party attesting (a quorum);
-	// nil → the single-signer read recipe (SetPartyVerifier).
-	party PartyVerifier
+	// verifiers judge a statement by a party that is not a system/peer
+	// (RegisterAttestingVerifier); none claims it → not verified.
+	verifiers []namedVerifier
 }
 
 type indexedEntry struct {

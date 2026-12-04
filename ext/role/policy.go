@@ -1,6 +1,7 @@
 package role
 
 import (
+	"context"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -108,12 +109,15 @@ func ReadRoleDefinition(cs store.ContentStore, li store.LocationIndex, context, 
 // terminates at a recognized controller. Returns (false, zero-hash)
 // otherwise.
 //
-// The recognition predicate filters by attestation properties; it does
-// NOT verify K-of-N signatures on the controller cert itself — that
-// validation is the substrate's job at controller-cert ingestion. By
-// the time the cert is in our local attestation index AND its
-// `attesting` matches our trusts_quorum, the controller cert is
-// considered recognized.
+// Every cert on the path counts only if it verifies as its attesting
+// party's statement (ROLE §4.7: an agent cert "signed by an identity the
+// local peer recognizes"; companion DRAFT 3 item 15): the controller cert
+// K-of-N by the trusted quorum, a sub-controller's or agent's cert by its
+// controller. This used to say the check was "the substrate's job at
+// controller-cert ingestion". Nothing validates at ingestion (companion
+// DRAFT 11 item 30: presence in the index validates nothing), so two
+// unsigned certs recognized any connecting peer and bypassed
+// identity_required.
 //
 // `asOfMillis` is the time-bound for liveness checks (typically
 // nowMillis()); attestations expired at that time don't count as live.
@@ -136,7 +140,7 @@ func RecognizeIdentityCert(
 	// Step 1 — find live agent-certs targeting the connecting peer.
 	agentCerts := attestation.FindAttestationsTargeting(cs, idx, connectingPeerHash, agentCertPredicate)
 	for _, ac := range agentCerts {
-		if !attestation.IsAttestationLive(cs, li, idx, ac.Hash, ac.Data, asOfMillis) {
+		if !verifiedAndLive(cs, li, idx, ac, asOfMillis) {
 			continue
 		}
 		// Step 2 — does this agent-cert's `attesting` resolve to a live
@@ -171,10 +175,11 @@ func walkToTrustedController(
 	// Find controller-certs targeting this peer.
 	controllerCerts := attestation.FindAttestationsTargeting(cs, idx, candidatePeerHash, controllerCertPredicate)
 	for _, cert := range controllerCerts {
-		if !attestation.IsAttestationLive(cs, li, idx, cert.Hash, cert.Data, asOfMillis) {
+		if !verifiedAndLive(cs, li, idx, cert, asOfMillis) {
 			continue
 		}
-		// Direct: controller-cert is signed by the trusted quorum.
+		// Direct: the controller cert is the trusted quorum's statement,
+		// verified K-of-N above; the field comparison only selects it.
 		if cert.Data.Attesting == trustedQuorum {
 			return true, cert.Hash
 		}
@@ -186,6 +191,13 @@ func walkToTrustedController(
 		}
 	}
 	return false, hash.Hash{}
+}
+
+// verifiedAndLive: ref is verified as its attesting party's statement (by
+// that party's kind, item 26's default) and live at asOfMillis.
+func verifiedAndLive(cs store.ContentStore, li store.LocationIndex, idx *attestation.Index, ref attestation.AttestationRef, asOfMillis uint64) bool {
+	return attestation.VerifiedAsAt(context.Background(), cs, li, idx, ref, ref.Data.Attesting, asOfMillis) &&
+		attestation.IsAttestationLive(cs, li, idx, ref.Hash, ref.Data, asOfMillis)
 }
 
 // controllerCertPredicate matches identity-cert attestations with

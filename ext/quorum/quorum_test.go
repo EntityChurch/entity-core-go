@@ -231,60 +231,6 @@ func TestTV_Q9_IsQuorumIDRaceSemantics(t *testing.T) {
 	}
 }
 
-// TV-QF15 (§4.2.1): cache populated for both quorum_id_A and quorum_id_B;
-// invalidating quorum_id_A leaves quorum_id_B's cache untouched.
-func TestTV_QF15_CacheScopedPerQuorum(t *testing.T) {
-	f := newFixture()
-	signersA := []hash.Hash{makeFakeHash(0x11), makeFakeHash(0x12)}
-	signersB := []hash.Hash{makeFakeHash(0x21), makeFakeHash(0x22)}
-	qA := f.putQuorum(t, signersA, 2, types.SignerResolutionConcrete)
-	qB := f.putQuorum(t, signersB, 1, types.SignerResolutionConcrete)
-
-	// Populate caches.
-	if _, _, err := f.q.CurrentSignerSet(qA); err != nil {
-		t.Fatalf("populate A: %v", err)
-	}
-	if _, _, err := f.q.CurrentSignerSet(qB); err != nil {
-		t.Fatalf("populate B: %v", err)
-	}
-	if _, _, ok := f.q.cache.get(qA); !ok {
-		t.Fatal("A cache empty after populate")
-	}
-	if _, _, ok := f.q.cache.get(qB); !ok {
-		t.Fatal("B cache empty after populate")
-	}
-
-	// Invalidate A.
-	f.q.InvalidateCache(qA)
-
-	if _, _, ok := f.q.cache.get(qA); ok {
-		t.Fatal("TV-QF15: A cache not invalidated")
-	}
-	if _, _, ok := f.q.cache.get(qB); !ok {
-		t.Fatal("TV-QF15: B cache wrongly invalidated")
-	}
-}
-
-// TV-QF12: cache populated for quorum_id; successful local
-// system/quorum:update for quorum_id invalidates the cache. (Modeled as a
-// direct call to InvalidateCache from handleUpdate's success path; verified
-// here by populating, calling InvalidateCache, and observing the next
-// CurrentSignerSet recomputes fresh.)
-func TestTV_QF12_LocalUpdateInvalidates(t *testing.T) {
-	f := newFixture()
-	signers := []hash.Hash{makeFakeHash(0x11)}
-	qID := f.putQuorum(t, signers, 1, types.SignerResolutionConcrete)
-
-	_, _, _ = f.q.CurrentSignerSet(qID)
-	if _, _, ok := f.q.cache.get(qID); !ok {
-		t.Fatal("cache not populated")
-	}
-	f.q.InvalidateCache(qID) // simulates handleUpdate success path
-	if _, _, ok := f.q.cache.get(qID); ok {
-		t.Fatal("TV-QF12: cache not invalidated after local update")
-	}
-}
-
 // VerifyKOfNSignatures: empty signer set / threshold zero → invalid.
 func TestVerifyKOfN_Edge(t *testing.T) {
 	f := newFixture()

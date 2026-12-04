@@ -334,3 +334,85 @@ head is bound."* go uses `handler.KeepAhead` instead:
 **Retentions are per effect** (`store.Retain(h, effect)` / `Release(effect)`, `EffectAt(kind, binding path)`). A
 re-install or renewal adds to its path's effect and never releases first, because a failed write would leave a bound
 authority holding nothing. The row that fails a never-releasing peer is `security.signature_keep_released_at_its_end_event`.
+
+## A keeper selects from what the same write binds — never from what it only carries (companion DRAFT 12 item 34, DRAFT 13 item 42, 2026-11-03)
+
+`handleMerge` binds a merge's bindings in Go map order, so one merge carrying a quorum and its update binds the update
+first about half the time. A keeper runs once, at the statement's bind. `entitledSigners` asked `IsQuorumID`, which
+reads the binding, found no quorum, fell back to `[quorum_id]`, and kept nothing: the synced update never took effect.
+IDENTITY's cert keeper reached the same function through `CurrentSignerSetCtx` and failed the same way. Rust found the
+shape at rust first (rust's `-11-02-b` §4), and go's code had it too.
+
+**The first fix was wrong the other way, and the reason is the lesson.** `46467aa` used *"in the content store"* as the
+proxy for *"arrived with this write"*. But a merge's `source_envelope` `included` lands in the content store before
+anything binds, so the keeper selected from whatever the caller **carried** — including a predecessor it never binds,
+whose `new_signers` the caller wrote. Arch caught it by reading (item 42: *binds, not carries*). Same family as
+*presence is not validity*: content-store presence answers "did bytes arrive", never "is this under authority here".
+
+- **The rule:** a keeper selects from bound state **and** what the same write binds (`store.MutationContext.WriteBinds`,
+  set by `handleMerge` before its bind loop). Never from content-store presence. The **order** in which one write binds
+  MUST NOT change what is kept. Selection only: `keep` verifies, and readers judge bound state.
+- **The trap:** an in-process test that binds the quorum first is green forever, so bind the statement first. And a
+  test that puts the quorum in the content store without saying the write binds it now *should* keep nothing. That is
+  the control, not a regression.
+- **Gates:** `TestQuorumSyncKeepsWhenTheUpdateBindsBeforeItsQuorum`, `TestIdentitySyncKeepsWhenTheCertBindsBeforeItsQuorum`
+  (both orders, both hooks); the controls `TestQuorumSyncKeepsNothingForAQuorumCarriedAndNotBound`,
+  `TestIdentitySyncKeepsNothingForAQuorumCarriedAndNotBound`, `TestQuorumSyncSelectsFromAPredecessorOnlyWhenTheWriteBindsIt`;
+  the plumbing `TestMergeHandsItsHooksWhatItBinds`. On the wire: `convergence.quorum_keeper_selects_from_what_the_merge_binds`.
+
+## A verdict on a multi-binding write is given once, after its last binding — never per binding (2026-11-05) — RATIFIED
+
+**Second bite of bind order, different shape: ratified.** The first (above) was what a keeper *selects*; this one is
+what a judge *decides*. Identity's sync hook judged each binding of a `tree:merge` as it landed, fail-closed, and never
+revisited an unbinding. A correct statement that bound before what its verdict reads was refused at the contact: a
+recovery bound before the quorum-publish that seeds the reader's entry (items 49/54), and a cert bound before the quorum
+it verifies over (§6.3, pre-existing). Both refused correct events; neither admitted one.
+
+**Why nothing saw it.** The keeper fix made the *signature* survive bind order, and its test asserted only that —
+`TestIdentitySyncKeepsWhenTheCertBindsBeforeItsQuorum`'s cert-first arm kept the signature while the cert itself was
+unbound. The D17 two-peer rows send every statement in a merge of its own, so a wire row could not see it either. Found
+by reading rust's `-11-05-a` §3.1, which built the per-merge pass deliberately and asked whether go's per-binding hook
+could hit it. A subagent's in-process probe measured it red in both cases before any theory was written.
+
+- **The rule:** a hook whose verdict on one binding can depend on another binding of the same write defers to the
+  write's `store.WriteScope` (`MutationContext.Scope`), which `handleMerge` finishes after its last binding — including on
+  a failure part-way, so nothing bound goes unjudged. Inside the finisher: seed before judging, judge in dependency order
+  (certs, handoffs, the rest), then judge **every** statement again, accepted ones too, until two passes agree; run a
+  side effect once, on first acceptance; unbind what is refused at that fixed point. A write binding one entity judges
+  immediately. (Until `5417d92` only what was refused was re-judged — see the third bite below.)
+- **The trap:** a test of the hook in the good order is green forever, and one asserting only a side effect (a kept
+  signature) is green while the statement is gone. **Assert the statement is still bound**, in the bad order, and
+  carry a fail-closed control: deferral must not leave an incorrect statement bound.
+- **Gates:** `TestMergeFinishesItsScopeAfterItsLastBinding` (`core/tree`: the plumbing; red with no `scope.Finish`),
+  `TestMergeOrder_PublishAndRecoveryInOneMerge`, `TestMergeOrder_QuorumAndItsCertInOneMerge` (red at `1b8eb77`, red
+  judging per binding, red judging before seeding), `TestMergeOrder_AnIncorrectRecoveryInTheSameMergeIsStillUnbound`
+  (the control).
+- **Cohort:** rust judges once per merge, publishes first (`PostMergeHook`). py judges after its bind loop but in one
+  pass in bind order — a read, not a measurement, that a recovery and its publish in one merge may reproduce go's case 1
+  there.
+
+**Third bite, same family (2026-11-05, arch `-11-05-b` §3.1, the identity repair set §7.2): re-judging only what was
+refused is not a fixed point.** An accepted statement's side effect can change what another statement's verdict reads,
+and nothing accepted was judged again. Item 54's entry move is the case: one merge carries Q's recovery onto `k1` signed
+by `k1` (it moves the entry for `k1`) and Q′'s recovery naming `old_handle = k1` against the entry Q′'s publish had
+seeded. Both are tier-2 recoveries, so bind order alone decided Q′'s verdict. Arch found it by reading
+`convergeArrivals`; go drove it in-process before changing a line (`TestMergeOrder_TwoStatementsReadingOneEntry`, red
+X-first). **The trap:** *"re-judge the refused"* reads as a fixed point and is one only while acceptance is
+side-effect-free. **The residue, unproved:** a statement accepted, its effect run, then refused on a later pass keeps
+its effect; two movers onto one key are last-writer-wins. Row:
+`identity_d17_two_peer_two_statements_reading_one_entry_in_both_orders` (≥4 rounds and both path orders — go's merge
+binds in map order, so path order alone does not drive it). Red at rust `525e003` (path order) and py `39b8b46`.
+
+## A revocation is never unbound on arrival — and one ahead of its chain loses its carried signature (2026-11-05)
+
+**The ruling** (identity repair set §7.4): unbinding is fail-closed for a statement that grants and fail-open for one
+that removes — a revocation unbound because its revoker's chain had not arrived is gone when the chain comes, and its
+target stays live. go alone unbound one. `refuseArrival` now keeps its carried signatures and leaves it bound,
+unjudged; readers judge it (`IdentityIsAuthorizedRevoker`). Gate: `TestArrival_ARevocationAheadOfItsChainStaysBound`.
+
+**What driving it on the wire found:** the revocation stays bound, but its signature does not. Item 42's keeper
+resolves entitled signers from bound state; Q is not bound yet, so Q resolves to itself and nothing is kept — the
+pointer answers 404. Kept bound, it never verifies unless the signature reaches the reader again; a re-merge of the
+same binding is no arrival. The row binds the pointer in the later sync, and the question is routed (A-G-05i-1). **The
+lesson:** a ruling that keeps a statement *"until it verifies"* is only half built if nothing can make it verify —
+drive the *until*, not only the keep.

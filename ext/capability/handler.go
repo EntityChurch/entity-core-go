@@ -520,6 +520,8 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 	// system/capability/policy/ is not bounded here: write authority over
 	// that subtree is authority over everything an entry there can grant.)
 	pe.ExpiresAt, pe.MintedUnder = nil, nil
+	policyPath := PolicyPathPrefix + "/" + pe.PeerPattern
+	var retention *handler.BoundRetention
 	if corecap.AtCallersRequest(hctx.AuthorHash, localID) {
 		frame, ferr := hctx.CallerGranterFrame()
 		if ferr != nil {
@@ -537,7 +539,16 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 		if err != nil {
 			return handler.NewErrorResponse(403, "scope_exceeds_authority", err.Error())
 		}
-		if err := corecap.PersistCallerChain(hctx.CallerCapability, hctx.Store, store.DurableContent(hctx.Store)); err != nil {
+		// The stored chain is authority configure keeps for later, so it is
+		// held — retained under this entry's generation — and ends when the
+		// entry is no longer bound: its removal, a configure at the same key,
+		// §6.9a.1's canonicalization (core C DRAFT 10 item 3c).
+		retention, err = hctx.BeginBoundRetention(policyPath, handler.PolicyAuthority(bound.MintedUnder))
+		if err != nil {
+			return handler.NewErrorResponse(500, "internal_error", err.Error())
+		}
+		defer retention.Abandon()
+		if err := hctx.KeepCapability(hctx.CallerCapability, retention.Effect()); err != nil {
 			return handler.NewErrorResponse(500, "internal_error",
 				"failed to persist the caller's capability chain (S-15 rule 3): "+err.Error())
 		}
@@ -585,10 +596,14 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 		return handler.NewErrorResponse(500, "internal_error",
 			"failed to store policy-entry: "+err.Error())
 	}
-	policyPath := PolicyPathPrefix + "/" + pe.PeerPattern
 	if _, err := hctx.TreeSet(policyPath, entryEnt.ContentHash, "capability-configure"); err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
 			"failed to bind policy-entry at "+policyPath+": "+err.Error())
+	}
+	if retention != nil {
+		if err := retention.Bound(); err != nil {
+			return handler.NewErrorResponse(500, "internal_error", err.Error())
+		}
 	}
 
 	return handler.NewResponse(200, types.TypeCapPolicyEntry, pe)
@@ -738,14 +753,54 @@ func canonicalizePolicyEntry(hctx *handler.HandlerContext, entry types.Capabilit
 		return
 	}
 	hexPath := PolicyPathPrefix + "/" + hexPattern
+	// The same authority moves to the canonical key, so what it relies on
+	// stays held: its chain is retained under the hex path's generation
+	// before the Base58 binding goes, and that removal releases nothing the
+	// moved entry still relies on (core C DRAFT 10 item 3c, per target).
+	var retention *handler.BoundRetention
+	if a, ok := handler.BoundAuthority(canonicalEnt); ok {
+		if retention, err = hctx.BeginBoundRetention(hexPath, a); err != nil {
+			return
+		}
+		defer retention.Abandon()
+		if err := retainStoredChain(hctx, *entry.MintedUnder, retention.Effect()); err != nil {
+			return
+		}
+	}
 	if _, err := hctx.TreeSet(hexPath, canonicalEnt.ContentHash, "capability-canonicalize"); err != nil {
 		// Hex write failed; leave Base58 entry in place — next match retries.
 		return
+	}
+	if retention != nil {
+		if err := retention.Bound(); err != nil {
+			return
+		}
 	}
 	// Idempotent delete of the Base58 entry. Failure is non-fatal — next
 	// match will retry the delete.
 	base58Path := PolicyPathPrefix + "/" + base58Pattern
 	_, _, _ = hctx.TreeRemove(base58Path, "capability-canonicalize")
+}
+
+// retainStoredChain retains, under effect, the chain configure stored for an
+// entry minted under the token mintedUnder: every link from it to its root,
+// read from the peer's own durable store. A link not there is an error.
+func retainStoredChain(hctx *handler.HandlerContext, mintedUnder hash.Hash, effect string) error {
+	durable := store.DurableContent(hctx.Store)
+	cur, ok := durable.Get(mintedUnder)
+	if !ok {
+		return fmt.Errorf("stored chain: %s is not held", mintedUnder)
+	}
+	chain, err := corecap.CollectAuthorityChain(cur, durable.Get)
+	if err != nil {
+		return err
+	}
+	for _, l := range chain {
+		if err := store.Retain(durable, l.ContentHash, effect); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func readPolicyEntry(hctx *handler.HandlerContext, pattern string) (types.CapabilityPolicyEntryData, bool) {

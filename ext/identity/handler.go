@@ -17,6 +17,10 @@ import (
 
 const handlerPattern = "system/identity"
 
+// quorumHandlerPattern is QUORUM's namespace owner: the frame a quorum that
+// create_quorum binds is checked in (companion DRAFT 14 item 45).
+const quorumHandlerPattern = "system/quorum"
+
 // Handler implements the system/identity handler per EXTENSION-IDENTITY
 // v3.2. Provides seven operations — configure, create_quorum,
 // create_attestation, supersede_attestation, revoke_attestation,
@@ -35,10 +39,14 @@ const handlerPattern = "system/identity"
 // dispatch authorization. Post-startup, configure calls go through Handle
 // and require operational authority via the local peer→controller cap.
 type Handler struct {
-	mu       sync.RWMutex
-	keypair  crypto.Keypair
-	identity entity.Entity
-	ready    bool
+	mu sync.RWMutex
+	// arrivals holds the identity events each in-flight multi-binding
+	// write delivered, judged when that write finishes (deferArrival).
+	arrivalsMu sync.Mutex
+	arrivals   map[*store.WriteScope]*arrivalBatch
+	keypair    crypto.Keypair
+	identity   entity.Entity
+	ready      bool
 
 	// cs / li / peerID are wired post-construction via SetupStore.
 	cs     store.ContentStore
@@ -101,8 +109,11 @@ func (h *Handler) SetupSubstrate(att *attestation.Handler, q *quorum.Handler) er
 	h.att = att
 	h.q = q
 	h.mu.Unlock()
+	if att != nil {
+		att.AddEntitledSigners(h.rotationEntitled)
+	}
 	if q != nil && att != nil {
-		if err := q.RegisterResolver(types.SignerResolutionIdentityResolved, makeIdentityResolvedResolver(att)); err != nil {
+		if err := q.RegisterResolver(types.SignerResolutionIdentityResolved, makeIdentityResolvedResolver(att, q)); err != nil {
 			return err
 		}
 	}
@@ -166,6 +177,24 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 				// Empty params — path lives in resource.targets per V7 §3.2.
 			},
 		},
+		// The serve bound (§6.8 row 1), each entry in the frame its paths
+		// are checked in (companion DRAFT 14 item 45): create_quorum's
+		// quorum under system/quorum create, and IDENTITY's own derived
+		// paths — an attestation's tier path, a lifecycle event's,
+		// publish_attestation's new path — under the system/identity
+		// operation invoked. A bound confers nothing. Not reached by item
+		// 45, and not checked against the caller: controller events (§6.3
+		// phase 3) and configure's cap bindings, whose row is not ruled.
+		MaxScope: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{quorumHandlerPattern}},
+			Operations: types.CapabilityScope{Include: []string{"create"}},
+			Resources:  types.CapabilityScope{Include: []string{"system/quorum/*"}},
+		}, {
+			Handlers: types.CapabilityScope{Include: []string{handlerPattern}},
+			Operations: types.CapabilityScope{Include: []string{
+				"create_attestation", "supersede_attestation", "revoke_attestation", "publish_attestation"}},
+			Resources: types.CapabilityScope{Include: []string{"system/identity/*"}},
+		}},
 	}
 }
 

@@ -1,7 +1,9 @@
 package attestation
 
 import (
+	"context"
 	"sort"
+	"time"
 
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -166,6 +168,30 @@ func FindLiveHeadWith(
 	asOf uint64,
 	p Policy,
 ) (hash.Hash, types.AttestationData, bool) {
+	return FindLiveHeadCtx(context.Background(), cs, li, ix, startHash, start, asOf, p)
+}
+
+// FindLiveHeadCtx is FindLiveHeadWith under the caller's context, which
+// reaches every verification the walk makes (IsAttestationLiveCtx).
+func FindLiveHeadCtx(
+	ctx context.Context,
+	cs store.ContentStore,
+	li store.LocationIndex,
+	ix *Index,
+	startHash hash.Hash,
+	start types.AttestationData,
+	asOf uint64,
+	p Policy,
+) (hash.Hash, types.AttestationData, bool) {
+	now := asOf
+	if now == 0 {
+		now = uint64(time.Now().UnixMilli())
+	}
+	r := reader{ctx: ctx, cs: cs, li: li, ix: ix, asOf: asOf, p: p}
+	return r.findLiveHead(AttestationRef{Hash: startHash, Data: start}, now)
+}
+
+func (r reader) findLiveHead(start AttestationRef, now uint64) (hash.Hash, types.AttestationData, bool) {
 	visited := make(map[hash.Hash]struct{})
 	var liveCandidates []AttestationRef
 	var walk func(cur AttestationRef)
@@ -174,22 +200,22 @@ func FindLiveHeadWith(
 			return
 		}
 		visited[cur.Hash] = struct{}{}
-		if IsAttestationLiveWith(cs, li, ix, cur.Hash, cur.Data, asOf, p) {
+		if r.liveAt(cur, now) {
 			liveCandidates = append(liveCandidates, cur)
 		}
-		for _, succHash := range ix.FindBySupersedes(cur.Hash) {
-			succ, err := loadAttestation(cs, succHash)
+		for _, succHash := range r.ix.FindBySupersedes(cur.Hash) {
+			succ, err := loadAttestation(r.cs, succHash)
 			if err != nil {
 				continue
 			}
 			succRef := AttestationRef{Hash: succHash, Data: succ}
-			if !p.supersedes(cs, li, ix, cur, succRef) {
+			if !r.supersedes(cur, succRef) {
 				continue
 			}
 			walk(succRef)
 		}
 	}
-	walk(AttestationRef{Hash: startHash, Data: start})
+	walk(start)
 
 	if len(liveCandidates) == 0 {
 		return hash.Hash{}, types.AttestationData{}, false
@@ -267,11 +293,12 @@ func DefaultFindAuthorizingWith(
 	asOf uint64,
 	p Policy,
 ) FindAuthorizingFn {
+	r := reader{ctx: context.Background(), cs: cs, li: li, ix: ix, asOf: asOf, p: p}
 	return func(peerHash hash.Hash) []AttestationRef {
 		seen := make(map[hash.Hash]struct{})
 		var heads []AttestationRef
 		for _, c := range FindAttestationsTargeting(cs, ix, peerHash, nil) {
-			if !p.admissible(cs, li, ix, c) || !IsAttestationLiveWith(cs, li, ix, c.Hash, c.Data, asOf, p) {
+			if !r.admissible(c) || !IsAttestationLiveWith(cs, li, ix, c.Hash, c.Data, asOf, p) {
 				continue
 			}
 			headHash, headData, ok := FindLiveHeadWith(cs, li, ix, c.Hash, c.Data, asOf, p)
@@ -282,7 +309,7 @@ func DefaultFindAuthorizingWith(
 				continue
 			}
 			head := AttestationRef{Hash: headHash, Data: headData}
-			if !p.admissible(cs, li, ix, head) {
+			if !r.admissible(head) {
 				continue
 			}
 			seen[headHash] = struct{}{}

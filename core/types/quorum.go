@@ -265,13 +265,26 @@ func QuorumVerifyRequestDataFromEntity(e entity.Entity) (QuorumVerifyRequestData
 	return d, nil
 }
 
-// QuorumVerifyResultData reports the K-of-N validation result. SignedBy is the
-// set of constituents whose signatures were verified — useful diagnostically
-// when valid is false (shows which constituents failed to sign).
+// QuorumVerifyResultData reports the K-of-N validation result (QUORUM §6.4).
+// SignedBy is the set of constituents whose signatures were verified —
+// useful diagnostically when valid is false (shows which constituents failed
+// to sign). It is required on the wire, so an empty set is [] and never
+// absent. Reason is present only when no set is determined (companion
+// DRAFT 12 item 38): QuorumVerifyReasonChainForked or, since companion
+// DRAFT 14 item 47, QuorumVerifyReasonResolverUnavailable.
 type QuorumVerifyResultData struct {
 	Valid    bool        `cbor:"valid"`
-	SignedBy []hash.Hash `cbor:"signed_by,omitempty"`
+	SignedBy []hash.Hash `cbor:"signed_by"`
+	Reason   string      `cbor:"reason,omitempty"`
 }
+
+// QuorumVerifyReasonChainForked is quorum:verify's reason for a forked chain.
+const QuorumVerifyReasonChainForked = "quorum_chain_forked"
+
+// QuorumVerifyReasonResolverUnavailable is quorum:verify's reason when the
+// quorum's resolution mode has no registered resolver (§5.3.1): no set is
+// determined (companion DRAFT 14 item 47).
+const QuorumVerifyReasonResolverUnavailable = "quorum_resolver_unavailable"
 
 func (d QuorumVerifyResultData) ToEntity() (entity.Entity, error) {
 	raw, err := ecf.Encode(d)

@@ -680,8 +680,11 @@ func addAcmePublishAttestation(r *CheckRunner, ctx context.Context, a *PeerClien
 
 		// Step 3 — :create_attestation.
 		idClient := identitysdk.NewClient(a)
-		statusA, attResult, err := idClient.CreateAttestation(ctx, att)
-		if err != nil || statusA != 200 {
+		statusA, attResult, err := idClient.CreateAttestation(ctx, att, carry(multiSigSigner{a.Keypair(), controllerIdentity})...)
+		if err != nil || !fixtureCreated(statusA, attResult.AttestationHash) {
+			// The validator's key chains to no quorum, so a seat that
+			// runs §6.3 phase 1 on a local create answers 400 and keeps
+			// the binding (phase 2a) — what this row reads.
 			return FailCheck(fmt.Sprintf("create_attestation: status=%d err=%v", statusA, err))
 		}
 		attHash := attResult.AttestationHash
@@ -808,8 +811,11 @@ func addAcmePublishAttestationPerRelationship(r *CheckRunner, ctx context.Contex
 			Properties: certProps,
 		}
 		idClient := identitysdk.NewClient(a)
-		statusA, attResult, err := idClient.CreateAttestation(ctx, att)
-		if err != nil || statusA != 200 {
+		statusA, attResult, err := idClient.CreateAttestation(ctx, att, carry(multiSigSigner{a.Keypair(), controllerIdentity})...)
+		if err != nil || !fixtureCreated(statusA, attResult.AttestationHash) {
+			// The validator's key chains to no quorum, so a seat that
+			// runs §6.3 phase 1 on a local create answers 400 and keeps
+			// the binding (phase 2a) — what this row reads.
 			return FailCheck(fmt.Sprintf("create_attestation: status=%d err=%v", statusA, err))
 		}
 		attHash := attResult.AttestationHash
@@ -969,8 +975,11 @@ func addAcmeInternalCertReadable(r *CheckRunner, ctx context.Context, a *PeerCli
 		}
 
 		idClient := identitysdk.NewClient(a)
-		statusA, attResult, err := idClient.CreateAttestation(ctx, att)
-		if err != nil || statusA != 200 {
+		statusA, attResult, err := idClient.CreateAttestation(ctx, att, carry(multiSigSigner{a.Keypair(), controllerIdentity})...)
+		if err != nil || !fixtureCreated(statusA, attResult.AttestationHash) {
+			// The validator's key chains to no quorum, so a seat that
+			// runs §6.3 phase 1 on a local create answers 400 and keeps
+			// the binding (phase 2a) — what this row reads.
 			return FailCheck(fmt.Sprintf("create_attestation: status=%d err=%v", statusA, err))
 		}
 		attHash := attResult.AttestationHash
@@ -1162,8 +1171,8 @@ func mintAndSignSubCert(ctx context.Context, a *PeerClient, idClient *identitysd
 		Attested:   subjectIdentity.ContentHash,
 		Properties: encoded,
 	}
-	statusA, attResult, err := idClient.CreateAttestation(ctx, att)
-	if err != nil || statusA != 200 {
+	statusA, attResult, err := idClient.CreateAttestation(ctx, att, carry(multiSigSigner{controllerKp, controllerIdentity})...)
+	if err != nil || !fixtureCreated(statusA, attResult.AttestationHash) {
 		return hash.Hash{}, fmt.Errorf("create_attestation: status=%d err=%v", statusA, err)
 	}
 	attHash := attResult.AttestationHash
@@ -1277,7 +1286,7 @@ func addAcmeControllerRevocation(r *CheckRunner, ctx context.Context, a *PeerCli
 
 		// Step 5 — :revoke_attestation. Handler creates the revocation
 		// entity at sameTierPath; we K-of-N sign it.
-		statusR, revResult, err := idClient.RevokeAttestation(ctx, controllerCertHash, "test rotation cleanup")
+		statusR, revResult, err := idClient.RevokeAttestationBy(ctx, controllerCertHash, "test rotation cleanup", qResult.QuorumID, carry(signers...)...)
 		if err != nil || statusR != 200 {
 			return FailCheck(fmt.Sprintf("revoke_attestation: status=%d err=%v", statusR, err))
 		}
@@ -1311,20 +1320,15 @@ func addAcmeControllerRevocation(r *CheckRunner, ctx context.Context, a *PeerCli
 			return FailCheck(fmt.Sprintf("post-revocation configure: err=%v", err))
 		}
 
-		// Step 7 — post-revocation: 0 live controller-certs → either
-		// configure returns 0 caps OR returns an error indicating no
-		// live controller. Either is acceptable per §6.1's "no live
-		// controller" branch.
-		if statusCfg2 == 200 {
-			if len(cfgResult2.LocalPeerToControllerCaps) != 0 {
-				return FailCheck(fmt.Sprintf("post-revocation: expected 0 caps (revoked cert filtered), got %d — IsAttestationLive may not honor revocation",
-					len(cfgResult2.LocalPeerToControllerCaps)))
-			}
-		} else if statusCfg2 == 404 {
-			// Acceptable: configure returns "no_live_controller"
-			// when zero live controller-certs exist under the quorum.
-		} else {
-			return FailCheck(fmt.Sprintf("post-revocation configure returned unexpected status %d", statusCfg2))
+		// Step 7 — post-revocation: 0 live controller-certs → 200 with
+		// caps: [] (companion DRAFT 10 item 28: no live controller is not
+		// an error; a 404 names a code the text does not).
+		if statusCfg2 != 200 {
+			return FailCheck(fmt.Sprintf("post-revocation configure returned %d; want 200 with caps: [] (companion DRAFT 10 item 28)", statusCfg2))
+		}
+		if len(cfgResult2.LocalPeerToControllerCaps) != 0 {
+			return FailCheck(fmt.Sprintf("post-revocation: expected 0 caps (revoked cert filtered), got %d — IsAttestationLive may not honor revocation",
+				len(cfgResult2.LocalPeerToControllerCaps)))
 		}
 
 		return PassCheck(fmt.Sprintf(
@@ -1341,9 +1345,9 @@ func addAcmeControllerRevocation(r *CheckRunner, ctx context.Context, a *PeerCli
 // Two sub-walkthroughs (sequenced as one check for compactness):
 //
 //	A. ExpiresAt in the past: build attestation with ExpiresAt = now-1h;
-//	   K-of-N sign; :configure; assert 0 caps OR 404 no_live_controller.
+//	   K-of-N sign; :configure; assert 200 with 0 caps (DRAFT 10 item 28).
 //	B. NotBefore in the future: build attestation with NotBefore = now+1h;
-//	   K-of-N sign; :configure; assert 0 caps OR 404 no_live_controller.
+//	   K-of-N sign; :configure; assert 200 with 0 caps (DRAFT 10 item 28).
 //
 // Each sub-test uses a fresh quorum to keep state clean.
 func addAcmeAttestationTimeBounds(r *CheckRunner, ctx context.Context, a *PeerClient, suffix string) {
@@ -1412,8 +1416,11 @@ func runTimeBoundedCert(ctx context.Context, a *PeerClient, suffix, label string
 		ExpiresAt:  expiresAt,
 		NotBefore:  notBefore,
 	}
-	statusA, attResult, err := idClient.CreateAttestation(ctx, att)
-	if err != nil || statusA != 200 {
+	signers := []multiSigSigner{founders[0], founders[1]}
+	statusA, attResult, err := idClient.CreateAttestation(ctx, att, carry(signers...)...)
+	if err != nil || !fixtureCreated(statusA, attResult.AttestationHash) {
+		// Not time-effective, so at a seat that runs §6.3 phase 1 on a
+		// local create it does not verify: 400, the binding kept.
 		return FailCheck(fmt.Sprintf("create_attestation: status=%d err=%v", statusA, err))
 	}
 	attHash := attResult.AttestationHash
@@ -1421,7 +1428,6 @@ func runTimeBoundedCert(ctx context.Context, a *PeerClient, suffix, label string
 	// K-of-N sign — even though the cert isn't time-effective, signers
 	// still sign so we isolate the test to the time-bounds filter (not
 	// to "missing signatures").
-	signers := []multiSigSigner{founders[0], founders[1]}
 	for _, s := range signers {
 		sigBytes := s.kp.Sign(attHash.Bytes())
 		sigData := types.SignatureData{
@@ -1454,10 +1460,13 @@ func runTimeBoundedCert(ctx context.Context, a *PeerClient, suffix, label string
 		return FailCheck(fmt.Sprintf("configure: err=%v", err))
 	}
 
-	// Expect either 404 no_live_controller (no live certs at all) or
-	// 200 with 0 caps. A 200/N>0 indicates the time-bounds filter is
-	// not being applied — that's a finding.
-	if statusC == 200 && len(cfgResult.LocalPeerToControllerCaps) > 0 {
+	// Expect 200 with 0 caps (companion DRAFT 10 item 28: no live
+	// controller is not an error). A 200/N>0 indicates the time-bounds
+	// filter is not being applied — that's a finding.
+	if statusC != 200 {
+		return FailCheck(fmt.Sprintf("§4.3 time bounds, %s cert: configure with no live controller answered %d; want 200 with caps: [] (companion DRAFT 10 item 28)", label, statusC))
+	}
+	if len(cfgResult.LocalPeerToControllerCaps) > 0 {
 		return FailCheck(fmt.Sprintf("§4.3 time-bounds filter BYPASSED for %s cert: :configure issued %d cap(s) for an attestation with ExpiresAt=%v NotBefore=%v — IsAttestationLive's shallowEffective check is not honoring the time bounds",
 			label, len(cfgResult.LocalPeerToControllerCaps), expiresAt, notBefore))
 	}
@@ -1798,7 +1807,7 @@ func addAcmeControllerRotation(r *CheckRunner, ctx context.Context, a *PeerClien
 			Properties: newCertProps,
 			Supersedes: &oldAttHash,
 		}
-		statusS, supResult, err := idClient.SupersedeAttestation(ctx, newAtt)
+		statusS, supResult, err := idClient.SupersedeAttestation(ctx, newAtt, carry(signers...)...)
 		if err != nil || statusS != 200 {
 			return FailCheck(fmt.Sprintf("supersede_attestation: status=%d err=%v", statusS, err))
 		}
@@ -1880,10 +1889,18 @@ func addAcmeControllerRotation(r *CheckRunner, ctx context.Context, a *PeerClien
 // K-of-N signing pattern used by both the configure_ceremony and
 // multi_controller fixtures. Returns the attestation's content hash.
 func mintAndSignControllerCert(ctx context.Context, a *PeerClient, idClient *identitysdk.Client, quorumID, controllerHash hash.Hash, signers []multiSigSigner) (hash.Hash, error) {
+	return mintAndSignControllerCertMode(ctx, a, idClient, quorumID, controllerHash, signers, types.ModeInternal)
+}
+
+// mintAndSignControllerCertMode is mintAndSignControllerCert at a chosen
+// mode. A controller that signs anything under system/identity/public/ must
+// be the handle — mode public, the three-key default — or §9.2 refuses its
+// statements there (identity repair set §7.1).
+func mintAndSignControllerCertMode(ctx context.Context, a *PeerClient, idClient *identitysdk.Client, quorumID, controllerHash hash.Hash, signers []multiSigSigner, mode string) (hash.Hash, error) {
 	certProps, err := types.EncodeProperties(types.IdentityCertProperties{
 		Kind:     types.KindIdentityCert,
 		Function: types.FunctionController,
-		Mode:     types.ModeInternal,
+		Mode:     mode,
 	})
 	if err != nil {
 		return hash.Hash{}, fmt.Errorf("encode cert props: %w", err)
@@ -1893,8 +1910,8 @@ func mintAndSignControllerCert(ctx context.Context, a *PeerClient, idClient *ide
 		Attested:   controllerHash,
 		Properties: certProps,
 	}
-	statusA, attResult, err := idClient.CreateAttestation(ctx, att)
-	if err != nil || statusA != 200 {
+	statusA, attResult, err := idClient.CreateAttestation(ctx, att, carry(signers...)...)
+	if err != nil || !fixtureCreated(statusA, attResult.AttestationHash) {
 		return hash.Hash{}, fmt.Errorf("create_attestation: status=%d err=%v", statusA, err)
 	}
 	if attResult.AttestationHash.IsZero() {
