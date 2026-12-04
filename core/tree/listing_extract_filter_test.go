@@ -75,6 +75,7 @@ func TestListing_FiltersExcludedEntriesAndCount(t *testing.T) {
 		req := &handler.Request{
 			Path: "system/tree", Operation: "get", Params: getEntity,
 			Context: &handler.HandlerContext{
+				Origin:           handler.OriginPeer,
 				LocalPeerID:      pid,
 				Store:            cs,
 				LocationIndex:    li,
@@ -142,6 +143,7 @@ func TestSnapshot_FiltersExcludedBindingsFromRoot(t *testing.T) {
 		req := &handler.Request{
 			Path: "system/tree", Operation: "snapshot", Params: snapReq,
 			Context: &handler.HandlerContext{
+				Origin:           handler.OriginPeer,
 				LocalPeerID:      pid,
 				Store:            cs,
 				LocationIndex:    li,
@@ -204,6 +206,7 @@ func TestExtract_FiltersExcludedBindings(t *testing.T) {
 		req := &handler.Request{
 			Path: "system/tree", Operation: "extract", Params: entity.Entity{},
 			Context: &handler.HandlerContext{
+				Origin:           handler.OriginPeer,
 				LocalPeerID:      pid,
 				Store:            cs,
 				LocationIndex:    li,
@@ -276,6 +279,7 @@ func TestExtractSince_FiltersExcludedBindings(t *testing.T) {
 		req := &handler.Request{
 			Path: "system/tree", Operation: "extract", Params: params,
 			Context: &handler.HandlerContext{
+				Origin:           handler.OriginPeer,
 				LocalPeerID:      pid,
 				Store:            cs,
 				LocationIndex:    li,

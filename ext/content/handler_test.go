@@ -39,6 +39,7 @@ func newTestEnv(t *testing.T) *testEnv {
 
 func (e *testEnv) hctx() *handler.HandlerContext {
 	return &handler.HandlerContext{
+		Origin:         handler.OriginPeer,
 		Store:          e.cs,
 		LocationIndex:  e.nsLI,
 		LocalPeerID:    e.peerID,

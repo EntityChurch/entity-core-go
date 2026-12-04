@@ -1198,6 +1198,10 @@ func (s *ValidationSuite) RunConvergence(ctx context.Context, peerAddrs []string
 	// presented, and decides. The default-grants rows need A without open
 	// access, so pass 7 excludes them and pass 7b runs them.
 	report.AddAll(runSubscriptionPresented(ctx, clients))
+
+	// EXTENSION-RELAY v1.6 §10.1 Relayed delivery, the destination's grant
+	// (G-20i-4). Needs A without open access: pass 7 excludes it, 7b runs it.
+	report.AddAll(runRelayDestinationGrant(ctx, clients))
 	report.AddAll(runSubscriptionDefaultGrants(ctx, clients))
 
 	return report, nil

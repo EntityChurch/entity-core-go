@@ -1,10 +1,9 @@
 package revision
 
 // PROPOSAL-A-BINDING-ADMITS-ONLY-WHAT-ITS-CALLER-SUPPLIED-OR-COULD-ALREADY-READ
-// §13.1, the REVISION `merge` `source_envelope` row [MUST], and its §13.3
-// conformance row: supplied bytes are staged for the operation, and the peer
-// persists only what the operation binds and the nodes it computes. A dry_run
-// and a refused merge carrying N bytes leave the store holding none of them.
+// §14.1 corrects §13.1's staging row: REVISION `merge` has no
+// `source_envelope`, so it stages nothing. These tests drove that road until
+// 2026-11-21; what is left proves a merge carrying one reads as if it did not.
 
 import (
 	"context"
@@ -112,51 +111,36 @@ func heldOf(cs store.ContentStore, hs []hash.Hash) int {
 	return n
 }
 
-func TestStaging_RefusedAndDryRunMergePersistNothing(t *testing.T) {
-	const n, junk = 40, 25
-	yes := true
+// TestRevisionMergeHasNoSourceEnvelope — PROPOSAL-A-BINDING-ADMITS-ONLY-
+// WHAT-ITS-CALLER-SUPPLIED-OR-COULD-ALREADY-READ §14.1 (the staging row's
+// sites; arch -21-r §5, SA-PY-132): REVISION merge declares no
+// source_envelope. A merge that carries one is read as if it did not: with no
+// remote_version it names no version (400 invalid_params), and with one that
+// only the envelope carries the version is not held (404 version_not_found).
+// Either way none of the carried bytes reach the store and nothing is bound.
+// go accepted the field until 2026-11-21, so the same request was a merge at
+// go and a refusal at a peer that does not declare it.
+func TestRevisionMergeHasNoSourceEnvelope(t *testing.T) {
+	c := newStagingCarry(t, 20, 10)
 	for _, tc := range []struct {
-		name     string
-		diverged bool
-		refuse   bool
-		dryRun   bool
-		want     uint
+		name   string
+		params map[string]any
+		want   uint
+		code   string
 	}{
-		{"fast-forward refused", false, true, false, 403},
-		{"fast-forward dry_run", false, false, true, 200},
-		{"three-way refused", true, true, false, 403},
-		{"three-way dry_run", true, false, true, 200},
+		{"envelope alone", map[string]any{"prefix": "test/", "source_envelope": cbor.RawMessage(c.raw)}, 400, "invalid_params"},
+		{"envelope and its head", map[string]any{"prefix": "test/", "remote_version": c.version, "source_envelope": cbor.RawMessage(c.raw)}, 404, "version_not_found"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := newStagingCarry(t, n, junk)
 			hctx := newTestContext()
 			h := NewHandler()
-			if tc.diverged {
-				storeEntity(t, hctx, "test/mine", "test/document", map[string]string{"c": "mine"})
-				commitPrefix(t, h, hctx, "test/")
-			}
-			if tc.refuse {
-				capEnt, err := types.CapabilityTokenData{Grants: []types.GrantEntry{{
-					Handlers:   types.CapabilityScope{Include: []string{"system/revision"}},
-					Operations: types.CapabilityScope{Include: []string{"*"}},
-					Resources:  types.CapabilityScope{Include: []string{"other/*"}},
-				}}, CreatedAt: 1000}.ToEntity()
-				if err != nil {
-					t.Fatal(err)
-				}
-				hctx.CallerCapability = capEnt
-			}
-			params := types.RevisionMergeParamsData{Prefix: "test/", SourceEnvelope: c.raw}
-			if tc.dryRun {
-				params.DryRun = &yes
-			}
-			before := hctx.Store.Len()
-			resp := doRev(t, h, hctx, "merge", params)
-			if resp.Status != tc.want {
-				t.Fatalf("merge answered %d, want %d", resp.Status, tc.want)
+			before := snapshotIndex(hctx)
+			resp := doRev(t, h, hctx, "merge", tc.params)
+			if code := errorCode(resp); resp.Status != tc.want || code != tc.code {
+				t.Fatalf("a REVISION merge carrying a source_envelope answered %d %q, want %d %q: the field is not merge's", resp.Status, code, tc.want, tc.code)
 			}
 			if got := heldOf(hctx.Store, c.named); got != 0 {
-				t.Errorf("the store holds %d of the %d entities the carried version names; a %s persists none", got, len(c.named), tc.name)
+				t.Errorf("the store holds %d of the %d entities the envelope's version names", got, len(c.named))
 			}
 			if got := heldOf(hctx.Store, c.junk); got != 0 {
 				t.Errorf("the store holds %d of %d carried padding entities", got, len(c.junk))
@@ -164,37 +148,8 @@ func TestStaging_RefusedAndDryRunMergePersistNothing(t *testing.T) {
 			if store.DurableContent(hctx.Store).Has(c.fetchRes) {
 				t.Errorf("the store holds the envelope's fetch-result root")
 			}
-			// Nothing carried reached the store; a three-way dry_run may
-			// still compute (and keep) the empty trie as its base.
-			if after := hctx.Store.Len(); after > before+1 {
-				t.Errorf("the store grew from %d to %d entities", before, after)
-			}
-		})
-	}
-}
-
-func TestStaging_MergePersistsWhatItBindsAndNothingElse(t *testing.T) {
-	c := newStagingCarry(t, 30, 20)
-	for _, diverged := range []bool{false, true} {
-		t.Run(fmt.Sprintf("diverged=%v", diverged), func(t *testing.T) {
-			hctx := newTestContext()
-			h := NewHandler()
-			if diverged {
-				storeEntity(t, hctx, "test/mine", "test/document", map[string]string{"c": "mine"})
-				commitPrefix(t, h, hctx, "test/")
-			}
-			resp := doRev(t, h, hctx, "merge", types.RevisionMergeParamsData{Prefix: "test/", SourceEnvelope: c.raw})
-			if resp.Status != 200 {
-				t.Fatalf("merge answered %d", resp.Status)
-			}
-			if got := heldOf(hctx.Store, c.named); got != len(c.named) {
-				t.Errorf("the store holds %d of the %d entities the taken version names; all are kept", got, len(c.named))
-			}
-			if got := heldOf(hctx.Store, c.junk); got != 0 {
-				t.Errorf("the store holds %d carried entities no version names", got)
-			}
-			if store.DurableContent(hctx.Store).Has(c.fetchRes) {
-				t.Errorf("the store holds the envelope's fetch-result root, which nothing binds")
+			if after := snapshotIndex(hctx); !sameIndex(before, after) {
+				t.Errorf("the merge bound something: %d bindings before, %d after", len(before), len(after))
 			}
 		})
 	}

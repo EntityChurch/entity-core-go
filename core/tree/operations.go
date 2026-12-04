@@ -71,11 +71,12 @@ func applyPrefix(relPath, sourcePrefix, targetPrefix string) string {
 	return relPath
 }
 
-// checkPathPerm performs Level 2 capability check if a caller capability is present.
-// Returns true if allowed (or no capability to check).
+// checkPathPerm performs the Level 2 capability check. Returns true if
+// allowed. No capability is allowed only on the peer's own act (core -C
+// Amendment 1); on any other dispatch it has no authority.
 func checkPathPerm(hctx *handler.HandlerContext, basePermission, path string) bool {
 	if hctx.CallerCapability.ContentHash.IsZero() {
-		return true
+		return hctx.PeerOwnAct()
 	}
 	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
 	if err != nil {
@@ -147,7 +148,7 @@ func (h *Handler) handleSnapshot(_ context.Context, req *handler.Request) (*hand
 	// fast path returns a root over UNFILTERED bindings, so it is bypassed when a
 	// cap is present — a filter added only to the rebuild branch would be silently
 	// skipped through the O(1) path (py flagged this too).
-	capScoped := hctx.CallerCapability.ContentHash.IsZero() == false
+	capScoped := !hctx.PeerOwnAct()
 
 	var root hash.Hash
 	if h.tracker != nil && !capScoped {
@@ -804,17 +805,16 @@ func (h *Handler) handleExtract(_ context.Context, req *handler.Request) (*handl
 		return nil, err
 	}
 
-	// Bundle trie node entities (per TREE §6.2 — MUST include all reachable nodes).
+	// Bundle every trie node AND every leaf value entity the trie binds (TREE
+	// §6.2: walking the returned root never reaches an entity outside
+	// included). A leaf that does not resolve is 502 incomplete_walk with
+	// declared_by its bucket node — A-67 Am. 2 §14.1 ("TREE §6.2, a withheld
+	// leaf"; -21-r G-20d-8) removed §6.2's "included contains what is
+	// locally available". Until then go omitted the leaf and answered a 200
+	// short of the bytes its own root binds.
 	included := make(map[hash.Hash]entity.Entity)
-	if err := collectTrieEntities(hctx.Store, root, hash.Hash{}, included); err != nil {
+	if err := CollectTrieClosure(hctx.Store, root, nil, included); err != nil {
 		return walkFailure("tree extract", err, root, snapEntity.ContentHash)
-	}
-
-	// Bundle data entities from bindings.
-	for _, b := range trieBindings {
-		if ent, ok := hctx.Store.Get(b.Hash); ok {
-			included[b.Hash] = ent
-		}
 	}
 
 	// Encode envelope as entity data.
@@ -861,7 +861,7 @@ func (h *Handler) handleExtractSince(hctx *handler.HandlerContext, prefix string
 	// not reach all of them is served the closure of its filtered trie
 	// instead (re-rooting, EXTENSION-TREE §6.2). Before 2026-11-19 since-mode
 	// shipped the unfiltered closure: every excluded entity under the prefix.
-	if !hctx.CallerCapability.ContentHash.IsZero() {
+	if !hctx.PeerOwnAct() {
 		qp := store.QualifyPath(string(hctx.LocalPeerID), prefix)
 		entries, lerr := store.ListChecked(hctx.LocationIndex, prefix)
 		if lerr != nil {
@@ -957,7 +957,7 @@ func (h *Handler) handleExtractSince(hctx *handler.HandlerContext, prefix string
 		return nil, sErr
 	}
 	included := make(map[hash.Hash]entity.Entity)
-	if err := CollectTrieEntitiesExcept(hctx.Store, currentRoot, skip, included); err != nil {
+	if err := CollectTrieClosure(hctx.Store, currentRoot, skip, included); err != nil {
 		return walkFailure("tree extract since", err, currentRoot, snapEntity.ContentHash)
 	}
 
@@ -1094,13 +1094,32 @@ func CollectReachableHashes(cs store.ContentStore, nodeHash hash.Hash, collected
 //
 // A trie node it must ship and cannot resolve is *IncompleteWalkError
 // (EXTENSION-TREE §3.8 R1): an envelope missing a node of its own root is
-// a shorter answer that verifies. A missing LEAF entity is still omitted:
-// §6.2 has `included` carry the leaf entities that are locally available.
+// a shorter answer that verifies. A missing LEAF value entity is omitted:
+// this helper does not know which leaves its caller will carry, and R1
+// reaches a leaf only when the result carries its bytes (A-67 Am. 2
+// §14.1). A caller that filters the collection afterwards (e.g. by what
+// its principal may read) must not fail on a leaf it would then drop —
+// that would answer a held and a not-held unreadable leaf differently. A
+// caller whose result carries every leaf it walks uses CollectTrieClosure.
 func CollectTrieEntitiesExcept(cs store.ContentStore, nodeHash hash.Hash, skip map[hash.Hash]bool, collected map[hash.Hash]entity.Entity) error {
-	return collectTrieEntitiesExcept(cs, nodeHash, hash.Hash{}, skip, collected)
+	return collectTrieEntitiesExcept(cs, nodeHash, hash.Hash{}, skip, collected, false)
 }
 
-func collectTrieEntitiesExcept(cs store.ContentStore, nodeHash, declaredBy hash.Hash, skip map[hash.Hash]bool, collected map[hash.Hash]entity.Entity) error {
+// CollectTrieClosure is CollectTrieEntitiesExcept for a result that carries
+// every leaf it walks (tree:extract, full, paths and since): a leaf value
+// entity it must ship and cannot resolve is *IncompleteWalkError with
+// DeclaredBy the bucket node that binds it — A-67 Am. 2 §14.1 ("TREE §6.2,
+// a withheld leaf"; -21-r G-20d-8). §6.2's former "included contains what
+// is locally available" is removed: it contradicted §6.2's own MUST that
+// walking the returned root never reaches an entity outside included.
+// Walks that read only keys and value_hash (enumeration, lookup, diff,
+// merge classification) never load a leaf; a carrier of nodes only uses
+// CollectTrieNodes.
+func CollectTrieClosure(cs store.ContentStore, root hash.Hash, skip map[hash.Hash]bool, collected map[hash.Hash]entity.Entity) error {
+	return collectTrieEntitiesExcept(cs, root, hash.Hash{}, skip, collected, true)
+}
+
+func collectTrieEntitiesExcept(cs store.ContentStore, nodeHash, declaredBy hash.Hash, skip map[hash.Hash]bool, collected map[hash.Hash]entity.Entity, strictLeaves bool) error {
 	if skip[nodeHash] {
 		return nil
 	}
@@ -1122,15 +1141,35 @@ func collectTrieEntitiesExcept(cs store.ContentStore, nodeHash, declaredBy hash.
 				if skip[t.ValueHash] {
 					continue
 				}
-				if bindEnt, ok := cs.Get(t.ValueHash); ok {
-					collected[t.ValueHash] = bindEnt
+				if _, already := collected[t.ValueHash]; already {
+					continue
 				}
+				bindEnt, ok := cs.Get(t.ValueHash)
+				if !ok {
+					if !strictLeaves {
+						continue
+					}
+					// A-67 Am. 2 §14.1: a withheld leaf is 502
+					// incomplete_walk declared by its bucket node, never
+					// an envelope short of the bytes it binds.
+					return &IncompleteWalkError{Missing: t.ValueHash, DeclaredBy: nodeHash}
+				}
+				collected[t.ValueHash] = bindEnt
 			}
-		} else if err := collectTrieEntitiesExcept(cs, *entry.Link, nodeHash, skip, collected); err != nil {
+		} else if err := collectTrieEntitiesExcept(cs, *entry.Link, nodeHash, skip, collected, strictLeaves); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// CollectTrieNodes collects every trie NODE entity reachable from root,
+// and no leaf value entity; a node that does not resolve is
+// *IncompleteWalkError (§3.8 R1). For a carrier of nodes only — e.g. a
+// diff's snapshots, whose walk reads keys and value_hash and never a
+// leaf's bytes (A-67 Am. 2 §14.1).
+func CollectTrieNodes(cs store.ContentStore, root hash.Hash, collected map[hash.Hash]entity.Entity) error {
+	return collectTrieEntities(cs, root, hash.Hash{}, collected)
 }
 
 // collectTrieEntities collects every trie node entity reachable from

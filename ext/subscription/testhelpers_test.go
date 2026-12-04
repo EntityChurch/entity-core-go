@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -64,4 +65,35 @@ func MintSubscriberCap(t *testing.T, cs store.ContentStore, li store.LocationInd
 		}
 	}
 	return ent
+}
+
+// signHeld signs c as its granter kp (whose identity is granterID) and binds
+// the signature at its invariant pointer (core §3.5), with the identity, as
+// subscribe keeps a carried chain (KeepCapability) and as a peer holds a root
+// it issued. A loading engine re-verifies a stored subscriber capability from
+// exactly these (A-67 DRAFT 3 Amendment 2 §14.1).
+func signHeld(t *testing.T, cs store.ContentStore, li store.LocationIndex, kp crypto.Keypair, granterID, c entity.Entity) {
+	t.Helper()
+	sig, err := types.SignatureData{
+		Target: c.ContentHash, Signer: granterID.ContentHash, Signature: kp.Sign(c.ContentHash.Bytes()),
+	}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []entity.Entity{c, granterID, sig} {
+		if _, err := cs.Put(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := li.Set(types.InvariantSignaturePath(string(kp.PeerID()), c.ContentHash), sig.ContentHash); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setupSigningEngine is setupEngine with the local keypair, for tests that
+// restart an engine over records whose capabilities must verify.
+func setupSigningEngine(t *testing.T) (store.ContentStore, store.LocationIndex, crypto.Keypair, entity.Entity) {
+	t.Helper()
+	engine, kp, identity := setupTestEngine(t)
+	return engine.store, engine.locationIndex, kp, identity
 }

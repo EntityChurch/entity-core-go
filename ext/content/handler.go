@@ -33,10 +33,8 @@ package content
 
 import (
 	"context"
-	"encoding/hex"
 	"fmt"
 	"reflect"
-	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/ecf"
@@ -329,7 +327,7 @@ func getAdmitted(hctx *handler.HandlerContext, namespace string, h hash.Hash) (e
 	if namespace == "" || h.IsZero() || hctx.LocationIndex == nil {
 		return entity.Entity{}, false, false
 	}
-	leaf := strings.TrimRight(namespace, "/") + "/" + hex.EncodeToString(h.Bytes())
+	leaf := BindingPath(namespace, h)
 	bound, held := hctx.LocationIndex.Get(leaf)
 	if !held || bound != h {
 		return entity.Entity{}, false, false
@@ -424,7 +422,11 @@ func (h *Handler) handleIngest(_ context.Context, req *handler.Request) (*handle
 
 	// Level 2 capability check — ingest requires authorization on the
 	// namespace resource. The check uses the resource path the dispatch
-	// layer already verified at Level 1.
+	// layer already verified at Level 1. No capability skips it only on the
+	// peer's own act (core -C Amendment 1).
+	if hctx.NoAuthority() {
+		return handler.NewErrorResponse(403, "capability_denied", "no principal: ingest is not the peer's own act")
+	}
 	if !hctx.CallerCapability.ContentHash.IsZero() {
 		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
 		if err != nil {
@@ -577,7 +579,7 @@ func bindHashTreePresence(hctx *handler.HandlerContext, namespace string, h hash
 	if namespace == "" || h.IsZero() {
 		return nil, nil
 	}
-	bindingPath := strings.TrimRight(namespace, "/") + "/" + hex.EncodeToString(h.Bytes())
+	bindingPath := BindingPath(namespace, h)
 	if _, err := hctx.TreeSet(bindingPath, h, "ingest"); err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
 			"failed to bind §6.4.2 hash-tree-presence at "+bindingPath+": "+err.Error())

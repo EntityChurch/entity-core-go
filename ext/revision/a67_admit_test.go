@@ -81,9 +81,17 @@ func newRevRig(t *testing.T) *revRig {
 	if resp := r.do(t, "log", types.RevisionLogParamsData{Prefix: "other/"}); resp.Status != 403 {
 		t.Fatalf("control: log on other/ must be 403 to a test/*-only caller, got %d", resp.Status)
 	}
-	if resp := r.do(t, "log", types.RevisionLogParamsData{Prefix: "test/"}); resp.Status != 200 {
-		t.Fatalf("control: log on test/ must be 200 to the caller, got %d", resp.Status)
+	// -L Amendment 5 item 2: the history is readable only with `get` on the
+	// prefix itself. This caller holds REVISION's operations and no `get`, so
+	// even test/'s log is refused; a reader of test/ is served.
+	if resp := r.do(t, "log", types.RevisionLogParamsData{Prefix: "test/"}); resp.Status != 403 {
+		t.Fatalf("control: log on test/ must be 403 to a caller without get on test/, got %d", resp.Status)
 	}
+	r.hctx.CallerCapability = readerCap(t)
+	if resp := r.do(t, "log", types.RevisionLogParamsData{Prefix: "test/"}); resp.Status != 200 {
+		t.Fatalf("control: log on test/ must be 200 to a reader of test/, got %d", resp.Status)
+	}
+	r.hctx.CallerCapability = capEnt
 	return r
 }
 
@@ -402,35 +410,6 @@ func TestA67_RemoteTrackingRefIsAnAnchor(t *testing.T) {
 	}
 }
 
-// TestA67_SuppliedIsKeyedByTheComputedHash — a source_envelope whose included
-// map files some other entity under other/'s version hash has not supplied
-// that version: the key is the request's, the hash is the peer's.
-func TestA67_SuppliedIsKeyedByTheComputedHash(t *testing.T) {
-	r := newRevRig(t)
-	r.hctx.CallerCapability = readerCap(t)
-	decoy, err := entity.NewEntity("test/document", cbor.RawMessage{0x61, 'z'})
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := types.RevisionFetchResultData{Head: r.vOther}.ToEntity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	envEnt, err := entity.Envelope{Root: root, Included: map[hash.Hash]entity.Entity{r.vOther: decoy}}.ToEntity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := ecf.Encode(envEnt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp := r.do(t, "merge", types.RevisionMergeParamsData{Prefix: "test/", SourceEnvelope: raw})
-	if resp.Status != 404 {
-		t.Errorf("merge naming other/'s version under a mis-keyed included answers %d, want 404 as not held", resp.Status)
-	}
-	r.notBound(t, "test/secret")
-}
-
 // TestA67_WalkIsBounded — the walk loads at most admitWalkLimit versions and
 // fails closed past it.
 func TestA67_WalkIsBounded(t *testing.T) {
@@ -504,8 +483,8 @@ func TestA67_DiffAdmitsEachVersion(t *testing.T) {
 // a member before it is loaded, so snapshot=H(secret), hashes=[H(secret)]
 // serves any held entity of any type. Built (A-67 §12.3, rootAdmitted): the
 // snapshot must be the root of a version reachable from a reference of this
-// prefix's history; otherwise every hash answers missing, as for a snapshot
-// not held.
+// prefix's history; otherwise 404 snapshot_not_found, as for a snapshot not
+// held (A-67 §14.1, one answer for not held).
 func TestHoleA67_RevisionFetchEntitiesCallerNamedSnapshot(t *testing.T) {
 	r := newRevRig(t)
 	notHeld := r.do(t, "fetch-entities", types.RevisionFetchEntitiesParamsData{Prefix: "test/", Snapshot: r.absent, Hashes: []hash.Hash{r.absent}})
@@ -583,10 +562,11 @@ func TestA67_FetchEntitiesServesItsOwnHistory(t *testing.T) {
 	if _, inc := unwrapEnvelope(t, resp); inc[mine].ContentHash != mine {
 		t.Error("fetch-entities did not serve a leaf of test/'s own head")
 	}
-	// And other/'s root on test/, by the same reader, answers as not held.
+	// And other/'s root on test/, by the same reader, answers as not held:
+	// 404 snapshot_not_found (A-67 §14.1, one answer for not held).
 	resp = r.do(t, "fetch-entities", types.RevisionFetchEntitiesParamsData{Prefix: "test/", Snapshot: r.rootOth, Hashes: []hash.Hash{r.secret}})
-	if _, inc := unwrapEnvelope(t, resp); len(inc) != 0 {
-		t.Error("fetch-entities on test/ served from other/'s trie to a reader of test/")
+	if resp.Status != 404 || errCode(t, resp) != "snapshot_not_found" {
+		t.Errorf("fetch-entities on test/ of other/'s root: %d %s, want 404 snapshot_not_found", resp.Status, errCode(t, resp))
 	}
 }
 

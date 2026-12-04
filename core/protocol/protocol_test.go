@@ -574,6 +574,7 @@ func TestMakeLocalExecuteEntityNativeWithDeliverTo(t *testing.T) {
 	}
 
 	parentCtx := &handler.HandlerContext{
+		Origin:           handler.OriginPeer,
 		LocalPeerID:      d.LocalPeerID,
 		Store:            d.Store,
 		LocationIndex:    d.LocationIndex,

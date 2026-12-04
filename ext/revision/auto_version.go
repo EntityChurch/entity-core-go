@@ -494,17 +494,16 @@ func (a *AutoVersioner) BeginTranscription(prefix string) func() {
 }
 
 // recoverApplies completes, before the peer serves, every apply a stop left
-// unfinished (H-11 item 3; completeApply). A record is found by the prefix of
-// a revision config: system/revision/{H}/applying names a version, not its
-// prefix, so a record under a prefix with no config is reported and left for
-// the first transcription of that prefix (Handler.completePendingApply).
+// unfinished (H-11 item 3; completeApply). Each record carries its absolute
+// prefix (PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-
+// DELETE-NAMES-ITS-PREFIX §3f.3, G-20d-6 [MUST]), so every record is
+// completed here, at start, whether or not its prefix has a revision config:
+// completing it later, at the prefix's next REVISION operation, would let a
+// system/tree get read the half-applied tree in between. A record that does
+// not decode is reported, never completed under a guessed prefix.
 func (a *AutoVersioner) recoverApplies() {
 	a.mu.RLock()
-	li, pid := a.li, a.localPeerID
-	known := make(map[string]string, len(a.configs))
-	for p := range a.configs {
-		known[PrefixHash(p)] = p
-	}
+	li, pid, cs := a.li, a.localPeerID, a.cs
 	a.mu.RUnlock()
 	if li == nil {
 		return
@@ -516,26 +515,27 @@ func (a *AutoVersioner) recoverApplies() {
 		if !ok || tail != "applying" {
 			continue
 		}
-		prefix, ok := known[ph]
-		if !ok {
-			a.debugf("recover: an unfinished apply at %s names no configured prefix; it completes at the prefix's next transcription", bare)
+		rec, _, err := readApplyRecord(applyWriter{get: li.Get, cs: cs}, ph)
+		if err != nil {
+			a.debugf("recover: %v (not completed)", err)
 			continue
 		}
-		mu := a.lockFor(prefix)
+		mu := a.lockFor(rec.Prefix)
 		mu.Lock()
-		err := a.completeApplyHeld(li, prefix, ph)
+		err = a.completeApplyHeld(li, rec.Prefix, ph)
 		mu.Unlock()
 		if err != nil {
-			a.debugf("recover %s: %v", prefix, err)
+			a.debugf("recover %s: %v", rec.Prefix, err)
 		} else {
-			a.debugf("recover %s: completed the unfinished apply", prefix)
+			a.debugf("recover %s: completed the unfinished apply", rec.Prefix)
 		}
 	}
 }
 
-// completeApplyHeld completes the apply recorded for prefix, if any. The
-// caller holds the prefix's lock; the prefix is marked as transcribed for
-// the completion's own writes.
+// completeApplyHeld completes the apply recorded at ph, if any, as the
+// peer's own act (§3f.3). The caller holds the lock of prefix, the prefix the
+// record names; the prefix is marked as transcribed for the completion's own
+// writes.
 func (a *AutoVersioner) completeApplyHeld(li store.LocationIndex, prefix, ph string) error {
 	if _, pending := li.Get(applyingPath(ph)); !pending {
 		return nil
@@ -568,7 +568,7 @@ func (a *AutoVersioner) completeApplyHeld(li store.LocationIndex, prefix, ph str
 		cs:  a.cs,
 		cas: li.CompareAndSwap,
 	}
-	_, err := completeApply(w, prefix, ph)
+	_, _, err := completeApply(w, ph)
 	return err
 }
 

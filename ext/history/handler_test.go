@@ -50,6 +50,7 @@ func setupHandlerTest(t *testing.T) (*Handler, *Recorder, store.ContentStore, *s
 
 func makeHandlerContext(cs store.ContentStore, li store.LocationIndex) *handler.HandlerContext {
 	return &handler.HandlerContext{
+		Origin:         handler.OriginPeer,
 		LocalPeerID:    crypto.PeerID(testPeerID),
 		Store:          cs,
 		LocationIndex:  li,

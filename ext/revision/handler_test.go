@@ -18,29 +18,13 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
-// carriedMerge is merge params that SUPPLY version v the way a cross-peer
-// fetch delivers it: a source_envelope whose root is a fetch result naming v
-// and whose included carries v's entity (A-67 §1: a version a peer's merge
-// was handed is admitted as supplied; a version merely held is not).
-func carriedMerge(t *testing.T, cs store.ContentStore, prefix string, v hash.Hash) types.RevisionMergeParamsData {
-	t.Helper()
-	vEnt, ok := cs.Get(v)
-	if !ok {
-		t.Fatalf("carriedMerge: version %s not in the store", v)
-	}
-	root, err := types.RevisionFetchResultData{Head: v}.ToEntity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	envEnt, err := entity.Envelope{Root: root, Included: map[hash.Hash]entity.Entity{v: vEnt}}.ToEntity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := ecf.Encode(envEnt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return types.RevisionMergeParamsData{Prefix: prefix, SourceEnvelope: raw}
+// suppliedMerge is merge params naming v. A test that needs v admitted as
+// SUPPLIED (A-67 §1: a version a peer's merge was handed is admitted as
+// supplied; a version merely held is not) runs them through h.merge with v in
+// the supplied set, as a pull's merge is. REVISION merge has no
+// source_envelope (A-67 §14.1), so the wire cannot carry one.
+func suppliedMerge(prefix string, v hash.Hash) types.RevisionMergeParamsData {
+	return types.RevisionMergeParamsData{Prefix: prefix, RemoteVersion: v}
 }
 
 // keepOnBranch binds a branch of prefix at v, so a version a test is about to
@@ -73,6 +57,7 @@ func newTestContext() *handler.HandlerContext {
 	rawLI := store.NewMemoryLocationIndex()
 	nsLI := store.NewNamespacedIndex(rawLI, string(kp.PeerID()))
 	return &handler.HandlerContext{
+		Origin:         handler.OriginPeer,
 		Store:          store.NewMemoryContentStore(),
 		LocationIndex:  nsLI,
 		LocalPeerID:    kp.PeerID(),
@@ -574,10 +559,10 @@ func TestMerge_FastForward_StaleLocalHead_ReturnsRetry(t *testing.T) {
 	revHandler := h
 	revHandler.mu.Lock()
 	defer revHandler.mu.Unlock()
-	resp, _ = revHandler.fastForward(hctx, types.RevisionMergeParamsData{
+	resp, _ = revHandler.fastForward(context.Background(), hctx, types.RevisionMergeParamsData{
 		Prefix:        "data/",
 		RemoteVersion: v2Result.Version,
-	}, v1Hash, v2Result.Version, nil) // explicitly pass stale localHead=v1Hash
+	}, v1Hash, v2Result.Version) // explicitly pass stale localHead=v1Hash
 
 	mergeResult, _ := types.RevisionMergeResultDataFromEntity(resp.Result)
 	if mergeResult.Status != "stale_local_head_retry" {
@@ -650,8 +635,9 @@ func TestMerge_FastForward_PreservesInFlightWrites(t *testing.T) {
 	// Merge V_remote. Relationship "behind" → fastForward. The rewind left
 	// nothing reaching V_remote, so it is supplied the way a pull delivers
 	// bob's version (A-67 §1).
-	req = makeRequest(t, hctx, "merge", carriedMerge(t, hctx.Store, "data/", remoteResult.Version))
-	resp, _ = h.Handle(context.Background(), req)
+	req = makeRequest(t, hctx, "merge", suppliedMerge("data/", remoteResult.Version))
+	supplyRemote := supplied{remoteResult.Version: {}}
+	resp, _ = h.merge(context.Background(), req, supplyRemote)
 	mergeResult, _ := types.RevisionMergeResultDataFromEntity(resp.Result)
 
 	if mergeResult.Status != "fast_forward" {
@@ -695,8 +681,9 @@ func TestMerge_FastForward_NoLocalHead_PreservesLiveTree(t *testing.T) {
 	// the !hasLocalHead branch, empty-trie fallback path). V_remote is a
 	// version of another prefix, so it is SUPPLIED as a fetch delivers it:
 	// held alone it is not admitted (A-67 §1).
-	req = makeRequest(t, hctx, "merge", carriedMerge(t, hctx.Store, "data/", remoteResult.Version))
-	resp, err := h.Handle(context.Background(), req)
+	req = makeRequest(t, hctx, "merge", suppliedMerge("data/", remoteResult.Version))
+	supplyRemote := supplied{remoteResult.Version: {}}
+	resp, err := h.merge(context.Background(), req, supplyRemote)
 	if err != nil {
 		t.Fatalf("merge: %v", err)
 	}

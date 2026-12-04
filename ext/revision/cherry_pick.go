@@ -154,7 +154,7 @@ func (h *Handler) handleCherryPick(ctx context.Context, req *handler.Request) (*
 		resultEntity, _ := result.ToEntity()
 		return &handler.Response{Status: 200, Result: resultEntity}
 	}
-	if resp := h.transcribe(hctx, params.Prefix, "cherry-pick", localHead, versionHash, nil, &cascadeWarnings, stale); resp != nil {
+	if resp := h.transcribe(hctx, params.Prefix, "cherry-pick", localHead, versionHash, &cascadeWarnings, stale); resp != nil {
 		return resp, nil
 	}
 	_ = deletions // trieMergeBindings binds a deletion as a marker; the diff carries it

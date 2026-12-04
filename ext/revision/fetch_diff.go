@@ -81,6 +81,9 @@ func (h *Handler) handleFetchDiff(_ context.Context, req *handler.Request) (*han
 	if resp := hctx.CheckCallerPath("fetch-diff", params.Prefix); resp != nil {
 		return resp, nil
 	}
+	if resp := historyRefusal(hctx, params.Prefix, "fetch-diff"); resp != nil {
+		return resp, nil
+	}
 
 	// H-11 item 3: an apply left unfinished at this prefix completes before
 	// the prefix is served.
@@ -119,8 +122,8 @@ func (h *Handler) handleFetchDiff(_ context.Context, req *handler.Request) (*han
 	// is retired: it was an oracle over the store.
 	notFound := func() *handler.Response {
 		resp, _ := handler.NewErrorResponse(404, "base_not_found",
-			"server does not have the specified base version; "+
-				"caller may retry with base unset (full closure)")
+			"the specified base version is not held for this prefix's history and was not carried; "+
+				"omit base for the full closure")
 		return resp
 	}
 	skip := make(map[hash.Hash]bool)
@@ -159,13 +162,26 @@ func (h *Handler) handleFetchDiff(_ context.Context, req *handler.Request) (*han
 	// base and without one: a leaf the principal may not `get` at any path
 	// it is bound at in the target trie is not carried, nor a node whose
 	// whole subtree is bound under such paths.
-	if rd := newPathReader(hctx, params.Prefix); !rd.all {
+	rd := newPathReader(hctx, params.Prefix)
+	if !rd.all {
 		rd.walk(targetRoot)
 		for h := range included {
 			if !rd.serves(h) {
 				delete(included, h)
 			}
 		}
+	}
+	// A-67 Am. 2 §14.1 ("TREE §6.2, a withheld leaf"; G-20d-8): a leaf this
+	// closure carries and cannot resolve is 502 incomplete_walk declared by
+	// its bucket node. Judged AFTER the readable filter, so a leaf withheld
+	// because the principal may not read it and one not held here answer
+	// alike (-L Amendment 3 item 5); the collector above stays tolerant for
+	// that reason.
+	if err := missingCarriedLeaf(hctx, included, skip, rd); err != nil {
+		if iw, ok := tree.AsIncompleteWalk(err); ok {
+			err = iw.WithDeclarer(targetRoot, headHash)
+		}
+		return walkFailure("fetch-diff", err), nil
 	}
 
 	snap := types.SnapshotData{Root: targetRoot}
@@ -179,4 +195,30 @@ func (h *Handler) handleFetchDiff(_ context.Context, req *handler.Request) (*han
 		return nil, eErr
 	}
 	return &handler.Response{Status: 200, Result: envEntity}, nil
+}
+
+// missingCarriedLeaf returns the first leaf a served node of included binds
+// that the principal may read, is not in skip, and is not held: the closure
+// would ship a root whose walk reaches an entity outside included.
+func missingCarriedLeaf(hctx *handler.HandlerContext, included map[hash.Hash]entity.Entity, skip map[hash.Hash]bool, rd *pathReader) error {
+	for nh, ent := range included {
+		node, err := types.SnapshotNodeDataFromEntity(ent)
+		if err != nil || ent.Type != types.TypeTreeSnapshotNode {
+			continue
+		}
+		for _, entry := range node.Data {
+			if !entry.IsBucket() {
+				continue
+			}
+			for _, t := range entry.Bucket {
+				if skip[t.ValueHash] || !rd.serves(t.ValueHash) {
+					continue
+				}
+				if _, ok := included[t.ValueHash]; !ok {
+					return &tree.IncompleteWalkError{Missing: t.ValueHash, DeclaredBy: nh}
+				}
+			}
+		}
+	}
+	return nil
 }

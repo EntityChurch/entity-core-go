@@ -56,6 +56,7 @@ func (r *a67Rig) do(t *testing.T, op string, params, capEntity entity.Entity, re
 	req := &handler.Request{
 		Path: "system/tree", Operation: op, Params: params,
 		Context: &handler.HandlerContext{
+			Origin:           handler.OriginPeer,
 			LocalPeerID:      r.pid,
 			Store:            r.cs,
 			LocationIndex:    r.li,

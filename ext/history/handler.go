@@ -261,7 +261,12 @@ func checkHistoryAccess(hctx *handler.HandlerContext, operation, targetPath stri
 	// Level 1 is already checked by the dispatcher (handler scope).
 	// Level 2: check target path access.
 	if hctx.CallerCapability.ContentHash.IsZero() {
-		return nil // no capability to check (internal dispatch)
+		// Only the peer's own act passes with no capability (core -C
+		// Amendment 1); any other dispatch with none has no authority.
+		if hctx.PeerOwnAct() {
+			return nil
+		}
+		return &accessDeniedError{operation: operation, path: targetPath}
 	}
 	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
 	if err != nil {

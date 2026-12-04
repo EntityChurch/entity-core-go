@@ -526,7 +526,7 @@ func (h *Handler) filterByConstraints(candidates []types.QueryMatchData, req *ha
 			if c.Path == "" {
 				continue
 			}
-			if hctx != nil && !hctx.CallerCapability.ContentHash.IsZero() {
+			if hctx != nil && !hctx.PeerOwnAct() {
 				if !checkQueryPathPermission(c.Path, hctx) {
 					continue
 				}
@@ -534,7 +534,7 @@ func (h *Handler) filterByConstraints(candidates []types.QueryMatchData, req *ha
 		} else {
 			// Content store scope: path check for entities that HAVE paths,
 			// pathless entities authorized by type_scope (checked in 6a).
-			if c.Path != "" && hctx != nil && !hctx.CallerCapability.ContentHash.IsZero() {
+			if c.Path != "" && hctx != nil && !hctx.PeerOwnAct() {
 				if !checkQueryPathPermission(c.Path, hctx) {
 					continue
 				}

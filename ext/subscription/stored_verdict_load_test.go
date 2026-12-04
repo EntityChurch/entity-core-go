@@ -92,14 +92,15 @@ func grantedTo(t *testing.T, r *leanRig, grantee hash.Hash, ops ...string) entit
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.engine.store.Put(c); err != nil {
-		t.Fatal(err)
-	}
+	signHeld(t, r.engine.store, r.engine.locationIndex, r.kp, r.identity, c)
 	r.record(t, c)
 	return c
 }
 
-func attackerIdentity(t *testing.T) hash.Hash {
+// attackerIdentity is a fresh principal whose system/peer is held in r's
+// store, as dispatch would have seen it: so a record naming it fails its load
+// for the reason a test names, never for an unresolvable grantee.
+func attackerIdentity(t *testing.T, r *leanRig) hash.Hash {
 	t.Helper()
 	kp, err := crypto.Generate()
 	if err != nil {
@@ -109,17 +110,20 @@ func attackerIdentity(t *testing.T) hash.Hash {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := r.engine.store.Put(id); err != nil {
+		t.Fatal(err)
+	}
 	return id.ContentHash
 }
 
 // (a) A planted record claims `hashes` with include_payload. Its capability is
 // the planter's own and live, but grants no `get` over the pattern: the
-// restart arms it at most at what that capability re-decides to — `paths`
-// with list, `event` with neither — and not at all when it does not grant
-// subscribe.
+// restart arms it at most at what that capability re-decides to — `event`,
+// with or without a `list` grant (G-20d-3: there is no such read) — and not
+// at all when it does not grant subscribe.
 func TestStoredVerdictLoad_APlantedHashesClaimIsReArmedAtTheReDecidedLevel(t *testing.T) {
 	r := newLeanRig(t)
-	attacker := attackerIdentity(t)
+	attacker := attackerIdentity(t, r)
 	listOnly := grantedTo(t, r, attacker, "list")
 	noRead := grantedTo(t, r, attacker)
 	plantSlot(t, r, "sub-list", attacker, listOnly.ContentHash, types.SubscriptionDisclosureHashes)
@@ -141,14 +145,14 @@ func TestStoredVerdictLoad_APlantedHashesClaimIsReArmedAtTheReDecidedLevel(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.engine.store.Put(putOnly)
+	signHeld(t, r.engine.store, r.engine.locationIndex, r.kp, r.identity, putOnly)
 	r.record(t, putOnly)
 	plantSlot(t, r, "sub-putonly", attacker, putOnly.ContentHash, types.SubscriptionDisclosureHashes)
 
 	e := restart(r)
-	if got, ok := armed(e, "sub-list"); !ok || got != types.SubscriptionDisclosurePaths {
+	if got, ok := armed(e, "sub-list"); !ok || got != types.SubscriptionDisclosureEvent {
 		t.Errorf("list-only capability: armed=%v at %q, want armed at %q (the stored `hashes` claim is not authority)",
-			ok, got, types.SubscriptionDisclosurePaths)
+			ok, got, types.SubscriptionDisclosureEvent)
 	}
 	if got, ok := armed(e, "sub-noread"); !ok || got != types.SubscriptionDisclosureEvent {
 		t.Errorf("no-read capability: armed=%v at %q, want armed at %q", ok, got, types.SubscriptionDisclosureEvent)
@@ -163,8 +167,8 @@ func TestStoredVerdictLoad_APlantedHashesClaimIsReArmedAtTheReDecidedLevel(t *te
 // record's subscriber, so it is not armed at any level.
 func TestStoredVerdictLoad_ACapabilityWhoseGranteeIsNotTheSubscriberArmsNothing(t *testing.T) {
 	r := newLeanRig(t)
-	attacker := attackerIdentity(t)
-	victim := attackerIdentity(t)
+	attacker := attackerIdentity(t, r)
+	victim := attackerIdentity(t, r)
 	victimsCap := grantedTo(t, r, victim, "get", "list")
 	plantSlot(t, r, "sub-borrowed", attacker, victimsCap.ContentHash, types.SubscriptionDisclosureHashes)
 	// Control: the same capability under its own grantee is armed.
@@ -186,12 +190,14 @@ func TestStoredVerdictLoad_ACapabilityWhoseGranteeIsNotTheSubscriberArmsNothing(
 }
 
 // (c) No regression: subscriptions made by subscribe survive a restart at the
-// level subscribe stored — `hashes` with get, `paths` with list — and a stored
+// level subscribe stored — `hashes` with get, `event` with list — and a stored
 // verdict narrower than the capability would allow is not widened.
 func TestStoredVerdictLoad_AnHonestSubscriptionSurvivesARestartAtItsLevel(t *testing.T) {
 	r := newLeanRig(t)
 	withGet := MintSubscriberCap(t, r.engine.store, r.engine.locationIndex, r.identity.ContentHash, []string{"local/data/*"}, "get")
 	withList := MintSubscriberCap(t, r.engine.store, r.engine.locationIndex, r.identity.ContentHash, []string{"local/feed/*"}, "list")
+	signHeld(t, r.engine.store, r.engine.locationIndex, r.kp, r.identity, withGet)
+	signHeld(t, r.engine.store, r.engine.locationIndex, r.kp, r.identity, withList)
 	if st := r.subscribe(t, "local/data/*", withGet, true); st != 200 {
 		t.Fatalf("subscribe with get: %d", st)
 	}
@@ -231,5 +237,56 @@ func TestStoredVerdictLoad_NoLocalPeerIDArmsNothing(t *testing.T) {
 	e.Load("")
 	if _, ok := armed(e, "sub-own"); ok {
 		t.Error("Load with no local peer id armed a subscription")
+	}
+}
+
+// (d) A planted record whose pattern is not absolute. subscribe qualifies
+// every pattern, so it never stores one; the matcher reads a bare "*" as
+// every peer's paths while the capability check reads it as this peer's, so
+// a subscribe grant over this peer alone would arm a subscription matching
+// other peers' namespaces (py ROUTING-2026-11-20-a §3.1's bare-* arm).
+func TestStoredVerdictLoad_ANonAbsolutePatternArmsNothing(t *testing.T) {
+	r := newLeanRig(t)
+	attacker := attackerIdentity(t, r)
+	now := uint64(time.Now().UnixMilli())
+	exp := now + 3_600_000
+	localOnly, err := types.CapabilityTokenData{
+		Grants: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"system/subscription"}},
+			Resources:  types.CapabilityScope{Include: []string{"/" + string(r.kp.PeerID()) + "/*"}},
+			Operations: types.CapabilityScope{Include: []string{"subscribe"}},
+		}},
+		Granter: types.SingleSigGranter(r.identity.ContentHash), Grantee: attacker,
+		CreatedAt: now - 1, ExpiresAt: &exp,
+	}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signHeld(t, r.engine.store, r.engine.locationIndex, r.kp, r.identity, localOnly)
+	r.record(t, localOnly)
+	r.engine.store.Put(r.identity)
+	ent, err := types.SubscriptionData{
+		SubscriptionID: "sub-bare", Pattern: "*", Events: []string{"created"},
+		DeliverURI: "/attacker/system/inbox/loot", DeliverOperation: "receive",
+		SubscriberIdentity: attacker, DeliverToken: storeDeliveryToken(t, r.engine.store, r.identity),
+		CreatedAt: now, Disclosure: types.SubscriptionDisclosureEvent, SubscriberCapability: localOnly.ContentHash,
+	}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := r.engine.store.Put(ent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.engine.locationIndex.Set("system/subscription/sub-bare", h); err != nil {
+		t.Fatal(err)
+	}
+
+	e := restart(r)
+	if got, ok := armed(e, "sub-bare"); ok {
+		t.Errorf("a planted bare-* pattern armed at %q under a grant over this peer alone", got)
+	}
+	if n := len(e.matchSubscriptions("/someotherpeer/data/x")); n != 0 {
+		t.Errorf("%d subscriptions match another peer's path after the restart", n)
 	}
 }

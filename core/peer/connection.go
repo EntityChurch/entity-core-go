@@ -63,6 +63,15 @@ type Connection struct {
 	session   *Session
 	debugLog  *log.Logger
 
+	// sessionMu orders the one assignment of session — on the serve
+	// goroutine after an accepted handshake, or at the end of PerformConnect
+	// — against Session(), which an embedder calls from any goroutine (a
+	// connection table polled while connections come up). The Session is
+	// built whole before it is published and never mutated after, so a
+	// reader holding the pointer needs no lock. In-package reads on the
+	// goroutine that assigned it read the field directly.
+	sessionMu sync.RWMutex
+
 	// writeMu serializes envelope writes on the wire (prevents byte
 	// interleaving). Held briefly per write — does NOT span recv.
 	writeMu sync.Mutex
@@ -295,12 +304,28 @@ func (c *Connection) validateRecv(label string, env entity.Envelope) error {
 	return nil
 }
 
-// Session returns the connection's session state (available after connect).
+// Session returns the connection's session state: nil until the handshake
+// completes, then the established session, which is never mutated after it is
+// published. Safe to call from any goroutine.
 func (c *Connection) Session() *Session {
+	c.sessionMu.RLock()
+	defer c.sessionMu.RUnlock()
 	return c.session
 }
 
-// ConnState returns the connection's handshake state.
+// setSession publishes a fully built session.
+func (c *Connection) setSession(s *Session) {
+	c.sessionMu.Lock()
+	c.session = s
+	c.sessionMu.Unlock()
+}
+
+// ConnState returns the connection's handshake state. The pointer is fixed at
+// construction, but its fields are written by the handshake on the serve
+// goroutine (accepted) or in PerformConnect (dialed), unsynchronized: read
+// them only from that goroutine or after the handshake has completed. From
+// another goroutine, ask Session() — non-nil means established, and it carries
+// the remote peer-id.
 func (c *Connection) ConnState() *protocol.ConnectionState {
 	return c.connState
 }
@@ -1125,13 +1150,14 @@ func (c *Connection) initServerSessionLocked() {
 			cs.ObservedAddress = addr.String()
 		}
 	}
-	c.session = &Session{
+	sess := &Session{
 		RemotePeerID: cs.RemotePeerID,
 	}
 	if cs.GrantedCapability != nil {
 		capCopy := *cs.GrantedCapability
-		c.session.Capability = &capCopy
+		sess.Capability = &capCopy
 	}
+	c.setSession(sess)
 	if c.peer != nil {
 		c.peer.registerInboundForReentry(cs.RemotePeerID, c)
 		// EXTENSION-NETWORK §5.0 (1.16): the §5.4 keepalive loop on an ACCEPTED
@@ -1185,15 +1211,15 @@ func (c *Connection) PerformConnect(ctx context.Context) error {
 	c.connState.RemotePeerID = remotePeerID
 
 	// Extract capability from authenticate response.
-	c.session = &Session{
+	sess := &Session{
 		RemotePeerID: remotePeerID,
 		Envelope:     authenticateResp,
 	}
-
 	capEntity, err := extractCapabilityFromResponse(authenticateResp)
 	if err == nil {
-		c.session.Capability = &capEntity
+		sess.Capability = &capEntity
 	}
+	c.setSession(sess)
 
 	// V7 §6.5 envelope-included signature ingestion: persist the
 	// AUTHENTICATE_RESPONSE envelope's signatures + granter identities

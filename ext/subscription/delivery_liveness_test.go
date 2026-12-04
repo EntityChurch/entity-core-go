@@ -172,3 +172,87 @@ func TestDeliveryLiveness_AFailedReadIsNotLive(t *testing.T) {
 		})
 	}
 }
+
+// A liveness end binds §4.7's `lost` marker, its {reason} the code the failed
+// check answers (A-67 DRAFT 3 Amendment 2 §14.1, G-20d-3's liveness row): no
+// new vocabulary.
+
+// onlySubscription is the id of the rig's one subscription.
+func onlySubscription(t *testing.T, r *leanRig) string {
+	t.Helper()
+	r.engine.mu.RLock()
+	defer r.engine.mu.RUnlock()
+	if len(r.engine.subscriptions) != 1 {
+		t.Fatalf("%d subscriptions registered, want 1", len(r.engine.subscriptions))
+	}
+	for id := range r.engine.subscriptions {
+		return id
+	}
+	return ""
+}
+
+// lostReasons is the {reason} of every `lost` marker bound for subscription
+// id: system/runtime/chain-errors/lost/{chain_id}/{id}/{reason}/{marker}.
+func lostReasons(r *leanRig, id string) []string {
+	var out []string
+	for _, entry := range r.engine.locationIndex.List("system/runtime/chain-errors/lost/") {
+		segs := strings.Split(entry.Path, "/")
+		for i := 0; i+2 < len(segs); i++ {
+			if segs[i] == id {
+				out = append(out, segs[i+1])
+				break
+			}
+		}
+	}
+	return out
+}
+
+func TestDeliveryLiveness_ARevocationEndBindsALostMarkerWithItsCode(t *testing.T) {
+	r, c := liveRig(t, false)
+	id := onlySubscription(t, r)
+	if got := lostReasons(r, id); len(got) != 0 {
+		t.Fatalf("control: %v lost markers while the capability is live", got)
+	}
+	if err := r.engine.locationIndex.Set(capability.RevocationPathFor(c.ContentHash), c.ContentHash); err != nil {
+		t.Fatal(err)
+	}
+	assertEnded(t, r)
+	if got := lostReasons(r, id); len(got) != 1 || got[0] != "capability_revoked" {
+		t.Errorf("lost markers %v, want one with reason capability_revoked", got)
+	}
+}
+
+func TestDeliveryLiveness_AnExpiryEndBindsALostMarkerWithItsCode(t *testing.T) {
+	r := newLeanRig(t)
+	past := uint64(time.Now().Add(-48 * time.Hour).UnixMilli())
+	end := uint64(time.Now().Add(-24 * time.Hour).UnixMilli())
+	c, err := types.CapabilityTokenData{
+		Grants: []types.GrantEntry{
+			{Handlers: types.CapabilityScope{Include: []string{"system/subscription"}}, Resources: types.CapabilityScope{Include: []string{"local/data/*"}}, Operations: types.CapabilityScope{Include: []string{"subscribe"}}},
+		},
+		Granter: types.SingleSigGranter(r.identity.ContentHash), Grantee: r.identity.ContentHash,
+		CreatedAt: past, ExpiresAt: &end,
+	}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.record(t, c)
+	if st := r.subscribe(t, "local/data/*", c, false); st != 200 {
+		t.Fatalf("subscribe: %d", st)
+	}
+	id := onlySubscription(t, r)
+	r.change("local/data/a")
+	if got := lostReasons(r, id); len(got) != 1 || got[0] != "capability_expired" {
+		t.Errorf("lost markers %v, want one with reason capability_expired", got)
+	}
+}
+
+func TestDeliveryLiveness_AFailedReadEndBindsStorageError(t *testing.T) {
+	r, _ := liveRig(t, false)
+	id := onlySubscription(t, r)
+	r.engine.SetLocationIndex(failingIndex{LocationIndex: r.engine.locationIndex, prefix: capability.RevocationsRoot + "/"})
+	assertEnded(t, r)
+	if got := lostReasons(r, id); len(got) != 1 || got[0] != "storage_error" {
+		t.Errorf("lost markers %v, want one with reason storage_error", got)
+	}
+}

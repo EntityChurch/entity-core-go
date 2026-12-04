@@ -18,13 +18,11 @@
 //     when next_hop missing, post-Go-review put_by_mismatch/400 on a
 //     mismatched put_by).
 //
-// The current Go entity-peer wires the relay handler with a noop
-// OutboundDispatcher — every :forward goes straight to §6.2.1 fallback.
-// That's the conservative posture (no silent forwarding before R5 wires
-// a real dispatcher); the validate-peer vectors observe this as
-// queued-fallback responses on forward, which is conformant for a
-// Mode-S-only deployment per §10.1 ("a deployment MAY enable any subset
-// of modes").
+// The Go entity-peer wires the relay handler with a real outbound
+// dispatcher (relaypeer.New in cmd/entity-peer), so :forward delivers to a
+// reachable next hop and falls back to §6.2.1 queueing only when it cannot.
+// These single-peer vectors do not distinguish the two; the multi-peer relay
+// categories drive real forwarding.
 
 package validate
 

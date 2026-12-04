@@ -341,5 +341,5 @@ func newConsumerContext() *handler.HandlerContext {
 	local := crypto.FromSeed([32]byte{'c', 'o', 'n', 's', 'u', 'm', 'e', 'r'}).PeerID()
 	cs := store.NewMemoryContentStore()
 	li := store.NewNamespacedIndex(store.NewMemoryLocationIndex(), string(local))
-	return &handler.HandlerContext{Store: cs, LocationIndex: li}
+	return &handler.HandlerContext{Origin: handler.OriginPeer, Store: cs, LocationIndex: li}
 }

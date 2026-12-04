@@ -46,7 +46,7 @@ func TestPutCAS409DoesNotNameTheCurrentHash(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			hctx := &handler.HandlerContext{LocalPeerID: pid, Store: cs, LocationIndex: li, HandlerPattern: "system/tree"}
+			hctx := &handler.HandlerContext{Origin: handler.OriginPeer, LocalPeerID: pid, Store: cs, LocationIndex: li, HandlerPattern: "system/tree"}
 			resp, err := treeReq(h, hctx, "put", p, res)
 			if err != nil {
 				t.Fatal(err)
@@ -79,7 +79,7 @@ func TestCheckPathPermRefusesAnUndecodableCapability(t *testing.T) {
 		t.Fatal(err)
 	}
 	hctx := func() *handler.HandlerContext {
-		return &handler.HandlerContext{LocalPeerID: pid, Store: cs, LocationIndex: li, HandlerPattern: "system/tree", CallerCapability: garbage}
+		return &handler.HandlerContext{Origin: handler.OriginPeer, LocalPeerID: pid, Store: cs, LocationIndex: li, HandlerPattern: "system/tree", CallerCapability: garbage}
 	}
 	if checkPathPerm(hctx(), "get", "test/a") {
 		t.Fatal("checkPathPerm passed an undecodable caller capability")

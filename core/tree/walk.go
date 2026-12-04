@@ -24,8 +24,9 @@ import (
 // ErrIncompleteWalk is the sentinel every *IncompleteWalkError unwraps to.
 var ErrIncompleteWalk = errors.New("incomplete_walk")
 
-// IncompleteWalkError is §3.8 R1/R3: Missing is the declared node that did
-// not resolve; DeclaredBy is the hash of the node that declared it (the cut
+// IncompleteWalkError is §3.8 R1/R3: Missing is the declared node — or the
+// leaf value entity a bucket binds, where the result carries its bytes
+// (A-67 Am. 2 §14.1) — that did not resolve; DeclaredBy is the hash of the node that declared it (the cut
 // point). DeclaredBy is zero when the missing node is the root the caller
 // passed in: the walk does not know what declared the root, and the
 // operation that named it fills it in (WithDeclarer).
@@ -35,7 +36,7 @@ type IncompleteWalkError struct {
 }
 
 func (e *IncompleteWalkError) Error() string {
-	return fmt.Sprintf("incomplete_walk: trie node %s declared by %s did not resolve", e.Missing, e.DeclaredBy)
+	return fmt.Sprintf("incomplete_walk: %s declared by %s did not resolve", e.Missing, e.DeclaredBy)
 }
 
 func (e *IncompleteWalkError) Unwrap() error { return ErrIncompleteWalk }
@@ -66,7 +67,7 @@ func (e *IncompleteWalkError) WithDeclarer(root, declarer hash.Hash) *Incomplete
 func IncompleteWalkResponse(e *IncompleteWalkError) (*handler.Response, error) {
 	return handler.NewResponse(502, types.TypeError, types.ErrorData{
 		Code:        "incomplete_walk",
-		Message:     "a trie node the walk needed did not resolve: " + e.Missing.String() + " declared by " + e.DeclaredBy.String(),
+		Message:     "an entity the walk needed did not resolve: " + e.Missing.String() + " declared by " + e.DeclaredBy.String(),
 		MissingHash: e.Missing,
 		DeclaredBy:  e.DeclaredBy,
 	})

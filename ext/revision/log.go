@@ -50,6 +50,9 @@ func (h *Handler) handleLog(ctx context.Context, req *handler.Request) (*handler
 	if resp := hctx.CheckCallerPath("log", params.Prefix); resp != nil {
 		return resp, nil
 	}
+	if resp := historyRefusal(hctx, params.Prefix, "log"); resp != nil {
+		return resp, nil
+	}
 
 	// H-11 item 3: an apply left unfinished at this prefix completes before
 	// the prefix is served.
@@ -90,12 +93,14 @@ func (h *Handler) handleLog(ctx context.Context, req *handler.Request) (*handler
 		walkRoot = params.StartAt
 	}
 	// A-67 §3: a start_at that is not admitted (in this prefix's history,
-	// which the principal may read) walks nothing, exactly as a start_at
-	// not held does.
-	var versionHashes []hash.Hash
-	if params.StartAt.IsZero() || admitVersion(hctx, params.Prefix, ph, params.StartAt, nil) {
-		_, versionHashes = walkHistory(hctx.Store, walkRoot, limit+1, hash.Hash{})
+	// which the principal may read) answers exactly as a start_at not held:
+	// 404 version_not_found (A-67 DRAFT 3 Amendment 2 §14.1, "one answer for
+	// not held, per object"; arch -21-r §5 — it was 200 with no versions).
+	if !params.StartAt.IsZero() && (!admitVersion(hctx, params.Prefix, ph, params.StartAt, nil) || !hctx.Store.Has(params.StartAt)) {
+		resp, _ := handler.NewErrorResponse(404, "version_not_found", "version not found")
+		return resp, nil
 	}
+	_, versionHashes := walkHistory(hctx.Store, walkRoot, limit+1, hash.Hash{})
 
 	hasMore := len(versionHashes) > limit
 	if hasMore {

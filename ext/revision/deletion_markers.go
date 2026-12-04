@@ -71,8 +71,8 @@ func augmentTrieWithDeletionMarkers(cs store.ContentStore, target, addedRelative
 // "revert") — flows into the emitted TreeChangeEvent's MutationContext.
 //
 // Used by every version-transcription operation that applies merged trie
-// bindings to the live tree: performMerge, fastForward, checkout, push
-// recipient apply (merge with SourceEnvelope), cherry-pick, revert.
+// bindings to the live tree: performMerge, fastForward, checkout,
+// cherry-pick, revert.
 func applyMergedBindingToTree(hctx *handler.HandlerContext, path string, h hash.Hash, op string) (*store.CascadeResult, error) {
 	if types.IsDeletionMarker(h) {
 		_, _, cr, err := hctx.TreeRemove(path, op)

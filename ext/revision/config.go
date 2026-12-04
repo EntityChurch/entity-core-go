@@ -24,6 +24,10 @@ func (h *Handler) handleConfig(_ context.Context, req *handler.Request) (*handle
 	if resp := checkContext(hctx); resp != nil {
 		return resp, nil
 	}
+	// H-13 (§3f.5): this operation has no caller-path check of its own.
+	if resp := refuseNoPrincipal(hctx, "config"); resp != nil {
+		return resp, nil
+	}
 
 	var params types.RevisionConfigParamsData
 	if len(req.Params.Data) > 0 {

@@ -34,11 +34,11 @@ func matchesPattern(actual, expected, remotePeerID string) bool {
 }
 
 // expectedDisclosure is the level a subscription by client on pattern is
-// owed (A-67 DRAFT 3 Amendment 1 §13.1): `hashes` when the client's
-// connection capability covers tree:get over the pattern, `paths` when it
-// covers tree:list, `event` otherwise. The capability's granter is the peer
-// under test, which minted it. A capability that does not decode expects the
-// narrowest level.
+// owed (A-67 DRAFT 3 Amendment 1 §13.1; two levels since Amendment 2 §14.1,
+// G-20d-3): `hashes` when the client's connection capability covers tree:get
+// over the pattern, `event` otherwise. No tree:list exists to widen it. The
+// capability's granter is the peer under test, which minted it. A capability
+// that does not decode expects the narrowest level.
 func expectedDisclosure(client *PeerClient, pattern string) string {
 	capData, err := types.CapabilityTokenDataFromEntity(client.CapEntity())
 	if err != nil {
@@ -46,14 +46,8 @@ func expectedDisclosure(client *PeerClient, pattern string) string {
 	}
 	remote := client.RemotePeerID()
 	abs := "/" + string(remote) + "/" + pattern
-	may := func(op string) bool {
-		return capability.CheckPathPermission(op, abs, capData, "system/tree", remote, remote)
-	}
-	switch {
-	case may("get"):
+	if capability.CheckPathPermission("get", abs, capData, "system/tree", remote, remote) {
 		return types.SubscriptionDisclosureHashes
-	case may("list"):
-		return types.SubscriptionDisclosurePaths
 	}
 	return types.SubscriptionDisclosureEvent
 }
@@ -438,9 +432,9 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 		return FailCheck(fmt.Sprintf("notification event=%q (expected 'created')", notifData.Event))
 	})
 
-	// A notification carries the uri only to a subscriber that may list or
-	// get the pattern, and the hashes only to one that may get it (A-67
-	// DRAFT 3 Amendment 1 §13.1). What to expect follows from this client's
+	// A notification carries the uri and the hashes only to a subscriber that
+	// may get the pattern (A-67 DRAFT 3 Amendment 1 §13.1; Amendment 2 §14.1,
+	// G-20d-3: no uri-only level). What to expect follows from this client's
 	// own capability, never from an assumption that every subscriber reads.
 	disclosure := expectedDisclosure(client, pattern)
 
@@ -452,9 +446,9 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 		testPath := r.Load("test_path").(string)
 		if disclosure == types.SubscriptionDisclosureEvent {
 			if notifData.URI == "" {
-				return PassCheck("no uri carried: this client may neither list nor get " + pattern)
+				return PassCheck("no uri carried: this client may not get " + pattern)
 			}
-			return FailCheck(fmt.Sprintf("notification URI=%q carried to a subscriber that may neither list nor get %s", notifData.URI, pattern))
+			return FailCheck(fmt.Sprintf("notification URI=%q carried to a subscriber that may not get %s", notifData.URI, pattern))
 		}
 		if matchesPattern(notifData.URI, testPath, string(client.RemotePeerID())) {
 			return PassCheck(fmt.Sprintf("notification URI: %s", notifData.URI))

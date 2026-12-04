@@ -5,6 +5,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/handler"
+	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -41,13 +42,20 @@ func (h *Handler) handleFindAncestor(ctx context.Context, req *handler.Request) 
 		return resp, nil
 	}
 
-	// Both versions are admitted in the prefix's history (admitVersion); an
-	// inadmissible one answers as a version not held — no common ancestor.
-	result := types.RevisionAncestorResultData{}
-	if admitVersion(hctx, params.Prefix, ph, params.VersionA, nil) && admitVersion(hctx, params.Prefix, ph, params.VersionB, nil) {
-		if ancestor, found := findCommonAncestor(hctx.Store, params.VersionA, params.VersionB); found {
-			result.Ancestor = ancestor
+	// Both versions are admitted in the prefix's history (admitVersion) and
+	// held. An inadmissible one answers as a version not held: 404
+	// version_not_found, never "no ancestor" (A-67 DRAFT 3 Amendment 2 §14.1,
+	// "one answer for not held, per object"; arch -21-r §5 — it was 200 with
+	// a null ancestor). `null` is for two ADMITTED versions only.
+	for _, v := range []hash.Hash{params.VersionA, params.VersionB} {
+		if !admitVersion(hctx, params.Prefix, ph, v, nil) || !hctx.Store.Has(v) {
+			resp, _ := handler.NewErrorResponse(404, "version_not_found", "version not found")
+			return resp, nil
 		}
+	}
+	result := types.RevisionAncestorResultData{}
+	if ancestor, found := findCommonAncestor(hctx.Store, params.VersionA, params.VersionB); found {
+		result.Ancestor = ancestor
 	}
 
 	resultEntity, err := result.ToEntity()

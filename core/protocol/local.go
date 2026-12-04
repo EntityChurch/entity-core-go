@@ -123,6 +123,12 @@ type LocalExecuteRequest struct {
 	// (e.g. the subscribe deliver_token). Merged into the child hctx's
 	// Included map verbatim.
 	Included map[hash.Hash]entity.Entity
+
+	// PeerOwnAct marks the dispatch as the peer's own act (core -C
+	// Amendment 1): started by the peer itself, not at anyone's request.
+	// Only then does a zero CallerCapability pass a caller check. Unset, a
+	// zero CallerCapability has no authority and every caller check refuses.
+	PeerOwnAct bool
 }
 
 // DispatchLocalExecute performs an in-process EXECUTE through the V7 §6.6
@@ -136,7 +142,12 @@ type LocalExecuteRequest struct {
 // Returns the unwrapped *handler.Response; non-2xx responses come back as
 // status fields, not Go errors, matching the hctx.Execute contract.
 func (d *Dispatcher) DispatchLocalExecute(ctx context.Context, req LocalExecuteRequest) (*handler.Response, error) {
+	origin := handler.OriginRequest
+	if req.PeerOwnAct {
+		origin = handler.OriginPeer
+	}
 	rootCtx := &handler.HandlerContext{
+		Origin:            origin,
 		Author:            req.Author,
 		AuthorHash:        req.AuthorHash,
 		LocalPeerID:       d.LocalPeerID,
@@ -186,6 +197,17 @@ func (d *Dispatcher) DispatchLocalExecute(ctx context.Context, req LocalExecuteR
 func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *handler.HandlerContext) func(ctx context.Context, uri, operation string, params entity.Entity, opts ...handler.ExecuteOption) (*handler.Response, error) {
 	return func(ctx context.Context, uri, operation string, params entity.Entity, opts ...handler.ExecuteOption) (*handler.Response, error) {
 		execOpts := handler.ApplyOpts(opts)
+
+		// core -C Amendment 1 / H-13: a dispatch that serves no principal and is
+		// not the peer's own act has no authority, so nothing it causes runs —
+		// locally or outbound. An act is the peer's own only when marked so
+		// (HandlerContext.Origin), never because a capability is absent. A
+		// re-root at a presented capability serves that capability.
+		if callerCtx.NoAuthority() && execOpts.CallerCapabilityOverride.Type == "" {
+			resp, _ := handler.NewErrorResponse(403, "capability_denied",
+				"no principal: a dispatch that is not the peer's own act has no authority to dispatch "+operation+" on "+uri)
+			return resp, nil
+		}
 
 		// §1.4 dispatch_path, before anything else (post-0.8.3.30 D, F195): a
 		// uri it refuses — `entity://X/…` with X not a peer_id among them — is
@@ -470,8 +492,13 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		childCallerCap := callerCtx.CallerCapability
 		// EXTENSION-CONTINUATION §3.6b: a continuation advance is a new chain
 		// root and re-roots the initiator at its own dispatch_capability.
+		// The origin rides with it (core -C Amendment 1): a sub-dispatch of the
+		// peer's own act is the peer's own act, unless it re-roots at a
+		// presented capability, which makes it that capability's request.
+		childOrigin := callerCtx.Origin
 		if execOpts.CallerCapabilityOverride.Type != "" {
 			childCallerCap = execOpts.CallerCapabilityOverride
+			childOrigin = handler.OriginRequest
 		}
 
 		// §6.8 row 1 ceiling for the child (ctx.serve_bound, 0.8.3.2/.3): max_scope
@@ -480,6 +507,7 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		childHGData, _ := types.CapabilityTokenDataFromEntity(childHandlerGrant)
 		childServeBound := capability.ServeBound(res.handlerData.MaxScope, childHGData).Grants
 		childCtx := &handler.HandlerContext{
+			Origin:            childOrigin,
 			Author:            callerCtx.Author,
 			AuthorHash:        callerCtx.AuthorHash,
 			LocalPeerID:       callerCtx.LocalPeerID,

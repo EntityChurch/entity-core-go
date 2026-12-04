@@ -183,7 +183,7 @@ func TestRevOneActOneVersion(t *testing.T) {
 	t.Run("fast-forward into an empty copy", func(t *testing.T) {
 		f, h, hctx, w := setup(t)
 		v, added := remoteVersion(t, f, "remote", n, hash.Hash{})
-		if resp := do(t, h, hctx, "merge", carriedMerge(t, f.cs, "data/", v)); resp.Status != 200 {
+		if resp := mergeSupplied(t, h, hctx, "data/", v); resp.Status != 200 {
 			t.Fatalf("merge answered %d", resp.Status)
 		}
 		assertOneVersion(t, f, w.take(), hash.Hash{}, v)
@@ -196,7 +196,7 @@ func TestRevOneActOneVersion(t *testing.T) {
 		old, _ := f.head("data/")
 		w.take()
 		v, added := remoteVersion(t, f, "remote", n, hash.Hash{})
-		resp := do(t, h, hctx, "merge", carriedMerge(t, f.cs, "data/", v))
+		resp := mergeSupplied(t, h, hctx, "data/", v)
 		res, _ := types.RevisionMergeResultDataFromEntity(resp.Result)
 		if resp.Status != 200 || res.Status != "merged" {
 			t.Fatalf("merge answered %d %q", resp.Status, res.Status)
@@ -285,12 +285,12 @@ func TestRevApplyRecovers(t *testing.T) {
 
 				v, added := remoteVersion(t, f, "remote", n, hash.Hash{})
 				applyStopHook = func(at string, i int) bool { return at == stop.at && (stop.i < 0 || i == stop.i) }
-				resp, err := h.Handle(context.Background(), makeRequest(t, hctx, "merge", carriedMerge(t, f.cs, "data/", v)))
+				resp, err := h.merge(context.Background(), makeRequest(t, hctx, "merge", suppliedMerge("data/", v)), supplied{v: {}})
 				applyStopHook = nil
 				if err != nil || resp.Status != 500 {
 					t.Fatalf("the stopped merge answered %v / %d, want 500", err, resp.Status)
 				}
-				if rec, ok := f.li.Get(applyingPath(ph)); !ok || rec != v {
+				if rec, ok := f.applying(t, ph); !ok || rec.Version != v {
 					t.Fatalf("after the stop the apply record is %v (bound=%v), want %s", rec, ok, v)
 				}
 				before := w.take()
@@ -305,7 +305,7 @@ func TestRevApplyRecovers(t *testing.T) {
 					// The same version again: the pending apply completes
 					// first, and the merge then finds the copy in sync.
 					resp := runWithin(t, "merge", func() *handler.Response {
-						r, _ := h.Handle(context.Background(), makeRequest(t, hctx, "merge", carriedMerge(t, f.cs, "data/", v)))
+						r, _ := h.merge(context.Background(), makeRequest(t, hctx, "merge", suppliedMerge("data/", v)), supplied{v: {}})
 						return r
 					})
 					res, _ := types.RevisionMergeResultDataFromEntity(resp.Result)

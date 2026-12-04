@@ -12,7 +12,9 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func writeFixturePkg(t *testing.T) string {
@@ -462,5 +464,17 @@ func TestSharedKeysAreNotCollapsed(t *testing.T) {
 	}
 	if after["a.shared"] == before["a.shared"] {
 		t.Error("a row degrading inside a shared key produced an identical baseline entry — the gate would not see it")
+	}
+}
+
+// oneLine truncates on a rune boundary. A byte cut through a multi-byte rune
+// left CONFORMANCE-REGISTER.md invalid UTF-8, and grep then treated it as
+// binary and matched nothing (arch ROUTING-2026-11-20-i §5).
+func TestOneLineTruncatesOnARuneBoundary(t *testing.T) {
+	for pad := 0; pad < 4; pad++ {
+		s := strings.Repeat("a", 90+pad) + strings.Repeat("→", 10)
+		if got := oneLine(s); !utf8.ValidString(got) {
+			t.Errorf("pad %d: oneLine produced invalid UTF-8: %q", pad, got)
+		}
 	}
 }

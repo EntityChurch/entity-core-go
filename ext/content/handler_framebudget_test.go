@@ -37,7 +37,7 @@ func TestHandleGet_FrameBudgetChunksResponse_AndRemainderMovesToMissing(t *testi
 		for j := range body {
 			body[j] = byte(i ^ (j & 0xFF))
 		}
-		blobHash, err := IngestBlob(body, []chunker.ChunkRange{{Start: 0, End: uint64(len(body))}}, types.ChunkingFastCDC, types.DefaultChunkSize, cs)
+		blobHash, err := StoreBlob(body, []chunker.ChunkRange{{Start: 0, End: uint64(len(body))}}, types.ChunkingFastCDC, types.DefaultChunkSize, cs)
 		if err != nil {
 			t.Fatalf("ingest %d: %v", i, err)
 		}
@@ -69,6 +69,7 @@ func TestHandleGet_FrameBudgetChunksResponse_AndRemainderMovesToMissing(t *testi
 		Operation: "get",
 		Params:    getReq,
 		Context: &handler.HandlerContext{
+			Origin:          handler.OriginPeer,
 			Store:           cs,
 			LocationIndex:   li,
 			LocalPeerID:     kp.PeerID(),

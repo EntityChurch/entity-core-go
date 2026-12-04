@@ -16,12 +16,12 @@ func TestRevokeNeverOverwritesAMarker(t *testing.T) {
 	second := hash.Hash{Digest: [64]byte{0x02}}
 	tok := hash.Hash{Digest: [64]byte{0xAB}}
 
-	a := &handler.HandlerContext{LocalPeerID: pid, Store: cs, LocationIndex: li, AuthorHash: first}
+	a := &handler.HandlerContext{Origin: handler.OriginPeer, LocalPeerID: pid, Store: cs, LocationIndex: li, AuthorHash: first}
 	m1, err := a.RevokeCapability(tok, "first")
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &handler.HandlerContext{LocalPeerID: pid, Store: cs, LocationIndex: li, AuthorHash: second}
+	b := &handler.HandlerContext{Origin: handler.OriginPeer, LocalPeerID: pid, Store: cs, LocationIndex: li, AuthorHash: second}
 	m2, err := b.RevokeCapability(tok, "second")
 	if err != nil {
 		t.Fatal(err)

@@ -39,7 +39,7 @@ func (d *pendingThenServeDispatcher) Execute(ctx context.Context, req handler.Ex
 func TestEnsureClosure_NoOpWhenClosureAlreadyLocal(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	body := []byte("complete-closure-already-local")
-	blobHash, err := IngestBlob(body, []chunker.ChunkRange{{Start: 0, End: uint64(len(body))}}, types.ChunkingFastCDC, types.DefaultChunkSize, cs)
+	blobHash, err := StoreBlob(body, []chunker.ChunkRange{{Start: 0, End: uint64(len(body))}}, types.ChunkingFastCDC, types.DefaultChunkSize, cs)
 	if err != nil {
 		t.Fatalf("ingest: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestEnsureClosure_NoOpWhenClosureAlreadyLocal(t *testing.T) {
 func TestEnsureClosure_FetchesMissingBlobAndChunks(t *testing.T) {
 	remote := store.NewMemoryContentStore()
 	body := []byte("requires-fetch-blob-and-chunks-from-remote")
-	blobHash, err := IngestBlob(body, []chunker.ChunkRange{{Start: 0, End: uint64(len(body))}}, types.ChunkingFastCDC, types.DefaultChunkSize, remote)
+	blobHash, err := StoreBlob(body, []chunker.ChunkRange{{Start: 0, End: uint64(len(body))}}, types.ChunkingFastCDC, types.DefaultChunkSize, remote)
 	if err != nil {
 		t.Fatalf("seed remote: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestEnsureClosure_RetriesMissingFromResponse(t *testing.T) {
 	if len(ranges) == 0 {
 		ranges = []chunker.ChunkRange{{Start: 0, End: uint64(len(body))}}
 	}
-	blobHash, err := IngestBlob(body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize, remote)
+	blobHash, err := StoreBlob(body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize, remote)
 	if err != nil {
 		t.Fatalf("seed remote: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestEnsureClosure_ReturnsStatusErrorOnDenial(t *testing.T) {
 func TestEnsureClosure_Retries503OnBlobFetch(t *testing.T) {
 	remote := store.NewMemoryContentStore()
 	body := []byte("retry-on-503-blob-fetch")
-	blobHash, err := IngestBlob(body, []chunker.ChunkRange{{Start: 0, End: uint64(len(body))}}, types.ChunkingFastCDC, types.DefaultChunkSize, remote)
+	blobHash, err := StoreBlob(body, []chunker.ChunkRange{{Start: 0, End: uint64(len(body))}}, types.ChunkingFastCDC, types.DefaultChunkSize, remote)
 	if err != nil {
 		t.Fatalf("seed remote: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestEnsureClosure_503ExhaustsRetries(t *testing.T) {
 func TestEnsureClosure_CancelsOnContextDeadline(t *testing.T) {
 	remote := store.NewMemoryContentStore()
 	body := []byte("ctx-cancel-mid-loop")
-	blobHash, err := IngestBlob(body, []chunker.ChunkRange{{Start: 0, End: uint64(len(body))}}, types.ChunkingFastCDC, types.DefaultChunkSize, remote)
+	blobHash, err := StoreBlob(body, []chunker.ChunkRange{{Start: 0, End: uint64(len(body))}}, types.ChunkingFastCDC, types.DefaultChunkSize, remote)
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}

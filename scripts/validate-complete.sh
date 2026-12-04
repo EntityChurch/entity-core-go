@@ -866,6 +866,11 @@ ROLE_GATED="convergence.role_stage2_recognize_on_attest_positive,convergence.rol
 # and only where A grants an unknown peer the defaults. Its posture row fails
 # closed under open access, so here it would only fail.
 SUB_GATED="subscription_default_grants.xsubd_posture_an_unknown_peer_cannot_receive_at_the_owner,subscription_default_grants.xsubd_an_owner_rooted_token_delivers_under_default_grants"
+# Also scored in PASS 7b: relay_destination_grant (EXTENSION-RELAY v1.6 §10.1,
+# arch G-20i-4). "A relay holding no receive grant from the destination is
+# refused 403" — under open access every relay holds that grant, so here the
+# refusal row could only fail.
+RELAY_GATED="relay_destination_grant"
 MP_HA=$((POLL_PORT + 4)); MP_HB=$((POLL_PORT + 5)); MP_HC=$((POLL_PORT + 6))
 echo
 echo "==> PASS 7/7 — multi-peer: $TYPE as A, go as B and C"
@@ -892,7 +897,7 @@ else
         -http-peers "http://127.0.0.1:${MP_HA}/entity,http://127.0.0.1:${MP_HB}/entity,http://127.0.0.1:${MP_HC}/entity" \
         "${HASH_ARGS_VALIDATE[@]}" \
         "${CH_VALIDATE[@]}" \
-        -exclude "$ROLE_GATED,$SUB_GATED" \
+        -exclude "$ROLE_GATED,$SUB_GATED,$RELAY_GATED" \
         ${EXTRA:-}
     RC7=$?
     set -e
@@ -900,6 +905,54 @@ fi
 if [ "${KEEP:-0}" != "1" ]; then
     for m in a b c; do go run ./cmd/peer-manager stop "vcmp${m}-${STAMP}" >/dev/null 2>&1 || true; done
 fi
+
+# PASS 7c — relay role rotation (arch ROUTING-2026-11-20-i, G-20i-1). Pass 7
+# puts the target in the sender's role only: go relays and go receives, so a
+# relayed request reaching a non-go relay or a non-go destination was driven
+# nowhere. The relay categories read their roles from -peers order, so the
+# same go cohort is rotated around the target:
+#   7c-B  go,$TYPE,go  the target as B, the relay: relay_multi_peer,
+#                      relay_offline_delivery, relay_multi_principal; and C,
+#                      the intermediate hop, in relay_source_route
+#   7c-C  go,go,$TYPE  the target as C, the destination: relay_multi_peer;
+#                      and D in relay_source_route
+# Only the relay categories are scored (-only); every other multi-peer row
+# runs and is excluded. A target that does not build relayed delivery FAILS
+# its destination rows: a skip would count as a failure anyway, and the
+# absence is real. With TYPE=go both layouts are go throughout.
+RC7C=0
+rotate_pass() {  # $1 label  $2 tag  $3 position of the target (1 or 2)  $4 -only selectors
+    local label="$1" tag="$2" pos="$3" sel="$4" peers=() m t
+    echo
+    echo "==> $label"
+    for m in 0 1 2; do
+        t=go; [ "$m" = "$pos" ] && t="$TYPE"
+        peers[$m]=$(go run ./cmd/peer-manager start --name "${tag}${m}-${STAMP}" --type "$t" --debug \
+            "${HASH_ARGS_PEER[@]}" "${CH_PEER[@]}" | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
+    done
+    echo "    A ${peers[0]} · B ${peers[1]} · C ${peers[2]}"
+    local rc=0
+    if [ -z "${peers[0]}" ] || [ -z "${peers[1]}" ] || [ -z "${peers[2]}" ]; then
+        echo "ERROR: a $label peer did not start" >&2
+        rc=2
+    else
+        set +e
+        go run ./cmd/validate-peer -peers "${peers[0]},${peers[1]},${peers[2]}" \
+            "${HASH_ARGS_VALIDATE[@]}" "${CH_VALIDATE[@]}" -only "$sel" ${EXTRA:-}
+        rc=$?
+        set -e
+    fi
+    if [ "${KEEP:-0}" != "1" ]; then
+        for m in 0 1 2; do go run ./cmd/peer-manager stop "${tag}${m}-${STAMP}" >/dev/null 2>&1 || true; done
+    fi
+    return "$rc"
+}
+RC7CB=0; RC7CC=0
+rotate_pass "PASS 7c-B — relay rotation: $TYPE as B (the relay), go as A and C" vcrb 1 \
+    "relay_multi_peer,relay_offline_delivery,relay_multi_principal,relay_source_route" || RC7CB=$?
+rotate_pass "PASS 7c-C — relay rotation: $TYPE as C (the destination), go as A and B" vcrc 2 \
+    "relay_multi_peer,relay_source_route" || RC7CC=$?
+[ "$RC7CB" -eq 0 ] && [ "$RC7CC" -eq 0 ] || RC7C=1
 
 # PASS 7b — the seven role rows pass 7 excludes, under the posture that can
 # observe them: --admin-identity seeds a grant for that one identity only and
@@ -927,7 +980,7 @@ else
         set +e
         go run ./cmd/validate-peer -peers "$RA,$RB" -identity "$ADMIN_ID" \
             "${HASH_ARGS_VALIDATE[@]}" "${CH_VALIDATE[@]}" \
-            -only "$ROLE_GATED,$SUB_GATED" ${EXTRA:-}
+            -only "$ROLE_GATED,$SUB_GATED,$RELAY_GATED" ${EXTRA:-}
         RC7B=$?
         set -e
     fi
@@ -948,12 +1001,15 @@ RC8=0
 binding_pass "PASS 8/8" tls13 $((POLL_PORT + 3)) vctl || RC8=$?  # pass 6 has stopped its peers
 if [ "$RC8" -eq 99 ]; then RC8=0; SKIP8=1; fi
 
-echo "PASS 0 $(outcome "${SKIP0:-0}" "$RC0") (conformance corpora, static) · PASS 0b $(outcome "${SKIP0B:-0}" "$RC0B") (conformance register, static) · PASS 1 exit $RC1 (all surfaces, closure scope) · PASS 1b exit $RC1B (core profile, same target) · PASS 2 exit $RC2 (serving_mode, namespace scope) · PASS 3 exit $RC3 (registry_issuer, registry posture) · PASS 4 exit $RC4 (relay_store_bounds, §8.1 armed) · PASS 5 $(outcome "${SKIP5:-0}" "$RC5") (serving_cap_scope, cap-token scope) · PASS 6 $(outcome "${SKIP6:-0}" "$RC6") (every surface, plain) · PASS 7 exit $RC7 (multi-peer, $TYPE as A) · PASS 7b exit $RC7B (role gating, restrictive posture) · PASS 8 $(outcome "${SKIP8:-0}" "$RC8") (every surface, tls13)"
+echo "PASS 0 $(outcome "${SKIP0:-0}" "$RC0") (conformance corpora, static) · PASS 0b $(outcome "${SKIP0B:-0}" "$RC0B") (conformance register, static) · PASS 1 exit $RC1 (all surfaces, closure scope) · PASS 1b exit $RC1B (core profile, same target) · PASS 2 exit $RC2 (serving_mode, namespace scope) · PASS 3 exit $RC3 (registry_issuer, registry posture) · PASS 4 exit $RC4 (relay_store_bounds, §8.1 armed) · PASS 5 $(outcome "${SKIP5:-0}" "$RC5") (serving_cap_scope, cap-token scope) · PASS 6 $(outcome "${SKIP6:-0}" "$RC6") (every surface, plain) · PASS 7 exit $RC7 (multi-peer, $TYPE as A) · PASS 7c-B exit $RC7CB (relay rotation, $TYPE as the relay) · PASS 7c-C exit $RC7CC (relay rotation, $TYPE as the destination) · PASS 7b exit $RC7B (role gating and relay destination grant, restrictive posture) · PASS 8 $(outcome "${SKIP8:-0}" "$RC8") (every surface, tls13)"
 NOT_RUN=$(( ${SKIP0:-0} + ${SKIP0B:-0} + ${SKIP5:-0} + ${SKIP6:-0} + ${SKIP8:-0} ))
 if [ "$NOT_RUN" -gt 0 ]; then
     echo "⚠ $NOT_RUN of the eleven passes did NOT RUN against this $TYPE peer. Quote this run as"
     echo "  \"$((11 - NOT_RUN)) of eleven passes ran and exited 0\", never as \"all eleven passes exit 0\"."
 fi
+echo "Every pass prints its check_set_digest under its Summary line. A published number is that pass's"
+echo "P/W/F/S, this go commit and that digest (GUIDE-CONFORMANCE rule 7); a pass whose digest line reads"
+echo "UNAVAILABLE has no second anchor and is not publishable."
 echo "Zero failures AND zero skips is the bar for passes 1, 2, 3, 4, 5, 6, 7 and 7b — read each COVERAGE"
 echo "block for anything that did not run, and close it rather than allowlisting it."
 echo
@@ -969,5 +1025,5 @@ if [ "$TREE_AT_END" != "$TREE_AT_START" ]; then
     echo "  either tree: re-run it with the tree left alone (docs may change; Go, go.mod and HEAD may not)."
     exit 1
 fi
-[ "$RC0" -eq 0 ] && [ "$RC0B" -eq 0 ] && [ "$RC1" -eq 0 ] && [ "$RC1B" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "$RC3" -eq 0 ] && [ "$RC4" -eq 0 ] && [ "$RC5" -eq 0 ] && [ "$RC6" -eq 0 ] && [ "$RC7" -eq 0 ] && [ "$RC7B" -eq 0 ] && [ "$RC8" -eq 0 ] || exit 1
+[ "$RC0" -eq 0 ] && [ "$RC0B" -eq 0 ] && [ "$RC1" -eq 0 ] && [ "$RC1B" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "$RC3" -eq 0 ] && [ "$RC4" -eq 0 ] && [ "$RC5" -eq 0 ] && [ "$RC6" -eq 0 ] && [ "$RC7" -eq 0 ] && [ "$RC7C" -eq 0 ] && [ "$RC7B" -eq 0 ] && [ "$RC8" -eq 0 ] || exit 1
 exit 0

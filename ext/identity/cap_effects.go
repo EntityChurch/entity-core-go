@@ -165,7 +165,7 @@ func (h *Handler) runRevocationSweep() {
 	if cs == nil || li == nil {
 		return
 	}
-	hctx := &handler.HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: peerID, HandlerPattern: handlerPattern}
+	hctx := &handler.HandlerContext{Origin: handler.OriginPeer, Store: cs, LocationIndex: li, LocalPeerID: peerID, HandlerPattern: handlerPattern}
 	if f := h.endRevokedRoads(hctx); f != nil {
 		_, _, _ = emitControllerEvent(hctx, f.subkind, f.handlerID, hash.Hash{}, types.KindRevocation, f.errCode, f.errDetail)
 	}
@@ -372,7 +372,7 @@ func (h *Handler) runArrivalCapEffects(attHash hash.Hash, a types.AttestationDat
 	if cs == nil || li == nil {
 		return
 	}
-	hctx := &handler.HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: peerID, HandlerPattern: handlerPattern}
+	hctx := &handler.HandlerContext{Origin: handler.OriginPeer, Store: cs, LocationIndex: li, LocalPeerID: peerID, HandlerPattern: handlerPattern}
 	for _, f := range h.applyCapEffects(hctx, attHash, a) {
 		_, _, _ = emitControllerEvent(hctx, f.subkind, f.handlerID, attHash, a.Kind(), f.errCode, f.errDetail)
 	}

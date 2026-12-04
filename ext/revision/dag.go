@@ -11,17 +11,37 @@ import (
 // Returns up to limit versions (0 = unlimited) and their hashes in order visited.
 // If since is non-zero, stops before visiting that version.
 func walkHistory(cs store.ContentStore, head hash.Hash, limit int, since hash.Hash) ([]types.RevisionEntryData, []hash.Hash) {
+	versions, hashes, _ := walkHistoryFrom(cs, []hash.Hash{head}, limit, since)
+	return versions, hashes
+}
+
+// walkHistoryFrom is walkHistory from a SET of starting versions, each
+// inclusive (fetch's `frontier`, KEPT §3f.4), and also reports has_more: true
+// exactly when a version reachable from the walk's start, and not at `since`,
+// was not returned (§3f.4's definition — the walk stopped at limit with such
+// a version still queued).
+func walkHistoryFrom(cs store.ContentStore, starts []hash.Hash, limit int, since hash.Hash) ([]types.RevisionEntryData, []hash.Hash, bool) {
 	var versions []types.RevisionEntryData
 	var hashes []hash.Hash
-	if head.IsZero() {
-		return versions, hashes
-	}
 
 	visited := make(map[hash.Hash]bool)
-	queue := []hash.Hash{head}
+	var queue []hash.Hash
+	for _, s := range starts {
+		if !s.IsZero() {
+			queue = append(queue, s)
+		}
+	}
 
 	for len(queue) > 0 {
 		if limit > 0 && len(versions) >= limit {
+			for _, rest := range queue {
+				if visited[rest] || (!since.IsZero() && rest == since) {
+					continue
+				}
+				if _, ok := loadVersionFromStore(cs, rest); ok {
+					return versions, hashes, true
+				}
+			}
 			break
 		}
 
@@ -55,7 +75,7 @@ func walkHistory(cs store.ContentStore, head hash.Hash, limit int, since hash.Ha
 			}
 		}
 	}
-	return versions, hashes
+	return versions, hashes, false
 }
 
 // findCommonAncestor finds the lowest common ancestor of two version hashes

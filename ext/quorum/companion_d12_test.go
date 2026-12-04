@@ -107,7 +107,7 @@ func TestCompanionD12_VerifyOnAForkGivesAReason(t *testing.T) {
 		}
 		resp, err := f.q.Handle(context.Background(), &handler.Request{
 			Operation: "verify", Params: params,
-			Context: &handler.HandlerContext{Store: f.cs, LocationIndex: f.li},
+			Context: &handler.HandlerContext{Origin: handler.OriginPeer, Store: f.cs, LocationIndex: f.li},
 		})
 		if err != nil || resp.Status != 200 {
 			t.Fatalf("verify → %v %v; want 200", resp, err)

@@ -155,6 +155,7 @@ func TestSnapshotCapabilityDenied(t *testing.T) {
 		Operation: "snapshot",
 		Params:    entity.Entity{},
 		Context: &handler.HandlerContext{
+			Origin:           handler.OriginPeer,
 			LocalPeerID:      kp.PeerID(),
 			Store:            cs,
 			LocationIndex:    li,
@@ -317,6 +318,7 @@ func TestDiffResolvesFromIncluded(t *testing.T) {
 		Operation: "diff",
 		Params:    diffEntity,
 		Context: &handler.HandlerContext{
+			Origin:         handler.OriginPeer,
 			LocalPeerID:    pid,
 			Store:          cs,
 			LocationIndex:  li,
@@ -636,6 +638,7 @@ func TestMergeCapabilityDeniedAtomic(t *testing.T) {
 		Operation: "merge",
 		Params:    mergeEntity,
 		Context: &handler.HandlerContext{
+			Origin:           handler.OriginPeer,
 			LocalPeerID:      kp.PeerID(),
 			Store:            cs,
 			LocationIndex:    li,
@@ -815,23 +818,26 @@ func TestExtractMissingEntities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Status != 200 {
-		t.Fatalf("expected 200, got %d", resp.Status)
+	// A-67 Am. 2 §14.1 ("TREE §6.2, a withheld leaf"; -21-r G-20d-8): a
+	// binding whose value entity the peer does not hold is 502
+	// incomplete_walk, missing_hash the leaf, declared_by the bucket node
+	// that binds it — here the single-bucket root. §6.2's "included contains
+	// what is locally available" is removed; this test asserted that
+	// tolerance (a 200 without the leaf) until then. The multi-level
+	// shapes: withheld_leaf_test.go.
+	if resp.Status != 502 {
+		t.Fatalf("expected 502 incomplete_walk, got %d", resp.Status)
 	}
-
-	var env entity.Envelope
-	if err := ecf.Decode(resp.Result.Data, &env); err != nil {
+	ed, err := types.ErrorDataFromEntity(resp.Result)
+	if err != nil {
 		t.Fatal(err)
 	}
-	snap, _ := types.SnapshotDataFromEntity(env.Root)
-	bindings := mustCollectBindings(cs, snap.Root, "")
-	if len(bindings) != 1 {
-		t.Fatalf("binding should still be present, got %d", len(bindings))
+	root, err := BuildTrie(cs, []Binding{{Path: "a", Hash: storedHash}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Data entity was removed, but trie nodes are still present from BuildTrie.
-	// The data entity itself should NOT be in included (it was removed from store).
-	if _, hasData := env.Included[storedHash]; hasData {
-		t.Fatal("removed data entity should not be in included")
+	if ed.Code != "incomplete_walk" || ed.MissingHash != storedHash || ed.DeclaredBy != root {
+		t.Fatalf("got %+v; want incomplete_walk missing %s declared_by the bucket node %s", ed, storedHash, root)
 	}
 }
 
@@ -869,6 +875,7 @@ func TestExtractCapabilityDenied(t *testing.T) {
 		Operation: "extract",
 		Params:    entity.Entity{},
 		Context: &handler.HandlerContext{
+			Origin:           handler.OriginPeer,
 			LocalPeerID:      kp.PeerID(),
 			Store:            cs,
 			LocationIndex:    li,

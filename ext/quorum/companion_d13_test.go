@@ -45,7 +45,7 @@ func (f *fixture) publishOp(t *testing.T, q hash.Hash, signers []hash.Hash, thre
 		t.Fatal(err)
 	}
 	resp, err := f.q.Handle(context.Background(), &handler.Request{Operation: "publish", Params: params,
-		Context: &handler.HandlerContext{Store: f.cs, LocationIndex: f.li, Resource: namedQuorum(t, "publish", params)}})
+		Context: &handler.HandlerContext{Origin: handler.OriginPeer, Store: f.cs, LocationIndex: f.li, Resource: namedQuorum(t, "publish", params)}})
 	if err != nil {
 		t.Fatal(err)
 	}

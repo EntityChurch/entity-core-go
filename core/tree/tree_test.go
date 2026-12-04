@@ -45,6 +45,7 @@ func makeRequest(cs store.ContentStore, li store.LocationIndex, pid crypto.PeerI
 		Operation: op,
 		Params:    params,
 		Context: &handler.HandlerContext{
+			Origin:         handler.OriginPeer,
 			LocalPeerID:    pid,
 			Store:          cs,
 			LocationIndex:  li,
@@ -571,6 +572,7 @@ func TestCapabilityEnforcement(t *testing.T) {
 		Operation: "get",
 		Params:    getEntity,
 		Context: &handler.HandlerContext{
+			Origin:           handler.OriginPeer,
 			LocalPeerID:      kp.PeerID(),
 			Store:            cs,
 			LocationIndex:    li,

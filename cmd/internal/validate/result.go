@@ -109,6 +109,14 @@ type Report struct {
 	// pair is covered") is made by a reader of a GREEN report.
 	Exclusions []DeclaredExclusion `json:"declared_exclusions,omitempty"`
 
+	// CheckSetDigest is the run's second anchor (GUIDE-CONFORMANCE rule 7):
+	// SHA-256 over the checks that ran and the source asserting them
+	// (checkset.go). Set by Finalize. Empty, with CheckSetDigestError, when
+	// it could not be computed — never a digest of nothing.
+	CheckSetDigest       string `json:"check_set_digest,omitempty"`
+	CheckSetDigestError  string `json:"check_set_digest_error,omitempty"`
+	CheckSetUnattributed int    `json:"check_set_unattributed,omitempty"`
+
 	// allowedSkips holds check names the user explicitly marked as
 	// "skip this — intentional", via -allow-skip on the validate-peer
 	// CLI. A skipped check listed here is NOT counted as a failure by
@@ -339,6 +347,11 @@ func (r *Report) applyBudgetCheck() {
 // budget warning). Call once at the end of a run, before WriteText/WriteJSON.
 func (r *Report) Finalize() {
 	r.applyBudgetCheck()
+	d, u, err := computeCheckSetDigest(r.Checks, loadAssertionIndex())
+	r.CheckSetDigest, r.CheckSetUnattributed = d, u
+	if err != nil {
+		r.CheckSetDigestError = err.Error()
+	}
 }
 
 // WriteJSON writes the report as indented JSON.
@@ -478,6 +491,7 @@ func (r *Report) WriteText(w io.Writer, failuresOnly bool) {
 			r.Summary.Total, r.Summary.Passed, r.Summary.Warned, r.Summary.Failed, r.Summary.Skipped,
 			(time.Duration(r.Summary.ElapsedMs) * time.Millisecond).Truncate(time.Millisecond))
 	}
+	fmt.Fprintln(w, r.checkSetLine())
 
 	// Self-checks, said out loud. Without this line a reader comparing two
 	// peers' totals is silently comparing a number that includes ~29 results

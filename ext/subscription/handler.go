@@ -221,6 +221,9 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 	if err := hctx.KeepCapability(callerCap, retention.Effect()); err != nil {
 		return handler.NewErrorResponse(500, "storage_error", "keep subscriber capability chain: "+err.Error())
 	}
+	if err := keepChainIdentities(hctx, callerCap, retention.Effect()); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "keep subscriber capability identities: "+err.Error())
+	}
 
 	// Store subscription entity in tree.
 	subHash, err := hctx.Store.Put(subEntity)
@@ -304,6 +307,9 @@ func (e *Engine) handleRenewal(hctx *handler.HandlerContext, existingID string, 
 	}
 	if err := hctx.KeepCapability(callerCap, retention.Effect()); err != nil {
 		return handler.NewErrorResponse(500, "storage_error", "keep subscriber capability chain: "+err.Error())
+	}
+	if err := keepChainIdentities(hctx, callerCap, retention.Effect()); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "keep subscriber capability identities: "+err.Error())
 	}
 
 	// Re-store updated subscription.
@@ -400,10 +406,61 @@ func (e *Engine) HandleUnsubscribe(ctx context.Context, req *handler.Request) (*
 	return &handler.Response{Status: 200, Result: resultEntity}, nil
 }
 
+// keepChainIdentities keeps, under effect, the system/peer of every granter
+// and grantee capEnt's chain names. A loading engine re-verifies the stored
+// capability (A-67 DRAFT 3 Amendment 2 §14.1), and verification resolves each
+// link's grantee as well as its granter; KeepChain keeps a granter's identity
+// with its signature, and nothing else keeps the leaf grantee's — the
+// subscriber's, which this request carried. One that does not resolve here
+// is skipped, not refused: dispatch, not this keep, decides whether the
+// request is authorized, and a subscription kept without it fails closed at
+// load (it does not re-arm).
+func keepChainIdentities(hctx *handler.HandlerContext, capEnt entity.Entity, effect string) error {
+	resolve := func(h hash.Hash) (entity.Entity, bool) {
+		if e, ok := hctx.Included[h]; ok && e.ContentHash == h {
+			return e, true
+		}
+		return hctx.Store.Get(h)
+	}
+	chain, err := capability.CollectAuthorityChain(capEnt, resolve)
+	if err != nil {
+		return err
+	}
+	durable := store.DurableContent(hctx.Store)
+	for _, link := range chain {
+		data, err := types.CapabilityTokenDataFromEntity(link)
+		if err != nil {
+			return fmt.Errorf("link %s: %w", link.ContentHash, err)
+		}
+		ids := []hash.Hash{data.Grantee}
+		if g, single := data.Granter.SingleHash(); single {
+			ids = append(ids, g)
+		} else if mg, ok := data.Granter.Multi(); ok {
+			ids = append(ids, mg.Signers...)
+		}
+		for _, id := range ids {
+			if !durable.Has(id) {
+				ent, ok := resolve(id)
+				if !ok || ent.Type != types.TypePeer {
+					continue
+				}
+				if _, err := durable.Put(ent); err != nil {
+					return err
+				}
+			}
+			if err := store.Retain(durable, id, effect); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // decideDisclosure is the subscribe-time verdict on what the subscription's
-// notifications may carry (A-67 DRAFT 3 Amendment 1 §13.1): `hashes` when the
-// caller's capability covers tree:get over the pattern, `paths` when it covers
-// tree:list and not tree:get, and `event` otherwise. Each read is checked as
+// notifications may carry (A-67 DRAFT 3 Amendment 1 §13.1, two levels since
+// Amendment 2 §14.1 G-20d-3): `hashes` when the caller's capability covers
+// tree:get over the pattern, and `event` otherwise. There is no tree:list to
+// ask about, and a listing is a get. Each read is checked as
 // include_payload's is (§2.3: check_caller_path with the serve bound as the
 // ceiling, over the pattern as a subject, core §6.3), so a capability that
 // covers only part of the pattern takes the narrower answer. A capability that
@@ -426,14 +483,8 @@ func decideDisclosure(callerCap entity.Entity, cs store.ContentStore, serveBound
 	if err != nil {
 		return types.SubscriptionDisclosureEvent
 	}
-	may := func(op string) bool {
-		return capability.CheckCallerPathBounded(op, target, capData, serveBound, "system/tree", localPeerID, granter)
-	}
-	switch {
-	case may("get"):
+	if capability.CheckCallerPathBounded("get", target, capData, serveBound, "system/tree", localPeerID, granter) {
 		return types.SubscriptionDisclosureHashes
-	case may("list"):
-		return types.SubscriptionDisclosurePaths
 	}
 	return types.SubscriptionDisclosureEvent
 }

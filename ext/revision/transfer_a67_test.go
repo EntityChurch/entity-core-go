@@ -283,24 +283,26 @@ func TestPull_AHeldNodeIsReReceivedWhenTheRemoteHoldsIt(t *testing.T) {
 	}
 }
 
-// TestMergeEnvelope_ARootHeldForAnotherPrincipalAnswersAsNotHeld — the push
-// receiver (merge with a source_envelope) of a version whose root is held
-// here for another principal and not carried: the same answer as a version
-// whose root is not held at all, and nothing of the other principal's bound
-// (core -L Amendment 3 items 2 and 5).
-func TestMergeEnvelope_ARootHeldForAnotherPrincipalAnswersAsNotHeld(t *testing.T) {
+// TestMergeSupplied_ARootHeldForAnotherPrincipalAnswersAsNotHeld — a merge
+// of a SUPPLIED version (as a pull's merge is) whose root is held here for
+// another principal and not supplied: the same answer as a version whose
+// root is not held at all, and nothing of the other principal's bound (core
+// -L Amendment 3 items 2 and 5). It drove a REVISION merge source_envelope
+// until A-67 §14.1 ruled that merge has none.
+func TestMergeSupplied_ARootHeldForAnotherPrincipalAnswersAsNotHeld(t *testing.T) {
 	p := newRevPair(t)
 	root, _ := p.foreignRoot(t)
 	p.local.CallerCapability = dataReaderCap(t)
 	absentRoot, _ := entity.NewEntity(types.TypeTreeSnapshotNode, []byte{0x80})
 	merge := func(v entity.Entity) *handler.Response {
-		r, _ := types.RevisionFetchResultData{Head: v.ContentHash}.ToEntity()
-		envEnt, _ := entity.Envelope{Root: r, Included: map[hash.Hash]entity.Entity{v.ContentHash: v}}.ToEntity()
-		raw, err := ecf.Encode(envEnt)
+		if _, err := p.local.Store.Put(v); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := p.h.merge(context.Background(), makeRequest(t, p.local, "merge", suppliedMerge("data/", v.ContentHash)), supplied{v.ContentHash: {}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return p.do(t, p.h, p.local, "merge", types.RevisionMergeParamsData{Prefix: "data/", SourceEnvelope: raw})
+		return resp
 	}
 	held := merge(evilVersion(t, root))
 	notHeld := merge(evilVersion(t, absentRoot.ContentHash))
@@ -436,5 +438,68 @@ func TestFetchThenMerge_TheFetchedHeadIsAdmittedWithNothingCarried(t *testing.T)
 				t.Fatalf("merge of a version no reference reaches: %d, data/a bound=%v; want 404, nothing bound", resp.Status, bound)
 			}
 		})
+	}
+}
+
+// revisionOpsCap grants the given REVISION operations and tree get/put over
+// data/*.
+func revisionOpsCap(t *testing.T, ops ...string) entity.Entity {
+	t.Helper()
+	capEnt, err := types.CapabilityTokenData{Grants: []types.GrantEntry{{
+		Handlers:   types.CapabilityScope{Include: []string{"system/revision"}},
+		Operations: types.CapabilityScope{Include: ops},
+		Resources:  types.CapabilityScope{Include: []string{"data/*"}},
+	}, {
+		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+		Operations: types.CapabilityScope{Include: []string{"get", "put"}},
+		Resources:  types.CapabilityScope{Include: []string{"data/*"}},
+	}}, CreatedAt: 1002}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return capEnt
+}
+
+// TestFetchClient_IsAuthorizedAsPull — A-67 §14.1, the client-mode fetch row
+// (arch -21-r §1.2): a caller holding only `fetch`, a grant to read this
+// peer's history, is refused 403 before any outbound act. Checking `fetch`
+// let it make this peer dial a third peer and write this peer's reference.
+// Control: the same request under `pull` dials and writes the reference.
+func TestFetchClient_IsAuthorizedAsPull(t *testing.T) {
+	for _, tc := range []struct {
+		op     string
+		refuse bool
+	}{{"fetch", true}, {"pull", false}} {
+		p := newRevPair(t)
+		storeEntity(t, p.remote, "data/top", "test/document", map[string]string{"k": "t"})
+		p.commitRemote(t)
+		dialed := false
+		inner := p.local.Execute
+		p.local.Execute = func(ctx context.Context, uri, op string, params entity.Entity, o ...handler.ExecuteOption) (*handler.Response, error) {
+			dialed = true
+			return inner(ctx, uri, op, params, o...)
+		}
+		p.local.CallerCapability = revisionOpsCap(t, tc.op)
+		resp := p.fetch(t)
+		_, ref := p.remoteRef(t)
+		if tc.refuse {
+			if resp.Status != 403 || dialed || ref {
+				t.Errorf("holding only %s: status %d, dialed %v, reference %v; want 403, no dial, no reference", tc.op, resp.Status, dialed, ref)
+			}
+			continue
+		}
+		if resp.Status != 200 || !dialed || !ref {
+			t.Errorf("holding %s: status %d, dialed %v, reference %v; want 200 and the reference", tc.op, resp.Status, dialed, ref)
+		}
+	}
+}
+
+// TestFetchClient_RemoteIsAPeerID — the reference is remotes/{peer_id of the
+// responder}, never a caller-chosen string (A-67 §14.1).
+func TestFetchClient_RemoteIsAPeerID(t *testing.T) {
+	p := newRevPair(t)
+	resp := p.do(t, p.h, p.local, "fetch", types.RevisionFetchParamsData{Prefix: "data/", Remote: "origin-0"})
+	if resp.Status != 400 {
+		t.Errorf("fetch remote=origin-0: %d, want 400", resp.Status)
 	}
 }

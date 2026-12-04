@@ -44,11 +44,30 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 	if resp := hctx.CheckCallerPath("fetch", params.Prefix); resp != nil {
 		return resp, nil
 	}
+	if resp := historyRefusal(hctx, params.Prefix, "fetch"); resp != nil {
+		return resp, nil
+	}
 
 	// H-11 item 3: an apply left unfinished at this prefix completes before
 	// the prefix is served.
 	if resp := h.settlePrefix(hctx, params.Prefix); resp != nil {
 		return resp, nil
+	}
+
+	// H-12's cursor (KEPT §3f.4; arch -21-r G-20d-2): with `frontier`, the
+	// walk begins AT each listed version, inclusive, instead of the head, and
+	// still stops at `since`. Each must be a version of this prefix's history
+	// — reachable from one of its references — or the answer is the one a
+	// version not held gets: 404 version_not_found.
+	starts := params.Frontier
+	if len(starts) > 0 {
+		anchors := versionAnchors(hctx, ph)
+		for _, f := range starts {
+			if _, held := loadVersion(hctx, f); !held || !reachableFrom(hctx, anchors, f) {
+				resp, _ := handler.NewErrorResponse(404, "version_not_found", "version not found")
+				return resp, nil
+			}
+		}
 	}
 
 	head, ok := hctx.LocationIndex.Get(headPath(ph))
@@ -65,18 +84,18 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 		limit = int(*params.Depth)
 	}
 
-	_, versionHashes := walkHistory(hctx.Store, head, limit, params.Since)
+	if len(starts) == 0 {
+		starts = []hash.Hash{head}
+	}
+	_, versionHashes, hasMore := walkHistoryFrom(hctx.Store, starts, limit, params.Since)
 
 	included := make(map[hash.Hash]entity.Entity)
 	// The root trie node of each version is included under the predicate
-	// fetch-entities serves it by (core -L Amendment 3 item 6; pathReader):
-	// a root whose every leaf is bound under a path the principal may not
-	// `get` is omitted, and the follower asks for it like any other node and
-	// is answered `missing`. A node cannot be filtered — the follower checks
-	// it against the version's root hash — and omitting a mixed root here
-	// while fetch-entities serves it on request would protect nothing and
-	// cost a round. A principal whose `get` covers the whole prefix gets
-	// every root, as before.
+	// fetch-entities serves it by (pathReader): a root with ANY binding
+	// beneath it bound at a path the principal may not `get` is omitted
+	// (A-67 §14.1, the mixed-node row; arch -21-r G-20d-4), and the follower
+	// that asks for it is answered `missing`. A principal whose `get` covers
+	// the whole prefix gets every root, as before.
 	rd := newPathReader(hctx, params.Prefix)
 	for _, vh := range versionHashes {
 		ent, ok := hctx.Store.Get(vh)
@@ -98,11 +117,9 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 		}
 	}
 
-	hasMore := false
-	if limit > 0 && len(versionHashes) >= limit {
-		hasMore = true
-	}
-
+	// has_more is §3f.4's: a version reachable from the walk's start, and
+	// not at `since`, was not returned (walkHistoryFrom). It was "the page is
+	// full", which answered true for a history of exactly `depth` versions.
 	result := types.RevisionFetchResultData{
 		Head:     head,
 		Versions: versionHashes,
@@ -154,23 +171,26 @@ func (h *Handler) handleFetchEntities(ctx context.Context, req *handler.Request)
 	// The snapshot is admitted first (A-67 §12.3, the fetch-entities row): the
 	// root of a version reachable from a reference of this prefix's history,
 	// which the principal may read. An inadmissible snapshot answers exactly
-	// as a snapshot not held — every requested hash missing. Only then is
-	// membership checked against its trie.
+	// as a snapshot not held: 404 snapshot_not_found (A-67 DRAFT 3 Amendment 2
+	// §14.1, "one answer for not held, per object"; arch -21-r §5 — it was 200
+	// with every requested hash missing). `missing` is per hash, inside an
+	// admitted snapshot only.
 	//
-	// Then readability per path (core -L Amendment 3 item 6; pathReader): a
-	// leaf is served only if the principal may `get` a path it is bound at in
-	// this trie, and a node only if something below it is readable. An
+	// Then readability (pathReader): a leaf is served only if the principal
+	// may `get` a path it is bound at in this trie, and a node only if the
+	// principal may read every binding beneath it (§14.1's mixed-node row). An
 	// unservable hash is answered exactly as a hash not in the trie —
 	// `missing`, never a distinct refusal.
-	validHashes := map[hash.Hash]bool{}
-	if rootAdmitted(hctx, params.Prefix, PrefixHash(params.Prefix), params.Snapshot) {
-		validHashes = collectTrieHashes(hctx, params.Snapshot)
-		if rd := newPathReader(hctx, params.Prefix); !rd.all {
-			rd.walk(params.Snapshot)
-			for h := range validHashes {
-				if !rd.serves(h) {
-					delete(validHashes, h)
-				}
+	if !rootAdmitted(hctx, params.Prefix, PrefixHash(params.Prefix), params.Snapshot) {
+		resp, _ := handler.NewErrorResponse(404, "snapshot_not_found", "snapshot not found")
+		return resp, nil
+	}
+	validHashes := collectTrieHashes(hctx, params.Snapshot)
+	if rd := newPathReader(hctx, params.Prefix); !rd.all {
+		rd.walk(params.Snapshot)
+		for h := range validHashes {
+			if !rd.serves(h) {
+				delete(validHashes, h)
 			}
 		}
 	}

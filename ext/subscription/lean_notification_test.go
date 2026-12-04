@@ -124,8 +124,10 @@ func TestLeanNotification_FieldsFollowTheSubscribersRead(t *testing.T) {
 		wantHash  bool
 		wantLevel string
 	}{
-		// §13.3: "A subscriber with list and not get: a uri and no hash."
-		{"list and not get", []string{"local/data/*"}, []string{"list"}, true, false, types.SubscriptionDisclosurePaths},
+		// §14.3 withdrew §13.3's "with list and not get: a uri and no hash"
+		// (G-20d-3): no tree operation is `list`, so a grant naming one reads
+		// nothing, and its holder receives event only.
+		{"list and not get", []string{"local/data/*"}, []string{"list"}, false, false, types.SubscriptionDisclosureEvent},
 		// §13.3: "With neither: event only." The former hole test's case.
 		{"neither", []string{"local/data/*"}, nil, false, false, types.SubscriptionDisclosureEvent},
 		{"get", []string{"local/data/*"}, []string{"get"}, true, true, types.SubscriptionDisclosureHashes},
@@ -167,8 +169,9 @@ func TestLeanNotification_FieldsFollowTheSubscribersRead(t *testing.T) {
 }
 
 // Partial coverage takes the narrower answer: get over one subtree of the
-// pattern, list over all of it, is `paths`; get over a subtree alone is
-// `event`, and a change inside the readable subtree still carries no hash.
+// pattern is `event`, with or without a `list` over all of it (G-20d-3: there
+// is no paths level for it to reach), and a change inside the readable
+// subtree still carries no hash and no uri.
 func TestLeanNotification_PartialCoverageIsTheNarrowerAnswer(t *testing.T) {
 	t.Run("get on part, list on all", func(t *testing.T) {
 		r := newLeanRig(t)
@@ -192,8 +195,8 @@ func TestLeanNotification_PartialCoverageIsTheNarrowerAnswer(t *testing.T) {
 		}
 		r.change("local/data/open/doc")
 		ns := r.notifications(t)
-		if len(ns) != 1 || ns[0].URI == "" || !ns[0].Hash.IsZero() || !ns[0].PreviousHash.IsZero() {
-			t.Fatalf("want one notification with a uri and no hash, got %+v", ns)
+		if len(ns) != 1 || ns[0].URI != "" || !ns[0].Hash.IsZero() || !ns[0].PreviousHash.IsZero() {
+			t.Fatalf("want one event-only notification, got %+v", ns)
 		}
 	})
 	t.Run("get on part only", func(t *testing.T) {
@@ -230,5 +233,16 @@ func TestLeanNotification_IncludePayloadStillRequiresGet(t *testing.T) {
 	listOnly := MintSubscriberCap(t, r.engine.store, r.engine.locationIndex, r.identity.ContentHash, []string{"local/data/*"}, "list")
 	if st := r.subscribe(t, "local/data/*", listOnly, true); st != 403 {
 		t.Fatalf("include_payload under list alone: %d, want 403", st)
+	}
+}
+
+// The serve bound is get only, as SUBSCRIPTION declares it (A-67 §14.1,
+// G-20d-3): a `list` entry in it named an operation the tree handler does not
+// have.
+func TestLeanNotification_ServeBoundIsGetOnly(t *testing.T) {
+	for _, g := range NewHandler(nil).Manifest().MaxScope {
+		if ops := g.Operations.Include; len(ops) != 1 || ops[0] != "get" || len(g.Operations.Exclude) != 0 {
+			t.Errorf("max_scope grant on %v names operations %v (exclude %v), want get alone", g.Handlers.Include, ops, g.Operations.Exclude)
+		}
 	}
 }

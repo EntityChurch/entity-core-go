@@ -74,10 +74,11 @@ func InboxDeliveryDataFromEntity(e entity.Entity) (InboxDeliveryData, error) {
 type SubscriptionNotificationData struct {
 	SubscriptionID string `cbor:"subscription_id"`
 	Event          string `cbor:"event"`
-	// URI, Hash and PreviousHash are each carried only to a subscriber whose
-	// capability would reveal them (A-67 DRAFT 3 Amendment 1 §13.1,
-	// SUBSCRIPTION §2.3/§4.2): the hashes with `get`, the uri with `list` or
-	// `get`. A notification to an `event` subscriber carries none of the three.
+	// URI, Hash and PreviousHash are carried only to a subscriber whose
+	// capability covers `get` over the pattern (A-67 DRAFT 3 Amendment 2
+	// §14.1, G-20d-3; SUBSCRIPTION §2.3/§4.2), so all three are optional. A
+	// notification to an `event` subscriber carries none of them: no
+	// operation reveals a path without its hash.
 	URI          string    `cbor:"uri,omitempty"`
 	Hash         hash.Hash `cbor:"hash,omitzero"`
 	PreviousHash hash.Hash `cbor:"previous_hash,omitzero"`
@@ -119,8 +120,8 @@ type SubscriptionData struct {
 	IncludePayload bool `cbor:"include_payload,omitempty"`
 	// Disclosure is the verdict subscribe reached over the pattern (A-67
 	// DRAFT 3 Amendment 1 §13.1): what each notification may carry. One of
-	// SubscriptionDisclosure{Hashes,Paths,Event}; any other value, or none,
-	// is never armed.
+	// SubscriptionDisclosure{Hashes,Event}; any other value, or none, is
+	// never armed — `paths` included, the level G-20d-3 removed.
 	Disclosure string `cbor:"disclosure,omitempty"`
 	// SubscriberCapability is the content hash of the capability the
 	// subscriber carried into subscribe, whose entity subscribe stores (A-67
@@ -134,24 +135,22 @@ type SubscriptionData struct {
 // The disclosure levels a subscription's notifications are built at, decided
 // at subscribe over the pattern as include_payload's read is (A-67 DRAFT 3
 // Amendment 1 §13.1). Partial coverage of the pattern takes the narrower one.
+// There are two (Amendment 2 §14.1, G-20d-3): the middle `paths` level named a
+// `list` operation the tree handler does not have — a listing is a `get` whose
+// entries carry their hash (core §3.9) — so no capability could reach it.
 const (
 	// SubscriptionDisclosureHashes: the subscriber may `get` the pattern; a
 	// notification carries uri, hash and previous_hash.
 	SubscriptionDisclosureHashes = "hashes"
-	// SubscriptionDisclosurePaths: the subscriber may `list` the pattern and
-	// not `get` it; a notification carries the uri and no hash. A path under
-	// a content namespace or a signature slot ends in a hash, so a path is a
-	// read wherever a hash is.
-	SubscriptionDisclosurePaths = "paths"
-	// SubscriptionDisclosureEvent: neither; a notification carries
+	// SubscriptionDisclosureEvent: it may not; a notification carries
 	// subscription_id and event only.
 	SubscriptionDisclosureEvent = "event"
 )
 
-// ValidSubscriptionDisclosure reports whether d is one of the three levels.
+// ValidSubscriptionDisclosure reports whether d is one of the two levels.
 func ValidSubscriptionDisclosure(d string) bool {
 	switch d {
-	case SubscriptionDisclosureHashes, SubscriptionDisclosurePaths, SubscriptionDisclosureEvent:
+	case SubscriptionDisclosureHashes, SubscriptionDisclosureEvent:
 		return true
 	}
 	return false

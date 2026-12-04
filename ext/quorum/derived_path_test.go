@@ -68,7 +68,7 @@ func (s *derivedPathSeat) call(t *testing.T, op string, params entity.Entity, re
 	}
 	bound := capability.ServeBound(s.q.Manifest().MaxScope, types.CapabilityTokenData{})
 	resp, err := s.q.Handle(context.Background(), &handler.Request{Operation: op, Params: params,
-		Context: &handler.HandlerContext{Store: s.cs, LocationIndex: s.li, LocalPeerID: s.kp.PeerID(),
+		Context: &handler.HandlerContext{Origin: handler.OriginPeer, Store: s.cs, LocationIndex: s.li, LocalPeerID: s.kp.PeerID(),
 			Resource:   namedQuorum(t, op, params),
 			AuthorHash: s.callerID.ContentHash, CallerCapability: callerCap,
 			HandlerPattern: handlerPattern, ServeBound: bound.Grants}})

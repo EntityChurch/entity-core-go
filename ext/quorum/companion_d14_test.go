@@ -206,7 +206,7 @@ func (f *fixture) quorumOp(t *testing.T, op string, params entity.Entity, target
 		res = &types.ResourceTarget{Targets: targets}
 	}
 	resp, err := f.q.Handle(context.Background(), &handler.Request{Operation: op, Params: params,
-		Context: &handler.HandlerContext{Store: f.cs, LocationIndex: f.li, LocalPeerID: d14Peer, Resource: res}})
+		Context: &handler.HandlerContext{Origin: handler.OriginPeer, Store: f.cs, LocationIndex: f.li, LocalPeerID: d14Peer, Resource: res}})
 	if err != nil {
 		t.Fatal(err)
 	}

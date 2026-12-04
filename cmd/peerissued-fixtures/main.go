@@ -926,6 +926,7 @@ func newHctx() *handler.HandlerContext {
 	pid := kp.PeerID()
 	li := store.NewNamespacedIndex(store.NewMemoryLocationIndex(), string(pid))
 	return &handler.HandlerContext{
+		Origin:        handler.OriginPeer, // a local fixture build, the peer's own act
 		Store:         cs,
 		LocationIndex: li,
 		LocalPeerID:   pid,

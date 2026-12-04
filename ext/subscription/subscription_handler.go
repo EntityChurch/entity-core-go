@@ -42,12 +42,13 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 		}},
 		// The serve bound: include_payload reads the subscribed entity for a
 		// caller, checked as tree:get, and a notification's hashes and uri
-		// are disclosed under tree:get and tree:list (handler.go
-		// decideDisclosure). A bound confers nothing; it is intersected with
-		// the subscriber's token (rev 14 §5).
+		// are disclosed under tree:get (handler.go decideDisclosure). get
+		// only, as SUBSCRIPTION declares it: the tree handler has no `list`
+		// (A-67 §14.1, G-20d-3). A bound confers nothing; it is intersected
+		// with the subscriber's token (rev 14 §5).
 		MaxScope: []types.GrantEntry{{
 			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
-			Operations: types.CapabilityScope{Include: []string{"get", "list"}},
+			Operations: types.CapabilityScope{Include: []string{"get"}},
 			Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
 		}},
 	}

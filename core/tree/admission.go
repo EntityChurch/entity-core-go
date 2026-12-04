@@ -24,10 +24,11 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// capScoped reports whether the request carries a caller capability, and so
-// whether a hash it names must be admitted before it is used.
+// capScoped reports whether the request is at a principal's request, and so
+// whether a hash it names must be admitted before it is used. Only the peer's
+// own act is unscoped (core -C Amendment 1), never a merely absent capability.
 func capScoped(hctx *handler.HandlerContext) bool {
-	return !hctx.CallerCapability.ContentHash.IsZero()
+	return !hctx.PeerOwnAct()
 }
 
 // historyMaxDepth bounds a walk of a prefix's version DAG.

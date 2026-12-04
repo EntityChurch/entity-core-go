@@ -1,6 +1,8 @@
 package types
 
 import (
+	"fmt"
+
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -16,6 +18,10 @@ const (
 	TypeRevisionMergeConfig = "system/revision/merge-config"
 	TypeRevisionConfig      = "system/revision/config"
 	TypeRevisionStatus      = "system/revision/status"
+	// TypeRevisionApplying is the peer-local record an unfinished
+	// transcription leaves at system/revision/{H}/applying (H-11 item 3).
+	// The spec names what it carries and no type; this name is go's.
+	TypeRevisionApplying = "system/revision/applying"
 
 	// Param types (18).
 	TypeRevisionCommitParams        = "system/revision/commit-params"
@@ -103,6 +109,44 @@ type RevisionConflictData struct {
 	// CallerSide is which ordered side (ConflictSideLocal or
 	// ConflictSideRemote) is the head of the peer that ran the merge.
 	CallerSide string `cbor:"caller_side"`
+}
+
+// RevisionApplyingData is the record a transcription writes at
+// system/revision/{H}/applying before its first binding and removes after
+// head advances (EXTENSION-REVISION 3.17 H-11 item 3, PROPOSAL-A-KEPT-
+// VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX
+// §3f.3 [MUST]): the absolute prefix, the version being applied, and from,
+// the head it replaces (absent when the prefix had none). {H} is a hash, so
+// the prefix cannot be recovered from the record's path. Peer-local: never
+// in a version, never on the wire.
+type RevisionApplyingData struct {
+	Prefix  string    `cbor:"prefix"`
+	Version hash.Hash `cbor:"version"`
+	From    hash.Hash `cbor:"from,omitzero"`
+}
+
+func (d RevisionApplyingData) ToEntity() (entity.Entity, error) {
+	raw, err := ecf.Encode(d)
+	if err != nil {
+		return entity.Entity{}, err
+	}
+	return entity.NewEntity(TypeRevisionApplying, cbor.RawMessage(raw))
+}
+
+// RevisionApplyingDataFromEntity decodes an applying record, refusing any
+// other type and a record that names no prefix or no version.
+func RevisionApplyingDataFromEntity(e entity.Entity) (RevisionApplyingData, error) {
+	if e.Type != TypeRevisionApplying {
+		return RevisionApplyingData{}, fmt.Errorf("not a %s: %q", TypeRevisionApplying, e.Type)
+	}
+	var d RevisionApplyingData
+	if err := ecf.Decode(e.Data, &d); err != nil {
+		return RevisionApplyingData{}, err
+	}
+	if d.Prefix == "" || d.Version.IsZero() {
+		return RevisionApplyingData{}, fmt.Errorf("%s names no prefix or no version", TypeRevisionApplying)
+	}
+	return d, nil
 }
 
 // The two values of RevisionConflictData.CallerSide.
@@ -423,18 +467,17 @@ func RevisionStatusParamsDataFromEntity(e entity.Entity) (RevisionStatusParamsDa
 
 // RevisionMergeParamsData is the data payload for system/revision/merge-params.
 //
-// Either RemoteVersion or SourceEnvelope must be set. SourceEnvelope
-// is the chain-composition path: it carries an encoded entity wrapping
-// a system/envelope (typically the result of system/revision:fetch),
-// and the merge handler ingests envelope.Included into the local
-// content store before walking the version DAG. Parity with
-// tree/merge's source_envelope (core/tree/operations.go:213-244).
+// RemoteVersion is required. There is no source_envelope: §4.4.4
+// merge-params declares none, and PROPOSAL-A-BINDING-ADMITS-ONLY-WHAT-ITS-
+// CALLER-SUPPLIED-OR-COULD-ALREADY-READ §14.1 rules that a REVISION merge that
+// takes bytes needs its own proposal. A merge chained after a client-mode
+// fetch needs none: the reference the fetch wrote reaches the version.
+// (TREE merge's source_envelope is a different params type.)
 type RevisionMergeParamsData struct {
-	Prefix         string          `cbor:"prefix"`
-	RemoteVersion  hash.Hash       `cbor:"remote_version,omitzero"`
-	SourceEnvelope cbor.RawMessage `cbor:"source_envelope,omitempty"`
-	Strategy       string          `cbor:"strategy,omitempty"`
-	DryRun         *bool           `cbor:"dry_run,omitempty"`
+	Prefix        string    `cbor:"prefix"`
+	RemoteVersion hash.Hash `cbor:"remote_version,omitzero"`
+	Strategy      string    `cbor:"strategy,omitempty"`
+	DryRun        *bool     `cbor:"dry_run,omitempty"`
 	// DeletionResolution is the per-call delete-against-edit half of §2.3's
 	// rule (H-7, PROPOSAL-A-KEPT-VERSION-… §3c.3 item 2). Like Strategy, it
 	// outranks every step of §5.1's cascade for this merge only.
@@ -492,6 +535,13 @@ type RevisionFetchParamsData struct {
 	Remote       string    `cbor:"remote,omitempty"`
 	Since        hash.Hash `cbor:"since,omitzero"`
 	Depth        *uint64   `cbor:"depth,omitempty"`
+	// Frontier is H-12's cursor (PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX
+	// §3f.4; arch -21-r G-20d-2): a set of versions, inclusive. The walk
+	// begins AT each listed version instead of the head, and still stops at
+	// `since`. Each must be a version of the prefix's history, or the answer
+	// is 404 version_not_found. Not `start_at`: log's start_at means
+	// something else.
+	Frontier []hash.Hash `cbor:"frontier,omitempty"`
 }
 
 func (d RevisionFetchParamsData) ToEntity() (entity.Entity, error) {

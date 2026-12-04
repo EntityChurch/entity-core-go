@@ -21,25 +21,6 @@ var admitWalkLimit = 1 << 16
 // request chose (A-67 §1 TREE row, core -L §3 "supplied").
 type supplied map[hash.Hash]struct{}
 
-// suppliedFrom records every entity of an envelope's `included` (and its root)
-// by its content hash, recomputed (entity.Validate). An entity whose carried
-// hash does not recompute is not supplied.
-func suppliedFrom(env entity.Envelope) supplied {
-	s := make(supplied, len(env.Included)+1)
-	add := func(e entity.Entity) {
-		if e.Validate() == nil {
-			s[e.ContentHash] = struct{}{}
-		}
-	}
-	for _, e := range env.Included {
-		add(e)
-	}
-	if env.Root.Type != "" {
-		add(env.Root)
-	}
-	return s
-}
-
 // admitVersion is core -L (Amendment 2) at EXTENSION-REVISION, A-67 DRAFT 3
 // §1/§2/§3's version rows: a version hash the caller NAMES is admitted only if
 //
@@ -78,10 +59,30 @@ func historyReadable(hctx *handler.HandlerContext, prefix string) bool {
 	return principalMayGet(hctx, prefix)
 }
 
+// historyRefusal is core -L Amendment 5 item 2 at an operation that reads a
+// prefix's history from its head (fetch, fetch-diff, log): a history is
+// readable only to a principal whose `get` of the prefix itself passes
+// check_caller_path. A version is metadata about the whole prefix, so `get`
+// under a subtree does not read it. The refusal is check_caller_path's own,
+// 403, decided by the principal's capability alone and never by what the
+// store holds. Before it, fetch-diff without a base answered such a caller
+// 200 with every leaf withheld — a follower converged to nothing and
+// reported a healthy mirror (workbench-go -21-b §3).
+func historyRefusal(hctx *handler.HandlerContext, prefix, op string) *handler.Response {
+	if historyReadable(hctx, prefix) {
+		return nil
+	}
+	resp, _ := handler.NewErrorResponse(403, "capability_denied",
+		op+": reading the history of "+prefix+" needs system/tree get on the prefix itself (core -L Amendment 5 item 2)")
+	return resp
+}
+
 // principalMayGet is the principal's `system/tree` `get` on path.
 func principalMayGet(hctx *handler.HandlerContext, path string) bool {
 	if hctx.CallerCapability.ContentHash.IsZero() {
-		return true
+		// The peer's own act reads everything; a dispatch with no principal
+		// that is not one reads nothing (core -C Amendment 1).
+		return hctx.PeerOwnAct()
 	}
 	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
 	if err != nil {
@@ -98,7 +99,8 @@ func principalMayGet(hctx *handler.HandlerContext, path string) bool {
 // branches/*, tags/* and remotes/* (core -L Amendment 2 item 2, as Amendment
 // 3 item 1 re-grounds it). A remote-tracking reference counts because the
 // operations that write one admitted its trie first: client-mode fetch and
-// pull write it only after the whole trie was received (transfer), and push
+// pull write it only after the trie of every version it reaches was admitted
+// (transfer; core -L Amendment 5 item 1), and push
 // writes the local head. A direct `put` there is the administrative road
 // (core -L Amendment 3 item 3): a grant of `put` over system/revision/{H}/
 // administers that history, and carries what the handler can reach from it.
@@ -153,7 +155,7 @@ func (rs readableSet) admits(h hash.Hash, leaf bool) bool {
 
 // localReadable builds the readableSet of prefix (absolute; ph its hash).
 func localReadable(hctx *handler.HandlerContext, prefix, ph string) readableSet {
-	if hctx.CallerCapability.ContentHash.IsZero() {
+	if hctx.PeerOwnAct() {
 		return readableSet{all: true}
 	}
 	rs := readableSet{nodes: map[hash.Hash]bool{}, leaves: map[hash.Hash]bool{}}
@@ -348,17 +350,22 @@ func admitResolved(hctx *handler.HandlerContext, originalPath, conflictPath stri
 // trie this peer serves to the principal. A leaf is readable exactly when the
 // principal may `get` a path it is bound at in that trie ({prefix}{key}),
 // now; a capability for REVISION's own operations decides only whether the
-// operation was dispatched. A trie node is servable unless every leaf below
-// it is unreadable — a node whose whole subtree is bound under paths the
-// principal may not `get` is not served. A node that mixes readable and
-// unreadable bindings IS served: a HAMT node cannot be filtered (a filtered
-// node has a different hash, and the follower verifies what it receives by
-// hash against the version's root), and withholding it would withhold the
-// readable bindings it carries. What such a node exposes is the unreadable
-// tuples' keys and value hashes, never their entities.
+// operation was dispatched.
 //
-// all is true when there is no principal (an in-process call): everything
-// held is served, as before.
+// A trie node is served only to a principal who may read EVERY binding
+// beneath it; otherwise it answers as not held (A-67 DRAFT 3 Amendment 2
+// §14.1, the "REVISION §9.3; fetch-entities: a mixed node" row; arch -21-r
+// G-20d-4). A hash is a read, so a node naming an unreadable binding — its
+// key and value hash — discloses it. A HAMT node cannot be filtered (a
+// filtered node has a different hash), so a mixed node is withheld whole, and
+// a partial reader cannot follow a whole history by transfer: its road is the
+// history of a view whose every binding it may read (EXTENSION-TREE §8).
+// Readable-per-path (-L Amendment 3 item 6) still holds for the operations
+// that answer per path at the holder (log, diff, fetch-diff), not for raw
+// node transfer.
+//
+// all is true when the dispatch is the peer's own act: everything held is
+// served.
 type pathReader struct {
 	hctx   *handler.HandlerContext
 	prefix string
@@ -376,7 +383,7 @@ func newPathReader(hctx *handler.HandlerContext, prefix string) *pathReader {
 	return &pathReader{
 		hctx:   hctx,
 		prefix: prefix,
-		all:    hctx.CallerCapability.ContentHash.IsZero(),
+		all:    hctx.PeerOwnAct(),
 		mayGet: map[string]bool{},
 		stats:  map[hash.Hash]nodeStat{},
 		leaves: map[hash.Hash]bool{},
@@ -429,8 +436,9 @@ func (r *pathReader) servableNode(h hash.Hash) bool {
 	if r.all {
 		return true
 	}
-	s := r.walk(h)
-	return s.readable || !s.unreadable
+	// A-67 §14.1 (G-20d-4): any unreadable binding beneath h withholds h.
+	// (It was `readable || !unreadable` — a mixed node was served.)
+	return !r.walk(h).unreadable
 }
 
 // serves reports whether h — a node or leaf of a trie this reader has

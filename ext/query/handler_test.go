@@ -99,6 +99,7 @@ func (env *testEnv) find(t *testing.T, expr types.QueryExpressionData) types.Que
 		Operation: "find",
 		Params:    paramEnt,
 		Context: &handler.HandlerContext{
+			Origin:        handler.OriginPeer,
 			Store:         env.cs,
 			LocationIndex: env.nsLI,
 			LocalPeerID:   env.peerID,
@@ -132,6 +133,7 @@ func (env *testEnv) count(t *testing.T, expr types.QueryExpressionData) uint64 {
 		Operation: "count",
 		Params:    paramEnt,
 		Context: &handler.HandlerContext{
+			Origin:        handler.OriginPeer,
 			Store:         env.cs,
 			LocationIndex: env.nsLI,
 			LocalPeerID:   env.peerID,
@@ -164,6 +166,7 @@ func (env *testEnv) findError(t *testing.T, expr types.QueryExpressionData) (uin
 		Operation: "find",
 		Params:    paramEnt,
 		Context: &handler.HandlerContext{
+			Origin:        handler.OriginPeer,
 			Store:         env.cs,
 			LocationIndex: env.nsLI,
 			LocalPeerID:   env.peerID,
@@ -362,6 +365,7 @@ func TestFindIncludeEntities(t *testing.T) {
 		Operation: "find",
 		Params:    paramEnt,
 		Context: &handler.HandlerContext{
+			Origin:        handler.OriginPeer,
 			Store:         env.cs,
 			LocationIndex: env.nsLI,
 			LocalPeerID:   env.peerID,
@@ -500,6 +504,7 @@ func (env *testEnv) findWithGrant(t *testing.T, expr types.QueryExpressionData, 
 		Operation: "find",
 		Params:    paramEnt,
 		Context: &handler.HandlerContext{
+			Origin:        handler.OriginPeer,
 			Store:         env.cs,
 			LocationIndex: env.rawLI,
 			MatchingGrant: grant,

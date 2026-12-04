@@ -170,11 +170,11 @@ func TestDeletionRoundtrip_MergeAppliesMarkerAsUnbind(t *testing.T) {
 	}
 
 	// Step 3: merge V_delete into local.
-	// The other peer's version arrives as a fetch delivers it — supplied in
-	// the merge's source_envelope. Held in the shared store alone, it is in no
+	// The other peer's version arrives as a pull's merge receives it —
+	// supplied in the same operation. Held in the shared store alone, it is in no
 	// local history and is not admitted (A-67 §1).
-	mergeReq := makeRequest(t, hctx, "merge", carriedMerge(t, hctx.Store, "data/", vDeleteHash))
-	mergeResp, err := h.Handle(context.Background(), mergeReq)
+	mergeReq := makeRequest(t, hctx, "merge", suppliedMerge("data/", vDeleteHash))
+	mergeResp, err := h.merge(context.Background(), mergeReq, supplied{vDeleteHash: {}})
 	if err != nil {
 		t.Fatalf("merge: %v", err)
 	}
@@ -260,11 +260,11 @@ func TestDeletionRoundtrip_NoPhantomMarkersUnderConcurrentPut(t *testing.T) {
 		}
 	}()
 
-	// The other peer's version arrives as a fetch delivers it — supplied in
-	// the merge's source_envelope. Held in the shared store alone, it is in no
+	// The other peer's version arrives as a pull's merge receives it —
+	// supplied in the same operation. Held in the shared store alone, it is in no
 	// local history and is not admitted (A-67 §1).
-	mergeReq := makeRequest(t, mergeHctx, "merge", carriedMerge(t, mergeHctx.Store, "data/", remoteHash))
-	mergeResp, err := mergeH.Handle(context.Background(), mergeReq)
+	mergeReq := makeRequest(t, mergeHctx, "merge", suppliedMerge("data/", remoteHash))
+	mergeResp, err := mergeH.merge(context.Background(), mergeReq, supplied{remoteHash: {}})
 	if err != nil {
 		t.Fatalf("merge: %v", err)
 	}
@@ -311,6 +311,7 @@ func TestDeletionRoundtrip_NoPhantomMarkersUnderConcurrentPut(t *testing.T) {
 // the same sync-hook pipeline AV is wired into.
 func newTestContextWithFixture(f *autoVersionFixture) *handler.HandlerContext {
 	return &handler.HandlerContext{
+		Origin:         handler.OriginPeer,
 		Store:          f.cs,
 		LocationIndex:  f.li,
 		LocalPeerID:    crypto.PeerID(f.nsID),

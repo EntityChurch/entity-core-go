@@ -46,7 +46,7 @@ func TestGA5_DeliverTokenExpiresWithinTheDispatchWindow(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			exec := d.makeLocalExecute(context.Background(), &handler.HandlerContext{LocalPeerID: d.LocalPeerID})
+			exec := d.makeLocalExecute(context.Background(), &handler.HandlerContext{Origin: handler.OriginPeer, LocalPeerID: d.LocalPeerID})
 			resp, err := exec(context.Background(), "entity://"+string(remoteKP.PeerID())+"/system/tree", "get", entity.Entity{},
 				handler.WithCapability(dispatchCap),
 				handler.WithDeliverTo(&types.DeliverySpec{
@@ -102,7 +102,7 @@ func TestGA5_NoDeliverTokenOutOfAClosedWindow(t *testing.T) {
 		CreatedAt: ended - 60_000,
 		ExpiresAt: &ended,
 	}.ToEntity()
-	exec := d.makeLocalExecute(context.Background(), &handler.HandlerContext{LocalPeerID: d.LocalPeerID})
+	exec := d.makeLocalExecute(context.Background(), &handler.HandlerContext{Origin: handler.OriginPeer, LocalPeerID: d.LocalPeerID})
 	resp, err := exec(context.Background(), "entity://"+string(remoteKP.PeerID())+"/system/tree", "get", entity.Entity{},
 		handler.WithCapability(dispatchCap),
 		handler.WithDeliverTo(&types.DeliverySpec{

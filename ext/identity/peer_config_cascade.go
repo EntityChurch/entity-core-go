@@ -64,7 +64,7 @@ func (h *Handler) cascadePeerConfigLink() {
 	if cs == nil || li == nil {
 		return
 	}
-	hctx := &handler.HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: peerID, HandlerPattern: handlerPattern}
+	hctx := &handler.HandlerContext{Origin: handler.OriginPeer, Store: cs, LocationIndex: li, LocalPeerID: peerID, HandlerPattern: handlerPattern}
 	for {
 		h.cascadeAgain.Store(false)
 		if failed := cascadeLinks(hctx); failed > 0 {

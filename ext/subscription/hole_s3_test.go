@@ -25,12 +25,13 @@ import (
 // engine over the same store (a restart) must register the first and not the
 // second.
 func TestHoleS3_LoadRegistersOnlyWhatIsBoundAtTheSubscriptionLocation(t *testing.T) {
-	_, cs, li, identity := setupEngine(t)
+	cs, li, kp, identity := setupSigningEngine(t)
 	tok := storeDeliveryToken(t, cs, identity)
 	// The subscriber's own live capability, held with its granter's identity
-	// as subscribe would have kept them.
-	cs.Put(identity)
-	subCap := MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"/*/*"}, "get").ContentHash
+	// and signature as subscribe would have kept them.
+	subCapEnt := MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"/*/*"}, "get")
+	signHeld(t, cs, li, kp, identity, subCapEnt)
+	subCap := subCapEnt.ContentHash
 	mk := func(id, path string) {
 		t.Helper()
 		ent, err := types.SubscriptionData{
@@ -62,7 +63,7 @@ func TestHoleS3_LoadRegistersOnlyWhatIsBoundAtTheSubscriptionLocation(t *testing
 	mk("sub-planted", "data/planted")
 
 	restarted := NewEngine(cs, li, nil)
-	restarted.Load("local")
+	restarted.Load(kp.PeerID())
 
 	restarted.mu.RLock()
 	_, legit := restarted.subscriptions["sub-legit"]

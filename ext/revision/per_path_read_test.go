@@ -94,8 +94,10 @@ func (h *privateHistory) remoteDo(t *testing.T, cap entity.Entity, op string, pa
 
 // TestFetchEntities_ServesOnlyWhatThePrincipalMayGetPerPath — a leaf bound
 // under a path the principal may not `get` is answered `missing`, exactly as
-// a hash not in the trie; so is a node whose whole subtree is bound there.
-// The full-prefix principal is served everything.
+// a hash not in the trie; so is any node with a binding beneath it bound
+// there — a mixed node included (A-67 §14.1, the mixed-node row; arch -21-r
+// G-20d-4). Readable leaves are still served. The full-prefix principal is
+// served everything.
 func TestFetchEntities_ServesOnlyWhatThePrincipalMayGetPerPath(t *testing.T) {
 	h := newPrivateHistory(t)
 	all := collectTrieHashes(h.p.remote, h.root1)
@@ -135,10 +137,16 @@ func TestFetchEntities_ServesOnlyWhatThePrincipalMayGetPerPath(t *testing.T) {
 			t.Error("an unservable leaf was not reported as missing")
 		}
 	}
-	for _, x := range []hash.Hash{h.pub, h.pub2, h.root1} {
+	for _, x := range []hash.Hash{h.pub, h.pub2} {
 		if _, ok := inc[x]; !ok {
-			t.Error("fetch-entities withheld a readable leaf or a node with readable bindings")
+			t.Error("fetch-entities withheld a readable leaf")
 		}
+	}
+	// v1's root binds data/pub/a and data/top beside data/private/: a mixed
+	// node. A hash is a read, so it names the private bindings' keys and
+	// value hashes; it answers as not held.
+	if _, ok := inc[h.root1]; ok || in(res.Found, h.root1) || !in(res.Missing, h.root1) {
+		t.Error("fetch-entities served a mixed node (a readable and an unreadable binding beneath it)")
 	}
 
 	// A trie wholly under data/private/: its root is not served, and is
@@ -158,8 +166,9 @@ func TestFetchEntities_ServesOnlyWhatThePrincipalMayGetPerPath(t *testing.T) {
 
 // TestFetch_OmitsARootWhoseWholeTrieIsUnreadable — the responder fetch
 // includes each version's root node under fetch-entities' predicate: v0's
-// root binds only under data/private/ and is omitted; v1's is included. The
-// full-prefix principal receives both.
+// root binds only under data/private/ and is omitted; v1's mixes readable
+// and unreadable bindings and is omitted too (A-67 §14.1, the mixed-node
+// row). The full-prefix principal receives both.
 func TestFetch_OmitsARootWhoseWholeTrieIsUnreadable(t *testing.T) {
 	h := newPrivateHistory(t)
 	for _, c := range []struct {
@@ -176,8 +185,8 @@ func TestFetch_OmitsARootWhoseWholeTrieIsUnreadable(t *testing.T) {
 			if _, ok := inc[h.root0]; ok != c.wantRoot0 {
 				t.Errorf("v0's root (bound only under data/private/) included = %v, want %v", ok, c.wantRoot0)
 			}
-			if _, ok := inc[h.root1]; !ok {
-				t.Error("v1's root, which carries readable bindings, was omitted")
+			if _, ok := inc[h.root1]; ok != c.wantRoot0 {
+				t.Errorf("v1's root (a mixed node) included = %v, want %v", ok, c.wantRoot0)
 			}
 			for _, v := range []hash.Hash{h.v0, h.v1} {
 				if _, ok := inc[v]; !ok {

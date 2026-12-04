@@ -68,6 +68,7 @@ func AllCategories() []string {
 		catRelay,
 		catRelayMultiPeer,
 		catRelayMultiPrincipal,
+		catRelayDestGrant,
 		catRelayOfflineDelivery,
 		catRelayOfflineDeliveryRegistry,
 		catRelaySourceRoute,

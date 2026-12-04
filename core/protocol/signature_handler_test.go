@@ -73,7 +73,8 @@ func (f *keepFixture) remote(t *testing.T, grants []types.GrantEntry, targets ..
 		res = &types.ResourceTarget{Targets: targets}
 	}
 	return &handler.HandlerContext{
-		Store: f.cs, LocationIndex: f.li,
+		Origin: handler.OriginPeer,
+		Store:  f.cs, LocationIndex: f.li,
 		LocalPeerID: f.local.PeerID(), LocalIdentityHash: f.localID.ContentHash,
 		Author: f.caller.PeerID(), AuthorHash: f.callerID.ContentHash,
 		CallerCapability: capEnt, HandlerPattern: SignatureHandlerPattern,
@@ -356,7 +357,7 @@ func TestOwnKeepRoadIsUnchanged(t *testing.T) {
 	}
 	fresh, _ := crypto.Generate()
 	for name, author := range map[string]bool{"no author": false, "the peer itself": true} {
-		hctx := &handler.HandlerContext{Store: f.cs, LocationIndex: f.li, LocalPeerID: f.local.PeerID(), LocalIdentityHash: f.localID.ContentHash, HandlerPattern: SignatureHandlerPattern}
+		hctx := &handler.HandlerContext{Origin: handler.OriginPeer, Store: f.cs, LocationIndex: f.li, LocalPeerID: f.local.PeerID(), LocalIdentityHash: f.localID.ContentHash, HandlerPattern: SignatureHandlerPattern}
 		if author {
 			hctx.Author, hctx.AuthorHash = f.local.PeerID(), f.localID.ContentHash
 		}

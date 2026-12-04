@@ -72,6 +72,7 @@ func TestCRDT_ConcurrentNonConflictingMerge(t *testing.T) {
 	hA := NewHandler()
 	liA, pidA := newNamespacedLI()
 	hctxA := &handler.HandlerContext{
+		Origin:         handler.OriginPeer,
 		Store:          cs,
 		LocationIndex:  liA,
 		LocalPeerID:    pidA,
@@ -85,11 +86,11 @@ func TestCRDT_ConcurrentNonConflictingMerge(t *testing.T) {
 	hctxA.LocationIndex.Set("data/config", configBase)
 	hctxA.LocationIndex.Set(headPath(phA), v2aHash)
 
-	// The other peer's version arrives as a fetch delivers it — supplied in
-	// the merge's source_envelope. Held in the shared store alone, it is in no
+	// The other peer's version arrives as a pull's merge receives it —
+	// supplied in the same operation. Held in the shared store alone, it is in no
 	// local history and is not admitted (A-67 §1).
-	reqA := makeRequest(t, hctxA, "merge", carriedMerge(t, hctxA.Store, "data/", v2bHash))
-	respA, err := hA.Handle(context.Background(), reqA)
+	reqA := makeRequest(t, hctxA, "merge", suppliedMerge("data/", v2bHash))
+	respA, err := hA.merge(context.Background(), reqA, supplied{v2bHash: {}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,6 +103,7 @@ func TestCRDT_ConcurrentNonConflictingMerge(t *testing.T) {
 	hB := NewHandler()
 	liB, pidB := newNamespacedLI()
 	hctxB := &handler.HandlerContext{
+		Origin:         handler.OriginPeer,
 		Store:          cs,
 		LocationIndex:  liB,
 		LocalPeerID:    pidB,
@@ -115,11 +117,11 @@ func TestCRDT_ConcurrentNonConflictingMerge(t *testing.T) {
 	hctxB.LocationIndex.Set("data/config", configEdited)
 	hctxB.LocationIndex.Set(headPath(phB), v2bHash)
 
-	// The other peer's version arrives as a fetch delivers it — supplied in
-	// the merge's source_envelope. Held in the shared store alone, it is in no
+	// The other peer's version arrives as a pull's merge receives it —
+	// supplied in the same operation. Held in the shared store alone, it is in no
 	// local history and is not admitted (A-67 §1).
-	reqB := makeRequest(t, hctxB, "merge", carriedMerge(t, hctxB.Store, "data/", v2aHash))
-	respB, err := hB.Handle(context.Background(), reqB)
+	reqB := makeRequest(t, hctxB, "merge", suppliedMerge("data/", v2aHash))
+	respB, err := hB.merge(context.Background(), reqB, supplied{v2aHash: {}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,6 +220,7 @@ func TestCRDT_ConcurrentConflictingMerge_ForwardProgress(t *testing.T) {
 	hA := NewHandler()
 	liA2, pidA2 := newNamespacedLI()
 	hctxA := &handler.HandlerContext{
+		Origin:         handler.OriginPeer,
 		Store:          cs,
 		LocationIndex:  liA2,
 		LocalPeerID:    pidA2,
@@ -229,11 +232,11 @@ func TestCRDT_ConcurrentConflictingMerge_ForwardProgress(t *testing.T) {
 	hctxA.LocationIndex.Set("data/config", configBase)
 	hctxA.LocationIndex.Set(headPath(phA2), v2aHash)
 
-	// The other peer's version arrives as a fetch delivers it — supplied in
-	// the merge's source_envelope. Held in the shared store alone, it is in no
+	// The other peer's version arrives as a pull's merge receives it —
+	// supplied in the same operation. Held in the shared store alone, it is in no
 	// local history and is not admitted (A-67 §1).
-	reqA := makeRequest(t, hctxA, "merge", carriedMerge(t, hctxA.Store, "data/", v2bHash))
-	respA, err := hA.Handle(context.Background(), reqA)
+	reqA := makeRequest(t, hctxA, "merge", suppliedMerge("data/", v2bHash))
+	respA, err := hA.merge(context.Background(), reqA, supplied{v2bHash: {}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,6 +277,7 @@ func TestLocationIndependentVersioning(t *testing.T) {
 	hA := NewHandler()
 	liAL, pidAL := newNamespacedLI()
 	hctxA := &handler.HandlerContext{
+		Origin:         handler.OriginPeer,
 		Store:          cs,
 		LocationIndex:  liAL,
 		LocalPeerID:    pidAL,
@@ -291,6 +295,7 @@ func TestLocationIndependentVersioning(t *testing.T) {
 	hB := NewHandler()
 	liBL, pidBL := newNamespacedLI()
 	hctxB := &handler.HandlerContext{
+		Origin:         handler.OriginPeer,
 		Store:          cs,
 		LocationIndex:  liBL,
 		LocalPeerID:    pidBL,

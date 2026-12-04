@@ -28,6 +28,7 @@ func TestGetWithNoResourceIsCheckedOnItsPrefix(t *testing.T) {
 		resp, err := h.Handle(context.Background(), &handler.Request{
 			Path: "system/tree", Operation: "get", Params: getEntity,
 			Context: &handler.HandlerContext{
+				Origin:      handler.OriginPeer,
 				LocalPeerID: pid, Store: cs, LocationIndex: li, HandlerPattern: "system/tree",
 				CallerCapability: capWithExclude(identity, include, nil),
 			},

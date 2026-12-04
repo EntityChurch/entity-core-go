@@ -17,6 +17,7 @@ import (
 
 func newTestContext() *handler.HandlerContext {
 	return &handler.HandlerContext{
+		Origin:         handler.OriginPeer,
 		Store:          store.NewMemoryContentStore(),
 		LocationIndex:  store.NewMemoryLocationIndex(),
 		HandlerPattern: "system/inbox",

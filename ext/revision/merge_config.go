@@ -29,6 +29,10 @@ func (h *Handler) handleMergeConfig(_ context.Context, req *handler.Request) (*h
 	if resp := checkContext(hctx); resp != nil {
 		return resp, nil
 	}
+	// H-13 (§3f.5): this operation has no caller-path check of its own.
+	if resp := refuseNoPrincipal(hctx, "merge-config"); resp != nil {
+		return resp, nil
+	}
 
 	if len(req.Params.Data) == 0 {
 		return handler.NewErrorResponse(400, "invalid_params", "merge-config params required")

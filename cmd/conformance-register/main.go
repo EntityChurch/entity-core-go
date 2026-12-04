@@ -58,6 +58,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 var (
@@ -695,7 +696,14 @@ func pct(n, total int) float64 {
 func oneLine(s string) string {
 	s = strings.ReplaceAll(s, "\n", " ")
 	if len(s) > 96 {
-		return s[:93] + "..."
+		// Cut on a rune boundary: a byte cut mid-rune made the register
+		// invalid UTF-8, and grep then reads the whole file as binary and
+		// matches nothing in it, silently.
+		cut := 93
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		return s[:cut] + "..."
 	}
 	return s
 }

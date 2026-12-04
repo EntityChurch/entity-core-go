@@ -690,7 +690,7 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 			return
 		}
 		nodes := make(map[hash.Hash]entity.Entity)
-		if cerr := tree.CollectTrieEntitiesExcept(scratch, root, nil, nodes); cerr != nil {
+		if cerr := tree.CollectTrieNodes(scratch, root, nodes); cerr != nil {
 			err = fmt.Errorf("%w: collect nodes: %v", errOracleFixture, cerr)
 			return
 		}

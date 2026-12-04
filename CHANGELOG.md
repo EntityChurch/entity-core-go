@@ -268,6 +268,10 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Fixed — reads that went past a caller's grant
 
+- **A subscription record whose pattern is not absolute is not re-armed at
+  restart.** `subscribe` never stores one; a planted record with a bare `*`
+  passed the capability check as this peer's namespace and then matched every
+  peer's paths.
 - **`tree:extract` with `since` filters each binding**, as full and `paths`
   extracts already did. A grant that excludes a sub-path inside the prefix no
   longer receives the excluded entities in a since-mode extract.
@@ -351,8 +355,16 @@ Development lands on `dev`; `master` carries the last release.
   `merge`, `cherry-pick`, `revert`, `fetch-diff`, `commit`, and an apply.
   Under a caller capability a node the caller may not read gives the same
   answer as a node the peer does not hold. A checkout now computes its diff
-  before it moves head, so a failed walk moves nothing. A leaf entity an
-  extract envelope does not hold is still omitted from `included`.
+  before it moves head, so a failed walk moves nothing.
+- **A `tree` `extract` (full, `paths` and `since`) whose trie binds a value
+  entity the peer does not hold now answers `502 incomplete_walk`**, with
+  `missing_hash` the value entity and `declared_by` the trie node whose bucket
+  binds it. It used to omit the entity from `included` and answer `200`, an
+  envelope whose own root reaches an entity it does not carry. Walks that read
+  only keys and value hashes (`diff`, `merge` classification, enumeration) are
+  unchanged. Go API: `tree.CollectTrieClosure` (strict on leaves) and
+  `tree.CollectTrieNodes` (nodes only) are added;
+  `tree.CollectTrieEntitiesExcept` still omits a leaf it cannot resolve.
 - Go API, breaking: `tree.CollectAllBindings` returns `(map, error)`;
   `tree.TrieDiff` returns a fifth `error`; `tree.BranchSize` and
   `tree.CollectSubtreeTuples` take the node's hash and return an error;
@@ -368,6 +380,48 @@ Development lands on `dev`; `master` carries the last release.
   longer record or move from a half-applied tree, and `status`, `log`,
   `branch`, `tag`, `resolve`, `fetch`, `fetch-diff` and `push` no longer answer
   from the version before the apply.
+- **An unfinished apply is completed when the peer starts, under every prefix,
+  including one with no revision config.** The record it leaves now carries the
+  prefix, the version being applied and the head it replaces, so the peer no
+  longer waits for the prefix's next revision operation, during which a tree
+  `get` read the half-applied tree. Completing it is recorded as the peer's own
+  act, never as the caller of the operation that found it.
+- **Applying a version no longer overwrites a write that landed meanwhile.** On
+  first apply and on completion, a path is bound only if it still holds what the
+  previous head bound there; a path that already holds the new value is left,
+  and a path that holds anything else keeps it.
+
+### Added — a follower is told when its own edit lost a merge
+
+- **A peer that fast-forwards onto a merge of its own previous head records its
+  own conflicts.** It classifies that merge under its own merge rule and writes a
+  conflict at each path it would have left open, with `caller_side` naming its
+  own side, so its losing edit stays reachable. Nothing is rebound and no version
+  is minted. A later fast-forward that rebinds the path, by a version that does
+  not leave it open, removes the conflict.
+
+### Removed — REVISION `merge` no longer takes a `source_envelope`
+
+- **`system/revision` `merge` has no `source_envelope` parameter.** The
+  specification declares none, so a peer that does not know the field ignored it
+  and the same request had two answers. A merge that carries one now reads as if
+  it did not: with no `remote_version` it is `400 invalid_params`, and with a
+  version that only the envelope held it is `404 version_not_found`. To take a
+  remote's history, use `pull`, or a client-mode `fetch` followed by `merge`.
+  The tree handler's `merge` keeps its `source_envelope`.
+- **`config` and `merge-config` refuse a dispatch that serves no principal** and
+  is not the peer's own act: `403 capability_denied`, before anything is written.
+
+### Changed — `content.IngestBlob` is renamed `StoreBlob`, because it does not ingest
+
+- **`content.IngestBlob` is now `content.StoreBlob`, unchanged in behaviour: it
+  writes the content store and nothing else.** Content written that way is not
+  served by `system/content:get`, which admits a hash only as bound under the
+  namespace it is asked in. The old name read as a complete ingest and produced
+  content that looked present locally and was missing to every peer. To make
+  content servable, dispatch `system/content:ingest`.
+- **`content.BindingPath(namespace, h)` is exported**: the canonical path an
+  ingest binds at and a get resolves at, in the full 66-hex form.
 
 ### Removed — the durability extension
 

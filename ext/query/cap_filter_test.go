@@ -43,6 +43,7 @@ func TestCheckQueryPathPermission_ConsultsCapabilityNotRequest(t *testing.T) {
 	// hctx with a caller capability and NO request resource field — the exact
 	// case the old code let through (Resource == nil → allow everything).
 	hctx := &handler.HandlerContext{
+		Origin:           handler.OriginPeer,
 		LocalPeerID:      pid,
 		Store:            cs,
 		CallerCapability: capEntity,

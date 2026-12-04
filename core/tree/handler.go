@@ -131,6 +131,13 @@ func (h *Handler) RegisterTypes(r *types.TypeRegistry) {
 }
 
 func (h *Handler) Handle(ctx context.Context, req *handler.Request) (*handler.Response, error) {
+	// A dispatch with no principal that is not the peer's own act has no
+	// authority (core -C Amendment 1): refused here, before any operation
+	// reads a zero capability as "unscoped".
+	if req.Context != nil && req.Context.NoAuthority() {
+		return handler.NewErrorResponse(403, "capability_denied",
+			"no principal: tree "+req.Operation+" is not the peer's own act and presents no capability")
+	}
 	switch req.Operation {
 	case "get":
 		return h.handleGet(ctx, req)
@@ -188,8 +195,9 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 	// CheckPathPermission below is the enforcement that closes F68 here.
 	path := hctx.ExtractResourcePath()
 
-	// Level 2 capability check: path-level permission.
-	if !hctx.CallerCapability.ContentHash.IsZero() {
+	// Level 2 capability check: path-level permission. A zero capability
+	// reaches here only on the peer's own act (Handle refuses the rest).
+	if !hctx.PeerOwnAct() {
 		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
 		if err != nil {
 			// A capability is present and does not decode: refuse, never skip
@@ -430,7 +438,7 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 		return handler.NewErrorResponse(400, "invalid_path", err.Error())
 	}
 	// Level 2 capability check: put's path check, first (core D DRAFT 3).
-	if !hctx.CallerCapability.ContentHash.IsZero() {
+	if !hctx.PeerOwnAct() {
 		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
 		if err != nil {
 			// A capability is present and does not decode: refuse, never skip

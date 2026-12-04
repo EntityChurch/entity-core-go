@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
-	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -19,8 +18,8 @@ func (h *Handler) handleMerge(ctx context.Context, req *handler.Request) (*handl
 
 // merge is handleMerge with the hashes this operation was SUPPLIED (A-67 §1):
 // a pull passes what it received from the remote in the same operation, so the
-// version it just fetched is admitted as supplied. A source_envelope adds what
-// it carries.
+// version it just fetched is admitted as supplied. The wire supplies nothing
+// to a REVISION merge.
 func (h *Handler) merge(ctx context.Context, req *handler.Request, sup supplied) (*handler.Response, error) {
 	hctx := req.Context
 	if resp := checkContext(hctx); resp != nil {
@@ -47,55 +46,15 @@ func (h *Handler) merge(ctx context.Context, req *handler.Request, sup supplied)
 		return resp, nil
 	}
 
-	// Chain-composition path: if SourceEnvelope is provided, STAGE its
-	// entities for this operation and derive RemoteVersion from the
-	// envelope's root (a fetch-result entity carrying .head) — supports the
-	// 2-step continuation chain `fetch → merge` for cross-peer revision sync.
-	//
-	// Staged, not stored (PROPOSAL-A-BINDING-ADMITS-ONLY-WHAT-ITS-CALLER-
-	// SUPPLIED-OR-COULD-ALREADY-READ §13.1 [MUST]): what the envelope
-	// carried is readable for this operation alone, and only what the merge
-	// binds is persisted, when it binds it (stagedEnvelope.persist). A
-	// dry_run, a refusal, and an answer that binds nothing persist none of it.
-	var stage *stagedEnvelope
-	if len(params.SourceEnvelope) > 0 {
-		var env entity.Envelope
-		var ent entity.Entity
-		if err := ecf.Decode(params.SourceEnvelope, &ent); err == nil && ent.Type != "" {
-			if err2 := ecf.Decode(ent.Data, &env); err2 != nil {
-				resp, _ := handler.NewErrorResponse(400, "invalid_params",
-					"could not decode source_envelope entity data as envelope: "+err2.Error())
-				return resp, nil
-			}
-		} else if err := ecf.Decode(params.SourceEnvelope, &env); err != nil || env.Root.Type == "" {
-			resp, _ := handler.NewErrorResponse(400, "invalid_params",
-				"could not decode source_envelope as entity or envelope")
-			return resp, nil
-		}
-		stage, hctx = stageEnvelope(hctx, env)
-		fetchResult, ferr := types.RevisionFetchResultDataFromEntity(env.Root)
-		if ferr != nil {
-			resp, _ := handler.NewErrorResponse(400, "invalid_params",
-				"source_envelope root is not a RevisionFetchResultData: "+ferr.Error())
-			return resp, nil
-		}
-		if fetchResult.Head.IsZero() {
-			resp, _ := handler.NewErrorResponse(400, "invalid_params",
-				"source_envelope's fetch result has zero head")
-			return resp, nil
-		}
-		params.RemoteVersion = fetchResult.Head
-		// What the envelope carried is supplied (A-67 §1), keyed by the
-		// hash the peer recomputes, never by the map key.
-		carried := suppliedFrom(env)
-		for k := range sup {
-			carried[k] = struct{}{}
-		}
-		sup = carried
-	}
-
+	// REVISION merge has no source_envelope (PROPOSAL-A-BINDING-ADMITS-ONLY-
+	// WHAT-ITS-CALLER-SUPPLIED-OR-COULD-ALREADY-READ §14.1, the staging row's
+	// sites [MUST]; §4.4.4 merge-params declares none). go accepted one,
+	// declared in no params type, so one request got two answers across peers
+	// under MUST-ignore; RevisionMergeParamsData no longer has the field, and
+	// a merge that carries one is answered as one naming no version. The
+	// bytes a pull received reach this merge as `sup`, never as a field.
 	if params.RemoteVersion.IsZero() {
-		resp, _ := handler.NewErrorResponse(400, "invalid_params", "remote_version or source_envelope is required")
+		resp, _ := handler.NewErrorResponse(400, "invalid_params", "remote_version is required")
 		return resp, nil
 	}
 
@@ -142,7 +101,7 @@ func (h *Handler) merge(ctx context.Context, req *handler.Request, sup supplied)
 	}
 
 	if !hasLocalHead {
-		return h.fastForward(hctx, params, hash.Hash{}, params.RemoteVersion, stage)
+		return h.fastForward(ctx, hctx, params, hash.Hash{}, params.RemoteVersion)
 	}
 
 	relationship := checkRelationship(hctx.Store, localHead, params.RemoteVersion)
@@ -159,10 +118,10 @@ func (h *Handler) merge(ctx context.Context, req *handler.Request, sup supplied)
 		return &handler.Response{Status: 200, Result: resultEntity}, nil
 
 	case "behind":
-		return h.fastForward(hctx, params, localHead, params.RemoteVersion, stage)
+		return h.fastForward(ctx, hctx, params, localHead, params.RemoteVersion)
 
 	case "diverged":
-		return h.performMerge(ctx, hctx, params, localHead, params.RemoteVersion, stage)
+		return h.performMerge(ctx, hctx, params, localHead, params.RemoteVersion)
 
 	default:
 		resp, _ := handler.NewErrorResponse(500, "internal_error", "unexpected relationship: "+relationship)
@@ -175,8 +134,9 @@ func (h *Handler) merge(ctx context.Context, req *handler.Request, sup supplied)
 // localHead is the prior committed head (zero when there is no prior head —
 // first-ever sync). It is passed explicitly rather than re-read here so the
 // data flow is visible at the call site, matching performMerge's signature.
-func (h *Handler) fastForward(hctx *handler.HandlerContext, params types.RevisionMergeParamsData, localHead, remoteVersion hash.Hash, stage *stagedEnvelope) (*handler.Response, error) {
-	if _, ok := loadVersion(hctx, remoteVersion); !ok {
+func (h *Handler) fastForward(ctx context.Context, hctx *handler.HandlerContext, params types.RevisionMergeParamsData, localHead, remoteVersion hash.Hash) (*handler.Response, error) {
+	remoteEntry, ok := loadVersion(hctx, remoteVersion)
+	if !ok {
 		resp, _ := handler.NewErrorResponse(500, "internal_error", "failed to load remote version")
 		return resp, nil
 	}
@@ -185,6 +145,24 @@ func (h *Handler) fastForward(hctx *handler.HandlerContext, params types.Revisio
 
 	dryRun := params.DryRun != nil && *params.DryRun
 	if !dryRun {
+		// REV-FF-RECORDS-OWN-CONFLICT: classified before anything is
+		// applied, so a classification that cannot read a trie refuses with
+		// nothing written.
+		cl, resp := h.classifyFastForward(ctx, hctx, params, localHead, remoteVersion, remoteEntry)
+		if resp != nil {
+			return resp, nil
+		}
+		var fromRoot hash.Hash
+		if !localHead.IsZero() {
+			if lv, ok := loadVersion(hctx, localHead); ok {
+				fromRoot = lv.Root
+			}
+		}
+		rebound, err := transcriptionDiff(hctx.Store, fromRoot, remoteEntry.Root)
+		if err != nil {
+			return walkFailure("merge", err), nil
+		}
+
 		// One act, one version (H-11): apply the diff between the COMMITTED
 		// LOCAL HEAD's trie and the remote version's trie — never the live
 		// tree (A.3 version-transcription invariant: live paths neither trie
@@ -199,7 +177,10 @@ func (h *Handler) fastForward(hctx *handler.HandlerContext, params types.Revisio
 			resultEntity, _ := result.ToEntity()
 			return &handler.Response{Status: 200, Result: resultEntity}
 		}
-		if resp := h.transcribe(hctx, params.Prefix, "merge", localHead, remoteVersion, stage, &cascadeWarnings, stale); resp != nil {
+		if resp := h.transcribe(hctx, params.Prefix, "merge", localHead, remoteVersion, &cascadeWarnings, stale); resp != nil {
+			return resp, nil
+		}
+		if resp := recordFollowerConflicts(hctx, PrefixHash(params.Prefix), cl, rebound, &cascadeWarnings); resp != nil {
 			return resp, nil
 		}
 	}
@@ -214,7 +195,7 @@ func (h *Handler) fastForward(hctx *handler.HandlerContext, params types.Revisio
 }
 
 // performMerge does a full three-way merge for diverged branches.
-func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext, params types.RevisionMergeParamsData, localHead, remoteVersion hash.Hash, stage *stagedEnvelope) (*handler.Response, error) {
+func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext, params types.RevisionMergeParamsData, localHead, remoteVersion hash.Hash) (*handler.Response, error) {
 	ph := PrefixHash(params.Prefix)
 
 	// Find common ancestor. If none exists, merge with empty base.
@@ -336,7 +317,7 @@ func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext
 			resultEntity, _ := result.ToEntity()
 			return &handler.Response{Status: 200, Result: resultEntity}
 		}
-		if resp := h.transcribe(hctx, params.Prefix, "merge", localHead, versionHash, stage, &cascadeWarnings, stale); resp != nil {
+		if resp := h.transcribe(hctx, params.Prefix, "merge", localHead, versionHash, &cascadeWarnings, stale); resp != nil {
 			return resp, nil
 		}
 		var cr *store.CascadeResult

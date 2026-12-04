@@ -541,6 +541,7 @@ func TestPeerTreeStructure(t *testing.T) {
 		Operation: "extract",
 		Params:    entity.Entity{},
 		Context: &handler.HandlerContext{
+			Origin:         handler.OriginPeer,
 			LocalPeerID:    p.PeerID(),
 			Store:          cs,
 			LocationIndex:  li,

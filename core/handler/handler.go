@@ -298,8 +298,52 @@ func WithReactiveTrigger() ExecuteOption {
 	return func(o *ExecuteOpts) { o.ReactiveTrigger = true }
 }
 
+// DispatchOrigin says whose act a dispatch is (core -C Amendment 1, §6):
+// the peer's own only when the peer itself started it, and a property the
+// dispatch carries, never one inferred from a capability being absent. The
+// zero value is a caller's request, so a context nobody marked fails closed.
+type DispatchOrigin uint8
+
+const (
+	// OriginRequest is a dispatch at a principal's request: the wire, an SDK
+	// entry, a carried EXECUTE, a delivery acting for a subscriber.
+	OriginRequest DispatchOrigin = iota
+	// OriginPeer is the peer's own act: startup, local configuration, a
+	// handler it registers itself, or completing an act of its own.
+	OriginPeer
+)
+
+// PeerOwnAct reports the peer's own act: no capability presented, and the
+// dispatch marked OriginPeer. A presented capability is always a caller's
+// request, whatever the origin says.
+func (hctx *HandlerContext) PeerOwnAct() bool {
+	return hctx.CallerCapability.ContentHash.IsZero() && hctx.Origin == OriginPeer
+}
+
+// NoAuthority reports a dispatch that serves no principal and is not the
+// peer's own act. §6.3 row 1 with a null authority: DENY, an absent
+// authority has no grants (core -C Amendment 1; H-13).
+func (hctx *HandlerContext) NoAuthority() bool {
+	return hctx.CallerCapability.ContentHash.IsZero() && hctx.Origin != OriginPeer
+}
+
+// noAuthorityResponse is the refusal for NoAuthority.
+func noAuthorityResponse(path string) *Response {
+	resp, err := NewErrorResponse(403, "capability_denied",
+		"no principal: a dispatch that is not the peer's own act has no authority over "+path)
+	if err != nil {
+		return &Response{Status: 403}
+	}
+	return resp
+}
+
 // HandlerContext provides the execution environment for handlers.
 type HandlerContext struct {
+	// Origin says whether this dispatch is the peer's own act (OriginPeer)
+	// or at a principal's request (OriginRequest, the zero value). See
+	// PeerOwnAct / NoAuthority. Inherited by a sub-dispatch, except one that
+	// re-roots its initiator at a presented capability.
+	Origin DispatchOrigin
 	// CarriedSignatures are the verified signatures this request's
 	// `included` carries, by target. They are request-scoped — visible
 	// through the overlay — and persisted nowhere: carrying persists nothing,
@@ -487,7 +531,8 @@ func resourceSubject(eff []string) (string, error) {
 // CheckPathCapability performs a Level 2 capability check for the given
 // operation and path against the CALLER'S capability ALONE. Returns a 403 error
 // response if the caller's capability does not cover the path, or nil if the
-// check passes (or no capability present).
+// check passes. No capability passes only on the peer's own act (PeerOwnAct);
+// on any other dispatch it is 403 (core -C Amendment 1).
 //
 // This is NOT the §6.8 row-1 serve-bound check — it carries no ceiling. Use it for
 // a caller-ENTITLEMENT gate, where the "operation" names a capability permission
@@ -498,7 +543,10 @@ func resourceSubject(eff []string) (string, error) {
 // helper (§6.8 discriminator, 0.8.2.21; RZ-B).
 func (hctx *HandlerContext) CheckPathCapability(operation, path string) *Response {
 	if hctx.CallerCapability.ContentHash.IsZero() {
-		return nil
+		if hctx.PeerOwnAct() {
+			return nil
+		}
+		return noAuthorityResponse(path)
 	}
 	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
 	if err != nil {
@@ -521,8 +569,8 @@ func (hctx *HandlerContext) CheckPathCapability(operation, path string) *Respons
 // CheckCallerPath performs the §6.8 row-1 Level-2 path check for a caller-SERVING
 // access (check_caller_path, ENTITY-CORE-PROTOCOL §6.3, 0.8.3.1): the caller's
 // capability AND the handler's serve bound (ctx.serve_bound) must BOTH cover the
-// path. Returns a 403 error response if either fails, or nil on success (or when
-// no caller capability is present).
+// path. Returns a 403 error response if either fails, or nil on success. No
+// caller capability passes only on the peer's own act (PeerOwnAct).
 //
 // The serve-bound ceiling (hctx.ServeBound) denies a caller-serving reach that
 // exceeds the handler's own declared reach even when the caller's capability is
@@ -550,7 +598,10 @@ func (hctx *HandlerContext) CheckCallerPath(operation, path string) *Response {
 // same frame.
 func (hctx *HandlerContext) CheckCallerPathIn(handlerPattern, operation, path string) *Response {
 	if hctx.CallerCapability.ContentHash.IsZero() {
-		return nil
+		if hctx.PeerOwnAct() {
+			return nil
+		}
+		return noAuthorityResponse(path)
 	}
 	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
 	if err != nil {

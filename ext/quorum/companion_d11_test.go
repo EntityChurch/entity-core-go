@@ -220,7 +220,7 @@ func TestCompanionD11_PublishOnAForkIsAConflict(t *testing.T) {
 		resp, err := f.q.Handle(context.Background(), &handler.Request{
 			Operation: "publish",
 			Params:    params,
-			Context:   &handler.HandlerContext{Store: f.cs, LocationIndex: f.li, Resource: namedQuorum(t, "publish", params)},
+			Context:   &handler.HandlerContext{Origin: handler.OriginPeer, Store: f.cs, LocationIndex: f.li, Resource: namedQuorum(t, "publish", params)},
 		})
 		if err != nil {
 			t.Fatal(err)

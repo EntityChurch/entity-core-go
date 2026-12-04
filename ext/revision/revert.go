@@ -172,7 +172,7 @@ func (h *Handler) handleRevert(ctx context.Context, req *handler.Request) (*hand
 		resultEntity, _ := result.ToEntity()
 		return &handler.Response{Status: 200, Result: resultEntity}
 	}
-	if resp := h.transcribe(hctx, params.Prefix, "revert", localHead, versionHash, nil, &cascadeWarnings, stale); resp != nil {
+	if resp := h.transcribe(hctx, params.Prefix, "revert", localHead, versionHash, &cascadeWarnings, stale); resp != nil {
 		return resp, nil
 	}
 	_ = deletions // trieMergeBindings binds a deletion as a marker; the diff carries it

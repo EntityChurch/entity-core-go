@@ -36,8 +36,8 @@ func TestStoredVerdict_SubscribeStoresDisclosureAndTheCarriedCapability(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Disclosure != types.SubscriptionDisclosurePaths {
-		t.Errorf("stored disclosure %q, want %q", d.Disclosure, types.SubscriptionDisclosurePaths)
+	if d.Disclosure != types.SubscriptionDisclosureEvent {
+		t.Errorf("stored disclosure %q, want %q", d.Disclosure, types.SubscriptionDisclosureEvent)
 	}
 	if d.SubscriberCapability != callerCap.ContentHash {
 		t.Errorf("stored subscriber capability %v, want the carried %v", d.SubscriberCapability, callerCap.ContentHash)
@@ -48,12 +48,13 @@ func TestStoredVerdict_SubscribeStoresDisclosureAndTheCarriedCapability(t *testi
 }
 
 func TestStoredVerdict_LoadArmsNoRecordWithoutThePair(t *testing.T) {
-	_, cs, li, identity := setupEngine(t)
+	cs, li, kp, identity := setupSigningEngine(t)
 	tok := storeDeliveryToken(t, cs, identity)
 	// A live capability of the subscriber's own, held as subscribe holds it:
 	// the control is the only record whose pair also re-decides.
-	cs.Put(identity)
-	capH := MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"/*/*"}, "get").ContentHash
+	capEnt := MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"/*/*"}, "get")
+	signHeld(t, cs, li, kp, identity, capEnt)
+	capH := capEnt.ContentHash
 	bind := func(id, disclosure string, subCap hash.Hash) {
 		t.Helper()
 		ent, err := types.SubscriptionData{
@@ -84,15 +85,16 @@ func TestStoredVerdict_LoadArmsNoRecordWithoutThePair(t *testing.T) {
 	bind("sub-no-cap", types.SubscriptionDisclosureHashes, hash.Hash{}) // verdict, no capability
 	bind("sub-no-verdict", "", capH)                                    // capability, no verdict
 	bind("sub-unknown-verdict", "everything", capH)                     // a level no rule names
+	bind("sub-paths", "paths", capH)                                    // the level G-20d-3 removed
 
 	e := NewEngine(cs, li, nil)
-	e.Load("local")
+	e.Load(kp.PeerID())
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	if _, ok := e.subscriptions["sub-whole"]; !ok {
 		t.Fatal("control: a record with both halves of the pair was not armed")
 	}
-	for _, id := range []string{"sub-pre-pair", "sub-no-cap", "sub-no-verdict", "sub-unknown-verdict"} {
+	for _, id := range []string{"sub-pre-pair", "sub-no-cap", "sub-no-verdict", "sub-unknown-verdict", "sub-paths"} {
 		if _, ok := e.subscriptions[id]; ok {
 			t.Errorf("Load armed %s, which lacks the stored disclosure/capability pair", id)
 		}

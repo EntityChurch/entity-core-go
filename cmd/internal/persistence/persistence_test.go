@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -257,9 +258,12 @@ func TestSqliteSubscriptionLoadAfterRestart(t *testing.T) {
 	// handler does the same via TreeSet on subscribe).
 	{
 		ep := openExtensionPeer(t, dbPath, kp)
-		// The subscriber's own capability, held as subscribe holds it: Load
-		// re-decides the stored verdict from it and arms nothing whose
-		// capability is not the subscriber's or does not grant subscribe.
+		// The subscriber's own capability, held as subscribe holds it — its
+		// granter's signature bound at the invariant pointer and its
+		// issuance record kept: Load re-decides from it (A-67 DRAFT 3
+		// Amendment 2 §14.1) and arms nothing whose capability is not held,
+		// does not verify, is not live, is not the subscriber's or does not
+		// grant subscribe.
 		subCap, err := types.CapabilityTokenData{
 			Grants: []types.GrantEntry{{
 				Handlers:   types.CapabilityScope{Include: []string{"system/subscription"}},
@@ -278,6 +282,21 @@ func TestSqliteSubscriptionLoadAfterRestart(t *testing.T) {
 		}
 		if _, err := ep.p.Store().Put(ep.p.Identity()); err != nil {
 			t.Fatalf("store put: %v", err)
+		}
+		sig, err := types.SignatureData{
+			Target: subCap.ContentHash, Signer: ep.p.Identity().ContentHash, Signature: kp.Sign(subCap.ContentHash.Bytes()),
+		}.ToEntity()
+		if err != nil {
+			t.Fatalf("signature: %v", err)
+		}
+		if _, err := ep.p.Store().Put(sig); err != nil {
+			t.Fatalf("store put: %v", err)
+		}
+		if err := ep.p.LocationIndex().Set(types.InvariantSignaturePath(string(kp.PeerID()), subCap.ContentHash), sig.ContentHash); err != nil {
+			t.Fatalf("bind signature: %v", err)
+		}
+		if err := capability.RecordIssuance(ep.p.Store(), ep.p.LocationIndex().Set, subCap); err != nil {
+			t.Fatalf("issuance record: %v", err)
 		}
 		sub := types.SubscriptionData{
 			SubscriptionID:     subID,

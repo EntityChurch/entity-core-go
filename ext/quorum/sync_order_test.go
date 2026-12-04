@@ -77,7 +77,7 @@ func runQuorumSyncOrder(t *testing.T, hook string, quorumFirst, mergeBindsQuorum
 
 	sig, _ := types.SignatureData{Target: u, Signer: a.idHash, Signature: a.kp.Sign(u.Bytes())}.ToEntity()
 	sigPath := types.InvariantSignaturePath(string(a.kp.PeerID()), u)
-	hctx := &handler.HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: local.PeerID(),
+	hctx := &handler.HandlerContext{Origin: handler.OriginPeer, Store: cs, LocationIndex: li, LocalPeerID: local.PeerID(),
 		CarriedSignatures: map[hash.Hash][]handler.CarriedSignature{u: {{
 			Path: sigPath, Signature: sig, Signer: a.idEnt}}}}
 	hctx.WriteBinds = map[hash.Hash]struct{}{u: {}}
@@ -167,7 +167,7 @@ func runPredecessorSync(t *testing.T, hook string, mergeBindsPredecessor bool) b
 
 	sig, _ := types.SignatureData{Target: u2, Signer: x.idHash, Signature: x.kp.Sign(u2.Bytes())}.ToEntity()
 	sigPath := types.InvariantSignaturePath(string(x.kp.PeerID()), u2)
-	hctx := &handler.HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: local.PeerID(),
+	hctx := &handler.HandlerContext{Origin: handler.OriginPeer, Store: cs, LocationIndex: li, LocalPeerID: local.PeerID(),
 		CarriedSignatures: map[hash.Hash][]handler.CarriedSignature{u2: {{
 			Path: sigPath, Signature: sig, Signer: x.idEnt}}}}
 	hctx.WriteBinds = map[hash.Hash]struct{}{u2: {}}

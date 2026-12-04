@@ -471,6 +471,9 @@ func buildContentRequest(cs store.ContentStore, idx store.LocationIndex, peerID 
 		Operation: op,
 		Params:    params,
 		Context: &handler.HandlerContext{
+			// An in-process read of go's own content library over a fresh
+			// store, with no principal: the peer's own act (core -C Am. 1).
+			Origin:         handler.OriginPeer,
 			Store:          cs,
 			LocationIndex:  idx,
 			LocalPeerID:    peerID,
