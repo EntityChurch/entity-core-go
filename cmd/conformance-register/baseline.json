@@ -4,6 +4,7 @@
     "?.\u003ccomputed\u003e": "DYNAMIC",
     "?.core_register_capability_positive_control": "NON_NORMATIVE",
     "?.core_register_capability_refused": "NON_NORMATIVE",
+    "?.core_register_dispatch_reached": "PARTIAL",
     "?.core_register_refused_publishes_nothing": "NON_NORMATIVE",
     "?.core_register_unregister_signature_removed": "UNRESOLVED",
     "?.role_int_2_assignment_propagation": "NON_NORMATIVE",

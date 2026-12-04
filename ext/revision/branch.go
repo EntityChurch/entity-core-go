@@ -32,7 +32,7 @@ func (h *Handler) handleBranch(ctx context.Context, req *handler.Request) (*hand
 	params.Prefix = resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
 	ph := PrefixHash(params.Prefix)
 
-	if resp := hctx.CheckPathCapability("branch", params.Prefix); resp != nil {
+	if resp := hctx.CheckCallerPath("branch", params.Prefix); resp != nil {
 		return resp, nil
 	}
 

@@ -32,7 +32,7 @@ func (h *Handler) handleTag(ctx context.Context, req *handler.Request) (*handler
 	params.Prefix = resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
 	ph := PrefixHash(params.Prefix)
 
-	if resp := hctx.CheckPathCapability("tag", params.Prefix); resp != nil {
+	if resp := hctx.CheckCallerPath("tag", params.Prefix); resp != nil {
 		return resp, nil
 	}
 

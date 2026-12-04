@@ -87,7 +87,7 @@ func (h *Handler) handleMerge(ctx context.Context, req *handler.Request) (*handl
 	params.Prefix = resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
 	ph := PrefixHash(params.Prefix)
 
-	if resp := hctx.CheckPathCapability("merge", params.Prefix); resp != nil {
+	if resp := hctx.CheckCallerPath("merge", params.Prefix); resp != nil {
 		return resp, nil
 	}
 

@@ -49,10 +49,21 @@ import (
 // (e.g. re-attenuation via `core/capability.MintReattenuated`) hits
 // `chain_unreachable` immediately. The dispatch path used to be the
 // only ingest call site; making it shared closes that gap.
+// rootHash is the content_hash of the envelope's ROOT entity (EXECUTE /
+// EXECUTE_RESPONSE). Per 0.8.3.18 (§6.5), the signature whose `data.target`
+// equals the envelope root is the envelope's OWN signature: verify_request
+// consumes it from `included` (§5.2), never from the tree, and nothing
+// dereferences a tree binding for it afterwards. Binding one such entry per
+// request, forever, is the unbounded per-request leak §4.10(b) forbids, so it
+// is NOT ingested — in the content store and the tree alike. Every OTHER
+// signature on an included entity is still bound (including a capability's root
+// signature). Pass a zero hash.Hash to ingest everything (e.g. an ingest with
+// no associated envelope root).
 func IngestEnvelopeSignatures(
 	cs store.ContentStore,
 	li store.LocationIndex,
 	included map[hash.Hash]entity.Entity,
+	rootHash hash.Hash,
 ) error {
 	if len(included) == 0 {
 		return nil
@@ -85,6 +96,13 @@ func IngestEnvelopeSignatures(
 			continue
 		}
 		if sigData.Signer.IsZero() || sigData.Target.IsZero() {
+			continue
+		}
+		// 0.8.3.18 §D1 — skip the envelope's own signature (target == root). It is
+		// read from `included` by verify_request and never from the tree; binding
+		// it is an unbounded per-request leak (§4.10(b)). A zero rootHash (no
+		// associated root) matches nothing here, since a real target is non-zero.
+		if !rootHash.IsZero() && sigData.Target == rootHash {
 			continue
 		}
 		// Resolve the signer's peer_id via the system/peer entity.

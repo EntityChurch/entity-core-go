@@ -255,7 +255,7 @@ func checkHistoryAccess(hctx *handler.HandlerContext, operation, targetPath stri
 	if gerr != nil {
 		return &accessDeniedError{operation: operation, path: targetPath}
 	}
-	if !capability.CheckPathPermission(targetOp, targetPath, capData, "system/tree", hctx.LocalPeerID, granterPeerID) {
+	if !capability.CheckCallerPathBounded(targetOp, targetPath, capData, hctx.ServeBound, "system/tree", hctx.LocalPeerID, granterPeerID) {
 		return &accessDeniedError{operation: operation, path: targetPath}
 	}
 	return nil

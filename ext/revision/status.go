@@ -33,7 +33,7 @@ func (h *Handler) handleStatus(ctx context.Context, req *handler.Request) (*hand
 	params.Prefix = resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
 	ph := PrefixHash(params.Prefix)
 
-	if resp := hctx.CheckPathCapability("status", params.Prefix); resp != nil {
+	if resp := hctx.CheckCallerPath("status", params.Prefix); resp != nil {
 		return resp, nil
 	}
 

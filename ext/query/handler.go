@@ -602,7 +602,7 @@ func checkQueryPathPermission(path string, hctx *handler.HandlerContext) bool {
 	if gerr != nil {
 		return false
 	}
-	if !capability.CheckPathPermission("get", path, capData, "system/tree", hctx.LocalPeerID, granterPeerID) {
+	if !capability.CheckCallerPathBounded("get", path, capData, hctx.ServeBound, "system/tree", hctx.LocalPeerID, granterPeerID) {
 		return false
 	}
 	// Optional caller narrowing: when the request carries resource targets, a

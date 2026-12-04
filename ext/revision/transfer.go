@@ -34,7 +34,7 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 	params.Prefix = resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
 	ph := PrefixHash(params.Prefix)
 
-	if resp := hctx.CheckPathCapability("fetch", params.Prefix); resp != nil {
+	if resp := hctx.CheckCallerPath("fetch", params.Prefix); resp != nil {
 		return resp, nil
 	}
 
@@ -121,7 +121,7 @@ func (h *Handler) handleFetchEntities(ctx context.Context, req *handler.Request)
 		return resp, nil
 	}
 
-	if resp := hctx.CheckPathCapability("fetch-entities", params.Prefix); resp != nil {
+	if resp := hctx.CheckCallerPath("fetch-entities", params.Prefix); resp != nil {
 		return resp, nil
 	}
 
@@ -214,7 +214,7 @@ func (h *Handler) handlePush(ctx context.Context, req *handler.Request) (*handle
 	params.Prefix = resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
 	ph := PrefixHash(params.Prefix)
 
-	if resp := hctx.CheckPathCapability("push", params.Prefix); resp != nil {
+	if resp := hctx.CheckCallerPath("push", params.Prefix); resp != nil {
 		return resp, nil
 	}
 

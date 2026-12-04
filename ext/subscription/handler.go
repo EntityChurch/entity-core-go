@@ -130,7 +130,7 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 			return handler.NewErrorResponse(403, "payload_unauthorized",
 				"include_payload: granter unresolvable: "+err.Error())
 		}
-		if !capability.CheckPathPermission("get", target, callerCapData, "system/tree", hctx.LocalPeerID, granter) {
+		if !capability.CheckCallerPathBounded("get", target, callerCapData, hctx.ServeBound, "system/tree", hctx.LocalPeerID, granter) {
 			return handler.NewErrorResponse(403, "payload_unauthorized",
 				"include_payload requires tree:get on the subscribed resource: "+target)
 		}

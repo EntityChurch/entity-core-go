@@ -82,7 +82,10 @@ func (p *Peer) demotePeerOnKeepaliveMiss(peerID crypto.PeerID, failed remoteEndp
 var suspectScopeGuardDisabled atomic.Bool
 
 func (p *Peer) escalateUnboundSuspect(peerID crypto.PeerID, cause error) bool {
-	if p.pooledEndpoint(peerID) != nil {
+	// §5.0: "unbound" means no full-duplex binding on EITHER side — a peer with
+	// a live accepted inbound conn (but no outbound pool entry) is still held,
+	// so its open failure episode is not escalated out from under a live link.
+	if p.liveEndpoint(peerID) != nil {
 		return false
 	}
 	remoteHash, err := protocol.ResolveRemoteIdentityHash(peerID, nil)
@@ -133,6 +136,9 @@ func (p *Peer) demotePeer(peerID crypto.PeerID, failed remoteEndpoint, status, r
 		bound.Close()
 		delete(p.remote.conns, peerID)
 	}
+	// A live OUTBOUND binding that is NOT `failed`: a concurrent re-dial owns
+	// this peer's liveness, so `failed`'s death must not demote it.
+	otherPooledLive := pooled && bound != failed
 	p.remote.mu.Unlock()
 
 	// §6.11 reentry conns are not in the main pool; the inbound registration
@@ -148,6 +154,20 @@ func (p *Peer) demotePeer(peerID crypto.PeerID, failed remoteEndpoint, status, r
 		// `failed` is no longer the bound path for this peer — a concurrent
 		// re-establishment owns liveness now, or a concurrent failure already
 		// demoted. Do not clobber.
+		return false
+	}
+
+	// §5.0: liveness is PER-PEER but a peer may hold two full-duplex
+	// connections (an outbound pooled conn AND a §6.11 accepted inbound — Go
+	// keeps them in separate maps and does not collapse them). We evicted the
+	// dead `failed` above, but if the peer still holds a LIVE binding on the
+	// other side, the peer is reachable and MUST NOT be demoted — else a
+	// keepalive miss on the accepted conn would write `disconnected` and fire a
+	// spurious §4.1 reconnect while the outbound conn is up (and vice versa).
+	// The keepalive loop re-reads liveEndpoint next tick and watches the
+	// survivor. This generalizes the no-clobber guard above across both maps.
+	otherInboundLive := p.inboundForReentry(peerID) != nil
+	if otherPooledLive || otherInboundLive {
 		return false
 	}
 

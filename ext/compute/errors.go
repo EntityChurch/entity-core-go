@@ -11,16 +11,23 @@ import (
 
 // Error codes per EXTENSION-COMPUTE §9.1.
 const (
-	ErrBudgetExhausted          = "budget_exhausted"
-	ErrDepthExceeded            = "depth_exceeded"
-	ErrTypeMismatch             = "type_mismatch"
-	ErrDivisionByZero           = "division_by_zero"
-	ErrNotFound                 = "not_found"
-	ErrUnknownType              = "unknown_type"
-	ErrMissingArgument          = "missing_argument"
-	ErrInvalidExpression        = "invalid_expression"
-	ErrCascadeLimit             = "cascade_limit"
-	ErrPermissionDenied         = "permission_denied"
+	ErrBudgetExhausted   = "budget_exhausted"
+	ErrDepthExceeded     = "depth_exceeded"
+	ErrTypeMismatch      = "type_mismatch"
+	ErrDivisionByZero    = "division_by_zero"
+	ErrNotFound          = "not_found"
+	ErrUnknownType       = "unknown_type"
+	ErrMissingArgument   = "missing_argument"
+	ErrInvalidExpression = "invalid_expression"
+	ErrCascadeLimit      = "cascade_limit"
+	ErrPermissionDenied  = "permission_denied"
+	// ErrCapabilityDenied is the §3.3 authorization code the INSTALL path emits
+	// when the caller's capability does not cover an impure operation, or is
+	// absent/undecodable/unresolvable (EXTENSION-COMPUTE 3.34, GUIDE-CAPABILITIES;
+	// 0.8.3.17 §6.5 fail-closed). This is the transport-boundary 403, distinct
+	// from the `compute/error{permission_denied}` error VALUE inside a 200, which
+	// §9.1 maps and which is unchanged.
+	ErrCapabilityDenied         = "capability_denied"
 	ErrInstallationGrantInvalid = "installation_grant_invalid"
 	ErrIndexOutOfRange          = "index_out_of_range"
 	ErrCastOutOfRange           = "cast_out_of_range"

@@ -150,7 +150,7 @@ func (c *HTTPConnection) PerformConnect(ctx context.Context) error {
 	// chain_unreachable until another dispatched op happens to populate
 	// them via the dispatch path's own ingest.
 	if c.peer != nil {
-		if ingestErr := protocol.IngestEnvelopeSignatures(c.peer.Store(), c.peer.LocationIndex(), authResp.Included); ingestErr != nil {
+		if ingestErr := protocol.IngestEnvelopeSignatures(c.peer.Store(), c.peer.LocationIndex(), authResp.Included, authResp.Root.ContentHash); ingestErr != nil {
 			c.peer.debugf("http-connect: envelope ingest after handshake: %v", ingestErr)
 		}
 	}

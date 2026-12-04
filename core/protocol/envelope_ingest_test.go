@@ -99,6 +99,45 @@ func buildIngestFixture(t *testing.T) (entity.Entity, entity.Entity, hash.Hash, 
 	return idEnt, sigEnt, target, path
 }
 
+// 0.8.3.18 (§5): ingestion skips the signature whose target is the envelope
+// ROOT. verify_request reads that signature from `included`, never from the
+// tree, so binding one tree entry per request is the unbounded §4.10(b) leak
+// the fold removes. Every OTHER signature is still bound (the control arm).
+func Test_0_8_3_18_RootSignatureNotBound(t *testing.T) {
+	idEnt, sigEnt, target, path := buildIngestFixture(t)
+	included := map[hash.Hash]entity.Entity{
+		idEnt.ContentHash:  idEnt,
+		sigEnt.ContentHash: sigEnt,
+	}
+
+	// rootHash == the signature's own target → the envelope's own signature → NOT bound.
+	cs := store.NewMemoryContentStore()
+	li := store.NewMemoryLocationIndex()
+	if err := IngestEnvelopeSignatures(cs, li, included, target); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if _, present := li.Get(path); present {
+		t.Fatal("0.8.3.18: the envelope's own (root-targeted) signature MUST NOT be bound in the tree")
+	}
+	if cs.Has(sigEnt.ContentHash) {
+		t.Fatal("0.8.3.18: the envelope's own signature MUST NOT be persisted to the content store")
+	}
+
+	// Control: a signature whose target is NOT the root is still bound (every
+	// included signature other than the envelope's own — including a capability's
+	// root signature — stays bound; 0.8.3.18 §4).
+	cs2 := store.NewMemoryContentStore()
+	li2 := store.NewMemoryLocationIndex()
+	var otherRoot hash.Hash
+	otherRoot.Digest[0] = 0x99
+	if err := IngestEnvelopeSignatures(cs2, li2, included, otherRoot); err != nil {
+		t.Fatalf("control ingest: %v", err)
+	}
+	if _, present := li2.Get(path); !present {
+		t.Fatal("0.8.3.18 control: a signature NOT targeting the root MUST be bound")
+	}
+}
+
 // H-G3 fix A: re-ingesting an already-bound signature is a full no-op —
 // no cs.Put, no li.Set, no cascade walk. Pins the path-check-first
 // reordering in envelope_ingest.go.
@@ -112,7 +151,7 @@ func TestHG3_ReIngestAlreadyBoundIsFullNoop(t *testing.T) {
 		sigEnt.ContentHash: sigEnt,
 	}
 
-	if err := IngestEnvelopeSignatures(cs, li, included); err != nil {
+	if err := IngestEnvelopeSignatures(cs, li, included, hash.Hash{}); err != nil {
 		t.Fatalf("first ingest: %v", err)
 	}
 	put1, set1 := cs.put.Load(), li.set.Load()
@@ -121,7 +160,7 @@ func TestHG3_ReIngestAlreadyBoundIsFullNoop(t *testing.T) {
 	}
 
 	// Re-ingest the same envelope. Expected: zero new Puts, zero new Sets.
-	if err := IngestEnvelopeSignatures(cs, li, included); err != nil {
+	if err := IngestEnvelopeSignatures(cs, li, included, hash.Hash{}); err != nil {
 		t.Fatalf("second ingest: %v", err)
 	}
 	if delta := cs.put.Load() - put1; delta != 0 {
@@ -148,7 +187,7 @@ func TestHG3_IdentityAlreadyPresentSkipsPut(t *testing.T) {
 
 	// Ingest envelope with only the identity (no signature).
 	included := map[hash.Hash]entity.Entity{idEnt.ContentHash: idEnt}
-	if err := IngestEnvelopeSignatures(cs, li, included); err != nil {
+	if err := IngestEnvelopeSignatures(cs, li, included, hash.Hash{}); err != nil {
 		t.Fatalf("ingest: %v", err)
 	}
 	if delta := cs.put.Load() - putAfterPrep; delta != 0 {
@@ -167,7 +206,7 @@ func TestHG3_DifferentSignatureSameSignerReusesIdentity(t *testing.T) {
 	// First ingest — both Put.
 	if err := IngestEnvelopeSignatures(cs, li, map[hash.Hash]entity.Entity{
 		idEnt.ContentHash: idEnt, sigA.ContentHash: sigA,
-	}); err != nil {
+	}, hash.Hash{}); err != nil {
 		t.Fatal(err)
 	}
 	put1 := cs.put.Load()
@@ -196,7 +235,7 @@ func TestHG3_DifferentSignatureSameSignerReusesIdentity(t *testing.T) {
 
 	if err := IngestEnvelopeSignatures(cs, li, map[hash.Hash]entity.Entity{
 		idEnt.ContentHash: idEnt, sigB.ContentHash: sigB,
-	}); err != nil {
+	}, hash.Hash{}); err != nil {
 		t.Fatal(err)
 	}
 	put2 := cs.put.Load()

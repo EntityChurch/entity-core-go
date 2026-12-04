@@ -37,7 +37,7 @@ func (h *Handler) handleDiff(ctx context.Context, req *handler.Request) (*handle
 	params.Prefix = resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
 	_ = PrefixHash(params.Prefix)
 
-	if resp := hctx.CheckPathCapability("diff", params.Prefix); resp != nil {
+	if resp := hctx.CheckCallerPath("diff", params.Prefix); resp != nil {
 		return resp, nil
 	}
 

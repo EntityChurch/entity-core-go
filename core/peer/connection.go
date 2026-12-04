@@ -19,6 +19,8 @@ import (
 	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/core/wire"
+
+	"github.com/fxamacker/cbor/v2"
 )
 
 // Connection wraps a net.Conn and manages wire framing and connection state.
@@ -551,6 +553,19 @@ func (c *Connection) reader() {
 				}
 				if sErr := c.SendEnvelope(respEnv); sErr != nil {
 					c.debugf("[%s] reader: inbound EXECUTE response send error: %v", c.conn.RemoteAddr(), sErr)
+					return
+				}
+				// EXTENSION-NETWORK §5.0/§5.4: an inbound request we answered on
+				// this DIALED connection — including the acceptor's keepalive
+				// ping — is a successful exchange, so it is activity for our §5.4
+				// loop watching this peer, mirroring the serve-loop stamp. With
+				// both ends running a loop (1.12), this is what lets the end that
+				// RECEIVES pings stay silent while the other keeps its cadence
+				// (our own pings are excluded from suppression — GO-K1), so the
+				// pair desynchronizes to ~one ping per interval regardless of who
+				// dialed.
+				if c.peer != nil && c.connState != nil && c.connState.RemotePeerID != "" {
+					c.peer.markPeerActivity(c.connState.RemotePeerID)
 				}
 			}(env)
 			continue
@@ -841,6 +856,15 @@ func (c *Connection) serve(ctx context.Context) {
 				// surface a recv error if the link is actually broken.
 				return
 			}
+			// EXTENSION-NETWORK §5.0/§5.4 adaptive suppression: an inbound
+			// request we answered on this connection — INCLUDING a keepalive
+			// ping — is a successful exchange, so it is activity for the §5.4
+			// loop watching this peer. The loop then stays silent while the far
+			// end keeps pinging (the loop's OWN pings are not activity), which is
+			// how two both-ends loops desynchronize to ~one ping per interval.
+			if c.peer != nil && c.connState != nil && c.connState.RemotePeerID != "" {
+				c.peer.markPeerActivity(c.connState.RemotePeerID)
+			}
 		}(env)
 	}
 }
@@ -908,6 +932,15 @@ func (c *Connection) initServerSessionLocked() {
 	}
 	if c.peer != nil {
 		c.peer.registerInboundForReentry(cs.RemotePeerID, c)
+		// EXTENSION-NETWORK §5.0 [MUST]: run the §5.4 keepalive loop on this
+		// ACCEPTED full-duplex connection too — the accepting end cannot rely on
+		// a transport error to notice a silently-dead dialer. startKeepalive is
+		// idempotent per peer-id (a no-op if an outbound loop is already up), and
+		// the loop watches liveEndpoint, so it follows a later redial. Mirrors
+		// the outbound pool-insert seam (remote.go). Registration happens-before
+		// the start, so exitKeepaliveIfUnbound's both-map check cannot race it
+		// into treating this held connection as unwatched.
+		c.peer.startKeepalive(cs.RemotePeerID)
 	}
 }
 
@@ -1053,7 +1086,7 @@ func (c *Connection) PerformConnect(ctx context.Context) error {
 	// (chain-walk failure) will then be diagnosable at the call site
 	// rather than masking the handshake itself.
 	if c.peer != nil {
-		if ingestErr := protocol.IngestEnvelopeSignatures(c.peer.Store(), c.peer.LocationIndex(), authenticateResp.Included); ingestErr != nil {
+		if ingestErr := protocol.IngestEnvelopeSignatures(c.peer.Store(), c.peer.LocationIndex(), authenticateResp.Included, authenticateResp.Root.ContentHash); ingestErr != nil {
 			c.debugf("[%s] envelope ingest after handshake: %v", addr, ingestErr)
 		}
 	}
@@ -1506,6 +1539,79 @@ func (c *Connection) Execute(ctx context.Context, uri, operation string, params 
 	}
 
 	return resp, nil
+}
+
+// sendConnectPing performs one §5.1 keepalive ping as a BARE connect EXECUTE —
+// no author, no capability, no signature — and awaits the pong over the SAME
+// connection's multiplex machinery (the dialer's reader() and the acceptor's
+// serve() both route an EXECUTE_RESPONSE back to c.pending by request_id). It
+// deliberately bypasses Execute: the ping needs no authority (§4.2 pre-
+// authorizes connect; handlePing is a pure function of the params), and Execute
+// would refuse an ACCEPTED connection whose only session cap is the one minted
+// FOR the dialer. One shape for both roles — the pingServedOnceEstablished
+// control and entity-core-{rust,py} send exactly this.
+//
+// Return contract matches the old authored path: nil on ANY decodable pong
+// (even an error status proves the handler loop is dispatching, §5.1); a
+// transport failure, a validation error on the response, a ctx timeout, or the
+// connection closing is a miss.
+func (c *Connection) sendConnectPing(ctx context.Context, uri string, sequence uint64) error {
+	pingEnt, err := types.PingData{
+		Timestamp: uint64(time.Now().UnixMilli()),
+		Sequence:  sequence,
+	}.ToEntity()
+	if err != nil {
+		return fmt.Errorf("build ping params: %w", err)
+	}
+	pingParamsRaw, err := ecf.Encode(pingEnt)
+	if err != nil {
+		return fmt.Errorf("encode ping params: %w", err)
+	}
+	requestID := fmt.Sprintf("ka-%d", sequence)
+	pingExec, err := types.ExecuteData{
+		RequestID: requestID,
+		URI:       uri,
+		Operation: "ping",
+		Params:    cbor.RawMessage(pingParamsRaw),
+	}.ToEntity()
+	if err != nil {
+		return fmt.Errorf("build ping execute: %w", err)
+	}
+	env := entity.NewEnvelope(pingExec, nil)
+
+	if c.IsClosed() {
+		return fmt.Errorf("keepalive ping: %w", ErrConnClosed)
+	}
+	respCh := make(chan responseResult, 1)
+	c.pending.Store(requestID, respCh)
+	cleanup := func() { c.pending.Delete(requestID) }
+
+	if err := c.SendEnvelope(env); err != nil {
+		cleanup()
+		return fmt.Errorf("send keepalive ping: %w", err)
+	}
+
+	select {
+	case r := <-respCh:
+		// A delivered EXECUTE_RESPONSE — even an error status — proves protocol
+		// liveness. Only a validation error on the frame (r.err) is a miss.
+		if r.err != nil {
+			return r.err
+		}
+		return nil
+	case <-ctx.Done():
+		cleanup()
+		return fmt.Errorf("keepalive ping: %w", ctx.Err())
+	case <-c.readerDone:
+		// Dialer-side reader exited (closeErr set before readerDone closed). An
+		// accepted connection runs serve(), not reader(), so readerDone stays
+		// open there and the ctx timeout is the backstop.
+		err := c.closeErr
+		if err == nil {
+			err = ErrConnClosed
+		}
+		return fmt.Errorf("keepalive ping: %w", err)
+	}
 }
 
 // ExecuteWithIncluded behaves like Execute but lets the caller attach

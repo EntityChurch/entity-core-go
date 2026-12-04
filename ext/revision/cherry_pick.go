@@ -37,7 +37,7 @@ func (h *Handler) handleCherryPick(ctx context.Context, req *handler.Request) (*
 		return resp, nil
 	}
 
-	if resp := hctx.CheckPathCapability("cherry-pick", params.Prefix); resp != nil {
+	if resp := hctx.CheckCallerPath("cherry-pick", params.Prefix); resp != nil {
 		return resp, nil
 	}
 

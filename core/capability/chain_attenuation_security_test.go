@@ -222,3 +222,21 @@ func TestPerLinkTemporalValidity_F3(t *testing.T) {
 		}
 	})
 }
+
+// Test_0_8_3_17_NullAuthorityDenies pins 0.8.3.17 §8.3 (D8): a null / absent /
+// undecodable authority grants nothing, so check_path_permission (the row-1
+// Level-2 check) returns DENY. The loop over an empty Grants set already falls
+// through to the final `return false`; this makes that an asserted invariant,
+// the unit companion to the validate-peer `level2_path_authority_no_existence_leak`
+// probe and the reason go's compute install (and every other row-1 site) fails
+// closed on an absent caller cap with no edit of its own.
+func Test_0_8_3_17_NullAuthorityDenies(t *testing.T) {
+	pid := testPeerID
+	// A null authority is the zero-value token: no grants at all.
+	var nullCap types.CapabilityTokenData
+	for _, op := range []string{"get", "put", "delete"} {
+		if CheckPathPermission(op, "system/tree/anything", nullCap, "system/tree", pid, pid) {
+			t.Fatalf("0.8.3.17 §8.3: a null authority ADMITTED op %q — an absent authority grants nothing and MUST DENY", op)
+		}
+	}
+}

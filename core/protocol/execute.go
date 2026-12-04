@@ -13,6 +13,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/handler"
+	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -76,19 +77,20 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 
 	// Connect path: no auth required, but only before connection is established.
 	if handlerPath == connectPath || (len(handlerPath) > len(connectPath) && handlerPath[:len(connectPath)+1] == connectPath+"/") {
-		// §4.7 row 10 (ruled 2026-09-01, closes PD-1g): an UNRECOGNIZED connect
-		// operation is a malformed request, not a sequencing conflict — 400
-		// invalid_request, distinct from the 409 state-conflict rows (a second
-		// hello → connection_already_established; a §4.6 replay → invalid_nonce).
-		// Telling a client its ordering was wrong when its operation NAME was
-		// wrong fails the contract the §4.7 table exists for. Recognized connect
-		// ops fall through to the state-based dispatch below.
+		// §4.7 / §6.5 (0.8.3.10, supersedes PD-1g's 400): a well-formed connect
+		// operation this peer does not implement is 501 unsupported_operation —
+		// the same disposition as any unimplemented operation, distinct from the
+		// 409 state-conflict rows (a second hello → connection_already_established;
+		// a §4.6 replay → invalid_nonce) and from a malformed request. 0.8.2.30
+		// made an unimplemented connect op 501, and 0.8.3.10's total refusal order
+		// keeps it there; go previously read it as 400 invalid_request (PD-1g).
+		// Recognized connect ops fall through to the state-based dispatch below.
 		switch execData.Operation {
 		case "hello", "authenticate", "ping":
 			// recognized — continue
 		default:
-			return d.makeErrorResponse(execData.RequestID, 400, "invalid_request",
-				"unknown connect operation "+execData.Operation+" (§4.7 row 10)")
+			return d.makeErrorResponse(execData.RequestID, 501, "unsupported_operation",
+				"connect operation not implemented: "+execData.Operation+" (§4.7, 0.8.3.10)")
 		}
 		// §5.1 keepalive ping: the one connect-handler op gated the INVERSE
 		// way — it rides only an ESTABLISHED connection (ValidateConnection-
@@ -264,7 +266,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// kernel / substrate / identity / extension ops (per SPEC-25 ruling
 	// in PROPOSAL-IDENTITY-V3.2-MIGRATION-FIXES.md Amendment 1).
 	// EXTENSION-IDENTITY v3.3 §6.2 is a one-paragraph pointer to V7 §6.5.
-	if err := IngestEnvelopeSignatures(d.Store, d.LocationIndex, env.Included); err != nil {
+	if err := IngestEnvelopeSignatures(d.Store, d.LocationIndex, env.Included, env.Root.ContentHash); err != nil {
 		d.debugf("execute: signature ingestion failed: %s", err)
 		return d.makeErrorResponse(execData.RequestID, 400, "signature_path_conflict", err.Error())
 	}
@@ -287,14 +289,6 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	pattern := res.pattern
 	h := res.compiled
 	entityNative := res.handlerData.ExpressionPath != ""
-	var entityNativeExprPath string
-	if entityNative {
-		if d.EvaluateExpression == nil {
-			return d.makeErrorResponse(execData.RequestID, 501, "unsupported_operation",
-				"compute extension not wired for entity-native dispatch")
-		}
-		entityNativeExprPath = qualifyIfRelative(string(d.LocalPeerID), res.handlerData.ExpressionPath)
-	}
 	d.debugf("execute: resolved handler=%s entity_native=%t", pattern, entityNative)
 
 	// CQ-30 (ENTITY-CORE-PROTOCOL 0.8.2.30): the 501 operation-existence check
@@ -336,16 +330,41 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 			"insufficient capability for handler scope", rejectedMarker)
 	}
 
-	// CQ-30 (0.8.2.30): operation-existence (501) is checked ONLY now — after
-	// the capability check above has authorized the operation. A request that is
-	// both unauthorized and unimplemented answered 403 above and never reaches
-	// here, so 501-vs-403 cannot enumerate the handler's operation set for a
-	// caller authorized for none of it (§6.7). A caller who IS authorized for
-	// the operation (e.g. a wildcard-ops grant) that names an undefined op still
-	// gets 501, which leaks nothing they could not already probe. The dispatcher
-	// consults the handler's manifest; entity-native handlers' interface is read
-	// off res.handlerData.Interface. Neither source is required by older
-	// handlers, so we fall through if neither is available.
+	// Handler grant (0.8.3.13 / §6.8): validated AFTER check_permission and
+	// BEFORE the handler step. A caller that check_permission refuses never
+	// observes it; a request that also has no runnable body is permission_denied,
+	// not 501. A missing OR invalid grant refuses dispatch with 403
+	// permission_denied for EVERY handler — language-native or entity-native —
+	// never the caller's capability_denied. The old "compiled handler with no
+	// seeded grant falls through and dispatches" carve-out is gone: §6.9 seeds a
+	// grant for every handler at init (createHandlerGrants / SeedHandlersFromRegistry),
+	// so a missing grant is a real refusal, not a bootstrap gap.
+	handlerGrant, gErr := d.loadValidatedGrant(pattern)
+	if gErr != nil {
+		status, code := gErr.status, gErr.code
+		if code == "missing" || code == "missing_entity" {
+			status, code = 403, "permission_denied"
+		}
+		return d.makeErrorResponse(execData.RequestID, status, code, gErr.message)
+	}
+
+	// Handler-step existence checks (0.8.3.13): all run AFTER check_permission and
+	// the grant, so each reveals only the HANDLER's state — never the path or
+	// operation to a caller with no authority over it (§6.5, §6.7, 0.8.2.30).
+	var entityNativeExprPath string
+	if entityNative {
+		if d.EvaluateExpression == nil {
+			return d.makeErrorResponse(execData.RequestID, 501, "unsupported_operation",
+				"compute extension not wired for entity-native dispatch")
+		}
+		entityNativeExprPath = qualifyIfRelative(string(d.LocalPeerID), res.handlerData.ExpressionPath)
+	}
+	// A resolved handler with no runnable body → 501 unsupported_operation.
+	if res.noBody {
+		return d.makeErrorResponse(execData.RequestID, 501, "unsupported_operation",
+			"handler bound at "+handlerPath+" has neither expression_path nor compiled implementation")
+	}
+	// Operation not in the handler's manifest → 501 unsupported_operation.
 	if env501, has := d.checkOpInManifest(execData.RequestID, pattern, execData.Operation, h, res); has {
 		return env501, nil
 	}
@@ -380,23 +399,6 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 		}
 		if paramsEntity.Type == "" {
 			return d.makeErrorResponse(execData.RequestID, 400, "invalid_params", "params entity missing type field (spec §3.4: params must be an entity)")
-		}
-	}
-
-	// Resolve and validate the handler grant per V7 §6.2 / §6.8 (spec-gap-
-	// handler-grant-authority §S2). The grant at system/capability/grants/
-	// {pattern} MUST be issued by the local peer's authority; otherwise
-	// dispatch fails closed.
-	handlerGrant, gErr := d.loadValidatedGrant(pattern)
-	if gErr != nil {
-		// Missing grant entity. Entity-native handlers fail closed (§7.1);
-		// compiled handlers can still dispatch (some bootstrap handlers
-		// don't have grants seeded yet — peer-root-grant materialization
-		// is deferred).
-		if gErr.code == "missing" && !entityNative {
-			// fall through with empty handlerGrant
-		} else {
-			return d.makeErrorResponse(execData.RequestID, gErr.status, gErr.code, gErr.message)
 		}
 	}
 
@@ -435,6 +437,11 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	if connState != nil {
 		sessionPeerID = connState.RemotePeerID
 	}
+	// §6.8 row 1 ceiling (ctx.serve_bound, 0.8.3.2/.3): the manifest's max_scope
+	// when declared, else the handler's own grant. Resolved once here so a
+	// caller-serving access (CheckPathCapability) need not re-decode per path.
+	hgData, _ := types.CapabilityTokenDataFromEntity(handlerGrant)
+	serveBound := capability.ServeBound(res.handlerData.MaxScope, hgData).Grants
 	hctx := &handler.HandlerContext{
 		Author:           authorPeerID,
 		AuthorHash:       execData.Author,
@@ -442,6 +449,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 		LocalPeerID:      d.LocalPeerID,
 		CallerCapability: capEntity,
 		HandlerGrant:     handlerGrant,
+		ServeBound:       serveBound,
 		MatchingGrant:    &matchingGrant,
 		Resource:         normalizedResource,
 		Store:            d.Store,
@@ -625,14 +633,16 @@ func (d *Dispatcher) dispatchToHandler(ctx context.Context, handlerPath string, 
 	res, errCode, ok := d.resolveHandler(handlerPath)
 	if !ok {
 		switch errCode {
-		case "no_impl":
-			return d.makeErrorResponse(execData.RequestID, 404, "not_found",
-				"handler bound at "+handlerPath+" has neither expression_path nor compiled implementation")
 		case "decode_failed":
 			return d.makeErrorResponse(execData.RequestID, 500, "internal_error", "failed to decode handler entity")
 		default:
 			return d.makeErrorResponse(execData.RequestID, 404, "handler_not_found", "no handler for path: "+handlerPath)
 		}
+	}
+	// 0.8.3.13: a resolved handler with no runnable body → 501, never 404.
+	if res.noBody {
+		return d.makeErrorResponse(execData.RequestID, 501, "unsupported_operation",
+			"handler bound at "+handlerPath+" has neither expression_path nor compiled implementation")
 	}
 
 	// Decode params — spec §3.4: params contains an entity (type + data + content_hash).
@@ -755,6 +765,14 @@ func (d *Dispatcher) loadValidatedGrant(pattern string) (entity.Entity, *grantLo
 // The peer builder seeds richer entries via its own path; this is the minimal
 // dispatch-resolvable shape.
 func SeedHandlersFromRegistry(cs store.ContentStore, li store.LocationIndex, reg *handler.Registry) error {
+	// §6.2 default self-grant scope — universal over this peer's handlers and the
+	// /*/* address space. Spelled inline to keep core/protocol free of a core/peer
+	// import; core/peer's createHandlerGrants seeds the production (signed) grants.
+	defaultScope := []types.GrantEntry{{
+		Handlers:   types.CapabilityScope{Include: []string{"*"}},
+		Operations: types.CapabilityScope{Include: []string{"*"}},
+		Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+	}}
 	for pattern := range reg.Handlers() {
 		hd := types.HandlerData{Interface: "system/handler/" + pattern}
 		ent, err := hd.ToEntity()
@@ -767,6 +785,30 @@ func SeedHandlersFromRegistry(cs store.ContentStore, li store.LocationIndex, reg
 		}
 		if err := li.Set(pattern, h); err != nil {
 			return fmt.Errorf("bind handler entity for %s: %w", pattern, err)
+		}
+		// 0.8.3.13 / §6.8 / §6.9: every handler has a grant, and dispatch now
+		// refuses a missing one with 403 permission_denied (no fall-through). A
+		// test fixture that builds a Dispatcher directly must seed it too. These
+		// contexts leave LocalIdentityHash unset, so loadValidatedGrant skips
+		// signature validation — the grant only needs to exist and decode.
+		grantPath := "system/capability/grants/" + pattern
+		if _, exists := li.Get(grantPath); exists {
+			continue
+		}
+		grantData := types.CapabilityTokenData{
+			Grants:  defaultScope,
+			Granter: types.SingleSigGranter(hash.Hash{}),
+		}
+		grantEnt, err := grantData.ToEntity()
+		if err != nil {
+			return fmt.Errorf("build handler grant for %s: %w", pattern, err)
+		}
+		gh, err := cs.Put(grantEnt)
+		if err != nil {
+			return fmt.Errorf("store handler grant for %s: %w", pattern, err)
+		}
+		if err := li.Set(grantPath, gh); err != nil {
+			return fmt.Errorf("bind handler grant for %s: %w", pattern, err)
 		}
 	}
 	return nil
@@ -781,6 +823,7 @@ type resolution struct {
 	pattern     string            // bare pattern, e.g. "system/tree"
 	handlerData types.HandlerData // decoded system/handler entity
 	compiled    handler.Handler   // compiled implementation, or nil for entity-native
+	noBody      bool              // resolved handler with neither expression_path nor compiled impl (0.8.3.13: 501 after the checks)
 }
 
 // resolveHandler implements V7 §6.6 path dispatch. The tree is the source of
@@ -808,7 +851,13 @@ func (d *Dispatcher) resolveHandler(handlerPath string) (resolution, string, boo
 	if hd.ExpressionPath == "" {
 		impl, ok := d.Registry.Lookup(pattern)
 		if !ok {
-			return resolution{}, "no_impl", false
+			// 0.8.3.13: a resolved handler with no runnable body is NOT refused
+			// at resolution — a 404 here leaks handler existence before
+			// check_permission. Carry it as resolved-but-bodiless; the dispatch
+			// entry points answer 501 unsupported_operation AFTER check_permission
+			// and the handler-grant check.
+			res.noBody = true
+			return res, "", true
 		}
 		res.compiled = impl
 	}

@@ -3,6 +3,7 @@ package peer
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -12,8 +13,12 @@ import (
 
 // keepaliveState tracks the per-peer §5.4 keepalive loops and the activity
 // timestamps that drive adaptive suppression. One loop per remote peer-id,
-// started at outbound pool insert; the loop watches whatever connection is
-// currently bound, so a redial does not spawn a second loop.
+// started at EITHER seam where a full-duplex connection for that peer begins —
+// the outbound pool insert OR the §6.11 accepted-inbound reentry registration.
+// The loop watches whatever full-duplex connection is currently held for the
+// peer (liveEndpoint: outbound pool first, else the accepted inbound), so a
+// redial does not spawn a second loop and a peer we both dialed and accepted is
+// watched on a single binding.
 type keepaliveState struct {
 	mu sync.Mutex
 	// loops marks peer-ids with a running keepalive goroutine.
@@ -24,14 +29,25 @@ type keepaliveState struct {
 }
 
 // startKeepalive launches the §5 application-level keepalive loop for peerID
-// unless one is already running. Called at every outbound pool insert
-// (getRemoteConnection dial, AddRemoteConnection) — the seam where liveness
-// tracking begins, per Amendment 12 rung 2 (keepalive is MUST, §12.1; it is
-// NOT disabled when the transport carries its own pings, §5.1).
+// unless one is already running. Called at every seam where a full-duplex
+// connection for peerID begins to be held: the outbound pool insert
+// (getRemoteConnection dial, AddRemoteConnection) AND the §6.11
+// accepted-inbound reentry registration (initServerSessionLocked). Per
+// Amendment 12 rung 2, keepalive is MUST (§12.1) and is NOT disabled when the
+// transport carries its own pings (§5.1).
 //
-// Scope: outbound pooled connections only. The §6.11 inbound-reentry conns
-// are the remote's outbound sockets — the remote's keepalive owns them; our
-// serve loop observes their death directly as a read error.
+// §5.0 [MUST]: "A peer MUST run §5.4's keepalive loop on every established
+// connection it holds open on a full-duplex transport — inbound or outbound,
+// whichever side dialed it." The earlier scope note here ("outbound only; the
+// remote's keepalive owns the inbound sockets, our serve loop sees their death
+// as a read error") was exactly the transport-error reliance §5.0 forbids: an
+// accepting end holding an idle accepted connection sees NO read error when the
+// counterpart stops silently (frozen host, dropped NAT mapping), so its
+// system/peer/status would stay `connected` forever and §9.2's "the responder
+// detects connection loss via keepalive failure" would not hold. The loop is
+// owed for HOLDING the connection, not for using it (§5.0). http accepting-end
+// and http-poll are excluded structurally — they are never *Connection and
+// never register for reentry, so liveEndpoint never returns one.
 func (p *Peer) startKeepalive(peerID crypto.PeerID) {
 	if p.isClosed() || peerID == p.peerID {
 		return
@@ -49,26 +65,48 @@ func (p *Peer) startKeepalive(peerID crypto.PeerID) {
 	go p.keepaliveLoop(peerID)
 }
 
-// markPeerActivity records a successful outbound exchange with peerID. The
-// keepalive loop reads it for §5.4 adaptive suppression ("skip ping during
-// active message exchange; any successful exchange resets the missed
-// counter").
-func (p *Peer) markPeerActivity(peerID crypto.PeerID) {
+// markPeerActivity records a successful exchange with peerID and returns the
+// timestamp it stored. The keepalive loop reads lastActivity for §5.4 adaptive
+// suppression ("skip ping during active message exchange; any successful
+// exchange resets the missed counter"), AND captures this return value for its
+// OWN ping so the suppression check can exclude it — see activityShouldSuppressPing.
+func (p *Peer) markPeerActivity(peerID crypto.PeerID) time.Time {
+	now := time.Now()
 	p.keepalive.mu.Lock()
 	if p.keepalive.lastActivity == nil {
 		p.keepalive.lastActivity = make(map[crypto.PeerID]time.Time)
 	}
-	p.keepalive.lastActivity[peerID] = time.Now()
+	p.keepalive.lastActivity[peerID] = now
 	p.keepalive.mu.Unlock()
+	return now
 }
 
-// recentPeerActivity reports whether an exchange with peerID succeeded
-// within the window.
-func (p *Peer) recentPeerActivity(peerID crypto.PeerID, window time.Duration) bool {
+// activityShouldSuppressPing reports whether a NON-keepalive exchange with
+// peerID happened within the window — real traffic the §5.4 adaptive
+// suppression skips a ping for. The loop's OWN ping pong (whose stamp the caller
+// passes as ownPing) is EXCLUDED: §5.4 — "a loop's own ping is not activity for
+// that loop."
+//
+// Why the exclusion is load-bearing, not cosmetic (GO-K1, caught by
+// entity-core-rust reading 2e5dff0): markPeerActivity stamps lastActivity on a
+// successful pong (it is also the `last_seen` demotion evidence). A jittered
+// sleep is ≤ interval by construction, so on the very next tick after a
+// successful ping `time.Since(lastActivity) < interval` is true for every draw
+// but the exact endpoint — so a check that counted our own ping would suppress
+// every other tick, pinging at ~1.75×interval and overshooting §5.4.1's
+// detection bound (interval×max_missed+timeout) by ~75%. The fixed-interval
+// version escaped it only because at J == interval the strict `<` was false; the
+// [SHOULD] jitter introduced the bug the [MUST] cadence rule forbids. Only
+// activity strictly newer than our own last ping (dispatch traffic, or an
+// inbound exchange — §5.0 desync) suppresses the next tick.
+func (p *Peer) activityShouldSuppressPing(peerID crypto.PeerID, window time.Duration, ownPing time.Time) bool {
 	p.keepalive.mu.Lock()
 	defer p.keepalive.mu.Unlock()
 	t, ok := p.keepalive.lastActivity[peerID]
-	return ok && time.Since(t) < window
+	if !ok || time.Since(t) >= window {
+		return false
+	}
+	return t.After(ownPing)
 }
 
 // pooledEndpoint returns the outbound pool's current binding for peerID, or
@@ -80,18 +118,53 @@ func (p *Peer) pooledEndpoint(peerID crypto.PeerID) remoteEndpoint {
 	return p.remote.conns[peerID]
 }
 
-// exitKeepaliveIfUnbound deregisters the loop and returns true iff the pool
-// has no binding for peerID. The binding read happens under keepalive.mu —
-// the same lock startKeepalive takes after a pool insert — so the loop can
-// never deregister itself concurrently with an insert that saw it still
-// registered (which would leave a bound connection unwatched).
+// liveEndpoint returns the full-duplex connection the §5.4 loop should probe
+// for peerID this tick: the outbound pooled binding if one exists, else the
+// §6.11 accepted inbound-reentry connection, else nil. Preferring the outbound
+// pool means a peer we both dialed and accepted is probed on ONE binding, and
+// the single per-peer loop watches whichever side is live — so the per-peer
+// system/peer/status is never demoted while either binding is up. Re-read every
+// tick, so the loop follows a redial or an inbound reentry without respawning.
+func (p *Peer) liveEndpoint(peerID crypto.PeerID) remoteEndpoint {
+	if ep := p.pooledEndpoint(peerID); ep != nil {
+		return ep
+	}
+	// inboundForReentry returns a concrete *Connection; guard the nil before it
+	// is promoted into the interface (a nil *Connection in a non-nil interface).
+	if c := p.inboundForReentry(peerID); c != nil {
+		return c
+	}
+	return nil
+}
+
+// jitteredInterval draws the next idle sleep uniformly from
+// [0.75 × interval, interval] (§5.0 SHOULD). With both ends running a loop
+// (§5.0 [MUST]), two loops started together at establishment would otherwise
+// ping in lockstep forever; jitter desynchronizes them so each sees the other's
+// ping as recent activity and stays silent. Jitter only SHORTENS a sleep, so
+// the detection bound interval×max_missed+timeout (§5.4.1) is unchanged.
+func jitteredInterval(interval time.Duration) time.Duration {
+	if interval <= 0 {
+		return interval
+	}
+	low := interval * 3 / 4
+	return low + time.Duration(rand.Int64N(int64(interval-low)+1))
+}
+
+// exitKeepaliveIfUnbound deregisters the loop and returns true iff the peer has
+// NO full-duplex binding at all — neither an outbound pooled conn nor a §6.11
+// accepted inbound-reentry conn. The binding read happens under keepalive.mu —
+// the same lock startKeepalive takes after a (pool or reentry) insert — so the
+// loop can never deregister itself concurrently with an insert that saw it
+// still registered (which would leave a held connection unwatched).
 func (p *Peer) exitKeepaliveIfUnbound(peerID crypto.PeerID) bool {
 	p.keepalive.mu.Lock()
 	defer p.keepalive.mu.Unlock()
 	p.remote.mu.Lock()
-	_, bound := p.remote.conns[peerID]
+	_, pooled := p.remote.conns[peerID]
+	_, inbound := p.remote.inboundConns[peerID]
 	p.remote.mu.Unlock()
-	if bound {
+	if pooled || inbound {
 		return false
 	}
 	delete(p.keepalive.loops, peerID)
@@ -119,7 +192,11 @@ func (p *Peer) keepaliveLoop(peerID crypto.PeerID) {
 
 	uri := fmt.Sprintf("entity://%s/system/protocol/connect", peerID)
 	var sequence, missed uint64
-	timer := time.NewTimer(interval)
+	// ownPing holds the lastActivity stamp this loop set with its own last
+	// successful ping, so adaptive suppression can exclude it (§5.4 — a loop's
+	// own ping is not activity for that loop; GO-K1).
+	var ownPing time.Time
+	timer := time.NewTimer(jitteredInterval(interval))
 	defer timer.Stop()
 
 	for {
@@ -130,7 +207,7 @@ func (p *Peer) keepaliveLoop(peerID crypto.PeerID) {
 		case <-timer.C:
 		}
 
-		conn := p.pooledEndpoint(peerID)
+		conn := p.liveEndpoint(peerID)
 		if conn == nil {
 			// The binding is gone. It may have been evicted by the §A1
 			// transport-error demotion, which wrote `suspect` and left the
@@ -156,11 +233,11 @@ func (p *Peer) keepaliveLoop(peerID crypto.PeerID) {
 				return
 			case <-time.After(timeout):
 			}
-			if p.pooledEndpoint(peerID) != nil {
+			if p.liveEndpoint(peerID) != nil {
 				// Reconnected within the grace — §5.4's `reconnected(peer_id)`
 				// branch. Keep watching the new binding.
 				missed = 0
-				timer.Reset(interval)
+				timer.Reset(jitteredInterval(interval))
 				continue
 			}
 			if p.exitKeepaliveIfUnbound(peerID) {
@@ -170,15 +247,17 @@ func (p *Peer) keepaliveLoop(peerID crypto.PeerID) {
 			}
 			// Rebound concurrently — keep watching the new binding.
 			missed = 0
-			timer.Reset(interval)
+			timer.Reset(jitteredInterval(interval))
 			continue
 		}
 
 		// §5.4 adaptive suppression (SHOULD, §12.2): skip the ping during
-		// active exchange; a successful exchange resets the missed counter.
-		if p.recentPeerActivity(peerID, interval) {
+		// active exchange; a successful exchange resets the missed counter. Our
+		// OWN last ping is excluded (ownPing) — counting it halves the cadence
+		// under jitter (GO-K1).
+		if p.activityShouldSuppressPing(peerID, interval, ownPing) {
 			missed = 0
-			timer.Reset(interval)
+			timer.Reset(jitteredInterval(interval))
 			continue
 		}
 
@@ -202,12 +281,14 @@ func (p *Peer) keepaliveLoop(peerID crypto.PeerID) {
 			// only — a keepalive success is NOT a tree write. Cadence
 			// freshness is impl-internal bookkeeping: the pong is a
 			// successful exchange, so record it exactly like dispatch
-			// traffic. This one timestamp serves both §5.4 uses — adaptive
-			// suppression, and the `last_seen` snapshot a later demotion
-			// write carries as its evidence.
-			p.markPeerActivity(peerID)
+			// traffic. This one timestamp serves both §5.4 uses — the
+			// `last_seen` snapshot a later demotion write carries as its
+			// evidence, and (via ownPing) the suppression check, which
+			// EXCLUDES this stamp so our own ping does not suppress the next
+			// tick (GO-K1).
+			ownPing = p.markPeerActivity(peerID)
 		}
-		timer.Reset(interval)
+		timer.Reset(jitteredInterval(interval))
 	}
 }
 
@@ -218,7 +299,31 @@ func (p *Peer) keepaliveLoop(peerID crypto.PeerID) {
 // protocol-level liveness (§5.1's target is "the handler loop is
 // dispatching", the thing transport-level pings can't see), and stays
 // tolerant of a peer that predates the ping op.
+//
+// The ping is a BARE connect EXECUTE — no author, no capability, no signature.
+// §4.2 pre-authorizes connect in every state and handlePing is a pure function
+// of the ping params, so the keepalive ping carries no authority. It MUST NOT
+// go through Connection.Execute, which requires an established session
+// capability and authors under selectOutboundCapability: on an ACCEPTED
+// connection that capability is the one we minted FOR the dialer (grantee = the
+// counterpart), which "cannot authorize anything we author"
+// (selectOutboundCapability's own doc). An authored keepalive ping over a
+// reused inbound connection was answerable only because handlePing ignores the
+// cap — a coincidence, not a design — and it broke the moment a connection held
+// no such cap. The bare shape is the one pingServedOnceEstablished (the
+// conformance control) already proves, and the one entity-core-{rust,py} send:
+// one shape for both roles. (Confirmed as a live acceptor-ping gap by
+// entity-core-rust, ROUTING-2026-10-01-a §3.1a.)
 func (p *Peer) sendKeepalivePing(conn remoteEndpoint, uri string, sequence uint64, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(p.serveCtx, timeout)
+	defer cancel()
+	if c, ok := conn.(*Connection); ok {
+		return c.sendConnectPing(ctx, uri, sequence)
+	}
+	// Non-*Connection endpoints are test doubles only — HTTP is excluded from
+	// keepalive structurally (liveEndpoint never returns an *HTTPConnection for
+	// the §5.0 accepted-side loop, and the http-poll liveness path is separate).
+	// Keep the simple authored path for them.
 	ping, err := types.PingData{
 		Timestamp: uint64(time.Now().UnixMilli()),
 		Sequence:  sequence,
@@ -226,8 +331,6 @@ func (p *Peer) sendKeepalivePing(conn remoteEndpoint, uri string, sequence uint6
 	if err != nil {
 		return fmt.Errorf("encode ping: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(p.serveCtx, timeout)
-	defer cancel()
 	_, err = conn.Execute(ctx, uri, "ping", ping, nil)
 	return err
 }

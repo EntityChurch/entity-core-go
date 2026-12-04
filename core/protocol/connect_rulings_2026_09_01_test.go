@@ -152,11 +152,12 @@ func TestFM2e_AbsentProtocols_IsInvalidRequest(t *testing.T) {
 	}
 }
 
-// Row 10 (§4.7, closes PD-1g): an UNRECOGNIZED connect operation is a malformed
-// request -> 400 invalid_request, NOT the 409 state-conflict code. Mutation:
-// remove the operation switch at the top of the connect branch -> an unknown op
-// falls through to ValidateConnectionSequence and returns 409, reddening this.
-func TestRow10_UnknownConnectOperation_IsInvalidRequest(t *testing.T) {
+// §4.7 / §6.5 (0.8.3.10, supersedes PD-1g's 400): a well-formed connect operation
+// this peer does not implement is 501 unsupported_operation — the same disposition
+// as any unimplemented operation, NOT the 409 state-conflict code. Mutation: remove
+// the operation switch at the top of the connect branch -> an unknown op falls
+// through to ValidateConnectionSequence and returns 409, reddening this.
+func TestRow10_UnknownConnectOperation_IsUnsupportedOperation(t *testing.T) {
 	localKP, _ := crypto.Generate()
 	d := newF12Dispatcher(t, localKP)
 
@@ -170,8 +171,8 @@ func TestRow10_UnknownConnectOperation_IsInvalidRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := entity.NewEnvelope(execEntity, map[hash.Hash]entity.Entity{})
-	if st, code := dispatchStatusCode(t, d, env, NewConnectionState()); st != 400 || code != "invalid_request" {
-		t.Fatalf("unknown connect op: got (%d, %q), want (400, invalid_request)", st, code)
+	if st, code := dispatchStatusCode(t, d, env, NewConnectionState()); st != 501 || code != "unsupported_operation" {
+		t.Fatalf("unknown connect op: got (%d, %q), want (501, unsupported_operation) (0.8.3.10)", st, code)
 	}
 }
 

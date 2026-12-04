@@ -82,7 +82,11 @@ const (
 	// while tolerating GC / scheduler jitter typical for sustained loads.
 	t13Trials       = 10
 	t13Headroom     = 4.0
-	t13PayloadBytes = 256 * 1024 // slow request payload size
+	t13PayloadBytes = 256 * 1024 // slow request payload size (probed DOWN on a 413)
+	// Floor for the T1.3 payload-ceiling discovery: below this the slow body is
+	// too small to produce a head-of-line signal, so the check SKIPs honestly
+	// rather than claiming a grant problem (KS-53 / GUIDE-CONFORMANCE §7b T1.3).
+	t13MinPayloadBytes = 4 * 1024
 
 	// T2.1 — sustained load. C workers × K total reqs (workers pull from a
 	// shared counter).
@@ -451,24 +455,52 @@ func runT13(ctx context.Context, client *PeerClient) CheckOutcome {
 	slowPath := "system/validate/concurrency/slow"
 	fastPath := "system/validate/concurrency/fast"
 
-	slowPayload := make([]byte, t13PayloadBytes)
-	for i := range slowPayload {
-		slowPayload[i] = byte(i % 251)
-	}
-	slowEnt, err := entity.NewEntity("primitive/bytes", cbor.RawMessage(mustEncode(slowPayload)))
-	if err != nil {
-		return FailCheck("build slow entity: " + err.Error())
-	}
+	// Stage the fast (tiny) entity first — a refusal here is unambiguously a
+	// grant/access issue, never a size one.
 	fastEnt, err := entity.NewEntity("primitive/bytes", cbor.RawMessage(mustEncode([]byte("fast"))))
 	if err != nil {
 		return FailCheck("build fast entity: " + err.Error())
 	}
-
-	if _, err := client.TreePut(ctx, slowPath, slowEnt); err != nil {
-		return SkipCheck(fmt.Sprintf("tree.put %s rejected (%v) — peer not running with write grants the head-of-line test requires", slowPath, err))
-	}
 	if _, err := client.TreePut(ctx, fastPath, fastEnt); err != nil {
-		return SkipCheck(fmt.Sprintf("tree.put %s rejected (%v)", fastPath, err))
+		if putStatus(err) == 403 {
+			return SkipCheck(fmt.Sprintf("tree.put %s refused 403 — peer not armed with the write grants the head-of-line test requires (pair --validate with --open-access/--debug-grants)", fastPath))
+		}
+		return SkipCheck(fmt.Sprintf("tree.put %s rejected (%v) — not a 403 write-grant refusal", fastPath, err))
+	}
+
+	// Stage the slow (large) entity, DISCOVERING the peer's accepted payload
+	// ceiling by probing DOWN on a 413 (KS-53 / GUIDE-CONFORMANCE §7b T1.3: no
+	// payload floor — any finite declared maximum is conformant; the probe
+	// discovers it). The old code treated ANY put error as "no write grants",
+	// so a 413 size-limit refusal was reported as a missing grant. Now a 413 is
+	// a size limit (shrink + retry), a 403 is a grant refusal, and anything else
+	// is reported honestly as itself — never as a write-grant problem.
+	size := t13PayloadBytes
+	for {
+		slowPayload := make([]byte, size)
+		for i := range slowPayload {
+			slowPayload[i] = byte(i % 251)
+		}
+		slowEnt, serr := entity.NewEntity("primitive/bytes", cbor.RawMessage(mustEncode(slowPayload)))
+		if serr != nil {
+			return FailCheck("build slow entity: " + serr.Error())
+		}
+		_, perr := client.TreePut(ctx, slowPath, slowEnt)
+		if perr == nil {
+			break
+		}
+		switch putStatus(perr) {
+		case 413:
+			if size <= t13MinPayloadBytes {
+				return SkipCheck(fmt.Sprintf("peer's accepted payload ceiling is below the %d-byte head-of-line probe floor (413 at %d bytes) — the slow body this peer admits is too small to produce a head-of-line signal; NOT a write-grant issue", t13MinPayloadBytes, size))
+			}
+			size /= 2
+			continue
+		case 403:
+			return SkipCheck(fmt.Sprintf("tree.put %s refused 403 — peer not armed with write grants (pair --validate with --open-access/--debug-grants)", slowPath))
+		default:
+			return SkipCheck(fmt.Sprintf("tree.put %s rejected (%v) — not a 403 write-grant refusal or a 413 size limit", slowPath, perr))
+		}
 	}
 
 	measure := func() (time.Duration, error) {
@@ -758,4 +790,19 @@ func mustEncode(v interface{}) []byte {
 		panic(fmt.Sprintf("concurrency test fixture ecf.Encode: %v", err))
 	}
 	return b
+}
+
+// putStatus extracts the wire status from a TreePut error. TreePut formats a
+// non-200 response as "tree put status %d"; a transport-level error carries no
+// status and yields 0. Lets T1.3 tell a 413 size limit from a 403 grant refusal
+// (KS-53) instead of attributing every put failure to missing write grants.
+func putStatus(err error) int {
+	if err == nil {
+		return 0
+	}
+	var st int
+	if _, serr := fmt.Sscanf(err.Error(), "tree put status %d", &st); serr == nil {
+		return st
+	}
+	return 0
 }

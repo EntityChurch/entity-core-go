@@ -47,7 +47,7 @@ func (h *Handler) handleLog(ctx context.Context, req *handler.Request) (*handler
 	params.Prefix = resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
 	ph := PrefixHash(params.Prefix)
 
-	if resp := hctx.CheckPathCapability("log", params.Prefix); resp != nil {
+	if resp := hctx.CheckCallerPath("log", params.Prefix); resp != nil {
 		return resp, nil
 	}
 

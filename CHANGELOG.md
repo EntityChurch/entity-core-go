@@ -54,6 +54,18 @@ fleet version. The fleet shares a cut **date**, never a number.)
 
 Development lands on `dev`; `master` carries the last release.
 
+### Added
+
+- **Serve-bound ceiling for caller-serving handler accesses** (`ENTITY-CORE-PROTOCOL`
+  §6.3 / §6.8). A handler access made to serve a live caller's request at a path is
+  now authorized by the caller's capability **and** the handler's *serve bound* — a
+  ceiling that is the handler manifest's `max_scope` when declared, otherwise the
+  handler's own grant. A caller cannot direct a handler past its declared reach even
+  with a broader capability. New exported API: `capability.ServeBound`,
+  `capability.CheckCallerPath`, the `HandlerContext.ServeBound` field, and the
+  `HandlerContext.CheckCallerPath` method. This is additive — no handler ships a
+  narrowing `max_scope` yet, so no request that was admitted before is refused now.
+
 ## [0.10.0] — 2026-09-20
 
 _Protocol: Entity Core Protocol **V7**, carried out-of-band per [ADR-0002]. The

@@ -124,36 +124,48 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 		return handler.NewErrorResponse(status, audit.Err.Code, audit.Err.Message)
 	}
 
-	// Phase 2: Verify caller's capability covers all impure operations.
+	// Phase 2: the caller's capability MUST cover every impure operation. An
+	// absent, undecodable or unresolvable caller capability has no grants — fail
+	// CLOSED (0.8.3.17 §6.5 "an absent authority has no grants — fail closed";
+	// EXTENSION-COMPUTE 3.34: an uncovered caller is 403 capability_denied). The
+	// coverage checks used to be SKIPPED when the cap was zero or failed to decode,
+	// which was fail-open — latent (no live path reaches install with a zero cap:
+	// the wire decodes it first, DispatchLocalExecute refuses a zero cap at L1, and
+	// sub-dispatch inherits the caller's), but rust refuses it and go was the
+	// outlier. Decode once here and reuse across the three coverage blocks below.
 	callerCap := hctx.CallerCapability
-	if !callerCap.ContentHash.IsZero() {
-		capData, err := types.CapabilityTokenDataFromEntity(callerCap)
-		if err == nil {
-			granterPeerID, gerr := capability.ResolveGranterPeerID(capData.Granter, hctx.Store, hctx.LocalPeerID)
-			if gerr != nil {
-				return handler.NewErrorResponse(403, ErrPermissionDenied,
-					"granter unresolvable: "+gerr.Error())
-			}
-			for _, path := range audit.ReadPaths {
-				if !capability.CheckPathPermission("get", path, capData, hctx.HandlerPattern, hctx.LocalPeerID, granterPeerID) {
-					return handler.NewErrorResponse(403, ErrPermissionDenied,
-						"Caller capability does not cover read: "+path)
-				}
-			}
-			for _, target := range audit.HandlerTargets {
-				// PROPOSAL-COMPUTE-APPLY-RESOURCE-CEILING F3: check the actual
-				// static resource against the caller cap. Dynamic resources
-				// (target.Resource == nil) defer to runtime — the resource
-				// dimension is unchecked here, matching V7 §5.2.
-				exec := types.ExecuteData{
-					Operation: target.Operation,
-					Resource:  target.Resource,
-				}
-				if !capability.CheckPermission(exec, capData, target.Path, hctx.LocalPeerID, granterPeerID) {
-					return handler.NewErrorResponse(403, ErrPermissionDenied,
-						"Caller capability does not cover handler: "+target.Path+"."+target.Operation)
-				}
-			}
+	if callerCap.ContentHash.IsZero() {
+		return handler.NewErrorResponse(403, ErrCapabilityDenied,
+			"compute install requires a caller capability covering its impure operations")
+	}
+	capData, err := types.CapabilityTokenDataFromEntity(callerCap)
+	if err != nil {
+		return handler.NewErrorResponse(403, ErrCapabilityDenied,
+			"caller capability does not decode: "+err.Error())
+	}
+	granterPeerID, gerr := capability.ResolveGranterPeerID(capData.Granter, hctx.Store, hctx.LocalPeerID)
+	if gerr != nil {
+		return handler.NewErrorResponse(403, ErrCapabilityDenied,
+			"granter unresolvable: "+gerr.Error())
+	}
+	for _, path := range audit.ReadPaths {
+		if !capability.CheckCallerPathBounded("get", path, capData, hctx.ServeBound, hctx.HandlerPattern, hctx.LocalPeerID, granterPeerID) {
+			return handler.NewErrorResponse(403, ErrCapabilityDenied,
+				"Caller capability does not cover read: "+path)
+		}
+	}
+	for _, target := range audit.HandlerTargets {
+		// PROPOSAL-COMPUTE-APPLY-RESOURCE-CEILING F3: check the actual
+		// static resource against the caller cap. Dynamic resources
+		// (target.Resource == nil) defer to runtime — the resource
+		// dimension is unchecked here, matching V7 §5.2.
+		exec := types.ExecuteData{
+			Operation: target.Operation,
+			Resource:  target.Resource,
+		}
+		if !capability.CheckPermission(exec, capData, target.Path, hctx.LocalPeerID, granterPeerID) {
+			return handler.NewErrorResponse(403, ErrCapabilityDenied,
+				"Caller capability does not cover handler: "+target.Path+"."+target.Operation)
 		}
 	}
 
@@ -162,31 +174,19 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 		resultPath = rootPath + "/result"
 	}
 
-	if !callerCap.ContentHash.IsZero() {
-		capData, err := types.CapabilityTokenDataFromEntity(callerCap)
-		if err == nil {
-			granterPeerID, gerr := capability.ResolveGranterPeerID(capData.Granter, hctx.Store, hctx.LocalPeerID)
-			if gerr != nil {
-				return handler.NewErrorResponse(403, ErrPermissionDenied,
-					"granter unresolvable: "+gerr.Error())
-			}
-			if !capability.CheckPathPermission("put", resultPath, capData, hctx.HandlerPattern, hctx.LocalPeerID, granterPeerID) {
-				return handler.NewErrorResponse(403, ErrPermissionDenied,
-					"Caller capability does not cover result write: "+resultPath)
-			}
-			for _, path := range audit.WritePaths {
-				if !capability.CheckPathPermission("put", path, capData, hctx.HandlerPattern, hctx.LocalPeerID, granterPeerID) {
-					return handler.NewErrorResponse(403, ErrPermissionDenied,
-						"Caller capability does not cover write: "+path)
-				}
-			}
+	if !capability.CheckCallerPathBounded("put", resultPath, capData, hctx.ServeBound, hctx.HandlerPattern, hctx.LocalPeerID, granterPeerID) {
+		return handler.NewErrorResponse(403, ErrCapabilityDenied,
+			"Caller capability does not cover result write: "+resultPath)
+	}
+	for _, path := range audit.WritePaths {
+		if !capability.CheckCallerPathBounded("put", path, capData, hctx.ServeBound, hctx.HandlerPattern, hctx.LocalPeerID, granterPeerID) {
+			return handler.NewErrorResponse(403, ErrCapabilityDenied,
+				"Caller capability does not cover write: "+path)
 		}
 	}
 
 	// Persist the installation grant so the reactive engine can retrieve it later.
-	if !callerCap.ContentHash.IsZero() {
-		hctx.Store.Put(callerCap)
-	}
+	hctx.Store.Put(callerCap)
 
 	// Persist any embedded compute/apply.capability cap entities and their
 	// authority chains so reactive re-evaluation can resolve them later
@@ -209,19 +209,9 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 				return handler.NewErrorResponse(400, "hash_mismatch",
 					"Entity at "+entry.Path+" has different hash than expression references")
 			}
-			if !callerCap.ContentHash.IsZero() {
-				capData, err := types.CapabilityTokenDataFromEntity(callerCap)
-				if err == nil {
-					granterPeerID, gerr := capability.ResolveGranterPeerID(capData.Granter, hctx.Store, hctx.LocalPeerID)
-					if gerr != nil {
-						return handler.NewErrorResponse(403, ErrPermissionDenied,
-							"granter unresolvable: "+gerr.Error())
-					}
-					if !capability.CheckPathPermission("get", entry.Path, capData, "system/tree", hctx.LocalPeerID, granterPeerID) {
-						return handler.NewErrorResponse(403, ErrPermissionDenied,
-							"Caller grant does not cover tree GET at: "+entry.Path)
-					}
-				}
+			if !capability.CheckCallerPathBounded("get", entry.Path, capData, hctx.ServeBound, "system/tree", hctx.LocalPeerID, granterPeerID) {
+				return handler.NewErrorResponse(403, ErrCapabilityDenied,
+					"Caller grant does not cover tree GET at: "+entry.Path)
 			}
 			authorizedDataHashes = append(authorizedDataHashes, entry.Hash)
 		} else {

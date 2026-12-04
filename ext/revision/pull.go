@@ -62,7 +62,7 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 	}
 	localPrefix := resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
 
-	if resp := hctx.CheckPathCapability("pull", localPrefix); resp != nil {
+	if resp := hctx.CheckCallerPath("pull", localPrefix); resp != nil {
 		return resp, nil
 	}
 

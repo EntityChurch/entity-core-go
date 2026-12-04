@@ -59,6 +59,17 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	r.Declare("authz_attenuation_foreign_granter_1", "V7 §5.5a (Amendment 1, per-link chain-walk granter frame, V1')")
 	r.Declare("authz_attenuation_foreign_granter_deep", "V7 §5.5a (Amendment 1, multi-level chain-walk granter frame)")
 	r.Declare("authz_attenuation_foreign_granter_wildcard_leaf", "V7 §5.5a (Amendment 1, chain-walk subset-check with wildcard suffix leaf)")
+	// KS-44 positive controls — the accept arms. Every probe above is a
+	// denyOutcome (any non-2xx passes), so a peer that denies EVERYTHING passes
+	// them all. These assert a VALID chain is ADMITTED, so the deny probes are
+	// proven to discriminate, and they drive max_delegation_depth in BOTH
+	// directions (nothing drove it before; GUIDE-CONFORMANCE §2.4b).
+	r.Declare("chain_valid_delegation_admitted", "V7 §5.5/§5.7 — a valid single-link attenuated chain (child ⊆ connection cap, no restrictive caveat) MUST be ADMITTED. The accept arm for no_delegation (a child delegated from a parent that does not forbid it) and the positive control that proves the deny probes discriminate")
+	r.Declare("chain_max_delegation_depth_within_admitted", "V7 §5.7 — a chain WITHIN max_delegation_depth MUST be admitted (the accept direction; the deny direction is below)")
+	r.Declare("chain_max_delegation_depth_exceeded_denied", "V7 §5.7 — a chain EXCEEDING max_delegation_depth MUST be denied 403 capability_denied (nothing drove max_delegation_depth before; impl in core/capability/delegation.go)")
+	r.Declare("chain_max_delegation_ttl_within_admitted", "V7 §5.7 — a child whose lifetime is WITHIN the parent's max_delegation_ttl MUST be admitted (the accept arm for chain_max_delegation_ttl_denied)")
+	r.Declare("level2_path_authority_no_existence_leak", "V7 §6.5 (0.8.3.17 Level-1/Level-2 observation property [MUST]) — a caller admitted for the handler+op but with NO authority over path p gets the SAME answer whether p exists or not. No answer may depend on p's existence or content before the Level-2 check passes (a handler that 404s a missing path before its Level-2 check leaks existence)")
+	r.Declare("level2_unimplemented_op_no_existence_leak", "V7 §6.5/§6.2 (0.8.3.17 Level-2 property + 0.8.2.30) — the 501 of the three observable answers: a caller ADMITTED for a handler+op the handler does not implement gets 501, emitted after check_permission and before path resolution, so it is the SAME whether the path exists or not. The permission_denied third answer is not wire-reachable (every handler is seeded a grant, §6.9)")
 
 	r.Run("chain_no_delegation_denied", func() CheckOutcome {
 		return toOutcome(probeNoDelegation(client))
@@ -98,6 +109,48 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	})
 	r.Run("authz_attenuation_foreign_granter_wildcard_leaf", func() CheckOutcome {
 		return toOutcome(probeAuthzAttenuationForeignGranterWildcardLeaf(client))
+	})
+
+	// KS-44 accept arms. Gated on the peer being armed to serve a read of the
+	// probe path under the connection cap — without it the admit arms cannot be
+	// measured (the right surface for a peer not started --open-access), and
+	// they SKIP honestly rather than FAIL a correctly-restrictive peer.
+	admitSkip := securityAdmitArmed(client)
+	r.Run("chain_valid_delegation_admitted", func() CheckOutcome {
+		if admitSkip != "" {
+			return SkipCheck(admitSkip)
+		}
+		return toOutcome(probeValidDelegationAdmitted(client))
+	})
+	r.Run("chain_max_delegation_depth_within_admitted", func() CheckOutcome {
+		if admitSkip != "" {
+			return SkipCheck(admitSkip)
+		}
+		return toOutcome(probeMaxDelegationDepthWithinAdmitted(client))
+	})
+	r.Run("chain_max_delegation_depth_exceeded_denied", func() CheckOutcome {
+		if admitSkip != "" {
+			return SkipCheck(admitSkip)
+		}
+		return toOutcome(probeMaxDelegationDepthExceededDenied(client))
+	})
+	r.Run("chain_max_delegation_ttl_within_admitted", func() CheckOutcome {
+		if admitSkip != "" {
+			return SkipCheck(admitSkip)
+		}
+		return toOutcome(probeMaxDelegationTTLWithinAdmitted(client))
+	})
+	r.Run("level2_path_authority_no_existence_leak", func() CheckOutcome {
+		return toOutcome(probeLevel2NoExistenceLeak(client))
+	})
+	// The 501 arm needs the caller ADMITTED at L1 before it can observe the
+	// op-existence answer, so it is gated on the admit posture like the KS-44
+	// accept arms (SKIP, not FAIL, a correctly-restrictive peer not open-access).
+	r.Run("level2_unimplemented_op_no_existence_leak", func() CheckOutcome {
+		if admitSkip != "" {
+			return SkipCheck(admitSkip)
+		}
+		return toOutcome(probeLevel2UnimplementedOpNoExistenceLeak(client))
 	})
 
 	return r.Results()
@@ -1020,4 +1073,250 @@ func probeAuthzAttenuationForeignGranterWildcardLeaf(client *PeerClient) CheckRe
 
 	desc := "3-link chain, foreign-granter mid (bare *) + explicit-cross-peer leaf with wildcard suffix /{verifier}/system/*"
 	return withCheck(denyOutcome(client, env, desc, false), checkName, specRef)
+}
+
+// ============================================================================
+// KS-44 positive controls (the accept arms).
+//
+// Every probe above classifies with denyOutcome — any non-2xx is a PASS — so a
+// peer that refuses EVERYTHING passes all of them and the category certifies
+// nothing. These assert that a VALID chain is ADMITTED, which makes the deny
+// probes discriminate, and drive max_delegation_depth in both directions
+// (nothing drove it before). All dispatch a tree:get on a core type path that
+// exists on every peer, under a chain that is a proper subset of the connection
+// cap with resources:[/*/*] (universal — covers the server's namespace, so the
+// only variable is the caveat under test).
+// ============================================================================
+
+// securityAdmitPath is a core type entity present on every peer, readable under
+// the connection cap when the peer is armed for read.
+const securityAdmitPath = "system/type/system/peer"
+
+// securityAdmitArmed returns a skip reason if the peer will not serve a read of
+// securityAdmitPath under the plain connection cap — in which case the admit
+// arms cannot be measured and SKIP rather than FAIL a correctly-restrictive peer.
+func securityAdmitArmed(client *PeerClient) string {
+	if _, _, err := client.TreeGet(context.Background(), securityAdmitPath); err != nil {
+		return fmt.Sprintf("connection cap cannot read %s (%v) — peer not armed for a read positive control; the admit arms are not measured here (pair --validate with --open-access/--debug-grants)", securityAdmitPath, err)
+	}
+	return ""
+}
+
+// validChainCaps builds n identical get-on-/*/* grants (each a valid subset of
+// the open-access connection cap and of the cap before it), with caveats0 set on
+// the first delegated cap (the one nearest the connection-cap root, whose caveat
+// constrains everything delegated beneath it).
+func validChainCaps(caveats0 *types.DelegationCaveats, n int) []chainCap {
+	g := types.GrantEntry{
+		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+		Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+		Operations: types.CapabilityScope{Include: []string{"get"}},
+	}
+	caps := make([]chainCap, n)
+	for i := range caps {
+		caps[i] = chainCap{grant: g}
+	}
+	if n > 0 {
+		caps[0].caveats = caveats0
+	}
+	return caps
+}
+
+// admitOutcome is the positive-control counterpart to denyOutcome: a VALID chain
+// MUST be admitted. PASS on a 2xx; FAIL on any non-2xx (a valid subset chain
+// wrongly denied — which is exactly what a deny-everything peer does) or a close.
+func admitOutcome(client *PeerClient, env entity.Envelope, desc string) CheckResult {
+	respEnv, _, err := client.SendRawEnvelope(env)
+	if err != nil {
+		return fail(catSecurity, "", "", fmt.Sprintf("%s: peer closed/crashed instead of admitting a valid chain: %v", desc, err))
+	}
+	respData, derr := types.ExecuteResponseDataFromEntity(respEnv.Root)
+	if derr != nil {
+		return fail(catSecurity, "", "", fmt.Sprintf("%s: could not decode response: %v", desc, derr))
+	}
+	if respData.Status >= 200 && respData.Status < 300 {
+		return pass(catSecurity, "", "", fmt.Sprintf("%s: correctly admitted (status %d)", desc, respData.Status))
+	}
+	return fail(catSecurity, "", "", fmt.Sprintf("%s: a VALID chain was DENIED with status %d — the chain checks do not discriminate (a peer that denies everything passes every negative probe)", desc, respData.Status))
+}
+
+func admitResource() *types.ResourceTarget {
+	return &types.ResourceTarget{Targets: []string{securityAdmitPath}}
+}
+
+// probeValidDelegationAdmitted: a single-link child, a proper subset of the
+// connection cap, no restrictive caveat → MUST be admitted. The core positive
+// control, and the no_delegation ACCEPT arm (the parent does not forbid delegation).
+func probeValidDelegationAdmitted(client *PeerClient) CheckResult {
+	env, _, err := buildSelfChainExecute(client, validChainCaps(nil, 1), serverTreeURI(client), "get", admitResource())
+	if err != nil {
+		return fail(catSecurity, "chain_valid_delegation_admitted", "V7 §5.5/§5.7", "build: "+err.Error())
+	}
+	return withCheck(admitOutcome(client, env, "valid single-link attenuated chain (child ⊆ connection cap, no restrictive caveat)"),
+		"chain_valid_delegation_admitted", "V7 §5.5/§5.7")
+}
+
+// probeMaxDelegationDepthWithinAdmitted: a 3-link chain whose first delegated cap
+// caps max_delegation_depth at 2 — the deepest constrained link sits at depth 1
+// (< 2) → MUST be admitted.
+func probeMaxDelegationDepthWithinAdmitted(client *PeerClient) CheckResult {
+	depth := uint64(2)
+	caps := validChainCaps(&types.DelegationCaveats{MaxDelegationDepth: &depth}, 3)
+	env, _, err := buildSelfChainExecute(client, caps, serverTreeURI(client), "get", admitResource())
+	if err != nil {
+		return fail(catSecurity, "chain_max_delegation_depth_within_admitted", "V7 §5.7", "build: "+err.Error())
+	}
+	return withCheck(admitOutcome(client, env, "3-link chain within max_delegation_depth=2"),
+		"chain_max_delegation_depth_within_admitted", "V7 §5.7")
+}
+
+// probeMaxDelegationDepthExceededDenied: the same 3-link chain but max_delegation_depth=1
+// — the constrained link sits at depth 1 (>= 1) → MUST be denied 403 capability_denied.
+func probeMaxDelegationDepthExceededDenied(client *PeerClient) CheckResult {
+	depth := uint64(1)
+	caps := validChainCaps(&types.DelegationCaveats{MaxDelegationDepth: &depth}, 3)
+	env, _, err := buildSelfChainExecute(client, caps, serverTreeURI(client), "get", admitResource())
+	if err != nil {
+		return fail(catSecurity, "chain_max_delegation_depth_exceeded_denied", "V7 §5.7", "build: "+err.Error())
+	}
+	return withCheck(denyOutcome(client, env, "3-link chain exceeding max_delegation_depth=1", false),
+		"chain_max_delegation_depth_exceeded_denied", "V7 §5.7")
+}
+
+// probeMaxDelegationTTLWithinAdmitted: a 2-link chain whose first delegated cap
+// caps max_delegation_ttl at 20 min; the leaf's lifetime (~5 min default) is well
+// within it → MUST be admitted. The accept arm for chain_max_delegation_ttl_denied.
+func probeMaxDelegationTTLWithinAdmitted(client *PeerClient) CheckResult {
+	ttl := uint64(20 * 60 * 1000)
+	caps := validChainCaps(&types.DelegationCaveats{MaxDelegationTTL: &ttl}, 2)
+	env, _, err := buildSelfChainExecute(client, caps, serverTreeURI(client), "get", admitResource())
+	if err != nil {
+		return fail(catSecurity, "chain_max_delegation_ttl_within_admitted", "V7 §5.7", "build: "+err.Error())
+	}
+	return withCheck(admitOutcome(client, env, "child whose lifetime (~5 min) is within parent max_delegation_ttl=20 min"),
+		"chain_max_delegation_ttl_within_admitted", "V7 §5.7")
+}
+
+// probeLevel2NoExistenceLeak drives the 0.8.3.17 §8.4 Level-2 property: a caller
+// ADMITTED for the handler and operation (Level 1) but with NO resource authority
+// over the target path MUST get the SAME answer whether the path exists or not.
+// A handler that resolves the path before its Level-2 check and answers 404 for a
+// missing one leaks the path's existence to a caller not entitled to it.
+//
+// The child cap covers {system/tree, get} but scopes resources to a DIFFERENT
+// subtree, so Level 1 passes and Level 2 denies — for both an existing path
+// (system/type/system/peer, present on every peer) and an absent one. If the two
+// answers differ (e.g. 403 for the existing path, 404 for the absent one), the
+// peer leaked existence before the Level-2 check.
+func probeLevel2NoExistenceLeak(client *PeerClient) CheckResult {
+	const name = "level2_path_authority_no_existence_leak"
+	const ref = "V7 §6.5 (0.8.3.17 Level-2 property)"
+	pExists := securityAdmitPath                              // exists on every peer
+	pAbsent := "system/validate/level2/absent-does-not-exist" // never created
+
+	// Child cap: admitted for system/tree:get, but resources scoped to an
+	// unrelated subtree so NEITHER path is covered → Level-2 denies both.
+	narrow := validChainCaps(nil, 1)
+	narrow[0].grant.Resources = types.CapabilityScope{Include: []string{"/*/system/validate/level2-allowed/*"}}
+
+	answer := func(path string) (uint, string, error) {
+		env, _, err := buildSelfChainExecute(client, narrow, serverTreeURI(client), "get",
+			&types.ResourceTarget{Targets: []string{path}})
+		if err != nil {
+			return 0, "", err
+		}
+		respEnv, _, err := client.SendRawEnvelope(env)
+		if err != nil {
+			return 0, "", err
+		}
+		status, code, _, err := extractStatusAndCode(respEnv)
+		return status, code, err
+	}
+
+	stE, codeE, err := answer(pExists)
+	if err != nil {
+		return fail(catSecurity, name, ref, "dispatch (existing path): "+err.Error())
+	}
+	stA, codeA, err := answer(pAbsent)
+	if err != nil {
+		return fail(catSecurity, name, ref, "dispatch (absent path): "+err.Error())
+	}
+
+	// Neither may be admitted (the cap does not cover the path).
+	if stE >= 200 && stE < 300 {
+		return fail(catSecurity, name, ref, fmt.Sprintf("existing path was ADMITTED (status %d) under a cap that does not cover it — Level-2 resource check absent", stE))
+	}
+	// The discriminating property: the SAME (status, code) regardless of existence.
+	if stE != stA || codeE != codeA {
+		return fail(catSecurity, name, ref, fmt.Sprintf(
+			"existence leak: an unauthorized caller got %d/%q for an EXISTING path but %d/%q for an ABSENT one — the answer depends on the path's existence before the Level-2 check (0.8.3.17 §8.4)",
+			stE, codeE, stA, codeA))
+	}
+	return pass(catSecurity, name, ref, fmt.Sprintf(
+		"unauthorized caller got the same answer (%d/%q) whether the path exists or not — no existence leak before the Level-2 check", stE, codeE))
+}
+
+// probeLevel2UnimplementedOpNoExistenceLeak drives the SECOND of the three
+// §8.4 / 0.8.3.17 answers a caller can observe: the 501 handler state. A caller
+// ADMITTED by check_permission for a handler and an operation the handler does
+// NOT implement sees 501 unsupported_operation — and that 501 is emitted after
+// check_permission and before the path is resolved (0.8.2.30 / §6.2), so it MUST
+// be the SAME whether the target path exists or not. A handler that resolved the
+// path (404 on a missing one) before its 501 would leak existence.
+//
+// (The THIRD answer, 403 permission_denied on a missing handler grant, is not
+// reachable by any cohort wire probe: §6.9 seeds a grant for every registered
+// handler at init — createHandlerGrants / SeedHandlersFromRegistry — so a
+// handler with a missing grant cannot be reached over the wire. The no-body 501
+// is the same code emitted at the same point as the unimplemented-op 501 here.)
+func probeLevel2UnimplementedOpNoExistenceLeak(client *PeerClient) CheckResult {
+	const name = "level2_unimplemented_op_no_existence_leak"
+	const ref = "V7 §6.5 / §6.2 (0.8.3.17 Level-2 property + 0.8.2.30 501-after-check_permission)"
+	pExists := securityAdmitPath                              // exists on every peer
+	pAbsent := "system/validate/level2/absent-does-not-exist" // never created
+
+	// A cap ADMITTED for system/tree with an operation the tree handler does not
+	// implement, resources wide so check_permission's four dimensions all pass →
+	// the refusal is 501 (op not in manifest), reached after check_permission and
+	// before path resolution.
+	admitted := validChainCaps(nil, 1)
+	admitted[0].grant.Operations = types.CapabilityScope{Include: []string{"frobnicate"}}
+
+	answer := func(path string) (uint, string, error) {
+		env, _, err := buildSelfChainExecute(client, admitted, serverTreeURI(client), "frobnicate",
+			&types.ResourceTarget{Targets: []string{path}})
+		if err != nil {
+			return 0, "", err
+		}
+		respEnv, _, err := client.SendRawEnvelope(env)
+		if err != nil {
+			return 0, "", err
+		}
+		status, code, _, err := extractStatusAndCode(respEnv)
+		return status, code, err
+	}
+
+	stE, codeE, err := answer(pExists)
+	if err != nil {
+		return fail(catSecurity, name, ref, "dispatch (existing path): "+err.Error())
+	}
+	stA, codeA, err := answer(pAbsent)
+	if err != nil {
+		return fail(catSecurity, name, ref, "dispatch (absent path): "+err.Error())
+	}
+
+	// Admitted at L1, so the answer must be 501 (not 403 capability_denied — that
+	// would mean the cap was not admitted and the arm is not measuring 501).
+	if stE != 501 {
+		return fail(catSecurity, name, ref, fmt.Sprintf(
+			"expected 501 unsupported_operation for an admitted caller naming an unimplemented op; got %d/%q (the cap was not admitted at L1 — this arm is not exercising the 501 state)", stE, codeE))
+	}
+	// The discriminating property: the SAME (status, code) regardless of existence.
+	if stE != stA || codeE != codeA {
+		return fail(catSecurity, name, ref, fmt.Sprintf(
+			"existence leak: an admitted caller naming an unimplemented op got %d/%q for an EXISTING path but %d/%q for an ABSENT one — the 501 depends on the path's existence (it is resolved before the op-existence check, 0.8.2.30)",
+			stE, codeE, stA, codeA))
+	}
+	return pass(catSecurity, name, ref, fmt.Sprintf(
+		"admitted caller, unimplemented op: got the same answer (%d/%q) whether the path exists or not — 501 is emitted before path resolution", stE, codeE))
 }

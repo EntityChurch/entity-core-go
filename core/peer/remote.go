@@ -1430,7 +1430,7 @@ func decodeExecuteResponse(env entity.Envelope, cs store.ContentStore, li store.
 	}
 
 	if cs != nil && li != nil && len(env.Included) > 0 {
-		if ingestErr := protocol.IngestEnvelopeSignatures(cs, li, env.Included); ingestErr != nil {
+		if ingestErr := protocol.IngestEnvelopeSignatures(cs, li, env.Included, env.Root.ContentHash); ingestErr != nil {
 			// Soft-fail (as the inbound EXECUTE / connect-response paths do):
 			// a received response envelope must not be rejected on a signature
 			// ingest conflict; later chain-walks fail-closed if they needed it.

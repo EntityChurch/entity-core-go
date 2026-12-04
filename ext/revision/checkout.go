@@ -38,7 +38,7 @@ func (h *Handler) handleCheckout(ctx context.Context, req *handler.Request) (*ha
 	params.Prefix = resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
 	ph := PrefixHash(params.Prefix)
 
-	if resp := hctx.CheckPathCapability("checkout", params.Prefix); resp != nil {
+	if resp := hctx.CheckCallerPath("checkout", params.Prefix); resp != nil {
 		return resp, nil
 	}
 

@@ -687,6 +687,70 @@ func CheckPathPermission(operation, path string, cap types.CapabilityTokenData, 
 	return false
 }
 
+// ServeBound computes §6.8 row 1's ceiling — the serve bound, how far a caller
+// may DIRECT this handler (ENTITY-CORE-PROTOCOL §6.3 `serve_bound`, 0.8.3.2). It
+// is the manifest's `max_scope` grants when declared (§3.7), otherwise the
+// handler's own grant. It is NEVER absent: a bound is not an authority — it is
+// only ever intersected with a principal's capability (CheckCallerPath), so it is
+// not signed and confers nothing.
+//
+// The returned value carries only the grants that matter for the ceiling check;
+// the `max_scope` form has no temporal bounds (a declared ceiling never expires),
+// and the own-grant form inherits the handler grant's (which has no TTL — see
+// createHandlerGrants). Callers pass this to CheckCallerPath as the ceiling.
+func ServeBound(maxScope []types.GrantEntry, handlerGrant types.CapabilityTokenData) types.CapabilityTokenData {
+	if len(maxScope) > 0 {
+		return types.CapabilityTokenData{Grants: maxScope}
+	}
+	return handlerGrant
+}
+
+// CheckCallerPath implements §6.8 row 1 (ENTITY-CORE-PROTOCOL §6.3
+// `check_caller_path`, 0.8.3.1): an access that serves a live caller's request —
+// a path the caller named, or one derived WITHIN that request (a listing entry,
+// an extract/snapshot binding, a merge expansion, a subscription payload) — is
+// authorized by BOTH the principal's capability AND the handler's serve bound.
+// BOTH MUST pass.
+//
+// `principal` is the live caller's verified capability, or a standing capability
+// a principal armed (an installation grant, a continuation's dispatch_capability)
+// — NEVER a propagated caller capability substituted for the handler's own
+// authority (that is the §6.8 row-2 confused-deputy substitution, which this
+// function is the dual of). `ceiling` is ServeBound(...) for the executing
+// handler.
+//
+// Both checks use the SAME handlerPattern — the one that OWNS the operation, not
+// the handler running the check (the §6.3 frame rule, 4081). The principal's cap
+// resources canonicalize against principalGranterPeerID (resolve via
+// ResolveGranterPeerID); the ceiling is the handler's own declared reach, so its
+// resources canonicalize against localPeerID.
+func CheckCallerPath(operation, path string, principal, ceiling types.CapabilityTokenData, handlerPattern string, localPeerID, principalGranterPeerID crypto.PeerID) bool {
+	// First: the principal must itself cover the path. A principal that covers
+	// nothing is denied even under an all-permitting ceiling (RZ-1: the ceiling
+	// is not an authority).
+	if !CheckPathPermission(operation, path, principal, handlerPattern, localPeerID, principalGranterPeerID) {
+		return false
+	}
+	// Second: the ceiling must also cover it. A caller-serving reach beyond the
+	// handler's serve bound is denied even when the principal's capability is
+	// wider — the handler cannot be directed past its own declared reach.
+	return CheckPathPermission(operation, path, ceiling, handlerPattern, localPeerID, localPeerID)
+}
+
+// CheckCallerPathBounded is CheckCallerPath with the serve bound supplied as a raw
+// grant slice (ctx.serve_bound) and a resolved principal granter — the form the
+// per-handler row-1 call sites use, which resolve the caller cap's granter for
+// cross-peer resource canonicalization. A nil serveBound means "no ceiling known
+// here" (the caller check stands alone), matching HandlerContext population in
+// manually-built test contexts; an EMPTY (non-nil) serveBound is a real empty
+// ceiling and denies. In production the Dispatcher always populates the bound.
+func CheckCallerPathBounded(operation, path string, principal types.CapabilityTokenData, serveBound []types.GrantEntry, handlerPattern string, localPeerID, principalGranterPeerID crypto.PeerID) bool {
+	if serveBound == nil {
+		return CheckPathPermission(operation, path, principal, handlerPattern, localPeerID, principalGranterPeerID)
+	}
+	return CheckCallerPath(operation, path, principal, types.CapabilityTokenData{Grants: serveBound}, handlerPattern, localPeerID, principalGranterPeerID)
+}
+
 // MatchesPattern checks if a path matches a resource pattern.
 // Both path and pattern should be absolute (canonicalized) for top-level
 // resource-pattern calls. The pattern == "*" universal case handles two

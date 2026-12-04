@@ -25,9 +25,10 @@ import (
 //   - row 7  authentication_failed / 401  (an authenticate with an invalid signature)
 //   - row 8  identity_mismatch     / 401  (authenticate.peer_id not derived from public_key)
 //   - row 9  connection_already_established / 409  (a second hello after the handshake completes)
-//   - row 10 invalid_request       / 400  (a connect EXECUTE naming an unknown operation —
-//            gated pre-handshake AND on an established connection: row 10 is "in any state",
-//            and a probe that only dials into one state leaves the clause half-tested cohort-wide)
+//   - §4.7  unsupported_operation / 501  (a connect EXECUTE naming an unknown operation —
+//            0.8.3.10, supersedes PD-1g's 400; gated pre-handshake AND on an established
+//            connection: unimplemented "in any state", and a probe that only dials into one
+//            state leaves the clause half-tested cohort-wide)
 //   - §4.5  invalid_request       / 400  (a hello carrying an empty protocols set — SA-PY-31 / FM-2e)
 //   - CE-1  authentication_failed / 401  (a NON-connect EXECUTE before establishment — §4.2 third
 //            pre-authorization rule + §5.2a auth-class; 0.8.2.5 note under §4.7. Was measured three-way
@@ -40,9 +41,9 @@ import (
 //
 // Rows 1 and 10 moved into the gate 2026-09-01 when arch RULED them (spec-issue
 // 2026-09-01-b): row 1 is a live gap all three seats owe (§4.5 pins protocols as
-// a non-empty intersection; go now rejects a disjoint hello), and row 10's
-// unknown-op input is 400 invalid_request (the sequence-conflict input stays 409;
-// PD-1g closed). A cross-impl run may FAIL a sibling that has not yet landed the
+// a non-empty intersection; go now rejects a disjoint hello), and the unknown-op
+// input is 501 unsupported_operation (0.8.3.10, supersedes PD-1g's 400; the
+// sequence-conflict input stays 409). A cross-impl run may FAIL a sibling that has not yet landed the
 // ruling — that FAIL is the owed work, not a contested-semantic artifact.
 //
 // TWO rows remain DELIBERATELY NOT gated (still §4.7-table-vs-impl discrepancies,
@@ -365,11 +366,12 @@ func probeIncompatibleProtocol(ctx context.Context, addr string) CheckResult {
 	return scoreConnErr(name, desc, 400, "incompatible_protocol", sendConnectAndRead(ctx, pc, helloEnv))
 }
 
-// probeUnknownConnectOperation — §4.7 row 10. A connect EXECUTE naming an
-// operation that is not hello/authenticate/ping → 400 invalid_request (ruled
-// 2026-09-01, closes PD-1g): an unknown op is a malformed request, distinct from
-// the 409 state-conflict rows. No hello leg needed — the unknown-op reject is at
-// the top of the connect branch, ahead of any sequence check.
+// probeUnknownConnectOperation — §4.7 / §6.5. A connect EXECUTE naming an
+// operation that is not hello/authenticate/ping → 501 unsupported_operation
+// (0.8.3.10, supersedes PD-1g's 400): a well-formed op this peer does not
+// implement is unimplemented, distinct from the 409 state-conflict rows. No hello
+// leg needed — the unknown-op reject is at the top of the connect branch, ahead of
+// any sequence check.
 func probeUnknownConnectOperation(ctx context.Context, addr string) CheckResult {
 	const name = "connect_unknown_operation"
 	const desc = "a connect EXECUTE naming an unknown operation"
@@ -394,7 +396,7 @@ func probeUnknownConnectOperation(ctx context.Context, addr string) CheckResult 
 	if err != nil {
 		return warn(catConnectivity, name, catConnErrRef, "could not build execute: "+err.Error())
 	}
-	return scoreConnErr(name, desc, 400, "invalid_request", sendConnectAndRead(ctx, pc, entity.NewEnvelope(execEnt, nil)))
+	return scoreConnErr(name, desc, 501, "unsupported_operation", sendConnectAndRead(ctx, pc, entity.NewEnvelope(execEnt, nil)))
 }
 
 // probeUnknownConnectOperationEstablished — §4.7 row 10, the "in any state" arm.
@@ -409,12 +411,13 @@ func probeUnknownConnectOperation(ctx context.Context, addr string) CheckResult 
 // this gates that ordering against regression rather than reporting a defect.
 //
 // Drive the established side: complete a full handshake, then send an unknown
-// connect op → still 400 invalid_request. TEETH CONTROL, in-probe: a hello on the
-// SAME established connection MUST return 409 connection_already_established
+// connect op → still 501 unsupported_operation. TEETH CONTROL, in-probe: a hello on
+// the SAME established connection MUST return 409 connection_already_established
 // (row 9). Two regressions this discriminates — (i) the unknown-op switch moved
 // BELOW the state branch → the unknown op returns 409, scored directly as a FAIL;
-// (ii) the whole established branch degenerates to 400 → the control hello also
-// returns 400, so the check WARNs (unattributable) rather than falsely PASSing, and
+// (ii) the whole established branch degenerates to answering everything with the
+// state code → the control hello returns something other than 409, so the check
+// WARNs (unattributable) rather than falsely PASSing, and
 // connect_second_hello_after_established (row 9) owns that FAIL. A hostile-input
 // check whose valid-input control is not asserted is a candidate false-pass
 // (carry-the-teeth).
@@ -469,15 +472,15 @@ func probeUnknownConnectOperationEstablished(ctx context.Context, addr string) C
 			"control did not hold — a hello on the established connection returned (%d %q), want (409 connection_already_established); the established branch does not discriminate operation-name from state, so the unknown-op result is unattributable. connect_second_hello_after_established (row 9) owns that FAIL.",
 			ctrl.status, ctrl.code))
 	}
-	return scoreConnErr(name, desc, 400, "invalid_request", unknownOut)
+	return scoreConnErr(name, desc, 501, "unsupported_operation", unknownOut)
 }
 
 // pingServedOnceEstablished completes a full handshake on a fresh connection and
 // sends a §5.1 keepalive ping, reporting whether the peer answers 200. It is the
 // APPLICABILITY control for the pre-hello-ping row: the "implemented op, forbidden
 // state → 409" discrimination holds ONLY for a peer that implements ping; a peer
-// that does not answers a pre-hello ping with row 10's 400 invalid_request and is
-// conformant in doing so. keepalive_ping_pong is the §5.1/§12.1 conformance check
+// that does not answers a pre-hello ping with an unknown-op 501 unsupported_operation
+// and is conformant in doing so. keepalive_ping_pong is the §5.1/§12.1 conformance check
 // for the pong shape, but it skips under --profile core, so it cannot back this row
 // there — hence a self-contained control. Returns a warn on any setup failure.
 func pingServedOnceEstablished(ctx context.Context, addr string) (served bool, warnMsg string) {
@@ -611,12 +614,12 @@ func probeSecondHelloMidHandshake(ctx context.Context, addr string) CheckResult 
 // is an operation the responder implements, arriving in a state (pre-handshake)
 // that forbids it. (go previously answered 403 connection_required, a code in no
 // spec.) CAVEAT: this discriminates "implemented op, forbidden state" only for a
-// peer that implements ping; a peer that does not would answer row 10's 400
-// invalid_request and look like a different failure — so a FAIL here is read
+// peer that implements ping; a peer that does not would answer the unknown-op
+// 501 unsupported_operation and look like a different failure — so a FAIL here is read
 // alongside whether the peer serves ping at all (connect_second_hello_mid_handshake
 // is the unambiguous sibling probe for this row). That caveat is now an ASSERTED
 // control rather than prose: pingServedOnceEstablished runs first, and a peer that
-// does not serve ping SKIPs this row (its 400 is conformant) instead of the 409
+// does not serve ping SKIPs this row (its 501 is conformant) instead of the 409
 // assertion quietly failing a peer that never claimed to answer ping. So if §5.1
 // keepalive ever leaves this peer, the control fails first (candidate discipline,
 // entity-core-py ROUTING-2026-09-02-b).
@@ -625,14 +628,14 @@ func probePingBeforeHello(ctx context.Context, addr string) CheckResult {
 	const desc = "a ping sent before any hello (pre-handshake)"
 	// Applicability control: the "implemented op, forbidden state → 409"
 	// discrimination holds only for a peer that serves ping. If it does not, a
-	// pre-hello ping is row 10's unknown-op 400 and this row does not apply.
+	// pre-hello ping is an unknown-op 501 unsupported_operation and this row does not apply.
 	served, cw := pingServedOnceEstablished(ctx, addr)
 	if cw != "" {
 		return warn(catConnectivity, name, catConnErrRef, "ping-served control: "+cw)
 	}
 	if !served {
 		return skip(catConnectivity, name, catConnErrRef,
-			"peer does not serve §5.1 ping once established, so a pre-hello ping is an UNKNOWN operation to it → row 10's 400 invalid_request, not the 409 this row asserts; the 'implemented op, forbidden state' discrimination does not apply.")
+			"peer does not serve §5.1 ping once established, so a pre-hello ping is an UNKNOWN operation to it → 501 unsupported_operation, not the 409 this row asserts; the 'implemented op, forbidden state' discrimination does not apply.")
 	}
 	kp, err := crypto.Generate()
 	if err != nil {

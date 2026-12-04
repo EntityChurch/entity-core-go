@@ -893,15 +893,20 @@ func registerHandler(reg *handler.Registry, typeReg *types.TypeRegistry, pattern
 // because the child's `*` claims operations the parent does not name. The entry
 // is then DROPPED, and the peer hands over nothing rather than the echo it
 // plainly serves. The same argument sinks every wildcard grant, one axis at a
-// time. So the operations axis narrows only when a handler has explicitly said
-// what it serves via `max_scope` below — an opt-in that makes the ops axis do
-// real filtering for handlers that want it, without deleting authority for the
-// handlers that have not spoken.
+// time. So the operations axis stays `*`: the advertisement never silently
+// revokes working authority.
 //
-// A handler that publishes `max_scope` in its manifest HAS said what it serves,
-// so that is used verbatim — the derivation is the fallback for the (currently
-// near-universal) manifest without one, and for handlers with no manifest at
-// all.
+// **GZ-9 (0.8.3.2): the advertisement does NOT read `max_scope`.** Under 0.8.3.2
+// `max_scope` is the §6.3 **serve bound** — the ceiling for how far a caller may
+// DIRECT a handler (`serve_bound` / `check_caller_path`), a different concept from
+// what this peer advertises to a connecting counterpart. This function used to use
+// a manifest's `max_scope` verbatim as the advertised entry, conflating the two: a
+// handler that declared its serve-bound ceiling (e.g. compute 3.33's tree get/put)
+// would have changed what the peer advertises in that handler's slot. The two are
+// now separated — the advertisement is always the derived per-handler entry, and
+// `max_scope` feeds only the ceiling. A handler that needs to advertise a scope
+// narrower than the derived default gets its own field when a real caller needs it,
+// not an overload of the ceiling.
 //
 // This is deliberately not the narrowest scope expressible. It is the narrowest
 // one that does not silently revoke working authority, which is the trade the
@@ -910,13 +915,7 @@ func registerHandler(reg *handler.Registry, typeReg *types.TypeRegistry, pattern
 func advertisedServedScope(reg *handler.Registry) []types.GrantEntry {
 	handlers := reg.Handlers()
 	out := make([]types.GrantEntry, 0, len(handlers))
-	for pattern, h := range handlers {
-		if mp, ok := h.(handler.ManifestProvider); ok {
-			if manifest := mp.Manifest(); len(manifest.MaxScope) > 0 {
-				out = append(out, manifest.MaxScope...)
-				continue
-			}
-		}
+	for pattern := range handlers {
 		out = append(out, types.GrantEntry{
 			Handlers: types.CapabilityScope{Include: []string{pattern}},
 			// Resources IS a path namespace, so the spelling is load-bearing and
@@ -1042,11 +1041,27 @@ func createHandlerGrants(reg *handler.Registry, kp crypto.Keypair, identity enti
 		return fmt.Errorf("store local identity entity: %w", err)
 	}
 	for pattern, h := range reg.Handlers() {
-		mp, ok := h.(handler.ManifestProvider)
-		if !ok {
-			continue
+		// §6.8 / §6.9 (0.8.3.13): EVERY handler gets a grant installed at
+		// initialization — "a missing grant is never passed over," with no
+		// manifest-only carve-out. A ManifestProvider contributes its declared
+		// InternalScope; a plain compiled handler (a custom peer.WithHandler
+		// handler such as the signaling node) has no manifest, so it takes the
+		// §6.2 default self-grant — the same scope a ManifestProvider that
+		// declares no InternalScope receives. Before 0.8.3.13 these grant-less
+		// handlers dispatched through a fall-through in handleExecute /
+		// makeLocalExecute; that fall-through is removed, so the grant MUST be
+		// minted here or the handler is refused 403 permission_denied at
+		// dispatch. (py already seeds every registered handler; this aligns us.)
+		var scope []types.GrantEntry
+		var name string
+		if mp, ok := h.(handler.ManifestProvider); ok {
+			manifest := mp.Manifest()
+			scope = manifest.InternalScope
+			name = manifest.Name
 		}
-		manifest := mp.Manifest()
+		if name == "" {
+			name = pattern
+		}
 
 		// Skip if the grant already exists at the canonical path. Handler
 		// grants are Class I (install-once) per
@@ -1067,8 +1082,8 @@ func createHandlerGrants(reg *handler.Registry, kp crypto.Keypair, identity enti
 			continue
 		}
 
-		// Determine internal scope from manifest, or default to full access.
-		scope := manifest.InternalScope
+		// A handler with no declared InternalScope (and every handler with no
+		// manifest at all) takes the §6.2 default self-grant.
 		if len(scope) == 0 {
 			scope = defaultHandlerSelfGrant()
 		}
@@ -1086,7 +1101,7 @@ func createHandlerGrants(reg *handler.Registry, kp crypto.Keypair, identity enti
 		}
 		capEntity, err := capData.ToEntity()
 		if err != nil {
-			return fmt.Errorf("create handler grant for %s: %w", manifest.Name, err)
+			return fmt.Errorf("create handler grant for %s: %w", name, err)
 		}
 
 		sig := kp.Sign(capEntity.ContentHash.Bytes())
@@ -1098,27 +1113,27 @@ func createHandlerGrants(reg *handler.Registry, kp crypto.Keypair, identity enti
 		}
 		sigEntity, err := sigData.ToEntity()
 		if err != nil {
-			return fmt.Errorf("create handler grant signature for %s: %w", manifest.Name, err)
+			return fmt.Errorf("create handler grant signature for %s: %w", name, err)
 		}
 
 		capHash, err := cs.Put(capEntity)
 		if err != nil {
-			return fmt.Errorf("store handler grant for %s: %w", manifest.Name, err)
+			return fmt.Errorf("store handler grant for %s: %w", name, err)
 		}
 		sigHash, err := cs.Put(sigEntity)
 		if err != nil {
-			return fmt.Errorf("store handler grant sig for %s: %w", manifest.Name, err)
+			return fmt.Errorf("store handler grant sig for %s: %w", name, err)
 		}
 
 		if err := li.Set(grantPath, capHash); err != nil {
-			return fmt.Errorf("bind handler grant for %s: %w", manifest.Name, err)
+			return fmt.Errorf("bind handler grant for %s: %w", name, err)
 		}
 		// v7.74 v0.4 §3.4: bind the signature at the invariant-pointer path
 		// system/signature/{grant_hash} (the same convention as every other
 		// signature in the address space). Dispatch-time grant validation
 		// resolves the path from the grant's content_hash.
 		if err := li.Set(types.LocalSignaturePath(capEntity.ContentHash), sigHash); err != nil {
-			return fmt.Errorf("bind handler grant sig for %s: %w", manifest.Name, err)
+			return fmt.Errorf("bind handler grant sig for %s: %w", name, err)
 		}
 	}
 	return nil

@@ -37,7 +37,7 @@ func (h *Handler) handleRevert(ctx context.Context, req *handler.Request) (*hand
 		return resp, nil
 	}
 
-	if resp := hctx.CheckPathCapability("revert", params.Prefix); resp != nil {
+	if resp := hctx.CheckCallerPath("revert", params.Prefix); resp != nil {
 		return resp, nil
 	}
 

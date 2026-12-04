@@ -182,7 +182,7 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 			if gerr != nil {
 				return handler.NewErrorResponse(403, "capability_denied", "granter unresolvable: "+gerr.Error())
 			}
-			if !capability.CheckPathPermission("get", path, capData, hctx.HandlerPattern, hctx.LocalPeerID, granterPeerID) {
+			if !capability.CheckCallerPathBounded("get", path, capData, hctx.ServeBound, hctx.HandlerPattern, hctx.LocalPeerID, granterPeerID) {
 				return handler.NewErrorResponse(403, "capability_denied", "insufficient capability for path: "+path)
 			}
 		}
@@ -414,7 +414,7 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 			if gerr != nil {
 				return handler.NewErrorResponse(403, "capability_denied", "granter unresolvable: "+gerr.Error())
 			}
-			if !capability.CheckPathPermission("put", path, capData, hctx.HandlerPattern, hctx.LocalPeerID, granterPeerID) {
+			if !capability.CheckCallerPathBounded("put", path, capData, hctx.ServeBound, hctx.HandlerPattern, hctx.LocalPeerID, granterPeerID) {
 				return handler.NewErrorResponse(403, "capability_denied", "insufficient capability for path: "+path)
 			}
 		}

@@ -85,19 +85,19 @@ func TestFold0902_PreHandshakePingIsSequenceError(t *testing.T) {
 	}
 }
 
-// (d) §4.7 row 10 is "in ANY state": an unknown connect operation is a malformed
-// request classified by its NAME, not by the connection's state. On an ESTABLISHED
-// connection a frobnicate must STILL be 400 invalid_request — not 409
-// connection_already_established (which is the state-conflict answer reserved for a
-// RECOGNIZED op arriving in a forbidden state, e.g. a second hello). The wire probe
-// connect_unknown_operation only reaches this row pre-handshake, so this pins the
-// established arm no dialing probe exercises. Mutation: move the unknown-op switch
-// (execute.go, "unknown connect operation") BELOW the connState.Completed branch ->
-// frobnicate on an established connection returns 409 connection_already_established
-// and step 1 reddens. Control (step 2): a hello in the same state IS a recognized
-// op in a forbidden state, so it MUST be 409 — proving the branch discriminates
-// name from state rather than answering 400 to everything.
-func TestFold0902_UnknownConnectOperationIsInvalidRequestInAnyState(t *testing.T) {
+// (d) §4.7 "in ANY state" (0.8.3.10, supersedes PD-1g's 400): a well-formed connect
+// operation this peer does not implement is classified by its NAME, not by the
+// connection's state. On an ESTABLISHED connection a frobnicate must STILL be 501
+// unsupported_operation — not 409 connection_already_established (the state-conflict
+// answer reserved for a RECOGNIZED op arriving in a forbidden state, e.g. a second
+// hello). The wire probe connect_unknown_operation only reaches this row
+// pre-handshake, so this pins the established arm no dialing probe exercises.
+// Mutation: move the unknown-op switch (execute.go) BELOW the connState.Completed
+// branch -> frobnicate on an established connection returns 409
+// connection_already_established and step 1 reddens. Control (step 2): a hello in the
+// same state IS a recognized op in a forbidden state, so it MUST be 409 — proving the
+// branch discriminates name from state rather than answering 501 to everything.
+func TestFold0902_UnknownConnectOperationIsUnsupportedInAnyState(t *testing.T) {
 	localKP, _ := crypto.Generate()
 	kpA, _ := crypto.Generate()
 	d := newF12Dispatcher(t, localKP)
@@ -112,7 +112,7 @@ func TestFold0902_UnknownConnectOperationIsInvalidRequestInAnyState(t *testing.T
 		t.Fatal("handshake setup: connection not marked established")
 	}
 
-	// Step 1 (input under test): unknown op on the established connection → 400.
+	// Step 1 (input under test): unknown op on the established connection → 501.
 	unknown, err := types.ExecuteData{
 		RequestID: "connect-unknown-op-established",
 		URI:       connectPath,
@@ -122,8 +122,8 @@ func TestFold0902_UnknownConnectOperationIsInvalidRequestInAnyState(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st, code := dispatchStatusCode(t, d, entity.NewEnvelope(unknown, nil), cstate); st != 400 || code != "invalid_request" {
-		t.Fatalf("unknown op on established connection: got (%d, %q), want (400, invalid_request) — row 10 is 'in any state'", st, code)
+	if st, code := dispatchStatusCode(t, d, entity.NewEnvelope(unknown, nil), cstate); st != 501 || code != "unsupported_operation" {
+		t.Fatalf("unknown op on established connection: got (%d, %q), want (501, unsupported_operation) — unimplemented in any state (0.8.3.10)", st, code)
 	}
 
 	// Step 2 (control): a RECOGNIZED op in the forbidden state → 409, proving the

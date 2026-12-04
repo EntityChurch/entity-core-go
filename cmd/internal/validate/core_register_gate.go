@@ -86,6 +86,7 @@ func runCoreRegisterGate(ctx context.Context, client *PeerClient, r *CheckRunner
 	r.Declare("core_register_unregister_status", "V7 §6.2; PROPOSAL v7.74 §10.1 unregister teardown")
 	r.Declare("core_register_unregister_signature_removed", "v7.74 v0.4 §3.4 writer/unregister symmetry; PROPOSAL v7.74 §10.1 unregister teardown")
 	r.Declare("validate_echo_dispatch", "GUIDE-CONFORMANCE §7a.1 — verbatim-echo dispatch (the §10.1 dispatch half, moved off compute/literal)")
+	r.Declare("core_register_dispatch_reached", "V7 §6.13, §6.2; PROPOSAL v7.74 §10.1 (KS-62) — one EXECUTE at the REGISTERED pattern asserts the dispatch REACHED the handler (not 404 handler_not_found). The §7a.3/A-011 move sent the dispatch half to system/validate/echo, so nothing ever dispatched the pattern the gate registered — a registration that wrote the three artifacts but wired no dispatchable handler passed every check")
 
 	// The default body-binding seam is entity-native compute. Probe
 	// reachability before the gate runs — without it the seam can't
@@ -272,6 +273,39 @@ func runCoreRegisterGate(ctx context.Context, client *PeerClient, r *CheckRunner
 			return FailCheck(err.Error())
 		}
 		return PassCheck("system/validate/echo verbatim-echo round-trips the dispatch half (§7a.1)")
+	})
+
+	// Step 4b (KS-62): dispatch the REGISTERED pattern and assert the dispatch
+	// REACHED its handler. §6.13 and this file's own promise say the gate drives
+	// the registered pattern; the §7a.3/A-011 move sent validate_echo_dispatch to
+	// system/validate/echo instead, so nothing ever dispatched what was registered
+	// — a registration that wrote the manifest/handler/grant but wired no
+	// dispatchable handler satisfied every check above. The assertion is "reached",
+	// NOT 200: a handler may legitimately answer 400 invalid_params, 403, 501 (no
+	// body) or 500 and still have been reached. The one answer that means NOT
+	// reached is 404 handler_not_found (no handler at the path), the exact failure
+	// §6.13 exists to catch.
+	r.Run("core_register_dispatch_reached", func() CheckOutcome {
+		if out, ok := r.Require("core_register_op_status"); !ok {
+			return out
+		}
+		params, err := types.ComputeLiteralData{Value: uint64(1)}.ToEntity()
+		if err != nil {
+			return FailCheck("build dispatch params: " + err.Error())
+		}
+		uri := fmt.Sprintf("entity://%s/%s", peerID, coreRegisterTestPattern)
+		respEnv, _, err := client.SendExecute(ctx, uri, "compute", params, nil)
+		if err != nil {
+			return FailCheck("dispatch to registered pattern: " + err.Error())
+		}
+		status, code, _, err := extractStatusAndCode(respEnv)
+		if err != nil {
+			return FailCheck("extract dispatch response: " + err.Error())
+		}
+		if status == 404 && code == "handler_not_found" {
+			return FailCheck(fmt.Sprintf("EXECUTE at the registered pattern %s returned 404 handler_not_found — the register wrote the three artifacts but wired no dispatchable handler (§6.13 / KS-62)", coreRegisterTestPattern))
+		}
+		return PassCheck(fmt.Sprintf("EXECUTE at the registered pattern %s reached its handler (status %d, code %q — not 404 handler_not_found)", coreRegisterTestPattern, status, code))
 	})
 
 	// Step 5: wire unregister.

@@ -344,10 +344,6 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		res, errCode, ok := d.resolveHandler(handlerPath)
 		if !ok {
 			switch errCode {
-			case "no_impl":
-				resp, _ := handler.NewErrorResponse(404, "not_found",
-					"handler bound at "+handlerPath+" has neither expression_path nor compiled implementation")
-				return resp, nil
 			case "decode_failed":
 				resp, _ := handler.NewErrorResponse(500, "internal_error", "failed to decode handler entity")
 				return resp, nil
@@ -410,15 +406,24 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		// Resolve and validate the child handler's grant — same V7 §6.2 / §6.8
 		// validation as wire-entry dispatch. A handler-internal sub-dispatch
 		// cannot use a foreign grant for the child handler.
-		childEntityNative := res.handlerData.ExpressionPath != ""
 		childHandlerGrant, gErr := d.loadValidatedGrant(pattern)
 		if gErr != nil {
-			if gErr.code == "missing" && !childEntityNative {
-				// Compiled child handler without a seeded grant — allow.
-			} else {
-				resp, _ := handler.NewErrorResponse(gErr.status, gErr.code, gErr.message)
-				return resp, nil
+			// 0.8.3.13 / §6.8: a missing or invalid child-handler grant refuses the
+			// sub-dispatch with 403 permission_denied — compiled handlers included
+			// (the old "compiled child without a seeded grant — allow" fall-through
+			// is gone; §6.9 seeds a grant for every handler at init).
+			status, code := gErr.status, gErr.code
+			if code == "missing" || code == "missing_entity" {
+				status, code = 403, "permission_denied"
 			}
+			resp, _ := handler.NewErrorResponse(status, code, gErr.message)
+			return resp, nil
+		}
+		// A resolved child handler with no runnable body → 501 (0.8.3.13).
+		if res.noBody {
+			resp, _ := handler.NewErrorResponse(501, "unsupported_operation",
+				"handler bound at "+handlerPath+" has neither expression_path nor compiled implementation")
+			return resp, nil
 		}
 
 		// (childResource was resolved above, before the L1 resource-dimension
@@ -435,12 +440,18 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			childCallerCap = execOpts.CallerCapabilityOverride
 		}
 
+		// §6.8 row 1 ceiling for the child (ctx.serve_bound, 0.8.3.2/.3): max_scope
+		// when the child handler declares it, else its own grant — resolved from the
+		// same handler data (res) loaded for this sub-dispatch.
+		childHGData, _ := types.CapabilityTokenDataFromEntity(childHandlerGrant)
+		childServeBound := capability.ServeBound(res.handlerData.MaxScope, childHGData).Grants
 		childCtx := &handler.HandlerContext{
 			Author:           callerCtx.Author,
 			AuthorHash:       callerCtx.AuthorHash,
 			LocalPeerID:      callerCtx.LocalPeerID,
 			CallerCapability: childCallerCap,
 			HandlerGrant:     childHandlerGrant,
+			ServeBound:       childServeBound,
 			Resource:         childResource,
 			Store:            callerCtx.Store,
 			LocationIndex:    callerCtx.LocationIndex,

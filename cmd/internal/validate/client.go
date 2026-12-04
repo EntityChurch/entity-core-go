@@ -312,6 +312,15 @@ func (c *PeerClient) runBackgroundReader(br backgroundReadable) {
 			// target peer's outbound dispatch-outbound EXECUTE reaches
 			// the validator-as-B over the same connection — when armed,
 			// the handler builds + writes an EXECUTE_RESPONSE here.
+			//
+			// EXTENSION-NETWORK §5.0 (1.12): the acceptor runs the §5.4
+			// keepalive loop too, so it pings us (the dialer) over this
+			// connection. A conformant dialer answers every ping it
+			// receives — always, no arming — or the acceptor's loop misses
+			// and evicts our reentry binding.
+			if c.handleKeepalivePing(env) {
+				continue
+			}
 			if c.handleReentryEcho(env) {
 				continue
 			}

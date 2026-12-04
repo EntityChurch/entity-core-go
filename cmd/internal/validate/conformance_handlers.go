@@ -150,6 +150,73 @@ func (c *PeerClient) handleReentryEcho(env entity.Envelope) bool {
 	return true
 }
 
+// handleKeepalivePing is the bg reader's per-frame hook for the EXTENSION-NETWORK
+// §5.0 keepalive. Since 1.12 BOTH ends of a full-duplex connection run the §5.4
+// loop, so the target peer (the acceptor) pings the validator (the dialer) over
+// the connection the validator dialed. §5.0 [MUST]: "each answers every ping it
+// receives." A dialer that DRAINS the ping instead of answering is a
+// non-conformant §5.0 peer — and, against a peer with a short keepalive
+// envelope, it makes the acceptor's loop miss and demote/evict the validator's
+// reentry binding, which then 502s the §6.11 reentry probes. So the validator
+// answers the ping with a pong here, unconditionally (no arm/disarm — a
+// conformant peer always answers), mirroring the responder's handlePing
+// (core/protocol/connect.go). Returns true when it serviced a ping.
+//
+// Best-effort, like handleReentryEcho: the bg reader has no error channel, and a
+// failed pong surfaces as the acceptor's miss regardless. Logged under -verbose.
+func (c *PeerClient) handleKeepalivePing(env entity.Envelope) bool {
+	execData, err := types.ExecuteDataFromEntity(env.Root)
+	if err != nil {
+		return false
+	}
+	if entity.ExtractHandlerPath(execData.URI) != connectURI || execData.Operation != "ping" {
+		return false
+	}
+	// Decode the ping params entity → its data → the §5.2 ping body.
+	var ping types.PingData
+	var paramsEnt entity.Entity
+	if err := ecf.Decode(execData.Params, &paramsEnt); err == nil && paramsEnt.Type == types.TypeNetworkPing {
+		_ = ecf.Decode(paramsEnt.Data, &ping)
+	}
+	pongEnt, err := types.PongData{
+		Timestamp:  ping.Timestamp,
+		Sequence:   ping.Sequence,
+		ServerTime: uint64(time.Now().UnixMilli()),
+	}.ToEntity()
+	if err != nil {
+		return true
+	}
+	resultRaw, err := ecf.Encode(pongEnt)
+	if err != nil {
+		return true
+	}
+	respData := types.ExecuteResponseData{
+		RequestID: execData.RequestID,
+		Status:    200,
+		Result:    cbor.RawMessage(resultRaw),
+	}
+	respEnt, err := respData.ToEntity()
+	if err != nil {
+		if c.verbose {
+			fmt.Fprintf(progressOut, "  [keepalive-pong] build response entity: %v\n", err)
+		}
+		return true
+	}
+	wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.writeEnvelope(wctx, entity.Envelope{Root: respEnt}); err != nil {
+		if c.verbose {
+			fmt.Fprintf(progressOut, "  [keepalive-pong] write response: %v\n", err)
+		}
+		return true
+	}
+	if c.verbose {
+		fmt.Fprintf(progressOut, "  [keepalive-pong] answered inbound ping request_id=%s seq=%d\n",
+			execData.RequestID, ping.Sequence)
+	}
+	return true
+}
+
 // MintReentryCapability mints a validator-rooted capability granting
 // the target peer the right to dispatch system/validate/echo:echo back
 // at the validator. Used by the §7a.2a dispatch-outbound probe — the

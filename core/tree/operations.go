@@ -84,7 +84,7 @@ func checkPathPerm(hctx *handler.HandlerContext, basePermission, path string) bo
 	if gerr != nil {
 		return false
 	}
-	return capability.CheckPathPermission(basePermission, path, capData, hctx.HandlerPattern, hctx.LocalPeerID, granterPeerID)
+	return capability.CheckCallerPathBounded(basePermission, path, capData, hctx.ServeBound, hctx.HandlerPattern, hctx.LocalPeerID, granterPeerID)
 }
 
 func (h *Handler) handleSnapshot(_ context.Context, req *handler.Request) (*handler.Response, error) {

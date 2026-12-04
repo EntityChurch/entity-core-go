@@ -56,7 +56,7 @@ func (d connectionDispatcher) Execute(ctx context.Context, req handler.ExecuteRe
 	// its included signatures/identities so a later chain-walk resolves. Soft-
 	// fail, matching the inbound EXECUTE and connect-response ingest sinks.
 	if len(env.Included) > 0 {
-		if ingestErr := protocol.IngestEnvelopeSignatures(d.c.peer.Store(), d.c.peer.LocationIndex(), env.Included); ingestErr != nil {
+		if ingestErr := protocol.IngestEnvelopeSignatures(d.c.peer.Store(), d.c.peer.LocationIndex(), env.Included, env.Root.ContentHash); ingestErr != nil {
 			_ = ingestErr
 		}
 	}

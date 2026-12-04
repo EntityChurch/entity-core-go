@@ -504,10 +504,16 @@ func attemptHandshakeWithKeyType(ctx context.Context, addr string, keyTypeByte b
 	}
 
 	// ===== HELLO step (hello-side reject surface) =====
+	// Propose the floor protocol the responder actually speaks. Under the §4.7
+	// total refusal order (0.8.3.10/0.8.3.14) protocols (step 5) is checked BEFORE
+	// key types (step 7), so a disjoint `entity-core/v7` would be refused
+	// `400 incompatible_protocol` and the probe would never reach the bad key_type
+	// it exists to test. Before the reorder go checked the key type first, which
+	// masked this — the two changes are a coupled pair.
 	helloData := types.HelloData{
 		PeerID:    badPeerID,
 		Nonce:     make([]byte, 32),
-		Protocols: []string{"entity-core/v7"},
+		Protocols: []string{"entity-core/1.0"},
 		Timestamp: 0,
 	}
 	helloEnt, err := helloData.ToEntity()

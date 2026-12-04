@@ -31,7 +31,7 @@ func (h *Handler) handleResolve(ctx context.Context, req *handler.Request) (*han
 	params.Prefix = resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
 	ph := PrefixHash(params.Prefix)
 
-	if resp := hctx.CheckPathCapability("resolve", params.Prefix); resp != nil {
+	if resp := hctx.CheckCallerPath("resolve", params.Prefix); resp != nil {
 		return resp, nil
 	}
 

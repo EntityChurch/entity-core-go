@@ -335,13 +335,13 @@ func (h *ConnectHandler) Handle(ctx context.Context, req *handler.Request) (*han
 	case "ping":
 		return h.handlePing(req)
 	default:
-		// §4.7: an unrecognized connect operation is a malformed request, not a
-		// missing handler op — 400 invalid_request, NOT the 501 unsupported_operation
-		// that a registered non-connect handler emits for an unimplemented op. On the
+		// §4.7 / §6.5 (0.8.3.10): a well-formed connect operation this peer does
+		// not implement is 501 unsupported_operation — the same disposition as any
+		// unimplemented operation (supersedes PD-1g's 400 invalid_request). On the
 		// wire this arm is unreachable (execute.go intercepts the same case ahead of
 		// dispatch with the identical code); it is kept spec-consistent for a direct
 		// in-process call. `unknown_operation` is a retired spelling (§3.3, MUST NOT emit).
-		return handler.NewErrorResponse(400, "invalid_request", "unknown connect operation: "+req.Operation)
+		return handler.NewErrorResponse(501, "unsupported_operation", "connect operation not implemented: "+req.Operation)
 	}
 }
 
@@ -371,29 +371,23 @@ func (h *ConnectHandler) handlePing(req *handler.Request) (*handler.Response, er
 }
 
 func (h *ConnectHandler) handleHello(ctx context.Context, req *handler.Request) (*handler.Response, error) {
-	// v7.66 §4.4 surface 6 / §7.1 + v7.67 §3: reject unsupported peer_id
-	// key_types at the earliest handshake boundary. Accept the production
-	// allocations Ed25519 (0x01) and Ed448 (0x02); reject the 0x03–0xEF
-	// reserved range, the 0xF0–0xFE experimental range including the
-	// v7.66 §4 test stub 0xFE, and 0xFF protocol-reserved. handleAuthenticate
-	// has the same check as defense-in-depth.
 	var helloDataIn types.HelloData
 	helloDecoded := ecf.Decode(req.Params.Data, &helloDataIn) == nil
-	if helloDecoded && helloDataIn.PeerID != "" {
-		if h.debugLog != nil {
-			h.debugLog("v7.66 §4.4 surface 6: handleHello inbound peer_id=%s", helloDataIn.PeerID)
-		}
-		claimedPeerID := crypto.PeerID(helloDataIn.PeerID)
-		if dec, derr := claimedPeerID.Decode(); derr == nil {
-			switch dec.KeyType {
-			case crypto.KeyTypeEd25519, crypto.KeyTypeEd448:
-				// supported
-			default:
-				return handler.NewErrorResponse(400, "unsupported_key_type",
-					fmt.Sprintf("this peer supports sign/verify for key_type=0x%02x (Ed25519) and 0x%02x (Ed448) only; received hello with key_type=0x%02x (v7.66 §4.4 surface 6 / v7.67 §3)",
-						crypto.KeyTypeEd25519, crypto.KeyTypeEd448, dec.KeyType))
-			}
-		}
+	if helloDecoded && helloDataIn.PeerID != "" && h.debugLog != nil {
+		h.debugLog("v7.66 §4.4 surface 6: handleHello inbound peer_id=%s", helloDataIn.PeerID)
+	}
+
+	// §4.7 step 4 structure / §8.5 (0.8.3.14): both legs of hello are authored
+	// under the FLOOR format ECFv1-SHA-256 (0x00) — the value every party must be
+	// able to read before a format is negotiated (§4.5a item 1a precedent). A hello
+	// authored under a format this peer SUPPORTS but that is not the floor is a
+	// structural error whose remedy is "re-author at the floor" → 400 invalid_request.
+	// An UNSUPPORTED format is step 1 unsupported_content_hash_format, caught at the
+	// receive boundary before dispatch (hash.DigestLen == 0 for it there); it never
+	// reaches here, so this arm fires only for the supported-non-floor case.
+	if alg := req.Params.ContentHash.Algorithm; alg != hash.AlgorithmSHA256 && hash.DigestLen(alg) > 0 {
+		return handler.NewErrorResponse(400, "invalid_request",
+			fmt.Sprintf("hello MUST be authored under the floor format ECFv1-SHA-256 (0x00); got content_hash_format=0x%02x (§4.7 step 4, 0.8.3.14 §8.5)", alg))
 	}
 
 	// V7 §4.5 protocols negotiation — two refusals, folded into
@@ -446,6 +440,48 @@ func (h *ConnectHandler) handleHello(ctx context.Context, req *handler.Request) 
 		// so this should be unreachable — defensive.
 		return handler.NewErrorResponse(400, "incompatible_hash_format",
 			fmt.Sprintf("negotiated %q has no algorithm mapping", activeFormatString))
+	}
+
+	// V7 §4.7 step 7 (0.8.3.10/0.8.3.14) — key types, AFTER protocols (step 5)
+	// and hash_formats (step 6). The peer_id's own key_type is a key-type fact,
+	// not structure, so it is refused here, not at the top of the handshake:
+	// reject unsupported peer_id key_types (accept the production allocations
+	// Ed25519 0x01 and Ed448 0x02; reject the 0x03–0xEF reserved range, the
+	// 0xF0–0xFE experimental range incl. the v7.66 §4 test stub 0xFE, and 0xFF
+	// protocol-reserved). handleAuthenticate has the same check (§4.6 step 3).
+	// Before 0.8.3.10 this ran before protocols/hash_formats (go's PD-era order),
+	// which let a peer_id key-type fact outrank an incompatible protocol — a
+	// cross-peer code divergence the total order closes.
+	if helloDecoded && helloDataIn.PeerID != "" {
+		if dec, derr := crypto.PeerID(helloDataIn.PeerID).Decode(); derr == nil {
+			switch dec.KeyType {
+			case crypto.KeyTypeEd25519, crypto.KeyTypeEd448:
+				// supported
+			default:
+				return handler.NewErrorResponse(400, "unsupported_key_type",
+					fmt.Sprintf("this peer supports sign/verify for key_type=0x%02x (Ed25519) and 0x%02x (Ed448) only; received hello with key_type=0x%02x (§4.7 step 7, v7.67 §3)",
+						crypto.KeyTypeEd25519, crypto.KeyTypeEd448, dec.KeyType))
+			}
+			// 0.8.3.16 §8.2 — a peer_id's hash_type is its own §1.5 registry
+			// (0x00 identity-multihash, 0x01 SHA-256-form), with no status column.
+			// A peer_id that DECODES but names an unallocated hash_type (0x02+)
+			// names a value this version does not allocate in the identity's
+			// construction. By the rule 0.8.3.10 wrote for step 4 — a field that
+			// decodes but names an unallocated value is not structure, it is a
+			// key-type fact — it is refused with the key types → 400
+			// unsupported_key_type, NOT invalid_request (kept for a peer_id that
+			// does not decode at all) and NOT unsupported_content_hash_format
+			// (a peer_id is not a content hash). An allocated-but-non-canonical
+			// hash_type is ACCEPTED here (go's lenient 0.8.2.29 policy; see the
+			// handleAuthenticate debug-log carve-out).
+			switch dec.HashType {
+			case crypto.HashTypeIdentity, crypto.HashTypeSHA256:
+				// allocated
+			default:
+				return handler.NewErrorResponse(400, "unsupported_key_type",
+					fmt.Sprintf("peer_id hash_type=0x%02x is not allocated (§1.5 allocates 0x00 identity-multihash and 0x01 SHA-256-form only); refused as a key-type fact (§4.7 step 7, 0.8.3.16 §8.2)", dec.HashType))
+			}
+		}
 	}
 
 	// V7 v7.69 §4.5 — key_types: accept-set with mutual-verifiability gate.
@@ -511,22 +547,53 @@ func (h *ConnectHandler) handleHello(ctx context.Context, req *handler.Request) 
 }
 
 func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Request) (*handler.Response, error) {
-	// Decode authenticate params.
+	// §4.6 step 1 no-live-nonce arm, evaluated BEFORE step 0 (spec §4.6; 0.8.3.10).
+	// An authenticate on a connection holding no live issued nonce — none issued
+	// yet, or the issued one already consumed (§8.4) — is refused by the
+	// connection's STATE (§4.7 step 3, which precedes step 4 structure and the
+	// §4.6 steps). It answers 401 invalid_nonce whatever else it carries,
+	// including an unsupported key_type or an absent nonce field.
+	cs, _ := req.Context.ConnectionState.(*ConnectionState)
+	if cs == nil || len(cs.OurNonce) == 0 {
+		return handler.NewErrorResponse(401, "invalid_nonce", "no live issued nonce for this connection (hello must precede authenticate; the nonce is single-use, §4.6 Hardening / 0.8.3.14 §8.4)")
+	}
+
+	// §8.4 (0.8.3.14) — every admitted authenticate on a connection holding a
+	// live nonce CONSUMES it, whether accepted or refused at any later step: one
+	// proof attempt per issued challenge. Capture then clear the nonce NOW, so a
+	// refusal below (absent field, bad key_type, nonce mismatch, bad signature,
+	// identity mismatch) leaves the connection dead to the handshake — a second
+	// authenticate is 401 invalid_nonce (the state arm above), a second hello is
+	// 409 connection_sequence_error. A nonce never expires by time; a responder
+	// bounds a half-open connection by closing it (§4.10), never by invalidating
+	// the nonce on a connection it keeps open.
+	issuedNonce := cs.OurNonce
+	cs.OurNonce = nil
+
+	// §4.7 step 4 structure — decode the params. A live-nonce authenticate that
+	// does not decode is a structural error (the nonce is already consumed).
 	var authenticateData types.AuthenticateData
 	if err := ecf.Decode(req.Params.Data, &authenticateData); err != nil {
 		return handler.NewErrorResponse(400, "invalid_authenticate", "could not decode authenticate data")
 	}
 
-	// v7.66 §4.4 surface 6 / §7.1: unsupported key_type rejection. This
-	// peer implements sign/verify for the production-allocated key_types
-	// only — Ed25519 (0x01) and Ed448 (0x02, v7.67 §3). Every other
-	// allocated/unallocated key_type (the v7.66 §4.3 0x03–0xEF reserved
-	// range, the 0xF0–0xFE experimental range including the test stub
-	// 0xFE, and 0xFF protocol-reserved) returns `400 unsupported_key_type`
-	// at the handshake boundary rather than reaching identity_mismatch.
-	// This is the V7 §4.7 contract code; surface fires before peer_id
-	// decode so an unsupported wire prefix never produces a misleading
-	// "identity mismatch" error.
+	// §8.3 (0.8.3.14) — an absent nonce FIELD is structure (§4.7 step 4), whose
+	// remedy is "send the field" → 400 invalid_request. This is reached only with
+	// a live issued nonce (the no-live-nonce arm already returned), so it is
+	// case 12's half-open shape; a missing field with no live nonce was settled by
+	// state above. ("absent" in the invalid_nonce row means *no nonce issued*, not
+	// an absent field — 0.8.3.14 §8.3.)
+	if len(authenticateData.Nonce) == 0 {
+		return handler.NewErrorResponse(400, "invalid_request", "authenticate is missing the required nonce field (§4.7 step 4, 0.8.3.14 §8.3)")
+	}
+
+	// §4.6 step 0 — unsupported key_type. This peer implements sign/verify for
+	// the production-allocated key_types only — Ed25519 (0x01) and Ed448 (0x02,
+	// v7.67 §3). Every other allocated/unallocated key_type returns `400
+	// unsupported_key_type` at the handshake boundary rather than reaching
+	// identity_mismatch. Step 0 is ordered AFTER the no-live-nonce state arm and
+	// structure, and BEFORE the nonce-mismatch arm (which keeps its place after
+	// step 0), the signature (step 2) and the identity binding (step 3).
 	claimedPeerID := crypto.PeerID(authenticateData.PeerID)
 	var claimedKeyType byte
 	if dec, decErr := claimedPeerID.Decode(); decErr == nil {
@@ -539,16 +606,28 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 				fmt.Sprintf("this peer supports sign/verify for key_type=0x%02x (Ed25519) and 0x%02x (Ed448) only; received 0x%02x (v7.66 §4.4 surface 6 / v7.67 §3)",
 					crypto.KeyTypeEd25519, crypto.KeyTypeEd448, dec.KeyType))
 		}
+		// 0.8.3.16 §8.2 — a peer_id naming an unallocated hash_type (0x02+)
+		// names a value this version does not allocate; refused with the key
+		// types → 400 unsupported_key_type (ordered at §4.6 step 0's place, with
+		// key_type). An allocated-but-non-canonical hash_type is ACCEPTED (go's
+		// lenient 0.8.2.29 policy — the debug-log carve-out below).
+		switch dec.HashType {
+		case crypto.HashTypeIdentity, crypto.HashTypeSHA256:
+			// allocated
+		default:
+			return handler.NewErrorResponse(400, "unsupported_key_type",
+				fmt.Sprintf("peer_id hash_type=0x%02x is not allocated (§1.5 allocates 0x00 and 0x01 only); refused as a key-type fact (§4.6 step 0, 0.8.3.16 §8.2)", dec.HashType))
+		}
 	}
 	// §4.6 step 3 (the identity binding) runs AFTER step 2 (signature
 	// verification), below — the step numbering is a normative ORDER (ruled
-	// 2026-09-01-c). The check moved down from here; see the block after the
-	// signature verify. claimedPeerID / claimedKeyType are already decoded above.
+	// 2026-09-01-c). claimedPeerID / claimedKeyType are already decoded above.
 
 	// v7.65 §5 wire-acceptance carve-out: impls SHOULD debug-log non-canonical
 	// wire form acceptance. Canonical hash_type is per-key_type
 	// (CanonicalHashType): Ed25519 → identity-multihash (0x00),
-	// Ed448 → SHA-256-form (0x01).
+	// Ed448 → SHA-256-form (0x01). (An UNALLOCATED hash_type already returned
+	// 400 unsupported_key_type above; this only logs allocated-non-canonical.)
 	if dec, decErr := claimedPeerID.Decode(); decErr == nil {
 		if canon, canonErr := crypto.CanonicalHashType(dec.KeyType); canonErr == nil && dec.HashType != canon {
 			if h.debugLog != nil {
@@ -558,25 +637,15 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 		}
 	}
 
-	// §4.6 proof-of-possession (SPEC-FINDING F12). The peer_id↔public_key
-	// check above only proves internal consistency of *public* data — a
-	// peer's identity is not secret, so on its own it authenticates nobody.
-	// Two more checks are required, and were both missing pre-F12:
+	// §4.6 step 1 nonce-mismatch arm, which keeps its place AFTER step 0 (spec
+	// §4.6; 0.8.3.10). A live nonce exists and the presented one differs → 401
+	// invalid_nonce. Compared against the nonce captured+consumed above.
 	//
-	//   (a) The authenticate MUST echo the exact nonce we issued on hello,
-	//       binding the proof to *this* connection's challenge. Without it,
-	//       an authenticate captured on one connection replays on another.
-	//   (b) The authenticate MUST carry a valid signature by the claimed
-	//       key over the authenticate entity (which commits to that nonce),
-	//       proving the connecting party holds the private key — not just
-	//       knowledge of the (public) identity.
-	//
-	// Failures are authentication-class → 401 (identity not established).
-	cs, _ := req.Context.ConnectionState.(*ConnectionState)
-	if cs == nil || len(cs.OurNonce) == 0 {
-		return handler.NewErrorResponse(401, "invalid_nonce", "no issued nonce to verify against (hello must precede authenticate)")
-	}
-	if !bytes.Equal(authenticateData.Nonce, cs.OurNonce) {
+	// §4.6 proof-of-possession (SPEC-FINDING F12): the nonce echo binds the proof
+	// to THIS connection's challenge, and the signature (step 2, below) proves the
+	// connecting party holds the private key — not just knowledge of the (public)
+	// identity. Failures are authentication-class → 401.
+	if !bytes.Equal(authenticateData.Nonce, issuedNonce) {
 		return handler.NewErrorResponse(401, "invalid_nonce", "authenticate nonce does not echo the issued hello nonce")
 	}
 	authSig, ok := (entity.Envelope{Included: req.Context.Included}).FindSignatureFor(req.Params.ContentHash)

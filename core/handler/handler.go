@@ -261,10 +261,20 @@ type HandlerContext struct {
 	LocalPeerID      crypto.PeerID
 	CallerCapability entity.Entity
 	HandlerGrant     entity.Entity
-	MatchingGrant    *types.GrantEntry // grant entry that passed CheckPermission (for constraints)
-	Resource         *types.ResourceTarget
-	Store            store.ContentStore
-	LocationIndex    store.LocationIndex
+	// ServeBound is §6.8 row 1's ceiling — `ctx.serve_bound` (ENTITY-CORE-PROTOCOL
+	// §6.3, 0.8.3.3): how far a caller may DIRECT this handler. It is the manifest's
+	// `max_scope` grants when declared, otherwise the handler's own grant
+	// (capability.ServeBound). Read by CheckPathCapability (and any row-1 caller-
+	// serving access) as the second authority intersected with the caller's
+	// capability. Populated by the Dispatcher beside HandlerGrant; nil in manually-
+	// built test contexts, in which case CheckPathCapability enforces the caller
+	// check alone (a nil ceiling is treated as "no narrower bound known here", not
+	// as an all-deny — the ceiling is a narrowing, and an absent one cannot narrow).
+	ServeBound    []types.GrantEntry
+	MatchingGrant *types.GrantEntry // grant entry that passed CheckPermission (for constraints)
+	Resource      *types.ResourceTarget
+	Store         store.ContentStore
+	LocationIndex store.LocationIndex
 	// CapabilityIndex is the observational hash→path index for
 	// system/capability/token bindings (V7 v7.62 §5.1 capability_path_for).
 	// Populated automatically by TreeSet/TreeRemove for cap entities; consumed
@@ -374,8 +384,17 @@ func (hctx *HandlerContext) ResourceSubject(op string) (string, *Response) {
 }
 
 // CheckPathCapability performs a Level 2 capability check for the given
-// operation and path. Returns a 403 error response if the caller's capability
-// does not cover the path, or nil if the check passes (or no capability present).
+// operation and path against the CALLER'S capability ALONE. Returns a 403 error
+// response if the caller's capability does not cover the path, or nil if the
+// check passes (or no capability present).
+//
+// This is NOT the §6.8 row-1 serve-bound check — it carries no ceiling. Use it for
+// a caller-ENTITLEMENT gate, where the "operation" names a capability permission
+// the caller must hold (e.g. registry pin-bindings) rather than a path the handler
+// serves on the caller's behalf. For a genuine caller-serving path access (row 1,
+// where the handler's own reach must also bound the caller), use CheckCallerPath.
+// The row is decided PER ACCESS at the call site, never as a blanket property of a
+// helper (§6.8 discriminator, 0.8.2.21; RZ-B).
 func (hctx *HandlerContext) CheckPathCapability(operation, path string) *Response {
 	if !hctx.CallerCapability.ContentHash.IsZero() {
 		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
@@ -392,6 +411,52 @@ func (hctx *HandlerContext) CheckPathCapability(operation, path string) *Respons
 				return resp
 			}
 		}
+	}
+	return nil
+}
+
+// CheckCallerPath performs the §6.8 row-1 Level-2 path check for a caller-SERVING
+// access (check_caller_path, ENTITY-CORE-PROTOCOL §6.3, 0.8.3.1): the caller's
+// capability AND the handler's serve bound (ctx.serve_bound) must BOTH cover the
+// path. Returns a 403 error response if either fails, or nil on success (or when
+// no caller capability is present).
+//
+// The serve-bound ceiling (hctx.ServeBound) denies a caller-serving reach that
+// exceeds the handler's own declared reach even when the caller's capability is
+// wider — a caller cannot direct the handler past its serve bound. When no serve
+// bound is populated (manually-built test contexts, ServeBound == nil), the
+// ceiling cannot narrow and the caller check stands alone; in production the
+// Dispatcher always populates it beside HandlerGrant.
+//
+// Call this (not CheckPathCapability) when the access serves a live caller's
+// request at a path — a path the caller named, or one derived within that request
+// (a listing entry, an extract/snapshot binding, a merge expansion, a
+// subscription payload). The call site decides the row, not the helper (RZ-B).
+func (hctx *HandlerContext) CheckCallerPath(operation, path string) *Response {
+	if hctx.CallerCapability.ContentHash.IsZero() {
+		return nil
+	}
+	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	if err != nil {
+		return nil
+	}
+	// principalGranterPeerID = localPeerID: cap-resource canonicalization uses the
+	// chain-root namespace, which per VerifyChain Site 3 equals the local peer for
+	// any validated chain (PROPOSAL §PR-8 / V7 §5.5).
+	var ok bool
+	if hctx.ServeBound == nil {
+		ok = capability.CheckPathPermission(operation, path, capData, hctx.HandlerPattern, hctx.LocalPeerID, hctx.LocalPeerID)
+	} else {
+		ceiling := types.CapabilityTokenData{Grants: hctx.ServeBound}
+		ok = capability.CheckCallerPath(operation, path, capData, ceiling, hctx.HandlerPattern, hctx.LocalPeerID, hctx.LocalPeerID)
+	}
+	if !ok {
+		resp, nerr := NewErrorResponse(403, "capability_denied",
+			"insufficient capability for path: "+path)
+		if nerr != nil {
+			return &Response{Status: 403}
+		}
+		return resp
 	}
 	return nil
 }
