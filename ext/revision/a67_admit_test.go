@@ -3,7 +3,7 @@ package revision
 // A-67 DRAFT 3 / core -L Amendment 2 at EXTENSION-REVISION, built: a version
 // hash the caller names is admitted only if supplied in the operation, or
 // reachable from a reference of the named prefix's history (head, branches,
-// tags — never remotes/*) while the principal may read that prefix
+// tags, remote-tracking references) while the principal may read that prefix
 // (admitVersion, admit.go). The rig is §7's: prefix other/ is versioned and
 // holds other/secret; the caller's capability reaches system/revision on
 // test/* only. Each row names a version (or entity) of other/ while operating
@@ -148,6 +148,43 @@ func TestHoleA67_RevisionCheckoutForeignVersion(t *testing.T) {
 	held := r.do(t, "checkout", types.RevisionCheckoutParamsData{Prefix: "test/", Version: r.vOther})
 	r.notBound(t, "test/secret")
 	r.same(t, held, r.vOther, notHeld, r.absent)
+}
+
+// TestHoleA67_RevisionFindAncestorForeignVersions — §4.4.10 find-ancestor
+// (A-67 §12.2 G-20a-3, kept by §13.1: a required prefix). The hole: no prefix
+// and no path check; any caller learned the common ancestor of any two held
+// versions. Built: both versions are admitted in the named prefix's history;
+// two versions of other/ named on test/ — by a principal that reads test/ —
+// answer exactly as two versions not held. Control: test/'s own head answers.
+func TestHoleA67_RevisionFindAncestorForeignVersions(t *testing.T) {
+	r := newRevRig(t)
+	r.hctx.CallerCapability = readerCap(t)
+	own := r.do(t, "find-ancestor", types.RevisionAncestorParamsData{Prefix: "test/", VersionA: r.vMine, VersionB: r.vMine})
+	if own.Status != 200 || !carries(own, r.vMine) {
+		t.Fatalf("control: find-ancestor of test/'s own head with itself: %d, carries=%v", own.Status, carries(own, r.vMine))
+	}
+	notHeld := r.do(t, "find-ancestor", types.RevisionAncestorParamsData{Prefix: "test/", VersionA: r.absent, VersionB: r.absent2})
+	held := r.do(t, "find-ancestor", types.RevisionAncestorParamsData{Prefix: "test/", VersionA: r.vOther1, VersionB: r.vOther})
+	if carries(held, r.vOther1) {
+		t.Error("find-ancestor answered the common ancestor of two versions of a history the caller may not read")
+	}
+	if a, b := revShape(held, r.vOther1), revShape(notHeld, r.absent); a != b {
+		t.Errorf("held versions answer %q, versions not held answer %q: they must be identical", a, b)
+	}
+}
+
+// TestA67_FindAncestorRequiresPrefix — §13.3: find-ancestor with no prefix
+// gets the answer a missing required field gets.
+func TestA67_FindAncestorRequiresPrefix(t *testing.T) {
+	r := newRevRig(t)
+	r.hctx.CallerCapability = readerCap(t)
+	resp := r.do(t, "find-ancestor", types.RevisionAncestorParamsData{VersionA: r.vMine, VersionB: r.vMine})
+	if resp.Status != 400 || errCode(t, resp) != "invalid_params" {
+		t.Errorf("find-ancestor without prefix: %d %s, want 400 invalid_params", resp.Status, errCode(t, resp))
+	}
+	if carries(resp, r.vMine) {
+		t.Error("find-ancestor without prefix answered an ancestor")
+	}
 }
 
 // TestHoleA67_RevisionMergeForeignVersion — §4.4.4 merge by remote_version (A-67
@@ -342,19 +379,27 @@ func TestA67_TagAndBranchAreAnchors(t *testing.T) {
 	}
 }
 
-// TestA67_RemoteTrackingRefIsNotAnAnchor — remotes/* is not an anchor:
-// nothing validates what is written there.
-func TestA67_RemoteTrackingRefIsNotAnAnchor(t *testing.T) {
+// TestA67_RemoteTrackingRefIsAnAnchor — remotes/* is an anchor (core -L
+// Amendment 3 item 1; A-67 §13.1): a version reachable only from a
+// remote-tracking reference is in the prefix's history. The reference here is
+// a direct write, which is the administrative road (Amendment 3 item 3): it
+// reaches what the handler's own write would.
+func TestA67_RemoteTrackingRefIsAnAnchor(t *testing.T) {
 	r := newRevRig(t)
 	r.hctx.CallerCapability = readerCap(t)
 	ph := testPH(r.hctx, "test/")
-	if err := r.hctx.LocationIndex.Set(remotePath(ph, "origin"), r.vOther); err != nil {
+	r.hctx.LocationIndex.Remove(headPath(ph))
+	storeEntity(t, r.hctx, "test/later", "test/document", map[string]string{"c": "later"})
+	r.commit(t, "test/")
+	if got := tagStatus(t, r, "unanchored", r.vMine); got != 404 {
+		t.Fatalf("control: a version no reference reaches answers %d, want 404", got)
+	}
+	if err := r.hctx.LocationIndex.Set(remotePath(ph, "origin"), r.vMine); err != nil {
 		t.Fatal(err)
 	}
-	notHeld := r.do(t, "checkout", types.RevisionCheckoutParamsData{Prefix: "test/", Version: r.absent})
-	held := r.do(t, "checkout", types.RevisionCheckoutParamsData{Prefix: "test/", Version: r.vOther})
-	r.notBound(t, "test/secret")
-	r.same(t, held, r.vOther, notHeld, r.absent)
+	if got := tagStatus(t, r, "anchored", r.vMine); got != 200 {
+		t.Fatalf("a version reached from remotes/origin answers %d, want 200", got)
+	}
 }
 
 // TestA67_SuppliedIsKeyedByTheComputedHash — a source_envelope whose included
@@ -450,5 +495,138 @@ func TestA67_DiffAdmitsEachVersion(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r.same(t, r.do(t, "diff", tc.held), r.vOther, r.do(t, "diff", tc.notHeld), r.absent)
 		})
+	}
+}
+
+// TestHoleA67_RevisionFetchEntitiesCallerNamedSnapshot — §4.4.7 fetch-entities
+// (A-67 §0's model, §11 Amendment 1 item 2). The hole: membership is checked
+// against the caller's own `snapshot`, and the snapshot's own hash counts as
+// a member before it is loaded, so snapshot=H(secret), hashes=[H(secret)]
+// serves any held entity of any type. Built (A-67 §12.3, rootAdmitted): the
+// snapshot must be the root of a version reachable from a reference of this
+// prefix's history; otherwise every hash answers missing, as for a snapshot
+// not held.
+func TestHoleA67_RevisionFetchEntitiesCallerNamedSnapshot(t *testing.T) {
+	r := newRevRig(t)
+	notHeld := r.do(t, "fetch-entities", types.RevisionFetchEntitiesParamsData{Prefix: "test/", Snapshot: r.absent, Hashes: []hash.Hash{r.absent}})
+	decode := func(resp *handler.Response) (types.RevisionFetchEntitiesResultData, map[hash.Hash]entity.Entity) {
+		t.Helper()
+		if resp.Status != 200 {
+			return types.RevisionFetchEntitiesResultData{}, nil
+		}
+		root, inc := unwrapEnvelope(t, resp)
+		var d types.RevisionFetchEntitiesResultData
+		if err := ecf.Decode(root.Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		return d, inc
+	}
+	nh, nhInc := decode(notHeld)
+	for _, tc := range []struct {
+		name     string
+		snapshot hash.Hash
+	}{
+		{"snapshot is the entity itself", r.secret},
+		{"snapshot is other/'s trie root", r.rootOth},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := r.do(t, "fetch-entities", types.RevisionFetchEntitiesParamsData{Prefix: "test/", Snapshot: tc.snapshot, Hashes: []hash.Hash{r.secret}})
+			d, inc := decode(resp)
+			if _, served := inc[r.secret]; served {
+				t.Error("fetch-entities on test/ served other/secret's bytes")
+			}
+			if resp.Status != notHeld.Status || len(d.Found) != len(nh.Found) || len(d.Missing) != len(nh.Missing) || len(inc) != len(nhInc) {
+				t.Errorf("held-but-unreadable answers status=%d found=%d missing=%d included=%d; not held answers status=%d found=%d missing=%d included=%d: they must be identical",
+					resp.Status, len(d.Found), len(d.Missing), len(inc), notHeld.Status, len(nh.Found), len(nh.Missing), len(nhInc))
+			}
+		})
+	}
+}
+
+// TestHoleA67_RevisionFetchDiffForeignBase — §4.4.19 fetch-diff `base` (A-67 §3:
+// base_not_a_version retired). The hole: a three-valued oracle over the store
+// (404 base_not_found / 400 base_not_a_version / 200), and a foreign version
+// as base shapes the closure. Built: base admitted only in this prefix's
+// history, or as supplied; otherwise 404 base_not_found for all three,
+// identical.
+func TestHoleA67_RevisionFetchDiffForeignBase(t *testing.T) {
+	r := newRevRig(t)
+	notHeld := r.do(t, "fetch-diff", types.RevisionFetchDiffParamsData{Prefix: "test/", Base: r.absent})
+	t.Run("a version of other/", func(t *testing.T) {
+		held := r.do(t, "fetch-diff", types.RevisionFetchDiffParamsData{Prefix: "test/", Base: r.vOther})
+		if a, b := revShape(held, r.vOther), revShape(notHeld, r.absent); a != b {
+			t.Errorf("held-but-unreadable answers %q, not-held answers %q: they must be identical", a, b)
+		}
+	})
+	t.Run("an entity that is not a version", func(t *testing.T) {
+		held := r.do(t, "fetch-diff", types.RevisionFetchDiffParamsData{Prefix: "test/", Base: r.secret})
+		if a, b := revShape(held, r.secret), revShape(notHeld, r.absent); a != b {
+			t.Errorf("held non-version answers %q, not-held answers %q: they must be identical", a, b)
+		}
+	})
+}
+
+// TestA67_FetchEntitiesServesItsOwnHistory — control for the row above: a
+// principal that reads test/ names test/'s own head root and is served.
+func TestA67_FetchEntitiesServesItsOwnHistory(t *testing.T) {
+	r := newRevRig(t)
+	r.hctx.CallerCapability = readerCap(t)
+	v, ok := loadVersion(r.hctx, r.vMine)
+	if !ok {
+		t.Fatal("test/'s head not held")
+	}
+	mine, _ := r.hctx.LocationIndex.Get("test/mine")
+	resp := r.do(t, "fetch-entities", types.RevisionFetchEntitiesParamsData{Prefix: "test/", Snapshot: v.Root, Hashes: []hash.Hash{mine}})
+	if resp.Status != 200 {
+		t.Fatalf("fetch-entities of test/'s own head: %d", resp.Status)
+	}
+	if _, inc := unwrapEnvelope(t, resp); inc[mine].ContentHash != mine {
+		t.Error("fetch-entities did not serve a leaf of test/'s own head")
+	}
+	// And other/'s root on test/, by the same reader, answers as not held.
+	resp = r.do(t, "fetch-entities", types.RevisionFetchEntitiesParamsData{Prefix: "test/", Snapshot: r.rootOth, Hashes: []hash.Hash{r.secret}})
+	if _, inc := unwrapEnvelope(t, resp); len(inc) != 0 {
+		t.Error("fetch-entities on test/ served from other/'s trie to a reader of test/")
+	}
+}
+
+// TestA67_FetchDiffBaseIsAdmitted — fetch-diff's base by a principal that
+// reads test/: test/'s own head is admitted (200); other/'s version and a
+// held non-version answer as a base not held; a base the caller SUPPLIES is
+// admitted, and its trie is read only from what it carried.
+func TestA67_FetchDiffBaseIsAdmitted(t *testing.T) {
+	r := newRevRig(t)
+	r.hctx.CallerCapability = readerCap(t)
+	if resp := r.do(t, "fetch-diff", types.RevisionFetchDiffParamsData{Prefix: "test/", Base: r.vMine}); resp.Status != 200 {
+		t.Fatalf("fetch-diff with test/'s own head as base: %d", resp.Status)
+	}
+	notHeld := r.do(t, "fetch-diff", types.RevisionFetchDiffParamsData{Prefix: "test/", Base: r.absent})
+	for name, base := range map[string]hash.Hash{"other/'s version": r.vOther, "a held non-version": r.secret} {
+		held := r.do(t, "fetch-diff", types.RevisionFetchDiffParamsData{Prefix: "test/", Base: base})
+		if a, b := revShape(held, base), revShape(notHeld, r.absent); a != b {
+			t.Errorf("%s as base answers %q, not held answers %q: must be identical", name, a, b)
+		}
+	}
+	// Supplied: a version entry no reference reaches, naming test/'s head
+	// root, carried without its trie. Admitted; and because the skip set is
+	// read only from what was carried, the answer is the full closure — the
+	// zero-base answer. Read from the store, the held head trie would empty
+	// the closure, an oracle over what this peer holds.
+	mineV, _ := loadVersion(r.hctx, r.vMine)
+	vEnt, err := types.RevisionEntryData{Root: mineV.Root, Parents: []hash.Hash{r.absent}}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.hctx.Included = map[hash.Hash]entity.Entity{vEnt.ContentHash: vEnt}
+	sup := r.do(t, "fetch-diff", types.RevisionFetchDiffParamsData{Prefix: "test/", Base: vEnt.ContentHash})
+	r.hctx.Included = map[hash.Hash]entity.Entity{}
+	full := r.do(t, "fetch-diff", types.RevisionFetchDiffParamsData{Prefix: "test/"})
+	if sup.Status != 200 {
+		t.Fatalf("fetch-diff with a supplied base: %d", sup.Status)
+	}
+	_, supInc := unwrapEnvelope(t, sup)
+	_, fullInc := unwrapEnvelope(t, full)
+	if len(supInc) != len(fullInc) {
+		t.Errorf("a supplied base whose trie was not carried shaped the closure: %d entities, full closure %d", len(supInc), len(fullInc))
 	}
 }

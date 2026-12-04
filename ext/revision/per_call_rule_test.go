@@ -48,7 +48,7 @@ func TestPerCallDeletionResolution_OutranksTheCascade(t *testing.T) {
 
 	run := func(o mergeOverride) hash.Hash {
 		t.Helper()
-		merged, _, conflicts := trieMergeBindings(context.Background(), cs, hctx, "data/", o,
+		merged, _, conflicts := mustTrieMerge(context.Background(), cs, hctx, "data/", o,
 			baseRoot, localRoot, remoteRoot, hash.Hash{}, hash.Hash{})
 		if len(conflicts) != 0 {
 			t.Fatalf("override %+v: unexpected conflicts %v", o, conflicts)
@@ -85,12 +85,12 @@ func TestPerCallStrategy_OutranksAPathConfig(t *testing.T) {
 	localRoot, _ := tree.BuildTrie(cs, []tree.Binding{{Path: "a.md", Hash: loc}})
 	remoteRoot, _ := tree.BuildTrie(cs, []tree.Binding{{Path: "a.md", Hash: rem}})
 
-	_, _, conflicts := trieMergeBindings(context.Background(), cs, hctx, "data/", mergeOverride{},
+	_, _, conflicts := mustTrieMerge(context.Background(), cs, hctx, "data/", mergeOverride{},
 		baseRoot, localRoot, remoteRoot, hash.Hash{}, hash.Hash{})
 	if len(conflicts) != 1 {
 		t.Fatalf("control: the manual path config should leave a.md a conflict, got %d conflicts", len(conflicts))
 	}
-	merged, _, conflicts := trieMergeBindings(context.Background(), cs, hctx, "data/", mergeOverride{strategy: string(strategyTargetWins)},
+	merged, _, conflicts := mustTrieMerge(context.Background(), cs, hctx, "data/", mergeOverride{strategy: string(strategyTargetWins)},
 		baseRoot, localRoot, remoteRoot, hash.Hash{}, hash.Hash{})
 	if len(conflicts) != 0 || merged["a.md"] != loc {
 		t.Fatalf("per-call target-wins: conflicts=%d a.md=%s, want 0 and the local value", len(conflicts), merged["a.md"])

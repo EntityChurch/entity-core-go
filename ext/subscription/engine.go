@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -221,6 +222,16 @@ func (e *Engine) SubscriberIdentitiesForPrefix(pattern string, excludeIdentity h
 	return identities
 }
 
+// logf is for what an operator must see: it writes to the engine's logger,
+// or the standard one when none was given.
+func (e *Engine) logf(format string, args ...any) {
+	if e.debugLog != nil {
+		e.debugLog.Printf("subscription: "+format, args...)
+		return
+	}
+	log.Printf("subscription: "+format, args...)
+}
+
 func (e *Engine) debugf(format string, args ...any) {
 	if e.debugLog != nil {
 		e.debugLog.Printf("subscription: "+format, args...)
@@ -242,12 +253,20 @@ func (e *Engine) debugf(format string, args ...any) {
 // Rationale: subscriptions are classified as PERSISTENT extension state, so
 // the durable copy in the tree is authoritative and the runtime index is a
 // derived cache that must be rebuilt on boot.
-func (e *Engine) Load() {
+//
+// localPeerID is this peer's id: each stored verdict is re-decided under it
+// (rederiveDisclosure), as subscribe decided it under hctx.LocalPeerID. An
+// empty one arms nothing — a load that cannot re-decide does not trust.
+func (e *Engine) Load(localPeerID crypto.PeerID) {
 	e.mu.RLock()
 	li := e.locationIndex
 	cs := e.store
 	e.mu.RUnlock()
 	if li == nil || cs == nil {
+		return
+	}
+	if localPeerID == "" {
+		e.logf("not loading subscriptions: no local peer id to re-decide their disclosure under")
 		return
 	}
 	// Only what is bound at system/subscription/{subscription_id} is armed
@@ -271,12 +290,99 @@ func (e *Engine) Load() {
 		if err != nil || sub.SubscriptionID != id {
 			continue
 		}
+		// The stored verdict and the capability it was reached under (A-67
+		// DRAFT 3 Amendment 1 §13.1): a record lacking either is not armed,
+		// and no default is guessed for it. A record subscribe wrote before
+		// the pair existed does not re-arm; its subscriber subscribes again.
+		if !types.ValidSubscriptionDisclosure(sub.Disclosure) || sub.SubscriberCapability.IsZero() {
+			e.logf("not arming subscription %s at %s: no stored disclosure verdict (%q) or subscriber capability (zero=%v)",
+				id, entry.Path, sub.Disclosure, sub.SubscriberCapability.IsZero())
+			continue
+		}
+		// The stored verdict is an optimisation, never authority (SA-PY-136).
+		// system/subscription/{id} can be written by tree:put as well as by
+		// subscribe, and a slot record names whatever capability hash its
+		// writer chose. So the capability is resolved, must be the
+		// subscriber's own, must authorize subscribe over the pattern, and the
+		// verdict is re-decided from it as subscribe decides it; the narrower
+		// of stored and re-decided is armed. An entry naming authority
+		// subscribe never stored is never armed (A-67 DRAFT 3 Amendment 1 §4's
+		// direct-put row; §13.1's stored-verdict row).
+		disclosure, err := e.rederiveDisclosure(sub, localPeerID)
+		if err != nil {
+			e.debugf("not arming subscription %s at %s: %v", id, entry.Path, err)
+			continue
+		}
+		if disclosure != sub.Disclosure {
+			e.debugf("subscription %s at %s: stored disclosure %q narrowed to %q, re-decided from its capability",
+				id, entry.Path, sub.Disclosure, disclosure)
+			sub.Disclosure = disclosure
+		}
 		e.Register(sub)
 		loaded++
 	}
 	if loaded > 0 {
 		e.debugf("loaded %d subscriptions from tree", loaded)
 	}
+}
+
+// disclosureRank orders the three levels by what a notification carries.
+func disclosureRank(d string) int {
+	switch d {
+	case types.SubscriptionDisclosureHashes:
+		return 2
+	case types.SubscriptionDisclosurePaths:
+		return 1
+	}
+	return 0
+}
+
+// subscriptionServeBound is this handler's serve bound (core §6.3
+// serve_bound) as dispatch hands it to subscribe in hctx.ServeBound: the
+// manifest's declared max_scope (capability.ServeBound). Load has no request
+// context, and the bound is declared, so it is read from the declaration.
+func subscriptionServeBound() []types.GrantEntry {
+	return capability.ServeBound(NewHandler(nil).Manifest().MaxScope, types.CapabilityTokenData{}).Grants
+}
+
+// rederiveDisclosure re-decides at load what a stored subscription may
+// disclose, from the capability it names, as subscribe decided it. The
+// capability is resolved from the store; its grantee must be the record's
+// subscriber (subscribe's caller capability is the author's: core §5.2 binds
+// the leaf grantee to the author, and SubscriberIdentity is the author); it
+// must grant subscribe on system/subscription over the pattern, which dispatch
+// checked before subscribe ran; and decideDisclosure — the function subscribe
+// calls — runs over the pattern under the same serve bound. The result is the
+// narrower of that and the stored verdict. A read, decode or granter
+// resolution that fails is an error, and nothing is armed on it.
+func (e *Engine) rederiveDisclosure(sub types.SubscriptionData, localPeerID crypto.PeerID) (string, error) {
+	capEnt, ok, err := store.GetEntityChecked(e.store, sub.SubscriberCapability)
+	if err != nil {
+		return "", fmt.Errorf("subscriber capability %s: read: %w", sub.SubscriberCapability, err)
+	}
+	if !ok {
+		return "", fmt.Errorf("subscriber capability %s: not held", sub.SubscriberCapability)
+	}
+	capData, err := types.CapabilityTokenDataFromEntity(capEnt)
+	if err != nil {
+		return "", fmt.Errorf("subscriber capability %s: decode: %w", sub.SubscriberCapability, err)
+	}
+	if capData.Grantee.IsZero() || capData.Grantee != sub.SubscriberIdentity {
+		return "", fmt.Errorf("subscriber capability %s: grantee %s is not the subscriber %s",
+			sub.SubscriberCapability, capData.Grantee, sub.SubscriberIdentity)
+	}
+	granter, err := capability.ResolveGranterPeerID(capData.Granter, e.store, localPeerID)
+	if err != nil {
+		return "", fmt.Errorf("subscriber capability %s: granter: %w", sub.SubscriberCapability, err)
+	}
+	if !capability.CheckPathPermission("subscribe", sub.Pattern, capData, handlerPattern, localPeerID, granter) {
+		return "", fmt.Errorf("subscriber capability %s does not grant subscribe over %s", sub.SubscriberCapability, sub.Pattern)
+	}
+	derived := decideDisclosure(capEnt, e.store, subscriptionServeBound(), localPeerID, sub.Pattern)
+	if disclosureRank(sub.Disclosure) < disclosureRank(derived) {
+		return sub.Disclosure, nil
+	}
+	return derived, nil
 }
 
 // Register adds a subscription to the engine's index.
@@ -426,13 +532,22 @@ func (e *Engine) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult {
 			continue
 		}
 
-		// Construct notification with canonical entity:// URI.
+		// Each field reaches only a subscriber whose capability would reveal
+		// it, as decided at subscribe (A-67 DRAFT 3 Amendment 1 §13.1): the
+		// hashes with get, the uri with list or get, and otherwise the
+		// subscription_id and event alone. A level this engine does not know
+		// discloses nothing beyond the event.
 		notification := types.SubscriptionNotificationData{
 			SubscriptionID: sub.data.SubscriptionID,
 			Event:          eventStr,
-			URI:            notifURI,
-			Hash:           evt.Hash,
-			PreviousHash:   evt.PreviousHash,
+		}
+		switch sub.data.Disclosure {
+		case types.SubscriptionDisclosureHashes:
+			notification.URI = notifURI
+			notification.Hash = evt.Hash
+			notification.PreviousHash = evt.PreviousHash
+		case types.SubscriptionDisclosurePaths:
+			notification.URI = notifURI
 		}
 		notifEntity, err := notification.ToEntity()
 		if err != nil {
@@ -472,7 +587,10 @@ func (e *Engine) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult {
 		// envelope's `included`. Removed events (Hash zero) bundle nothing.
 		// Source-side resolution failure ⇒ hash-only fallback + debug log;
 		// never fail-stop (the receiver MAY fall back to GET).
-		if sub.data.IncludePayload && !evt.Hash.IsZero() {
+		// The body names more than the hash does, so it rides only a
+		// subscription that discloses hashes (include_payload passed get at
+		// subscribe, which is that verdict).
+		if sub.data.IncludePayload && sub.data.Disclosure == types.SubscriptionDisclosureHashes && !evt.Hash.IsZero() {
 			if ent, ok := e.store.Get(evt.Hash); ok {
 				deliveryReq.Included = map[hash.Hash]entity.Entity{
 					evt.Hash: ent,
@@ -609,6 +727,28 @@ func (e *Engine) deliveryLoop(ctx context.Context, shard chan pendingDelivery) {
 			if !ok {
 				return
 			}
+			// Delivery-time liveness (A-67 DRAFT 3 Amendment 1 §13.1): the
+			// capability the verdict was reached under must still be live
+			// when each notification, and any include_payload body with it,
+			// leaves. One that is not ends the subscription, as unsubscribe
+			// would, and nothing further is delivered: a notification still
+			// queued for an ended subscription is dropped here too.
+			e.mu.RLock()
+			activeSub, registered := e.subscriptions[pd.subscriptionID]
+			var subData types.SubscriptionData
+			if registered {
+				subData = activeSub.data
+			}
+			e.mu.RUnlock()
+			if !registered {
+				e.debugf("subscription %s ended; dropping a queued notification", pd.subscriptionID)
+				continue
+			}
+			if err := e.subscriberLive(subData); err != nil {
+				e.logf("subscription %s: subscriber capability %s is not live (%v); ending it", pd.subscriptionID, subData.SubscriberCapability, err)
+				e.terminateSubscription(pd.subscriptionID, "subscriber_capability_not_live")
+				continue
+			}
 			deliverErr := e.Deliver(ctx, pd.req)
 			// Inspect: deliver-event fires here regardless of outcome.
 			// Status 0 + non-empty ErrorCode = transport error; otherwise
@@ -651,6 +791,71 @@ func (e *Engine) deliveryLoop(ctx context.Context, shard chan pendingDelivery) {
 			e.mu.Unlock()
 		}
 	}
+}
+
+// subscriberLive reports, as an error, why the capability a subscription was
+// made under is no longer live (A-67 DRAFT 3 Amendment 1 §13.1: "not revoked,
+// not expired, its record held under -K"); nil means live. Every read goes
+// through the checked channels, and a read that fails is not live: a failed
+// marker or record read is never "not revoked" or "held" (core -K DRAFT 3
+// §3.3, Amendment 1 item 3). The chain resolves from the store, where
+// subscribe kept it.
+func (e *Engine) subscriberLive(sub types.SubscriptionData) error {
+	if sub.SubscriberCapability.IsZero() {
+		return fmt.Errorf("no subscriber capability stored")
+	}
+	cs, li := e.store, e.locationIndex
+	if cs == nil || li == nil {
+		return fmt.Errorf("no store or tree to read it from")
+	}
+	capEnt, ok, err := store.GetEntityChecked(cs, sub.SubscriberCapability)
+	if err != nil {
+		return fmt.Errorf("read: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("not held")
+	}
+	var readErr error
+	chain, err := capability.CollectAuthorityChain(capEnt, func(h hash.Hash) (entity.Entity, bool) {
+		ent, ok, err := store.GetEntityChecked(cs, h)
+		if err != nil && readErr == nil {
+			readErr = err
+		}
+		return ent, ok && err == nil
+	})
+	if readErr != nil {
+		return fmt.Errorf("read a chain link: %w", readErr)
+	}
+	if err != nil {
+		return fmt.Errorf("chain: %w", err)
+	}
+	links := make(map[hash.Hash]entity.Entity, len(chain))
+	for _, l := range chain {
+		links[l.ContentHash] = l
+	}
+	// Not expired, and not yet valid is not live either: every link, on
+	// this peer's clock and skew (S-8).
+	if err := capability.ChainValidity(capEnt, links); err != nil {
+		return err
+	}
+	revoked, err := capability.Revocation(capEnt, capability.RevocationContext{ContentStore: cs, LocationIndex: li, Included: links})
+	if err != nil {
+		return fmt.Errorf("revocation read: %w", err)
+	}
+	if revoked {
+		return fmt.Errorf("revoked")
+	}
+	// Its record held (-K K2): the chain's root is honored here only while
+	// this peer holds its issuance record, read from the durable tree.
+	root := chain[len(chain)-1]
+	got, held, err := store.GetChecked(store.DurableIndex(li), capability.IssuancePathFor(root.ContentHash))
+	if err != nil {
+		return fmt.Errorf("issuance record read: %w", err)
+	}
+	if !held || got != root.ContentHash {
+		return fmt.Errorf("no issuance record of root %s", root.ContentHash)
+	}
+	return nil
 }
 
 type limitAction int

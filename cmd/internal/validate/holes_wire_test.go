@@ -488,9 +488,9 @@ func holeTreeMergeConflictNamesExisting(f *holeFixture) holeRow {
 	return row
 }
 
-// A subscriber with no get on a path still receives each write's path, hash and
-// previous hash there. Arch's A-67 list carries it; -L L1 "answers about a hash".
-// Measured at subscribe time: accepted means the lean notifications flow.
+// A subscriber with no get or list on a path is delivered, for each write there,
+// subscription_id and event only (A-67 DRAFT 3 Amendment 1 §13.1, §13.3).
+// Measured on a delivered notification; a refusal at subscribe also holds.
 func holeSubscribeLeanWithoutGet(f *holeFixture) holeRow {
 	row := holeRow{id: "subscribe_lean_without_get", rule: "SUBSCRIPTION §2.3/§4.5; A-67 (-L L1)"}
 	priv := f.abs(f.base) + "/private/*"
@@ -542,13 +542,56 @@ func holeSubscribeLeanWithoutGet(f *holeFixture) holeRow {
 	if err != nil {
 		return setupRow(row, "probe: "+err.Error())
 	}
-	if st == 200 {
+	if st != 200 {
+		// A refusal leaks nothing, but the ruling accepts the subscription
+		// at the narrower level (A-67 DRAFT 3 Amendment 1 §13.1).
+		row.verdict = holeHolds
+		row.detail = fmt.Sprintf("a lean subscription on an unreadable subtree is refused %d %s", st, code)
+		return row
+	}
+	// Accepted: judge what a write there delivers (§13.3 "with neither:
+	// event only"). The caller holds neither get nor list on the subtree, so
+	// a notification must carry no hash and no uri.
+	marker, err := holeRandomMarker("validate/holes-lean")
+	if err != nil {
+		return setupRow(row, "marker: "+err.Error())
+	}
+	before, _, _ := f.c.TreeListing(f.ctx, inbox+"/")
+	if _, err := f.c.TreePut(f.ctx, f.base+"/private/lean", marker); err != nil {
+		return setupRow(row, "write under the pattern: "+err.Error())
+	}
+	var notif types.SubscriptionNotificationData
+	found := false
+	for attempt := 0; attempt < 15 && !found; attempt++ {
+		time.Sleep(200 * time.Millisecond)
+		entries, _, err := f.c.TreeListing(f.ctx, inbox+"/")
+		if err != nil {
+			continue
+		}
+		for key := range entries {
+			if _, seen := before[key]; seen {
+				continue
+			}
+			ent, _, err := f.c.TreeGet(f.ctx, inbox+"/"+key)
+			if err != nil || ent.Type != types.TypeSubscriptionNotification {
+				continue
+			}
+			if n, err := types.SubscriptionNotificationDataFromEntity(ent); err == nil {
+				notif, found = n, true
+				break
+			}
+		}
+	}
+	if !found {
+		return setupRow(row, "the lean subscription was accepted and no notification reached "+inbox+" within 3s, so nothing was measured")
+	}
+	if !notif.Hash.IsZero() || !notif.PreviousHash.IsZero() || notif.URI != "" {
 		row.verdict = holeOpen
-		row.detail = "subscribe on a subtree the caller cannot get, without include_payload, ACCEPTED: each write's path, hash and previous hash is delivered to it"
+		row.detail = fmt.Sprintf("a subscriber with neither get nor list on %s was delivered hash=%v previous_hash=%v uri=%v", priv, !notif.Hash.IsZero(), !notif.PreviousHash.IsZero(), notif.URI != "")
 		return row
 	}
 	row.verdict = holeHolds
-	row.detail = fmt.Sprintf("a lean subscription on an unreadable subtree is refused %d %s", st, code)
+	row.detail = "a lean subscription on an unreadable subtree is accepted and its notification carries subscription_id and event only"
 	return row
 }
 

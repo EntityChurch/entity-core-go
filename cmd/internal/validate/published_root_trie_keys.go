@@ -271,7 +271,11 @@ func runPublishedRootTrieKeys(ctx context.Context, pollURL string) CheckOutcome 
 		pr = next
 	}
 
-	bindings := tree.CollectAllBindings(mirror, pr.Data.RootHash, "")
+	bindings, werr := tree.CollectAllBindings(mirror, pr.Data.RootHash, "")
+	if werr != nil {
+		// EXTENSION-TREE §3.8 R1: never score a shorter key set.
+		return FailCheck(fmt.Sprintf("walk of the mirrored trie from root_hash=%s: %v", pr.Data.RootHash.String(), werr))
+	}
 	if len(bindings) == 0 {
 		// An empty tree is conformant (the canonical empty-root node exists),
 		// but it proves nothing about key routing — say so rather than

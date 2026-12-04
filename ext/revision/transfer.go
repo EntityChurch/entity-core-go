@@ -11,7 +11,9 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// handleFetch implements the fetch operation per EXTENSION-REVISION v2.1 §4.4.6.
+// handleFetch implements the fetch operation per EXTENSION-REVISION v2.1 §4.4.6:
+// the RESPONDER half, which writes nothing. With `remote` set, fetch is the
+// follower half instead (handleFetchClient).
 // Returns version entries + root trie nodes.
 func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handler.Response, error) {
 	hctx := req.Context
@@ -31,10 +33,21 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 		resp, _ := handler.NewErrorResponse(400, "invalid_params", "prefix is required")
 		return resp, nil
 	}
+	// `remote` set: the follower half, which receives and writes the
+	// remote-tracking reference (handleFetchClient, pull.go).
+	if params.Remote != "" {
+		return h.handleFetchClient(ctx, hctx, params)
+	}
 	params.Prefix = resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
 	ph := PrefixHash(params.Prefix)
 
 	if resp := hctx.CheckCallerPath("fetch", params.Prefix); resp != nil {
+		return resp, nil
+	}
+
+	// H-11 item 3: an apply left unfinished at this prefix completes before
+	// the prefix is served.
+	if resp := h.settlePrefix(hctx, params.Prefix); resp != nil {
 		return resp, nil
 	}
 
@@ -55,6 +68,16 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 	_, versionHashes := walkHistory(hctx.Store, head, limit, params.Since)
 
 	included := make(map[hash.Hash]entity.Entity)
+	// The root trie node of each version is included under the predicate
+	// fetch-entities serves it by (core -L Amendment 3 item 6; pathReader):
+	// a root whose every leaf is bound under a path the principal may not
+	// `get` is omitted, and the follower asks for it like any other node and
+	// is answered `missing`. A node cannot be filtered — the follower checks
+	// it against the version's root hash — and omitting a mixed root here
+	// while fetch-entities serves it on request would protect nothing and
+	// cost a round. A principal whose `get` covers the whole prefix gets
+	// every root, as before.
+	rd := newPathReader(hctx, params.Prefix)
 	for _, vh := range versionHashes {
 		ent, ok := hctx.Store.Get(vh)
 		if !ok {
@@ -65,6 +88,9 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 		// Include root trie node for each version.
 		ver, err := types.RevisionEntryDataFromEntity(ent)
 		if err != nil {
+			continue
+		}
+		if !rd.servableNode(ver.Root) {
 			continue
 		}
 		if trieEnt, ok := hctx.Store.Get(ver.Root); ok {
@@ -125,8 +151,29 @@ func (h *Handler) handleFetchEntities(ctx context.Context, req *handler.Request)
 		return resp, nil
 	}
 
-	// Validate: collect all hashes in the trie to verify requested hashes belong.
-	validHashes := collectTrieHashes(hctx, params.Snapshot)
+	// The snapshot is admitted first (A-67 §12.3, the fetch-entities row): the
+	// root of a version reachable from a reference of this prefix's history,
+	// which the principal may read. An inadmissible snapshot answers exactly
+	// as a snapshot not held — every requested hash missing. Only then is
+	// membership checked against its trie.
+	//
+	// Then readability per path (core -L Amendment 3 item 6; pathReader): a
+	// leaf is served only if the principal may `get` a path it is bound at in
+	// this trie, and a node only if something below it is readable. An
+	// unservable hash is answered exactly as a hash not in the trie —
+	// `missing`, never a distinct refusal.
+	validHashes := map[hash.Hash]bool{}
+	if rootAdmitted(hctx, params.Prefix, PrefixHash(params.Prefix), params.Snapshot) {
+		validHashes = collectTrieHashes(hctx, params.Snapshot)
+		if rd := newPathReader(hctx, params.Prefix); !rd.all {
+			rd.walk(params.Snapshot)
+			for h := range validHashes {
+				if !rd.serves(h) {
+					delete(validHashes, h)
+				}
+			}
+		}
+	}
 
 	var found []hash.Hash
 	var missing []hash.Hash
@@ -215,6 +262,12 @@ func (h *Handler) handlePush(ctx context.Context, req *handler.Request) (*handle
 	ph := PrefixHash(params.Prefix)
 
 	if resp := hctx.CheckCallerPath("push", params.Prefix); resp != nil {
+		return resp, nil
+	}
+
+	// H-11 item 3: an apply left unfinished at this prefix completes before
+	// the prefix is served.
+	if resp := h.settlePrefix(hctx, params.Prefix); resp != nil {
 		return resp, nil
 	}
 

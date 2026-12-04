@@ -216,19 +216,85 @@ func (h *Handler) handleDiff(_ context.Context, req *handler.Request) (*handler.
 		return handler.NewErrorResponse(400, "invalid_params", "base and target snapshot hashes are required")
 	}
 
-	// Resolve both snapshots.
-	baseSnap, ok := resolveSnapshot(hctx, diffReq.Base)
+	// No caller capability: the peer's own act, over what it holds.
+	if !capScoped(hctx) {
+		baseSnap, ok := resolveSnapshot(hctx, diffReq.Base)
+		if !ok {
+			return handler.NewErrorResponse(404, "snapshot_not_found", "base snapshot not found: "+diffReq.Base.String())
+		}
+		targetSnap, ok := resolveSnapshot(hctx, diffReq.Target)
+		if !ok {
+			return handler.NewErrorResponse(404, "snapshot_not_found", "target snapshot not found: "+diffReq.Target.String())
+		}
+		added, removed, changed, unchanged, err := TrieDiff(hctx.Store, baseSnap.Root, targetSnap.Root)
+		if iw, ok := AsIncompleteWalk(err); ok {
+			return diffIncompleteWalk(iw, diffReq, baseSnap, targetSnap)
+		} else if err != nil {
+			return nil, ecerrors.Storage("tree diff", err)
+		}
+		return diffResponse(diffReq, added, removed, changed, unchanged)
+	}
+
+	// A-67 DRAFT 3 Amendment 1 §13.1, the TREE §4.2 diff row (core -L L1-L3,
+	// Amendment 3 item 5): each snapshot is admitted by SUPPLIED — its entity
+	// carried in this request — or as the CURRENT snapshot of `prefix`, which
+	// the caller may `get` under. Nothing else: the arm that admitted the
+	// snapshot of a REVISION version is withdrawn, and a non-current snapshot
+	// named by hash alone answers 404 snapshot_not_found exactly as one not
+	// held, with and without prefix. Every trie node the diff reads is
+	// admitted like a leaf: supplied, or a node of the trie the caller reads
+	// at prefix now. A node that is neither is not resolvable, the same miss
+	// a node not held is.
+	anchor := snapshotAnchor(hctx, diffReq.Prefix)
+	nodes := &admittedNodes{
+		supplied: []map[hash.Hash]entity.Entity{hctx.Included},
+		lazy:     []func() (store.ContentStore, error){anchor.readable},
+	}
+	admit := func(named hash.Hash) (types.SnapshotData, bool, error) {
+		if snap, ok := suppliedSnapshot(named, hctx.Included); ok {
+			return snap, true, nil
+		}
+		return anchor.current(named)
+	}
+	baseSnap, ok, err := admit(diffReq.Base)
+	if err != nil {
+		return nil, ecerrors.Storage("tree diff: admit base", err)
+	}
 	if !ok {
 		return handler.NewErrorResponse(404, "snapshot_not_found", "base snapshot not found: "+diffReq.Base.String())
 	}
-	targetSnap, ok := resolveSnapshot(hctx, diffReq.Target)
+	targetSnap, ok, err := admit(diffReq.Target)
+	if err != nil {
+		return nil, ecerrors.Storage("tree diff: admit target", err)
+	}
 	if !ok {
 		return handler.NewErrorResponse(404, "snapshot_not_found", "target snapshot not found: "+diffReq.Target.String())
 	}
+	added, removed, changed, unchanged, werr := TrieDiff(nodes, baseSnap.Root, targetSnap.Root)
+	if err := nodes.Err(); err != nil {
+		return nil, ecerrors.Storage("tree diff: readable nodes at "+diffReq.Prefix, err)
+	}
+	// §3.8 R1: a node that is neither supplied nor readable does not
+	// resolve — whether the peer holds it for someone else or not at all —
+	// and the diff is 502 incomplete_walk, one answer for both (core -L
+	// Amendment 3 item 5).
+	if iw, ok := AsIncompleteWalk(werr); ok {
+		return diffIncompleteWalk(iw, diffReq, baseSnap, targetSnap)
+	} else if werr != nil {
+		return nil, ecerrors.Storage("tree diff", werr)
+	}
+	return diffResponse(diffReq, added, removed, changed, unchanged)
+}
 
-	// Compute diff using trie diff per EXTENSION-TREE v3.3 §4.
-	added, removed, changed, unchanged := TrieDiff(hctx.Store, baseSnap.Root, targetSnap.Root)
+// diffIncompleteWalk answers a diff whose walk did not complete: 502
+// incomplete_walk (EXTENSION-TREE §3.8 R1). A miss on a root is declared by
+// the snapshot that named it (R3).
+func diffIncompleteWalk(iw *IncompleteWalkError, diffReq types.DiffRequestData, baseSnap, targetSnap types.SnapshotData) (*handler.Response, error) {
+	iw = iw.WithDeclarer(baseSnap.Root, diffReq.Base).WithDeclarer(targetSnap.Root, diffReq.Target)
+	return IncompleteWalkResponse(iw)
+}
 
+func diffResponse(diffReq types.DiffRequestData, added, removed map[string]hash.Hash, changed map[string]types.DiffChangeData, unchanged uint64) (*handler.Response, error) {
 	diff := types.DiffData{
 		Base:      diffReq.Base,
 		Target:    diffReq.Target,
@@ -309,24 +375,33 @@ func (h *Handler) handleMerge(_ context.Context, req *handler.Request) (*handler
 			return handler.NewErrorResponse(400, "invalid_params",
 				"merge source_envelope included map failed §1.8 key-binding: "+err.Error())
 		}
-		// Ingest all included entities into the content store.
+		// A-67 DRAFT 3 Amendment 1 §13.1, merge `included` (arch
+		// ROUTING-2026-11-20-e G-20b-3 L-4, [MUST]): supplied bytes are
+		// STAGED for this operation, never stored on receipt. The peer
+		// persists only what the merge binds (below, at the bind) and the
+		// trie nodes it computes; dry_run and a refused merge persist
+		// nothing. The stage is a scratch content store, so an entry the
+		// store would refuse is refused here, 400, before anything is bound.
+		stage := store.NewMemoryContentStore()
 		for _, ent := range env.Included {
-			if _, err := hctx.Store.Put(ent); err != nil {
+			if _, err := stage.Put(ent); err != nil {
 				return handler.NewErrorResponse(400, "invalid_params",
 					"merge source_envelope included entity rejected: "+err.Error())
 			}
 		}
-		// Store the root (snapshot) entity and use its hash as source.
-		rootHash, err := hctx.Store.Put(env.Root)
+		rootHash, err := stage.Put(env.Root)
 		if err != nil {
-			return handler.NewErrorResponse(500, "internal_error", "failed to store snapshot from envelope")
+			return handler.NewErrorResponse(400, "invalid_params",
+				"merge source_envelope root rejected: "+err.Error())
 		}
 		mergeReq.Source = rootHash
 		envSupplied = make(map[hash.Hash]entity.Entity, len(env.Included)+1)
 		for h, e := range env.Included {
 			envSupplied[h] = e
 		}
-		envSupplied[rootHash] = env.Root
+		root := env.Root
+		root.ContentHash = rootHash
+		envSupplied[rootHash] = root
 	}
 
 	if mergeReq.Source.IsZero() {
@@ -343,36 +418,88 @@ func (h *Handler) handleMerge(_ context.Context, req *handler.Request) (*handler
 
 	dryRun := mergeReq.DryRun != nil && *mergeReq.DryRun
 
-	// Resolve source snapshot.
-	sourceSnap, ok := resolveSnapshot(hctx, mergeReq.Source)
+	// Resolve source snapshot: the staged envelope root, or by hash.
+	var sourceSnap types.SnapshotData
+	var ok bool
+	if fromEnvelope {
+		sourceSnap, ok = suppliedSnapshot(mergeReq.Source, envSupplied)
+	} else {
+		sourceSnap, ok = resolveSnapshot(hctx, mergeReq.Source)
+	}
 	if !ok {
 		return handler.NewErrorResponse(404, "snapshot_not_found", "source snapshot not found: "+mergeReq.Source.String())
 	}
 
-	// A-67 DRAFT 3 §12.3, merge `source` (core -L L1-L3): a snapshot named by
-	// hash is admitted only if supplied (the envelope's root, or carried in
-	// the request) or readable from source_prefix, its anchor — the prefix's
-	// current snapshot for this caller, or the snapshot of a version reachable
-	// from a reference of its history. Held is not admitted, and an
-	// inadmissible source answers exactly as one not held, at the same step.
-	// snapFromAnchor: admitted through the anchor, so its leaves are
-	// reachable by the structure this merge reads (core -L, Readable).
+	// A-67 DRAFT 3 Amendment 1 §13.1, merge `source` (core -L L1-L3; arch
+	// ROUTING-2026-11-20-e G-20b-2 L-3): a snapshot named by hash is admitted
+	// only if supplied (the envelope's root, or carried in the request) or as
+	// source_prefix's CURRENT snapshot for this caller. The arm that admitted
+	// the snapshot of a version reachable from a reference of the prefix's
+	// history is withdrawn: a merge from a version is REVISION `merge`. Held
+	// is not admitted, and an inadmissible source answers exactly as one not
+	// held, at the same step. snapFromAnchor: admitted through the anchor, so
+	// its leaves are bindings this caller reads at source_prefix now.
 	snapFromAnchor := false
+	srcAnchor := snapshotAnchor(hctx, mergeReq.SourcePrefix)
 	if capScoped(hctx) && !fromEnvelope {
-		if _, carried := suppliedEntity(mergeReq.Source, hctx.Included); !carried {
-			readable, err := snapshotReadableAt(hctx, mergeReq.SourcePrefix, sourceSnap)
+		if _, carried := suppliedSnapshot(mergeReq.Source, hctx.Included); !carried {
+			_, current, err := srcAnchor.current(mergeReq.Source)
 			if err != nil {
 				return nil, ecerrors.Storage("tree merge: admit source", err)
 			}
-			if !readable {
+			if !current {
 				return handler.NewErrorResponse(404, "snapshot_not_found", "source snapshot not found: "+mergeReq.Source.String())
 			}
 			snapFromAnchor = true
 		}
 	}
 
-	// Extract flat bindings from trie for merge iteration.
-	sourceBindings := CollectAllBindings(hctx.Store, sourceSnap.Root, "")
+	// Extract flat bindings from trie for merge iteration. The walk reads the
+	// staged envelope and the request's included map first; nothing staged
+	// reaches the store by being read.
+	//
+	// Core -L Amendment 3 item 5 [MUST] (A-67 DRAFT 3 Amendment 1 §13.1,
+	// merge interior nodes; arch ROUTING-2026-11-20-e G-20b-8 L-8): under a
+	// caller capability every trie node the merge reads is admitted like a
+	// leaf — SUPPLIED (staged envelope, request included) or READABLE: a node
+	// of the trie the caller reads at the target now (nodes an envelope omits
+	// as unchanged are the target's), or of source_prefix's current trie when
+	// the source was admitted through that anchor. The store is not a source:
+	// a node held for someone else does not resolve, which is exactly how a
+	// node not held does not resolve — one answer, at the same step.
+	nodes := &admittedNodes{
+		supplied: []map[hash.Hash]entity.Entity{envSupplied, hctx.Included},
+	}
+	if !capScoped(hctx) {
+		nodes.readable = []store.ContentStore{hctx.Store}
+	} else {
+		if snapFromAnchor {
+			nodes.lazy = append(nodes.lazy, srcAnchor.readable)
+		}
+		tp := mergeReq.TargetPrefix
+		if tp == "" {
+			tp = mergeReq.SourcePrefix
+		}
+		nodes.lazy = append(nodes.lazy, targetTrie(hctx, tp).readable)
+	}
+	sourceBindings, werr := CollectAllBindings(nodes, sourceSnap.Root, "")
+	if err := nodes.Err(); err != nil {
+		return nil, ecerrors.Storage("tree merge: readable nodes", err)
+	}
+	// §3.8 R1: a source trie node that does not resolve is 502
+	// incomplete_walk before anything is bound — never a merge of the
+	// bindings that happened to resolve. Under a caller capability a node
+	// held for someone else and a node not held are the same miss here
+	// (admittedNodes never reads the store), so they get the same answer.
+	if iw, ok := AsIncompleteWalk(werr); ok {
+		return IncompleteWalkResponse(iw.WithDeclarer(sourceSnap.Root, mergeReq.Source))
+	} else if werr != nil {
+		return nil, ecerrors.Storage("tree merge: walk source", werr)
+	}
+
+	bindLeaf := func(targetPath string, h hash.Hash) (*store.CascadeResult, error) {
+		return hctx.TreeSet(targetPath, h, "merge")
+	}
 
 	// Atomic pre-check: verify put authorization on all target paths, and reject
 	// a malformed target path here (§12.1 atomicity: a denial on binding 40 of
@@ -443,6 +570,20 @@ func (h *Handler) handleMerge(_ context.Context, req *handler.Request) (*handler
 				binds[incomingHash] = struct{}{}
 			}
 		}
+		// L-4 (A-67 DRAFT 3 Am. 1 §13.1 [MUST]): persist only what the
+		// operation binds — and all of it BEFORE the first binding, because
+		// a hook on one binding reads by hash what another binding of this
+		// merge names (an identity statement's cert). Persisting each leaf at
+		// its own bind left a statement bound ahead of its cert judged
+		// without it. Reached only past the refusals above and not on
+		// dry_run, so a refused merge and a dry_run still persist nothing.
+		for h := range binds {
+			if e, ok := suppliedEntity(h, envSupplied, hctx.Included); ok {
+				if _, err := store.DurableContent(hctx.Store).Put(e); err != nil {
+					return nil, ecerrors.Storage("tree merge: persist "+h.String(), err)
+				}
+			}
+		}
 		prev, prevScope := hctx.WriteBinds, hctx.WriteScope
 		scope := &store.WriteScope{}
 		hctx.WriteBinds, hctx.WriteScope = binds, scope
@@ -460,7 +601,7 @@ func (h *Handler) handleMerge(_ context.Context, req *handler.Request) (*handler
 
 		if !exists {
 			if !dryRun {
-				cr, err := hctx.TreeSet(targetPath, incomingHash, "merge")
+				cr, err := bindLeaf(targetPath, incomingHash)
 				if err != nil {
 					return nil, fmt.Errorf("merge: bind %q: %w", targetPath, err)
 				}
@@ -479,7 +620,7 @@ func (h *Handler) handleMerge(_ context.Context, req *handler.Request) (*handler
 			switch strategy {
 			case "source-wins":
 				if !dryRun {
-					cr, err := hctx.TreeSet(targetPath, incomingHash, "merge")
+					cr, err := bindLeaf(targetPath, incomingHash)
 					if err != nil {
 						return nil, fmt.Errorf("merge source-wins: bind %q: %w", targetPath, err)
 					}
@@ -665,7 +806,9 @@ func (h *Handler) handleExtract(_ context.Context, req *handler.Request) (*handl
 
 	// Bundle trie node entities (per TREE §6.2 — MUST include all reachable nodes).
 	included := make(map[hash.Hash]entity.Entity)
-	collectTrieEntities(hctx.Store, root, included)
+	if err := collectTrieEntities(hctx.Store, root, hash.Hash{}, included); err != nil {
+		return walkFailure("tree extract", err, root, snapEntity.ContentHash)
+	}
 
 	// Bundle data entities from bindings.
 	for _, b := range trieBindings {
@@ -752,6 +895,7 @@ func (h *Handler) handleExtractSince(hctx *handler.HandlerContext, prefix string
 			"no tree state at prefix: "+prefix)
 	}
 
+	// Placeholder, kept as built: A-67 DRAFT 3 Amendment 1 §13.2 moves extract `since` to PROPOSAL-EVERY-OTHER-OPERATION-THAT-TAKES-A-HASH-IS-AN-INSTANCE-OF-THE-SAME-RULE (it admits a REVISION version, the withdrawn diff arm's layering).
 	// A-67 DRAFT 3 §12.3, extract `since` (core -L L1-L3): `since` is
 	// admitted as a version of this prefix is — the root of a version
 	// reachable from any reference of the prefix's history, or the caller's
@@ -807,13 +951,14 @@ func (h *Handler) handleExtractSince(hctx *handler.HandlerContext, prefix string
 	// wrapping the trie root) is always bundled so the receiver knows
 	// what root to merge against — its hash is the snapshot envelope's
 	// Root.
-	included := make(map[hash.Hash]entity.Entity)
-	CollectTrieEntitiesExcept(hctx.Store, currentRoot, skip, included)
-
 	snap := types.SnapshotData{Root: currentRoot}
 	snapEntity, sErr := snap.ToEntity()
 	if sErr != nil {
 		return nil, sErr
+	}
+	included := make(map[hash.Hash]entity.Entity)
+	if err := CollectTrieEntitiesExcept(hctx.Store, currentRoot, skip, included); err != nil {
+		return walkFailure("tree extract since", err, currentRoot, snapEntity.ContentHash)
 	}
 
 	env := entity.Envelope{Root: snapEntity, Included: included}
@@ -931,6 +1076,12 @@ func revisionDAGContainsRoot(hctx *handler.HandlerContext, prefix string, since,
 // Under v4.0 HAMT shape each node's Data array holds either bucket entries
 // (whose tuples carry value_hashes — the leaf binding hashes) or link
 // entries (sub-node hashes — recurse).
+//
+// Deliberately tolerant (EXTENSION-TREE §3.8 R4): the set it builds is
+// what NOT to ship, so a node it cannot load only makes the shipped
+// closure larger, never shorter, and nothing it returns is presented as
+// an enumeration. A missing node is recorded (so a shared subtree the
+// receiver claims is still skipped) and not descended.
 func CollectReachableHashes(cs store.ContentStore, nodeHash hash.Hash, collected map[hash.Hash]bool) {
 	collectReachableFrom(cs.Get, nodeHash, collected)
 }
@@ -940,22 +1091,31 @@ func CollectReachableHashes(cs store.ContentStore, nodeHash hash.Hash, collected
 // equality means a subtree whose root hash matches the receiver's is
 // shared verbatim and need not be transmitted; same for any leaf data
 // entity already in the receiver's `since` closure.
-func CollectTrieEntitiesExcept(cs store.ContentStore, nodeHash hash.Hash, skip map[hash.Hash]bool, collected map[hash.Hash]entity.Entity) {
+//
+// A trie node it must ship and cannot resolve is *IncompleteWalkError
+// (EXTENSION-TREE §3.8 R1): an envelope missing a node of its own root is
+// a shorter answer that verifies. A missing LEAF entity is still omitted:
+// §6.2 has `included` carry the leaf entities that are locally available.
+func CollectTrieEntitiesExcept(cs store.ContentStore, nodeHash hash.Hash, skip map[hash.Hash]bool, collected map[hash.Hash]entity.Entity) error {
+	return collectTrieEntitiesExcept(cs, nodeHash, hash.Hash{}, skip, collected)
+}
+
+func collectTrieEntitiesExcept(cs store.ContentStore, nodeHash, declaredBy hash.Hash, skip map[hash.Hash]bool, collected map[hash.Hash]entity.Entity) error {
 	if skip[nodeHash] {
-		return
+		return nil
 	}
 	if _, already := collected[nodeHash]; already {
-		return
+		return nil
 	}
 	ent, ok := cs.Get(nodeHash)
 	if !ok {
-		return
+		return &IncompleteWalkError{Missing: nodeHash, DeclaredBy: declaredBy}
 	}
-	collected[nodeHash] = ent
 	node, err := types.SnapshotNodeDataFromEntity(ent)
 	if err != nil {
-		return
+		return &IncompleteWalkError{Missing: nodeHash, DeclaredBy: declaredBy}
 	}
+	collected[nodeHash] = ent
 	for _, entry := range node.Data {
 		if entry.IsBucket() {
 			for _, t := range entry.Bucket {
@@ -966,26 +1126,41 @@ func CollectTrieEntitiesExcept(cs store.ContentStore, nodeHash hash.Hash, skip m
 					collected[t.ValueHash] = bindEnt
 				}
 			}
-		} else {
-			CollectTrieEntitiesExcept(cs, *entry.Link, skip, collected)
+		} else if err := collectTrieEntitiesExcept(cs, *entry.Link, nodeHash, skip, collected); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
-// collectTrieEntities recursively collects all trie node entities reachable from nodeHash.
-func collectTrieEntities(cs store.ContentStore, nodeHash hash.Hash, collected map[hash.Hash]entity.Entity) {
+// collectTrieEntities collects every trie node entity reachable from
+// nodeHash; a node that does not resolve is *IncompleteWalkError (§3.8 R1).
+func collectTrieEntities(cs store.ContentStore, nodeHash, declaredBy hash.Hash, collected map[hash.Hash]entity.Entity) error {
 	ent, ok := cs.Get(nodeHash)
 	if !ok {
-		return
+		return &IncompleteWalkError{Missing: nodeHash, DeclaredBy: declaredBy}
 	}
-	collected[nodeHash] = ent
 	node, err := types.SnapshotNodeDataFromEntity(ent)
 	if err != nil {
-		return
+		return &IncompleteWalkError{Missing: nodeHash, DeclaredBy: declaredBy}
 	}
+	collected[nodeHash] = ent
 	for _, entry := range node.Data {
 		if entry.IsLink() {
-			collectTrieEntities(cs, *entry.Link, collected)
+			if err := collectTrieEntities(cs, *entry.Link, nodeHash, collected); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
+}
+
+// walkFailure answers an operation whose walk failed: 502 incomplete_walk
+// for an unresolvable node (a root miss declared by the snapshot that named
+// it), 500 storage_error otherwise.
+func walkFailure(op string, err error, root, declarer hash.Hash) (*handler.Response, error) {
+	if iw, ok := AsIncompleteWalk(err); ok {
+		return IncompleteWalkResponse(iw.WithDeclarer(root, declarer))
+	}
+	return nil, ecerrors.Storage(op, err)
 }

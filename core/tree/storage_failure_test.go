@@ -62,7 +62,7 @@ func assertStorageError(t *testing.T, status uint, code string, err error) {
 		t.Fatalf("got %d/%q, want a storage error (500 storage_error) — a store failure must not be answered as absence", status, code)
 	}
 	if !errors.Is(err, ecerrors.ErrStorage) {
-		t.Fatalf("error %v does not wrap ErrStorage: it would answer 500 handler_error, not storage_error", err)
+		t.Fatalf("error %v does not wrap ErrStorage: it would answer 500 internal_error, not storage_error", err)
 	}
 	if errors.Is(err, ecerrors.ErrNotFound) {
 		t.Fatalf("error %v wraps ErrNotFound: a store failure is never an answer of absence", err)

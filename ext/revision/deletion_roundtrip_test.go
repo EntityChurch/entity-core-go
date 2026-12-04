@@ -38,7 +38,7 @@ func TestDeletionRoundtrip_SinglePeer(t *testing.T) {
 		t.Fatal("no head after first bind")
 	}
 	v1 := f.loadVersion(t, headAfterBind)
-	v1Bindings := tree.CollectAllBindings(f.cs, v1.Root, "")
+	v1Bindings := mustCollectBindings(f.cs, v1.Root, "")
 	if got := v1Bindings["foo"]; got != hX {
 		t.Fatalf("V1.trie[data/foo] = %s, want entity_X %s", got, hX)
 	}
@@ -55,7 +55,7 @@ func TestDeletionRoundtrip_SinglePeer(t *testing.T) {
 		t.Fatal("head should advance after delete (new version with marker)")
 	}
 	v2 := f.loadVersion(t, headAfterDelete)
-	v2Bindings := tree.CollectAllBindings(f.cs, v2.Root, "")
+	v2Bindings := mustCollectBindings(f.cs, v2.Root, "")
 	markerHash := types.CanonicalDeletionMarkerHash()
 	if got := v2Bindings["foo"]; got != markerHash {
 		t.Fatalf("V2.trie[data/foo] = %s, want canonical marker %s", got, markerHash)
@@ -76,7 +76,7 @@ func TestDeletionRoundtrip_SinglePeer(t *testing.T) {
 		t.Fatal("head should advance after re-bind")
 	}
 	v3 := f.loadVersion(t, headAfterRebind)
-	v3Bindings := tree.CollectAllBindings(f.cs, v3.Root, "")
+	v3Bindings := mustCollectBindings(f.cs, v3.Root, "")
 	if got := v3Bindings["foo"]; got != hZ {
 		t.Fatalf("V3.trie[data/foo] = %s, want entity_Z %s", got, hZ)
 	}
@@ -110,8 +110,8 @@ func TestDeletionRoundtrip_MarkerCarryForward(t *testing.T) {
 	}
 	v2 := f.loadVersion(t, head2)
 
-	v1Bindings := tree.CollectAllBindings(f.cs, v1.Root, "")
-	v2Bindings := tree.CollectAllBindings(f.cs, v2.Root, "")
+	v1Bindings := mustCollectBindings(f.cs, v1.Root, "")
+	v2Bindings := mustCollectBindings(f.cs, v2.Root, "")
 	markerHash := types.CanonicalDeletionMarkerHash()
 
 	if got := v2Bindings["foo"]; got != markerHash {
@@ -222,7 +222,7 @@ func TestDeletionRoundtrip_NoPhantomMarkersUnderConcurrentPut(t *testing.T) {
 	// bindings.
 	var bindings []tree.Binding
 	// Carry forward the seed binding (otherwise merge sees seed as removed).
-	seedBindings := tree.CollectAllBindings(f.cs, seedVer.Root, "")
+	seedBindings := mustCollectBindings(f.cs, seedVer.Root, "")
 	for path, h := range seedBindings {
 		bindings = append(bindings, tree.Binding{Path: path, Hash: h})
 	}
@@ -295,7 +295,7 @@ func TestDeletionRoundtrip_NoPhantomMarkersUnderConcurrentPut(t *testing.T) {
 		if !ok {
 			continue
 		}
-		trie := tree.CollectAllBindings(f.cs, v.Root, "")
+		trie := mustCollectBindings(f.cs, v.Root, "")
 		for i := 0; i < 5; i++ {
 			path := "merge-target-" + string(rune('a'+i))
 			if got, ok := trie[path]; ok && got == markerHash {

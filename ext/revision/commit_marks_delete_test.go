@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -52,7 +51,7 @@ func TestCommit_DeletionOnlyCommitBindsTheMarker(t *testing.T) {
 	if len(ver2.Parents) != 1 || ver2.Parents[0] != v1.Version {
 		t.Fatalf("v2 parents = %v, want [v1]", ver2.Parents)
 	}
-	bindings := tree.CollectAllBindings(hctx.Store, ver2.Root, "")
+	bindings := mustCollectBindings(hctx.Store, ver2.Root, "")
 	got, bound := bindings["gone"]
 	if !bound {
 		t.Fatal("v2's trie does not bind the unbound path at all: the delete cannot travel (§4.4.4: absence is no opinion)")

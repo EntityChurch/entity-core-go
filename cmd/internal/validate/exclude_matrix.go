@@ -51,7 +51,7 @@ func runExcludeMatrix(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("extract_cap_filter",
 		"V7 §6.3 / EXTENSION-TREE §8.2: an extract under the excluding cap MUST NOT carry the excluded binding's entity in the envelope — for a full-prefix extract AND for an explicit paths:[excluded] request (a caller naming the excluded path is still denied it). Control: a broad cap carries both entities.")
 	r.Declare("snapshot_diff_no_leak",
-		"V7 §6.3 / EXTENSION-TREE §11: a snapshot under the excluding cap MUST commit only to visible bindings. §11 exempts diff from path checks, sound ONLY if snapshot filters — else snapshot+diff-against-empty returns the excluded key and its content hash through the exempt op. Control: a broad-cap snapshot leaks the secret key into diff.added, proving the diff surface really sees it.")
+		"V7 §6.3 / EXTENSION-TREE §11: a snapshot under the excluding cap MUST commit only to visible bindings — else snapshot+diff-against-empty returns the excluded key and its content hash. The diff is driven under the same cap, anchored at the prefix, against a supplied empty baseline (PROPOSAL-A-BINDING-ADMITS-ONLY-WHAT-ITS-CALLER-SUPPLIED-OR-COULD-ALREADY-READ §13.1: diff admits a snapshot by supplied or as the prefix's current snapshot; the §11 path exemption is withdrawn). Control: a broad-cap snapshot leaks the secret key into diff.added, proving the diff surface really sees it.")
 
 	remote := string(client.RemotePeerID())
 	treeURI := fmt.Sprintf("entity://%s/system/tree", remote)
@@ -60,7 +60,6 @@ func runExcludeMatrix(ctx context.Context, client *PeerClient) []CheckResult {
 	dataPrefix := base + "/data/"
 	publicPath := base + "/data/public"
 	secretPath := base + "/data/secret"
-	voidPrefix := base + "/void/" // guaranteed-empty, for the diff baseline
 
 	const publicType = "system/validate/xm-public-marker"
 	const secretType = "system/validate/xm-secret-marker"
@@ -77,7 +76,7 @@ func runExcludeMatrix(ctx context.Context, client *PeerClient) []CheckResult {
 	scopedGrant := types.GrantEntry{
 		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
 		Resources:  types.CapabilityScope{Include: []string{gAll}, Exclude: []string{gSecret}},
-		Operations: types.CapabilityScope{Include: []string{"get", "snapshot", "extract"}},
+		Operations: types.CapabilityScope{Include: []string{"get", "snapshot", "extract", "diff"}},
 	}
 	// Unmatchable exclude: `*/secret` → NEVER_MATCH. Only `get` needed.
 	unmatchableGrant := types.GrantEntry{
@@ -89,7 +88,7 @@ func runExcludeMatrix(ctx context.Context, client *PeerClient) []CheckResult {
 	broadGrant := types.GrantEntry{
 		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
 		Resources:  types.CapabilityScope{Include: []string{gAll}},
-		Operations: types.CapabilityScope{Include: []string{"get", "snapshot", "extract"}},
+		Operations: types.CapabilityScope{Include: []string{"get", "snapshot", "extract", "diff"}},
 	}
 
 	// --- setup: bind two distinct-type markers via our full connection cap,
@@ -140,17 +139,25 @@ func runExcludeMatrix(ctx context.Context, client *PeerClient) []CheckResult {
 	unmatchCap, unmatchSig = mint(unmatchableGrant, "unmatchable")
 	broadCap, broadSig = mint(broadGrant, "broad")
 
-	// drive sends an EXECUTE presenting the given child cap.
-	drive := func(cap, sig entity.Entity, uri, op string, params entity.Entity, res *types.ResourceTarget) (uint, string, types.ExecuteResponseData, error) {
+	// driveWith sends an EXECUTE presenting the given child cap, carrying
+	// extra entities in its included map.
+	driveWith := func(cap, sig entity.Entity, uri, op string, params entity.Entity, res *types.ResourceTarget, carried map[hash.Hash]entity.Entity) (uint, string, types.ExecuteResponseData, error) {
 		env, err := buildDelegatedExecute(client, cap, sig, uri, op, params, res)
 		if err != nil {
 			return 0, "", types.ExecuteResponseData{}, err
+		}
+		for h, e := range carried {
+			env.Included[h] = e
 		}
 		respEnv, _, err := client.SendRawEnvelope(env)
 		if err != nil {
 			return 0, "", types.ExecuteResponseData{}, err
 		}
 		return extractStatusAndCode(respEnv)
+	}
+	// drive sends an EXECUTE presenting the given child cap.
+	drive := func(cap, sig entity.Entity, uri, op string, params entity.Entity, res *types.ResourceTarget) (uint, string, types.ExecuteResponseData, error) {
+		return driveWith(cap, sig, uri, op, params, res, nil)
 	}
 
 	gate := func() (CheckOutcome, bool) {
@@ -382,10 +389,33 @@ func runExcludeMatrix(ctx context.Context, client *PeerClient) []CheckResult {
 			return re, status, nil
 		}
 
-		// Empty baseline snapshot (connection cap; a guaranteed-empty prefix).
-		_, emptySnapEntity, err := client.TreeSnapshot(ctx, voidPrefix)
+		// diff is driven under the SAME cap that took the snapshot, anchored at
+		// dataPrefix (A-67 DRAFT 3 Amendment 1 §13.1: a snapshot is admitted
+		// by supplied, or as the current snapshot of a prefix the caller may
+		// get under — §11's path exemption is withdrawn). The empty baseline
+		// is supplied: the empty trie's snapshot and its one node, carried.
+		emptySnapEntity, emptyCarried, err := emptyTrieCarriage()
 		if err != nil {
 			return FailCheck("empty baseline snapshot: " + err.Error())
+		}
+		diffUnder := func(cap, sig, target entity.Entity) (types.DiffData, error) {
+			carried := map[hash.Hash]entity.Entity{target.ContentHash: target}
+			for h, e := range emptyCarried {
+				carried[h] = e
+			}
+			params, _ := types.DiffRequestData{Base: emptySnapEntity.ContentHash, Target: target.ContentHash, Prefix: dataPrefix}.ToEntity()
+			status, code, respData, derr := driveWith(cap, sig, treeURI, "diff", params, nil, carried)
+			if derr != nil {
+				return types.DiffData{}, derr
+			}
+			if status != 200 {
+				return types.DiffData{}, fmt.Errorf("diff status %d %s", status, code)
+			}
+			var re entity.Entity
+			if e := ecf.Decode(respData.Result, &re); e != nil {
+				return types.DiffData{}, e
+			}
+			return types.DiffDataFromEntity(re)
 		}
 
 		// Scoped snapshot (excludes secret).
@@ -396,8 +426,7 @@ func runExcludeMatrix(ctx context.Context, client *PeerClient) []CheckResult {
 		if st != 200 {
 			return FailCheck(fmt.Sprintf("SNAPSHOT FILTER FAIL: scoped snapshot got status=%d, want 200", st))
 		}
-		// diff is path-exempt (§11) → drive under the connection cap.
-		diff, err := client.TreeDiff(ctx, emptySnapEntity, scopedSnap)
+		diff, err := diffUnder(scopedCap, scopedSig, scopedSnap)
 		if err != nil {
 			return FailCheck("diff empty→scoped: " + err.Error())
 		}
@@ -422,7 +451,7 @@ func runExcludeMatrix(ctx context.Context, client *PeerClient) []CheckResult {
 		if bst != 200 {
 			return FailCheck(fmt.Sprintf("CONTROL FAIL: broad snapshot got status=%d, want 200", bst))
 		}
-		bdiff, err := client.TreeDiff(ctx, emptySnapEntity, broadSnap)
+		bdiff, err := diffUnder(broadCap, broadSig, broadSnap)
 		if err != nil {
 			return FailCheck("diff empty→broad (control): " + err.Error())
 		}

@@ -335,7 +335,6 @@ func (c *Connection) sessionGrantFor(sh protocol.SessionHello) (*types.Capabilit
 		c.debugf("session: no grant for %s: %v", sh.PeerID, err)
 		return nil, nil
 	}
-	c.peer.authoredGrants.record(capEnt.ContentHash, env.Included)
 	return &types.CapabilityGrantData{Token: capEnt.ContentHash}, env.Included
 }
 

@@ -810,7 +810,7 @@ func main() {
 
 	// Wire subscription engine after peer construction.
 	engine.SetLocationIndex(p.LocationIndex())
-	engine.Load()
+	engine.Load(p.PeerID())
 	engine.Deliver = subscription.MakeDeliveryFunc(
 		p.Keypair(), p.Identity(), p.Store(), p.LocationIndex(), p.Dispatcher(),
 	)

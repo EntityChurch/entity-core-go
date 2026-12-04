@@ -746,7 +746,9 @@ func RegisterCoreTypes(r *TypeRegistry) {
 		FieldSpec{MapOf: &FieldSpec{TypeRef: "primitive/any"}, Optional: true})
 
 	// Inbox/subscription semantic type overrides.
-	r.OverrideField(TypeSubscriptionNotification, "uri", FieldSpec{TypeRef: TypeTreePath})
+	// uri is optional: an `event` subscription's notification carries none
+	// (A-67 DRAFT 3 Amendment 1 §13.1).
+	r.OverrideField(TypeSubscriptionNotification, "uri", FieldSpec{TypeRef: TypeTreePath, Optional: true})
 	r.OverrideField(TypeSubscription, "pattern", FieldSpec{TypeRef: TypeTreePath})
 	r.OverrideField(TypeSubscription, "deliver_uri", FieldSpec{TypeRef: TypeTreePath})
 	r.OverrideField(TypeSubscription, "events",

@@ -23,7 +23,7 @@ func TestTrieDiff_Identical(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	added, removed, changed, unchanged := tree.TrieDiff(cs, root, root)
+	added, removed, changed, unchanged := mustTrieDiff(cs, root, root)
 
 	if len(added) != 0 {
 		t.Fatalf("expected 0 added, got %d", len(added))
@@ -52,7 +52,7 @@ func TestTrieDiff_SingleAdd(t *testing.T) {
 		{Path: "x/b", Hash: h2},
 	})
 
-	added, removed, changed, unchanged := tree.TrieDiff(cs, rootA, rootB)
+	added, removed, changed, unchanged := mustTrieDiff(cs, rootA, rootB)
 
 	if len(added) != 1 {
 		t.Fatalf("expected 1 added, got %d", len(added))
@@ -84,7 +84,7 @@ func TestTrieDiff_SingleRemove(t *testing.T) {
 		{Path: "x/a", Hash: h1},
 	})
 
-	added, removed, changed, unchanged := tree.TrieDiff(cs, rootA, rootB)
+	added, removed, changed, unchanged := mustTrieDiff(cs, rootA, rootB)
 
 	if len(added) != 0 {
 		t.Fatalf("expected 0 added, got %d", len(added))
@@ -118,7 +118,7 @@ func TestTrieDiff_SingleChange(t *testing.T) {
 		{Path: "y", Hash: h3},
 	})
 
-	added, removed, changed, unchanged := tree.TrieDiff(cs, rootA, rootB)
+	added, removed, changed, unchanged := mustTrieDiff(cs, rootA, rootB)
 
 	if len(added) != 0 {
 		t.Fatalf("expected 0 added, got %d", len(added))
@@ -166,7 +166,7 @@ func TestTrieDiff_SubtreeSkip(t *testing.T) {
 	rootA, _ := tree.BuildTrie(cs, bindingsA)
 	rootB, _ := tree.BuildTrie(cs, bindingsB)
 
-	added, removed, changed, unchanged := tree.TrieDiff(cs, rootA, rootB)
+	added, removed, changed, unchanged := mustTrieDiff(cs, rootA, rootB)
 
 	if len(added) != 1 {
 		t.Fatalf("expected 1 added, got %d", len(added))
@@ -198,7 +198,7 @@ func TestTrieDiff_CompressionMismatch(t *testing.T) {
 		{Path: "a/b/d", Hash: h2},
 	})
 
-	added, removed, changed, unchanged := tree.TrieDiff(cs, rootA, rootB)
+	added, removed, changed, unchanged := mustTrieDiff(cs, rootA, rootB)
 
 	if len(added) != 1 {
 		t.Fatalf("expected 1 added, got %d: %v", len(added), added)
@@ -226,7 +226,7 @@ func TestTrieDiff_EmptyToPopulated(t *testing.T) {
 		{Path: "x", Hash: h1},
 	})
 
-	added, removed, _, _ := tree.TrieDiff(cs, rootEmpty, rootPop)
+	added, removed, _, _ := mustTrieDiff(cs, rootEmpty, rootPop)
 	if len(added) != 1 || added["x"] != h1 {
 		t.Fatal("expected x added")
 	}
@@ -235,7 +235,7 @@ func TestTrieDiff_EmptyToPopulated(t *testing.T) {
 	}
 
 	// Reverse direction.
-	added2, removed2, _, _ := tree.TrieDiff(cs, rootPop, rootEmpty)
+	added2, removed2, _, _ := mustTrieDiff(cs, rootPop, rootEmpty)
 	if len(removed2) != 1 || removed2["x"] != h1 {
 		t.Fatal("expected x removed")
 	}
@@ -259,7 +259,7 @@ func TestTrieDiff_DeepCompressionMismatch(t *testing.T) {
 		{Path: "a/b/x", Hash: h2},
 	})
 
-	added, removed, changed, unchanged := tree.TrieDiff(cs, rootA, rootB)
+	added, removed, changed, unchanged := mustTrieDiff(cs, rootA, rootB)
 
 	if len(removed) != 1 || removed["a/b/c/d"] != h1 {
 		t.Fatalf("expected a/b/c/d removed, got removed=%v", removed)
@@ -291,7 +291,7 @@ func TestTrieDiff_EntireSubtreeRemoved(t *testing.T) {
 		{Path: "other", Hash: h3},
 	})
 
-	added, removed, changed, unchanged := tree.TrieDiff(cs, rootA, rootB)
+	added, removed, changed, unchanged := mustTrieDiff(cs, rootA, rootB)
 
 	if len(added) != 0 {
 		t.Fatalf("expected 0 added, got %d", len(added))
@@ -328,7 +328,7 @@ func TestTrieDiff_MixedAddRemoveChange(t *testing.T) {
 		{Path: "add", Hash: h3},
 	})
 
-	added, removed, changed, unchanged := tree.TrieDiff(cs, rootA, rootB)
+	added, removed, changed, unchanged := mustTrieDiff(cs, rootA, rootB)
 
 	if len(added) != 1 || added["add"] != h3 {
 		t.Fatal("expected add=h3")
@@ -375,11 +375,11 @@ func TestTrieDiff_MatchesFlatDiff(t *testing.T) {
 		rootB, _ := tree.BuildTrie(cs, bindingsB)
 
 		// Recursive diff.
-		rAdded, rRemoved, rChanged, rUnchanged := tree.TrieDiff(cs, rootA, rootB)
+		rAdded, rRemoved, rChanged, rUnchanged := mustTrieDiff(cs, rootA, rootB)
 
 		// Flat diff.
-		flatA := trieToBindings(cs, rootA)
-		flatB := trieToBindings(cs, rootB)
+		flatA := mustCollectBindings(cs, rootA, "")
+		flatB := mustCollectBindings(cs, rootB, "")
 		fAdded := make(map[string]hash.Hash)
 		fRemoved := make(map[string]hash.Hash)
 		fChanged := make(map[string][2]hash.Hash)

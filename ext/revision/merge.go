@@ -2,7 +2,6 @@ package revision
 
 import (
 	"context"
-	"sort"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -48,12 +47,17 @@ func (h *Handler) merge(ctx context.Context, req *handler.Request, sup supplied)
 		return resp, nil
 	}
 
-	// Chain-composition path: if SourceEnvelope is provided, ingest
-	// its included entities into the local content store and derive
-	// RemoteVersion from the envelope's root (a fetch-result entity
-	// carrying .head). Mirrors tree/merge's source_envelope handling
-	// at core/tree/operations.go:213-244 — supports the 2-step
-	// continuation chain `fetch → merge` for cross-peer revision sync.
+	// Chain-composition path: if SourceEnvelope is provided, STAGE its
+	// entities for this operation and derive RemoteVersion from the
+	// envelope's root (a fetch-result entity carrying .head) — supports the
+	// 2-step continuation chain `fetch → merge` for cross-peer revision sync.
+	//
+	// Staged, not stored (PROPOSAL-A-BINDING-ADMITS-ONLY-WHAT-ITS-CALLER-
+	// SUPPLIED-OR-COULD-ALREADY-READ §13.1 [MUST]): what the envelope
+	// carried is readable for this operation alone, and only what the merge
+	// binds is persisted, when it binds it (stagedEnvelope.persist). A
+	// dry_run, a refusal, and an answer that binds nothing persist none of it.
+	var stage *stagedEnvelope
 	if len(params.SourceEnvelope) > 0 {
 		var env entity.Envelope
 		var ent entity.Entity
@@ -68,18 +72,7 @@ func (h *Handler) merge(ctx context.Context, req *handler.Request, sup supplied)
 				"could not decode source_envelope as entity or envelope")
 			return resp, nil
 		}
-		for _, ie := range env.Included {
-			if _, err := hctx.Store.Put(ie); err != nil {
-				resp, _ := handler.NewErrorResponse(500, "internal_error",
-					"failed to ingest source_envelope included entity")
-				return resp, nil
-			}
-		}
-		if _, err := hctx.Store.Put(env.Root); err != nil {
-			resp, _ := handler.NewErrorResponse(500, "internal_error",
-				"failed to store source_envelope root")
-			return resp, nil
-		}
+		stage, hctx = stageEnvelope(hctx, env)
 		fetchResult, ferr := types.RevisionFetchResultDataFromEntity(env.Root)
 		if ferr != nil {
 			resp, _ := handler.NewErrorResponse(400, "invalid_params",
@@ -116,6 +109,11 @@ func (h *Handler) merge(ctx context.Context, req *handler.Request, sup supplied)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	// H-11 item 3: an apply left unfinished here completes first.
+	if resp := h.completePendingApply(hctx, params.Prefix); resp != nil {
+		return resp, nil
+	}
+
 	// Get local head.
 	localHead, hasLocalHead := hctx.LocationIndex.Get(headPath(ph))
 
@@ -123,14 +121,28 @@ func (h *Handler) merge(ctx context.Context, req *handler.Request, sup supplied)
 	// this operation, or in this prefix's history, which the principal may
 	// read. An inadmissible version answers as one not held. A fast-forward
 	// is a merge and is admitted the same way.
-	_, ok := loadVersion(hctx, params.RemoteVersion)
+	remoteEntry, ok := loadVersion(hctx, params.RemoteVersion)
 	if !ok || !admitVersion(hctx, params.Prefix, ph, params.RemoteVersion, sup) {
-		resp, _ := handler.NewErrorResponse(404, "not_found", "remote version not found")
+		resp, _ := handler.NewErrorResponse(404, "version_not_found", "remote version not found")
 		return resp, nil
+	}
+	// A version admitted only because it was SUPPLIED admits no trie by
+	// itself (core -L Amendment 3 items 2 and 5; A-67 §13.1, the push
+	// receiver row): every node and leaf of its trie must have been supplied
+	// in this operation or be readable locally. A node held here for someone
+	// else and not supplied answers exactly as a node not held — the same
+	// answer as a version not held. A version a reference reaches had its
+	// trie admitted by the operation that wrote the reference.
+	if _, carried := sup[params.RemoteVersion]; carried && !versionReachable(hctx, params.Prefix, ph, params.RemoteVersion) {
+		admitted := admittedBy(sup, localReadable(hctx, params.Prefix, ph))
+		if missing := collectMissingPullHashes(hctx.Store, remoteEntry.Root, admitted); len(missing) > 0 {
+			resp, _ := handler.NewErrorResponse(404, "version_not_found", "remote version not found")
+			return resp, nil
+		}
 	}
 
 	if !hasLocalHead {
-		return h.fastForward(hctx, params, hash.Hash{}, params.RemoteVersion)
+		return h.fastForward(hctx, params, hash.Hash{}, params.RemoteVersion, stage)
 	}
 
 	relationship := checkRelationship(hctx.Store, localHead, params.RemoteVersion)
@@ -147,10 +159,10 @@ func (h *Handler) merge(ctx context.Context, req *handler.Request, sup supplied)
 		return &handler.Response{Status: 200, Result: resultEntity}, nil
 
 	case "behind":
-		return h.fastForward(hctx, params, localHead, params.RemoteVersion)
+		return h.fastForward(hctx, params, localHead, params.RemoteVersion, stage)
 
 	case "diverged":
-		return h.performMerge(ctx, hctx, params, localHead, params.RemoteVersion)
+		return h.performMerge(ctx, hctx, params, localHead, params.RemoteVersion, stage)
 
 	default:
 		resp, _ := handler.NewErrorResponse(500, "internal_error", "unexpected relationship: "+relationship)
@@ -163,11 +175,8 @@ func (h *Handler) merge(ctx context.Context, req *handler.Request, sup supplied)
 // localHead is the prior committed head (zero when there is no prior head —
 // first-ever sync). It is passed explicitly rather than re-read here so the
 // data flow is visible at the call site, matching performMerge's signature.
-func (h *Handler) fastForward(hctx *handler.HandlerContext, params types.RevisionMergeParamsData, localHead, remoteVersion hash.Hash) (*handler.Response, error) {
-	ph := PrefixHash(params.Prefix)
-
-	remoteVer, ok := loadVersion(hctx, remoteVersion)
-	if !ok {
+func (h *Handler) fastForward(hctx *handler.HandlerContext, params types.RevisionMergeParamsData, localHead, remoteVersion hash.Hash, stage *stagedEnvelope) (*handler.Response, error) {
+	if _, ok := loadVersion(hctx, remoteVersion); !ok {
 		resp, _ := handler.NewErrorResponse(500, "internal_error", "failed to load remote version")
 		return resp, nil
 	}
@@ -176,106 +185,22 @@ func (h *Handler) fastForward(hctx *handler.HandlerContext, params types.Revisio
 
 	dryRun := params.DryRun != nil && *params.DryRun
 	if !dryRun {
-		// Advance head via CAS when there's a prior head, per the same
-		// head-write atomicity invariant as performMerge. When there is
-		// no prior head (localHead.IsZero(), first-ever sync into this
-		// prefix) we fall back to plain TreeSet — CompareAndSwap has no
-		// expected value to match against an empty path. There is a tiny
-		// residual race here vs. a concurrent AutoVersioner first-emit,
-		// but it can only fire once per prefix per peer lifetime and
-		// requires AV to fire between the no-head check and this write.
-		//
-		// Phantom-marker race fix (F10 part 7): hold AV's per-prefix mutex
-		// from pre-head-write through post-apply. See performMerge for the
-		// detailed rationale.
-		unlockAV := h.lockPrefixForApply(params.Prefix)
-		releaseLockOnce := func() {
-			if unlockAV != nil {
-				unlockAV()
-				unlockAV = nil
-			}
+		// One act, one version (H-11): apply the diff between the COMMITTED
+		// LOCAL HEAD's trie and the remote version's trie — never the live
+		// tree (A.3 version-transcription invariant: live paths neither trie
+		// binds are in-flight writes and are preserved; a path only the local
+		// trie binds is preserved too, since absence is not deletion and a
+		// remote deletion is a marker, applied as an unbind) — and only then
+		// advance head, once, to the remote version. With no prior head the
+		// local trie is the empty trie. A head that moved since the merge read
+		// it answers stale_local_head_retry before anything is applied.
+		stale := func() *handler.Response {
+			result := types.RevisionMergeResultData{Status: "stale_local_head_retry"}
+			resultEntity, _ := result.ToEntity()
+			return &handler.Response{Status: 200, Result: resultEntity}
 		}
-		defer releaseLockOnce()
-
-		if !localHead.IsZero() {
-			if err := hctx.LocationIndex.CompareAndSwap(headPath(ph), localHead, remoteVersion); err != nil {
-				releaseLockOnce()
-				result := types.RevisionMergeResultData{Status: "stale_local_head_retry"}
-				resultEntity, _ := result.ToEntity()
-				return &handler.Response{Status: 200, Result: resultEntity}, nil
-			}
-		} else {
-			cr, resp := bind(hctx, headPath(ph), remoteVersion, "merge")
-			if resp != nil {
-				return resp, nil
-			}
-			collectCascadeWarning(cr, headPath(ph), &cascadeWarnings)
-		}
-		if branch, onBranch := readStringEntity(hctx, activeBranchPath(ph)); onBranch && branch != "" {
-			cr, resp := bind(hctx, branchPath(ph, branch), remoteVersion, "merge")
-			if resp != nil {
-				return resp, nil
-			}
-			collectCascadeWarning(cr, branchPath(ph, branch), &cascadeWarnings)
-		}
-
-		// Diff the COMMITTED LOCAL HEAD's trie against the remote version's trie
-		// — never the live tree. Per EXTENSION-REVISION A.3 (version-transcription
-		// invariant): a transcription operation may only remove paths the version
-		// DAG has an opinion about (paths present in local-head's trie but absent
-		// from remote's trie). Live-tree paths not present in either version are
-		// in-flight writes pending auto-version capture; they MUST be preserved.
-		//
-		// The previous implementation read from the live tree via computeTrieRoot,
-		// which classified any in-flight write as "removed" and physically wiped
-		// it via TreeRemove. Under burst writes this caused asymmetric data loss
-		// (the slower committer's writes vanished). See the
-		// confirmed F10 diagnosis.
-		//
-		// Empty-trie fallback: when localHead is zero (no prior head — first-ever
-		// sync) the local trie is, by definition, empty. An empty trie root is
-		// not "missing data"; it's the correct semantic baseline. Mirrors
-		// performMerge:199-204's no-common-ancestor handling.
-		var localRoot hash.Hash
-		if !localHead.IsZero() {
-			if localVer, ok := loadVersion(hctx, localHead); ok {
-				localRoot = localVer.Root
-			}
-		}
-		if localRoot.IsZero() {
-			emptyRoot, err := tree.BuildTrie(hctx.Store, nil)
-			if err != nil {
-				resp, _ := handler.NewErrorResponse(500, "internal_error", "failed to create empty trie root")
-				return resp, nil
-			}
-			localRoot = emptyRoot
-		}
-
-		added, removed, changed, _ := tree.TrieDiff(hctx.Store, localRoot, remoteVer.Root)
-		var cr *store.CascadeResult
-		var resp *handler.Response
-		// Apply added/changed via the marker-aware helper — markers in remote
-		// translate to live-tree unbinds (Amendment 3).
-		for path, h := range added {
-			cr, resp = bindMerged(hctx, params.Prefix+path, h, "merge")
-			if resp != nil {
-				return resp, nil
-			}
-			collectCascadeWarning(cr, params.Prefix+path, &cascadeWarnings)
-		}
-		// `removed` here is paths present in localHead's trie but absent from
-		// remote's — under Amendment 3 these are NOT deletions (absence is
-		// preserve, not delete). Unconditionally calling TreeRemove for them
-		// would re-introduce the F10 bug class. We skip the loop. If remote
-		// intended to delete a path, it bound the canonical marker; that
-		// would appear in `changed` or `added`, not `removed`.
-		_ = removed
-		for path, ch := range changed {
-			cr, resp = bindMerged(hctx, params.Prefix+path, ch.TargetHash, "merge")
-			if resp != nil {
-				return resp, nil
-			}
-			collectCascadeWarning(cr, params.Prefix+path, &cascadeWarnings)
+		if resp := h.transcribe(hctx, params.Prefix, "merge", localHead, remoteVersion, stage, &cascadeWarnings, stale); resp != nil {
+			return resp, nil
 		}
 	}
 
@@ -289,7 +214,7 @@ func (h *Handler) fastForward(hctx *handler.HandlerContext, params types.Revisio
 }
 
 // performMerge does a full three-way merge for diverged branches.
-func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext, params types.RevisionMergeParamsData, localHead, remoteVersion hash.Hash) (*handler.Response, error) {
+func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext, params types.RevisionMergeParamsData, localHead, remoteVersion hash.Hash, stage *stagedEnvelope) (*handler.Response, error) {
 	ph := PrefixHash(params.Prefix)
 
 	// Find common ancestor. If none exists, merge with empty base.
@@ -331,21 +256,35 @@ func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext
 	}
 
 	// Recursive three-way merge — skips unchanged subtrees via hash comparison.
-	mergedBindings, deletions, conflicts := trieMergeBindings(
+	mergedBindings, deletions, conflicts, werr := trieMergeBindings(
 		ctx,
 		hctx.Store, hctx, params.Prefix, mergeOverride{strategy: params.Strategy, deletionResolution: params.DeletionResolution},
 		ancestorVer.Root, mergeLocalRoot, mergeRemoteRoot,
 		mergeLocalHead, mergeRemoteVersion,
 	)
+	if werr != nil {
+		// EXTENSION-TREE §3.8 R1: no merge of the half that resolved.
+		if iw, ok := tree.AsIncompleteWalk(werr); ok {
+			werr = iw.WithDeclarer(ancestorVer.Root, ancestor)
+		}
+		return walkFailure("merge", werr), nil
+	}
+	// H-9: the ordered `local` side is the caller's own head only when the
+	// order kept it there.
+	callerSide := types.ConflictSideLocal
+	if mergeLocalHead != localHead {
+		callerSide = types.ConflictSideRemote
+	}
+	stampCallerSide(conflicts, callerSide)
 
 	dryRun := params.DryRun != nil && *params.DryRun
 
 	var cascadeWarnings []types.RevisionCascadeWarningData
 
 	if !dryRun {
-		// Build trie from projected merged state BEFORE applying, so we can
-		// advance head before bindings per EXTENSION-REVISION §6A. mergedBindings
-		// already represents the full resulting versioned state.
+		// Build V_merge's trie from the merged state: mergedBindings already
+		// represents the full resulting versioned state, and the apply below
+		// is the diff from the local head's trie to it.
 		projectedBindings := make([]tree.Binding, 0, len(mergedBindings))
 		for relPath, h := range mergedBindings {
 			projectedBindings = append(projectedBindings, tree.Binding{Path: relPath, Hash: h})
@@ -379,108 +318,29 @@ func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext
 		versionEntity, _ := mergeVersion.ToEntity()
 		versionHash, _ := hctx.Store.Put(versionEntity)
 
-		// Phantom-deletion-marker race fix (F10 part 7). Acquire AV's
-		// per-prefix mutex BEFORE the head CAS, hold through the
-		// binding-apply phase. Without this, a concurrent Put between the
-		// head CAS and binding-apply would fire AV.fire() observing a
-		// "head moved to V_merge but live tree pre-apply" state, then
-		// emitDeletionMarkers(V_merge.Root, liveRoot_pre_apply) would
-		// classify every path V_merge is about to apply as `removed` and
-		// emit phantom markers for ALL of them. Cascading data loss via
-		// deletion-wins.
+		// One act, one version (H-11). Under the prefix's serialization (h.mu
+		// and the auto-versioner's per-prefix lock, held from the head check
+		// through the head advance — the F10 part-7 phantom-marker window):
+		// re-check head is still localHead (a head that moved answers
+		// stale_local_head_retry before anything is applied, §4.4.4 invariant
+		// (2)), record the apply, write the bindings that move the tree from
+		// localHead's trie to V_merge's — sorted by path, markers as unbinds,
+		// with auto-version suppressed for this prefix — and only then advance
+		// head and the active branch, once, to V_merge.
 		//
-		// Lock window: pre-CAS through post-apply. Released by defer below
-		// once apply finishes. Sibling release in the stale-localHead path
-		// inside this block runs before the early return so the lock isn't
-		// held across the retry.
-		//
-		// See the workbench's deletion-markers phase-2 validation.
-		unlockAV := h.lockPrefixForApply(params.Prefix)
-		releaseLockOnce := func() {
-			if unlockAV != nil {
-				unlockAV()
-				unlockAV = nil
-			}
-		}
-		defer releaseLockOnce()
-
-		// Advance head via CAS so a concurrent auto-version emit cannot be
-		// silently overwritten. The expected value is localHead — what we
-		// read at the start of handleMerge. If AV (or any other writer)
-		// advanced head between then and now, our CAS fails and we abort
-		// this merge BEFORE applying bindings: the bindings reflect a stale
-		// trie diff that would be wrong against the new head.
-		//
-		// V_merge is already in the content store (idempotent put: re-running
-		// merge would re-emit the same hash, no leak). The converge handler
-		// retries naturally on the next remote-head notification.
-		//
-		// Mirrors AutoVersioner.fire's CAS pattern (F10 part 4). The
-		// symmetric race — where merge's plain TreeSet overwrites AV's
-		// CAS-validated emit — was the residual after part 4. See
-		// the F10 postmortem and the workbench's F10 part-4 results.
-		if err := hctx.LocationIndex.CompareAndSwap(headPath(ph), localHead, versionHash); err != nil {
-			// Release the AV lock before returning — the retry path
-			// doesn't hold it; the caller may issue another merge that
-			// re-acquires fresh.
-			releaseLockOnce()
+		// The bindings are the trie diff, not every merged path: a path the
+		// merge left at the local head's value is not rewritten, so a live
+		// write not yet captured at such a path survives (invariant (1)).
+		stale := func() *handler.Response {
 			result := types.RevisionMergeResultData{Status: "stale_local_head_retry"}
 			resultEntity, _ := result.ToEntity()
-			return &handler.Response{Status: 200, Result: resultEntity}, nil
+			return &handler.Response{Status: 200, Result: resultEntity}
 		}
-		// Branch advance: only after head CAS succeeds. Plain TreeSet here is
-		// acceptable because the branch pointer's writers (merge / checkout /
-		// fastForward / explicit branch set) all hold the revision handler
-		// mutex (h.mu). AV doesn't write branch pointers.
-		if branch, onBranch := readStringEntity(hctx, activeBranchPath(ph)); onBranch && branch != "" {
-			cr, resp := bind(hctx, branchPath(ph, branch), versionHash, "merge")
-			if resp != nil {
-				return resp, nil
-			}
-			collectCascadeWarning(cr, branchPath(ph, branch), &cascadeWarnings)
+		if resp := h.transcribe(hctx, params.Prefix, "merge", localHead, versionHash, stage, &cascadeWarnings, stale); resp != nil {
+			return resp, nil
 		}
-
-		// Apply merged bindings to tree. Iterate in deterministic lexical
-		// order so write-event order is reproducible across runs and across
-		// impls — Go's map iteration is randomized, so without an explicit
-		// sort, two peers (or the same peer across runs) emit binding writes
-		// in different orders. The merge result is identical either way
-		// (V_merge captures the final state and is deterministic), but
-		// downstream consumers that observe individual writes (subscriptions,
-		// auto-version sync hooks if not suppressed for "merge" ops) would
-		// see peer-specific event sequences. Pure defensive coding: makes
-		// the spec's observable behavior independent of map iteration order.
-		mergedPaths := make([]string, 0, len(mergedBindings))
-		for relPath := range mergedBindings {
-			mergedPaths = append(mergedPaths, relPath)
-		}
-		sort.Strings(mergedPaths)
 		var cr *store.CascadeResult
 		var resp *handler.Response
-		for _, relPath := range mergedPaths {
-			// Translate deletion-marker bindings to live-tree unbinds per
-			// PROPOSAL-DELETION-MARKERS Amendment 3 §"Deletion marker
-			// translation at apply." Markers live only in version tries,
-			// never in the live location index.
-			cr, resp = bindMerged(hctx, params.Prefix+relPath, mergedBindings[relPath], "merge")
-			if resp != nil {
-				return resp, nil
-			}
-			collectCascadeWarning(cr, params.Prefix+relPath, &cascadeWarnings)
-		}
-		// Deletions slice is already deterministic if trieMergeBindings
-		// produces it in a deterministic order; sort here as a belt-and-
-		// suspenders measure since it costs nothing.
-		sortedDeletions := append([]string(nil), deletions...)
-		sort.Strings(sortedDeletions)
-		for _, relPath := range sortedDeletions {
-			var err error
-			cr, err = removeUnlessReserved(hctx, params.Prefix+relPath, "merge")
-			if err != nil {
-				return nil, err
-			}
-			collectCascadeWarning(cr, params.Prefix+relPath, &cascadeWarnings)
-		}
 
 		// Store conflict entities (excluded from versioned trie; §6.1 reentrancy).
 		for _, conflict := range conflicts {
@@ -549,6 +409,16 @@ func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext
 	}
 	resultEntity, _ := result.ToEntity()
 	return &handler.Response{Status: 200, Result: resultEntity}, nil
+}
+
+// stampCallerSide records on every conflict which ordered side is the head of
+// the peer running the operation (EXTENSION-REVISION 3.17 H-9, PROPOSAL-A-
+// KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX
+// §3e.1). Every operation that writes a system/revision/conflict calls it.
+func stampCallerSide(conflicts []types.RevisionConflictData, side string) {
+	for i := range conflicts {
+		conflicts[i].CallerSide = side
+	}
 }
 
 // normalizeMergeSides returns heads in deterministic order (lower hash first).

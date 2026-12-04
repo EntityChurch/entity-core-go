@@ -188,13 +188,14 @@ func TestHoleA67_TreeMergeConflictExistingHash(t *testing.T) {
 	}
 }
 
-// TestA67_MergeSourceAdmittedFromSourcePrefix — the positive arms of the
-// merge `source` row: a snapshot named by hash alone is admitted when
-// source_prefix names an anchor the caller may get under and the snapshot is
-// that prefix's current snapshot for the caller, or a version root reachable
-// from a reference of its history (here a tag, not the head: core -L
-// Amendment 2 item 2). Without source_prefix the same request has no anchor
-// and answers as not held.
+// TestA67_MergeSourceAdmittedFromSourcePrefix — the merge `source` row as
+// A-67 DRAFT 3 Amendment 1 §13.1 narrows it: a snapshot named by hash alone
+// is admitted only when source_prefix names an anchor the caller may get
+// under and the snapshot is that prefix's current snapshot for the caller.
+// The withdrawn arm — a version root reachable from a reference of the
+// prefix's history (here a tag) — now answers as not held: a merge from a
+// version is REVISION `merge`. Without source_prefix the same request has no
+// anchor and answers as not held.
 func TestA67_MergeSourceAdmittedFromSourcePrefix(t *testing.T) {
 	r := newA67Rig(t)
 	caller := r.capOn("get", "put", "merge")
@@ -239,11 +240,24 @@ func TestA67_MergeSourceAdmittedFromSourcePrefix(t *testing.T) {
 	r.cs.Put(moved)
 	r.li.Set("test/h/one", moved.ContentHash)
 	oldSnap := snapOf([]Binding{{Path: "one", Hash: old.ContentHash}})
-	if resp := merge(oldSnap, "test/h/", "test/u/"); resp.Status != 200 {
-		t.Fatalf("a version root reachable from a tag: got %d, want 200", resp.Status)
+	absentSnap, _ := types.SnapshotData{Root: r.absent.ContentHash}.ToEntity()
+	tagged := merge(oldSnap, "test/h/", "test/u/")
+	unheld := merge(absentSnap.ContentHash, "test/h/", "test/u/")
+	if a, b := shape(t, tagged, oldSnap), shape(t, unheld, absentSnap.ContentHash); a != b || tagged.Status != 404 {
+		t.Errorf("a version root reachable from a tag answers %q, an unheld snapshot %q: want both 404 snapshot_not_found (the version arm is withdrawn)", a, b)
 	}
-	if got, ok := r.li.Get("test/u/one"); !ok || got != old.ContentHash {
-		t.Errorf("the tagged version's leaf was not bound at test/u/one")
+	if _, ok := r.li.Get("test/u/one"); ok {
+		t.Errorf("the tagged version's leaf was bound at test/u/one through the withdrawn arm")
+	}
+
+	// The same version kept only by a remote-tracking reference of test/r/.
+	// remotes/* is an anchor of the history (core -L Amendment 3), but TREE
+	// merge admits no version at all (ext §13.1: "a merge from a version is
+	// REVISION merge"), so it answers as the tag arm does.
+	absR := resolveAbsolutePrefix("test/r/", string(r.pid))
+	r.li.Set(strings.TrimSuffix(revisionHeadPath(absR), "head")+"remotes/origin", vh)
+	if resp := merge(oldSnap, "test/r/", "test/w/"); resp.Status != 404 {
+		t.Errorf("a version root reachable from a remote-tracking reference: got %d, want 404 (the version arm is withdrawn)", resp.Status)
 	}
 
 	// The same old snapshot anchored at a prefix whose history does not keep it.

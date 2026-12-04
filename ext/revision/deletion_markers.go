@@ -30,7 +30,10 @@ func augmentTrieWithDeletionMarkers(cs store.ContentStore, target, addedRelative
 	// We want paths present in `addedRelativeTo` but not in `target` — these
 	// are the augmentation candidates. TrieDiff(target, addedRelativeTo) returns
 	// `added` = paths in addedRelativeTo not in target. Exactly what we want.
-	addedSet, _, _, _ := tree.TrieDiff(cs, target, addedRelativeTo)
+	addedSet, _, _, _, err := tree.TrieDiff(cs, target, addedRelativeTo)
+	if err != nil {
+		return hash.Hash{}, err // EXTENSION-TREE §3.8 R1
+	}
 	if len(addedSet) == 0 {
 		return target, nil
 	}
@@ -42,7 +45,10 @@ func augmentTrieWithDeletionMarkers(cs store.ContentStore, target, addedRelative
 	}
 	markerHash := types.CanonicalDeletionMarkerHash()
 
-	targetBindings := tree.CollectAllBindings(cs, target, "")
+	targetBindings, err := tree.CollectAllBindings(cs, target, "")
+	if err != nil {
+		return hash.Hash{}, err
+	}
 	out := make([]tree.Binding, 0, len(targetBindings)+len(addedSet))
 	for path, h := range targetBindings {
 		out = append(out, tree.Binding{Path: path, Hash: h})
@@ -126,7 +132,10 @@ func emitDeletionMarkers(cs store.ContentStore, parentRoot, liveRoot hash.Hash, 
 
 	// Compute diff. `removed` = paths in parent but absent in live —
 	// exactly the deletion-marker emission set.
-	_, removed, _, _ := tree.TrieDiff(cs, parentRoot, liveRoot)
+	_, removed, _, _, err := tree.TrieDiff(cs, parentRoot, liveRoot)
+	if err != nil {
+		return hash.Hash{}, err // EXTENSION-TREE §3.8 R1
+	}
 
 	// No deletions to mark — return live root unchanged. Common when the
 	// commit cycle only added or changed paths.
@@ -143,7 +152,10 @@ func emitDeletionMarkers(cs store.ContentStore, parentRoot, liveRoot hash.Hash, 
 	markerHash := types.CanonicalDeletionMarkerHash()
 
 	// Collect live's bindings as the base of the new trie.
-	liveBindings := tree.CollectAllBindings(cs, liveRoot, "")
+	liveBindings, err := tree.CollectAllBindings(cs, liveRoot, "")
+	if err != nil {
+		return hash.Hash{}, err
+	}
 	newBindings := make([]tree.Binding, 0, len(liveBindings)+len(removed))
 	for path, h := range liveBindings {
 		newBindings = append(newBindings, tree.Binding{Path: path, Hash: h})

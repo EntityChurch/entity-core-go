@@ -27,6 +27,10 @@ import (
 func TestHoleS3_LoadRegistersOnlyWhatIsBoundAtTheSubscriptionLocation(t *testing.T) {
 	_, cs, li, identity := setupEngine(t)
 	tok := storeDeliveryToken(t, cs, identity)
+	// The subscriber's own live capability, held with its granter's identity
+	// as subscribe would have kept them.
+	cs.Put(identity)
+	subCap := MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"/*/*"}, "get").ContentHash
 	mk := func(id, path string) {
 		t.Helper()
 		ent, err := types.SubscriptionData{
@@ -39,6 +43,9 @@ func TestHoleS3_LoadRegistersOnlyWhatIsBoundAtTheSubscriptionLocation(t *testing
 			DeliverToken:       tok,
 			CreatedAt:          uint64(time.Now().UnixMilli()),
 			IncludePayload:     true,
+			// Both carry the stored pair, so only the location differs.
+			Disclosure:           types.SubscriptionDisclosureHashes,
+			SubscriberCapability: subCap,
 		}.ToEntity()
 		if err != nil {
 			t.Fatal(err)
@@ -55,7 +62,7 @@ func TestHoleS3_LoadRegistersOnlyWhatIsBoundAtTheSubscriptionLocation(t *testing
 	mk("sub-planted", "data/planted")
 
 	restarted := NewEngine(cs, li, nil)
-	restarted.Load()
+	restarted.Load("local")
 
 	restarted.mu.RLock()
 	_, legit := restarted.subscriptions["sub-legit"]

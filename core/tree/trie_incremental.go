@@ -222,7 +222,10 @@ func removeAtNode(
 
 	// Decide between collapsing the sub-node into a bucket at this
 	// position or re-storing it as a Link.
-	collapsedTuples, doCollapse := collapsedChild(cs, newChild)
+	collapsedTuples, doCollapse, err := collapsedChild(cs, newChild, *entry.Link)
+	if err != nil {
+		return types.SnapshotNodeData{}, false, err
+	}
 	if doCollapse {
 		if len(collapsedTuples) == 0 {
 			// Sub-node became empty — drop entry, clear bit.
@@ -251,12 +254,25 @@ func removeAtNode(
 // (key, value_hash) — the parent inlines these as a bucket at the position
 // that linked here. Otherwise returns (nil, false) and the sub-node is
 // stored normally.
-func collapsedChild(cs store.ContentStore, child types.SnapshotNodeData) ([]types.BucketTuple, bool) {
-	bs := BranchSize(cs, child)
-	if bs >= BucketSize+1 {
-		return nil, false
+//
+// derivedFrom is the hash of the stored node child was derived from: every
+// link child carries is declared by it, or was just stored by this remove.
+// A sub-node that does not resolve fails the remove (EXTENSION-TREE §3.8
+// R1); it used to count as zero, which collapsed a large subtree into a
+// short bucket and dropped every binding under the missing node.
+func collapsedChild(cs store.ContentStore, child types.SnapshotNodeData, derivedFrom hash.Hash) ([]types.BucketTuple, bool, error) {
+	bs, err := BranchSize(cs, child, derivedFrom)
+	if err != nil {
+		return nil, false, err
 	}
-	return CollectSubtreeTuples(cs, child), true
+	if bs >= BucketSize+1 {
+		return nil, false, nil
+	}
+	tuples, err := CollectSubtreeTuples(cs, child, derivedFrom)
+	if err != nil {
+		return nil, false, err
+	}
+	return tuples, true, nil
 }
 
 // loadOrEmpty returns the node at h, or the canonical EmptyNode when h is

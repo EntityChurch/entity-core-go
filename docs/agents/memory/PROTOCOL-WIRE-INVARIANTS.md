@@ -437,6 +437,16 @@ Measured: K presented 0.5 s after its `expires_at` was admitted 200. So a row ab
 asserts the field, plus a control that a later bound is honoured. The refusal at `expires_at` belongs to §5.5's own
 rows, or to an in-process test with a pinned clock (`capability.SetFreshnessClock`).
 
+
+**Fourth bite, same family (2026-11-20): what a verdict reads must be HELD before the first binding, not only bound
+by the last one.** Under A-67's staging row (supplied bytes persist only if bound), `73c24347` persisted each leaf of
+a `tree:merge` at its own bind. A hook reads by hash what another binding of the merge names, so a publish bound
+ahead of its cert was judged with the cert not yet held. The deferred finisher does not save this case: the first
+verdict had already read an absence. Only PASS 7 caught it (`identity_d17_two_peer_one_merge_is_judged_after_its_last_binding`,
+red in round 1 or 2 depending on map order); the unit suite was green. Bisected with `~/.cache/scratch/gate/d17.sh`
+across the builder's commits. **The rule:** a write that stages its inputs persists the whole set it will bind
+(`binds`, computed before binding for companion item 42) **before** its first binding, after every refusal and never
+on `dry_run` (`a254226c`). The same holds for any future "persist only what you bind" row.
 ## A revocation is never unbound on arrival — and one ahead of its chain loses its carried signature (2026-11-05)
 
 **The ruling** (identity repair set §7.4): unbinding is fail-closed for a statement that grants and fail-open for one

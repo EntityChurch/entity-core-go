@@ -159,7 +159,7 @@ func TestCRDT_ConcurrentNonConflictingMerge(t *testing.T) {
 	}
 
 	// Verify merged tree content.
-	bindingsA := trieToBindings(cs, verA.Root)
+	bindingsA := mustCollectBindings(cs, verA.Root, "")
 	if bindingsA["readme"] != readmeEdited {
 		t.Fatal("merged tree should have A's readme edit")
 	}

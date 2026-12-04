@@ -132,7 +132,7 @@ func TestTrieRoundTrip_CollectAllBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	recovered := tree.CollectAllBindings(cs, root, "")
+	recovered := mustCollectBindings(cs, root, "")
 	if len(recovered) != len(original) {
 		t.Fatalf("expected %d bindings, got %d", len(original), len(recovered))
 	}
@@ -158,7 +158,7 @@ func TestTrieRoundTrip_DeepPaths(t *testing.T) {
 	}
 
 	root, _ := tree.BuildTrie(cs, bindings)
-	recovered := tree.CollectAllBindings(cs, root, "")
+	recovered := mustCollectBindings(cs, root, "")
 
 	if len(recovered) != 1 {
 		t.Fatalf("expected 1 binding, got %d", len(recovered))

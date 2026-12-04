@@ -27,6 +27,9 @@ type autoVersionFixture struct {
 	av      *AutoVersioner
 	events  chan store.TreeChangeEvent
 	done    chan struct{}
+	// notifying is the hook-carrying index, so a test can observe writes
+	// after auto-version (a hook added later runs later).
+	notifying *store.NotifyingLocationIndex
 }
 
 func newAutoVersionFixture(t *testing.T) *autoVersionFixture {
@@ -73,6 +76,8 @@ func newAutoVersionFixture(t *testing.T) *autoVersionFixture {
 		av:      av,
 		events:  events,
 		done:    done,
+
+		notifying: notifying,
 	}
 }
 
@@ -203,8 +208,8 @@ func TestAutoVersion_CapturesEveryWriteUnderConcurrentBurst(t *testing.T) {
 		}
 		if headVer.Root != want {
 			// Diagnose: which prefix-relative paths the head root is missing.
-			wantB := tree.CollectAllBindings(f.cs, want, "")
-			gotB := tree.CollectAllBindings(f.cs, headVer.Root, "")
+			wantB := mustCollectBindings(f.cs, want, "")
+			gotB := mustCollectBindings(f.cs, headVer.Root, "")
 			var missing []string
 			for p := range wantB {
 				if _, ok := gotB[p]; !ok {
@@ -488,7 +493,7 @@ func TestAutoVersion_Exclude(t *testing.T) {
 	// `commit` would have filtered). Excludes must reach the trie, not just
 	// dispatch.
 	ver := f.loadVersion(t, head)
-	bindings := trieToBindings(f.cs, ver.Root)
+	bindings := mustCollectBindings(f.cs, ver.Root, "")
 	if _, present := bindings["tmp/cache"]; present {
 		t.Fatalf("version trie carries the excluded path tmp/cache — D1 exclude parity regressed; excludes must reach the auto-version trie, not only commit")
 	}

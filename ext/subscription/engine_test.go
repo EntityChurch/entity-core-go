@@ -76,7 +76,7 @@ func TestEventMatchingRespectsFilter(t *testing.T) {
 	}
 
 	// Subscribe to "created" events only.
-	engine.Register(types.SubscriptionData{
+	registerTestSub(t, engine, types.SubscriptionData{
 		SubscriptionID:     "sub-1",
 		Pattern:            "local/data/*",
 		Events:             []string{"created"},
@@ -142,7 +142,7 @@ func TestIncludePayloadAttachesEntityToDelivery(t *testing.T) {
 		return nil
 	}
 
-	engine.Register(types.SubscriptionData{
+	registerTestSub(t, engine, types.SubscriptionData{
 		SubscriptionID:     "sub-payload",
 		Pattern:            "local/data/*",
 		Events:             []string{"created", "updated"},
@@ -204,7 +204,7 @@ func TestIncludePayloadOffDoesNotAttachEntity(t *testing.T) {
 		return nil
 	}
 
-	engine.Register(types.SubscriptionData{
+	registerTestSub(t, engine, types.SubscriptionData{
 		SubscriptionID:     "sub-no-payload",
 		Pattern:            "local/data/*",
 		Events:             []string{"created"},
@@ -260,7 +260,7 @@ func TestIncludePayloadResolutionFailureFallsBackToHashOnly(t *testing.T) {
 		return nil
 	}
 
-	engine.Register(types.SubscriptionData{
+	registerTestSub(t, engine, types.SubscriptionData{
 		SubscriptionID:     "sub-rare-race",
 		Pattern:            "local/data/*",
 		Events:             []string{"created"},
@@ -318,7 +318,7 @@ func TestMaxEventsTerminates(t *testing.T) {
 	}
 
 	maxEvents := uint64(2)
-	engine.Register(types.SubscriptionData{
+	registerTestSub(t, engine, types.SubscriptionData{
 		SubscriptionID:     "sub-max",
 		Pattern:            "local/data/*",
 		Events:             []string{"created", "updated", "deleted"},
@@ -378,7 +378,7 @@ func TestMaxDurationTerminates(t *testing.T) {
 	}
 
 	maxDuration := uint64(50) // 50ms
-	engine.Register(types.SubscriptionData{
+	registerTestSub(t, engine, types.SubscriptionData{
 		SubscriptionID:     "sub-dur",
 		Pattern:            "local/data/*",
 		Events:             []string{"created", "updated", "deleted"},
@@ -461,7 +461,7 @@ func TestDeliverTokenExpiryTerminates(t *testing.T) {
 		return nil
 	}
 
-	engine.Register(types.SubscriptionData{
+	registerTestSub(t, engine, types.SubscriptionData{
 		SubscriptionID:     "sub-expired",
 		Pattern:            "local/data/*",
 		Events:             []string{"created", "updated", "deleted"},
@@ -537,7 +537,7 @@ func TestRateLimitDropsWithoutTerminating(t *testing.T) {
 	}
 
 	rateLimit := uint64(1) // 1 per minute
-	engine.Register(types.SubscriptionData{
+	registerTestSub(t, engine, types.SubscriptionData{
 		SubscriptionID:     "sub-rate",
 		Pattern:            "local/data/*",
 		Events:             []string{"created", "updated", "deleted"},
@@ -620,7 +620,7 @@ func TestV315_WithinSubscriptionOrderingPreserved(t *testing.T) {
 	// subscription_id MUST still see strict order.
 	engine.SetDeliveryWorkers(4)
 
-	engine.Register(types.SubscriptionData{
+	registerTestSub(t, engine, types.SubscriptionData{
 		SubscriptionID:     "sub-order",
 		Pattern:            "local/data/*",
 		Events:             []string{"created"},
@@ -714,7 +714,7 @@ func TestV315_CrossSubscriptionParallelism(t *testing.T) {
 	// Distinct subscription_ids that hash across shards. Pattern is the
 	// same so each tree change matches all of them.
 	for i := 0; i < subCount; i++ {
-		engine.Register(types.SubscriptionData{
+		registerTestSub(t, engine, types.SubscriptionData{
 			SubscriptionID:     "sub-par-" + string(rune('a'+i)),
 			Pattern:            "local/data/*",
 			Events:             []string{"created"},

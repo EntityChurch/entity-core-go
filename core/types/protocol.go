@@ -208,6 +208,11 @@ type ErrorData struct {
 	Code           string    `cbor:"code"`
 	Message        string    `cbor:"message,omitempty"`
 	RejectedMarker hash.Hash `cbor:"rejected_marker,omitzero"`
+	// MissingHash and DeclaredBy are EXTENSION-TREE §3.8 R3's cut point,
+	// carried by 502 incomplete_walk: the declared node that did not
+	// resolve, and the node that declared it.
+	MissingHash hash.Hash `cbor:"missing_hash,omitzero"`
+	DeclaredBy  hash.Hash `cbor:"declared_by,omitzero"`
 }
 
 // ToEntity creates a system/protocol/error entity.

@@ -160,7 +160,7 @@ func TestHoleS3_ACallerWithPutOnItsOwnPrefixPlantsALiveSubscription(t *testing.T
 	}
 
 	restarted := subscription.NewEngine(p.Store(), p.LocationIndex(), nil)
-	restarted.Load()
+	restarted.Load(localKP.PeerID())
 	var mu sync.Mutex
 	var delivered []subscription.DeliveryRequest
 	restarted.Deliver = func(_ context.Context, req subscription.DeliveryRequest) error {

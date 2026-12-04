@@ -121,12 +121,13 @@ func TestSubscribeAndNotify(t *testing.T) {
 	}
 
 	hctx := &handler.HandlerContext{
-		AuthorHash:    identity.ContentHash,
-		LocalPeerID:   kp.PeerID(),
-		Store:         cs,
-		LocationIndex: li,
-		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:      included,
+		AuthorHash:       identity.ContentHash,
+		LocalPeerID:      kp.PeerID(),
+		Store:            cs,
+		LocationIndex:    li,
+		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability: subscription.MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"local/data/*"}, "get"),
+		Included:         included,
 	}
 
 	req := &handler.Request{
@@ -245,12 +246,13 @@ func TestSubscribeMaxEventsTermination(t *testing.T) {
 	}
 
 	hctx := &handler.HandlerContext{
-		AuthorHash:    identity.ContentHash,
-		LocalPeerID:   kp.PeerID(),
-		Store:         cs,
-		LocationIndex: li,
-		Resource:      &types.ResourceTarget{Targets: []string{"local/limited/*"}},
-		Included:      included,
+		AuthorHash:       identity.ContentHash,
+		LocalPeerID:      kp.PeerID(),
+		Store:            cs,
+		LocationIndex:    li,
+		Resource:         &types.ResourceTarget{Targets: []string{"local/limited/*"}},
+		CallerCapability: subscription.MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"local/limited/*"}, "get"),
+		Included:         included,
 	}
 
 	req := &handler.Request{
@@ -345,12 +347,13 @@ func TestUnsubscribeStopsNotifications(t *testing.T) {
 	}
 
 	hctx := &handler.HandlerContext{
-		AuthorHash:    identity.ContentHash,
-		LocalPeerID:   kp.PeerID(),
-		Store:         cs,
-		LocationIndex: li,
-		Resource:      &types.ResourceTarget{Targets: []string{"local/unsub/*"}},
-		Included:      included,
+		AuthorHash:       identity.ContentHash,
+		LocalPeerID:      kp.PeerID(),
+		Store:            cs,
+		LocationIndex:    li,
+		Resource:         &types.ResourceTarget{Targets: []string{"local/unsub/*"}},
+		CallerCapability: subscription.MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"local/unsub/*"}, "get"),
+		Included:         included,
 	}
 
 	subReq := &handler.Request{
@@ -393,12 +396,13 @@ func TestUnsubscribeStopsNotifications(t *testing.T) {
 	cancelParams, _ := cancelData.ToEntity()
 
 	cancelHctx := &handler.HandlerContext{
-		AuthorHash:    identity.ContentHash,
-		LocalPeerID:   kp.PeerID(),
-		Store:         cs,
-		LocationIndex: li,
-		Resource:      &types.ResourceTarget{Targets: []string{"local/unsub/*"}},
-		Included:      make(map[hash.Hash]entity.Entity),
+		AuthorHash:       identity.ContentHash,
+		LocalPeerID:      kp.PeerID(),
+		Store:            cs,
+		LocationIndex:    li,
+		Resource:         &types.ResourceTarget{Targets: []string{"local/unsub/*"}},
+		CallerCapability: subscription.MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"local/unsub/*"}, "get"),
+		Included:         make(map[hash.Hash]entity.Entity),
 	}
 
 	cancelReq := &handler.Request{
@@ -486,12 +490,13 @@ func TestSubscriptionNamespaceIsolation(t *testing.T) {
 	}
 
 	hctx := &handler.HandlerContext{
-		AuthorHash:    identity.ContentHash,
-		LocalPeerID:   kp.PeerID(),
-		Store:         cs,
-		LocationIndex: li,
-		Resource:      &types.ResourceTarget{Targets: []string{"data/*"}},
-		Included:      included,
+		AuthorHash:       identity.ContentHash,
+		LocalPeerID:      kp.PeerID(),
+		Store:            cs,
+		LocationIndex:    li,
+		Resource:         &types.ResourceTarget{Targets: []string{"data/*"}},
+		CallerCapability: subscription.MintSubscriberCap(t, cs, li, identity.ContentHash, []string{"data/*"}, "get"),
+		Included:         included,
 	}
 
 	req := &handler.Request{

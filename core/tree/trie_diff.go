@@ -18,6 +18,12 @@ import (
 //   - removed:   keys in A but not B, mapped to A's value_hash
 //   - changed:   keys in both with different value_hash
 //   - unchanged: count of identical-hash bindings
+//   - err:       *IncompleteWalkError when a node the diff needed — a
+//     non-zero root included — did not resolve (§3.8 R1, the `null`
+//     branches of §4.3's walk_entry_collect and count_leaf_bindings).
+//     The maps are then nil: there is no shorter answer.
+//
+// A zero root is the empty trie.
 //
 // Cost: O(changes) — the hash-equality early-exit at every node skips
 // entire unchanged subtrees. For a single binding change in an N-binding
@@ -27,43 +33,55 @@ func TrieDiff(cs store.ContentStore, rootA, rootB hash.Hash) (
 	removed map[string]hash.Hash,
 	changed map[string]types.DiffChangeData,
 	unchanged uint64,
+	err error,
 ) {
 	added = make(map[string]hash.Hash)
 	removed = make(map[string]hash.Hash)
 	changed = make(map[string]types.DiffChangeData)
 
+	fail := func(e error) (map[string]hash.Hash, map[string]hash.Hash, map[string]types.DiffChangeData, uint64, error) {
+		return nil, nil, nil, 0, e
+	}
+
 	// Root-level hash equality short-circuit: identical tries.
 	if rootA == rootB {
-		unchanged = countAllBindings(cs, rootA)
+		if err := walkRoot(cs, rootA, func(types.BucketTuple) { unchanged++ }); err != nil {
+			return fail(err)
+		}
 		return
 	}
-
-	nodeA, okA := LoadTrieNode(cs, rootA)
-	nodeB, okB := LoadTrieNode(cs, rootB)
 
 	switch {
-	case !okA && !okB:
-		return
-	case !okA:
-		// Treat A as empty — every binding in B is added.
-		for k, v := range CollectAllBindings(cs, rootB, "") {
-			added[k] = v
+	case rootA.IsZero():
+		if err := walkRoot(cs, rootB, func(t types.BucketTuple) { added[t.Key] = t.ValueHash }); err != nil {
+			return fail(err)
 		}
 		return
-	case !okB:
-		// Treat B as empty — every binding in A is removed.
-		for k, v := range CollectAllBindings(cs, rootA, "") {
-			removed[k] = v
+	case rootB.IsZero():
+		if err := walkRoot(cs, rootA, func(t types.BucketTuple) { removed[t.Key] = t.ValueHash }); err != nil {
+			return fail(err)
 		}
 		return
 	}
 
-	diffNodes(cs, nodeA, nodeB, added, removed, changed, &unchanged)
+	nodeA, err := loadDeclared(cs, rootA, hash.Hash{})
+	if err != nil {
+		return fail(err)
+	}
+	nodeB, err := loadDeclared(cs, rootB, hash.Hash{})
+	if err != nil {
+		return fail(err)
+	}
+
+	if err := diffNodes(cs, nodeA, nodeB, rootA, rootB, added, removed, changed, &unchanged); err != nil {
+		return fail(err)
+	}
 	return
 }
 
 // diffNodes walks two HAMT nodes in parallel by combined bitmap position.
-// Per spec §4.3:
+// hashA and hashB are the nodes' own hashes: the declaring hash of every
+// link either holds (§3.8 R3). Per spec §4.3:
 //
 //   - position only in A → emit removed for all tuples reachable from A's entry
 //   - position only in B → emit added for all tuples reachable from B's entry
@@ -73,11 +91,12 @@ func TrieDiff(cs store.ContentStore, rootA, rootB hash.Hash) (
 func diffNodes(
 	cs store.ContentStore,
 	a, b types.SnapshotNodeData,
+	hashA, hashB hash.Hash,
 	added map[string]hash.Hash,
 	removed map[string]hash.Hash,
 	changed map[string]types.DiffChangeData,
 	unchanged *uint64,
-) {
+) error {
 	combined := BitmapU32(a.Map) | BitmapU32(b.Map)
 	for combined != 0 {
 		p := bits.TrailingZeros32(combined)
@@ -86,64 +105,93 @@ func diffNodes(
 		hasA := BitmapGet(a.Map, p)
 		hasB := BitmapGet(b.Map, p)
 
+		var err error
 		switch {
 		case hasA && !hasB:
-			collectEntryAs(cs, a.Data[PopcountBelow(a.Map, p)], removed)
+			err = collectEntryAs(cs, a.Data[PopcountBelow(a.Map, p)], hashA, removed)
 		case !hasA && hasB:
-			collectEntryAs(cs, b.Data[PopcountBelow(b.Map, p)], added)
+			err = collectEntryAs(cs, b.Data[PopcountBelow(b.Map, p)], hashB, added)
 		default:
 			entryA := a.Data[PopcountBelow(a.Map, p)]
 			entryB := b.Data[PopcountBelow(b.Map, p)]
-			diffEntries(cs, entryA, entryB, added, removed, changed, unchanged)
+			err = diffEntries(cs, entryA, entryB, hashA, hashB, added, removed, changed, unchanged)
+		}
+		if err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
 // diffEntries compares two entries at the same bitmap position. The four
 // shape combinations (bucket/bucket, link/link, bucket/link, link/bucket)
-// are all covered.
+// are all covered. A link that does not resolve fails the diff; it does
+// not shorten it (§3.8 R1).
 func diffEntries(
 	cs store.ContentStore,
 	entryA, entryB types.NodeEntry,
+	hashA, hashB hash.Hash,
 	added map[string]hash.Hash,
 	removed map[string]hash.Hash,
 	changed map[string]types.DiffChangeData,
 	unchanged *uint64,
-) {
+) error {
 	switch {
 	case entryA.IsBucket() && entryB.IsBucket():
 		diffBuckets(entryA.Bucket, entryB.Bucket, added, removed, changed, unchanged)
+		return nil
 
 	case entryA.IsLink() && entryB.IsLink():
 		// Hash equality → entire subtree identical, count and skip.
 		if *entryA.Link == *entryB.Link {
-			*unchanged += countAllBindings(cs, *entryA.Link)
-			return
+			child, err := loadDeclared(cs, *entryA.Link, hashA)
+			if err != nil {
+				return err
+			}
+			n, err := BranchSize(cs, child, *entryA.Link)
+			if err != nil {
+				return err
+			}
+			*unchanged += uint64(n)
+			return nil
 		}
-		childA, okA := LoadTrieNode(cs, *entryA.Link)
-		childB, okB := LoadTrieNode(cs, *entryB.Link)
-		if !okA || !okB {
-			return
+		childA, err := loadDeclared(cs, *entryA.Link, hashA)
+		if err != nil {
+			return err
 		}
-		diffNodes(cs, childA, childB, added, removed, changed, unchanged)
+		childB, err := loadDeclared(cs, *entryB.Link, hashB)
+		if err != nil {
+			return err
+		}
+		return diffNodes(cs, childA, childB, *entryA.Link, *entryB.Link, added, removed, changed, unchanged)
 
 	case entryA.IsBucket() && entryB.IsLink():
 		// Flatten the link side's subtree into a virtual bucket and merge.
-		child, ok := LoadTrieNode(cs, *entryB.Link)
-		if !ok {
-			return
+		bindingsB, err := flattenLink(cs, *entryB.Link, hashB)
+		if err != nil {
+			return err
 		}
-		bindingsB := CollectSubtreeTuples(cs, child)
 		diffBuckets(entryA.Bucket, bindingsB, added, removed, changed, unchanged)
+		return nil
 
-	case entryA.IsLink() && entryB.IsBucket():
-		child, ok := LoadTrieNode(cs, *entryA.Link)
-		if !ok {
-			return
+	default: // link vs bucket
+		bindingsA, err := flattenLink(cs, *entryA.Link, hashA)
+		if err != nil {
+			return err
 		}
-		bindingsA := CollectSubtreeTuples(cs, child)
 		diffBuckets(bindingsA, entryB.Bucket, added, removed, changed, unchanged)
+		return nil
 	}
+}
+
+// flattenLink loads the sub-node link (declared by declaredBy) and returns
+// its lex-sorted tuples.
+func flattenLink(cs store.ContentStore, link, declaredBy hash.Hash) ([]types.BucketTuple, error) {
+	child, err := loadDeclared(cs, link, declaredBy)
+	if err != nil {
+		return nil, err
+	}
+	return CollectSubtreeTuples(cs, child, link)
 }
 
 // diffBuckets merge-walks two lex-sorted bucket slices.
@@ -185,31 +233,22 @@ func diffBuckets(
 }
 
 // collectEntryAs flattens every (key, value_hash) reachable from entry
-// into out (keyed by relative_key). Used when a bitmap position is
-// present in only one side of a diff: the whole subtree is added or
-// removed.
-func collectEntryAs(cs store.ContentStore, entry types.NodeEntry, out map[string]hash.Hash) {
+// (held by the node declaredBy) into out (keyed by relative_key). Used
+// when a bitmap position is present in only one side of a diff: the whole
+// subtree is added or removed.
+func collectEntryAs(cs store.ContentStore, entry types.NodeEntry, declaredBy hash.Hash, out map[string]hash.Hash) error {
 	if entry.IsBucket() {
 		for _, t := range entry.Bucket {
 			out[t.Key] = t.ValueHash
 		}
-		return
+		return nil
 	}
-	child, ok := LoadTrieNode(cs, *entry.Link)
-	if !ok {
-		return
+	tuples, err := flattenLink(cs, *entry.Link, declaredBy)
+	if err != nil {
+		return err
 	}
-	for _, t := range CollectSubtreeTuples(cs, child) {
+	for _, t := range tuples {
 		out[t.Key] = t.ValueHash
 	}
-}
-
-// countAllBindings returns the total binding count under nodeHash. Used
-// by the unchanged-count accumulator on hash-equality early-exit.
-func countAllBindings(cs store.ContentStore, nodeHash hash.Hash) uint64 {
-	node, ok := LoadTrieNode(cs, nodeHash)
-	if !ok {
-		return 0
-	}
-	return uint64(BranchSize(cs, node))
+	return nil
 }

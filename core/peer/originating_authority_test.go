@@ -64,7 +64,7 @@ func TestOriginatingCapabilityTakesPrecedence(t *testing.T) {
 
 	// Baseline: no connection-scoped grant installed, so the selection comes
 	// from the durable/in-memory slots.
-	baseline, baselineSupporting, _ := conn.selectOutboundCapability()
+	baseline, baselineSupporting := conn.selectOutboundCapability()
 	if len(baselineSupporting) != 0 {
 		t.Fatalf("baseline selection carried supporting entities; only a connection-scoped grant does that")
 	}
@@ -84,7 +84,7 @@ func TestOriginatingCapabilityTakesPrecedence(t *testing.T) {
 
 	conn.SetOriginatingCapability(cap, map[hash.Hash]entity.Entity{supporting.ContentHash: supporting})
 
-	got, gotSupporting, _ := conn.selectOutboundCapability()
+	got, gotSupporting := conn.selectOutboundCapability()
 	if got.ContentHash != cap.ContentHash {
 		t.Fatalf("origination read the durable slot (%s), not the connection-scoped grant (%s) — an unpersisted reciprocal grant would be invisible",
 			got.ContentHash, cap.ContentHash)
@@ -159,18 +159,16 @@ func TestOriginatingCapabilityReachesTheWire(t *testing.T) {
 		t.Fatalf("EXECUTE.capability = %s, want the connection-scoped grant %s", execData.Capability, cap.ContentHash)
 	}
 
-	// EXTENSION-SIGNALING §6.5 (b) "Wielding" (arch 977667f), send half. This
-	// assertion is INVERTED from the pre-flip shape, which required the chain
-	// to ride along: the counterpart authored the cap, its signature, and the
-	// granter identity, so sending them back is exactly what the ruling
-	// removes. Both must be absent — stripping only the supporting set leaves
-	// a partial reference frame that dies at the far side's §5.5 walk on
-	// `no signature found` instead of resolving.
-	if _, ok := env.Included[cap.ContentHash]; ok {
-		t.Fatal("the cap entity is still inlined — this is the partial reference frame, and the far side fails it as missing-signature rather than resolving it")
+	// EXTENSION-SIGNALING §6.5 carriage, step 1 of 2 (ext DRAFT 3 Am. 1
+	// §13.1): the acceptor carries the grant, its signature and the granter
+	// identity when it wields. Every receiver already accepts the carried
+	// chain; resolving by reference stays on the receive side until rust
+	// and py ship this step, and only then goes (step 2).
+	if _, ok := env.Included[cap.ContentHash]; !ok {
+		t.Fatal("the cap entity was not carried: a receiver that has stopped resolving by reference refuses this frame")
 	}
-	if _, ok := env.Included[supporting.ContentHash]; ok {
-		t.Fatal("the grant's supporting chain is still inlined — we are handing the counterpart back entities it authored, which is what wielding by reference removes")
+	if _, ok := env.Included[supporting.ContentHash]; !ok {
+		t.Fatal("the grant's supporting chain was not carried: step 1 requires the chain to ride with the reciprocal grant")
 	}
 
 	// What MUST still travel: our author identity. The counterpart resolves

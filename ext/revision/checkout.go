@@ -45,6 +45,12 @@ func (h *Handler) handleCheckout(ctx context.Context, req *handler.Request) (*ha
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	// H-11 item 3: an apply left unfinished at this prefix completes first,
+	// so this operation neither records nor moves from a half-applied tree.
+	if resp := h.completePendingApply(hctx, params.Prefix); resp != nil {
+		return resp, nil
+	}
+
 	var targetVersion hash.Hash
 	var branchName string
 
@@ -52,7 +58,7 @@ func (h *Handler) handleCheckout(ctx context.Context, req *handler.Request) (*ha
 		bp := branchPath(ph, params.Branch)
 		bv, ok := hctx.LocationIndex.Get(bp)
 		if !ok {
-			resp, _ := handler.NewErrorResponse(404, "not_found", "branch not found: "+params.Branch)
+			resp, _ := handler.NewErrorResponse(404, "branch_not_found", "branch not found: "+params.Branch)
 			return resp, nil
 		}
 		targetVersion = bv
@@ -62,7 +68,7 @@ func (h *Handler) handleCheckout(ctx context.Context, req *handler.Request) (*ha
 		// A-67 §1: a caller-named version is admitted (in this prefix's
 		// history, which the principal may read) or answered as not held.
 		if !admitVersion(hctx, params.Prefix, ph, targetVersion, nil) || !hctx.Store.Has(targetVersion) {
-			resp, _ := handler.NewErrorResponse(404, "not_found", "version not found")
+			resp, _ := handler.NewErrorResponse(404, "version_not_found", "version not found")
 			return resp, nil
 		}
 	}
@@ -82,6 +88,51 @@ func (h *Handler) handleCheckout(ctx context.Context, req *handler.Request) (*ha
 	// and we'd be forced to fall back to live-tree probing, which would
 	// wipe in-flight writes the same way the pre-A.3 merge code did.
 	sourceHead, hasSourceHead := hctx.LocationIndex.Get(headPath(ph))
+
+	// Diff the SOURCE version's trie (the committed head we captured pre-advance)
+	// against the TARGET version's trie. Per EXTENSION-REVISION A.3
+	// (version-transcription invariant): a transcription operation may only
+	// remove paths the version DAG has an opinion about — paths present in the
+	// source-version's trie but absent from the target-version's trie. Live-tree
+	// paths not present in either version are in-flight writes pending
+	// auto-version capture; they MUST be preserved.
+	//
+	// The previous implementation diffed the live tree, which classified any
+	// in-flight write as "removed" and wiped it via TreeRemove. Sibling bug to
+	// the fast-forward path identified in the confirmed F10 diagnosis.
+	//
+	// Empty-trie fallback: when there is no committed source head (first checkout
+	// in a fresh prefix), the source trie is, by definition, empty. Nothing can
+	// be "removed"; everything in target is "added". Mirrors performMerge's
+	// no-common-ancestor handling.
+	//
+	// The diff runs BEFORE head advances, so a walk that fails (below)
+	// leaves head, the branch and the tree as they were.
+	var sourceRoot hash.Hash
+	if hasSourceHead {
+		if sourceVer, ok := loadVersion(hctx, sourceHead); ok {
+			sourceRoot = sourceVer.Root
+		}
+	}
+	if sourceRoot.IsZero() {
+		emptyRoot, err := tree.BuildTrie(hctx.Store, nil)
+		if err != nil {
+			resp, _ := handler.NewErrorResponse(500, "internal_error", "failed to create empty trie root")
+			return resp, nil
+		}
+		sourceRoot = emptyRoot
+	}
+
+	// EXTENSION-TREE §3.8 R1: a trie node that does not resolve fails the
+	// checkout before anything moves — never a checkout of the half that
+	// resolved.
+	added, removed, changed, _, werr := tree.TrieDiff(hctx.Store, sourceRoot, ver.Root)
+	if werr != nil {
+		if iw, ok := tree.AsIncompleteWalk(werr); ok {
+			werr = iw.WithDeclarer(ver.Root, targetVersion).WithDeclarer(sourceRoot, sourceHead)
+		}
+		return walkFailure("checkout", werr), nil
+	}
 
 	var cascadeWarnings []types.RevisionCascadeWarningData
 
@@ -141,39 +192,7 @@ func (h *Handler) handleCheckout(ctx context.Context, req *handler.Request) (*ha
 		collectCascadeWarning(cr, activeBranchPath(ph), &cascadeWarnings)
 	}
 
-	// Diff the SOURCE version's trie (the committed head we captured pre-advance)
-	// against the TARGET version's trie. Per EXTENSION-REVISION A.3
-	// (version-transcription invariant): a transcription operation may only
-	// remove paths the version DAG has an opinion about — paths present in the
-	// source-version's trie but absent from the target-version's trie. Live-tree
-	// paths not present in either version are in-flight writes pending
-	// auto-version capture; they MUST be preserved.
-	//
-	// The previous implementation diffed the live tree, which classified any
-	// in-flight write as "removed" and wiped it via TreeRemove. Sibling bug to
-	// the fast-forward path identified in the confirmed F10 diagnosis.
-	//
-	// Empty-trie fallback: when there is no committed source head (first checkout
-	// in a fresh prefix), the source trie is, by definition, empty. Nothing can
-	// be "removed"; everything in target is "added". Mirrors performMerge's
-	// no-common-ancestor handling.
-	var sourceRoot hash.Hash
-	if hasSourceHead {
-		if sourceVer, ok := loadVersion(hctx, sourceHead); ok {
-			sourceRoot = sourceVer.Root
-		}
-	}
-	if sourceRoot.IsZero() {
-		emptyRoot, err := tree.BuildTrie(hctx.Store, nil)
-		if err != nil {
-			resp, _ := handler.NewErrorResponse(500, "internal_error", "failed to create empty trie root")
-			return resp, nil
-		}
-		sourceRoot = emptyRoot
-	}
-
-	added, removed, changed, _ := tree.TrieDiff(hctx.Store, sourceRoot, ver.Root)
-
+	// Apply the diff computed above (before head advanced).
 	var cr *store.CascadeResult
 	var resp *handler.Response
 	// Apply via marker-aware helper per PROPOSAL-DELETION-MARKERS Amendment 3.

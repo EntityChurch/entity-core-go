@@ -7,6 +7,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -37,6 +38,12 @@ func (h *Handler) handleStatus(ctx context.Context, req *handler.Request) (*hand
 		return resp, nil
 	}
 
+	// H-11 item 3: an apply left unfinished at this prefix completes before
+	// the prefix is served.
+	if resp := h.settlePrefix(hctx, params.Prefix); resp != nil {
+		return resp, nil
+	}
+
 	headVal, _ := hctx.LocationIndex.Get(headPath(ph))
 
 	// Read remotes.
@@ -64,7 +71,15 @@ func (h *Handler) handleStatus(ctx context.Context, req *handler.Request) (*hand
 			currentRoot, err := computeTrieRoot(hctx, params.Prefix, nil)
 			if err == nil && currentRoot != ver.Root {
 				// Count actual path differences by collecting bindings.
-				headBindings := trieToBindings(hctx.Store, ver.Root)
+				headBindings, werr := trieToBindings(hctx.Store, ver.Root)
+				if werr != nil {
+					// EXTENSION-TREE §3.8 R1: no pending count from a
+					// half-read head trie.
+					if iw, ok := tree.AsIncompleteWalk(werr); ok {
+						werr = iw.WithDeclarer(ver.Root, headVal)
+					}
+					return walkFailure("status", werr), nil
+				}
 				currentBindings := computeBindingsMap(hctx, params.Prefix)
 				pending = countDifferences(headBindings, currentBindings)
 			}

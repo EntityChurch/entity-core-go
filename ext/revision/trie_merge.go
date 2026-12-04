@@ -31,40 +31,59 @@ func trieMergeBindings(
 	configPrefix string, override mergeOverride,
 	baseRoot, localRoot, remoteRoot hash.Hash,
 	localVersion, remoteVersion hash.Hash,
-) (merged map[string]hash.Hash, deletions []string, conflicts []types.RevisionConflictData) {
+) (merged map[string]hash.Hash, deletions []string, conflicts []types.RevisionConflictData, err error) {
 	merged = make(map[string]hash.Hash)
+	defer func() {
+		if iw, ok := tree.AsIncompleteWalk(err); ok {
+			err = iw.WithDeclarer(localRoot, localVersion).WithDeclarer(remoteRoot, remoteVersion)
+		}
+	}()
 
 	// All three roots equal — entire tree unchanged.
 	if baseRoot == localRoot && baseRoot == remoteRoot {
-		merged = tree.CollectAllBindings(cs, baseRoot, "")
+		merged, err = tree.CollectAllBindings(cs, baseRoot, "")
 		return
 	}
 
-	nodeBase := loadOrEmpty(cs, baseRoot)
-	nodeLocal := loadOrEmpty(cs, localRoot)
-	nodeRemote := loadOrEmpty(cs, remoteRoot)
+	nodeBase, err := loadOrEmpty(cs, baseRoot)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	nodeLocal, err := loadOrEmpty(cs, localRoot)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	nodeRemote, err := loadOrEmpty(cs, remoteRoot)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 
-	mergeNodes(
+	if err := mergeNodes(
 		ctx, cs, hctx, configPrefix, override,
 		nodeBase, nodeLocal, nodeRemote,
+		baseRoot, localRoot, remoteRoot,
 		localVersion, remoteVersion,
 		merged, &deletions, &conflicts,
-	)
+	); err != nil {
+		return nil, nil, nil, err
+	}
 	return
 }
 
 // loadOrEmpty loads a HAMT node from cs, or returns the canonical empty
-// node when the hash is zero or missing. Mirrors tree.loadOrEmpty (kept
-// package-local because the tree variant is unexported).
-func loadOrEmpty(cs store.ContentStore, h hash.Hash) types.SnapshotNodeData {
+// node when the hash is zero (no such side). A non-zero root that does not
+// resolve is *tree.IncompleteWalkError (EXTENSION-TREE §3.8 R1): treating
+// it as empty made a three-way merge read every binding of that side as
+// absent.
+func loadOrEmpty(cs store.ContentStore, h hash.Hash) (types.SnapshotNodeData, error) {
 	if h.IsZero() {
-		return tree.EmptyNode()
+		return tree.EmptyNode(), nil
 	}
 	node, ok := tree.LoadTrieNode(cs, h)
 	if !ok {
-		return tree.EmptyNode()
+		return types.SnapshotNodeData{}, &tree.IncompleteWalkError{Missing: h}
 	}
-	return node
+	return node, nil
 }
 
 // mergeNodes recursively merges three HAMT nodes. The bit-position walk
@@ -77,11 +96,12 @@ func mergeNodes(
 	hctx *handler.HandlerContext,
 	configPrefix string, override mergeOverride,
 	base, local, remote types.SnapshotNodeData,
+	baseHash, localHash, remoteHash hash.Hash,
 	localVersion, remoteVersion hash.Hash,
 	merged map[string]hash.Hash,
 	deletions *[]string,
 	conflicts *[]types.RevisionConflictData,
-) {
+) error {
 	combined := tree.BitmapU32(base.Map) | tree.BitmapU32(local.Map) | tree.BitmapU32(remote.Map)
 	for combined != 0 {
 		p := trailingZeros32(combined)
@@ -96,8 +116,16 @@ func mergeNodes(
 		if eB != nil && eL != nil && eR != nil &&
 			eB.IsLink() && eL.IsLink() && eR.IsLink() &&
 			*eB.Link == *eL.Link && *eB.Link == *eR.Link {
-			for k, v := range tree.CollectAllBindings(cs, *eB.Link, "") {
-				merged[k] = v
+			child, err := loadDeclared(cs, *eB.Link, baseHash)
+			if err != nil {
+				return err
+			}
+			tuples, err := tree.CollectSubtreeTuples(cs, child, *eB.Link)
+			if err != nil {
+				return err
+			}
+			for _, t := range tuples {
+				merged[t.Key] = t.ValueHash
 			}
 			continue
 		}
@@ -105,13 +133,27 @@ func mergeNodes(
 		// Mixed shapes or differing links → flatten each side's subtree
 		// at this bitmap position into a per-key map; merge per key.
 		_, _, _ = hB, hL, hR
-		mergeEntries(
+		if err := mergeEntries(
 			ctx, cs, hctx, configPrefix, override,
 			eB, eL, eR,
+			baseHash, localHash, remoteHash,
 			localVersion, remoteVersion,
 			merged, deletions, conflicts,
-		)
+		); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+// loadDeclared loads the sub-node link declared by the node declaredBy; one
+// that does not resolve is *tree.IncompleteWalkError (§3.8 R1/R3).
+func loadDeclared(cs store.ContentStore, link, declaredBy hash.Hash) (types.SnapshotNodeData, error) {
+	node, ok := tree.LoadTrieNode(cs, link)
+	if !ok {
+		return types.SnapshotNodeData{}, &tree.IncompleteWalkError{Missing: link, DeclaredBy: declaredBy}
+	}
+	return node, nil
 }
 
 // entryAt returns (entry pointer, hash) for position p in node, or (nil,
@@ -141,14 +183,24 @@ func mergeEntries(
 	hctx *handler.HandlerContext,
 	configPrefix string, override mergeOverride,
 	eB, eL, eR *types.NodeEntry,
+	baseHash, localHash, remoteHash hash.Hash,
 	localVersion, remoteVersion hash.Hash,
 	merged map[string]hash.Hash,
 	deletions *[]string,
 	conflicts *[]types.RevisionConflictData,
-) {
-	tuplesB := flattenEntry(cs, eB)
-	tuplesL := flattenEntry(cs, eL)
-	tuplesR := flattenEntry(cs, eR)
+) error {
+	tuplesB, err := flattenEntry(cs, eB, baseHash)
+	if err != nil {
+		return err
+	}
+	tuplesL, err := flattenEntry(cs, eL, localHash)
+	if err != nil {
+		return err
+	}
+	tuplesR, err := flattenEntry(cs, eR, remoteHash)
+	if err != nil {
+		return err
+	}
 
 	allKeys := make(map[string]struct{})
 	for k := range tuplesB {
@@ -180,29 +232,37 @@ func mergeEntries(
 			merged, deletions, conflicts,
 		)
 	}
+	return nil
 }
 
 // flattenEntry returns every (relative_key → value_hash) tuple reachable
-// from entry, keyed by relative_key. Nil entry → empty map.
-func flattenEntry(cs store.ContentStore, entry *types.NodeEntry) map[string]hash.Hash {
+// from entry (held by the node declaredBy), keyed by relative_key. Nil
+// entry → empty map. A sub-node that does not resolve is an error (§3.8
+// R1): it used to flatten to nothing, which the per-key merge then read as
+// that side having no bindings there.
+func flattenEntry(cs store.ContentStore, entry *types.NodeEntry, declaredBy hash.Hash) (map[string]hash.Hash, error) {
 	out := make(map[string]hash.Hash)
 	if entry == nil {
-		return out
+		return out, nil
 	}
 	if entry.IsBucket() {
 		for _, t := range entry.Bucket {
 			out[t.Key] = t.ValueHash
 		}
-		return out
+		return out, nil
 	}
-	child, ok := tree.LoadTrieNode(cs, *entry.Link)
-	if !ok {
-		return out
+	child, err := loadDeclared(cs, *entry.Link, declaredBy)
+	if err != nil {
+		return nil, err
 	}
-	for _, t := range tree.CollectSubtreeTuples(cs, child) {
+	tuples, err := tree.CollectSubtreeTuples(cs, child, *entry.Link)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range tuples {
 		out[t.Key] = t.ValueHash
 	}
-	return out
+	return out, nil
 }
 
 // ptrIfPresent returns a pointer to m[k] if present, else nil.

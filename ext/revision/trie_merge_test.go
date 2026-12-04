@@ -25,7 +25,7 @@ func TestTrieMerge_AllIdentical(t *testing.T) {
 	hctx := newTestContext()
 	hctx.Store = cs
 
-	merged, deletions, conflicts := trieMergeBindings(
+	merged, deletions, conflicts := mustTrieMerge(
 		context.Background(),
 		cs, hctx, "data/", mergeOverride{},
 		root, root, root,
@@ -63,7 +63,7 @@ func TestTrieMerge_OneAddedOnOneSide(t *testing.T) {
 	hctx := newTestContext()
 	hctx.Store = cs
 
-	merged, deletions, conflicts := trieMergeBindings(
+	merged, deletions, conflicts := mustTrieMerge(
 		context.Background(),
 		cs, hctx, "data/", mergeOverride{},
 		baseRoot, localRoot, remoteRoot,
@@ -108,7 +108,7 @@ func TestTrieMerge_BothAddSamePath_DifferentValue(t *testing.T) {
 	hctx := newTestContext()
 	hctx.Store = cs
 
-	_, _, conflicts := trieMergeBindings(
+	_, _, conflicts := mustTrieMerge(
 		context.Background(),
 		cs, hctx, "data/", mergeOverride{},
 		baseRoot, localRoot, remoteRoot,
@@ -168,7 +168,7 @@ func TestTrieMerge_DeleteVsEdit(t *testing.T) {
 	hctx := newTestContext()
 	hctx.Store = cs
 
-	merged, _, conflicts := trieMergeBindings(
+	merged, _, conflicts := mustTrieMerge(
 		context.Background(),
 		cs, hctx, "data/", mergeOverride{},
 		baseRoot, localRoot, remoteRoot,
@@ -221,7 +221,7 @@ func TestTrieMerge_DeleteVsEditExplicitDeletionWins(t *testing.T) {
 	}
 	storeEntity(t, hctx, "system/revision/config/merge/path/wildcard", "system/revision/merge-config", cfg)
 
-	merged, _, conflicts := trieMergeBindings(
+	merged, _, conflicts := mustTrieMerge(
 		context.Background(),
 		cs, hctx, "data/", mergeOverride{},
 		baseRoot, localRoot, remoteRoot,
@@ -261,7 +261,7 @@ func TestTrieMerge_SubtreeSkip(t *testing.T) {
 	hctx := newTestContext()
 	hctx.Store = cs
 
-	merged, deletions, conflicts := trieMergeBindings(
+	merged, deletions, conflicts := mustTrieMerge(
 		context.Background(),
 		cs, hctx, "data/", mergeOverride{},
 		baseRoot, localRoot, remoteRoot,
@@ -319,7 +319,7 @@ func TestTrieMerge_BothDeleteSamePath(t *testing.T) {
 	hctx := newTestContext()
 	hctx.Store = cs
 
-	merged, deletions, conflicts := trieMergeBindings(
+	merged, deletions, conflicts := mustTrieMerge(
 		context.Background(),
 		cs, hctx, "data/", mergeOverride{},
 		baseRoot, localRoot, remoteRoot,
@@ -372,7 +372,7 @@ func TestTrieMerge_NonConflictingEditsOnBothSides(t *testing.T) {
 	hctx := newTestContext()
 	hctx.Store = cs
 
-	merged, deletions, conflicts := trieMergeBindings(
+	merged, deletions, conflicts := mustTrieMerge(
 		context.Background(),
 		cs, hctx, "data/", mergeOverride{},
 		baseRoot, localRoot, remoteRoot,
@@ -413,7 +413,7 @@ func TestTrieMerge_EmptyBase(t *testing.T) {
 	hctx := newTestContext()
 	hctx.Store = cs
 
-	merged, deletions, conflicts := trieMergeBindings(
+	merged, deletions, conflicts := mustTrieMerge(
 		context.Background(),
 		cs, hctx, "data/", mergeOverride{},
 		baseRoot, localRoot, remoteRoot,
@@ -458,7 +458,7 @@ func TestTrieMerge_CompressionMismatch(t *testing.T) {
 	hctx := newTestContext()
 	hctx.Store = cs
 
-	merged, deletions, conflicts := trieMergeBindings(
+	merged, deletions, conflicts := mustTrieMerge(
 		context.Background(),
 		cs, hctx, "data/", mergeOverride{},
 		baseRoot, localRoot, remoteRoot,
@@ -503,7 +503,7 @@ func TestTrieMerge_BothAddSamePath_SameValue(t *testing.T) {
 	hctx := newTestContext()
 	hctx.Store = cs
 
-	merged, _, conflicts := trieMergeBindings(
+	merged, _, conflicts := mustTrieMerge(
 		context.Background(),
 		cs, hctx, "data/", mergeOverride{},
 		baseRoot, localRoot, remoteRoot,
@@ -541,7 +541,7 @@ func TestTrieMerge_DeepSubtreeChange(t *testing.T) {
 	hctx := newTestContext()
 	hctx.Store = cs
 
-	merged, deletions, conflicts := trieMergeBindings(
+	merged, deletions, conflicts := mustTrieMerge(
 		context.Background(),
 		cs, hctx, "data/", mergeOverride{},
 		baseRoot, localRoot, remoteRoot,
@@ -602,7 +602,7 @@ func TestTrieMerge_DeleteSubtreeVsAddToSubtree(t *testing.T) {
 	hctx := newTestContext()
 	hctx.Store = cs
 
-	merged, deletions, conflicts := trieMergeBindings(
+	merged, deletions, conflicts := mustTrieMerge(
 		context.Background(),
 		cs, hctx, "data/", mergeOverride{},
 		baseRoot, localRoot, remoteRoot,
@@ -702,7 +702,7 @@ func TestTrieMerge_MatchesFlatMerge(t *testing.T) {
 		hctx.Store = cs
 
 		// Recursive merge.
-		rMerged, rDeletions, rConflicts := trieMergeBindings(
+		rMerged, rDeletions, rConflicts := mustTrieMerge(
 			context.Background(),
 			cs, hctx, "data/", mergeOverride{},
 			baseRoot, localRoot, remoteRoot,
@@ -710,9 +710,9 @@ func TestTrieMerge_MatchesFlatMerge(t *testing.T) {
 		)
 
 		// Flat merge.
-		flatBase := trieToBindings(cs, baseRoot)
-		flatLocal := trieToBindings(cs, localRoot)
-		flatRemote := trieToBindings(cs, remoteRoot)
+		flatBase := mustCollectBindings(cs, baseRoot, "")
+		flatLocal := mustCollectBindings(cs, localRoot, "")
+		flatRemote := mustCollectBindings(cs, remoteRoot, "")
 		fMerged, fDeletions, fConflicts := mergeSnapshots(
 			context.Background(),
 			hctx, "data/", mergeOverride{},

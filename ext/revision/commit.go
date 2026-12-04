@@ -41,6 +41,12 @@ func (h *Handler) handleCommit(ctx context.Context, req *handler.Request) (*hand
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	// H-11 item 3: an apply left unfinished at this prefix completes first,
+	// so this operation neither records nor moves from a half-applied tree.
+	if resp := h.completePendingApply(hctx, params.Prefix); resp != nil {
+		return resp, nil
+	}
+
 	// Load config for exclude filters.
 	cfg, hasCfg := loadConfig(hctx, ph)
 	var cfgPtr *types.RevisionConfigData
@@ -72,6 +78,9 @@ func (h *Handler) handleCommit(ctx context.Context, req *handler.Request) (*hand
 		if haveVer {
 			augmented, err := emitDeletionMarkers(hctx.Store, currentVer.Root, trieRoot, hctx.LocationIndex, params.Prefix, cfg)
 			if err != nil {
+				if iw, ok := tree.AsIncompleteWalk(err); ok {
+					return walkFailure("commit", iw.WithDeclarer(currentVer.Root, currentHead)), nil
+				}
 				resp, _ := handler.NewErrorResponse(500, "internal_error", "failed to emit deletion markers")
 				return resp, nil
 			}

@@ -561,6 +561,7 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		v2Hash := r.Load("v2_hash").(hash.Hash)
 
 		resp, err := client.RevisionExecute(ctx, "find-ancestor", types.RevisionAncestorParamsData{
+			Prefix:   prefix,
 			VersionA: v1Hash,
 			VersionB: v2Hash,
 		})
@@ -590,6 +591,7 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		v1Hash := r.Load("v1_hash").(hash.Hash)
 
 		resp, err := client.RevisionExecute(ctx, "find-ancestor", types.RevisionAncestorParamsData{
+			Prefix:   prefix,
 			VersionA: v1Hash,
 			VersionB: v1Hash,
 		})
@@ -1212,10 +1214,16 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 			Path:     conflictPath,
 			Resolved: &resolvedHash,
 		})
-		if err == nil && resp.Status == 404 {
-			return PassCheck("re-resolving resolved conflict returns 404")
+		if err != nil {
+			return FailCheck("re-resolve request failed: " + err.Error())
 		}
-		return WarnCheck(fmt.Sprintf("expected 404 on re-resolve, got %d", resp.Status))
+		// EXTENSION-REVISION §4.4.5 resolve names the pair: a path with no
+		// conflict entry answers error(404, "no_conflict").
+		code := revisionErrorCode(resp)
+		if resp.Status == 404 && code == "no_conflict" {
+			return PassCheck("re-resolving resolved conflict returns 404 no_conflict")
+		}
+		return FailCheck(fmt.Sprintf("re-resolve: got %d %q, want 404 no_conflict (EXTENSION-REVISION §4.4.5 resolve)", resp.Status, code))
 	})
 
 	// --- Step 15: Cherry-pick ---
@@ -1543,7 +1551,7 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		client.RevisionExecute(ctx, "commit", types.RevisionCommitParamsData{Prefix: resolvePrefix})
 
 		// Place a conflict entity at the v3.0 hash-addressed conflict path.
-		conflictData := types.RevisionConflictData{Path: "file1", Strategy: "manual"}
+		conflictData := types.RevisionConflictData{Path: "file1", Strategy: "manual", CallerSide: types.ConflictSideLocal}
 		conflictEntity, _ := conflictData.ToEntity()
 		client.TreePut(ctx, "system/revision/"+resolvePH+"/conflicts/file1", conflictEntity)
 
@@ -1597,7 +1605,7 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		mergePrefix := r.Load("merge_prefix").(string)
 
 		// Create a fresh conflict to test against (since the prior one was already resolved).
-		conflictData := types.RevisionConflictData{Path: "bad-hash-test", Strategy: "manual"}
+		conflictData := types.RevisionConflictData{Path: "bad-hash-test", Strategy: "manual", CallerSide: types.ConflictSideLocal}
 		conflictEntity, _ := conflictData.ToEntity()
 		mergePH := revision.PrefixHash("/" + remotePID + "/" + mergePrefix)
 		client.TreePut(ctx, "system/revision/"+mergePH+"/conflicts/bad-hash-test", conflictEntity)
@@ -2654,4 +2662,22 @@ func checkoutKeeping(ctx context.Context, client *PeerClient, p types.RevisionCh
 		}
 	}
 	return client.RevisionExecute(ctx, "checkout", p)
+}
+
+// revisionErrorCode decodes the error code carried in a system/revision error
+// response's result entity. It returns "" when the result is absent or does
+// not decode, which no check accepts as a named code.
+func revisionErrorCode(resp types.ExecuteResponseData) string {
+	if len(resp.Result) == 0 {
+		return ""
+	}
+	var errEnt entity.Entity
+	if ecf.Decode(resp.Result, &errEnt) != nil {
+		return ""
+	}
+	var errData types.ErrorData
+	if ecf.Decode(errEnt.Data, &errData) != nil {
+		return ""
+	}
+	return errData.Code
 }

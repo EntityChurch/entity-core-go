@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 
 	"github.com/fxamacker/cbor/v2"
@@ -134,10 +136,24 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 		}
 	}
 
+	// A-67 DRAFT 3 Amendment 1 §13.1 (SUBSCRIPTION §2.3, §4.2): what each
+	// notification may carry is decided here, over the pattern, as
+	// include_payload's read is. include_payload passed the get check above,
+	// so it is always `hashes`.
+	disclosure := decideDisclosure(hctx.CallerCapability, hctx.Store, hctx.ServeBound, hctx.LocalPeerID, target)
+	// The verdict is stored with the capability it was reached under (A-67
+	// DRAFT 3 Amendment 1 §13.1), and a loading engine arms nothing without
+	// both. A verified request always carries one; a context without it is
+	// not a request this handler can answer.
+	callerCap := hctx.CallerCapability
+	if callerCap.ContentHash.IsZero() {
+		return handler.NewErrorResponse(500, "internal_error", "subscribe: no caller capability in the request context")
+	}
+
 	// Check for renewal: same subscriber + pattern + deliver_uri.
 	existingID := e.FindRenewal(hctx.AuthorHash, pattern, subReq.DeliverTo.URI)
 	if existingID != "" {
-		return e.handleRenewal(hctx, existingID, subReq, deliverTokenEntity, events, limits)
+		return e.handleRenewal(hctx, existingID, subReq, deliverTokenEntity, callerCap, events, limits, disclosure)
 	}
 
 	// Check subscriber capacity for this prefix (S2).
@@ -166,16 +182,18 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 	// Create subscription entity.
 	now := uint64(time.Now().UnixMilli())
 	subData := types.SubscriptionData{
-		SubscriptionID:     subscriptionID,
-		Pattern:            pattern,
-		Events:             events,
-		DeliverURI:         subReq.DeliverTo.URI,
-		DeliverOperation:   subReq.DeliverTo.Operation,
-		SubscriberIdentity: hctx.AuthorHash,
-		DeliverToken:       deliverTokenEntity.ContentHash,
-		CreatedAt:          now,
-		Limits:             limits,
-		IncludePayload:     subReq.IncludePayload,
+		SubscriptionID:       subscriptionID,
+		Pattern:              pattern,
+		Events:               events,
+		DeliverURI:           subReq.DeliverTo.URI,
+		DeliverOperation:     subReq.DeliverTo.Operation,
+		SubscriberIdentity:   hctx.AuthorHash,
+		DeliverToken:         deliverTokenEntity.ContentHash,
+		CreatedAt:            now,
+		Limits:               limits,
+		IncludePayload:       subReq.IncludePayload,
+		Disclosure:           disclosure,
+		SubscriberCapability: callerCap.ContentHash,
 	}
 	subEntity, err := subData.ToEntity()
 	if err != nil {
@@ -187,15 +205,21 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 	// nothing then (companion DRAFT 4 item 20), and the binding is what makes
 	// the subscription deliverable (companion DRAFT 9 item 6). Every link, the
 	// identities they name, and each link's granter signatures, through keep,
-	// under this subscription's generation; a bind that fails ends it.
+	// under this subscription's generation; a bind that fails ends it. The
+	// subscriber's capability is kept the same way (A-67 DRAFT 3 Amendment 1
+	// §13.1: "whose entity subscribe stores"): delivery checks, every time,
+	// that it is still live.
 	subPath := "system/subscription/" + subscriptionID
-	retention, err := hctx.BeginBoundRetention(subPath, handler.DeliveryAuthority(deliverTokenEntity.ContentHash))
+	retention, err := hctx.BeginBoundRetention(subPath, handler.DeliveryAuthority(deliverTokenEntity.ContentHash, callerCap.ContentHash))
 	if err != nil {
 		return handler.NewErrorResponse(500, "storage_error", err.Error())
 	}
 	defer retention.Abandon()
 	if err := hctx.KeepCapability(deliverTokenEntity, retention.Effect()); err != nil {
 		return handler.NewErrorResponse(500, "storage_error", "keep deliver_token chain: "+err.Error())
+	}
+	if err := hctx.KeepCapability(callerCap, retention.Effect()); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "keep subscriber capability chain: "+err.Error())
 	}
 
 	// Store subscription entity in tree.
@@ -229,7 +253,7 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 }
 
 // handleRenewal updates an existing subscription's callback token.
-func (e *Engine) handleRenewal(hctx *handler.HandlerContext, existingID string, subReq types.SubscriptionRequestData, deliverTokenEntity entity.Entity, events []string, limits *types.SubscriptionLimitsData) (*handler.Response, error) {
+func (e *Engine) handleRenewal(hctx *handler.HandlerContext, existingID string, subReq types.SubscriptionRequestData, deliverTokenEntity, callerCap entity.Entity, events []string, limits *types.SubscriptionLimitsData, disclosure string) (*handler.Response, error) {
 	// Load existing subscription.
 	subPath := "system/subscription/" + existingID
 	subHash, ok := hctx.LocationIndex.Get(subPath)
@@ -258,20 +282,28 @@ func (e *Engine) handleRenewal(hctx *handler.HandlerContext, existingID string, 
 	// HandleSubscribe (before reaching this path), so we persist the new
 	// value unconditionally.
 	subData.IncludePayload = subReq.IncludePayload
+	// The verdict is the renewing request's: its capability may reveal more
+	// or less than the one the subscription was made under.
+	subData.Disclosure = disclosure
+	subData.SubscriberCapability = callerCap.ContentHash
 
 	// Keep the new delivery token's chain before the renewal is bound, under
 	// the generation that names it. Once the renewal commits, the token it
 	// replaced is no longer bound and its generation ends (companion DRAFT 9
 	// item 6: a renewal that replaces a token ends its retention), while a
 	// link both chains hold stays held. If the renewal fails, the bound
-	// subscription keeps the chain it had.
-	retention, err := hctx.BeginBoundRetention(subPath, handler.DeliveryAuthority(deliverTokenEntity.ContentHash))
+	// subscription keeps the chain it had. The renewing request's capability
+	// is kept beside it, as at subscribe.
+	retention, err := hctx.BeginBoundRetention(subPath, handler.DeliveryAuthority(deliverTokenEntity.ContentHash, callerCap.ContentHash))
 	if err != nil {
 		return handler.NewErrorResponse(500, "storage_error", err.Error())
 	}
 	defer retention.Abandon()
 	if err := hctx.KeepCapability(deliverTokenEntity, retention.Effect()); err != nil {
 		return handler.NewErrorResponse(500, "storage_error", "keep deliver_token chain: "+err.Error())
+	}
+	if err := hctx.KeepCapability(callerCap, retention.Effect()); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "keep subscriber capability chain: "+err.Error())
 	}
 
 	// Re-store updated subscription.
@@ -366,6 +398,44 @@ func (e *Engine) HandleUnsubscribe(ctx context.Context, req *handler.Request) (*
 	resultRaw, _ := ecf.Encode(map[string]interface{}{"removed": true})
 	resultEntity, _ := entity.NewEntity("system/subscription/cancel-result", cbor.RawMessage(resultRaw))
 	return &handler.Response{Status: 200, Result: resultEntity}, nil
+}
+
+// decideDisclosure is the subscribe-time verdict on what the subscription's
+// notifications may carry (A-67 DRAFT 3 Amendment 1 §13.1): `hashes` when the
+// caller's capability covers tree:get over the pattern, `paths` when it covers
+// tree:list and not tree:get, and `event` otherwise. Each read is checked as
+// include_payload's is (§2.3: check_caller_path with the serve bound as the
+// ceiling, over the pattern as a subject, core §6.3), so a capability that
+// covers only part of the pattern takes the narrower answer. A capability that
+// cannot be read, or a granter that does not resolve, is `event`: the verdict
+// fails closed.
+//
+// It has two call sites, and they must stay one function: subscribe, over the
+// live caller's capability, the request's store and the executing handler's
+// serve bound; and Engine.Load, which re-decides it from the stored capability
+// so a stored verdict is never authority on its own (Load's comment, SA-PY-136).
+func decideDisclosure(callerCap entity.Entity, cs store.ContentStore, serveBound []types.GrantEntry, localPeerID crypto.PeerID, target string) string {
+	if callerCap.ContentHash.IsZero() {
+		return types.SubscriptionDisclosureEvent
+	}
+	capData, err := types.CapabilityTokenDataFromEntity(callerCap)
+	if err != nil {
+		return types.SubscriptionDisclosureEvent
+	}
+	granter, err := capability.ResolveGranterPeerID(capData.Granter, cs, localPeerID)
+	if err != nil {
+		return types.SubscriptionDisclosureEvent
+	}
+	may := func(op string) bool {
+		return capability.CheckCallerPathBounded(op, target, capData, serveBound, "system/tree", localPeerID, granter)
+	}
+	switch {
+	case may("get"):
+		return types.SubscriptionDisclosureHashes
+	case may("list"):
+		return types.SubscriptionDisclosurePaths
+	}
+	return types.SubscriptionDisclosureEvent
 }
 
 // validateDeliveryTokenScope checks whether the capability token grants access

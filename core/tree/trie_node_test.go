@@ -317,7 +317,7 @@ func validateAll(t *testing.T, cs store.ContentStore, h hash.Hash, isRoot bool) 
 		t.Fatalf("node %s invalid: %v", h, err)
 	}
 	if !isRoot {
-		if bs := BranchSize(cs, node); bs < BucketSize+1 {
+		if bs, err := BranchSize(cs, node, h); err != nil || bs < BucketSize+1 {
 			t.Fatalf("non-root %s has branchSize %d < %d", h, bs, BucketSize+1)
 		}
 	}

@@ -85,6 +85,12 @@ func RevisionEntryDataFromEntity(e entity.Entity) (RevisionEntryData, error) {
 }
 
 // RevisionConflictData is the data payload for system/revision/conflict.
+//
+// Local is the side bound at the path; it is the merging peer's own side only
+// when CallerSide is "local" (EXTENSION-REVISION 3.17 H-9, PROPOSAL-A-KEPT-
+// VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX
+// §3e.1 [MUST]). Under the default `deterministic` merge order the sides are
+// ordered by version hash, so either side may be the caller's.
 type RevisionConflictData struct {
 	Path          string    `cbor:"path"`
 	Base          hash.Hash `cbor:"base,omitzero"`
@@ -94,7 +100,16 @@ type RevisionConflictData struct {
 	VersionLocal  hash.Hash `cbor:"version_local"`
 	VersionRemote hash.Hash `cbor:"version_remote"`
 	Supersedes    hash.Hash `cbor:"supersedes,omitzero"`
+	// CallerSide is which ordered side (ConflictSideLocal or
+	// ConflictSideRemote) is the head of the peer that ran the merge.
+	CallerSide string `cbor:"caller_side"`
 }
+
+// The two values of RevisionConflictData.CallerSide.
+const (
+	ConflictSideLocal  = "local"
+	ConflictSideRemote = "remote"
+)
 
 func (d RevisionConflictData) ToEntity() (entity.Entity, error) {
 	raw, err := ecf.Encode(d)
@@ -467,10 +482,10 @@ func RevisionResolveParamsDataFromEntity(e entity.Entity) (RevisionResolveParams
 
 // RevisionFetchParamsData is the data payload for system/revision/fetch-params.
 //
-// Per EXTENSION-REVISION §4.1, `pull` reuses this input type (spec line
-// 558). The `Remote` field is consumed by `pull` (§4.4.8) to identify
-// the peer to fetch from; `fetch` itself ignores it (the remote is
-// implicit in the EXECUTE target URI for plain fetch).
+// `Remote` selects fetch's FOLLOWER half: set, the handler fetches from that
+// peer, receives the whole trie and writes system/revision/{H}/remotes/{Remote}
+// (A-67 DRAFT 3 Amendment 1 §13.1, the `fetch` row). Absent, fetch is the
+// responder and the remote is implicit in the EXECUTE target URI.
 type RevisionFetchParamsData struct {
 	Prefix       string    `cbor:"prefix"`
 	RemotePrefix string    `cbor:"remote_prefix,omitempty"`
@@ -543,7 +558,12 @@ func RevisionFetchEntitiesParamsDataFromEntity(e entity.Entity) (RevisionFetchEn
 }
 
 // RevisionAncestorParamsData is the data payload for system/revision/ancestor-params.
+//
+// Prefix is required (A-67 DRAFT 3 §12.2 G-20a-3, kept by §13.1): it names
+// the history the two versions are admitted in. omitempty only so a caller
+// that leaves it out is answered 400 rather than sending an empty string.
 type RevisionAncestorParamsData struct {
+	Prefix   string    `cbor:"prefix,omitempty"`
 	VersionA hash.Hash `cbor:"version_a"`
 	VersionB hash.Hash `cbor:"version_b"`
 }

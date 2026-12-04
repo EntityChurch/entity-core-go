@@ -31,6 +31,10 @@ type AutoVersioner struct {
 	grantHash   hash.Hash
 	configs     map[string]types.RevisionConfigData
 	prefixMu    map[string]*sync.Mutex
+	// transcribing is the set of prefixes a revision transcription holds
+	// (BeginTranscription): that operation's own writes to its own prefix are
+	// recorded by its own version, and auto-version skips them (H-11 item 1).
+	transcribing map[string]bool
 }
 
 // NewAutoVersioner creates a versioner. Call SetLocationIndex,
@@ -42,6 +46,8 @@ func NewAutoVersioner(cs store.ContentStore, tracker *tree.RootTracker, debugLog
 		debugLog: debugLog,
 		configs:  make(map[string]types.RevisionConfigData),
 		prefixMu: make(map[string]*sync.Mutex),
+
+		transcribing: make(map[string]bool),
 	}
 }
 
@@ -73,6 +79,9 @@ func (a *AutoVersioner) Load() {
 		}
 	}
 	a.mu.Unlock()
+	// H-11 item 3: an apply a stop left unfinished is completed before the
+	// peer serves the prefix. Load runs at startup, before the peer listens.
+	a.recoverApplies()
 }
 
 // OnTreeChange is the sync-hook entry point, invoked inline on each write.
@@ -93,34 +102,28 @@ func (a *AutoVersioner) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerR
 		return nil
 	}
 
-	// Version-transcription guard: skip auto-version intermediates for writes
-	// carried under a "merge" or "checkout" mutation context. Those operations
-	// each write their own version entity (`V_merge` / `V_checkout`) that
-	// captures the post-operation tree state. Auto-version intermediates fired
-	// during their binding-application loops would be:
-	//
-	//   1. Redundant — the operation's own version entity already records the
-	//      final state. Intermediates are partial snapshots no consumer needs.
-	//   2. Cross-peer divergent — Go's map iteration order is non-deterministic
-	//      (mergedBindings is a map[string]hash.Hash). Different peers applying
-	//      the same logical bindings emit different intermediate version chains
-	//      from identical inputs, so heads never converge and the merge loop
-	//      never reaches the "in_sync" / "ahead" fixed point.
-	//
-	// See the workbench F10 part-2 diagnosis. The version-transcription invariant in
-	// PROPOSAL-PRODUCTION-READINESS-AMENDMENTS A.3 motivates this — a
-	// transcription op produces exactly one version capturing the final state.
-	if evt.Context != nil {
-		switch evt.Context.Operation {
-		case "merge", "checkout":
-			return nil
-		}
-	}
+	// Version-transcription carve-out (EXTENSION-REVISION 3.17 H-11 item 1,
+	// §6.1: "…except a write made by a transcription of this prefix, which
+	// the transcription's own version records"). A revision transcription
+	// (merge, checkout, cherry-pick, revert, a completed apply) writes its
+	// own version, and an auto-version emit per binding would mint the
+	// intermediates H-11 removes: each binds the paths not yet applied to the
+	// deletion marker, and sync carries those as deletions. The skip is for
+	// the transcription's OWN prefix only — the one it holds under
+	// BeginTranscription. A covering parent config still captures the write
+	// (§6.1 Nested-prefix coordination), and another writer's write to the
+	// held prefix is serialized behind the transcription and captured by the
+	// next emit.
+	transcription := evt.Context != nil && evt.Context.HandlerPattern == handlerPattern &&
+		transcriptionOps[evt.Context.Operation]
 
 	a.mu.RLock()
 	matches := make([]types.RevisionConfigData, 0, 1)
 	for _, cfg := range a.configs {
 		if cfg.AutoVersion == nil || !*cfg.AutoVersion {
+			continue
+		}
+		if transcription && a.transcribing[cfg.Prefix] {
 			continue
 		}
 		prefix := cfg.Prefix
@@ -180,6 +183,16 @@ func (a *AutoVersioner) fire(cfg types.RevisionConfigData, parentDepth uint64) {
 	}
 
 	headP := headPath(ph)
+
+	// H-11: an apply that did not finish (a failed binding in a running peer
+	// leaves its record) is completed before any version is emitted here.
+	// Emitting first would capture the half-applied tree as a version — the
+	// intermediate one act may not produce — and move head off the version the
+	// apply started from, so the completion could no longer replay its diff.
+	if err := a.completeApplyHeld(li, prefix, ph); err != nil {
+		a.debugf("fire %s: complete the unfinished apply: %v (no emit)", prefix, err)
+		return
+	}
 
 	// CAS-retry loop for the head write.
 	//
@@ -270,6 +283,11 @@ func (a *AutoVersioner) fire(cfg types.RevisionConfigData, parentDepth uint64) {
 		// O(1) fast path is preserved inside filteredRoot: with no exclude and no
 		// exclude_types the filtered trie IS the tracked root, adopted directly.
 		filteredLive, ferr := a.filteredRoot(liveRoot, cfg)
+		if _, incomplete := tree.AsIncompleteWalk(ferr); incomplete {
+			// EXTENSION-TREE §3.8 R1: no version from a half-read trie.
+			a.debugf("fire %s: filter tracked root: %v (no emit)", prefix, ferr)
+			return
+		}
 		if ferr != nil {
 			a.debugf("fire %s: filter tracked root: %v (falling back to liveRoot)", prefix, ferr)
 			filteredLive = liveRoot
@@ -279,6 +297,13 @@ func (a *AutoVersioner) fire(cfg types.RevisionConfigData, parentDepth uint64) {
 			parentVer, parentOK := loadVersionFromStore(a.cs, currentHead)
 			if parentOK {
 				augmented, err := emitDeletionMarkers(a.cs, parentVer.Root, filteredLive, li, prefix, cfg)
+				if _, incomplete := tree.AsIncompleteWalk(err); incomplete {
+					// §3.8 R1: a parent trie that does not resolve leaves the
+					// markers unknowable; emitting without them would record
+					// deletions as absences. No emit.
+					a.debugf("fire %s: emit markers: %v (no emit)", prefix, err)
+					return
+				}
 				if err != nil {
 					a.debugf("fire %s: emit markers: %v (falling back to filteredLive)", prefix, err)
 				} else {
@@ -395,7 +420,10 @@ func (a *AutoVersioner) filteredRoot(liveRoot hash.Hash, cfg types.RevisionConfi
 	if len(cfg.Exclude) == 0 && len(cfg.ExcludeTypes) == 0 {
 		return liveRoot, nil // O(1) — tracked root is already the filtered trie
 	}
-	bindings := trieToBindings(a.cs, liveRoot) // relPath → hash
+	bindings, err := trieToBindings(a.cs, liveRoot) // relPath → hash
+	if err != nil {
+		return hash.Hash{}, err
+	}
 	filtered := make([]tree.Binding, 0, len(bindings))
 	for relPath, h := range bindings {
 		if matchesAnyPattern(relPath, cfg.Exclude) {
@@ -446,6 +474,102 @@ func (a *AutoVersioner) LockPrefix(prefix string) func() {
 	mu := a.lockFor(prefix)
 	mu.Lock()
 	return mu.Unlock
+}
+
+// BeginTranscription is LockPrefix for a revision transcription of prefix:
+// it also marks the prefix as transcribed until the returned func runs, so
+// OnTreeChange skips that operation's own writes to it (H-11 item 1).
+func (a *AutoVersioner) BeginTranscription(prefix string) func() {
+	mu := a.lockFor(prefix)
+	mu.Lock()
+	a.mu.Lock()
+	a.transcribing[prefix] = true
+	a.mu.Unlock()
+	return func() {
+		a.mu.Lock()
+		delete(a.transcribing, prefix)
+		a.mu.Unlock()
+		mu.Unlock()
+	}
+}
+
+// recoverApplies completes, before the peer serves, every apply a stop left
+// unfinished (H-11 item 3; completeApply). A record is found by the prefix of
+// a revision config: system/revision/{H}/applying names a version, not its
+// prefix, so a record under a prefix with no config is reported and left for
+// the first transcription of that prefix (Handler.completePendingApply).
+func (a *AutoVersioner) recoverApplies() {
+	a.mu.RLock()
+	li, pid := a.li, a.localPeerID
+	known := make(map[string]string, len(a.configs))
+	for p := range a.configs {
+		known[PrefixHash(p)] = p
+	}
+	a.mu.RUnlock()
+	if li == nil {
+		return
+	}
+	for _, e := range li.List(store.QualifyPath(pid, "system/revision/")) {
+		_, bare := store.SplitNamespace(e.Path)
+		rest := strings.TrimPrefix(bare, "system/revision/")
+		ph, tail, ok := strings.Cut(rest, "/")
+		if !ok || tail != "applying" {
+			continue
+		}
+		prefix, ok := known[ph]
+		if !ok {
+			a.debugf("recover: an unfinished apply at %s names no configured prefix; it completes at the prefix's next transcription", bare)
+			continue
+		}
+		mu := a.lockFor(prefix)
+		mu.Lock()
+		err := a.completeApplyHeld(li, prefix, ph)
+		mu.Unlock()
+		if err != nil {
+			a.debugf("recover %s: %v", prefix, err)
+		} else {
+			a.debugf("recover %s: completed the unfinished apply", prefix)
+		}
+	}
+}
+
+// completeApplyHeld completes the apply recorded for prefix, if any. The
+// caller holds the prefix's lock; the prefix is marked as transcribed for
+// the completion's own writes.
+func (a *AutoVersioner) completeApplyHeld(li store.LocationIndex, prefix, ph string) error {
+	if _, pending := li.Get(applyingPath(ph)); !pending {
+		return nil
+	}
+	a.mu.Lock()
+	ctx := &store.MutationContext{
+		AuthorHash:     a.identity,
+		CapabilityHash: a.grantHash,
+		HandlerPattern: handlerPattern,
+		Operation:      opRecoverApply,
+	}
+	a.transcribing[prefix] = true
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.transcribing, prefix)
+		a.mu.Unlock()
+	}()
+	w := applyWriter{
+		get: li.Get,
+		set: func(p string, h hash.Hash) error { return writeWithContext(li, p, h, ctx) },
+		remove: func(p string) error {
+			if cw, ok := li.(store.ContextualWriter); ok {
+				_, _, _, err := cw.RemoveWithContext(p, ctx)
+				return err
+			}
+			_, _, err := li.Remove(p)
+			return err
+		},
+		cs:  a.cs,
+		cas: li.CompareAndSwap,
+	}
+	_, err := completeApply(w, prefix, ph)
+	return err
 }
 
 // reloadConfigs rescans system/revision/config/** and rebuilds the cache.

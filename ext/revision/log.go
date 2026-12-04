@@ -51,6 +51,12 @@ func (h *Handler) handleLog(ctx context.Context, req *handler.Request) (*handler
 		return resp, nil
 	}
 
+	// H-11 item 3: an apply left unfinished at this prefix completes before
+	// the prefix is served.
+	if resp := h.settlePrefix(hctx, params.Prefix); resp != nil {
+		return resp, nil
+	}
+
 	limit := 50
 	if params.Limit != nil {
 		limit = int(*params.Limit)

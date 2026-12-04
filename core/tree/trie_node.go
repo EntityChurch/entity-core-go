@@ -195,49 +195,35 @@ func BucketFind(bucket []types.BucketTuple, key string) (hash.Hash, bool) {
 }
 
 // BranchSize returns the total count of reachable (key, value_hash) tuples
-// in the subtree rooted at node. Used by the CHAMP collapse check on
-// delete (canonical form: every non-root node MUST have branchSize ≥
-// BucketSize+1 = 4).
-func BranchSize(cs store.ContentStore, node types.SnapshotNodeData) int {
+// in the subtree rooted at node, whose hash is nodeHash (the declaring hash
+// of its links; for a freshly-modified unstored node, the hash of the node
+// it was derived from). Used by the CHAMP collapse check on delete
+// (canonical form: every non-root node MUST have branchSize ≥
+// BucketSize+1 = 4). A declared sub-node that does not resolve is
+// *IncompleteWalkError (EXTENSION-TREE §3.8 R1) — never counted as zero.
+func BranchSize(cs store.ContentStore, node types.SnapshotNodeData, nodeHash hash.Hash) (int, error) {
 	count := 0
-	for _, entry := range node.Data {
-		if entry.IsBucket() {
-			count += len(entry.Bucket)
-		} else {
-			child, ok := LoadTrieNode(cs, *entry.Link)
-			if !ok {
-				// Missing sub-node — defensive: skip silently (treat as 0).
-				continue
-			}
-			count += BranchSize(cs, child)
-		}
+	err := walkNode(cs, node, nodeHash, func(types.BucketTuple) { count++ })
+	if err != nil {
+		return 0, err
 	}
-	return count
+	return count, nil
 }
 
 // CollectSubtreeTuples returns every (key, value_hash) tuple reachable
-// from node. Used by CHAMP collapse to inline a sub-node's contents into
-// the parent's bucket position. Output is lex-sorted by key so the caller
-// can install it as a canonical bucket directly.
-func CollectSubtreeTuples(cs store.ContentStore, node types.SnapshotNodeData) []types.BucketTuple {
+// from node, whose hash is nodeHash (see BranchSize). Used by CHAMP
+// collapse to inline a sub-node's contents into the parent's bucket
+// position, and by diff to flatten a link against a bucket. Output is
+// lex-sorted by key so the caller can install it as a canonical bucket
+// directly. A declared sub-node that does not resolve is
+// *IncompleteWalkError (§3.8 R1).
+func CollectSubtreeTuples(cs store.ContentStore, node types.SnapshotNodeData, nodeHash hash.Hash) ([]types.BucketTuple, error) {
 	var out []types.BucketTuple
-	collectSubtreeTuples(cs, node, &out)
-	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
-	return out
-}
-
-func collectSubtreeTuples(cs store.ContentStore, node types.SnapshotNodeData, out *[]types.BucketTuple) {
-	for _, entry := range node.Data {
-		if entry.IsBucket() {
-			*out = append(*out, entry.Bucket...)
-		} else {
-			child, ok := LoadTrieNode(cs, *entry.Link)
-			if !ok {
-				continue
-			}
-			collectSubtreeTuples(cs, child, out)
-		}
+	if err := walkNode(cs, node, nodeHash, func(t types.BucketTuple) { out = append(out, t) }); err != nil {
+		return nil, err
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out, nil
 }
 
 // LinkEntry wraps a hash as a link NodeEntry.
@@ -251,8 +237,11 @@ func LinkEntry(h hash.Hash) types.NodeEntry {
 // the served set a publisher of `signed_pointer` MUST cover so a consumer's
 // hash-chain walk from a signed root does not 404 on an interior CHAMP node
 // (interior nodes are hash-linked, not path-bound, so NamespaceScope alone
-// fails them). Missing nodes are skipped — the walk is best-effort, callers
-// that need strict closure should ensure the trie is locally complete.
+// fails them). Missing nodes are skipped: this is the publisher's serving
+// scope over its own store, not an answer — a node it does not hold is not
+// served, and the consumer's walk then fails incomplete_walk (EXTENSION-TREE
+// §3.8 R1) on its side. Callers that need strict closure use
+// CollectAllBindings or CollectTrieEntitiesExcept.
 func CollectNodeClosure(cs store.ContentStore, rootHash hash.Hash) map[hash.Hash]struct{} {
 	out := make(map[hash.Hash]struct{})
 	collectNodeClosure(cs, rootHash, out)

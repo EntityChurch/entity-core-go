@@ -106,7 +106,7 @@ func TestReciprocalGrantOnRendezvousEstablishment(t *testing.T) {
 	}
 
 	// And the origination path must actually select it, over the durable slot.
-	selected, selectedSupporting, _ := inbound.selectOutboundCapability()
+	selected, selectedSupporting := inbound.selectOutboundCapability()
 	if selected.ContentHash != cap.ContentHash {
 		t.Fatalf("origination selected %s, not the reciprocal grant %s", selected.ContentHash, cap.ContentHash)
 	}

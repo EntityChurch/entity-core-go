@@ -57,7 +57,7 @@ func startOrderPeer(t *testing.T, extra ...peer.Option) *peer.Peer {
 	engine.Deliver = subscription.MakeDeliveryFunc(
 		p.Keypair(), p.Identity(), p.Store(), p.LocationIndex(), p.Dispatcher(),
 	)
-	engine.Load()
+	engine.Load(p.PeerID())
 	engine.StartDelivery(engineCtx)
 
 	listenCtx, cancelListen := context.WithCancel(context.Background())

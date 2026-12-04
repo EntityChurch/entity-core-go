@@ -1477,17 +1477,6 @@ func (c *Connection) sendReciprocalGrant(addr net.Addr, remotePeerID crypto.Peer
 		c.debugf("[%s] §6.5 reciprocal grant not sent (best-effort): %v", addr, err)
 		return
 	}
-	// Recorded AFTER the send succeeds, never at mint. A grant we minted but
-	// failed to put on the wire leaves the counterpart unauthorized (the
-	// best-effort contract above), and recording it here would make it
-	// resolvable — wieldable by a counterpart that never received it. Mint and
-	// delivery stay the same event.
-	//
-	// The grant frame's included set is already exactly the triple a chain
-	// walk needs: cap, granter signature, granter identity.
-	if capEnt, ok := reciprocalCapEntity(grantEnv); ok && c.peer != nil {
-		c.peer.authoredGrants.record(capEnt.ContentHash, grantEnv.Included)
-	}
 	c.debugf("[%s] §6.5 sent reciprocal reentry grant — %s may now originate to us", addr, remotePeerID)
 }
 
@@ -1630,36 +1619,13 @@ type Session struct {
 // cannot authorize anything we author — the far side compares
 // `grantee == author`. That is why an acceptor originating over a reused
 // inbound connection fails closed today, and exactly the hole slot 1 fills.
-// wieldByReference applies the send half of EXTENSION-SIGNALING §6.5 (b)
-// "Wielding" (arch 977667f): when the authority we are dispatching under is
-// the reciprocal grant, the counterpart authored the cap, its signature, and
-// the granter identity, so we cite them instead of handing them back.
 //
-// Only the CHAIN comes out. What stays is everything the counterpart could not
-// resolve on its own: our author identity entity (it must resolve `author`,
-// and `grantee == author` compares against it) and any caller-supplied extras.
-// The EXECUTE root still names the cap in its `capability` field, which is the
-// reference — no new params, and no new frame.
-//
-// CreateAuthenticatedExecute inlines the cap unconditionally, so stripping the
-// supporting set alone would emit a PARTIAL reference frame (cap present, its
-// chain absent) that dies at the far side's §5.5 walk on `no signature found`
-// rather than resolving. Both impls hit that trap; the cap must come out too.
-func wieldByReference(env *entity.Envelope, capHash hash.Hash, supporting map[hash.Hash]entity.Entity) {
-	delete(env.Included, capHash)
-	for h := range supporting {
-		delete(env.Included, h)
-	}
-}
-
-// The third return reports that the selected cap is the connection-scoped
-// §6.5 (b) reciprocal grant — the one case where the counterpart AUTHORED
-// everything the chain needs, so we wield it by reference instead of handing
-// its own entities back to it (EXTENSION-SIGNALING §6.5 (b) "Wielding", arch
-// 977667f). Every other slot still travels fully inlined.
-func (c *Connection) selectOutboundCapability() (entity.Entity, map[hash.Hash]entity.Entity, bool) {
+// Every slot travels fully inlined, the reciprocal grant included
+// (EXTENSION-SIGNALING §6.5 carriage, step 1 of 2: an acceptor carries the
+// grant, its signature and the granter identity when it wields).
+func (c *Connection) selectOutboundCapability() (entity.Entity, map[hash.Hash]entity.Entity) {
 	if cap, supporting, ok := c.OriginatingCapability(); ok {
-		return cap, supporting, true
+		return cap, supporting
 	}
 	if c.peer != nil {
 		// V7.64: derive the canonical remote identity hash for the session
@@ -1672,11 +1638,11 @@ func (c *Connection) selectOutboundCapability() (entity.Entity, map[hash.Hash]en
 				string(c.peer.PeerID()),
 				remoteHash,
 			); heldOK {
-				return heldCap, nil, false
+				return heldCap, nil
 			}
 		}
 	}
-	return *c.session.Capability, nil, false
+	return *c.session.Capability, nil
 }
 
 // requestExpiry is the expires_at a request authored on this connection signs
@@ -1729,11 +1695,10 @@ func (c *Connection) Execute(ctx context.Context, uri, operation string, params 
 			return entity.Envelope{}, fmt.Errorf("create execute: %w", err)
 		}
 	} else {
-		effectiveCap, capSupporting, byReference := c.selectOutboundCapability()
+		effectiveCap, capSupporting := c.selectOutboundCapability()
 		if len(async) > 0 && async[0] != nil && async[0].CapabilityOverride != nil {
 			effectiveCap = *async[0].CapabilityOverride
 			capSupporting = nil
-			byReference = false
 		}
 		var err error
 		env, err = protocol.CreateAuthenticatedExecute(
@@ -1761,14 +1726,11 @@ func (c *Connection) Execute(ctx context.Context, uri, operation string, params 
 		// A connection-scoped grant's granter identity and signature are NOT in
 		// our handshake auth_included — the counterpart authored them — so they
 		// ride here or the far side cannot walk the chain it just authorized.
-		// Unless we are wielding by reference, in which case the counterpart
-		// resolves its own entities and we send none of them back.
-		if byReference {
-			wieldByReference(&env, effectiveCap.ContentHash, capSupporting)
-		} else {
-			for _, ent := range capSupporting {
-				env.Include(ent)
-			}
+		// SIGNALING §6.5 carriage, step 1 of 2 (ext DRAFT 3 Am. 1 §13.1):
+		// the reciprocal grant travels with its chain too. Receivers still
+		// resolve by reference until rust and py ship this step.
+		for _, ent := range capSupporting {
+			env.Include(ent)
 		}
 	}
 
@@ -1942,11 +1904,10 @@ func (c *Connection) ExecuteWithIncluded(
 
 	requestID := protocol.NewRequestID() // carried-request §4.2a (F108): never a counter
 
-	effectiveCap, capSupporting, byReference := c.selectOutboundCapability()
+	effectiveCap, capSupporting := c.selectOutboundCapability()
 	if len(async) > 0 && async[0] != nil && async[0].CapabilityOverride != nil {
 		effectiveCap = *async[0].CapabilityOverride
 		capSupporting = nil
-		byReference = false
 	}
 	env, err := protocol.CreateAuthenticatedExecute(
 		c.peer.keypair,
@@ -1973,13 +1934,10 @@ func (c *Connection) ExecuteWithIncluded(
 	}
 	// A connection-scoped grant's supporting chain (see Execute). Included
 	// here rather than merged into the caller's `extras` map, which we do
-	// not own. When wielding by reference we send none of it back.
-	if byReference {
-		wieldByReference(&env, effectiveCap.ContentHash, capSupporting)
-	} else {
-		for _, ent := range capSupporting {
-			env.Include(ent)
-		}
+	// not own. The reciprocal grant's chain rides too (SIGNALING §6.5
+	// carriage, step 1 of 2).
+	for _, ent := range capSupporting {
+		env.Include(ent)
 	}
 
 	if c.IsClosed() {

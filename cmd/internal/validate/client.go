@@ -1585,9 +1585,19 @@ func (c *PeerClient) TreeSnapshot(ctx context.Context, prefix string) (types.Sna
 // TreeDiff computes the diff between two snapshots. The snapshot entities are
 // included in the EXECUTE envelope so the server can resolve them.
 func (c *PeerClient) TreeDiff(ctx context.Context, baseSnap, targetSnap entity.Entity) (types.DiffData, error) {
+	return c.TreeDiffAt(ctx, baseSnap, targetSnap, "", nil)
+}
+
+// TreeDiffAt is TreeDiff with the diff's anchor `prefix` and the trie nodes
+// the caller carries (A-67 DRAFT 3 Amendment 1 §13.1, the TREE §4.2 diff row):
+// a snapshot is admitted by supplied — its entity and the trie nodes the diff
+// reads, carried — or as prefix's current snapshot for this caller. A caller
+// diffing a snapshot it took earlier carries that snapshot's trie.
+func (c *PeerClient) TreeDiffAt(ctx context.Context, baseSnap, targetSnap entity.Entity, prefix string, carried map[hash.Hash]entity.Entity) (types.DiffData, error) {
 	diffReq := types.DiffRequestData{
 		Base:   baseSnap.ContentHash,
 		Target: targetSnap.ContentHash,
+		Prefix: prefix,
 	}
 	params, err := diffReq.ToEntity()
 	if err != nil {
@@ -1597,6 +1607,9 @@ func (c *PeerClient) TreeDiff(ctx context.Context, baseSnap, targetSnap entity.E
 	extras := map[hash.Hash]entity.Entity{
 		baseSnap.ContentHash:   baseSnap,
 		targetSnap.ContentHash: targetSnap,
+	}
+	for h, e := range carried {
+		extras[h] = e
 	}
 
 	uri := fmt.Sprintf("entity://%s/system/tree", c.remotePeerID)

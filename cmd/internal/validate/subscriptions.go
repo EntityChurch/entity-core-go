@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -30,6 +31,31 @@ func matchesPattern(actual, expected, remotePeerID string) bool {
 	}
 	fullURI := "entity://" + remotePeerID + "/" + expected
 	return actual == fullURI
+}
+
+// expectedDisclosure is the level a subscription by client on pattern is
+// owed (A-67 DRAFT 3 Amendment 1 §13.1): `hashes` when the client's
+// connection capability covers tree:get over the pattern, `paths` when it
+// covers tree:list, `event` otherwise. The capability's granter is the peer
+// under test, which minted it. A capability that does not decode expects the
+// narrowest level.
+func expectedDisclosure(client *PeerClient, pattern string) string {
+	capData, err := types.CapabilityTokenDataFromEntity(client.CapEntity())
+	if err != nil {
+		return types.SubscriptionDisclosureEvent
+	}
+	remote := client.RemotePeerID()
+	abs := "/" + string(remote) + "/" + pattern
+	may := func(op string) bool {
+		return capability.CheckPathPermission(op, abs, capData, "system/tree", remote, remote)
+	}
+	switch {
+	case may("get"):
+		return types.SubscriptionDisclosureHashes
+	case may("list"):
+		return types.SubscriptionDisclosurePaths
+	}
+	return types.SubscriptionDisclosureEvent
 }
 
 // runSubscriptions validates the subscription extension (subscribe, unsubscribe,
@@ -412,12 +438,24 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 		return FailCheck(fmt.Sprintf("notification event=%q (expected 'created')", notifData.Event))
 	})
 
+	// A notification carries the uri only to a subscriber that may list or
+	// get the pattern, and the hashes only to one that may get it (A-67
+	// DRAFT 3 Amendment 1 §13.1). What to expect follows from this client's
+	// own capability, never from an assumption that every subscriber reads.
+	disclosure := expectedDisclosure(client, pattern)
+
 	r.Run("notification_fields_uri", func() CheckOutcome {
 		if out, ok := r.Require("notification_fields_subscription_id"); !ok {
 			return out
 		}
 		notifData := r.Load("notif_data").(types.SubscriptionNotificationData)
 		testPath := r.Load("test_path").(string)
+		if disclosure == types.SubscriptionDisclosureEvent {
+			if notifData.URI == "" {
+				return PassCheck("no uri carried: this client may neither list nor get " + pattern)
+			}
+			return FailCheck(fmt.Sprintf("notification URI=%q carried to a subscriber that may neither list nor get %s", notifData.URI, pattern))
+		}
 		if matchesPattern(notifData.URI, testPath, string(client.RemotePeerID())) {
 			return PassCheck(fmt.Sprintf("notification URI: %s", notifData.URI))
 		}
@@ -430,6 +468,12 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		notifData := r.Load("notif_data").(types.SubscriptionNotificationData)
 		testEntity := r.Load("test_entity").(entity.Entity)
+		if disclosure != types.SubscriptionDisclosureHashes {
+			if notifData.Hash.IsZero() && notifData.PreviousHash.IsZero() {
+				return PassCheck("no hash carried: this client may not get " + pattern)
+			}
+			return FailCheck(fmt.Sprintf("notification hash=%s previous_hash=%s carried to a subscriber that may not get %s", notifData.Hash, notifData.PreviousHash, pattern))
+		}
 		if notifData.Hash == testEntity.ContentHash {
 			return PassCheck("notification hash matches PUT entity hash")
 		}
@@ -443,6 +487,9 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 			return out
 		}
 		notifData := r.Load("notif_data").(types.SubscriptionNotificationData)
+		if notifData.URI == "" && disclosure == types.SubscriptionDisclosureEvent {
+			return PassCheck("no uri carried, so none to judge")
+		}
 		if strings.HasPrefix(notifData.URI, "entity://") {
 			return FailCheck(fmt.Sprintf("notification URI starts with entity:// (%q) — INBOX v5.4 §2.2 (M1) requires bare tree path", notifData.URI))
 		}

@@ -35,10 +35,16 @@ func (h *Handler) handleResolve(ctx context.Context, req *handler.Request) (*han
 		return resp, nil
 	}
 
+	// H-11 item 3: an apply left unfinished at this prefix completes before
+	// the prefix is served.
+	if resp := h.settlePrefix(hctx, params.Prefix); resp != nil {
+		return resp, nil
+	}
+
 	cPath := conflictPath(ph, params.Path)
 	conflictHash, exists := hctx.LocationIndex.Get(cPath)
 	if !exists {
-		resp, _ := handler.NewErrorResponse(404, "not_found", "no conflict at path: "+params.Path)
+		resp, _ := handler.NewErrorResponse(404, "no_conflict", "no conflict at path: "+params.Path)
 		return resp, nil
 	}
 

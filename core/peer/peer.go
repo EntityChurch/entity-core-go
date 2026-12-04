@@ -107,12 +107,6 @@ type Peer struct {
 	// in the accept path and must not contend with it.
 	inboundConns atomic.Int64
 
-	// authoredGrants is the EXTENSION-SIGNALING §6.5 (b) wielding-by-reference
-	// support set: the reciprocal grants THIS peer minted and handed to a
-	// counterpart, so that a counterpart naming one by reference can have it
-	// resolved here. See authoredGrants.go.
-	authoredGrants authoredGrantSet
-
 	closeFuncs  []func()
 	mu          sync.Mutex
 	connections []*Connection
@@ -449,12 +443,6 @@ func New(opts ...Option) (*Peer, error) {
 
 	// Wire remote execute.
 	dispatcher.RemoteExecute = p.remoteExecute
-
-	// EXTENSION-SIGNALING §6.5 (b) wielding-by-reference, receive half: let a
-	// counterpart that names a reciprocal grant we minted have it resolved
-	// here instead of re-inlining the chain. Inert until some counterpart
-	// actually sends references (see core/peer/authored_grants.go).
-	dispatcher.AuthoredGrantSupplier = p.authoredGrants.supply
 
 	// Register configured remote peers (seeds transport addresses in tree).
 	for _, r := range cfg.remotes {

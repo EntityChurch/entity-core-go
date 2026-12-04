@@ -277,6 +277,21 @@ Development lands on `dev`; `master` carries the last release.
   `tree:get` for its hash.
 - **A caller capability that does not decode is refused** by the tree
   handler's per-path checks. It used to be treated as allowing everything.
+- **`content:get` serves a hash only when the caller may `get` its leaf**,
+  `{namespace}/{hex(hash)}`, in the `system/content` frame. A grant that
+  excluded one leaf of a namespace still received it. A refused leaf is
+  answered exactly as a hash not held (`missing`), and it is never looked up
+  through a storage-substitute source. The handler now declares a serve bound
+  (`max_scope`: `get` on `/*/*`).
+- **A restart re-decides every stored subscription's disclosure level** from
+  its stored capability, instead of trusting the level written in the record.
+  A record is armed only when that capability is held, names the subscriber
+  as its grantee and grants `subscribe` over the pattern, and it is armed at
+  the narrower of the stored and re-decided levels. A caller allowed to write
+  subscription records but not to read the paths they watch could otherwise
+  arm a subscription that delivered every change, with payloads, after the
+  next restart. Go API, breaking: `subscription.Engine.Load` takes the local
+  peer id.
 
 ### Changed — store failures are reported as store failures
 
@@ -284,8 +299,7 @@ Development lands on `dev`; `master` carries the last release.
   `404 not_found`. It used to report that the path was not bound while the
   binding was still there.
 - **A store failure in any handler answers `500 storage_error`**, or
-  `507 storage_full` when the database is full, instead of
-  `500 handler_error`. A content-store failure on `tree:put` is no longer
+  `507 storage_full` when the database is full, instead of the generic 500. A content-store failure on `tree:put` is no longer
   reported as `not_found`.
 - **A write whose binding landed is never answered as a refusal.** If the
   binding committed and only the asynchronous change event could not be
@@ -306,6 +320,54 @@ Development lands on `dev`; `master` carries the last release.
   `(bool, error)`. `store.ListChecked` and the `store.ListReader` interface
   are added, and every index in `core/store` implements `ListErr`. `List`,
   `Get`, `Has` and `LenPrefix` still report no error.
+
+### Changed — error codes on the wire
+
+- **An unclassified handler failure answers `500 internal_error`**, the
+  protocol's default 500 code. It used to answer `500 handler_error`, a code
+  no specification defines.
+- **REVISION names what was not found.** A version not held answers
+  `404 version_not_found` at `diff`, `cherry-pick`, `revert`, `merge`
+  (`remote_version`), `checkout` by version, `branch` create (`from`) and
+  `tag` create (`version`). A branch not held answers `404 branch_not_found`
+  at `checkout` and `branch` delete, a tag not held `404 tag_not_found` at
+  `tag` delete, and `resolve` on a path with no conflict `404 no_conflict`.
+  Each used to answer `404 not_found`.
+
+### Changed — a reciprocal grant is carried, never named
+
+- **A peer wielding the reciprocal grant it was given must carry the grant,
+  the granter's signature and the granter's identity.** A request that names
+  the grant by hash alone is refused `403`. Peers that still wield by
+  reference cannot reach back to this peer.
+
+### Changed — a trie node that does not resolve is `502 incomplete_walk` (EXTENSION-TREE §3.8)
+
+- **A tree or revision operation that cannot resolve a trie node it needs now
+  answers `502 incomplete_walk`**, carrying `missing_hash` (the node) and
+  `declared_by` (the node, snapshot or version that named it). It used to skip
+  the node and answer a shorter `200`. This covers `tree` `diff`, `merge` and
+  `extract` (full and `since`), and `revision` `diff`, `status`, `checkout`,
+  `merge`, `cherry-pick`, `revert`, `fetch-diff`, `commit`, and an apply.
+  Under a caller capability a node the caller may not read gives the same
+  answer as a node the peer does not hold. A checkout now computes its diff
+  before it moves head, so a failed walk moves nothing. A leaf entity an
+  extract envelope does not hold is still omitted from `included`.
+- Go API, breaking: `tree.CollectAllBindings` returns `(map, error)`;
+  `tree.TrieDiff` returns a fifth `error`; `tree.BranchSize` and
+  `tree.CollectSubtreeTuples` take the node's hash and return an error;
+  `tree.CollectTrieEntitiesExcept` returns an error. A zero root is the empty
+  trie. `tree.IncompleteWalkError`, `tree.ErrIncompleteWalk` and
+  `tree.IncompleteWalkResponse` are added, and `types.ErrorData` gains
+  `MissingHash` and `DeclaredBy`.
+
+### Fixed — a revision operation never runs over an unfinished apply
+
+- **A merge, cherry-pick or revert that stopped partway is completed before any
+  revision operation reads or moves that prefix.** `commit` and `checkout` no
+  longer record or move from a half-applied tree, and `status`, `log`,
+  `branch`, `tag`, `resolve`, `fetch`, `fetch-diff` and `push` no longer answer
+  from the version before the apply.
 
 ### Removed — the durability extension
 

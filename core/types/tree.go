@@ -341,6 +341,10 @@ type DiffChangeData struct {
 type DiffRequestData struct {
 	Base   hash.Hash `cbor:"base"`
 	Target hash.Hash `cbor:"target"`
+	// Prefix is the optional anchor (A-67 DRAFT 3 §12.3, Amendment 1 §13.1):
+	// a snapshot not supplied is admitted only as this prefix's current
+	// snapshot for a caller that may `get` under it.
+	Prefix string `cbor:"prefix,omitempty"`
 }
 
 // ToEntity creates a system/tree/diff-request entity.

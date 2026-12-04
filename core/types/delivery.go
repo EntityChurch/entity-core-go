@@ -72,11 +72,15 @@ func InboxDeliveryDataFromEntity(e entity.Entity) (InboxDeliveryData, error) {
 
 // SubscriptionNotificationData is the data payload for system/subscription/notification.
 type SubscriptionNotificationData struct {
-	SubscriptionID string    `cbor:"subscription_id"`
-	Event          string    `cbor:"event"`
-	URI            string    `cbor:"uri"`
-	Hash           hash.Hash `cbor:"hash,omitzero"`
-	PreviousHash   hash.Hash `cbor:"previous_hash,omitzero"`
+	SubscriptionID string `cbor:"subscription_id"`
+	Event          string `cbor:"event"`
+	// URI, Hash and PreviousHash are each carried only to a subscriber whose
+	// capability would reveal them (A-67 DRAFT 3 Amendment 1 §13.1,
+	// SUBSCRIPTION §2.3/§4.2): the hashes with `get`, the uri with `list` or
+	// `get`. A notification to an `event` subscriber carries none of the three.
+	URI          string    `cbor:"uri,omitempty"`
+	Hash         hash.Hash `cbor:"hash,omitzero"`
+	PreviousHash hash.Hash `cbor:"previous_hash,omitzero"`
 }
 
 // ToEntity creates a system/subscription/notification entity.
@@ -113,6 +117,44 @@ type SubscriptionData struct {
 	// from the subscribe request; engine reads it at delivery (§4.2). Default
 	// false — existing subscribers see the lean hashes-only shape.
 	IncludePayload bool `cbor:"include_payload,omitempty"`
+	// Disclosure is the verdict subscribe reached over the pattern (A-67
+	// DRAFT 3 Amendment 1 §13.1): what each notification may carry. One of
+	// SubscriptionDisclosure{Hashes,Paths,Event}; any other value, or none,
+	// is never armed.
+	Disclosure string `cbor:"disclosure,omitempty"`
+	// SubscriberCapability is the content hash of the capability the
+	// subscriber carried into subscribe, whose entity subscribe stores (A-67
+	// DRAFT 3 Amendment 1 §13.1). The verdict was reached under it, and the
+	// engine checks it is still live at every delivery. A record without it
+	// is never armed. The member name is go's; the ruling names the content,
+	// not the field.
+	SubscriberCapability hash.Hash `cbor:"subscriber_capability,omitzero"`
+}
+
+// The disclosure levels a subscription's notifications are built at, decided
+// at subscribe over the pattern as include_payload's read is (A-67 DRAFT 3
+// Amendment 1 §13.1). Partial coverage of the pattern takes the narrower one.
+const (
+	// SubscriptionDisclosureHashes: the subscriber may `get` the pattern; a
+	// notification carries uri, hash and previous_hash.
+	SubscriptionDisclosureHashes = "hashes"
+	// SubscriptionDisclosurePaths: the subscriber may `list` the pattern and
+	// not `get` it; a notification carries the uri and no hash. A path under
+	// a content namespace or a signature slot ends in a hash, so a path is a
+	// read wherever a hash is.
+	SubscriptionDisclosurePaths = "paths"
+	// SubscriptionDisclosureEvent: neither; a notification carries
+	// subscription_id and event only.
+	SubscriptionDisclosureEvent = "event"
+)
+
+// ValidSubscriptionDisclosure reports whether d is one of the three levels.
+func ValidSubscriptionDisclosure(d string) bool {
+	switch d {
+	case SubscriptionDisclosureHashes, SubscriptionDisclosurePaths, SubscriptionDisclosureEvent:
+		return true
+	}
+	return false
 }
 
 // ToEntity creates a system/subscription entity.

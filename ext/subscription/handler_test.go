@@ -76,11 +76,12 @@ func TestSubscribeCreatesEntity(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 	hctx := &handler.HandlerContext{
-		AuthorHash:    identity.ContentHash,
-		Store:         cs,
-		LocationIndex: li,
-		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:      included,
+		AuthorHash:       identity.ContentHash,
+		Store:            cs,
+		LocationIndex:    li,
+		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:         included,
 	}
 
 	req := &handler.Request{
@@ -258,10 +259,11 @@ func TestSubscribeMissingDeliverToken(t *testing.T) {
 	}
 
 	hctx := &handler.HandlerContext{
-		Store:         store.NewMemoryContentStore(),
-		LocationIndex: store.NewMemoryLocationIndex(),
-		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:      make(map[hash.Hash]entity.Entity),
+		Store:            store.NewMemoryContentStore(),
+		LocationIndex:    store.NewMemoryLocationIndex(),
+		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:         make(map[hash.Hash]entity.Entity),
 	}
 
 	req := &handler.Request{
@@ -301,11 +303,12 @@ func TestSubscribeInsufficientTokenScope(t *testing.T) {
 	}
 
 	hctx := &handler.HandlerContext{
-		AuthorHash:    identity.ContentHash,
-		Store:         store.NewMemoryContentStore(),
-		LocationIndex: store.NewMemoryLocationIndex(),
-		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:      included,
+		AuthorHash:       identity.ContentHash,
+		Store:            store.NewMemoryContentStore(),
+		LocationIndex:    store.NewMemoryLocationIndex(),
+		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:         included,
 	}
 
 	req := &handler.Request{
@@ -346,11 +349,12 @@ func TestUnsubscribeRemovesEntity(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 	hctx := &handler.HandlerContext{
-		AuthorHash:    identity.ContentHash,
-		Store:         cs,
-		LocationIndex: li,
-		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:      included,
+		AuthorHash:       identity.ContentHash,
+		Store:            cs,
+		LocationIndex:    li,
+		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:         included,
 	}
 
 	subReq := &handler.Request{
@@ -383,11 +387,12 @@ func TestUnsubscribeRemovesEntity(t *testing.T) {
 	}
 
 	cancelHctx := &handler.HandlerContext{
-		AuthorHash:    identity.ContentHash,
-		Store:         cs,
-		LocationIndex: li,
-		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:      make(map[hash.Hash]entity.Entity),
+		AuthorHash:       identity.ContentHash,
+		Store:            cs,
+		LocationIndex:    li,
+		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:         make(map[hash.Hash]entity.Entity),
 	}
 
 	cancelReq := &handler.Request{
@@ -440,11 +445,12 @@ func TestUnsubscribeNonOwnerReturns403(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 	hctx := &handler.HandlerContext{
-		AuthorHash:    identity.ContentHash,
-		Store:         cs,
-		LocationIndex: li,
-		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:      included,
+		AuthorHash:       identity.ContentHash,
+		Store:            cs,
+		LocationIndex:    li,
+		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:         included,
 	}
 
 	subReq := &handler.Request{
@@ -476,11 +482,12 @@ func TestUnsubscribeNonOwnerReturns403(t *testing.T) {
 	cancelParams, _ := cancelData.ToEntity()
 
 	cancelHctx := &handler.HandlerContext{
-		AuthorHash:    otherIdentity.ContentHash,
-		Store:         cs,
-		LocationIndex: li,
-		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:      make(map[hash.Hash]entity.Entity),
+		AuthorHash:       otherIdentity.ContentHash,
+		Store:            cs,
+		LocationIndex:    li,
+		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:         make(map[hash.Hash]entity.Entity),
 	}
 
 	cancelReq := &handler.Request{
@@ -521,11 +528,12 @@ func TestSubscribeAtCapacityReturnsRedirect(t *testing.T) {
 		params, _ := subReqData.ToEntity()
 
 		hctx := &handler.HandlerContext{
-			AuthorHash:    otherIdentity.ContentHash,
-			Store:         cs,
-			LocationIndex: li,
-			Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-			Included:      map[hash.Hash]entity.Entity{token.ContentHash: token},
+			AuthorHash:       otherIdentity.ContentHash,
+			Store:            cs,
+			LocationIndex:    li,
+			Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+			CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+			Included:         map[hash.Hash]entity.Entity{token.ContentHash: token},
 		}
 
 		resp, err := engine.HandleSubscribe(context.Background(), &handler.Request{
@@ -551,11 +559,12 @@ func TestSubscribeAtCapacityReturnsRedirect(t *testing.T) {
 	params, _ := subReqData.ToEntity()
 
 	hctx := &handler.HandlerContext{
-		AuthorHash:    identity.ContentHash,
-		Store:         cs,
-		LocationIndex: li,
-		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:      map[hash.Hash]entity.Entity{token.ContentHash: token},
+		AuthorHash:       identity.ContentHash,
+		Store:            cs,
+		LocationIndex:    li,
+		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:         map[hash.Hash]entity.Entity{token.ContentHash: token},
 	}
 
 	resp, err := engine.HandleSubscribe(context.Background(), &handler.Request{
@@ -614,11 +623,12 @@ func TestSubscribeNoCapacityLimitAllowsUnlimited(t *testing.T) {
 		params, _ := subReqData.ToEntity()
 
 		hctx := &handler.HandlerContext{
-			AuthorHash:    otherIdentity.ContentHash,
-			Store:         cs,
-			LocationIndex: li,
-			Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-			Included:      map[hash.Hash]entity.Entity{token.ContentHash: token},
+			AuthorHash:       otherIdentity.ContentHash,
+			Store:            cs,
+			LocationIndex:    li,
+			Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+			CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+			Included:         map[hash.Hash]entity.Entity{token.ContentHash: token},
 		}
 
 		resp, err := engine.HandleSubscribe(context.Background(), &handler.Request{
@@ -658,11 +668,12 @@ func TestSubscribeRenewalBypassesCapacity(t *testing.T) {
 	params, _ := subReqData.ToEntity()
 
 	hctx := &handler.HandlerContext{
-		AuthorHash:    identity.ContentHash,
-		Store:         cs,
-		LocationIndex: li,
-		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:      map[hash.Hash]entity.Entity{token.ContentHash: token},
+		AuthorHash:       identity.ContentHash,
+		Store:            cs,
+		LocationIndex:    li,
+		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:         map[hash.Hash]entity.Entity{token.ContentHash: token},
 	}
 
 	resp, err := engine.HandleSubscribe(context.Background(), &handler.Request{
@@ -686,11 +697,12 @@ func TestSubscribeRenewalBypassesCapacity(t *testing.T) {
 	params2, _ := subReqData2.ToEntity()
 
 	hctx2 := &handler.HandlerContext{
-		AuthorHash:    identity.ContentHash,
-		Store:         cs,
-		LocationIndex: li,
-		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:      map[hash.Hash]entity.Entity{token2.ContentHash: token2},
+		AuthorHash:       identity.ContentHash,
+		Store:            cs,
+		LocationIndex:    li,
+		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:         map[hash.Hash]entity.Entity{token2.ContentHash: token2},
 	}
 
 	resp2, err := engine.HandleSubscribe(context.Background(), &handler.Request{
@@ -715,7 +727,7 @@ func TestSubscriberIdentitiesForPrefix(t *testing.T) {
 		otherIdentity, _ := otherKP.IdentityEntity()
 		identityHashes = append(identityHashes, otherIdentity.ContentHash)
 
-		engine.Register(types.SubscriptionData{
+		registerTestSub(t, engine, types.SubscriptionData{
 			SubscriptionID:     fmt.Sprintf("sub-%d", i),
 			Pattern:            "/local/data/*",
 			SubscriberIdentity: otherIdentity.ContentHash,

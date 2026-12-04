@@ -72,11 +72,12 @@ func TestSB1AdversaryReferencesAdminTokenRejected(t *testing.T) {
 	}
 
 	hctx := &handler.HandlerContext{
-		AuthorHash:    advID.ContentHash,
-		Store:         store.NewMemoryContentStore(),
-		LocationIndex: store.NewMemoryLocationIndex(),
-		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:      included,
+		AuthorHash:       advID.ContentHash,
+		Store:            store.NewMemoryContentStore(),
+		LocationIndex:    store.NewMemoryLocationIndex(),
+		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:         included,
 	}
 	req := &handler.Request{
 		Path:      "system/subscription",
@@ -119,11 +120,12 @@ func TestSB1SubscriberIssuesOwnTokenAccepted(t *testing.T) {
 	params, _ := subReqData.ToEntity()
 
 	hctx := &handler.HandlerContext{
-		AuthorHash:    identity.ContentHash,
-		Store:         store.NewMemoryContentStore(),
-		LocationIndex: store.NewMemoryLocationIndex(),
-		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:      included,
+		AuthorHash:       identity.ContentHash,
+		Store:            store.NewMemoryContentStore(),
+		LocationIndex:    store.NewMemoryLocationIndex(),
+		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:         included,
 	}
 	req := &handler.Request{
 		Path:      "system/subscription",
@@ -167,11 +169,12 @@ func TestSB1ChainUnreachable(t *testing.T) {
 	}
 	params, _ := subReqData.ToEntity()
 	hctx := &handler.HandlerContext{
-		AuthorHash:    identity.ContentHash,
-		Store:         store.NewMemoryContentStore(),
-		LocationIndex: store.NewMemoryLocationIndex(),
-		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:      included,
+		AuthorHash:       identity.ContentHash,
+		Store:            store.NewMemoryContentStore(),
+		LocationIndex:    store.NewMemoryLocationIndex(),
+		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:         included,
 	}
 	req := &handler.Request{
 		Path:      "system/subscription",
@@ -224,11 +227,12 @@ func TestSB1MultiLevelChainWriterIsLeafGranter(t *testing.T) {
 	}
 	params, _ := subReqData.ToEntity()
 	hctx := &handler.HandlerContext{
-		AuthorHash:    subscriberIdentity.ContentHash,
-		Store:         store.NewMemoryContentStore(),
-		LocationIndex: store.NewMemoryLocationIndex(),
-		Resource:      &types.ResourceTarget{Targets: []string{"local/data/*"}},
-		Included:      included,
+		AuthorHash:       subscriberIdentity.ContentHash,
+		Store:            store.NewMemoryContentStore(),
+		LocationIndex:    store.NewMemoryLocationIndex(),
+		Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+		CallerCapability: MintSubscriberCap(t, nil, nil, hash.Hash{}, []string{"local/data/*"}),
+		Included:         included,
 	}
 	req := &handler.Request{
 		Path:      "system/subscription",

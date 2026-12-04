@@ -14,6 +14,7 @@ package tree
 // caller capability is the peer's own act (checkPathPerm passes it too).
 
 import (
+	"errors"
 	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -33,11 +34,13 @@ func capScoped(hctx *handler.HandlerContext) bool {
 const historyMaxDepth = 1000
 
 // revisionRefs returns every version a prefix's history keeps a reference to:
-// its head, its branches and its tags (core -L Amendment 2 item 2; A-67
-// DRAFT 3 §12.2 G-20a-4 — the anchor is every reference, not the head alone).
-// Remote-tracking references are NOT counted, as in ext/revision admitVersion:
-// nothing validates what is written there, so counting them turns a write
-// grant into a read (go ROUTING-2026-11-20-b L-1, pending arch's ruling). The layout is EXTENSION-REVISION §3.1's,
+// its head, its branches, its tags and its remote-tracking references (core
+// -L Amendment 2 item 2; A-67 DRAFT 3 §12.2 G-20a-4 — the anchor is every
+// reference, not the head alone). A remote-tracking reference counts as in
+// ext/revision versionAnchors: client-mode fetch and pull write it only
+// after the version's whole trie was received, and a direct `put` there is
+// the administrative road (core -L Amendment 3 items 1-3). REVISION and TREE
+// read the same anchor set. The layout is EXTENSION-REVISION §3.1's,
 // mirrored from ext/revision as revisionHeadPath is.
 func revisionRefs(hctx *handler.HandlerContext, prefix string) ([]hash.Hash, error) {
 	absPrefix := resolveAbsolutePrefix(prefix, string(hctx.LocalPeerID))
@@ -47,7 +50,7 @@ func revisionRefs(hctx *handler.HandlerContext, prefix string) ([]hash.Hash, err
 	if h, ok := hctx.LocationIndex.Get(head); ok {
 		refs = append(refs, h)
 	}
-	for _, sub := range []string{"branches/", "tags/"} {
+	for _, sub := range []string{"branches/", "tags/", "remotes/"} {
 		entries, err := store.ListChecked(hctx.LocationIndex, base+sub)
 		if err != nil {
 			return nil, err
@@ -62,6 +65,10 @@ func revisionRefs(hctx *handler.HandlerContext, prefix string) ([]hash.Hash, err
 // historyReachesRoot reports whether a version reachable from any reference
 // of prefix's history has `root` as its trie root. The walk is bounded; a
 // version beyond the bound is not admitted, which fails closed.
+//
+// Its only caller is extract `since`, which A-67 DRAFT 3 Amendment 1 §13.2
+// moved to the placeholder with this same layering (TREE reading REVISION
+// state). diff and merge `source` no longer call it (§13.1).
 func historyReachesRoot(hctx *handler.HandlerContext, prefix string, root hash.Hash) (bool, error) {
 	queue, err := revisionRefs(hctx, prefix)
 	if err != nil {
@@ -93,14 +100,18 @@ func historyReachesRoot(hctx *handler.HandlerContext, prefix string, root hash.H
 	return false, nil
 }
 
-// callerCurrentRoot is the trie root of the snapshot tree:snapshot of prefix
-// would answer this caller now: every binding under prefix the caller may
-// `get`, re-rooted (EXTENSION-TREE §6.2).
-func callerCurrentRoot(hctx *handler.HandlerContext, prefix string) (hash.Hash, error) {
+// callerCurrentTrie builds the trie of the snapshot tree:snapshot of prefix
+// would answer this caller now — every binding under prefix the caller may
+// `get`, re-rooted (EXTENSION-TREE §6.2) — into a scratch store, and returns
+// its root and that store. The scratch store holds exactly the nodes of a
+// trie the caller reads, so its Get is the *readable* node set of core -L
+// Amendment 3 item 5. Building into scratch persists nothing: an admission
+// question never writes to the peer's store.
+func callerCurrentTrie(hctx *handler.HandlerContext, prefix string) (hash.Hash, store.ContentStore, error) {
 	qp := store.QualifyPath(string(hctx.LocalPeerID), prefix)
 	entries, err := store.ListChecked(hctx.LocationIndex, prefix)
 	if err != nil {
-		return hash.Hash{}, err
+		return hash.Hash{}, nil, err
 	}
 	var bindings []Binding
 	for _, e := range entries {
@@ -110,28 +121,155 @@ func callerCurrentRoot(hctx *handler.HandlerContext, prefix string) (hash.Hash, 
 		}
 		bindings = append(bindings, Binding{Path: rel, Hash: e.Hash})
 	}
-	return BuildTrie(hctx.Store, bindings)
+	scratch := store.NewMemoryContentStore()
+	root, err := BuildTrie(scratch, bindings)
+	if err != nil {
+		return hash.Hash{}, nil, err
+	}
+	return root, scratch, nil
 }
 
-// snapshotReadableAt reports whether the snapshot `snap` is readable from the
-// anchor `prefix` (A-67 DRAFT 3 §12.3, the TREE diff row, which merge `source`
-// uses with source_prefix as its prefix): the caller may `get` under prefix,
-// and the snapshot is the prefix's current snapshot for this caller or the
-// snapshot of a version reachable from a reference of its history. A request
-// that names no prefix has no anchor and admits by supplied only.
-func snapshotReadableAt(hctx *handler.HandlerContext, prefix string, snap types.SnapshotData) (bool, error) {
-	if prefix == "" || !validatePrefix(prefix) || !checkPathPerm(hctx, "get", prefix) {
-		return false, nil
-	}
-	cur, err := callerCurrentRoot(hctx, prefix)
-	if err != nil {
-		return false, err
-	}
-	if cur == snap.Root {
-		return true, nil
-	}
-	return historyReachesRoot(hctx, prefix, snap.Root)
+// anchorTrie is the trie a caller reads now at one prefix the request names,
+// computed at most once per operation.
+//
+// As a snapshot ANCHOR (A-67 DRAFT 3 Amendment 1 §13.1, the TREE §4.2 diff
+// row, which merge `source` uses with source_prefix as its prefix) the prefix
+// must be named, well-formed, and one the caller may `get` under; `current`
+// then admits exactly one snapshot — the one tree:snapshot of prefix answers
+// this caller now. Nothing else is admitted through it. The arm that admitted
+// the snapshot of a version reachable from a reference of the prefix's
+// history is withdrawn (§13.1): it made TREE's admission read REVISION's
+// state, and no peer can tell an old root of this prefix from a root of any
+// other. A non-current snapshot named by hash alone answers as one not held.
+// A request that names no prefix has no anchor and admits by supplied only.
+//
+// As a READABLE node source (core -L Amendment 3 item 5) its nodes are the
+// nodes of a trie the caller reads. For a merge's target (`target`), every
+// binding in it already passed the caller's `get`, so no prefix-level check
+// is asked and the empty prefix (the whole tree) is allowed.
+type anchorTrie struct {
+	hctx      *handler.HandlerContext
+	prefix    string
+	asAnchor  bool
+	done      bool
+	available bool
+	root      hash.Hash
+	nodes     store.ContentStore
+	err       error
 }
+
+func snapshotAnchor(hctx *handler.HandlerContext, prefix string) *anchorTrie {
+	return &anchorTrie{hctx: hctx, prefix: prefix, asAnchor: true}
+}
+
+func targetTrie(hctx *handler.HandlerContext, prefix string) *anchorTrie {
+	return &anchorTrie{hctx: hctx, prefix: prefix}
+}
+
+func (a *anchorTrie) load() error {
+	if a.done {
+		return a.err
+	}
+	a.done = true
+	if a.asAnchor && (a.prefix == "" || !validatePrefix(a.prefix) || !checkPathPerm(a.hctx, "get", a.prefix)) {
+		return nil
+	}
+	a.root, a.nodes, a.err = callerCurrentTrie(a.hctx, a.prefix)
+	a.available = a.err == nil
+	return a.err
+}
+
+// current reports whether `named` is the hash of the snapshot entity this
+// caller's tree:snapshot of the anchor prefix answers now.
+func (a *anchorTrie) current(named hash.Hash) (types.SnapshotData, bool, error) {
+	if err := a.load(); err != nil || !a.available {
+		return types.SnapshotData{}, false, err
+	}
+	snap := types.SnapshotData{Root: a.root}
+	ent, err := snap.ToEntity()
+	if err != nil {
+		return types.SnapshotData{}, false, err
+	}
+	return snap, ent.ContentHash == named, nil
+}
+
+// readable is the lazy node source for admittedNodes.
+func (a *anchorTrie) readable() (store.ContentStore, error) {
+	if err := a.load(); err != nil || !a.available {
+		return nil, err
+	}
+	return a.nodes, nil
+}
+
+// suppliedSnapshot resolves a snapshot hash among the entities this operation
+// carried, never from the store.
+func suppliedSnapshot(h hash.Hash, maps ...map[hash.Hash]entity.Entity) (types.SnapshotData, bool) {
+	ent, ok := suppliedEntity(h, maps...)
+	if !ok || ent.Type != types.TypeTreeSnapshot {
+		return types.SnapshotData{}, false
+	}
+	snap, err := types.SnapshotDataFromEntity(ent)
+	if err != nil {
+		return types.SnapshotData{}, false
+	}
+	return snap, true
+}
+
+// admittedNodes is the content store a trie walk reads under a caller
+// capability (core -L Amendment 3 item 5): a node resolves only if it was
+// SUPPLIED in this operation or is READABLE — a node of a trie the caller
+// reads at an anchor the request names. Everything else does not resolve, so
+// a node held for someone else and a node not held at all are the same miss,
+// at the same step, by construction: there is one code path for both.
+//
+// It is read-only. A lazy readable source is computed once, on the first
+// miss; its error is kept and must be checked with Err after the walk.
+type admittedNodes struct {
+	supplied []map[hash.Hash]entity.Entity
+	readable []store.ContentStore
+	lazy     []func() (store.ContentStore, error)
+	err      error
+}
+
+func (a *admittedNodes) Get(h hash.Hash) (entity.Entity, bool) {
+	if e, ok := suppliedEntity(h, a.supplied...); ok {
+		return e, true
+	}
+	for {
+		for _, r := range a.readable {
+			if e, ok := r.Get(h); ok {
+				return e, true
+			}
+		}
+		if len(a.lazy) == 0 || a.err != nil {
+			return entity.Entity{}, false
+		}
+		next := a.lazy[0]
+		a.lazy = a.lazy[1:]
+		cs, err := next()
+		if err != nil {
+			a.err = err
+			return entity.Entity{}, false
+		}
+		if cs != nil {
+			a.readable = append(a.readable, cs)
+		}
+	}
+}
+
+func (a *admittedNodes) Has(h hash.Hash) bool { _, ok := a.Get(h); return ok }
+
+func (a *admittedNodes) Put(entity.Entity) (hash.Hash, error) {
+	return hash.Hash{}, errReadOnlyAdmission
+}
+
+func (a *admittedNodes) Remove(hash.Hash) bool { return false }
+func (a *admittedNodes) Len() int              { return 0 }
+
+// Err is the first error a lazy readable source returned.
+func (a *admittedNodes) Err() error { return a.err }
+
+var errReadOnlyAdmission = errors.New("tree: the admitted-node view is read-only")
 
 // suppliedEntity looks a hash up among the entities this operation carried:
 // the merge's source_envelope, then the request's included map. Both are

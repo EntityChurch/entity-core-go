@@ -783,7 +783,7 @@ func revTrieBindings(ctx context.Context, client *PeerClient, prefix string, roo
 		}
 		want = missingTrieNodes(mirror, root)
 	}
-	return tree.CollectAllBindings(mirror, root, ""), nil
+	return tree.CollectAllBindings(mirror, root, "")
 }
 
 // missingTrieNodes lists the trie node hashes under root not yet in cs.

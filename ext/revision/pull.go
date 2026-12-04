@@ -3,6 +3,7 @@ package revision
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -58,9 +59,7 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 		resp, _ := handler.NewErrorResponse(400, "invalid_params", "prefix is required")
 		return resp, nil
 	}
-	if params.Remote == "" {
-		resp, _ := handler.NewErrorResponse(400, "invalid_params",
-			"remote peer-id is required for pull")
+	if resp := validRemoteName(params.Remote, "pull"); resp != nil {
 		return resp, nil
 	}
 	override := mergeOverride{strategy: params.Strategy, deletionResolution: params.DeletionResolution}
@@ -73,169 +72,27 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 		return resp, nil
 	}
 
-	// 1. Outbound fetch on the remote. The remote_prefix (if set in
-	//    params) routes the remote-side handler at its own prefix
-	//    namespace; default is same as local prefix.
-	remoteURI := fmt.Sprintf("entity://%s/system/revision", params.Remote)
-	remoteFetchParams := types.RevisionFetchParamsData{
-		Prefix:       firstNonEmpty(params.RemotePrefix, params.Prefix),
-		RemotePrefix: params.RemotePrefix,
-		Since:        params.Since,
-		Depth:        params.Depth,
-	}
-	remoteParamEnt, err := remoteFetchParams.ToEntity()
-	if err != nil {
-		resp, _ := handler.NewErrorResponse(500, "internal_error",
-			"encode remote fetch params: "+err.Error())
+	// 1-3. fetch's client half — the outbound fetch, the whole trie, the
+	//      remote-tracking reference — shared with client-mode fetch.
+	tr, resp := h.transfer(ctx, hctx, transferParams{
+		remote:       params.Remote,
+		localPrefix:  localPrefix,
+		remotePrefix: firstNonEmpty(params.RemotePrefix, params.Prefix),
+		since:        params.Since,
+		depth:        params.Depth,
+		allPages:     true,
+	})
+	if resp != nil {
 		return resp, nil
 	}
-	fetchResp, err := hctx.Execute(ctx, remoteURI, "fetch", remoteParamEnt)
-	if err != nil {
-		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-			"revision/fetch on "+params.Remote+": "+err.Error())
-		return resp, nil
-	}
-	if fetchResp == nil || fetchResp.Status >= 400 {
-		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-			fmt.Sprintf("revision/fetch on %s: %s", params.Remote, downstreamError(fetchResp)))
-		return resp, nil
-	}
-
-	// 2. Decode envelope, ingest Included (version entries + root trie
-	//    nodes) into the local content store.
-	if fetchResp.Result.Type != "system/envelope" {
-		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-			"expected system/envelope from remote fetch; got "+fetchResp.Result.Type)
-		return resp, nil
-	}
-	var env entity.Envelope
-	if err := ecf.Decode(fetchResp.Result.Data, &env); err != nil {
-		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-			"decode remote fetch envelope: "+err.Error())
-		return resp, nil
-	}
-	for _, ent := range env.Included {
-		if _, err := hctx.Store.Put(ent); err != nil {
-			resp, _ := handler.NewErrorResponse(500, "internal_error",
-				"write fetched entity to local store: "+err.Error())
-			return resp, nil
-		}
-	}
-	fetchResult, err := types.RevisionFetchResultDataFromEntity(env.Root)
-	if err != nil {
-		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-			"decode remote fetch-result: "+err.Error())
-		return resp, nil
-	}
-	if fetchResult.Head.IsZero() {
+	if tr.head.IsZero() {
 		// EXTENSION-REVISION §pull (v3.13): a remote with no versions at the
 		// prefix is a RESULT, not a 500 — nothing failed internally, and the
 		// declared merge-result type carries the outcome. Answer 200 with
-		// status "remote_empty" and version absent. (Was a 500, which told the
-		// caller our own machinery broke.)
+		// status "remote_empty" and version absent.
 		result := types.RevisionMergeResultData{Status: "remote_empty"}
 		resultEntity, _ := result.ToEntity()
 		return &handler.Response{Status: 200, Result: resultEntity}, nil
-	}
-
-	// 3. Walk the remote's trie locally; iteratively fetch-entities
-	//    on the remote until closure is complete.
-	versionEnt, ok := hctx.Store.Get(fetchResult.Head)
-	if !ok {
-		resp, _ := handler.NewErrorResponse(500, "internal_error",
-			"version entity missing after fetch ingest")
-		return resp, nil
-	}
-	versionData, err := types.RevisionEntryDataFromEntity(versionEnt)
-	if err != nil {
-		resp, _ := handler.NewErrorResponse(500, "internal_error",
-			"decode fetched version entry: "+err.Error())
-		return resp, nil
-	}
-
-	// Iteratively fetch entities until the remote's trie at the
-	// fetched head is fully present locally. Exiting with missing > 0
-	// (loop bail or maxRounds exhaustion) MUST NOT proceed to merge —
-	// the merge would advance the local head to a version whose trie
-	// references entities not in the local content store. That looks
-	// like "head converged" externally but is observably corrupt
-	// (e.g., bidirectional burst tests see "head matches but bob is
-	// missing the latest leaf"). Return 502 instead; the standing
-	// chain naturally retries on the next head notification, when
-	// the remote has presumably caught up.
-	remotePullPrefix := firstNonEmpty(params.RemotePrefix, params.Prefix)
-	exitedClean := false
-	var lastMissing int
-	for round := 0; round < pullMaxRounds; round++ {
-		missing := collectMissingPullHashes(hctx.Store, versionData.Root)
-		lastMissing = len(missing)
-		if lastMissing == 0 {
-			exitedClean = true
-			break
-		}
-		feParams := types.RevisionFetchEntitiesParamsData{
-			Prefix:   remotePullPrefix,
-			Snapshot: versionData.Root,
-			Hashes:   missing,
-		}
-		feEnt, err := feParams.ToEntity()
-		if err != nil {
-			resp, _ := handler.NewErrorResponse(500, "internal_error",
-				"encode fetch-entities params: "+err.Error())
-			return resp, nil
-		}
-		feResp, err := hctx.Execute(ctx, remoteURI, "fetch-entities", feEnt)
-		if err != nil {
-			resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-				fmt.Sprintf("revision/fetch-entities round %d on %s: %v", round+1, params.Remote, err))
-			return resp, nil
-		}
-		if feResp == nil || feResp.Status >= 400 {
-			resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-				fmt.Sprintf("revision/fetch-entities round %d on %s: %s",
-					round+1, params.Remote, downstreamError(feResp)))
-			return resp, nil
-		}
-		if feResp.Result.Type != "system/envelope" {
-			resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-				fmt.Sprintf("revision/fetch-entities round %d on %s: unexpected result type %q",
-					round+1, params.Remote, feResp.Result.Type))
-			return resp, nil
-		}
-		var feEnv entity.Envelope
-		if err := ecf.Decode(feResp.Result.Data, &feEnv); err != nil {
-			resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-				fmt.Sprintf("revision/fetch-entities round %d on %s: decode envelope: %v",
-					round+1, params.Remote, err))
-			return resp, nil
-		}
-		ingested := 0
-		for _, ent := range feEnv.Included {
-			if _, err := hctx.Store.Put(ent); err == nil {
-				ingested++
-			}
-		}
-		if ingested == 0 {
-			// Remote returned 2xx but no entities — either we asked
-			// for hashes the remote doesn't yet have in its store
-			// (commit-race: remote's head moved but it hasn't
-			// finished persisting the closure), or remote sees the
-			// hashes as invalid. Either way, merging now would
-			// produce the head-matches-but-data-incomplete corruption.
-			// Bail and let the chain retry on the next notification.
-			resp, _ := handler.NewErrorResponse(502, "incomplete_fetch",
-				fmt.Sprintf("round %d: %d entities still missing, remote returned 0 — chain will retry",
-					round+1, lastMissing))
-			return resp, nil
-		}
-	}
-	if !exitedClean {
-		// maxRounds exhausted. Same corruption hazard as the
-		// ingested==0 bail; treat the same way.
-		resp, _ := handler.NewErrorResponse(502, "incomplete_fetch",
-			fmt.Sprintf("after %d rounds: still %d entities missing — chain will retry",
-				pullMaxRounds, lastMissing))
-		return resp, nil
 	}
 
 	// 4. Local merge against the freshly-fetched remote head.
@@ -245,7 +102,7 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 	}
 	mergeParams := types.RevisionMergeParamsData{
 		Prefix:             localPrefix,
-		RemoteVersion:      fetchResult.Head,
+		RemoteVersion:      tr.head,
 		Strategy:           params.Strategy,
 		DeletionResolution: params.DeletionResolution,
 	}
@@ -256,21 +113,349 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 		return resp, nil
 	}
 	mergeReq.Params = mergeEnt
-	// The remote's fetch envelope supplied the version this merge names, in
-	// this same operation (A-67 §1: "received by pull").
-	return h.merge(ctx, mergeReq, suppliedFrom(env))
+	// What the remote sent in this same operation is supplied (A-67 §1:
+	// "received by pull").
+	return h.merge(ctx, mergeReq, tr.received)
 }
 
-// collectMissingPullHashes walks the trie rooted at `root`, identifies
-// trie nodes the local store doesn't have AND leaf binding hashes the
-// local store doesn't have. Mirrors the SDK Pull walker
-// (entity-workbench-go/entitysdk/revision.go::collectMissingLeafHashes)
-// but returns trie nodes too — they may not yet be local on the first
-// few rounds since `fetch` only includes the root trie node.
+// handleFetchClient is `fetch` in CLIENT mode (params.remote set): it runs on
+// the follower, does pull's outbound fetch and the full trie walk, writes
+// `system/revision/{H}/remotes/{remote}` to the received head, and merges
+// nothing (ext A-67 DRAFT 3 Amendment 1 §13.1, the `fetch` row; core -L
+// Amendment 3 item 1). The result is the fetch envelope it received, so a
+// `fetch → merge` chain composes as before — and the merge needs nothing
+// carried, because the reference now reaches the version.
+//
+// This is go's reading, reported back to arch: landed §4.4.6 has one
+// `fetch`, the responder, and the ruling gives `fetch` a reference write
+// that only the follower can make. go's fetch-params already carries
+// `remote`, so its presence selects the follower half. Without `remote`,
+// fetch is the responder, unchanged (handleFetch).
+func (h *Handler) handleFetchClient(ctx context.Context, hctx *handler.HandlerContext, params types.RevisionFetchParamsData) (*handler.Response, error) {
+	if hctx.Execute == nil {
+		resp, _ := handler.NewErrorResponse(500, "internal_error",
+			"handler context missing Execute hook (required for outbound cross-peer dispatch)")
+		return resp, nil
+	}
+	if resp := validRemoteName(params.Remote, "fetch"); resp != nil {
+		return resp, nil
+	}
+	localPrefix := resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
+	if resp := hctx.CheckCallerPath("fetch", localPrefix); resp != nil {
+		return resp, nil
+	}
+	tr, resp := h.transfer(ctx, hctx, transferParams{
+		remote:       params.Remote,
+		localPrefix:  localPrefix,
+		remotePrefix: firstNonEmpty(params.RemotePrefix, params.Prefix),
+		since:        params.Since,
+		depth:        params.Depth,
+	})
+	if resp != nil {
+		return resp, nil
+	}
+	envEntity, err := tr.envelope()
+	if err != nil {
+		resp, _ := handler.NewErrorResponse(500, "internal_error", "failed to create envelope entity")
+		return resp, nil
+	}
+	return &handler.Response{Status: 200, Result: envEntity}, nil
+}
+
+// validRemoteName refuses a remote that cannot name exactly one
+// remote-tracking reference: absent, or carrying a path separator or a dot
+// segment, which would put the reference write somewhere other than
+// remotes/{remote}.
+func validRemoteName(remote, op string) *handler.Response {
+	if remote == "" {
+		resp, _ := handler.NewErrorResponse(400, "invalid_params",
+			"remote peer-id is required for "+op)
+		return resp
+	}
+	if strings.ContainsAny(remote, `/\`) || remote == "." || remote == ".." {
+		resp, _ := handler.NewErrorResponse(400, "invalid_params",
+			"remote must be a peer-id: one path segment")
+		return resp
+	}
+	return nil
+}
+
+type transferParams struct {
+	remote       string
+	localPrefix  string // absolute
+	remotePrefix string
+	since        hash.Hash
+	depth        *uint64
+	// allPages: read every page of the remote fetch before using it (H-12,
+	// pull). Client-mode fetch reads one page and reports has_more.
+	allPages bool
+}
+
+// transferResult is what one transfer received.
+type transferResult struct {
+	head     hash.Hash   // the remote head received; zero = the remote is empty
+	versions []hash.Hash // every version received, DAG order
+	included map[hash.Hash]entity.Entity
+	hasMore  bool
+	// received is every entity received from the remote in this operation,
+	// keyed by the hash this peer computed (A-67 §1, "supplied").
+	received supplied
+}
+
+func (tr *transferResult) envelope() (entity.Entity, error) {
+	hasMore := tr.hasMore
+	root, err := types.RevisionFetchResultData{Head: tr.head, Versions: tr.versions, HasMore: &hasMore}.ToEntity()
+	if err != nil {
+		return entity.Entity{}, err
+	}
+	return entity.Envelope{Root: root, Included: tr.included}.ToEntity()
+}
+
+// transfer is the client half of fetch, shared by pull and client-mode fetch:
+// the outbound `fetch`, then `fetch-entities` rounds until the received head's
+// whole trie is present, then the remote-tracking reference. The reference is
+// written ONLY after the whole trie is in (core -L Amendment 3 item 2: a
+// reference admits a trie only because the operation that wrote it admitted
+// the trie first, so a reference after a depth-1 fetch would make deeper held
+// nodes reachable). A transfer that ends with anything missing writes no
+// reference and answers 502; a standing chain retries on the next head
+// notification.
+func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p transferParams) (*transferResult, *handler.Response) {
+	remoteURI := fmt.Sprintf("entity://%s/system/revision", p.remote)
+	tr := &transferResult{included: map[hash.Hash]entity.Entity{}, received: supplied{}}
+	// ingest stores what the remote sent and records it as received, by the
+	// hash this peer computes. It reports how many entities were new to
+	// this operation.
+	ingest := func(ents map[hash.Hash]entity.Entity) (int, *handler.Response) {
+		n := 0
+		for _, ent := range ents {
+			if ent.Validate() != nil {
+				continue
+			}
+			if _, err := hctx.Store.Put(ent); err != nil {
+				resp, _ := handler.NewErrorResponse(500, "internal_error",
+					"write fetched entity to local store: "+err.Error())
+				return n, resp
+			}
+			if _, dup := tr.received[ent.ContentHash]; !dup {
+				n++
+				tr.received[ent.ContentHash] = struct{}{}
+			}
+		}
+		return n, nil
+	}
+
+	// 1. The outbound fetch — every page of it for pull (H-12).
+	if resp := h.transferFetch(ctx, hctx, p, remoteURI, tr, ingest); resp != nil {
+		return nil, resp
+	}
+	if p.allPages {
+		if resp := h.transferRemainingPages(ctx, hctx, p, remoteURI, tr, ingest); resp != nil {
+			return nil, resp
+		}
+	}
+	if tr.head.IsZero() {
+		return tr, nil
+	}
+
+	// 2. Walk the received head's trie; fetch-entities until it is whole.
+	versionData, ok := loadVersion(hctx, tr.head)
+	if !ok {
+		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
+			"remote fetch did not carry its head version entry")
+		return nil, resp
+	}
+	// A node the remote names is used only if it was received in this
+	// operation or the principal may read it locally; one held here for
+	// someone else is fetched, never skipped (core -L Amendment 3 item 2).
+	admitted := admittedBy(tr.received, localReadable(hctx, p.localPrefix, PrefixHash(p.localPrefix)))
+	exitedClean := false
+	var lastMissing int
+	for round := 0; round < pullMaxRounds; round++ {
+		missing := collectMissingPullHashes(hctx.Store, versionData.Root, admitted)
+		lastMissing = len(missing)
+		if lastMissing == 0 {
+			exitedClean = true
+			break
+		}
+		feParams := types.RevisionFetchEntitiesParamsData{
+			Prefix:   p.remotePrefix,
+			Snapshot: versionData.Root,
+			Hashes:   missing,
+		}
+		feEnt, err := feParams.ToEntity()
+		if err != nil {
+			resp, _ := handler.NewErrorResponse(500, "internal_error",
+				"encode fetch-entities params: "+err.Error())
+			return nil, resp
+		}
+		feResp, err := hctx.Execute(ctx, remoteURI, "fetch-entities", feEnt)
+		if err != nil {
+			resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
+				fmt.Sprintf("revision/fetch-entities round %d on %s: %v", round+1, p.remote, err))
+			return nil, resp
+		}
+		if feResp == nil || feResp.Status >= 400 {
+			resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
+				fmt.Sprintf("revision/fetch-entities round %d on %s: %s",
+					round+1, p.remote, downstreamError(feResp)))
+			return nil, resp
+		}
+		if feResp.Result.Type != "system/envelope" {
+			resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
+				fmt.Sprintf("revision/fetch-entities round %d on %s: unexpected result type %q",
+					round+1, p.remote, feResp.Result.Type))
+			return nil, resp
+		}
+		var feEnv entity.Envelope
+		if err := ecf.Decode(feResp.Result.Data, &feEnv); err != nil {
+			resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
+				fmt.Sprintf("revision/fetch-entities round %d on %s: decode envelope: %v",
+					round+1, p.remote, err))
+			return nil, resp
+		}
+		ingested, resp := ingest(feEnv.Included)
+		if resp != nil {
+			return nil, resp
+		}
+		if ingested == 0 {
+			// Remote returned 2xx and nothing new: it does not hold what its
+			// own version names (a commit race), or refuses the hashes.
+			// Merging, or pointing a reference, now would advance onto a
+			// version whose trie is not here. Bail; the chain retries.
+			resp, _ := handler.NewErrorResponse(502, "incomplete_fetch",
+				fmt.Sprintf("round %d: %d entities still missing, remote returned 0 — chain will retry",
+					round+1, lastMissing))
+			return nil, resp
+		}
+	}
+	if !exitedClean {
+		resp, _ := handler.NewErrorResponse(502, "incomplete_fetch",
+			fmt.Sprintf("after %d rounds: still %d entities missing — chain will retry",
+				pullMaxRounds, lastMissing))
+		return nil, resp
+	}
+
+	// 3. The remote-tracking reference, under the handler grant, now that the
+	//    version's whole trie is in (ext §13.1 `fetch` row; §9.5's table).
+	ph := PrefixHash(p.localPrefix)
+	if _, resp := bind(hctx, remotePath(ph, p.remote), tr.head, "fetch"); resp != nil {
+		return nil, resp
+	}
+	return tr, nil
+}
+
+// transferFetch is the outbound `fetch` of a transfer.
+func (h *Handler) transferFetch(ctx context.Context, hctx *handler.HandlerContext, p transferParams, remoteURI string, tr *transferResult,
+	ingest func(map[hash.Hash]entity.Entity) (int, *handler.Response)) *handler.Response {
+	fetchParams := types.RevisionFetchParamsData{
+		Prefix: p.remotePrefix,
+		Since:  p.since,
+		Depth:  p.depth,
+	}
+	fetchEnt, err := fetchParams.ToEntity()
+	if err != nil {
+		resp, _ := handler.NewErrorResponse(500, "internal_error",
+			"encode remote fetch params: "+err.Error())
+		return resp
+	}
+	fetchResp, err := hctx.Execute(ctx, remoteURI, "fetch", fetchEnt)
+	if err != nil {
+		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
+			"revision/fetch on "+p.remote+": "+err.Error())
+		return resp
+	}
+	if fetchResp == nil || fetchResp.Status >= 400 {
+		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
+			fmt.Sprintf("revision/fetch on %s: %s", p.remote, downstreamError(fetchResp)))
+		return resp
+	}
+	if fetchResp.Result.Type != "system/envelope" {
+		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
+			"expected system/envelope from remote fetch; got "+fetchResp.Result.Type)
+		return resp
+	}
+	var env entity.Envelope
+	if err := ecf.Decode(fetchResp.Result.Data, &env); err != nil {
+		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
+			"decode remote fetch envelope: "+err.Error())
+		return resp
+	}
+	fetchResult, err := types.RevisionFetchResultDataFromEntity(env.Root)
+	if err != nil {
+		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
+			"decode remote fetch-result: "+err.Error())
+		return resp
+	}
+	if _, resp := ingest(env.Included); resp != nil {
+		return resp
+	}
+	for k, v := range env.Included {
+		tr.included[k] = v
+	}
+	tr.head = fetchResult.Head
+	have := make(map[hash.Hash]bool, len(tr.versions))
+	for _, v := range tr.versions {
+		have[v] = true
+	}
+	for _, v := range fetchResult.Versions {
+		if !have[v] {
+			have[v] = true
+			tr.versions = append(tr.versions, v)
+		}
+	}
+	tr.hasMore = fetchResult.HasMore != nil && *fetchResult.HasMore
+	return nil
+}
+
+// pullMaxPages bounds H-12's page loop; a history still paging after it is
+// not merged (502), as a trie still missing nodes is not.
+const pullMaxPages = 32
+
+// transferRemainingPages is H-12 (PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX
+// §3e.4): pull repeats `fetch` while `has_more`, and merges only after the
+// last page.
+//
+// It does NOT build as written. The ruling says "passing the last version
+// received", but landed fetch-params (§4.4.6) has no cursor: `since` is an
+// exclusive watermark and the walk always starts at the remote head, newest
+// first, so passing the last (oldest) version received as `since` answers the
+// first page again. Until arch names the field, each repeat asks the same
+// head with `depth` doubled — landed fields only — and stops when the remote
+// says `has_more: false`. The caller's `since` is kept on every page.
+func (h *Handler) transferRemainingPages(ctx context.Context, hctx *handler.HandlerContext, p transferParams, remoteURI string, tr *transferResult,
+	ingest func(map[hash.Hash]entity.Entity) (int, *handler.Response)) *handler.Response {
+	for page := 1; tr.hasMore; page++ {
+		if page >= pullMaxPages || len(tr.versions) == 0 {
+			resp, _ := handler.NewErrorResponse(502, "incomplete_fetch",
+				fmt.Sprintf("remote history still paging after %d pages — not merged", page))
+			return resp
+		}
+		next := uint64(2 * len(tr.versions))
+		if p.depth != nil && 2*(*p.depth) > next {
+			next = 2 * (*p.depth)
+		}
+		p.depth = &next
+		if resp := h.transferFetch(ctx, hctx, p, remoteURI, tr, ingest); resp != nil {
+			return resp
+		}
+	}
+	return nil
+}
+
+// collectMissingPullHashes walks the trie rooted at `root` and returns every
+// trie node and leaf hash this operation may not yet use: one not held, OR
+// one held that `admitted` refuses (core -L Amendment 3 item 2; A-67 §13.1,
+// the pull/push row). A node held here for someone else is therefore
+// requested from the remote, never skipped; content addressing makes the
+// re-receive idempotent. Only an admitted node is walked into, so nothing
+// below an unadmitted node is read from the local store. Mirrors the SDK
+// Pull walker (entity-workbench-go/entitysdk/revision.go::collectMissingLeafHashes)
+// but returns trie nodes too — `fetch` carries only the root trie node.
 func collectMissingPullHashes(cs interface {
 	Get(hash.Hash) (entity.Entity, bool)
 	Has(hash.Hash) bool
-}, root hash.Hash) []hash.Hash {
+}, root hash.Hash, admitted func(h hash.Hash, leaf bool) bool) []hash.Hash {
 	if root.IsZero() {
 		return nil
 	}
@@ -282,6 +467,10 @@ func collectMissingPullHashes(cs interface {
 			return
 		}
 		seen[h] = true
+		if !admitted(h, false) {
+			missing = append(missing, h)
+			return
+		}
 		nodeEnt, ok := cs.Get(h)
 		if !ok {
 			// Trie node not local yet — request it.
@@ -299,10 +488,11 @@ func collectMissingPullHashes(cs interface {
 		for _, entry := range nd.Data {
 			if entry.IsBucket() {
 				for _, t := range entry.Bucket {
-					if t.ValueHash.IsZero() {
+					if t.ValueHash.IsZero() || seen[t.ValueHash] {
 						continue
 					}
-					if !cs.Has(t.ValueHash) {
+					seen[t.ValueHash] = true
+					if !admitted(t.ValueHash, true) || !cs.Has(t.ValueHash) {
 						missing = append(missing, t.ValueHash)
 					}
 				}

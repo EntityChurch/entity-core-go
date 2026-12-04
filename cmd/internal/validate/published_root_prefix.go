@@ -135,7 +135,14 @@ func fetchPublishedTrie(ctx context.Context, pollURL string) (httplive.Published
 		pr = next
 	}
 
-	return pr, tree.CollectAllBindings(mirror, pr.Data.RootHash, ""), nil
+	bindings, err := tree.CollectAllBindings(mirror, pr.Data.RootHash, "")
+	if err != nil {
+		// EXTENSION-TREE §3.8 R1: the mirror is short of a node its root
+		// declares — a FAIL, never a shorter key set.
+		fail := FailCheck(fmt.Sprintf("walk of the mirrored trie from root_hash=%s: %v", pr.Data.RootHash.String(), err))
+		return pr, nil, &fail
+	}
+	return pr, bindings, nil
 }
 
 // requirePrefix enforces the §3.3a REQUIRED field and its "MUST end with /"

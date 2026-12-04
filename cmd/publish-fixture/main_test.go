@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -31,7 +32,7 @@ func TestPublishedRootResolvesEveryKey(t *testing.T) {
 
 	// The consumer's terminal operation: resolve keys by walking the SIGNED
 	// root trie from the content store, keyed by hash — no path index.
-	bindings := tree.CollectAllBindings(cs, root, "")
+	bindings := mustCollectBindings(cs, root, "")
 	if len(bindings) != len(fixtureEntries) {
 		t.Fatalf("published root resolves %d keys, want %d — an empty/short root walked to Absent (bindings=%v)",
 			len(bindings), len(fixtureEntries), bindings)
@@ -63,12 +64,13 @@ func TestPublishedRootWalkDiscriminates(t *testing.T) {
 		t.Fatalf("buildPublisher: %v", err)
 	}
 
-	// A hash that is not a stored node → LoadTrieNode misses → 0 bindings.
+	// A hash that is not a stored node → the walk fails incomplete_walk
+	// (EXTENSION-TREE §3.8 R1), never a shorter (empty) answer.
 	var bogus hash.Hash
 	bogus = root
 	bogus.Digest[0] ^= 0xFF // flip a bit: no such node in cs
-	if n := len(tree.CollectAllBindings(cs, bogus, "")); n != 0 {
-		t.Fatalf("walk of a non-existent root resolved %d keys, want 0 — the walk does not discriminate", n)
+	if got, err := tree.CollectAllBindings(cs, bogus, ""); !errors.Is(err, tree.ErrIncompleteWalk) {
+		t.Fatalf("walk of a non-existent root = %d keys, err %v; want incomplete_walk — the walk does not discriminate", len(got), err)
 	}
 
 	// The canonical empty root (what the bug produced) must also resolve 0.
@@ -76,7 +78,7 @@ func TestPublishedRootWalkDiscriminates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildTrie(nil): %v", err)
 	}
-	if n := len(tree.CollectAllBindings(cs, empty, "")); n != 0 {
+	if n := len(mustCollectBindings(cs, empty, "")); n != 0 {
 		t.Fatalf("canonical empty root resolved %d keys, want 0", n)
 	}
 }

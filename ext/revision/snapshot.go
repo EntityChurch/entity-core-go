@@ -81,7 +81,8 @@ func computeBindingsMap(hctx *handler.HandlerContext, prefix string) map[string]
 }
 
 // trieToBindings extracts all bindings from a trie root for tree application.
-func trieToBindings(cs store.ContentStore, rootHash hash.Hash) map[string]hash.Hash {
+// A trie node that does not resolve is an error (EXTENSION-TREE §3.8 R1).
+func trieToBindings(cs store.ContentStore, rootHash hash.Hash) (map[string]hash.Hash, error) {
 	return tree.CollectAllBindings(cs, rootHash, "")
 }
 

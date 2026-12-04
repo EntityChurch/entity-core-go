@@ -45,17 +45,24 @@ func (h *Handler) handleDiff(ctx context.Context, req *handler.Request) (*handle
 	// A-67 §3: each version named is admitted, or answered as not held.
 	verA, ok := loadVersion(hctx, params.Base)
 	if !ok || !admitVersion(hctx, params.Prefix, ph, params.Base, nil) {
-		resp, _ := handler.NewErrorResponse(404, "not_found", "base version not found")
+		resp, _ := handler.NewErrorResponse(404, "version_not_found", "base version not found")
 		return resp, nil
 	}
 	verB, ok := loadVersion(hctx, params.Target)
 	if !ok || !admitVersion(hctx, params.Prefix, ph, params.Target, nil) {
-		resp, _ := handler.NewErrorResponse(404, "not_found", "target version not found")
+		resp, _ := handler.NewErrorResponse(404, "version_not_found", "target version not found")
 		return resp, nil
 	}
 
 	// Recursive trie diff — skips unchanged subtrees via hash comparison.
-	added, removed, changed, unchanged := tree.TrieDiff(hctx.Store, verA.Root, verB.Root)
+	added, removed, changed, unchanged, werr := tree.TrieDiff(hctx.Store, verA.Root, verB.Root)
+	if werr != nil {
+		// EXTENSION-TREE §3.8 R1: 502 incomplete_walk, never a shorter diff.
+		if iw, ok := tree.AsIncompleteWalk(werr); ok {
+			werr = iw.WithDeclarer(verA.Root, params.Base).WithDeclarer(verB.Root, params.Target)
+		}
+		return walkFailure("diff", werr), nil
+	}
 
 	diff := types.DiffData{
 		Base:      verA.Root,

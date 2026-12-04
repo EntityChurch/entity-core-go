@@ -36,6 +36,12 @@ func (h *Handler) handleBranch(ctx context.Context, req *handler.Request) (*hand
 		return resp, nil
 	}
 
+	// H-11 item 3: an apply left unfinished at this prefix completes before
+	// the prefix is served.
+	if resp := h.settlePrefix(hctx, params.Prefix); resp != nil {
+		return resp, nil
+	}
+
 	switch params.Action {
 	case "create":
 		return h.branchCreate(hctx, params, ph)
@@ -66,7 +72,7 @@ func (h *Handler) branchCreate(hctx *handler.HandlerContext, params types.Revisi
 		// A-67 §2: the pointer write is the handler's, the hash is the
 		// caller's — admitted as a version of this prefix, or not held.
 		if !admitVersion(hctx, params.Prefix, ph, params.From, nil) || !hctx.Store.Has(params.From) {
-			resp, _ := handler.NewErrorResponse(404, "not_found", "source version not found")
+			resp, _ := handler.NewErrorResponse(404, "version_not_found", "source version not found")
 			return resp, nil
 		}
 		targetVersion = params.From
@@ -122,7 +128,7 @@ func (h *Handler) branchDelete(hctx *handler.HandlerContext, params types.Revisi
 
 	bp := branchPath(ph, params.Name)
 	if _, exists := hctx.LocationIndex.Get(bp); !exists {
-		resp, _ := handler.NewErrorResponse(404, "not_found", "branch not found: "+params.Name)
+		resp, _ := handler.NewErrorResponse(404, "branch_not_found", "branch not found: "+params.Name)
 		return resp, nil
 	}
 

@@ -33,7 +33,7 @@ func TestSnapshotEmptyTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Empty tree still has a root (empty trie node), but no bindings.
-	bindings := CollectAllBindings(cs, snap.Root, "")
+	bindings := mustCollectBindings(cs, snap.Root, "")
 	if len(bindings) != 0 {
 		t.Fatalf("expected 0 bindings, got %d", len(bindings))
 	}
@@ -61,7 +61,7 @@ func TestSnapshotFullTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bindings := CollectAllBindings(cs, snap.Root, "")
+	bindings := mustCollectBindings(cs, snap.Root, "")
 	if len(bindings) != 2 {
 		t.Fatalf("expected 2 bindings, got %d", len(bindings))
 	}
@@ -92,7 +92,7 @@ func TestSnapshotPrefixFiltering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bindings := CollectAllBindings(cs, snap.Root, "")
+	bindings := mustCollectBindings(cs, snap.Root, "")
 	if len(bindings) != 1 {
 		t.Fatalf("expected 1 binding, got %d", len(bindings))
 	}
@@ -627,6 +627,10 @@ func TestMergeCapabilityDeniedAtomic(t *testing.T) {
 
 	mergeReq := types.MergeRequestData{Source: snapHash}
 	mergeEntity, _ := mergeReq.ToEntity()
+	// The snapshot and its trie are carried, so admitted (A-67; core -L
+	// Am. 3 item 5 for the nodes): the put check is what refuses.
+	carried := map[hash.Hash]entity.Entity{snapHash: snapEntity}
+	CollectTrieEntitiesExcept(cs, root, nil, carried)
 	req := &handler.Request{
 		Path:      "system/tree",
 		Operation: "merge",
@@ -637,8 +641,7 @@ func TestMergeCapabilityDeniedAtomic(t *testing.T) {
 			LocationIndex:    li,
 			HandlerPattern:   "system/tree",
 			CallerCapability: capEntity,
-			// Carried, so admitted (A-67): the put check is what refuses.
-			Included: map[hash.Hash]entity.Entity{snapHash: snapEntity},
+			Included:         carried,
 		},
 	}
 	resp, err := h.Handle(context.Background(), req)
@@ -714,7 +717,7 @@ func TestExtractFullPrefix(t *testing.T) {
 		t.Fatalf("expected snapshot root, got %s", env.Root.Type)
 	}
 	snap, _ := types.SnapshotDataFromEntity(env.Root)
-	bindings := CollectAllBindings(cs, snap.Root, "")
+	bindings := mustCollectBindings(cs, snap.Root, "")
 	if len(bindings) != 2 {
 		t.Fatalf("expected 2 bindings, got %d", len(bindings))
 	}
@@ -784,7 +787,7 @@ func TestExtractPathsFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap, _ := types.SnapshotDataFromEntity(env.Root)
-	bindings := CollectAllBindings(cs, snap.Root, "")
+	bindings := mustCollectBindings(cs, snap.Root, "")
 	if len(bindings) != 1 {
 		t.Fatalf("expected 1 binding (filtered), got %d", len(bindings))
 	}
@@ -821,7 +824,7 @@ func TestExtractMissingEntities(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap, _ := types.SnapshotDataFromEntity(env.Root)
-	bindings := CollectAllBindings(cs, snap.Root, "")
+	bindings := mustCollectBindings(cs, snap.Root, "")
 	if len(bindings) != 1 {
 		t.Fatalf("binding should still be present, got %d", len(bindings))
 	}

@@ -172,7 +172,7 @@ func (e *ProtocolError) Error() string {
 // Storage makes err a §3.3 storage error naming op, unless it already is one
 // (then it only adds op): a store failure answers 500 storage_error — or 507
 // storage_full, which an ErrStorageFull in err's chain keeps — and never the
-// catch-all handler_error or an answer of absence (core -K K8). A nil err is
+// catch-all internal_error or an answer of absence (core -K K8). A nil err is
 // nil.
 func Storage(op string, err error) error {
 	if err == nil {

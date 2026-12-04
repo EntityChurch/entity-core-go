@@ -69,6 +69,11 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("diff_key_roundtrip", "EXTENSION-TREE S4")
 	r.Declare("diff_no_removed", "EXTENSION-TREE S4")
 	r.Declare("diff_no_changed", "EXTENSION-TREE S4")
+	// Step 5b: the walk contract (EXTENSION-TREE §3.8, §12.1 vectors
+	// TREE-WALK-CONTROL-1 / WITHHELD-1 / PARENT-1). The assertion is the
+	// error, never a count.
+	r.Declare("diff_walk_control", "EXTENSION-TREE §3.8 R1 (TREE-WALK-CONTROL-1)")
+	r.Declare("diff_walk_withheld_incomplete", "EXTENSION-TREE §3.8 R1/R3 (TREE-WALK-WITHHELD-1, TREE-WALK-PARENT-1)")
 
 	// Step 6: Extract
 	r.Declare("extract_malformed_path_total", "EXTENSION-TREE S6 / V7 §1.4 (CORE-PARAMS-PATH-TOTAL-1)")
@@ -149,6 +154,13 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		r.Store("snap_before", snapBefore)
 		r.Store("snap_before_entity", snapBeforeEntity)
+		// The diff below compares this snapshot after it stops being current,
+		// so it carries this snapshot's trie (A-67 DRAFT 3 Amendment 1
+		// §13.1: a non-current snapshot named by hash alone is not admitted).
+		// The validator holds no trie nodes of its own; an extract of the same
+		// prefix, taken now, is the trie it carries. Best-effort: a peer that
+		// does not extract leaves the diff to admit by whatever it holds.
+		r.Store("snap_before_nodes", treeNodesOfExtract(ctx, client, "system/validate/tree-ops/", snapBefore.Root))
 		if snapBefore.Root.IsZero() {
 			return PassCheck("initial snapshot of system/validate/ has empty trie root (no bindings)")
 		}
@@ -540,7 +552,10 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 		snapBeforeEntity := r.Load("snap_before_entity").(entity.Entity)
 		snapAfterEntity := r.Load("snap_after_entity").(entity.Entity)
 
-		diffData, err := client.TreeDiff(ctx, snapBeforeEntity, snapAfterEntity)
+		// snap_after is the prefix's current snapshot (admitted through the
+		// anchor); snap_before is not, and rides with its trie.
+		nodes, _ := r.Load("snap_before_nodes").(map[hash.Hash]entity.Entity)
+		diffData, err := client.TreeDiffAt(ctx, snapBeforeEntity, snapAfterEntity, "system/validate/tree-ops/", nodes)
 		if err != nil {
 			return FailCheck("failed to execute diff: " + err.Error())
 		}
@@ -645,6 +660,124 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 			return PassCheck("diff correctly shows no changed entries")
 		}
 		return FailCheck(fmt.Sprintf("diff shows %d changed entries (expected 0)", len(diffData.Changed)))
+	})
+
+	// --- Step 5b: the walk contract (EXTENSION-TREE §3.8) ---
+	//
+	// A diff from the empty trie to a client-built trie of walkN bindings,
+	// both snapshots supplied. CONTROL: every node carried → 200 with walkN
+	// added. WITHHELD: one interior node the root links to is not carried
+	// (and the peer has never held it) → 502 incomplete_walk naming that node
+	// as missing_hash and the root as declared_by. A peer that skips the
+	// unresolvable node answers a shorter 200 that verifies — the defect R1
+	// exists to close. Before §3.8 this suite had no row that withheld a node.
+	walkDiff := func(carryAll bool) (status uint, code string, diff types.DiffData, ed types.ErrorData, missing, root hash.Hash, err error) {
+		const walkN = 120
+		scratch := store.NewMemoryContentStore()
+		nonce := rand.Int63()
+		var bs []tree.Binding
+		for i := 0; i < walkN; i++ {
+			e, eerr := entity.NewEntity("system/validate/walk", cbor.RawMessage(mustEncode(fmt.Sprintf("walk %d %d", nonce, i))))
+			if eerr != nil {
+				err = fmt.Errorf("%w: build leaf: %v", errOracleFixture, eerr)
+				return
+			}
+			bs = append(bs, tree.Binding{Path: fmt.Sprintf("k%03d", i), Hash: e.ContentHash})
+		}
+		root, err = tree.BuildTrie(scratch, bs)
+		if err != nil {
+			err = fmt.Errorf("%w: build trie: %v", errOracleFixture, err)
+			return
+		}
+		nodes := make(map[hash.Hash]entity.Entity)
+		if cerr := tree.CollectTrieEntitiesExcept(scratch, root, nil, nodes); cerr != nil {
+			err = fmt.Errorf("%w: collect nodes: %v", errOracleFixture, cerr)
+			return
+		}
+		rootNode, _ := tree.LoadTrieNode(scratch, root)
+		for _, e := range rootNode.Data {
+			if e.IsLink() {
+				missing = *e.Link
+				break
+			}
+		}
+		if missing.IsZero() {
+			err = fmt.Errorf("%w: the root of %d bindings links to no interior node", errOracleFixture, walkN)
+			return
+		}
+		if !carryAll {
+			delete(nodes, missing)
+		}
+		emptySnap, carried, cerr := emptyTrieCarriage()
+		if cerr != nil {
+			err = fmt.Errorf("%w: empty baseline: %v", errOracleFixture, cerr)
+			return
+		}
+		target, terr := types.SnapshotData{Root: root}.ToEntity()
+		if terr != nil {
+			err = fmt.Errorf("%w: target snapshot: %v", errOracleFixture, terr)
+			return
+		}
+		for h, e := range nodes {
+			carried[h] = e
+		}
+		carried[target.ContentHash] = target
+		params, _ := types.DiffRequestData{Base: emptySnap.ContentHash, Target: target.ContentHash}.ToEntity()
+		uri := fmt.Sprintf("entity://%s/system/tree", client.remotePeerID)
+		env, _, serr := client.SendExecuteWithIncluded(ctx, uri, "diff", params, nil, carried)
+		if serr != nil {
+			err = serr
+			return
+		}
+		resp, derr := types.ExecuteResponseDataFromEntity(env.Root)
+		if derr != nil {
+			err = derr
+			return
+		}
+		status = resp.Status
+		var result entity.Entity
+		if derr := ecf.Decode(resp.Result, &result); derr != nil {
+			err = derr
+			return
+		}
+		if status == 200 {
+			diff, err = types.DiffDataFromEntity(result)
+			return
+		}
+		ed, _ = types.ErrorDataFromEntity(result)
+		code = ed.Code
+		return
+	}
+
+	r.Run("diff_walk_control", func() CheckOutcome {
+		status, code, diff, _, _, _, err := walkDiff(true)
+		if err != nil {
+			return fixtureOutcome("walk-contract control", err)
+		}
+		if status != 200 || len(diff.Added) != 120 {
+			return FailCheck(fmt.Sprintf("fully supplied trie of 120 bindings: status %d %s, %d added; want 200 with 120 added (without this control a walk that always fails scores green on the withheld row)", status, code, len(diff.Added)))
+		}
+		return PassCheck("fully supplied trie diffs to 120 added, no error")
+	})
+
+	r.Run("diff_walk_withheld_incomplete", func() CheckOutcome {
+		if out, ok := r.Require("diff_walk_control"); !ok {
+			return out
+		}
+		status, code, diff, ed, missing, root, err := walkDiff(false)
+		if err != nil {
+			return fixtureOutcome("walk-contract withheld", err)
+		}
+		if status == 200 {
+			return FailCheck(fmt.Sprintf("an interior node withheld: 200 with %d of 120 added — the walk skipped the node it could not resolve and answered shorter (EXTENSION-TREE §3.8 R1: 502 incomplete_walk)", len(diff.Added)))
+		}
+		if status != 502 || code != "incomplete_walk" {
+			return FailCheck(fmt.Sprintf("an interior node withheld: %d %s; want 502 incomplete_walk (EXTENSION-TREE §3.8 R1, Appendix A)", status, code))
+		}
+		if ed.MissingHash != missing || ed.DeclaredBy != root {
+			return FailCheck(fmt.Sprintf("incomplete_walk carries missing_hash %s declared_by %s; want %s declared by the root %s (§3.8 R3: the cut point)", ed.MissingHash, ed.DeclaredBy, missing, root))
+		}
+		return PassCheck("withheld interior node: 502 incomplete_walk naming the node and the root that declared it")
 	})
 
 	// --- Step 6: Extract subtree ---
@@ -1890,4 +2023,48 @@ func mapKeysStr(m map[string]interface{}) []string {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+// treeNodesOfExtract extracts prefix and returns the trie node entities its
+// envelope carries, or nil when the extract fails or its trie is not the one
+// rooted at wantRoot (a diff that carries the wrong trie proves nothing).
+func treeNodesOfExtract(ctx context.Context, client *PeerClient, prefix string, wantRoot hash.Hash) map[hash.Hash]entity.Entity {
+	resultEntity, err := client.TreeExtract(ctx, prefix)
+	if err != nil {
+		return nil
+	}
+	var env entity.Envelope
+	if err := ecf.Decode(resultEntity.Data, &env); err != nil {
+		return nil
+	}
+	snap, err := types.SnapshotDataFromEntity(env.Root)
+	if err != nil || snap.Root != wantRoot {
+		return nil
+	}
+	nodes := make(map[hash.Hash]entity.Entity)
+	for h, e := range env.Included {
+		if e.Type == types.TypeTreeSnapshotNode {
+			nodes[h] = e
+		}
+	}
+	return nodes
+}
+
+// emptyTrieCarriage is the empty trie's one node and a snapshot naming it,
+// for a diff baseline the caller supplies rather than names by hash.
+func emptyTrieCarriage() (entity.Entity, map[hash.Hash]entity.Entity, error) {
+	scratch := store.NewMemoryContentStore()
+	root, err := tree.BuildTrie(scratch, nil)
+	if err != nil {
+		return entity.Entity{}, nil, err
+	}
+	node, ok := scratch.Get(root)
+	if !ok {
+		return entity.Entity{}, nil, fmt.Errorf("empty trie node not built")
+	}
+	snap, err := types.SnapshotData{Root: root}.ToEntity()
+	if err != nil {
+		return entity.Entity{}, nil, err
+	}
+	return snap, map[hash.Hash]entity.Entity{root: node, snap.ContentHash: snap}, nil
 }

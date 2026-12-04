@@ -404,6 +404,7 @@ func TestFindAncestor_Linear(t *testing.T) {
 
 	// Ancestor of v2 and v3 should be v2.
 	req := makeRequest(t, hctx, "find-ancestor", types.RevisionAncestorParamsData{
+		Prefix:   "data/",
 		VersionA: versions[1],
 		VersionB: versions[2],
 	})
@@ -416,6 +417,7 @@ func TestFindAncestor_Linear(t *testing.T) {
 
 	// Ancestor of v1 and v3 should be v1.
 	req = makeRequest(t, hctx, "find-ancestor", types.RevisionAncestorParamsData{
+		Prefix:   "data/",
 		VersionA: versions[0],
 		VersionB: versions[2],
 	})
@@ -438,6 +440,7 @@ func TestFindAncestor_Same(t *testing.T) {
 
 	// Ancestor of same version is itself.
 	req = makeRequest(t, hctx, "find-ancestor", types.RevisionAncestorParamsData{
+		Prefix:   "data/",
 		VersionA: result.Version,
 		VersionB: result.Version,
 	})
@@ -574,7 +577,7 @@ func TestMerge_FastForward_StaleLocalHead_ReturnsRetry(t *testing.T) {
 	resp, _ = revHandler.fastForward(hctx, types.RevisionMergeParamsData{
 		Prefix:        "data/",
 		RemoteVersion: v2Result.Version,
-	}, v1Hash, v2Result.Version) // explicitly pass stale localHead=v1Hash
+	}, v1Hash, v2Result.Version, nil) // explicitly pass stale localHead=v1Hash
 
 	mergeResult, _ := types.RevisionMergeResultDataFromEntity(resp.Result)
 	if mergeResult.Status != "stale_local_head_retry" {
@@ -792,7 +795,7 @@ func TestMerge_Diverged_Clean(t *testing.T) {
 	keepOnBranch(t, hctx, "data/", "remote", remoteResult.Version)
 	hctx.LocationIndex.Set(headPath(testPH(hctx, "data/")), localResult.Version)
 	localVer, _ := loadVersion(hctx, localResult.Version)
-	localBindings := trieToBindings(hctx.Store, localVer.Root)
+	localBindings := mustCollectBindings(hctx.Store, localVer.Root, "")
 	for p, bindHash := range localBindings {
 		hctx.LocationIndex.Set("data/"+p, bindHash)
 	}

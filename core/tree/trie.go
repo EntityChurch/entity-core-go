@@ -52,30 +52,19 @@ func BuildTrie(cs store.ContentStore, bindings []Binding) (hash.Hash, error) {
 // leaf buckets — there is no per-node path accumulation. The function
 // reads keys directly from buckets; the hash-bit traversal order is
 // discarded.
-func CollectAllBindings(cs store.ContentStore, nodeHash hash.Hash, prefix string) map[string]hash.Hash {
+//
+// EXTENSION-TREE §3.8 R1: a declared node that does not resolve —
+// including a non-zero root — is *IncompleteWalkError, never a shorter
+// map. A zero root is the empty trie. On error the map is nil.
+func CollectAllBindings(cs store.ContentStore, nodeHash hash.Hash, prefix string) (map[string]hash.Hash, error) {
 	result := make(map[string]hash.Hash)
-	node, ok := LoadTrieNode(cs, nodeHash)
-	if !ok {
-		return result
+	err := walkRoot(cs, nodeHash, func(t types.BucketTuple) {
+		result[joinKey(prefix, t.Key)] = t.ValueHash
+	})
+	if err != nil {
+		return nil, err
 	}
-	collectBindings(cs, node, prefix, result)
-	return result
-}
-
-func collectBindings(cs store.ContentStore, node types.SnapshotNodeData, prefix string, out map[string]hash.Hash) {
-	for _, entry := range node.Data {
-		if entry.IsBucket() {
-			for _, t := range entry.Bucket {
-				out[joinKey(prefix, t.Key)] = t.ValueHash
-			}
-		} else {
-			child, ok := LoadTrieNode(cs, *entry.Link)
-			if !ok {
-				continue
-			}
-			collectBindings(cs, child, prefix, out)
-		}
-	}
+	return result, nil
 }
 
 // joinKey combines a caller-supplied prefix with a bucket-stored relative

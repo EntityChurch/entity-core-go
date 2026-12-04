@@ -6,6 +6,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -44,11 +45,16 @@ func (h *Handler) handleRevert(ctx context.Context, req *handler.Request) (*hand
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	// H-11 item 3: an apply left unfinished here completes first.
+	if resp := h.completePendingApply(hctx, params.Prefix); resp != nil {
+		return resp, nil
+	}
+
 	// Load the version to revert.
 	// A-67 §1/§3: as cherry-pick — admitted before the parent ladder.
 	revertVer, ok := loadVersion(hctx, params.Version)
 	if !ok || !admitVersion(hctx, params.Prefix, ph, params.Version, nil) {
-		resp, _ := handler.NewErrorResponse(404, "not_found", "version not found")
+		resp, _ := handler.NewErrorResponse(404, "version_not_found", "version not found")
 		return resp, nil
 	}
 
@@ -109,20 +115,32 @@ func (h *Handler) handleRevert(ctx context.Context, req *handler.Request) (*hand
 	// deletion signal) and correctly routes the path to deletion.
 	augmentedParentRoot, err := augmentTrieWithDeletionMarkers(hctx.Store, parentRoot, revertVer.Root)
 	if err != nil {
+		if _, ok := tree.AsIncompleteWalk(err); ok {
+			return walkFailure("revert", err), nil
+		}
 		resp, _ := handler.NewErrorResponse(500, "internal_error", "failed to augment parent trie")
 		return resp, nil
 	}
 
 	// Recursive three-way merge: ancestor=version's root, local=current,
 	// remote=augmented parent (parent with markers at V_target's additions).
-	mergedBindings, deletions, conflicts := trieMergeBindings(
+	mergedBindings, deletions, conflicts, werr := trieMergeBindings(
 		ctx,
 		hctx.Store, hctx, params.Prefix, mergeOverride{},
 		revertVer.Root, localVer.Root, augmentedParentRoot,
 		localHead, params.Version,
 	)
+	if werr != nil {
+		// EXTENSION-TREE §3.8 R1: no merge of the half that resolved.
+		if iw, ok := tree.AsIncompleteWalk(werr); ok {
+			werr = iw.WithDeclarer(revertVer.Root, params.Version)
+		}
+		return walkFailure("revert", werr), nil
+	}
+	// H-9: the local side is this peer's head, never reordered.
+	stampCallerSide(conflicts, types.ConflictSideLocal)
 
-	// Build trie from projected merged state BEFORE applying per §6A.
+	// Build the version's trie from the merged state.
 	projectedBindings := make([]tree.Binding, 0, len(mergedBindings))
 	for relPath, h := range mergedBindings {
 		projectedBindings = append(projectedBindings, tree.Binding{Path: relPath, Hash: h})
@@ -143,50 +161,23 @@ func (h *Handler) handleRevert(ctx context.Context, req *handler.Request) (*hand
 
 	var cascadeWarnings []types.RevisionCascadeWarningData
 
-	// Advance head and active-branch BEFORE applying bindings per §6A.
-	// Partial-application semantics identical to merge (§6A.1).
-	//
-	// Phantom-marker race fix (F10 part 7): hold AV's per-prefix mutex
-	// from pre-head-write through post-apply. See merge::performMerge for
-	// the detailed rationale.
-	unlockAV := h.lockPrefixForApply(params.Prefix)
-	defer func() {
-		if unlockAV != nil {
-			unlockAV()
-		}
-	}()
-
-	cr, resp := bind(hctx, headPath(ph), versionHash, "revert")
-	if resp != nil {
+	// One act, one version (H-11): under the prefix's serialization, check
+	// head is still localHead, record the apply, write the bindings that move
+	// the tree from localHead's trie to this version's (markers as unbinds,
+	// auto-version suppressed for this prefix), and only then advance head
+	// and the active branch, once. A head that moved answers
+	// stale_local_head_retry before anything is applied.
+	stale := func() *handler.Response {
+		result := types.RevisionRevertResultData{Status: "stale_local_head_retry"}
+		resultEntity, _ := result.ToEntity()
+		return &handler.Response{Status: 200, Result: resultEntity}
+	}
+	if resp := h.transcribe(hctx, params.Prefix, "revert", localHead, versionHash, nil, &cascadeWarnings, stale); resp != nil {
 		return resp, nil
 	}
-	collectCascadeWarning(cr, headPath(ph), &cascadeWarnings)
-	if branch, onBranch := readStringEntity(hctx, activeBranchPath(ph)); onBranch && branch != "" {
-		cr, resp = bind(hctx, branchPath(ph, branch), versionHash, "revert")
-		if resp != nil {
-			return resp, nil
-		}
-		collectCascadeWarning(cr, branchPath(ph, branch), &cascadeWarnings)
-	}
-
-	// Apply merged bindings via the marker-aware helper per
-	// PROPOSAL-DELETION-MARKERS Amendment 3 — markers translate to
-	// TreeRemove on the live tree.
-	for relPath, h := range mergedBindings {
-		cr, resp = bindMerged(hctx, params.Prefix+relPath, h, "revert")
-		if resp != nil {
-			return resp, nil
-		}
-		collectCascadeWarning(cr, params.Prefix+relPath, &cascadeWarnings)
-	}
-	for _, relPath := range deletions {
-		var err error
-		cr, err = removeUnlessReserved(hctx, params.Prefix+relPath, "revert")
-		if err != nil {
-			return nil, err
-		}
-		collectCascadeWarning(cr, params.Prefix+relPath, &cascadeWarnings)
-	}
+	_ = deletions // trieMergeBindings binds a deletion as a marker; the diff carries it
+	var cr *store.CascadeResult
+	var resp *handler.Response
 
 	// Store conflicts.
 	for _, conflict := range conflicts {

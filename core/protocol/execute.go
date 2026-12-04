@@ -355,13 +355,11 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 		return d.makeErrorResponse(execData.RequestID, 401, "authentication_failed", "connection not established: EXECUTE carries no verified signer (§4.2 pre-authorization / §5.2a auth-class)")
 	}
 
-	// EXTENSION-SIGNALING §6.5 (b) "Wielding", receive half. If the EXECUTE
-	// names a capability it did NOT inline, and that hash is one we authored
-	// as a reciprocal grant, supply the triple from our own side before
-	// verification. Every downstream check — grantee resolution,
-	// grantee == author, the §5.5 chain walk — then runs unchanged on the
-	// augmented set, so this widens what RESOLVES, never what PASSES.
-	env = d.resolveAuthoredGrant(env, execData)
+	// EXTENSION-SIGNALING §6.5 (b) "Wielding": the wielder carries the
+	// capability, the granter's identity and the granter's signature in
+	// `included`. A capability named by reference is not resolved from our
+	// side (SIGNALING step 2, arch -20-e G-20b-5); it fails the walk below.
+	// Gate: TestWieldingByReferenceIsRefused.
 
 	// Verify request integrity.
 	//
@@ -919,9 +917,10 @@ func (d *Dispatcher) dispatchToHandler(ctx context.Context, handlerPath string, 
 }
 
 // makeHandlerErrorResponse answers a handler's returned error. A store failure
-// is §3.3's own code — 507 storage_full, 500 storage_error — and never the
-// catch-all handler_error (core -K K8; workbench-go K-5): a client told
-// handler_error cannot tell a full disk from a bug.
+// is §3.3's own code — 507 storage_full, 500 storage_error (core -K K8;
+// workbench-go K-5): a client told only "500" cannot tell a full disk from a
+// bug. Anything else is §3.3's default, 500 internal_error. go answered an
+// undefined `handler_error` here until rust's R-20a-3 asked what it sent.
 func (d *Dispatcher) makeHandlerErrorResponse(requestID string, err error) (entity.Envelope, error) {
 	switch {
 	case errors.Is(err, ecerrors.ErrStorageFull):
@@ -929,7 +928,7 @@ func (d *Dispatcher) makeHandlerErrorResponse(requestID string, err error) (enti
 	case errors.Is(err, ecerrors.ErrStorage):
 		return d.makeErrorResponse(requestID, 500, "storage_error", err.Error())
 	}
-	return d.makeErrorResponse(requestID, 500, "handler_error", err.Error())
+	return d.makeErrorResponse(requestID, 500, "internal_error", err.Error())
 }
 
 // grantLoadError carries the wire-level shape of a grant-load failure so

@@ -124,6 +124,16 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			Operations: types.CapabilityScope{Include: []string{types.OpSubstituteTry}},
 			Resources:  types.CapabilityScope{Include: []string{}},
 		}},
+		// Core rev 14 §5: the serve bound. `get` reads each namespace leaf
+		// {ns}/{hex(H)} for the caller, checked as system/content:get in the
+		// content frame (getAdmitted; core -L Readable, CONTENT §6.4.3). A
+		// bound confers nothing. Without it the serve bound is the own grant
+		// above, which covers no resource, and every capped get would miss.
+		MaxScope: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{handlerPattern}},
+			Operations: types.CapabilityScope{Include: []string{"get"}},
+			Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+		}},
 	}
 }
 
@@ -232,8 +242,11 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 	var running uint64
 
 	for i, hreq := range getReq.Hashes {
-		ent, ok := getAdmitted(hctx, namespace, hreq)
-		if !ok && h.missResolver != nil {
+		ent, ok, refused := getAdmitted(hctx, namespace, hreq)
+		// A leaf the caller is refused never reaches the substitute chain:
+		// a source elsewhere holding H would hand the caller what its own
+		// grant excludes. It is answered as a hash the chain did not find.
+		if !ok && !refused && h.missResolver != nil {
 			// Storage-substitute miss-hook per STORAGE-SUBSTITUTE-SOURCES §6.
 			// Cap-denied propagates out of the get; a successful resolve
 			// promotes the hash from missing-bound to found.
@@ -298,17 +311,34 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 // miss branch (the substitute chain included) and lands in `missing` with
 // nothing in `included`. No other path is ever searched for.
 //
+// The binding is half of Readable. The other half is that a `get` of the
+// leaf by the principal passes check_caller_path (core §6.3) in the
+// system/content frame, the frame core §6.3 names for CONTENT's get and
+// the one §6.4.3's probe-only row grants (`system/content:get` on
+// `{namespace}/*`). So a caller whose grant excludes the leaf is refused
+// it, and the refusal is answered exactly as a hash not held. With no
+// principal (the peer's own in-process act) CheckCallerPathIn passes, and
+// every bound hash is served as before.
+//
+// refused reports that refusal, so the caller skips the substitute chain
+// for it (handleGet); it is never put on the wire.
+//
 // Go declares no single-trust arm (§6.4.1): get always names a namespace
 // (requireResource), so every get resolves through the binding.
-func getAdmitted(hctx *handler.HandlerContext, namespace string, h hash.Hash) (entity.Entity, bool) {
+func getAdmitted(hctx *handler.HandlerContext, namespace string, h hash.Hash) (ent entity.Entity, ok, refused bool) {
 	if namespace == "" || h.IsZero() || hctx.LocationIndex == nil {
-		return entity.Entity{}, false
+		return entity.Entity{}, false, false
 	}
-	bound, ok := hctx.LocationIndex.Get(strings.TrimRight(namespace, "/") + "/" + hex.EncodeToString(h.Bytes()))
-	if !ok || bound != h {
-		return entity.Entity{}, false
+	leaf := strings.TrimRight(namespace, "/") + "/" + hex.EncodeToString(h.Bytes())
+	bound, held := hctx.LocationIndex.Get(leaf)
+	if !held || bound != h {
+		return entity.Entity{}, false, false
 	}
-	return hctx.Store.Get(h)
+	if hctx.CheckCallerPathIn(handlerPattern, "get", leaf) != nil {
+		return entity.Entity{}, false, true
+	}
+	ent, ok = hctx.Store.Get(h)
+	return ent, ok, false
 }
 
 // buildIncludeGroup returns the atomic add-group for one resolved hash:
@@ -341,7 +371,7 @@ func buildIncludeGroup(hctx *handler.HandlerContext, namespace string, h hash.Ha
 				if _, dup := group[ch]; dup {
 					continue
 				}
-				chEnt, ok := getAdmitted(hctx, namespace, ch)
+				chEnt, ok, _ := getAdmitted(hctx, namespace, ch)
 				if !ok {
 					continue
 				}

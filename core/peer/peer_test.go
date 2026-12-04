@@ -569,7 +569,7 @@ func TestPeerTreeStructure(t *testing.T) {
 	}
 
 	// Collect flat bindings from trie root.
-	bindings := tree.CollectAllBindings(cs, snap.Root, "")
+	bindings := mustCollectBindings(cs, snap.Root, "")
 
 	// Sort paths for stable output.
 	paths := make([]string, 0, len(bindings))

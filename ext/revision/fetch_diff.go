@@ -35,8 +35,8 @@ import (
 //   - 400 invalid_params   — prefix missing or undecodable params
 //   - 403 capability_denied — caller lacks fetch-diff cap on prefix
 //   - 404 no_local_state   — no revision head bound for prefix
-//   - 404 base_not_found   — base hash not in local content store
-//   - 400 base_not_a_version — base resolves but isn't a version entry
+//   - 404 base_not_found   — base not admitted: not held, held for another
+//     history, or not a version (A-67: one answer for all three)
 //   - 500 internal_error   — head version entry missing/undecodable
 func (h *Handler) handleFetchDiff(_ context.Context, req *handler.Request) (*handler.Response, error) {
 	hctx := req.Context
@@ -82,6 +82,12 @@ func (h *Handler) handleFetchDiff(_ context.Context, req *handler.Request) (*han
 		return resp, nil
 	}
 
+	// H-11 item 3: an apply left unfinished at this prefix completes before
+	// the prefix is served.
+	if resp := h.settlePrefix(hctx, params.Prefix); resp != nil {
+		return resp, nil
+	}
+
 	// Resolve executing peer's current head → trie root (= target).
 	ph := PrefixHash(params.Prefix)
 	headP := "system/revision/" + ph + "/head"
@@ -100,31 +106,67 @@ func (h *Handler) handleFetchDiff(_ context.Context, req *handler.Request) (*han
 	targetRoot := targetVer.Root
 
 	// Resolve Base. Zero → bootstrap (diff against empty).
-	var baseRoot hash.Hash
-	if !params.Base.IsZero() {
-		baseEnt, ok := hctx.Store.Get(params.Base)
-		if !ok {
-			resp, _ := handler.NewErrorResponse(404, "base_not_found",
-				"server does not have the specified base version; "+
-					"caller may retry with base unset (full closure)")
-			return resp, nil
-		}
-		baseVer, derefErr := types.RevisionEntryDataFromEntity(baseEnt)
-		if derefErr != nil {
-			resp, _ := handler.NewErrorResponse(400, "base_not_a_version",
-				"base hash does not resolve to a version entry: "+params.Base.String())
-			return resp, nil
-		}
-		baseRoot = baseVer.Root
+	//
+	// The base is admitted first (A-67 §3, §12.3; core -L Amendment 3):
+	//   - READABLE: a version reachable from a reference of this prefix's
+	//     history, which the principal may read — its trie is read from the
+	//     store, because the operation that wrote the reference admitted it;
+	//   - SUPPLIED: a version the caller carried — its trie is read ONLY from
+	//     what the caller carried (a version admits no trie by itself, item
+	//     2), so the skip set says nothing about what this peer holds.
+	// Anything else — not held, held for another history, or held and not a
+	// version — answers 404 base_not_found, identically. base_not_a_version
+	// is retired: it was an oracle over the store.
+	notFound := func() *handler.Response {
+		resp, _ := handler.NewErrorResponse(404, "base_not_found",
+			"server does not have the specified base version; "+
+				"caller may retry with base unset (full closure)")
+		return resp
 	}
-
-	// Bundle the diff closure.
 	skip := make(map[hash.Hash]bool)
-	if !baseRoot.IsZero() {
-		tree.CollectReachableHashes(hctx.Store, baseRoot, skip)
+	if !params.Base.IsZero() {
+		if versionReachable(hctx, params.Prefix, ph, params.Base) {
+			baseVer, ok := loadVersion(hctx, params.Base)
+			if !ok {
+				return notFound(), nil
+			}
+			tree.CollectReachableHashes(hctx.Store, baseVer.Root, skip)
+		} else {
+			carried := carriedByHash(hctx.Included)
+			baseEnt, ok := carried[params.Base]
+			if !ok {
+				return notFound(), nil
+			}
+			baseVer, err := types.RevisionEntryDataFromEntity(baseEnt)
+			if err != nil || baseEnt.Type != types.TypeRevisionEntry {
+				return notFound(), nil
+			}
+			collectCarriedTrie(carried, baseVer.Root, skip)
+		}
 	}
 	included := make(map[hash.Hash]entity.Entity)
-	tree.CollectTrieEntitiesExcept(hctx.Store, targetRoot, skip, included)
+	// EXTENSION-TREE §3.8 R1: a head-trie node this closure must carry and
+	// cannot resolve is 502 incomplete_walk, never a shorter envelope. The
+	// skip set above stays tolerant: a base node it cannot load only ships
+	// more.
+	if err := tree.CollectTrieEntitiesExcept(hctx.Store, targetRoot, skip, included); err != nil {
+		if iw, ok := tree.AsIncompleteWalk(err); ok {
+			err = iw.WithDeclarer(targetRoot, headHash)
+		}
+		return walkFailure("fetch-diff", err), nil
+	}
+	// Readable is per path (core -L Amendment 3 item 6; pathReader), with a
+	// base and without one: a leaf the principal may not `get` at any path
+	// it is bound at in the target trie is not carried, nor a node whose
+	// whole subtree is bound under such paths.
+	if rd := newPathReader(hctx, params.Prefix); !rd.all {
+		rd.walk(targetRoot)
+		for h := range included {
+			if !rd.serves(h) {
+				delete(included, h)
+			}
+		}
+	}
 
 	snap := types.SnapshotData{Root: targetRoot}
 	snapEntity, sErr := snap.ToEntity()

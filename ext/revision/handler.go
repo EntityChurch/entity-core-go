@@ -57,7 +57,9 @@ func (h *Handler) lockPrefixForApply(prefix string) func() {
 	if h.av == nil {
 		return func() {}
 	}
-	return h.av.LockPrefix(prefix)
+	// A transcription (checkout) holds the prefix as one: auto-version skips
+	// its own writes there, which it would otherwise block on this lock.
+	return h.av.BeginTranscription(prefix)
 }
 
 func (h *Handler) Name() string { return "revision" }
@@ -297,6 +299,12 @@ func conflictListPrefix(ph string) string {
 // Per REVISION v3.0 §3.1.1: stored at system/revision/{prefix_hash}/config.
 func configPath(ph string) string {
 	return "system/revision/" + ph + "/config"
+}
+
+// remoteListPrefix returns the location index prefix for listing the
+// remote-tracking references.
+func remoteListPrefix(ph string) string {
+	return "system/revision/" + ph + "/remotes/"
 }
 
 // remotePath returns the location index path for a remote head.

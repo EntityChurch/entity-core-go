@@ -81,7 +81,7 @@ func openExtensionPeer(t *testing.T, dbPath string, kp crypto.Keypair) *extensio
 	attH.Load()
 	queryMaintain.Rebuild(p.LocationIndex())
 	subEngine.SetLocationIndex(p.LocationIndex())
-	subEngine.Load()
+	subEngine.Load(p.PeerID())
 
 	return &extensionPeer{
 		p:             p,
@@ -257,12 +257,39 @@ func TestSqliteSubscriptionLoadAfterRestart(t *testing.T) {
 	// handler does the same via TreeSet on subscribe).
 	{
 		ep := openExtensionPeer(t, dbPath, kp)
+		// The subscriber's own capability, held as subscribe holds it: Load
+		// re-decides the stored verdict from it and arms nothing whose
+		// capability is not the subscriber's or does not grant subscribe.
+		subCap, err := types.CapabilityTokenData{
+			Grants: []types.GrantEntry{{
+				Handlers:   types.CapabilityScope{Include: []string{"system/subscription"}},
+				Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+				Operations: types.CapabilityScope{Include: []string{"subscribe"}},
+			}},
+			Granter:   types.SingleSigGranter(ep.p.Identity().ContentHash),
+			Grantee:   ep.p.Identity().ContentHash,
+			CreatedAt: 1,
+		}.ToEntity()
+		if err != nil {
+			t.Fatalf("subscriber capability: %v", err)
+		}
+		if _, err := ep.p.Store().Put(subCap); err != nil {
+			t.Fatalf("store put: %v", err)
+		}
+		if _, err := ep.p.Store().Put(ep.p.Identity()); err != nil {
+			t.Fatalf("store put: %v", err)
+		}
 		sub := types.SubscriptionData{
 			SubscriptionID:     subID,
 			SubscriberIdentity: ep.p.Identity().ContentHash,
 			Pattern:            pattern,
 			DeliverURI:         "entity:///peer/cb",
 			CreatedAt:          1,
+			// The stored verdict and the capability it was reached under
+			// (A-67 DRAFT 3 Amendment 1 §13.1): Load arms nothing without
+			// both.
+			Disclosure:           types.SubscriptionDisclosureEvent,
+			SubscriberCapability: subCap.ContentHash,
 		}
 		ent, err := sub.ToEntity()
 		if err != nil {
@@ -273,6 +300,22 @@ func TestSqliteSubscriptionLoadAfterRestart(t *testing.T) {
 			t.Fatalf("store put: %v", err)
 		}
 		ep.p.LocationIndex().Set("system/subscription/"+subID, h)
+
+		// A record written before the pair existed: the pre-1.0 clean
+		// break, it does not re-arm.
+		old := sub
+		old.SubscriptionID = "sub-test-pre-pair"
+		old.Pattern = "/peer/old/*"
+		old.Disclosure, old.SubscriberCapability = "", hash.Hash{}
+		oldEnt, err := old.ToEntity()
+		if err != nil {
+			t.Fatalf("old toEntity: %v", err)
+		}
+		oh, err := ep.p.Store().Put(oldEnt)
+		if err != nil {
+			t.Fatalf("store put: %v", err)
+		}
+		ep.p.LocationIndex().Set("system/subscription/"+old.SubscriptionID, oh)
 
 		// Pre-restart: engine still doesn't know about this entity (it was
 		// written directly, not via the handler). The engine.Load() call in
@@ -292,6 +335,9 @@ func TestSqliteSubscriptionLoadAfterRestart(t *testing.T) {
 		count := ep.subEngine.SubscriberCountForPrefix(pattern)
 		if count != 1 {
 			t.Fatalf("post-restart subscriber count for %q: got %d, want 1", pattern, count)
+		}
+		if n := ep.subEngine.SubscriberCountForPrefix("/peer/old/*"); n != 0 {
+			t.Fatalf("a record without the stored disclosure/capability pair re-armed after restart (%d)", n)
 		}
 	}
 }

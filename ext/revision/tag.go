@@ -36,6 +36,12 @@ func (h *Handler) handleTag(ctx context.Context, req *handler.Request) (*handler
 		return resp, nil
 	}
 
+	// H-11 item 3: an apply left unfinished at this prefix completes before
+	// the prefix is served.
+	if resp := h.settlePrefix(hctx, params.Prefix); resp != nil {
+		return resp, nil
+	}
+
 	switch params.Action {
 	case "create":
 		return h.tagCreate(hctx, params, ph)
@@ -65,7 +71,7 @@ func (h *Handler) tagCreate(hctx *handler.HandlerContext, params types.RevisionT
 	if !params.Version.IsZero() {
 		// A-67 §2: as branch create's `from`.
 		if !admitVersion(hctx, params.Prefix, ph, params.Version, nil) || !hctx.Store.Has(params.Version) {
-			resp, _ := handler.NewErrorResponse(404, "not_found", "version not found")
+			resp, _ := handler.NewErrorResponse(404, "version_not_found", "version not found")
 			return resp, nil
 		}
 		targetVersion = params.Version
@@ -118,7 +124,7 @@ func (h *Handler) tagDelete(hctx *handler.HandlerContext, params types.RevisionT
 
 	tp := tagPath(ph, params.Name)
 	if _, exists := hctx.LocationIndex.Get(tp); !exists {
-		resp, _ := handler.NewErrorResponse(404, "not_found", "tag not found: "+params.Name)
+		resp, _ := handler.NewErrorResponse(404, "tag_not_found", "tag not found: "+params.Name)
 		return resp, nil
 	}
 

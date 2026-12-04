@@ -91,10 +91,12 @@ func TestCheckPathPermRefusesAnUndecodableCapability(t *testing.T) {
 	snapEnt, _ := types.SnapshotData{Root: root}.ToEntity()
 	snap, _ := cs.Put(snapEnt)
 	mp, _ := types.MergeRequestData{Source: snap, TargetPrefix: "test/"}.ToEntity()
-	// The snapshot is carried, so it is admitted (A-67: a held snapshot named
-	// by hash alone answers as not held) and the put check is what refuses.
+	// The snapshot and its trie are carried, so they are admitted (A-67: a
+	// held snapshot named by hash alone answers as not held; core -L Am. 3
+	// item 5: so does a held trie node) and the put check is what refuses.
 	mctx := hctx()
 	mctx.Included = map[hash.Hash]entity.Entity{snap: snapEnt}
+	CollectTrieEntitiesExcept(cs, root, nil, mctx.Included)
 	if resp, err := treeReq(h, mctx, "merge", mp, nil); err != nil || resp.Status != 403 {
 		t.Errorf("merge under an undecodable capability: got %v / %v, want 403", resp, err)
 	}

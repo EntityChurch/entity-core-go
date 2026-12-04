@@ -45,9 +45,15 @@ func InstallationAuthority(grant, expression hash.Hash) string {
 	return "compute:" + grant.String() + "/" + expression.String()
 }
 
-// DeliveryAuthority names a SUBSCRIPTION's authority: its deliver_token.
-func DeliveryAuthority(token hash.Hash) string {
-	return "subscription:" + token.String()
+// DeliveryAuthority names a SUBSCRIPTION's authority: its deliver_token, and
+// the capability its subscriber carried (A-67 DRAFT 3 Amendment 1 §13.1),
+// whose chain the subscription keeps beside the token's. A renewal that
+// changes either is a different authority, so the chain it replaced ends.
+func DeliveryAuthority(token, subscriberCap hash.Hash) string {
+	if subscriberCap.IsZero() {
+		return "subscription:" + token.String()
+	}
+	return "subscription:" + token.String() + "/" + subscriberCap.String()
 }
 
 // DispatchAuthority names a CONTINUATION's authority: its
@@ -114,7 +120,7 @@ func BoundAuthority(e entity.Entity) (string, bool) {
 		if err != nil || d.DeliverToken.IsZero() {
 			return "", false
 		}
-		return DeliveryAuthority(d.DeliverToken), true
+		return DeliveryAuthority(d.DeliverToken, d.SubscriberCapability), true
 	case types.TypeContinuation, types.TypeContinuationJoin:
 		var d struct {
 			DispatchCapability hash.Hash `cbor:"dispatch_capability,omitzero"`
