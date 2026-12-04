@@ -149,3 +149,14 @@ Fixed to resolve the cap by the hash the caller names (`AcceptGrant`: the frame'
 (`cmd/internal/hygiene`), over `core/` and `ext/`: a `break` out of a loop over `included` must sit under a
 verification, and nothing refuses a second candidate of a kind. Mutation-checked against this fix and against the
 pre-`fa80b4f` `VerifySessionHello`; it fails closed below 12 loops (18 when written).
+
+**The fifth half — "any candidate that verifies" was itself one step too wide (DRAFT 3 F170, 2026-10-21).** After
+`fa80b4f`, `VerifySessionHello` kept the first candidate that derived the peer_id AND had a verifying signature. A
+decoy that also signs the proof satisfies both, so map order picked which entity the session kept — and a session
+that keeps the decoy discards every later response, signed under the honest hash. Arch closed it from the
+definition: the candidate is **the identity entity**, whose hash is the floor hash of exactly `{public_key,
+key_type}`, so at most one per key qualifies. Fixed by `isFloorIdentity` (the construction S-2 step 2 already used on
+the responder side). Teeth: `TestSessionHelloKeepsTheDerivedIdentityWhenTheDecoySigns` (guard removed → red on try
+1); wire `liveness.session_hello_decoy_identity_initiator_completes`, rebuilt so the decoy signs, sorted before and
+after, with a no-decoy control. **Our earlier unit and wire rows both planted a decoy that signed nothing, so neither
+could see this** — a decoy row must give the decoy every property except the one the rule turns on.

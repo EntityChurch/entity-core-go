@@ -230,10 +230,10 @@ func runRelayHopGrantRows(ctx context.Context, r *CheckRunner, client *PeerClien
 	// §6.2.1's trigger, not §3.1.1's. The address is a port the harness bound
 	// and released, so the dial is refused at TCP. (mp3's comment names a
 	// port-1 profile but drives a peer with no profile at all; this is the
-	// row that dials.) Held: a 403 here is py SA-PY-98's question — PD-2's
-	// connect-then-gate with no credential obtainable, under a narrow relay
-	// grant — routed to arch and unruled, so it WARNs rather than fails until
-	// ruled. Every other wrong answer fails.
+	// row that dials.) A 403 here fails: PD-2 runs after the connect that
+	// delivers the credential, so a connect that fails is unreachable, never
+	// refused — arch ruled py SA-PY-98 as C-4 (2026-10-20), and until then this
+	// arm WARNed. Every other wrong answer fails too.
 	r.Run(rowRelayHopDead, func() CheckOutcome {
 		if !client.GrantsAllow("system/peer/transport/*") {
 			return SkipCheck("connection grants do not allow writes under system/peer/transport/* — run with -identity framework-admin")
@@ -281,7 +281,7 @@ func runRelayHopGrantRows(ctx context.Context, r *CheckRunner, client *PeerClien
 			return SkipCheck(fmt.Sprintf("the target refused our forward itself (%d/%q) — unmeasured", st, code))
 		}
 		if st == 403 {
-			return WarnCheck(fmt.Sprintf("the next relay's address refuses connections (%s), and the target answered 403/%q: an unreachable hop reported as a refusal. Held, not failed: this is py SA-PY-98 (PD-2 connect-then-gate vs §6.2.1), unruled — %s", dead, code, relayHopRef))
+			return FailCheck(fmt.Sprintf("the next relay's address refuses connections (%s), and the target answered 403/%q: an unreachable hop reported as a refusal. PD-2 runs after the connect that delivers the credential, so a connect that fails ends before the gate — unreachable, never 403 (arch ROUTING-2026-10-20-b C-4, py SA-PY-98) — %s", dead, code, relayHopRef))
 		}
 		fr, ferr := types.ForwardResultDataFromEntity(result)
 		if st != 200 || ferr != nil || fr.Status != types.ForwardStatusQueuedFallback {

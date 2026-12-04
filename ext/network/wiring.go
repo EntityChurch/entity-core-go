@@ -100,7 +100,7 @@ func (h *Handler) handlerGrant() (entity.Entity, entity.Entity, error) {
 	// The signature bound at install (createHandlerGrants) — read, never
 	// re-signed: core rev 3 S-11. Re-signing whatever capability sat at the
 	// grant path signed whatever another writer had bound there.
-	sigEnt, ok := capability.LocalBoundSignature(p.Store(), p.LocationIndex(), capHash)
+	sigEnt, ok := capability.LocalBoundSignature(p.Store(), p.LocationIndex(), capHash, p.Identity())
 	if !ok {
 		return entity.Entity{}, entity.Entity{}, fmt.Errorf("handler grant signature not bound at its invariant pointer: %s", capHash)
 	}

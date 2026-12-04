@@ -63,7 +63,7 @@ func runLiveness(ctx context.Context, client *PeerClient, keepaliveEnvelopeMs in
 	r.Declare("liveness_suspect_on_transport_error", "Amendment 12 §A1 — direct-dispatch demotion seam")
 	r.Declare("liveness_disconnected_on_keepalive_miss", "EXTENSION-NETWORK §5.4 / Amendment 12 rung 2 + §A4 last_seen snapshot")
 	r.Declare("liveness_escalate_after_eviction", "EXTENSION-NETWORK §5.4a [MUST] — NET-LIVENESS-ESCALATE-AFTER-EVICTION-1")
-	r.Declare(rowDecoyHello, "V7 §4.7 — the initiator authenticates the responder: identity, key type and signature hold for one included system/peer, and any candidate satisfying all three passes; a decoy system/peer examined first does not end the session")
+	r.Declare(rowDecoyHello, "V7 §4.7 — the initiator authenticates the responder (post-0.8.3.29 DRAFT 3 F170): the candidate is the identity entity, whose hash is the floor hash of its own {public_key, key_type}; a decoy system/peer with its own verifying signature over the proof, sorted before and then after the honest one, is not kept — the initiator accepts the honest-signed authenticate response and delivers (control: no decoy, delivers)")
 	r.Declare(rowPlainEmitExpiresAt, "V7 §4.0a / §4.2a — EMIT side: a profile naming plain is dialed over plain, and each request the target authors on it carries expires_at")
 
 	if client.Profile() == ProfileCore {

@@ -596,8 +596,7 @@ func (hctx *HandlerContext) bindCarriedSignatures(path string, h hash.Hash) erro
 				}
 			}
 		}
-		if _, err := hctx.TreeSet(c.Path, c.Signature.ContentHash, "signature-bind"); err != nil &&
-			!errors.Is(err, ErrSignatureSlotTaken) {
+		if _, err := hctx.TreeSet(c.Path, c.Signature.ContentHash, "signature-bind"); err != nil {
 			return fmt.Errorf("bind carried signature at %s: %w", c.Path, err)
 		}
 	}
@@ -682,16 +681,15 @@ func (hctx *HandlerContext) resolveEntity(h hash.Hash) (entity.Entity, bool) {
 // path's signer, over that path's target, that verifies (core rev 3 S-10).
 var ErrSignatureUnverified = errors.New("a signature slot binds only a signature that verifies for that signer and target")
 
-// ErrSignatureSlotTaken is returned by TreeSet for a binding that would
-// displace a verified signature at its slot (core rev 3 S-10: "a verified
-// binding is never displaced").
-var ErrSignatureSlotTaken = errors.New("signature slot already holds a verified signature")
-
 // refuseUnverifiedSignatureSet is core rev 3 S-10's verify-before-bind at
 // the one choke point every handler bind goes through — so tree:put, merge,
 // revision checkout and every handler are covered, not only envelope ingest
-// (H-11). A slot holding a signature that does not verify is reclaimed by one
-// that does; a verified binding is never displaced.
+// (H-11). What may sit at the pointer is decided by the math alone
+// (PROPOSAL-POST-0.8.3.30-A DRAFT 2 §3a): a signature that verifies there is
+// bound, whatever the pointer held; one that does not is refused. Arrival
+// order decides nothing. Under Ed25519 with strict verification and the
+// canonical four-field entity, only the signer can make an entity that
+// verifies at a pointer — though the signer can make more than one.
 func (hctx *HandlerContext) refuseUnverifiedSignatureSet(path string, h hash.Hash) error {
 	signer, target, ok := capability.SignatureSlot(path, hctx.LocalPeerID.String())
 	if !ok {
@@ -706,9 +704,6 @@ func (hctx *HandlerContext) refuseUnverifiedSignatureSet(path string, h hash.Has
 	}
 	if !capability.SignatureVerifiesAtSlot(hctx.Store, h, signer, target) {
 		return ErrSignatureUnverified
-	}
-	if bound && capability.SignatureVerifiesAtSlot(hctx.Store, cur, signer, target) {
-		return ErrSignatureSlotTaken
 	}
 	return nil
 }

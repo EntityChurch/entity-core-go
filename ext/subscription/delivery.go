@@ -147,7 +147,7 @@ func lookupHandlerGrant(kp crypto.Keypair, identity entity.Entity, cs store.Cont
 	// built, never a hash read from a tree path another writer may have
 	// bound. Re-signing whatever capability sat at the grant path made this
 	// a signing oracle for any party able to bind one there.
-	sigEntity, ok := capability.LocalBoundSignature(cs, li, capEntity.ContentHash)
+	sigEntity, ok := capability.LocalBoundSignature(cs, li, capEntity.ContentHash, identity)
 	if !ok {
 		return entity.Entity{}, entity.Entity{}, fmt.Errorf("no signature found for handler grant %s", capHash)
 	}

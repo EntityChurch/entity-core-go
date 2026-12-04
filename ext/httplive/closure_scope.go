@@ -25,6 +25,7 @@ import (
 	"context"
 	"sync"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/tree"
@@ -155,9 +156,21 @@ func (s *ClosureScope) refresh() {
 	// relative LocalSignaturePath; try the absolute invariant form first
 	// (per spec), then fall back, so the lookup succeeds whichever form the
 	// persistence layer stored.
-	sigHash, sigOK := s.Index.Get(types.InvariantSignaturePath(s.LocalPeerID, head))
-	if !sigOK {
-		sigHash, sigOK = s.Index.Get(types.LocalSignaturePath(head))
+	// What sits there is verified as the local peer's signature over head
+	// (capability.IsSignatureByPeer) before it enters the closure: an entity
+	// at the pointer that is not is not found there, and is never served as
+	// the manifest's signature.
+	var sigHash hash.Hash
+	sigOK := false
+	for _, p := range []string{types.InvariantSignaturePath(s.LocalPeerID, head), types.LocalSignaturePath(head)} {
+		h, ok := s.Index.Get(p)
+		if !ok {
+			continue
+		}
+		if sigEnt, ok := s.Store.Get(h); ok && capability.IsSignatureByPeer(sigEnt, s.Store.Get, s.LocalPeerID, head) {
+			sigHash, sigOK = h, true
+			break
+		}
 	}
 	if sigOK {
 		members[sigHash] = struct{}{}

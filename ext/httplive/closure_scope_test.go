@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -20,61 +21,103 @@ import (
 // Hashes outside the closure are not served — including ones in the same
 // content-store but not bound under the head.
 func TestClosureScope(t *testing.T) {
-	cs := store.NewMemoryContentStore()
-	li := store.NewMemoryLocationIndex()
+	f := newClosureFixture(t)
 
-	// Build a small trie of two leaf entities.
-	leafA := mustPutEntity(t, cs, mustNewEntity(t, "test/leaf", "a"))
-	leafB := mustPutEntity(t, cs, mustNewEntity(t, "test/leaf", "b"))
-	rootHash, err := tree.BuildTrie(cs, []tree.Binding{
-		{Path: "a", Hash: leafA},
-		{Path: "b", Hash: leafB},
+	// The local peer's signature over the head, at its invariant pointer, so
+	// the closure also covers it.
+	sigData := types.SignatureData{Target: f.head.ContentHash, Signer: f.identity.ContentHash, Algorithm: "ed25519", Signature: f.kp.Sign(f.head.ContentHash.Bytes())}
+	sigEnt, err := sigData.ToEntity()
+	if err != nil {
+		t.Fatalf("signature ToEntity: %v", err)
+	}
+	f.bindSignature(t, sigEnt)
+
+	check := f.checker(t)
+	check("published-root head", f.head.ContentHash, true)
+	check("trie root node", f.rootHash, true)
+	check("leaf A", f.leafA, true)
+	check("leaf B", f.leafB, true)
+	check("signature", sigEnt.ContentHash, true)
+	check("stranger (not reachable)", f.stranger, false)
+	check("zero hash", hash.Hash{}, false)
+}
+
+// TestClosureScope_UnverifiedSignatureIsNotServed: what sits at the head's
+// signature pointer is served only when it is the local peer's signature over
+// the head. An entity there that is not — a covered write can put one
+// (PROPOSAL-POST-0.8.3.30-C) — is not found, and never served as the
+// manifest's signature.
+func TestClosureScope_UnverifiedSignatureIsNotServed(t *testing.T) {
+	f := newClosureFixture(t)
+	junk := types.SignatureData{Target: f.head.ContentHash, Signer: f.identity.ContentHash, Algorithm: "ed25519", Signature: f.kp.Sign([]byte("not the head"))}
+	junkEnt, err := junk.ToEntity()
+	if err != nil {
+		t.Fatalf("signature ToEntity: %v", err)
+	}
+	f.bindSignature(t, junkEnt)
+
+	f.checker(t)("a signature at the pointer that does not verify", junkEnt.ContentHash, false)
+}
+
+type closureFixture struct {
+	cs                     store.ContentStore
+	li                     store.LocationIndex
+	kp                     crypto.Keypair
+	identity, head         entity.Entity
+	rootHash, leafA, leafB hash.Hash
+	stranger               hash.Hash
+	peerID                 string
+}
+
+// newClosureFixture publishes a two-leaf trie under a real local identity.
+func newClosureFixture(t *testing.T) *closureFixture {
+	t.Helper()
+	f := &closureFixture{cs: store.NewMemoryContentStore(), li: store.NewMemoryLocationIndex()}
+	kp, err := crypto.Generate()
+	if err != nil {
+		t.Fatalf("generate keypair: %v", err)
+	}
+	id, err := kp.IdentityEntity()
+	if err != nil {
+		t.Fatalf("identity entity: %v", err)
+	}
+	f.kp, f.identity, f.peerID = kp, id, string(kp.PeerID())
+	mustPutEntity(t, f.cs, id)
+
+	f.leafA = mustPutEntity(t, f.cs, mustNewEntity(t, "test/leaf", "a"))
+	f.leafB = mustPutEntity(t, f.cs, mustNewEntity(t, "test/leaf", "b"))
+	f.rootHash, err = tree.BuildTrie(f.cs, []tree.Binding{
+		{Path: "a", Hash: f.leafA},
+		{Path: "b", Hash: f.leafB},
 	})
 	if err != nil {
 		t.Fatalf("BuildTrie: %v", err)
 	}
 
-	const peerID = "peer-alpha"
-
-	// Mint a published-root entity covering this trie root.
-	pr := types.PublishedRootData{
-		PeerID:      peerID,
-		RootHash:    rootHash,
-		Seq:         1,
-		PublishedAt: 1,
-	}
-	prEnt, err := pr.ToEntity()
+	pr := types.PublishedRootData{PeerID: f.peerID, RootHash: f.rootHash, Seq: 1, PublishedAt: 1}
+	f.head, err = pr.ToEntity()
 	if err != nil {
 		t.Fatalf("PublishedRoot ToEntity: %v", err)
 	}
-	if _, err := cs.Put(prEnt); err != nil {
-		t.Fatalf("Put publishedRoot: %v", err)
-	}
-
-	li.Set(types.PublishedRootStoragePath(), prEnt.ContentHash)
-
-	// Synthesize an "authenticating signature" leaf at the invariant pointer
-	// so the closure also covers it.
-	sigEnt := mustNewEntity(t, "test/sig", "sig-bytes")
-	if _, err := cs.Put(sigEnt); err != nil {
-		t.Fatalf("Put sig: %v", err)
-	}
-	li.Set(types.InvariantSignaturePath(peerID, prEnt.ContentHash), sigEnt.ContentHash)
+	mustPutEntity(t, f.cs, f.head)
+	f.li.Set(types.PublishedRootStoragePath(), f.head.ContentHash)
 
 	// An unrelated hash held by the content-store but NOT in the closure.
-	stranger := mustPutEntity(t, cs, mustNewEntity(t, "test/leaf", "stranger"))
+	f.stranger = mustPutEntity(t, f.cs, mustNewEntity(t, "test/leaf", "stranger"))
+	return f
+}
 
-	scope := &ClosureScope{
-		Store:       cs,
-		Index:       li,
-		LocalPeerID: peerID,
-	}
+func (f *closureFixture) bindSignature(t *testing.T, sig entity.Entity) {
+	t.Helper()
+	mustPutEntity(t, f.cs, sig)
+	f.li.Set(types.InvariantSignaturePath(f.peerID, f.head.ContentHash), sig.ContentHash)
+}
 
-	ctx := context.Background()
-
-	check := func(name string, h hash.Hash, want bool) {
+func (f *closureFixture) checker(t *testing.T) func(string, hash.Hash, bool) {
+	scope := &ClosureScope{Store: f.cs, Index: f.li, LocalPeerID: f.peerID}
+	return func(name string, h hash.Hash, want bool) {
 		t.Helper()
-		got, err := scope.InScope(ctx, h)
+		got, err := scope.InScope(context.Background(), h)
 		if err != nil {
 			t.Fatalf("%s: InScope error: %v", name, err)
 		}
@@ -82,14 +125,6 @@ func TestClosureScope(t *testing.T) {
 			t.Errorf("%s: InScope=%v, want %v", name, got, want)
 		}
 	}
-
-	check("published-root head", prEnt.ContentHash, true)
-	check("trie root node", rootHash, true)
-	check("leaf A", leafA, true)
-	check("leaf B", leafB, true)
-	check("signature", sigEnt.ContentHash, true)
-	check("stranger (not reachable)", stranger, false)
-	check("zero hash", hash.Hash{}, false)
 }
 
 func TestClosureScope_NothingPublished(t *testing.T) {

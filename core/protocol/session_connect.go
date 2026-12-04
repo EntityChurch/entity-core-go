@@ -90,11 +90,17 @@ func (h *ConnectHandler) SessionHelloEnvelope(channel string, binding []byte) (e
 	if err != nil {
 		return entity.Envelope{}, err
 	}
-	return entity.NewEnvelope(hello, map[hash.Hash]entity.Entity{
+	included := map[hash.Hash]entity.Entity{
 		h.localIdentity.ContentHash: h.localIdentity,
 		proof.ContentHash:           proof,
 		sig.ContentHash:             sig,
-	}), nil
+	}
+	if h.HelloIncluded != nil {
+		for _, e := range h.HelloIncluded(proof) {
+			included[e.ContentHash] = e
+		}
+	}
+	return entity.NewEnvelope(hello, included), nil
 }
 
 // SessionHello is what an initiator learned from a verified responder hello.
@@ -184,6 +190,15 @@ func VerifySessionHello(env entity.Envelope, dialed crypto.PeerID, channel strin
 	// content hash; a signature names one hash. Until 2026-10-19 this took the
 	// first deriving entity in map order and judged only it, so a decoy that
 	// sorts first ended the handshake every time.
+	//
+	// post-0.8.3.29 DRAFT 3 (F170): the candidate is the identity entity —
+	// the one whose content hash is the floor hash of its own {public_key,
+	// key_type} (§4.5a item 1a, [derive-to-meet]). A system/peer with a
+	// further data member derives the same peer_id under another hash and is
+	// not the identity, even when a signature by it over the proof verifies;
+	// keeping it discards every later response, which is signed under the
+	// honest hash. At most one candidate per key qualifies, so map order no
+	// longer decides which entity this session keeps.
 	var peerEnt entity.Entity
 	derives, verifiable := false, false
 	for _, e := range env.Included {
@@ -206,6 +221,9 @@ func VerifySessionHello(env entity.Envelope, dialed crypto.PeerID, channel strin
 			continue
 		}
 		verifiable = true
+		if !types.IsFloorIdentity(e, d) {
+			continue
+		}
 		if proofSignedBy(env.Included, proof.ContentHash, e.ContentHash, kt, d.PublicKey) {
 			peerEnt = e
 			break

@@ -8,6 +8,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/protocol"
@@ -41,6 +42,7 @@ type config struct {
 	namedContentHooks      []store.NamedContentHook
 	dispatchHooks          []handler.NamedDispatchHook
 	wireHooks              []NamedWireHook
+	helloIncluded          func(proof entity.Entity) []entity.Entity
 	closeFuncs             []func()
 	remotes                []remoteEntry
 	rootTracker            *tree.RootTracker
@@ -441,6 +443,14 @@ func WithDispatchHook(name string, fn handler.DispatchEventFn) Option {
 	return func(c *config) {
 		c.dispatchHooks = append(c.dispatchHooks, handler.NamedDispatchHook{Name: name, Fn: fn})
 	}
+}
+
+// WithSessionHelloIncluded adds what fn returns to this peer's session hello's
+// `included` (protocol.ConnectHandler.HelloIncluded). It exists for the
+// conformance harness, which plants a second candidate identity beside the
+// honest one to see which the initiator keeps (§4.7, post-0.8.3.29 F170).
+func WithSessionHelloIncluded(fn func(proof entity.Entity) []entity.Entity) Option {
+	return func(c *config) { c.helloIncluded = fn }
 }
 
 // WithTreeEventSink registers an additional consumer of tree change events.

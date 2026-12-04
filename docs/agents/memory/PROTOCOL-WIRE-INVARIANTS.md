@@ -64,6 +64,18 @@ _Moved verbatim from `AGENTS.md` during the 2026-09 memory split; content unchan
   `core/tree.TestSignatureSlotVerifyBeforeBind_K28` and `TestTreePutRefusesJunkSignature_K28` (call removed → both red);
   wire `security.signature_junk_does_not_suppress_genuine` (rust and py: junk displaces the verified binding). **Rule:
   a verify-before-bind lives at the choke point, never at one entry path** — an ingest-only check left four others open.
+- **The occupant is judged AT THE SLOT, by the one predicate — never against the newcomer (candidate, 2026-10-21,
+  DRAFT 3 F167).** The ingestion planner kept its own copy of "does the occupant verify" (`boundSignatureVerifies`)
+  and required the occupant's `signer` hash to equal the CARRIED signature's. The same key under a second
+  `system/peer` (a further data member) names another signer hash and derives the same slot, so a verified occupant
+  read as a squatter and was displaced. It was invisible while ingestion refused on conflict, and surfaced the moment
+  DRAFT 3 made ingestion skip instead — the new test failed on its first run. `TreeSet` was right all along:
+  `capability.SignatureVerifiesAtSlot(store, occupant, slotPeerID, target)` resolves the occupant's OWN signer and
+  asks whether it derives the slot's peer_id. Fix: the planner calls that predicate and its copy is deleted. Teeth:
+  `core/protocol.TestIngestSkipsACarriedSignatureWhoseSlotHoldsAVerifiedOne`; wire
+  `security.signature_ingestion_skips_a_held_slot`. **rust had the identical shape** (`bind_verified_signature`,
+  2026-10-21 read). The general form is keystone's cause A in code: one rule, two statements, which drift. **No gate
+  yet** — the F160 scan (`TestNoIncludedLoopChoosesBeforeItVerifies`) sees loop order, not which predicate decides.
 
 ## A signature lives at its SIGNER's slot — filing it under another peer's is a claim that the other peer signed
 
@@ -228,3 +240,37 @@ A clause one has and the other lacks is a finding before any symptom is.
 - **Rule:** adding a field to `ExecuteData` for an extension also means adding it to `executeDecode` as `cbor.RawMessage`, with its flag. Otherwise the core starts judging it again, and nothing fails until another peer's answer is compared with ours.
 - **Teeth:** `TestAnExtensionMemberIsNotJudgedAtMemberTypes` and `TestExecuteDataDecodeHoldsExtensionMembersApart`. Row `session_amend_d9_extension_member_not_core_typed`. `TestExecuteDataTypesOnlyTheSpecMembers` re-derives §3.2's member set from the spec text, and fails on a typed field the spec does not declare.
 
+
+## `system/signature` is the one entity whose own bytes no signature covers (2026-10-22)
+
+A capability, a request and an identity are each signed over their own content hash, so every member they carry,
+known or unknown, is covered. A `system/signature` signs its *target*; nothing signs the signature entity. So every
+field and every encoding choice in it is free to whoever builds it, unless the invariant pointer fixes it. That is
+why the same defect came back field by field: F173 the `signer`, F174 the `algorithm`, F175 the encoding of the
+signature bytes, and on 2026-10-22 an extra data member (§2.10 ignores it) and a non-canonical map encoding. Each
+gave P's genuine signature a second content hash that still verified. Under "first valid arrival holds the pointer"
+that is a permanent denial of P's own write. Under arch's DRAFT 2 "smallest hash wins" a third party could keep
+trying member values until one hashed below P's.
+
+**The rule, from the operator:** a signature is judged by doing the math, never by where it is stored or which copy
+arrived first. The pointer is a convenience index. The entity at `/{p}/system/signature/{hex(t)}` is valid exactly
+when it is byte-for-byte the canonical encoding of `{target: t, signer: H(identity of a key deriving p), algorithm:
+that key_type, signature: s}` and `s` verifies strictly. Under Ed25519 exactly one entity passes, so no order or
+tie-break rule has anything to decide, and go deleted its held-slot arm.
+
+**Enforced:** `types.IsCanonicalSignature` inside `capability.SignatureEntityVerifiesAtSlot` (re-encode the four
+decoded fields, compare content hashes); unit `TestASignatureWithAFurtherMemberDoesNotTakeTheSlot`; wire row
+`security.signature_slot_takes_only_the_signers_own_entity` (four relabels). **The general move:** when an authority
+decision reads an entity that is not itself covered by a signature, require the canonical encoding of exactly the
+fields you checked, rather than closing one field at a time. go `f3af71e`, `63bc19e`.
+
+## The floor WebSocket listener cannot share the stream port (2026-10-22)
+
+go first served B §3's WebSocket floor on the stream port by handing a socket that opened with `GET ` to the
+WebSocket handler. The gate refused it at once: S-1 (K-1) and channel §4.4 close a byte stream on the stream port
+that is not a Flight 1, an HTTP request line included, with no byte (`session_malformed_flight_closed_no_byte`,
+`plain_http_request_line_closed_no_byte`). Serving only `/ws` there and closing other paths passes both rows and
+still breaks the rule, because an upgrade is not a Flight 1 either. **The floor is its own listener**, on an ephemeral
+port of the same host, always on, published as the peer's own `websocket` profile (`listenFloorWebSocket`).
+`TestAListeningPeerServesTheFloorOverWebSocketAndPublishesIt` asserts the separate port and the no-byte close.
+go `bcd4a50` (refused) → `20eec7d`.

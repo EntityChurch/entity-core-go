@@ -68,6 +68,7 @@ type Peer struct {
 
 	listenAddr string
 	listener   net.Listener
+	floorWS    string // the floor WebSocket URL this peer serves and publishes (B §3); "" until ListenReady binds it
 
 	remote remoteState // connection pool for remote peers
 
@@ -264,6 +265,7 @@ func New(opts ...Option) (*Peer, error) {
 	if cfg.grantResolver != nil {
 		ch.SetGrantResolver(cfg.grantResolver)
 	}
+	ch.HelloIncluded = cfg.helloIncluded
 	// V7 v7.62 §3 advertisement discipline: connect handler filters
 	// advertised grants against the registry's installed handlers at
 	// authenticate-time. The closure binds `reg` so registrations that
@@ -573,6 +575,18 @@ func (p *Peer) ListenReady(ctx context.Context, ready chan struct{}) error {
 	p.listener = ln
 	p.mu.Unlock()
 
+	// The transport floor (PROPOSAL-POST-0.8.3.30-B §3): a listening session
+	// peer serves ecs over WebSocket and publishes that address. It is its
+	// own listener, on an ephemeral port of the same host, and never this
+	// port: S-1 (K-1) closes a byte stream here that is not a Flight 1,
+	// an HTTP request line included, with no byte sent.
+	if p.session {
+		if err := p.listenFloorWebSocket(ctx, ln.Addr()); err != nil {
+			ln.Close()
+			return fmt.Errorf("floor websocket listener: %w", err)
+		}
+	}
+
 	if ready != nil {
 		close(ready)
 	}
@@ -607,31 +621,30 @@ func (p *Peer) ListenReady(ctx context.Context, ready chan struct{}) error {
 			continue
 		}
 		p.debugf("accepted connection from %s", conn.RemoteAddr())
-		if p.session {
-			p.inboundConns.Add(1)
-			go func() {
-				defer p.inboundConns.Add(-1)
-				c := p.acceptSession(conn)
-				if c == nil {
-					return
-				}
-				p.addConnection(c)
-				c.serve(p.serveCtx)
-			}()
-			continue
-		}
-		c := newConnection(p, conn)
-		p.addConnection(c)
 		p.inboundConns.Add(1)
-		// Per-connection serve uses the peer-lifetime ctx, NOT the
-		// caller's listener ctx — see Peer.serveCtx doc. The listener
-		// ctx still bounds the Accept loop (above); only spawned
-		// serves are decoupled. F18 fix.
 		go func() {
 			defer p.inboundConns.Add(-1)
-			c.serve(p.serveCtx)
+			p.serveAccepted(conn)
 		}()
 	}
+}
+
+// serveAccepted serves one accepted stream-transport socket.
+func (p *Peer) serveAccepted(conn net.Conn) {
+	if p.session {
+		c := p.acceptSession(conn)
+		if c == nil {
+			return
+		}
+		p.addConnection(c)
+		c.serve(p.serveCtx)
+		return
+	}
+	c := newConnection(p, conn)
+	p.addConnection(c)
+	// Per-connection serve uses the peer-lifetime ctx, NOT the caller's
+	// listener ctx — see Peer.serveCtx doc. F18 fix.
+	c.serve(p.serveCtx)
 }
 
 // Addr returns the listener address, or nil if not listening.
@@ -735,41 +748,7 @@ func (p *Peer) ListenWebSocketReady(ctx context.Context, addr, urlPath string, r
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc(urlPath, func(w http.ResponseWriter, r *http.Request) {
-		c, err := coderws.Accept(w, r, &coderws.AcceptOptions{
-			InsecureSkipVerify: true,
-		})
-		if err != nil {
-			p.debugf("ws: accept failed: %v", err)
-			return
-		}
-		// Connection lifetime is bounded by the peer-lifetime serveCtx,
-		// NOT the http.Request ctx (which expires after this handler
-		// returns — see http.Hijacker note in coder/websocket docs).
-		if p.session {
-			// §1.6 as amended by S-1: each WebSocket message carries one
-			// flight element or one transport message, so the read limit is
-			// 65,537 bytes, set before anything is buffered.
-			c.SetReadLimit(65_537)
-		}
-		local := wsAddr{url: "ws://" + ln.Addr().String() + urlPath}
-		remote := wsAddr{url: "ws://" + r.RemoteAddr + urlPath}
-		wConn := newWSConn(p.serveCtx, c, local, remote)
-		p.debugf("ws: accepted connection from %s", r.RemoteAddr)
-		var conn *Connection
-		if p.session {
-			if conn = p.acceptSession(wConn); conn == nil {
-				return
-			}
-		} else {
-			conn = newConnection(p, wConn)
-		}
-		p.addConnection(conn)
-		// Block until the connection's serve loop returns. http.Server
-		// would otherwise close the underlying TCP socket as soon as
-		// this handler returns, which collapses the WS session.
-		conn.serve(p.serveCtx)
-	})
+	mux.HandleFunc(urlPath, p.webSocketHandler(func() string { return "ws://" + ln.Addr().String() + urlPath }, urlPath))
 
 	srv := &http.Server{
 		Handler:           mux,
@@ -791,6 +770,56 @@ func (p *Peer) ListenWebSocketReady(ctx context.Context, addr, urlPath string, r
 		return fmt.Errorf("websocket serve: %w", err)
 	}
 	return nil
+}
+
+// webSocketHandler upgrades a request to WebSocket (EXTENSION-NETWORK
+// §6.5.2b) and serves the connection exactly as an accepted TCP socket is
+// served. localURL names this listener for the connection's LocalAddr.
+func (p *Peer) webSocketHandler(localURL func() string, urlPath string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// V7 §4.10(c): a WebSocket connection is an inbound connection, and
+		// counts against the same bound for its whole life.
+		if p.maxInboundConns > 0 && p.inboundConns.Load() >= int64(p.maxInboundConns) {
+			p.debugf("ws: refusing %s: §4.10(c) admission bound reached", r.RemoteAddr)
+			http.Error(w, "connection limit", http.StatusServiceUnavailable)
+			return
+		}
+		p.inboundConns.Add(1)
+		defer p.inboundConns.Add(-1)
+		c, err := coderws.Accept(w, r, &coderws.AcceptOptions{
+			InsecureSkipVerify: true,
+		})
+		if err != nil {
+			p.debugf("ws: accept failed: %v", err)
+			return
+		}
+		// Connection lifetime is bounded by the peer-lifetime serveCtx,
+		// NOT the http.Request ctx (which expires after this handler
+		// returns — see http.Hijacker note in coder/websocket docs).
+		if p.session {
+			// §1.6 as amended by S-1: each WebSocket message carries one
+			// flight element or one transport message, so the read limit is
+			// 65,537 bytes, set before anything is buffered.
+			c.SetReadLimit(65_537)
+		}
+		local := wsAddr{url: localURL()}
+		remote := wsAddr{url: "ws://" + r.RemoteAddr + urlPath}
+		wConn := newWSConn(p.serveCtx, c, local, remote)
+		p.debugf("ws: accepted connection from %s", r.RemoteAddr)
+		var conn *Connection
+		if p.session {
+			if conn = p.acceptSession(wConn); conn == nil {
+				return
+			}
+		} else {
+			conn = newConnection(p, wConn)
+		}
+		p.addConnection(conn)
+		// Block until the connection's serve loop returns. http.Server
+		// would otherwise close the underlying TCP socket as soon as
+		// this handler returns, which collapses the WS session.
+		conn.serve(p.serveCtx)
+	}
 }
 
 // ConnectWebSocket dials a remote peer over WebSocket and returns a

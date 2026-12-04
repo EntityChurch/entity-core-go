@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -272,5 +273,88 @@ func TestHG3_NotifyingContentStorePutShortCircuit(t *testing.T) {
 	}
 	if delta := inner.put.Load() - innerPut1; delta != 0 {
 		t.Errorf("duplicate ncs.Put must short-circuit inner.Put; got %d additional inner.Put", delta)
+	}
+}
+
+// TestIngestSkipsACarriedSignatureWhoseSlotHoldsAVerifiedOne is post-0.8.3.29
+// DRAFT 3 (F167): ingestion refuses nothing. The slot already holds S1, a
+// verified signature by the signer over the target. The envelope carries S2 —
+// the same key over the same target under a second signer entity (a further
+// data member), so it derives to the same slot and also verifies. S2 is not
+// planned, the slot keeps S1 (S2 does not verify at the pointer),
+// and the planner does not stop: a third signature, to an empty slot, in the
+// same envelope is still planned. Before DRAFT 3 the planner returned
+// signature_path_conflict and dispatchExecute refused the whole operation 400.
+// Since PROPOSAL-POST-0.8.3.30-A, S2 is F173's relabel and fails
+// signature_verifies_at_slot before the held-slot arm is reached; the
+// observable (S2 skipped, S1 held, S3 planned) is the same.
+//
+// Mutation: restore the refusal (or a `break`) in PlanEnvelopeSignatures → the
+// third signature is lost from the plan, or the slot is displaced.
+func TestIngestSkipsACarriedSignatureWhoseSlotHoldsAVerifiedOne(t *testing.T) {
+	kp, err := crypto.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	honest, err := kp.IdentityEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := ecf.Encode(map[string]any{
+		"public_key": []byte(kp.PublicKey), "key_type": crypto.KeyTypeString(kp.KeyType), "decoy": uint64(1),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := entity.NewEntity(types.TypePeer, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sign := func(signer entity.Entity, target hash.Hash) entity.Entity {
+		t.Helper()
+		e, err := types.SignatureData{
+			Target: target, Signer: signer.ContentHash, Algorithm: "ed25519", Signature: kp.Sign(target.Bytes()),
+		}.ToEntity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	var target, other hash.Hash
+	target.Digest[0], other.Digest[0] = 0x11, 0x22
+	s1, s2, s3 := sign(honest, target), sign(second, target), sign(honest, other)
+	if s1.ContentHash == s2.ContentHash {
+		t.Fatal("fixture: S1 and S2 are one entity")
+	}
+	slot := types.InvariantSignaturePath(string(kp.PeerID()), target)
+	otherSlot := types.InvariantSignaturePath(string(kp.PeerID()), other)
+
+	cs := store.NewMemoryContentStore()
+	li := store.NewMemoryLocationIndex()
+	if err := IngestEnvelopeSignatures(cs, li, map[hash.Hash]entity.Entity{honest.ContentHash: honest, s1.ContentHash: s1}, hash.Hash{}); err != nil {
+		t.Fatalf("binding S1: %v", err)
+	}
+	if got, _ := li.Get(slot); got != s1.ContentHash {
+		t.Fatalf("fixture: the slot holds %s, not S1", got)
+	}
+
+	included := map[hash.Hash]entity.Entity{
+		second.ContentHash: second, s2.ContentHash: s2,
+		honest.ContentHash: honest, s3.ContentHash: s3,
+	}
+	for i := 0; i < 32; i++ {
+		plan := PlanEnvelopeSignatures(cs, li, included, hash.Hash{})
+		if len(plan) != 1 || plan[0].Path != otherSlot || plan[0].Signature.ContentHash != s3.ContentHash {
+			t.Fatalf("try %d: plan %+v; want only S3 at %s (S2 skipped, the rest kept)", i, plan, otherSlot)
+		}
+	}
+	if err := IngestEnvelopeSignatures(cs, li, included, hash.Hash{}); err != nil {
+		t.Fatalf("ingestion refused an envelope carrying a second verifying signature: %v", err)
+	}
+	if got, _ := li.Get(slot); got != s1.ContentHash {
+		t.Fatalf("the slot was displaced: holds %s, want S1 %s", got, s1.ContentHash)
+	}
+	if got, _ := li.Get(otherSlot); got != s3.ContentHash {
+		t.Fatalf("the envelope's other signature was not bound: %s", got)
 	}
 }

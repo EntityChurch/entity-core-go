@@ -55,6 +55,28 @@ func (d PeerData) ToEntity() (entity.Entity, error) {
 	return entity.NewEntityFormat(hash.AlgorithmSHA256, TypePeer, cbor.RawMessage(raw))
 }
 
+// IsFloorIdentity reports whether e is the identity entity for d's key: its
+// content hash is the floor hash of exactly {public_key, key_type} (§4.5a
+// item 1a; §3.5, "two fields and not three"). A same-key system/peer with a
+// further data member derives the same peer_id and is not it (F170 at §4.7,
+// F173 at a signature slot).
+func IsFloorIdentity(e entity.Entity, d PeerData) bool {
+	id, err := PeerData{PublicKey: d.PublicKey, KeyType: d.KeyType}.ToEntity()
+	return err == nil && id.ContentHash == e.ContentHash
+}
+
+// IsCanonicalSignature reports whether e is the system/signature that d's
+// four fields encode, and nothing else: §2.10 ignores a further data member
+// and a non-deterministic encoding decodes to the same fields, so either
+// gives the same signature another content hash. The signature covers none
+// of those bytes, so anyone can build one (PROPOSAL-POST-0.8.3.30-A's
+// predicate, applied to the signature entity as F173 applied it to the
+// signer).
+func IsCanonicalSignature(e entity.Entity, d SignatureData) bool {
+	c, err := d.ToEntity()
+	return err == nil && c.ContentHash == e.ContentHash
+}
+
 // KeyTypeByte returns the binary key_type byte for d.KeyType (the
 // entity-data string form). The two-layer pin per v7.66 §2.2: entity-data
 // string ("ed25519" / "ed448" / "experimental-test") ↔ binary varint byte

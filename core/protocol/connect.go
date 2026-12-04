@@ -141,7 +141,12 @@ type AdvertisedScopeFn func() []types.GrantEntry
 type ConnectHandler struct {
 	// OnceMaxMs, when set, is the once declaration this peer's hello
 	// carries (carried-request DRAFT 2 §6 item 7): present means offered.
-	OnceMaxMs         *uint64
+	OnceMaxMs *uint64
+	// HelloIncluded, when set, adds entities to this peer's own session
+	// hello's `included`, after its identity, proof and signature are in
+	// place, given the proof. A conformance harness uses it to put a
+	// candidate beside the honest one (§4.7, F170); nil in every peer.
+	HelloIncluded     func(proof entity.Entity) []entity.Entity
 	localKeypair      crypto.Keypair
 	localPeerID       crypto.PeerID
 	localIdentity     entity.Entity

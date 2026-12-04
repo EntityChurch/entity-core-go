@@ -3,6 +3,7 @@ package protocol
 import (
 	"fmt"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -39,14 +40,16 @@ import (
 //  2. Persist each `system/signature` entity.
 //  3. Bind at /{signer_peer_id}/system/signature/{target_hash_hex}.
 //
-// Conflict policy (V7 §6.5): the V7 invariant pointer path is content-
-// addressed by target_hash; identical signature entities at the same path
-// produce no-ops. A different-hash collision indicates either a malformed
-// envelope or storage corruption — returns "signature_path_conflict"
-// error so the caller can reject the envelope.
+// Conflict policy (§6.5, scoped to ingestion by post-0.8.3.29 DRAFT 3, F167):
+// the invariant pointer path is content-addressed by target_hash; identical
+// signature entities at the same path produce no-ops. A slot already holding a
+// different signature that verifies keeps it — a verified binding is never
+// displaced (§3.5) — and the carried one is skipped, never refused and never
+// relocated. A write that NAMES a signature slot is §3.5's rule and answers
+// 400 signature_path_conflict at tree:put; ingestion never does.
 //
-// Returns nil on success or a wrapped error describing the first conflict
-// or persist failure.
+// Returns nil on success or a wrapped error describing the first persist
+// failure.
 //
 // Exported so non-dispatch envelope-handling paths (e.g. the connect
 // handshake completion in `core/peer/connection.go::PerformConnect`)
@@ -83,11 +86,7 @@ func IngestEnvelopeSignatures(
 			return fmt.Errorf("ingest identity %s: %w", ent.ContentHash, err)
 		}
 	}
-	plan, err := PlanEnvelopeSignatures(cs, li, included, rootHash)
-	if err != nil {
-		return err
-	}
-	return BindPlannedSignatures(cs, li, plan)
+	return BindPlannedSignatures(cs, li, PlanEnvelopeSignatures(cs, li, included, rootHash))
 }
 
 // PlannedSignature is one verified signature from an envelope's `included`
@@ -103,8 +102,9 @@ type PlannedSignature struct {
 // `system/signature` in `included`, other than the envelope's own (0.8.3.18),
 // that verifies against its signer's key (H-11, S-10: verify before bind) and
 // whose slot does not already hold it. A slot holding a different signature
-// that verifies is a signature_path_conflict; one holding a signature that
-// does not verify is reclaimed. What happens next: an envelope this peer
+// that verifies keeps it, and the carried one is skipped — ingestion refuses
+// nothing (post-0.8.3.29 DRAFT 3, F167); one holding a signature that does not
+// verify is reclaimed. What happens next: an envelope this peer
 // solicited binds the plan (BindPlannedSignatures); an inbound EXECUTE makes
 // it visible for the request alone (addPlannedSignatures), because carrying
 // persists nothing — an operation binds what it binds (core rev 9 S-10).
@@ -115,7 +115,7 @@ func PlanEnvelopeSignatures(
 	li store.LocationIndex,
 	included map[hash.Hash]entity.Entity,
 	rootHash hash.Hash,
-) ([]PlannedSignature, error) {
+) []PlannedSignature {
 	var plan []PlannedSignature
 	planned := map[string]struct{}{}
 	for _, ent := range included {
@@ -167,7 +167,17 @@ func PlanEnvelopeSignatures(
 		// the genuine one then hits signature_path_conflict and every later read
 		// of that signer's signature on that target fails — suppression, and
 		// revival of a signed revocation once only signed statements count.
-		if !signatureVerifies(sigData, idData, ktByte) {
+		// The test is §3.5's signature_verifies_at_slot, the one TreeSet makes
+		// (PROPOSAL-POST-0.8.3.30-A): a relabel — the signer's key under a
+		// non-identity system/peer (F173), or an algorithm other than its
+		// key_type (F174) — verifies and is not bound.
+		resolve := func(h hash.Hash) (entity.Entity, bool) {
+			if h == sigData.Signer {
+				return signerEnt, true
+			}
+			return entity.Entity{}, false
+		}
+		if !capability.SignatureEntityVerifiesAtSlot(ent, resolve, string(signerPID), sigData.Target) {
 			continue
 		}
 		path := types.InvariantSignaturePath(string(signerPID), sigData.Target)
@@ -175,13 +185,10 @@ func PlanEnvelopeSignatures(
 			if existing == ent.ContentHash {
 				continue // identical hash — no-op (idempotent)
 			}
-			// A different entity holds the slot. If it verifies, this is a
-			// genuine conflict. If it does not — a slot squatted before H-11,
-			// in a persisted store — the verified signature replaces it.
-			if boundSignatureVerifies(cs, existing, sigData.Target, sigData.Signer, idData, ktByte) {
-				return nil, fmt.Errorf("signature_path_conflict: %s already bound to %s, envelope offers %s",
-					path, existing, ent.ContentHash)
-			}
+			// A different entity holds the pointer, and this one verifies
+			// there: it is bound (DRAFT 2 §3a — the math decides, not who
+			// arrived first). The occupant may verify too, if its signer made
+			// a second signature; nothing reads a difference between them.
 		}
 		if _, dup := planned[path]; dup {
 			continue // two verifying signatures for one slot: the first planned stands
@@ -189,7 +196,7 @@ func PlanEnvelopeSignatures(
 		planned[path] = struct{}{}
 		plan = append(plan, PlannedSignature{Path: path, Signature: ent, Signer: signerEnt})
 	}
-	return plan, nil
+	return plan
 }
 
 // BindPlannedSignatures persists each planned signature and its signer's
@@ -241,27 +248,4 @@ func carriedByTarget(plan []PlannedSignature) map[hash.Hash][]handler.CarriedSig
 		out[sd.Target] = append(out[sd.Target], handler.CarriedSignature{Path: p.Path, Signature: p.Signature, Signer: p.Signer})
 	}
 	return out
-}
-
-// signatureVerifies checks sig over its target against the signer identity's
-// key — the same test attestation.VerifySpecificSigner applies on read.
-func signatureVerifies(sig types.SignatureData, id types.PeerData, keyType byte) bool {
-	if sig.Algorithm != "" && sig.Algorithm != id.KeyType {
-		return false
-	}
-	return crypto.Verify(keyType, id.PublicKey, sig.Target.Bytes(), sig.Signature)
-}
-
-// boundSignatureVerifies reports whether the entity already bound at a slot is
-// a signature by signer over target that verifies.
-func boundSignatureVerifies(cs store.ContentStore, bound hash.Hash, target, signer hash.Hash, id types.PeerData, keyType byte) bool {
-	ent, ok := cs.Get(bound)
-	if !ok || ent.Type != types.TypeSignature {
-		return false
-	}
-	sd, err := types.SignatureDataFromEntity(ent)
-	if err != nil || sd.Target != target || sd.Signer != signer {
-		return false
-	}
-	return signatureVerifies(sd, id, keyType)
 }

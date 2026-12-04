@@ -137,6 +137,17 @@ POLL_PORT="${POLL_PORT:-9451}"
 PI_DIR="$(mktemp -d)"
 PI_PORT="${PI_PORT:-9401}"
 
+# The transport floor (PROPOSAL-POST-0.8.3.30-B §3): a listening peer serves
+# ecs over WebSocket and publishes that address, scored by
+# negotiation.floor_websocket_listener, which dials the websocket profile the
+# target publishes. A go peer does both with no flag. rust's listener is off
+# unless --ws-addr is given, so a rust target gets one on its http-poll port
+# + 10; whether rust publishes it is what the row then measures. python has
+# no WebSocket listener, and its row FAILs until it does.
+ws_peer_args() { # <http-poll-port>
+    case "$TYPE" in rust) echo "--ws-addr 127.0.0.1:$(( $1 + 10 ))" ;; esac
+}
+
 # Home content_hash_format for every peer, and the matching validator
 # advertisement. Empty (the default) leaves both alone so the SHA-256 path is
 # byte-for-byte what it always was.
@@ -434,6 +445,7 @@ TARGET_ADDR=$(go run ./cmd/peer-manager start --name "$TARGET" --type "$TYPE" --
     "${HASH_ARGS_PEER[@]}" \
     "${CH_PEER[@]}" \
     "${ONCE_ARGS_PEER[@]}" \
+    $(ws_peer_args "$POLL_PORT") \
     --keepalive 2000,1000,2 \
     | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
 echo "    $TARGET_ADDR"
@@ -772,6 +784,7 @@ binding_pass() {
         "${PI_ARGS_PEER[@]}" \
         "${HASH_ARGS_PEER[@]}" \
         "${ONCE_ARGS_PEER[@]}" \
+        $(ws_peer_args "$port") \
         --keepalive 2000,1000,2 \
         | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
     echo "    $addr (reference $ref)"

@@ -934,7 +934,10 @@ func addChainToIncluded(
 							sigPath := types.InvariantSignaturePath(string(granterPID), link.ContentHash)
 							if hctx.LocationIndex != nil {
 								if sigHash, ok := hctx.LocationIndex.Get(sigPath); ok {
-									if sigEnt, ok := resolve(sigHash); ok {
+									// Carried only when it is the granter's signature
+									// over this link (§3.5's read recipe): anything else
+									// at the pointer is not found here.
+									if sigEnt, ok := resolve(sigHash); ok && corecap.IsSignatureBy(sigEnt, granterEnt, link.ContentHash) {
 										included[sigHash] = sigEnt
 									}
 								}

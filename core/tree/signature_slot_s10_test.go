@@ -41,7 +41,12 @@ func TestSignatureSlotVerifyBeforeBind_K28(t *testing.T) {
 		return e
 	}
 	good := sig(signer, signerID, "ed25519", signer.Sign(target.ContentHash.Bytes()))
-	goodNoAlg := sig(signer, signerID, "", signer.Sign(target.ContentHash.Bytes())) // a second, distinct entity that also verifies
+	// The same signature bytes with `algorithm` omitted: before
+	// PROPOSAL-POST-0.8.3.30-A this was a second entity that verified and so
+	// exercised the held-slot arm. It is F174's relabel, and it no longer
+	// verifies at the slot. Under Ed25519 no second genuine signature exists
+	// (the scheme is deterministic), so nothing else can verify at the pointer.
+	goodNoAlg := sig(signer, signerID, "", signer.Sign(target.ContentHash.Bytes()))
 	junk := sig(signer, signerID, "ed25519", make([]byte, 64))
 	foreign := sig(other, otherID, "ed25519", other.Sign(target.ContentHash.Bytes()))
 	slot := types.InvariantSignaturePath(string(signer.PeerID()), target.ContentHash)
@@ -67,8 +72,8 @@ func TestSignatureSlotVerifyBeforeBind_K28(t *testing.T) {
 	if _, err := hctx.TreeSet(slot, good.ContentHash, "merge"); err != nil {
 		t.Fatalf("same-hash re-bind must be a no-op: %v", err)
 	}
-	if _, err := hctx.TreeSet(slot, goodNoAlg.ContentHash, "put"); !errors.Is(err, handler.ErrSignatureSlotTaken) {
-		t.Fatalf("displacing a verified binding: err = %v, want ErrSignatureSlotTaken", err)
+	if _, err := hctx.TreeSet(slot, goodNoAlg.ContentHash, "put"); !errors.Is(err, handler.ErrSignatureUnverified) {
+		t.Fatalf("a relabel (algorithm omitted) at a held slot: err = %v, want ErrSignatureUnverified (F174)", err)
 	}
 	if got, _ := li.Get(slot); got != good.ContentHash {
 		t.Fatal("the verified binding must still hold the slot")

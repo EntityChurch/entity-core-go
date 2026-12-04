@@ -15,10 +15,14 @@ import (
 // (find_signature_by_signer) finds it, while nothing reaches the content
 // store or the tree.
 //
-// Reads consult the peer's own state FIRST: a verified binding is never
-// displaced (S-10), so an overlay entry only fills a slot the tree leaves
-// empty. Writes pass through to the peer's state unchanged. The overlay is
-// discarded with the request.
+// Reads consult the overlay FIRST at a path it binds. Every overlay entry is a
+// carried signature that has already verified at its pointer, so it is never
+// a worse answer than what the tree holds there — and the tree may hold
+// something that does not verify: a write at a pointer is governed by
+// capability (PROPOSAL-POST-0.8.3.30-C), and a reader that saw the tree's
+// entity first would miss the genuine signature the request carried. Every
+// other path reads the peer's own state. Writes pass through to the peer's
+// state unchanged. The overlay is discarded with the request.
 type RequestOverlay struct {
 	paths   map[string]hash.Hash // absolute path → hash
 	ents    map[hash.Hash]entity.Entity
@@ -69,11 +73,10 @@ type overlayIndex struct {
 func (x *overlayIndex) Set(path string, h hash.Hash) error { return x.inner.Set(path, h) }
 
 func (x *overlayIndex) Get(path string) (hash.Hash, bool) {
-	if h, ok := x.inner.Get(path); ok {
+	if h, ok := x.o.paths[x.o.abs(path)]; ok {
 		return h, true
 	}
-	h, ok := x.o.paths[x.o.abs(path)]
-	return h, ok
+	return x.inner.Get(path)
 }
 
 func (x *overlayIndex) Has(path string) bool {
@@ -85,6 +88,11 @@ func (x *overlayIndex) Remove(path string) (hash.Hash, bool) { return x.inner.Re
 
 func (x *overlayIndex) List(prefix string) []LocationEntry {
 	out := x.inner.List(prefix)
+	for i, e := range out {
+		if h, ok := x.o.paths[x.o.abs(e.Path)]; ok {
+			out[i].Hash = h
+		}
+	}
 	absPrefix := x.o.abs(prefix)
 	for p, h := range x.o.paths {
 		if !strings.HasPrefix(p, absPrefix) || x.inner.Has(p) {

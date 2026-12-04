@@ -41,6 +41,10 @@ func runNegotiation(ctx context.Context, client *PeerClient) []CheckResult {
 		"V7 v7.69 §4.5 (NEGOTIATE-KEYTYPE-1 a: responder's hello carries a non-empty key_types accept-set including ed25519)")
 	r.Declare("keytype_disjoint_reject",
 		"V7 v7.69 §4.5 (NEGOTIATE-KEYTYPE-1 b: a hello whose key_types accept-set excludes the responder's own key_type MUST be rejected with 400 unsupported_key_type)")
+	r.Declare("floor_identity",
+		"V7 §1.2a as amended by PROPOSAL-POST-0.8.3.30-B §2 (the crypto floor) — a floor peer's identity key is Ed25519: the target's peer_id decodes to key_type ed25519")
+	r.Declare("floor_websocket_listener",
+		"V7 §4.0a as amended by PROPOSAL-POST-0.8.3.30-B §3 (the transport floor), EXTENSION-NETWORK §6.5.2b — a listening peer serves ecs over WebSocket and publishes that address: a WebSocket dial to the websocket profile the target publishes under its own system/peer/transport/ prefix (or -ws-url) completes an ecs session and its connect exchange, and the session's peer is the target")
 
 	// --- Sub-check: format_advertised + keytype_advertised ---
 	//
@@ -132,6 +136,8 @@ func runNegotiation(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		return PassCheck("NEGOTIATE-KEYTYPE-1 b: disjoint key_types hello rejected with 400 unsupported_key_type")
 	})
+
+	runFloorRows(ctx, r, client)
 
 	return r.Results()
 }

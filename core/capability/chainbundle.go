@@ -131,8 +131,11 @@ func findBoundSignature(
 	if !ok {
 		return entity.Entity{}, false
 	}
+	// What sits at the pointer is read, then verified (IsSignatureBy): an
+	// entity there that is not signerIdentity's signature over target is not
+	// found here, and the link is omitted like any other unresolvable one.
 	sigEnt, ok := cs.Get(sigHash)
-	if !ok || sigEnt.Type != types.TypeSignature {
+	if !ok || !IsSignatureBy(sigEnt, signerIdentity, target) {
 		return entity.Entity{}, false
 	}
 	return sigEnt, true

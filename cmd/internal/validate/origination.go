@@ -123,11 +123,24 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 				}
 				return PassCheck("PD-2 negative arm: ambient outbound sub-dispatch to a foreign peer refused (inner 403 capability_denied, wrapped shape) — Dimension 4 enforced on outbound (§5.2)")
 			}
+			// Outer 502: the target answered "no route to the hop" (C-4's
+			// transport arm). The hop is this validator, a connected client of
+			// the target, so the reentry route over that inbound connection
+			// always exists, and a 502 means the target did not look for it
+			// (py P-21-1). Before this arm it fell to the SKIP below, whose
+			// reason named a param-validation refusal that never happened.
+			if outerStatus == 502 {
+				return FailCheck(fmt.Sprintf("PD-2 negative arm: the ambient outbound sub-dispatch answered outer 502 %q — no route to the hop — but the hop is the validator, connected to the target, so the reentry route exists (§5.2; C-4 answers 502 only when no route does). The Dimension-4 refusal was not measured", outerCode))
+			}
 			// A strict handler refuses the omitted-triple probe at param
 			// validation (outer 400 invalid_params), before any dispatch — the
 			// ambient arm is not reachable over this probe. UNMEASURED, not a
 			// defect: SKIP (a param-validation refusal is not a Dimension-4
 			// refusal; the "early refusal reads as unmeasurability" trap).
+			// Any other answer is named as observed, never as param validation.
+			if outerStatus != 400 {
+				return FailCheck(fmt.Sprintf("PD-2 negative arm: the ambient outbound sub-dispatch answered outer %d %q (inner %d) — neither a Dimension-4 refusal (outer 403 capability_denied, or outer 200 + inner 403) nor a param-validation refusal (outer 400)", outerStatus, outerCode, innerStatus))
+			}
 			return SkipCheck(fmt.Sprintf("target keeps the §7a.2a triple mandatory (omitted-triple probe refused at param validation: outer status %d code %q) — PD-2 ambient arm not reachable over this probe; the cohort scaffold makes the triple optional (outer 403 relayed, or outer 200 + inner 403) so the arm is measured there", outerStatus, outerCode))
 		})
 

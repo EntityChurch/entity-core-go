@@ -279,9 +279,5 @@ func persistChainMaterial(hctx *handler.HandlerContext, chain []entity.Entity) e
 			}
 		}
 	}
-	plan, err := protocol.PlanEnvelopeSignatures(cs, li, material, hash.Hash{})
-	if err != nil {
-		return err
-	}
-	return protocol.BindPlannedSignatures(cs, li, plan)
+	return protocol.BindPlannedSignatures(cs, li, protocol.PlanEnvelopeSignatures(cs, li, material, hash.Hash{}))
 }

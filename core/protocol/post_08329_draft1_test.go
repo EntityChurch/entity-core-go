@@ -166,3 +166,82 @@ func TestSessionHelloAcceptsAnyDerivingIdentity(t *testing.T) {
 		t.Fatal("a first frame whose only deriving identity signed nothing was accepted")
 	}
 }
+
+// TestSessionHelloKeepsTheDerivedIdentityWhenTheDecoySigns is post-0.8.3.29
+// DRAFT 3 (F170): §4.7's candidate is the identity entity, whose content hash
+// is the floor hash of its own {public_key, key_type}. Here the decoy — the
+// same key with a further data member — ALSO carries a verifying signature
+// over the proof, so "any candidate that verifies" admits both. The kept
+// identity must be the derived one whichever is examined first (map order
+// over 64 tries covers both orders), and the decoy alone is refused.
+//
+// Mutation: drop the types.IsFloorIdentity guard in VerifySessionHello → the decoy
+// is kept in about half the tries and the first assertion fails; and the
+// decoy-alone frame is accepted, failing the second.
+func TestSessionHelloKeepsTheDerivedIdentityWhenTheDecoySigns(t *testing.T) {
+	kp, _ := crypto.Generate()
+	h, err := NewConnectHandler(kp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := make([]byte, 32)
+	hello, err := h.SessionHelloEnvelope("ecs", binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	honest, err := kp.IdentityEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := ecf.Encode(map[string]any{
+		"public_key": []byte(kp.PublicKey), "key_type": crypto.KeyTypeString(kp.KeyType), "decoy": uint64(1),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoy, err := entity.NewEntity(types.TypePeer, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, _, ok := findProof(hello.Included)
+	if !ok {
+		t.Fatal("fixture: the hello carries no session-proof")
+	}
+	decoySig, err := types.SignatureData{
+		Target:    proof.ContentHash,
+		Signer:    decoy.ContentHash,
+		Algorithm: crypto.KeyTypeString(kp.KeyType),
+		Signature: kp.Sign(proof.ContentHash.Bytes()),
+	}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	included := map[hash.Hash]entity.Entity{decoy.ContentHash: decoy, decoySig.ContentHash: decoySig}
+	for k, v := range hello.Included {
+		included[k] = v
+	}
+	if !proofSignedBy(included, proof.ContentHash, decoy.ContentHash, kp.KeyType, kp.PublicKey) {
+		t.Fatal("fixture: the decoy's signature over the proof does not verify")
+	}
+	planted := entity.NewEnvelope(hello.Root, included)
+	for i := 0; i < 64; i++ {
+		got, err := VerifySessionHello(planted, kp.PeerID(), "ecs", binding)
+		if err != nil {
+			t.Fatalf("try %d: the handshake ended with the honest identity present: %v", i, err)
+		}
+		if got.Identity.ContentHash != honest.ContentHash {
+			t.Fatalf("try %d: kept %s, not the identity derived from the key %s", i, got.Identity.ContentHash, honest.ContentHash)
+		}
+	}
+	// Refused beside admitted: the decoy and its verifying signature alone.
+	alone := map[hash.Hash]entity.Entity{}
+	for k, v := range included {
+		if v.Type == types.TypePeer && v.ContentHash != decoy.ContentHash {
+			continue
+		}
+		alone[k] = v
+	}
+	if _, err := VerifySessionHello(entity.NewEnvelope(hello.Root, alone), kp.PeerID(), "ecs", binding); err == nil {
+		t.Fatal("a first frame whose only signing candidate is not the identity entity was accepted")
+	}
+}

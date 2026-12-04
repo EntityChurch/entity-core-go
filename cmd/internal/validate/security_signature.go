@@ -209,3 +209,104 @@ func probeSignaturePathConflict(client *PeerClient) CheckOutcome {
 	}
 	return PassCheck("both refusals 400/signature_path_conflict with nothing bound; both twins 200")
 }
+
+const rowIngestHeldSlot = "signature_ingestion_skips_a_held_slot"
+
+const f167Ref = "V7 §3.5, §6.5 as amended by post-0.8.3.29 DRAFT 3 F167"
+
+// probeIngestHeldSlot is F167. The client's slot for target t holds S1, its
+// verifying signature. S2 is the same key's signature over t under a second
+// system/peer — the client's identity plus a further data member — so it
+// derives to the same slot and also verifies. A tree:put of t itself carrying
+// S2 in included is an operation that binds the carried signatures over what
+// it binds; S2 cannot take the slot, so it is not bound, and the operation is
+// not refused for it: 200, slot still S1. Beside it, the refused input: a
+// tree:put naming the slot with S2 → 400 signature_path_conflict, still S1.
+// Refusing the first would let anyone who replays a verifying signature deny
+// the operation that carries it.
+func probeIngestHeldSlot(client *PeerClient) CheckOutcome {
+	ctx := context.Background()
+	stamp := uint64(time.Now().UnixNano())
+	t, err := entity.NewEntity("test/f167-target", mustEncode(map[string]any{"at": stamp}))
+	if err != nil {
+		return FailCheck("build target: " + err.Error())
+	}
+	kp := client.Keypair()
+	s1, id, err := signFor(kp, t.ContentHash)
+	if err != nil {
+		return FailCheck("sign S1: " + err.Error())
+	}
+	second, err := decoyIdentity(id, true)
+	if err != nil {
+		return FailCheck("build the second system/peer: " + err.Error())
+	}
+	s2, err := types.SignatureData{Target: t.ContentHash, Signer: second.ContentHash,
+		Algorithm: crypto.KeyTypeString(kp.KeyType), Signature: kp.Sign(t.ContentHash.Bytes())}.ToEntity()
+	if err != nil {
+		return FailCheck("sign S2: " + err.Error())
+	}
+	slot := signerSlot(client.LocalPeerID(), t.ContentHash)
+	uri := fmt.Sprintf("entity://%s/system/tree", client.RemotePeerID())
+	put := func(path string, e entity.Entity, included map[hash.Hash]entity.Entity) (uint, string, error) {
+		params, resource, err := tree.CreatePutRequest(path, &e)
+		if err != nil {
+			return 0, "", err
+		}
+		env, _, err := client.SendExecuteWithIncluded(ctx, uri, "put", params, resource, included)
+		if err != nil {
+			return 0, "", err
+		}
+		st, code, _, err := extractStatusAndCode(env)
+		return st, code, err
+	}
+	uncovered := func(st uint, code string) bool { return st == 401 || (st == 403 && code == "capability_denied") }
+	held := func(what string) *CheckOutcome {
+		h, ok, err := treeGetHashClient(ctx, client, slot)
+		if err != nil || !ok || h != s1.ContentHash {
+			o := FailCheck(fmt.Sprintf("%s: after %s the slot holds %s (bound %v, err %v), want S1 %s — a verified binding is never displaced (%s)", rowIngestHeldSlot, what, h, ok, err, s1.ContentHash, f167Ref))
+			return &o
+		}
+		return nil
+	}
+
+	// Fixture: S1 at the client's slot.
+	st, code, err := put(slot, s1, map[hash.Hash]entity.Entity{id.ContentHash: id})
+	if err != nil {
+		return FailCheck("bind S1: " + err.Error())
+	}
+	if uncovered(st, code) {
+		return SkipCheck(fmt.Sprintf("the connection cap does not cover tree:put at %s (%d/%q) — unmeasured", slot, st, code))
+	}
+	if st != 200 {
+		return FailCheck(fmt.Sprintf("fixture: binding S1 at its own slot answered %d/%q, want 200", st, code))
+	}
+
+	// Admitted: an operation carrying S2 succeeds, and the slot keeps S1.
+	path := fmt.Sprintf("system/validate/f167-%d/t", stamp)
+	st, code, err = put(path, t, map[hash.Hash]entity.Entity{second.ContentHash: second, s2.ContentHash: s2})
+	if err != nil {
+		return FailCheck("put t carrying S2: " + err.Error())
+	}
+	if uncovered(st, code) {
+		return SkipCheck(fmt.Sprintf("the connection cap does not cover tree:put at %s (%d/%q) — the admitted input is unmeasured", path, st, code))
+	}
+	if st != 200 {
+		return FailCheck(fmt.Sprintf("%s: a tree:put of t carrying S2 (a verifying signature over t whose slot holds S1) answered %d/%q, want 200 — ingestion refuses nothing; the carried one is not bound (%s)", rowIngestHeldSlot, st, code, f167Ref))
+	}
+	if o := held("the put carrying S2"); o != nil {
+		return *o
+	}
+
+	// Refused beside it: naming the slot with S2.
+	st, code, err = put(slot, s2, map[hash.Hash]entity.Entity{second.ContentHash: second})
+	if err != nil {
+		return FailCheck("put S2 at the slot: " + err.Error())
+	}
+	if st != 400 || code != "signature_path_conflict" {
+		return FailCheck(fmt.Sprintf("%s: a tree:put of S2 at the slot holding S1 answered %d/%q, want 400 signature_path_conflict (%s)", rowIngestHeldSlot, st, code, f167Ref))
+	}
+	if o := held("the refused put of S2"); o != nil {
+		return *o
+	}
+	return PassCheck("an operation carrying a second verifying signature for a held slot → 200, slot unchanged; naming the slot with it → 400 signature_path_conflict, slot unchanged")
+}

@@ -673,11 +673,10 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// request-scoped — visible at their pointer to this request's handlers,
 	// persisted nowhere. An operation that binds an entity binds the carried
 	// signatures over it (HandlerContext.TreeSet).
-	sigPlan, perr := PlanEnvelopeSignatures(d.Store, d.LocationIndex, env.Included, env.Root.ContentHash)
-	if perr != nil {
-		d.debugf("execute: signature ingestion failed: %s", perr)
-		return d.makeErrorResponse(execData.RequestID, 400, "signature_path_conflict", perr.Error())
-	}
+	// A carried signature whose slot already holds a different verifying one
+	// is skipped, and the operation is not refused for it (post-0.8.3.29
+	// DRAFT 3, F167).
+	sigPlan := PlanEnvelopeSignatures(d.Store, d.LocationIndex, env.Included, env.Root.ContentHash)
 
 	reqIndex := reqOverlay.Index(d.LocationIndex)
 	addPlannedSignatures(reqOverlay, sigPlan)

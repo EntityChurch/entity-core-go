@@ -30,7 +30,7 @@ const post29T = "system/type/system/peer"
 func declareSessionPost08329(r *CheckRunner) {
 	r.Declare("session_post29_d15_scheme_is_not_a_segment", "ENTITY-CORE-PROTOCOL §5.4, §6.5 (post-0.8.3.29 DRAFT 1 D-15): resource admission tests the normalized entry — entity://{p}/x answers exactly as /{p}/x under the same grant, for the peer asked and for another peer; entity://{p}//x and entity:///x → 400 invalid_path")
 	r.Declare("session_post29_d16_control_characters", "ENTITY-CORE-PROTOCOL §1.4, §6.5 (post-0.8.3.29 DRAFT 1 D-16): a resource entry carrying U+0001 or U+007F → 400 invalid_path at admission, in scope and under a child whose operations exclude get (control: 403); one carrying U+0085 or SPACE is admitted and answers as the same entry without it")
-	r.Declare("session_post29_f164_first_segment_not_tested", "ENTITY-CORE-PROTOCOL §6.5 (post-0.8.3.29 DRAFT 1 F164; 0.8.3.29 F157's admitted half): admission does not test the first segment — exclude [\"/*/secret\"] → 200 beside exclude [\"/a//secret\"] → 400 invalid_path; targets [\"/not-a-peer-id/x\"] is answered by scope, never 400 invalid_path, beside targets [\"//x\"] → 400 invalid_path")
+	r.Declare("session_post29_f164_first_segment_not_tested", "ENTITY-CORE-PROTOCOL §6.5 (post-0.8.3.29 DRAFT 1 F164; 0.8.3.29 F157's admitted half): admission does not test the first segment — exclude [\"/*/secret\"] → 200 beside exclude [\"/a//secret\"] → 400 invalid_path; targets [\"/not-a-peer-id/x\"] → 403 capability_denied by scope (DRAFT 3 F171), never 400 invalid_path, beside targets [\"//x\"] → 400 invalid_path")
 	r.Declare("session_post29_f160_session_proof_any_candidate", "ENTITY-CORE-PROTOCOL §4.6 step 2, §5.2 (post-0.8.3.29 DRAFT 1 F160): any signature over the session-proof by the initiator's identity that verifies suffices — an authenticate carrying planted signatures over the proof under that signer, forged, ground to sort before the honest one and then after it, establishes (control: the honest authenticate establishes; the forged ones alone → 401)")
 }
 
@@ -176,17 +176,16 @@ func runSessionPost08329(r *CheckRunner, addr string) {
 		if err := expectAnswerOwn(a, map[string]any{"targets": []string{post29T}, "exclude": []string{"/a//secret"}}, 400, "invalid_path", `exclude ["/a//secret"]`); err != nil {
 			return FailCheck(err.Error() + " — an empty segment is refused at admission")
 		}
-		st, code, err := answer(a, targets("/not-a-peer-id/x"))
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		if st == 400 && code == "invalid_path" {
-			return FailCheck(`targets ["/not-a-peer-id/x"]: 400 invalid_path — admission does not call validate_absolute_path; a concrete entry whose first segment is not a peer-id is answered by scope (F164)`)
+		// DRAFT 3 (F171): "answered by scope" is check_resource_scope's
+		// validation of every concrete target (§5.2), so the answer is
+		// (403, capability_denied) — the status alone does not discriminate.
+		if err := expectAnswerOwn(a, targets("/not-a-peer-id/x"), 403, "capability_denied", `targets ["/not-a-peer-id/x"]`); err != nil {
+			return FailCheck(err.Error() + " — admission does not call validate_absolute_path; check_resource_scope validates every concrete target, so a first segment that is not a peer-id is 403 capability_denied (F164, F171)")
 		}
 		if err := expectAnswerOwn(a, targets("//x"), 400, "invalid_path", `targets ["//x"]`); err != nil {
 			return FailCheck(err.Error())
 		}
-		return PassCheck(fmt.Sprintf(`exclude ["/*/secret"] 200 beside ["/a//secret"] 400; targets ["/not-a-peer-id/x"] answered %d/%q by scope beside ["//x"] 400`, st, code))
+		return PassCheck(`exclude ["/*/secret"] 200 beside ["/a//secret"] 400; targets ["/not-a-peer-id/x"] 403 capability_denied by scope beside ["//x"] 400 invalid_path`)
 	})
 
 	r.Run("session_post29_f160_session_proof_any_candidate", func() CheckOutcome {
