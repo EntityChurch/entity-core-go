@@ -33,11 +33,10 @@ go run ./cmd/peer-manager list
 go run ./cmd/peer-manager stop --all
 ```
 
-Go peers run the encrypted session by default. Rust and Python peers do not have
-it yet and cannot talk to an encrypted peer; to pair a Go peer with one, start it
-with `--temporary-plaintext` (and validate plaintext peers with `validate-peer
--temporary-plaintext`). The flag is temporary, until Rust and Python build the
-session.
+Every connection is a session over a named channel binding: `ecs` and `tls13`
+are served by default, `plain` only with `--accept-plain`, and a dial uses the
+binding its address names (`tls13://`, `plain://`). `validate-peer -channel`
+selects the binding to score. Rust and Python peers meet a Go peer over `ecs`.
 
 ## Conformance & interop validation
 

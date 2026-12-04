@@ -52,7 +52,12 @@ func main() {
 	identity := flag.String("identity", "", "publisher identity name (loaded from ~/.entity/identities/) — IS target_peer_id")
 	name := flag.String("name", "", "name to register")
 	requestedTTL := flag.Duration("requested-ttl", 0, "publisher-suggested TTL; policy MAY clamp to default_ttl. Zero = registry chooses")
+	channel := flag.String("channel", "ecs", validate.ChannelUsage)
 	flag.Parse()
+	if err := validate.UseChannel(*channel); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 
 	requireFlag("addr", *addr)
 	requireFlag("identity", *identity)

@@ -14,6 +14,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -207,4 +208,67 @@ func TestSessionDrain(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("the dialer's session did not end after the drained peer's CLOSE")
+}
+
+// TestPeerDrainEndsEverySession is the shutdown G-E-2 asks for (§4.0, arch
+// ROUTING-2026-10-15-c): Peer.Drain drains every session, so the dialer sees
+// CLOSE and its session ends cleanly, and Drain returns once they have ended
+// rather than at the deadline. Mutation: make Drain return without calling
+// BeginDrain → the dialer's session never ends and Drain waits out its ctx.
+func TestPeerDrainEndsEverySession(t *testing.T) {
+	server := startPeer(t, WithSession(true))
+	client := startPeer(t, WithSession(true), WithRemotePeer(server.PeerID(), server.Addr().String()))
+	uri := fmt.Sprintf("entity://%s/system/tree", server.PeerID())
+	getReq, getRes, _ := tree.CreateGetRequest("system/handler/system/tree", "entity")
+	if _, err := client.remoteExecute(context.Background(), uri, "get", getReq, getRes); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	server.Drain(ctx)
+	if ctx.Err() != nil {
+		t.Fatalf("Drain ran to its ctx (%v) — a session did not end", time.Since(start))
+	}
+	for _, c := range client.Connections() {
+		if c.IsOutbound() && !c.IsClosed() {
+			t.Fatal("the dialer's session is still open after the server drained")
+		}
+	}
+}
+
+// TestResendOnANewConnectionIsANewRequestID is F108 at the caller
+// (carried-request DRAFT 4 §4.2a): the same request sent on a fresh
+// connection after the first one ended carries a different request_id, so
+// it is a different EXECUTE and no kept answer to the first verifies
+// against it. A per-connection counter restarts at the same value; this was
+// live in go until 2026-10-15. Mutation: restore a per-Session counter for
+// requestID in Connection.Execute → both requests carry the same id.
+func TestResendOnANewConnectionIsANewRequestID(t *testing.T) {
+	var mu sync.Mutex
+	var ids []string
+	server := startPeer(t, WithSession(true), WithDispatchHook("ids", func(ev handler.DispatchEvent) {
+		if ev.Phase == handler.DispatchEntry && ev.Operation == "get" {
+			mu.Lock()
+			ids = append(ids, ev.RequestID)
+			mu.Unlock()
+		}
+	}))
+	client := startPeer(t, WithSession(true), WithRemotePeer(server.PeerID(), server.Addr().String()))
+	uri := fmt.Sprintf("entity://%s/system/tree", server.PeerID())
+	getReq, getRes, _ := tree.CreateGetRequest("system/handler/system/tree", "entity")
+	for i := 0; i < 2; i++ {
+		if _, err := client.remoteExecute(context.Background(), uri, "get", getReq, getRes); err != nil {
+			t.Fatalf("send %d: %v", i, err)
+		}
+		client.closeRemoteConnections()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ids) != 2 {
+		t.Fatalf("saw %d get dispatches, want 2: %q", len(ids), ids)
+	}
+	if ids[0] == ids[1] {
+		t.Fatalf("the resend on a new connection reused request_id %q: it is the same EXECUTE (F108)", ids[0])
+	}
 }

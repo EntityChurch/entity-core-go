@@ -159,15 +159,22 @@ func authenticateRequest(env entity.Envelope) (types.ExecuteData, error) {
 // It checks: content hashes, signature target-matching, Ed25519 signature,
 // capability chain, and grantee == author.
 func VerifyRequest(env entity.Envelope, localPeerID crypto.PeerID) error {
-	return verifyRequest(env, localPeerID, true)
+	return verifyRequest(env, localPeerID, true, nil)
 }
 
 // verifyRequest is VerifyRequest; validity=false leaves S-8's per-link
 // validity to the caller, which applies it after scope (core rev 7 G-1).
-func verifyRequest(env entity.Envelope, localPeerID crypto.PeerID, validity bool) error {
+func verifyRequest(env entity.Envelope, localPeerID crypto.PeerID, validity bool, afterSignature func(types.ExecuteData) error) error {
 	execData, err := authenticateRequest(env)
 	if err != nil {
 		return err
+	}
+	// The step §5.2 places between the signature and the chain (carried-request
+	// DRAFT 3 §3, F110: the author's deadline). nil on paths that have none.
+	if afterSignature != nil {
+		if err := afterSignature(execData); err != nil {
+			return err
+		}
 	}
 
 	// 4. Verify capability.
@@ -243,11 +250,11 @@ func verifyRequest(env entity.Envelope, localPeerID crypto.PeerID, validity bool
 // caps the peer issued to itself; the V7 §5.5 root-grant-by-local-peer rule
 // already covers them.
 func VerifyRequestWithBinding(env entity.Envelope, localPeerID crypto.PeerID, localIdentityHash hash.Hash, checker IdentityBindingChecker) error {
-	return verifyRequestWithBinding(env, localPeerID, localIdentityHash, checker, true)
+	return verifyRequestWithBinding(env, localPeerID, localIdentityHash, checker, true, nil)
 }
 
-func verifyRequestWithBinding(env entity.Envelope, localPeerID crypto.PeerID, localIdentityHash hash.Hash, checker IdentityBindingChecker, validity bool) error {
-	if err := verifyRequest(env, localPeerID, validity); err != nil {
+func verifyRequestWithBinding(env entity.Envelope, localPeerID crypto.PeerID, localIdentityHash hash.Hash, checker IdentityBindingChecker, validity bool, afterSignature func(types.ExecuteData) error) error {
+	if err := verifyRequest(env, localPeerID, validity, afterSignature); err != nil {
 		return err
 	}
 	if checker == nil {

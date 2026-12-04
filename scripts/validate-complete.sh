@@ -179,6 +179,10 @@ printf 'entity-core-go validate-complete fixture\n' > "$FILES_DIR/docs/fixture.t
 # exactly the kind this repo has withdrawn before. The gate closed on UNBUILT,
 # not on impl identity, so building the surface is what opens it.
 PI_ARGS_PEER=()
+# Carried-request DRAFT 2 §6: the target offers once, with a short longest
+# lifetime so its restart quiet period (that lifetime + S) ends early in PASS
+# 1. go only; peer-manager does not forward it to rust or python.
+ONCE_ARGS_PEER=(--once-max-ms 5000)
 PI_ARGS_VALIDATE=()
 if [ "$TYPE" = "go" ] || [ "$TYPE" = "python" ] || [ "$TYPE" = "rust" ]; then
     echo "==> peer-issued fixture registry bundle"
@@ -405,6 +409,7 @@ TARGET_ADDR=$(go run ./cmd/peer-manager start --name "$TARGET" --type "$TYPE" --
     "${PI_ARGS_PEER[@]}" \
     "${HASH_ARGS_PEER[@]}" \
     "${CH_PEER[@]}" \
+    "${ONCE_ARGS_PEER[@]}" \
     --keepalive 2000,1000,2 \
     | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
 echo "    $TARGET_ADDR"
@@ -737,6 +742,7 @@ binding_pass() {
         --publish-descriptors \
         "${PI_ARGS_PEER[@]}" \
         "${HASH_ARGS_PEER[@]}" \
+        "${ONCE_ARGS_PEER[@]}" \
         --keepalive 2000,1000,2 \
         | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
     echo "    $addr (reference $ref)"

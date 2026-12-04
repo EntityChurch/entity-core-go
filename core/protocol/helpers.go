@@ -65,6 +65,41 @@ type AsyncDelivery struct {
 	// exploratory extension). Independent of DeliverTo/DeliverToken — it may
 	// be set with or without async delivery.
 	DurabilityRequest *types.DurabilityRequestData
+	// ExpiresAt, when non-nil, is the author's signed deadline
+	// (carried-request DRAFT 2 §3): required on a request the receiving
+	// channel cannot protect — a carried one, or any over a binding that is
+	// not secure. RequestDeadline gives the default.
+	ExpiresAt *uint64
+}
+
+// DefaultRequestLifetimeMs is how long after authoring a request go signs as
+// its deadline when it must carry one (carried-request DRAFT 2 §3). It bounds
+// how long a party holding the request can present it again at its audience.
+// This implementation's choice; the receiver adds its skew S.
+const DefaultRequestLifetimeMs uint64 = 60_000
+
+// RequestDeadline is expires_at for a request authored at now (ms).
+func RequestDeadline(now uint64) *uint64 {
+	e := now + DefaultRequestLifetimeMs
+	return &e
+}
+
+// WithExpiry returns async with its first element's ExpiresAt set to exp,
+// copying rather than mutating the caller's AsyncDelivery. A nil exp returns
+// async unchanged.
+func WithExpiry(async []*AsyncDelivery, exp *uint64) []*AsyncDelivery {
+	if exp == nil {
+		return async
+	}
+	var ad AsyncDelivery
+	if len(async) > 0 && async[0] != nil {
+		ad = *async[0]
+	}
+	if ad.ExpiresAt == nil {
+		ad.ExpiresAt = exp
+	}
+	out := append([]*AsyncDelivery{&ad}, async[min(1, len(async)):]...)
+	return out
 }
 
 func CreateAuthenticatedExecute(
@@ -100,6 +135,7 @@ func CreateAuthenticatedExecute(
 		execData.DeliverToken = async[0].DeliverToken.ContentHash
 		execData.Bounds = async[0].Bounds
 		execData.DurabilityRequest = async[0].DurabilityRequest
+		execData.ExpiresAt = async[0].ExpiresAt
 	}
 	execEntity, err := execData.ToEntity()
 	if err != nil {

@@ -60,7 +60,9 @@ type NamedWireHook struct {
 // goes out uncorrelated and the sender waits to its own deadline.
 func bestEffortRequestID(root entity.Entity) string {
 	switch root.Type {
-	case types.TypeExecute, types.TypeExecuteResponse:
+	// "": a root with no type cannot be hashed, so request_id is the only
+	// name its refusal can carry (carried-request DRAFT 4 §3a, F117).
+	case types.TypeExecute, types.TypeExecuteResponse, "":
 		var d struct {
 			RequestID string `cbor:"request_id"`
 		}

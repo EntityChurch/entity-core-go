@@ -21,6 +21,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/hash"
 )
 
 // coreSpecPathRel is the core-protocol spec in the sibling
@@ -64,7 +65,12 @@ func TestExecuteResponseFieldsAreTheSpecs(t *testing.T) {
 	}
 	spec := specTypeFields(t, string(body), "system/protocol/execute/response")
 	// durability is EXTENSION-DURABILITY §5's additive field, not core's.
-	allowed := map[string]bool{"durability": true}
+	// request is carried-request DRAFT 2 §3a's: the field S-5 had and the
+	// 0.8.3.26 fold dropped, back under the same name and type, on every
+	// response. Named here until it folds; a peer built to the landed text
+	// ignores it (ADR-0002), and go's caller still hears a response without
+	// it over a secure binding (protocol.VerifyResponse).
+	allowed := map[string]bool{"durability": true, "request": true}
 	for f := range spec {
 		allowed[f] = true
 	}
@@ -74,6 +80,7 @@ func TestExecuteResponseFieldsAreTheSpecs(t *testing.T) {
 		Status:     200,
 		Result:     cbor.RawMessage{0xf6},
 		Durability: &DurabilityResultData{},
+		Request:    hash.Hash{Digest: [64]byte{1}},
 	})
 	if err != nil {
 		t.Fatal(err)

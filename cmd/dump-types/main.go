@@ -27,6 +27,11 @@ func main() {
 		os.Exit(2)
 	}
 	goAddr, rustAddr := os.Args[1], os.Args[2]
+	// Every peer runs the session; the pre-session hello is answered by none.
+	if err := validate.UseChannel("ecs"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 
 	ctx := context.Background()
 	goClient, err := validate.NewPeerClientWithIdentity(goAddr, "framework-admin")

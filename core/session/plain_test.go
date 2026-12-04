@@ -150,3 +150,16 @@ func TestAcceptStillServesECS(t *testing.T) {
 		t.Fatalf("ecs server through Accept: %v channel %q", r.err, r.c.Channel())
 	}
 }
+
+// TestPlainBindingValueKeystoneVector pins keystone's known-answer vector for
+// §4.4's binding value as a literal (keystone
+// ROUTING-2026-10-15-a-entity-system-architecture-plain-holds-but-a-signed-answer-is-not-bound-to-the-presentation-it-answers,
+// §2), so it is computed at a second seat rather than re-derived from go's own
+// construction: r_i = 00×32, r_r = 01×32.
+func TestPlainBindingValueKeystoneVector(t *testing.T) {
+	const want = "917fd699dcdbc1a6859d60c57d76af31237ff191ecf8a9603929992367b323b5"
+	got := PlainBindingValue(bytes.Repeat([]byte{0x00}, 32), bytes.Repeat([]byte{0x01}, 32))
+	if hex.EncodeToString(got[:]) != want {
+		t.Fatalf("binding value %x, keystone's vector %s", got, want)
+	}
+}

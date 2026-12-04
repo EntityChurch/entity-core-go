@@ -22,6 +22,54 @@ import (
 // Returns an execute response envelope, or an error.
 // For locally-originated envelopes that may target remote peers, use DispatchLocalEnvelope.
 func (d *Dispatcher) DispatchEnvelope(ctx context.Context, env entity.Envelope, connState *ConnectionState) (entity.Envelope, error) {
+	resp, err := d.dispatchEnvelope(ctx, env, connState)
+	var undecoded *undecodedRoot
+	if errors.As(err, &undecoded) && connState != nil {
+		// Carried-request DRAFT 4 §3a (F117): a root that does not decode as
+		// an EXECUTE is still an entity whose hash this peer can compute, so
+		// the refusal names it by that hash and carries the request_id that
+		// could be read; the caller's wait ends on the hash. Only a root with
+		// no computable hash is named by request_id alone (RefusedRootHash).
+		resp, err = d.makeErrorResponse(undecoded.requestID, 400, "invalid_request",
+			"EXECUTE root does not decode: "+undecoded.cause.Error()+" (§4.11 pre-admission refusal; carried-request §3a)")
+		if err != nil {
+			return resp, err
+		}
+		return d.SignWireResponse(resp, RefusedRootHash(env.Root))
+	}
+	if err != nil || connState == nil {
+		return resp, err
+	}
+	// Carried-request DRAFT 2 §3a: every response that crosses a wire is
+	// signed by this peer and names the request it answers — on every
+	// binding, so it verifies by its own bytes whatever carried it. The one
+	// point every reply path goes through; in-process callers (connState
+	// nil) get the response unsigned, since it never crosses a wire.
+	return d.SignWireResponse(resp, env.Root.ContentHash)
+}
+
+// SignWireResponse signs resp as this peer, naming request (zero: §4.11's
+// uncorrelated refusal, which has none). The signer is the keypair's own
+// identity: LocalIdentityHash when wired (cmd/entity-peer wires it), derived
+// from the keypair when not — a library-built peer leaves it zero, which must
+// not leave its responses unsigned. A dispatcher with no keypair returns resp
+// unchanged.
+func (d *Dispatcher) SignWireResponse(resp entity.Envelope, request hash.Hash) (entity.Envelope, error) {
+	if d.LocalKeypair.PrivateKey == nil {
+		return resp, nil
+	}
+	id := d.LocalIdentityHash
+	if id.IsZero() {
+		e, err := d.LocalKeypair.IdentityEntity()
+		if err != nil {
+			return entity.Envelope{}, fmt.Errorf("sign response: %w", err)
+		}
+		id = e.ContentHash
+	}
+	return SignResponse(d.LocalKeypair, id, resp, request)
+}
+
+func (d *Dispatcher) dispatchEnvelope(ctx context.Context, env entity.Envelope, connState *ConnectionState) (entity.Envelope, error) {
 	// Validate all entity hashes.
 	if err := env.ValidateAll(); err != nil {
 		d.diagnoseEnvelope("incoming", env)
@@ -68,7 +116,7 @@ func (d *Dispatcher) handleSessionConnect(ctx context.Context, handlerPath strin
 func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, connState *ConnectionState) (entity.Envelope, error) {
 	execData, err := types.ExecuteDataFromEntity(env.Root)
 	if err != nil {
-		return entity.Envelope{}, fmt.Errorf("decode execute: %w", err)
+		return entity.Envelope{}, &undecodedRoot{requestID: readRequestID(env.Root), cause: err}
 	}
 
 	// PD-1h / §1.4 dispatch routing + §9.1 (ruled 2026-08-31 → entity-core-
@@ -111,12 +159,10 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	d.debugf("execute: req=%s uri=%s op=%s", execData.RequestID, execData.URI, execData.Operation)
 	isConnect := handlerPath == connectPath || (len(handlerPath) > len(connectPath) && handlerPath[:len(connectPath)+1] == connectPath+"/")
 
-	// Core post-0.8.3.25 S-12: a session carries only frames its
-	// authenticated peer authored. After the address gate and before any
-	// signature: an EXECUTE whose author is another peer is 401
-	// not_session_author; one with no author whose target is not
-	// system/protocol/connect is 401 authentication_failed (B C-14). A relay writing a stranger's envelope onto its own
-	// session is exactly the first case.
+	// An EXECUTE with no author whose target is not system/protocol/connect
+	// is 401 authentication_failed on a session (B C-14). One whose author is
+	// another peer is a carried request (below), no longer S-12's 401
+	// not_session_author.
 	// Core post-0.8.3.25 S-5 (rev 13): an authored EXECUTE that does not name
 	// this peer as its audience is 400 invalid_request, ahead of authorship
 	// and the signature. Audience is a field of the signed request, so §6.5
@@ -129,20 +175,34 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 				fmt.Sprintf("audience %q is not this peer; a signed request names its receiver (S-5)", execData.Audience))
 		}
 	}
+	// Carried-request proposal DRAFT 3 §3 (replaces §4.2a's S-12
+	// not_session_author): the STRUCTURE step, after the address gate and
+	// before the signature. A session carries any authored request and
+	// verifies it on its own; only a request whose author is the session's
+	// peer, on a secure binding, is protected by the channel. Every other one
+	// is unprotected and must carry the expiry its author signed. The
+	// deadline itself is judged after the signature (deadlineStep, below).
+	if connState != nil && connState.Completed && !execData.Author.IsZero() {
+		if st, code, msg := RequestStructureRefusal(execData, connState); st != 0 {
+			return d.makeErrorResponse(execData.RequestID, st, code, msg)
+		}
+	}
+	// §6's structural refusals for once (DRAFT 3): beside §3's, on every
+	// wire request. Its 501, 409 and 503 are the once step, last before the
+	// handler (onceStep, below).
+	if connState != nil {
+		if st, code, msg := OnceStructuralRefusal(execData, d.Once, capability.FreshnessNow()); st != 0 {
+			return d.makeErrorResponse(execData.RequestID, st, code, msg)
+		}
+	}
 
 	if connState != nil && connState.SessionBinding != nil {
 		// Core post-0.8.3.25 B C-14 (ruled): an unauthored non-connect
 		// EXECUTE fails §5.2's signature step — there is no author to verify —
-		// so it is 401 authentication_failed (§6.5), not not_session_author.
-		// The other-author row below keeps not_session_author until the
-		// replay proposal retires it.
+		// so it is 401 authentication_failed (§6.5).
 		if execData.Author.IsZero() && !isConnect {
 			return d.makeErrorResponse(execData.RequestID, 401, "authentication_failed",
 				"an EXECUTE with no author on a session must target system/protocol/connect: there is no author for §5.2's signature step (B C-14)")
-		}
-		if !execData.Author.IsZero() && connState.Completed && execData.Author != connState.RemoteIdentityHash {
-			return d.makeErrorResponse(execData.RequestID, 401, "not_session_author",
-				"this EXECUTE's author is not the session's authenticated peer; a session carries only frames its peer authored (S-12)")
 		}
 		if isConnect {
 			return d.handleSessionConnect(ctx, handlerPath, execData, env, connState)
@@ -281,12 +341,30 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// status-blind default emitting a forbidden code on seven 403 paths).
 	// Core rev 7 G-1: the chain step is chain alone; S-8's validity is its
 	// own step, after scope (below).
+	//
+	// Carried-request DRAFT 3 §3 (F110): the author's deadline is judged
+	// inside verification, immediately after the signature and before the
+	// chain. expires_at is the author's only once the signature says so, so
+	// an expired forgery is 401, and an expired, signed request outside its
+	// capability is 403 request_expired.
+	var deadlineStep func(types.ExecuteData) error
+	if connState != nil && connState.Completed {
+		deadlineStep = func(ed types.ExecuteData) error {
+			if st, code, msg := RequestDeadlineRefusal(ed, capability.FreshnessNow(), capability.Skew()); st != 0 {
+				return &stepRefusal{st, code, msg}
+			}
+			return nil
+		}
+	}
 	verify := func() error {
-		return verifyRequestWithBinding(env, d.LocalPeerID, d.LocalIdentityHash, d.IdentityBindingChecker, false)
+		return verifyRequestWithBinding(env, d.LocalPeerID, d.LocalIdentityHash, d.IdentityBindingChecker, false, deadlineStep)
 	}
 	if err := verify(); err != nil {
 		d.debugf("execute: auth failed: %s", err)
+		var ref *stepRefusal
 		switch {
+		case errors.As(err, &ref):
+			return d.makeErrorResponse(execData.RequestID, ref.status, ref.code, ref.message)
 		case errors.Is(err, ecerrors.ErrChainTooDeep):
 			// V7 §4.10(b) (v7.75 §9.1 floor MUST): a chain over max depth is a
 			// client-correctable structural excess, not an authz verdict.
@@ -584,6 +662,22 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	hctx.Execute = d.makeLocalExecute(ctx, hctx)
 	hctx.GoAsync = d.submitAsync
 	hctx.AdmitCarried = d.AdmitCarried
+
+	// The once step (carried-request DRAFT 3 §3, §6 items 2–3, F110), last
+	// before the handler: every refusal that could stop the handler has
+	// already run, so a record is never written for a request then refused.
+	// A peer that does not offer once refuses it 501 once_unsupported here,
+	// after check_permission like every 501 (0.8.3.26 §3.3), never executed
+	// as if the field were absent. A peer that offers it admits the request
+	// now, record in place before the handler runs; a second with the same
+	// (author, request_id) on any session, before expires_at + S, is 409
+	// duplicate_request_id. OnceStructuralRefusal already refused a once
+	// request without expires_at or author.
+	if execData.Once != nil && *execData.Once && connState != nil {
+		if st, code, msg := d.onceStep(execData); st != 0 {
+			return d.makeErrorResponse(execData.RequestID, st, code, msg)
+		}
+	}
 
 	req := &handler.Request{
 		Path:      handlerPath,

@@ -183,13 +183,12 @@ go run ./cmd/validate-peer -list-categories   # the live category set
 go run ./cmd/validate-peer -peers h1:p,h2:p -identity NAME   # multi-peer convergence
 ```
 
-Go peers and the validator run the encrypted session by default. The Rust and
-Python implementations have not built it yet, and an encrypted peer cannot talk
-to a plaintext one, so to meet or score one of them, run the Go side plaintext
-with `--temporary-plaintext` (`peer-manager start --type go`, `entity-peer`)
-and `-temporary-plaintext` (`validate-peer`). The flag is temporary: it goes
-once Rust and Python run the session. Against a plaintext peer,
-`session_layer` reports the session as not measured.
+Every connection is a session over a named channel binding. A Go peer serves
+`ecs` and `tls13` by default, and `plain` (no confidentiality) only when started
+with `--accept-plain`; a dial uses the binding its address names
+(`tls13://host:port`, `plain://host:port`), never a fallback. The validator
+picks the binding with `-channel ecs|tls13|plain`. The Rust and Python peers
+run the session over `ecs`.
 
 `--profile core` scores the 16 core-profile categories (V7 §9.0, as folded at
 v7.75); `--profile full` is the default. The category set is re-derived from

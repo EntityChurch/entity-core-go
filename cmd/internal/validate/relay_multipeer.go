@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -422,6 +423,10 @@ func buildInnerExecute(authoringClient *PeerClient, uri, operation string, param
 		authoringClient.identityEntity,
 		authoringClient.capEntity,
 		requestID, uri, operation, params, resource,
+		// A relayed request reaches its audience on a session its author
+		// is not the peer of: it is carried, and signs its own deadline
+		// (carried-request DRAFT 2 §3).
+		&protocol.AsyncDelivery{ExpiresAt: protocol.RequestDeadline(capability.FreshnessNow())},
 	)
 	if err != nil {
 		return entity.Entity{}, fmt.Errorf("create authenticated inner execute: %w", err)

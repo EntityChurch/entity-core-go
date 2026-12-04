@@ -71,16 +71,22 @@ type ConnectionState struct {
 	// SessionBinding is the session's h (core post-0.8.3.25 S-1) when this
 	// connection runs over an encrypted session, and nil on a plaintext
 	// (nonce-handshake) connection. Session mode changes the connect
-	// exchange (S-2) and adds the authorship rule (S-12).
+	// exchange (S-2); with SessionSecure it decides which requests are carried
+	// (carried-request DRAFT 2 §3).
 	SessionBinding []byte
 	// SessionChannel names the channel binding SessionBinding came from
 	// ("ecs"); a session proof's channel must match it (K-1).
 	SessionChannel string
 	// SessionSuite is the binding's own negotiated suite (empty for plain).
 	SessionSuite string
+	// SessionSecure is whether SessionChannel is a secure binding (C-1 to
+	// C-4). False on plain, and on a state that never set it: then every
+	// authored request must carry expires_at (carried-request DRAFT 2 §3),
+	// which fails closed.
+	SessionSecure bool
 	// RemoteIdentityHash is the authenticated peer's system/peer content
-	// hash, set when authenticate succeeds: S-12 compares every EXECUTE's
-	// author against it.
+	// hash, set when authenticate succeeds: an EXECUTE whose author differs is
+	// a carried request (carried-request DRAFT 2 §3).
 	RemoteIdentityHash hash.Hash
 	// HeldGrant is the initiator's grant to this peer, carried in its
 	// session authenticate (S-4), verified: the capability this peer
@@ -133,6 +139,9 @@ type AdvertisedScopeFn func() []types.GrantEntry
 
 // ConnectHandler handles the system/protocol/connect path.
 type ConnectHandler struct {
+	// OnceMaxMs, when set, is the once declaration this peer's hello
+	// carries (carried-request DRAFT 2 §6 item 7): present means offered.
+	OnceMaxMs         *uint64
 	localKeypair      crypto.Keypair
 	localPeerID       crypto.PeerID
 	localIdentity     entity.Entity

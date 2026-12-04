@@ -274,5 +274,11 @@ func EnableAudienceDefaults() {
 				d.Audience = string(pid)
 			}
 		}
+		// Carried-request DRAFT 2 §3: over a binding that is not secure every
+		// authored request is carried and must sign a deadline. A row that
+		// drives its absence encodes without these defaults.
+		if d.ExpiresAt == nil && SessionMode && !session.Secure(Channel) {
+			d.ExpiresAt = protocol.RequestDeadline(capability.FreshnessNow())
+		}
 	}
 }

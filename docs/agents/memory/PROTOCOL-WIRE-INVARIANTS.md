@@ -163,3 +163,29 @@ all.** Every `RevocationContext` that a verifier builds has to carry every cache
 **The general shape:** when two parts of the spec share one structure, compare their clauses side by side.
 A clause one has and the other lacks is a finding before any symptom is.
 
+
+## Every wire response is signed at one point, and a library-built peer has no wired identity hash (2026-10-15)
+
+- **§3a (carried-request DRAFT 2): every response that crosses a wire is signed and names its `request`.** go signs in
+  `Dispatcher.DispatchEnvelope` (via `SignWireResponse`), and in three `core/peer` wrappers for the replies the reader
+  builds itself: `decodeRefusal`, `sessionClosing` and `signRefusal`. **A new reply path that writes a response
+  without going through one of them sends it unsigned.** Over `plain`, every go caller then discards it and times
+  out, with no error at the responder.
+- **It happened, five times at once (2026-10-15).** The `503 session_closing` and four reader refusals (`413`, the
+  undecodable-frame `400` at both read loops, truncated, wrong root type) all went out unsigned. That stayed hidden
+  through a clean PASS 6 over `plain`, because no row drove those frames at a `plain` caller. **Gates:**
+  - `TestDispatchEnvelopeSignsWireResponses`: the dispatcher half;
+  - `TestEveryReaderRefusalIsSigned`: the reader half. It is a source sweep: each builder may be called only inside
+    its wrapper, and it fails closed if a builder is renamed.
+- **A dispatch error is not a reply.** Until 2026-10-15, an EXECUTE whose root did not decode as one returned an
+  error from `handleExecute`. The reader logged it and sent nothing, so the caller waited out its deadline. This is
+  the decode-gated shape above (`if Decode() == nil` with no else), on the reply side. It is now a signed id-only
+  `400` (F114). **When a dispatch path returns an error for a frame a peer sent, ask what the peer receives.** The
+  gate is the oracle row `session_undecoded_root_refused_with_request_id`.
+- **`Dispatcher.LocalIdentityHash` is wired only by `cmd/entity-peer`.** A peer built from the library (every
+  `core/peer` test) leaves it zero, so anything keyed on it behaves differently in tests and in the binary. Signing
+  derives the identity from the keypair when it is zero. Do not wire it in the library to "fix" this: it also switches
+  on handler-grant verification (`execute.go`, the `LocalIdentityHash.IsZero()` guard), a separate behaviour change.
+- **A refusal of a root that decoded names it by the hash recomputed over the bytes received**, not by nothing. With
+  no `request`, the caller held it to §3a, discarded it and timed out: the DR3 tag-refusal tests caught that. Only a
+  frame with no recomputable root goes out uncorrelated (§4.11).

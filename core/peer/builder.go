@@ -54,6 +54,8 @@ type config struct {
 	session                bool
 	acceptPlain            bool
 	acceptTLS13            bool
+	requireSignedResponses bool
+	onceMaxMs              uint64
 }
 
 // handlerEntry preserves WithHandler insertion order so type registration
@@ -95,6 +97,26 @@ func WithAcceptPlain(on bool) Option {
 // byte. A dial speaks tls13 only to an address that names it.
 func WithAcceptTLS13(on bool) Option {
 	return func(c *config) { c.acceptTLS13 = on }
+}
+
+// WithOnce makes this peer offer at-most-once execution at the author's
+// request (carried-request DRAFT 2 §6), accepting once requests whose
+// expires_at is at most maxMs ahead, and declaring once_max_ms = maxMs in its
+// hello. The record is in memory: after a start, every once request is
+// refused 503 once_record_full for maxMs + S (§6 item 5). 0, the default, does
+// not offer once: a once request is refused 501 once_unsupported.
+func WithOnce(maxMs uint64) Option {
+	return func(c *config) { c.onceMaxMs = maxMs }
+}
+
+// WithRequireSignedResponses makes this peer, as a caller, discard every
+// response that is not signed by its responder and does not name its request
+// (carried-request DRAFT 2 §3a), on every binding. Off (the default until §3a
+// folds), an unsigned response is still heard over a secure binding, from a
+// peer built to the landed text, and discarded over plain. A response that
+// carries a signature or `request` is held to both either way.
+func WithRequireSignedResponses(on bool) Option {
+	return func(c *config) { c.requireSignedResponses = on }
 }
 
 // WithIdentity sets the peer's keypair.

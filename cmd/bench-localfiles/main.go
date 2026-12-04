@@ -26,7 +26,12 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:9002", "peer address")
 	label := flag.String("label", "peer", "label printed in the per-op rows")
 	prefix := flag.String("prefix", "local/files/bench/", "tree-path prefix (must match a configured root)")
+	channel := flag.String("channel", "ecs", validate.ChannelUsage)
 	flag.Parse()
+	if err := validate.UseChannel(*channel); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 
 	sizes := []int{
 		1 * 1024,

@@ -1848,10 +1848,11 @@ func (c *PeerClient) SendRawEnvelope(env entity.Envelope) (entity.Envelope, []by
 	var rawReqID string
 	if execData, derr := types.ExecuteDataFromEntity(env.Root); derr == nil {
 		rawReqID = execData.RequestID
-		// S-12: on a session, an EXECUTE authored by another key travels on
-		// that key's own session. A probe that signed as that key (signEntity
+		// On a session, an EXECUTE authored by another key travels on that
+		// key's own session. A probe that signed as that key (signEntity
 		// records it) is routed there, so it measures what it was written to
-		// measure instead of scoring 401 not_session_author.
+		// measure, not the carried-request rule (DRAFT 2 §3), which
+		// session_layer drives on its own.
 		if SessionMode && !execData.Author.IsZero() && execData.Author != c.identityEntity.ContentHash {
 			if kp, ok := authorKey(execData.Author); ok {
 				resp, err := sendAs(c, kp, env)

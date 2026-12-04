@@ -169,7 +169,7 @@ func (c *HTTPConnection) Execute(ctx context.Context, uri, operation string, par
 		return entity.Envelope{}, fmt.Errorf("connection not established")
 	}
 
-	requestID := fmt.Sprintf("req-%d", c.session.requestSeq.Add(1))
+	requestID := protocol.NewRequestID() // carried-request §4.2a (F108): never a counter
 
 	// EXTENSION-CONTINUATION §4.2 case 3 / §8.1: scoped dispatch cap
 	// override path, parity with *Connection.Execute. Nil override =
@@ -220,7 +220,7 @@ func (c *HTTPConnection) ExecuteWithIncluded(ctx context.Context, uri, operation
 		return entity.Envelope{}, fmt.Errorf("connection not established")
 	}
 
-	requestID := fmt.Sprintf("req-%d", c.session.requestSeq.Add(1))
+	requestID := protocol.NewRequestID() // carried-request §4.2a (F108): never a counter
 	effectiveCap := *c.session.Capability
 	if len(async) > 0 && async[0] != nil && async[0].CapabilityOverride != nil {
 		effectiveCap = *async[0].CapabilityOverride

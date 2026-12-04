@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -153,7 +154,7 @@ func TestTLS13ExporterAgreesWithOpenSSL(t *testing.T) {
 		probe, _ := net.Listen("tcp", "127.0.0.1:0")
 		port := probe.Addr().(*net.TCPAddr).Port
 		probe.Close()
-		var out bytes.Buffer
+		var out lockedBuffer // exec copies into it while this test reads it
 		srv := exec.Command(bin, append([]string{"s_server", "-accept", fmt.Sprint(port), "-key", key, "-cert", crt, "-naccept", "1"}, exportArgs...)...)
 		srv.Stdout, srv.Stderr = &out, &out
 		stdin, _ := srv.StdinPipe()
@@ -182,7 +183,7 @@ func TestTLS13ExporterAgreesWithOpenSSL(t *testing.T) {
 		var m [][]byte
 		for i := 0; i < 50 && m == nil; i++ {
 			time.Sleep(50 * time.Millisecond)
-			m = keyingMaterial.FindSubmatch(out.Bytes())
+			m = keyingMaterial.FindSubmatch([]byte(out.String()))
 		}
 		if m == nil {
 			t.Fatalf("openssl s_server printed no keying material:\n%s", out.String())
@@ -239,4 +240,23 @@ func TestTLS13RefusedUnlessEnabled(t *testing.T) {
 	if ce == nil || !errors.Is(se, ErrUnknownChannel) {
 		t.Fatalf("client %v, server %v", ce, se)
 	}
+}
+
+// lockedBuffer is a bytes.Buffer a child process's output is copied into
+// while the test reads it.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }

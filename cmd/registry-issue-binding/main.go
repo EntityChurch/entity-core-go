@@ -41,7 +41,12 @@ func main() {
 	name := flag.String("name", "", "name to bind (NFC-normalized, no '/' or control chars)")
 	targetPeer := flag.String("target-peer", "", "target peer-id (base58, V7 §1.5) the name resolves to")
 	ttl := flag.Duration("ttl", 0, "binding TTL (e.g. 24h); zero = no expiry")
+	channel := flag.String("channel", "ecs", validate.ChannelUsage)
 	flag.Parse()
+	if err := validate.UseChannel(*channel); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 
 	requireFlag("addr", *addr)
 	requireFlag("identity", *identity)

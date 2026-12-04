@@ -16,6 +16,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/session"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -27,22 +28,27 @@ import (
 // two proven peers hold. There is no nonce: h is unique per session.
 
 // proofChannelHolds is K-1's check on a session proof's channel: a proof that
-// names a binding is refused unless it is the one the session runs over. A
-// proof that names none is accepted while rust and py have not built K-1
-// (py CH-PY-1, carry the mismatch row before enforcing absence); the proposal
-// makes absence a failed proof too, and that half is owed at the cohort's
-// cut.
+// names a binding is refused unless it is the one the session runs over.
+// Absence follows the one trigger for §3a, K-1 and K-2 (carried-request DRAFT
+// 3 §3a, F113; channel DRAFT 4 §3, §4.4 rule 5): over a binding that is not
+// secure it is refused from the first build, since no peer runs one without
+// K-1; over a secure binding it is accepted until the fold, while rust and py
+// build K-1.
 func proofChannelHolds(pd types.SessionProofData, channel string) bool {
-	return pd.Channel == "" || pd.Channel == channel
+	if pd.Channel == "" {
+		return session.Secure(channel)
+	}
+	return pd.Channel == channel
 }
 
 // proofDeclarationsHold is K-2's check: a proof that names declarations must
 // name the declaration entity it arrived with, hashed as the proof's own hash
 // is (§4.5a, the floor) from its type and data — never the carried
-// content_hash. Absence is tolerated as for channel.
-func proofDeclarationsHold(pd types.SessionProofData, declared entity.Entity) bool {
+// content_hash. Absence is refused over a binding that is not secure and
+// accepted over a secure one until the fold, as for channel.
+func proofDeclarationsHold(pd types.SessionProofData, declared entity.Entity, channel string) bool {
 	if pd.Declarations == nil {
-		return true
+		return session.Secure(channel)
 	}
 	h, err := entity.NewEntityFormat(hash.AlgorithmSHA256, declared.Type, declared.Data)
 	return err == nil && h.ContentHash == *pd.Declarations
@@ -84,6 +90,7 @@ func (h *ConnectHandler) SessionHelloEnvelope(channel string, binding []byte) (e
 		HashFormats: h.advertisedHashFormats,
 		KeyTypes:    h.advertisedKeyTypes,
 		SkewMs:      &skew,
+		OnceMaxMs:   h.OnceMaxMs,
 	}.ToEntity()
 	if err != nil {
 		return entity.Envelope{}, err
@@ -199,10 +206,10 @@ func VerifySessionHello(env entity.Envelope, dialed crypto.PeerID, channel strin
 		return fail("the proof's role is %q or its binding is not this session's h", pd.Role)
 	}
 	if !proofChannelHolds(pd, channel) {
-		return fail("the proof names channel %q, and this session runs over %q (K-1)", pd.Channel, channel)
+		return fail("the proof names channel %q, and this session runs over %q; over a binding that is not secure it must name one (K-1)", pd.Channel, channel)
 	}
-	if !proofDeclarationsHold(pd, env.Root) {
-		return fail("the proof's declarations are not the hello it arrived with (K-2)")
+	if !proofDeclarationsHold(pd, env.Root, channel) {
+		return fail("the proof names no declarations over %q, or not the hello it arrived with (K-2)", channel)
 	}
 	if !proofSignedBy(env.Included, proof.ContentHash, peerEnt.ContentHash, kt, peerData.PublicKey) {
 		return fail("no signature by the responder's system/peer over its proof verifies")
@@ -341,11 +348,11 @@ func (h *ConnectHandler) handleSessionAuthenticate(req *handler.Request, cs *Con
 	}
 	if !proofChannelHolds(pd, cs.SessionChannel) {
 		return handler.NewErrorResponse(401, "authentication_failed",
-			fmt.Sprintf("the session-proof names channel %q, and this session runs over %q (K-1, step 1)", pd.Channel, cs.SessionChannel))
+			fmt.Sprintf("the session-proof names channel %q, and this session runs over %q; over a binding that is not secure it must name one (K-1, step 1)", pd.Channel, cs.SessionChannel))
 	}
-	if !proofDeclarationsHold(pd, req.Params) {
+	if !proofDeclarationsHold(pd, req.Params, cs.SessionChannel) {
 		return handler.NewErrorResponse(401, "authentication_failed",
-			"the session-proof's declarations are not the authenticate it arrived with (K-2, step 1)")
+			"the session-proof names no declarations over a binding that is not secure, or not the authenticate it arrived with (K-2, step 1)")
 	}
 	// Step 2 — proof of possession: the signer is the identity built from
 	// {public_key, key_type}, and the signature over the proof verifies.

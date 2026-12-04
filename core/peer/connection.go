@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -449,7 +450,7 @@ func (c *Connection) failPending(err error) {
 	c.pending.Range(func(k, v any) bool {
 		c.pending.Delete(k)
 		select {
-		case v.(chan responseResult) <- responseResult{err: err}:
+		case v.(*pendingCall).ch <- responseResult{err: err}:
 		default:
 			// Channel was already delivered to (race with reader);
 			// nothing more to do.
@@ -465,6 +466,121 @@ func (c *Connection) failPending(err error) {
 type responseResult struct {
 	env entity.Envelope
 	err error
+}
+
+// pendingCall is one request awaiting its response: where to deliver it, and
+// the content hash of the EXECUTE sent, which a response must name and sign
+// over (carried-request DRAFT 2 §3a).
+type pendingCall struct {
+	ch      chan responseResult
+	request hash.Hash
+}
+
+// registerPending records a request awaiting its response, keyed by its
+// request_id, before it is sent.
+func (c *Connection) registerPending(requestID string, env entity.Envelope) chan responseResult {
+	ch := make(chan responseResult, 1)
+	c.pending.Store(requestID, &pendingCall{ch: ch, request: env.Root.ContentHash})
+	return ch
+}
+
+// deliverResponse routes a response to the call waiting on its request_id,
+// after §3a's caller test. A response that fails it is discarded and the call
+// stays outstanding, ending at its own deadline if nothing valid arrives: a
+// forged response must not be able to end a wait it could not answer.
+func (c *Connection) deliverResponse(where string, env entity.Envelope) {
+	reqID, ok := responseRequestID(env)
+	if !ok {
+		c.debugf("[%s] %s: response without request_id (type=%s); dropped", c.conn.RemoteAddr(), where, env.Root.Type)
+		return
+	}
+	v, found := c.pending.Load(reqID)
+	if !found {
+		c.debugf("[%s] %s: orphan response request_id=%q (caller deadline likely fired)", c.conn.RemoteAddr(), where, reqID)
+		return
+	}
+	call := v.(*pendingCall)
+	var result responseResult
+	if vErr := c.validateRecv("execute_response", env); vErr != nil {
+		result = responseResult{err: vErr}
+	} else if sErr := c.verifyResponse(env, call.request); sErr != nil && !c.idOnlyRefusalMatches(env, sErr) {
+		if c.peer != nil {
+			c.peer.discardedResponses.Add(1)
+		}
+		c.debugf("[%s] %s: response to request_id=%q discarded: %v", c.conn.RemoteAddr(), where, reqID, sErr)
+		return
+	} else {
+		result = responseResult{env: env}
+	}
+	if _, still := c.pending.LoadAndDelete(reqID); !still {
+		return
+	}
+	select {
+	case call.ch <- result:
+	default:
+	}
+}
+
+// idOnlyRefusalMatches is carried-request DRAFT 3 §3a's id-only match (F114):
+// a refusal of a frame whose root did not decode carries request_id and no
+// request. On a session a caller matches it by request_id alone, only when it
+// is signed by the session's peer (VerifyResponse said so: ErrResponseIDOnly
+// is returned only after the signature verifies) and exactly one request the
+// caller has outstanding on that session carries that request_id — which the
+// pending map, keyed by request_id per connection, guarantees once the id is
+// found. It then means not admitted, so only a refusal status matches.
+// Off a session it is information only. A kept one cannot end a later wait:
+// a resend is a new request under a new request_id (§4.2a, F108).
+func (c *Connection) idOnlyRefusalMatches(env entity.Envelope, verifyErr error) bool {
+	if !errors.Is(verifyErr, protocol.ErrResponseIDOnly) || c.connState == nil || c.connState.SessionBinding == nil {
+		return false
+	}
+	rd, err := types.ExecuteResponseDataFromEntity(env.Root)
+	return err == nil && rd.Status >= 400
+}
+
+// requireSignedResponses is whether an unsigned response is discarded on this
+// connection (VerifyResponse's transitional case): on a session over a binding
+// that is not secure, where the signature is a response's only integrity, or
+// everywhere when the peer was built WithRequireSignedResponses.
+func (c *Connection) requireSignedResponses() bool {
+	if c.peer != nil && c.peer.requireSignedResponses {
+		return true
+	}
+	return c.connState != nil && c.connState.SessionBinding != nil && !c.connState.SessionSecure
+}
+
+// verifyResponse is §3a's caller test against the peer this connection
+// authenticated.
+func (c *Connection) verifyResponse(env entity.Envelope, request hash.Hash) error {
+	// An unknown identity verifies nothing: VerifyResponse then fails any
+	// response that is signed, and only an unsigned one on a binding that
+	// does not require a signature is heard.
+	id, _ := c.remoteIdentity()
+	return protocol.VerifyResponse(env, id, request, c.requireSignedResponses())
+}
+
+// remoteIdentity is the system/peer entity of the peer this connection
+// authenticated: from the store by its identity hash, else derived from an
+// identity-form peer_id.
+func (c *Connection) remoteIdentity() (entity.Entity, error) {
+	if c.connState == nil {
+		return entity.Entity{}, fmt.Errorf("no connection state")
+	}
+	if h := c.connState.RemoteIdentityHash; !h.IsZero() && c.peer != nil && c.peer.Store() != nil {
+		if e, ok := c.peer.Store().Get(h); ok && e.Type == crypto.TypePeer {
+			return e, nil
+		}
+	}
+	pid := c.connState.RemotePeerID
+	if pid == "" && c.session != nil {
+		pid = c.session.RemotePeerID
+	}
+	pub, kt, ok := crypto.DerivePeerFromPeerID(pid)
+	if !ok {
+		return entity.Entity{}, fmt.Errorf("remote identity of %q not known", pid)
+	}
+	return types.PeerData{PublicKey: pub, KeyType: crypto.KeyTypeString(kt)}.ToEntity()
 }
 
 // startReader spawns the client-side multiplexed reader goroutine.
@@ -530,15 +646,15 @@ func (c *Connection) reader() {
 				// non-shortest). 400 non_canonical_ecf; keep reading (stream
 				// synchronized). Checked before the undecodable arm — distinct code.
 				c.debugf("[%s] reader: pre-admission refusal of non-canonical frame: %v", c.conn.RemoteAddr(), err)
-				if respEnv, berr := buildDecodeRefusalResponse(bestEffortRequestID(env.Root), err); berr == nil {
+				if respEnv, berr := c.decodeRefusal(env.Root, err); berr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
 				continue
 			}
 			if errors.Is(err, ecerrors.ErrEnvelopeDecode) {
 				c.debugf("[%s] reader: pre-admission refusal of un-decodable frame: %v", c.conn.RemoteAddr(), err)
-				if respEnv, berr := buildInvalidRequestResponse(bestEffortRequestID(env.Root),
-					"frame is not a decodable ECF envelope (§4.11 pre-admission refusal)"); berr == nil {
+				if respEnv, berr := c.signRefusal(env.Root)(buildInvalidRequestResponse(bestEffortRequestID(env.Root),
+					"frame is not a decodable ECF envelope (§4.11 pre-admission refusal)")); berr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
 				continue
@@ -571,7 +687,7 @@ func (c *Connection) reader() {
 				// correlates; emit the coded frame rather than dropping silently.
 				// This dialer-side reader keeps the connection (its own choice per
 				// N4); it does not close.
-				if respEnv, berr := buildDecodeRefusalResponse(bestEffortRequestID(env.Root), vErr); berr == nil {
+				if respEnv, berr := c.decodeRefusal(env.Root, vErr); berr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
 				continue
@@ -611,42 +727,7 @@ func (c *Connection) reader() {
 			continue
 		}
 
-		reqID, ok := responseRequestID(env)
-		if !ok {
-			// Frame doesn't carry a request_id — could be an unexpected
-			// server-pushed envelope or a malformed response. Log and
-			// drop; do not tear down the connection on a single bad
-			// frame (the per-request deadline will fire for any caller
-			// expecting this response).
-			c.debugf("[%s] reader: response without request_id (type=%s); dropped", c.conn.RemoteAddr(), env.Root.Type)
-			continue
-		}
-		ch, found := c.pending.LoadAndDelete(reqID)
-		if !found {
-			// Orphan response — no caller is waiting for this
-			// request_id. Could be a late response after the caller's
-			// deadline fired. Drop quietly with a debug log.
-			c.debugf("[%s] reader: orphan response request_id=%q (caller deadline likely fired)", c.conn.RemoteAddr(), reqID)
-			continue
-		}
-		// Validate on the reader goroutine — the caller's select wakes
-		// once we deliver, so any validation cost is the same wall-clock
-		// either way. Diagnostic output on mismatch still goes to the
-		// debug log.
-		var result responseResult
-		if vErr := c.validateRecv("execute_response", env); vErr != nil {
-			result = responseResult{err: vErr}
-		} else {
-			result = responseResult{env: env}
-		}
-		select {
-		case ch.(chan responseResult) <- result:
-		default:
-			// Buffered chan with cap=1; this branch only fires if the
-			// caller already received a result via another path (e.g.,
-			// connection-closed shutdown raced ahead of the response).
-			// Drop quietly.
-		}
+		c.deliverResponse("reader", env)
 	}
 }
 
@@ -736,7 +817,7 @@ func (c *Connection) serve(ctx context.Context) {
 				// the prefix was read), so no request_id to correlate. Best-effort
 				// 413 coded frame, then close — the stream is misaligned (the body
 				// was never consumed) so keeping it would desync the next frame.
-				if respEnv, perr := buildPayloadTooLargeResponse(); perr == nil {
+				if respEnv, perr := c.signRefusal(entity.Entity{})(buildPayloadTooLargeResponse()); perr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
 				return
@@ -746,8 +827,8 @@ func (c *Connection) serve(ctx context.Context) {
 				// not decode into an Envelope. 400 invalid_request, and KEEP the
 				// connection — §4.9(c) forbids destroying admitted in-flight
 				// requests on a multiplexed connection over one bad frame.
-				if respEnv, berr := buildInvalidRequestResponse(bestEffortRequestID(env.Root),
-					"frame is not a decodable ECF envelope (§4.11 pre-admission refusal)"); berr == nil {
+				if respEnv, berr := c.signRefusal(env.Root)(buildInvalidRequestResponse(bestEffortRequestID(env.Root),
+					"frame is not a decodable ECF envelope (§4.11 pre-admission refusal)")); berr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
 				continue
@@ -755,8 +836,8 @@ func (c *Connection) serve(ctx context.Context) {
 				// A truncated frame (io.ErrUnexpectedEOF): the framing population
 				// of §4.11 too, but the stream is now misaligned, so the close is
 				// forced (SA-PY-62). Best-effort 400 invalid_request, then close.
-				if respEnv, berr := buildInvalidRequestResponse("",
-					"truncated frame (§4.11 pre-admission refusal)"); berr == nil {
+				if respEnv, berr := c.signRefusal(entity.Entity{})(buildInvalidRequestResponse("",
+					"truncated frame (§4.11 pre-admission refusal)")); berr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
 				return
@@ -769,7 +850,7 @@ func (c *Connection) serve(ctx context.Context) {
 				// synchronized on the next boundary; §4.9(c) forbids destroying
 				// admitted in-flight work over one bad frame). request_id is
 				// best-effort — a wrapper-level fault may leave the root unreadable.
-				if respEnv, berr := buildDecodeRefusalResponse(bestEffortRequestID(env.Root), err); berr == nil {
+				if respEnv, berr := c.decodeRefusal(env.Root, err); berr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
 				continue
@@ -790,7 +871,7 @@ func (c *Connection) serve(ctx context.Context) {
 			// included entry is bad, the root is a valid EXECUTE), else a
 			// best-effort empty-id frame. A bare close (the pre-N4 behaviour) is
 			// non-conformant.
-			if respEnv, berr := buildDecodeRefusalResponse(bestEffortRequestID(env.Root), err); berr == nil {
+			if respEnv, berr := c.decodeRefusal(env.Root, err); berr == nil {
 				_ = c.SendEnvelope(respEnv)
 			}
 			// 0.8.2.29 item B (ROUTING-2026-09-16-j): EVERY validateRecv failure at
@@ -901,8 +982,8 @@ func (c *Connection) serve(ctx context.Context) {
 		// whole so the stream is synchronized; keep the connection (§4.9(c)).
 		if env.Root.Type != types.TypeExecute {
 			c.debugf("[%s] pre-admission refusal: unexpected root type %q", c.conn.RemoteAddr(), env.Root.Type)
-			if respEnv, berr := buildInvalidRequestResponse(bestEffortRequestID(env.Root),
-				"root entity is neither EXECUTE nor EXECUTE_RESPONSE (§3.3 pre-admission refusal)"); berr == nil {
+			if respEnv, berr := c.signRefusal(env.Root)(buildInvalidRequestResponse(bestEffortRequestID(env.Root),
+				"root entity is neither EXECUTE nor EXECUTE_RESPONSE (§3.3 pre-admission refusal)")); berr == nil {
 				_ = c.SendEnvelope(respEnv)
 			}
 			continue
@@ -933,7 +1014,7 @@ func (c *Connection) serve(ctx context.Context) {
 				continue
 			}
 			if ed, err := types.ExecuteDataFromEntity(env.Root); err == nil {
-				if resp, err := buildSessionClosingResponse(ed.RequestID); err == nil {
+				if resp, err := c.sessionClosing(ed.RequestID, env.Root.ContentHash); err == nil {
 					_ = c.SendEnvelope(resp)
 				}
 			}
@@ -1058,26 +1139,7 @@ func (c *Connection) initServerSessionLocked() {
 // §6.11 reentry path: this connection sent an outbound EXECUTE and is
 // now receiving its response on the same wire). Orphans drop quietly.
 func (c *Connection) routeServerResponse(env entity.Envelope) {
-	reqID, ok := responseRequestID(env)
-	if !ok {
-		c.debugf("[%s] serve: response without request_id (type=%s); dropped", c.conn.RemoteAddr(), env.Root.Type)
-		return
-	}
-	ch, found := c.pending.LoadAndDelete(reqID)
-	if !found {
-		c.debugf("[%s] serve: orphan response request_id=%q (caller deadline likely fired)", c.conn.RemoteAddr(), reqID)
-		return
-	}
-	var result responseResult
-	if vErr := c.validateRecv("execute_response", env); vErr != nil {
-		result = responseResult{err: vErr}
-	} else {
-		result = responseResult{env: env}
-	}
-	select {
-	case ch.(chan responseResult) <- result:
-	default:
-	}
+	c.deliverResponse("serve", env)
 }
 
 // PerformConnect initiates the connection handshake as a client.
@@ -1510,18 +1572,16 @@ func extractCapabilityFromResponse(env entity.Envelope) (entity.Entity, error) {
 
 // Session holds per-connection state after the connect handshake.
 //
-// requestSeq is incremented atomically per outgoing Execute. The
-// surrounding mutex on Connection serializes the send+recv pair
-// (so responses can't interleave), but the increment itself must
-// be atomic because concurrent Execute callers race on it before
-// reaching the mutex. Surfaced by the workbench's bidirectional
-// sync test under `-race` — see the workbench persistence-feedback
-// review, Finding 9 (workbench-side).
+// It keeps no request counter. A request_id is 16 random bytes per request
+// (protocol.NewRequestID), because a counter restarts with the connection:
+// the ordinary resend after a lost connection then mints the same id, and
+// an EXECUTE without expires_at (every one on a secure binding) is
+// byte-identical to the first, so a kept answer to the first verifies
+// against the resend (carried-request DRAFT 4 §4.2a, F108).
 type Session struct {
 	RemotePeerID crypto.PeerID
 	Envelope     entity.Envelope
 	Capability   *entity.Entity
-	requestSeq   atomic.Int64
 }
 
 // selectOutboundCapability picks the capability that authorizes an EXECUTE we
@@ -1599,6 +1659,17 @@ func (c *Connection) selectOutboundCapability() (entity.Entity, map[hash.Hash]en
 	return *c.session.Capability, nil, false
 }
 
+// requestExpiry is the expires_at a request authored on this connection signs
+// (carried-request DRAFT 2 §3): a deadline when the session's binding is not
+// secure, so the request protects itself; nil on a secure binding, where the
+// channel protects it and the receiver needs no clock.
+func (c *Connection) requestExpiry() *uint64 {
+	if c.connState == nil || c.connState.SessionBinding == nil || c.connState.SessionSecure {
+		return nil
+	}
+	return protocol.RequestDeadline(capability.FreshnessNow())
+}
+
 // Execute sends an authenticated EXECUTE to the remote peer and returns the
 // response envelope. The connection must be established first.
 func (c *Connection) Execute(ctx context.Context, uri, operation string, params entity.Entity, resource *types.ResourceTarget, async ...*protocol.AsyncDelivery) (entity.Envelope, error) {
@@ -1606,7 +1677,7 @@ func (c *Connection) Execute(ctx context.Context, uri, operation string, params 
 		return entity.Envelope{}, fmt.Errorf("connection not established")
 	}
 
-	requestID := fmt.Sprintf("req-%d", c.session.requestSeq.Add(1))
+	requestID := protocol.NewRequestID() // carried-request §4.2a (F108): never a counter
 
 	// EXTENSION-CONTINUATION §4.2 case 3 / §8.1 + V7 §6.8 (no silent
 	// escalation): the cross-peer EXECUTE is authorized by the
@@ -1642,7 +1713,7 @@ func (c *Connection) Execute(ctx context.Context, uri, operation string, params 
 		operation,
 		params,
 		resource,
-		async...,
+		protocol.WithExpiry(async, c.requestExpiry())...,
 	)
 	if err != nil {
 		return entity.Envelope{}, fmt.Errorf("create execute: %w", err)
@@ -1677,8 +1748,7 @@ func (c *Connection) Execute(ctx context.Context, uri, operation string, params 
 	if c.IsClosed() {
 		return entity.Envelope{}, fmt.Errorf("execute: %w", ErrConnClosed)
 	}
-	respCh := make(chan responseResult, 1)
-	c.pending.Store(requestID, respCh)
+	respCh := c.registerPending(requestID, env)
 	cleanup := func() {
 		// Only deletes if still present — if the reader already
 		// LoadAndDelete'd, this is a no-op.
@@ -1763,8 +1833,7 @@ func (c *Connection) sendConnectPing(ctx context.Context, uri string, sequence u
 	if c.IsClosed() {
 		return fmt.Errorf("keepalive ping: %w", ErrConnClosed)
 	}
-	respCh := make(chan responseResult, 1)
-	c.pending.Store(requestID, respCh)
+	respCh := c.registerPending(requestID, env)
 	cleanup := func() { c.pending.Delete(requestID) }
 
 	if err := c.SendEnvelope(env); err != nil {
@@ -1812,7 +1881,7 @@ func (c *Connection) ExecuteWithIncluded(
 		return entity.Envelope{}, fmt.Errorf("connection not established")
 	}
 
-	requestID := fmt.Sprintf("req-%d", c.session.requestSeq.Add(1))
+	requestID := protocol.NewRequestID() // carried-request §4.2a (F108): never a counter
 
 	effectiveCap, capSupporting, byReference := c.selectOutboundCapability()
 	if len(async) > 0 && async[0] != nil && async[0].CapabilityOverride != nil {
@@ -1829,7 +1898,7 @@ func (c *Connection) ExecuteWithIncluded(
 		operation,
 		params,
 		resource,
-		async...,
+		protocol.WithExpiry(async, c.requestExpiry())...,
 	)
 	if err != nil {
 		return entity.Envelope{}, fmt.Errorf("create execute: %w", err)
@@ -1857,8 +1926,7 @@ func (c *Connection) ExecuteWithIncluded(
 	if c.IsClosed() {
 		return entity.Envelope{}, fmt.Errorf("execute: %w", ErrConnClosed)
 	}
-	respCh := make(chan responseResult, 1)
-	c.pending.Store(requestID, respCh)
+	respCh := c.registerPending(requestID, env)
 	cleanup := func() {
 		c.pending.Delete(requestID)
 	}
@@ -1916,6 +1984,41 @@ func (c *Connection) ExecuteWithIncluded(
 // frame or a root we could not read); the frame is emitted either way. Whether
 // the peer closes afterwards remains its own choice (serve()'s deferred Close
 // does).
+// decodeRefusal is buildDecodeRefusalResponse for a refused root, signed by
+// this peer (carried-request DRAFT 2 §3a) and named as signRefusal names it.
+func (c *Connection) decodeRefusal(root entity.Entity, cause error) (entity.Envelope, error) {
+	return c.signRefusal(root)(buildDecodeRefusalResponse(bestEffortRequestID(root), cause))
+}
+
+// signRefusal signs a pre-admission refusal of root (zero: nothing past the
+// length prefix was read). Carried-request DRAFT 4 §3a (F117): a root whose
+// hash this peer can compute is named by that hash, recomputed over the bytes
+// received, whatever it is refused for — when they arrived intact it is the
+// hash the author signed, and the caller's wait ends on it. A root with no
+// computable hash names no request; it is signed all the same, and a caller
+// matches it by request_id alone on a session, as a refusal only (F114).
+func (c *Connection) signRefusal(root entity.Entity) func(entity.Envelope, error) (entity.Envelope, error) {
+	return func(resp entity.Envelope, err error) (entity.Envelope, error) {
+		if err != nil || c.peer == nil || c.peer.dispatcher == nil {
+			return resp, err
+		}
+		return c.peer.dispatcher.SignWireResponse(resp, protocol.RefusedRootHash(root))
+	}
+}
+
+// sessionClosing is buildSessionClosingResponse signed by this peer and
+// naming the request it answers (carried-request DRAFT 3 §3a): a response
+// like any other. Unsigned, a caller over a binding that is not secure
+// discards it and waits out its deadline, and a §9 F108 row has nothing to
+// keep.
+func (c *Connection) sessionClosing(requestID string, request hash.Hash) (entity.Envelope, error) {
+	resp, err := buildSessionClosingResponse(requestID)
+	if err != nil || c.peer == nil || c.peer.dispatcher == nil {
+		return resp, err
+	}
+	return c.peer.dispatcher.SignWireResponse(resp, request)
+}
+
 func buildDecodeRefusalResponse(requestID string, cause error) (entity.Envelope, error) {
 	code := "hash_mismatch"
 	msg := "envelope failed receive-boundary hash/key-binding validation (§1.8)"
@@ -2090,7 +2193,6 @@ func isSessionAuthenticate(env entity.Envelope) bool {
 	ed, err := types.ExecuteDataFromEntity(env.Root)
 	return err == nil && ed.Operation == "authenticate" && entity.ExtractHandlerPath(ed.URI) == "system/protocol/connect"
 }
-
 
 // channelParameters is system/connection.parameters' record of the binding
 // (channel DRAFT 3 §4.3): channel is required on every record, ecs included,

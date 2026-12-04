@@ -9,6 +9,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -578,6 +579,9 @@ func addAcmeMultiControllerDeployment(r *CheckRunner, ctx context.Context, a *Pe
 			env, err := protocol.CreateAuthenticatedExecute(
 				c.kp, c.identity, ctrCapEnt,
 				requestID, uri, "assign", assignParams, resource,
+				// The controller's request travels on the validator's session,
+				// not its own: carried, so it signs a deadline (DRAFT 2 §3).
+				&protocol.AsyncDelivery{ExpiresAt: protocol.RequestDeadline(capability.FreshnessNow())},
 			)
 			if err != nil {
 				return FailCheck(fmt.Sprintf("%s create execute: %v", c.label, err))
@@ -1628,6 +1632,8 @@ func addAcmeDelegateUnderControllerCap(r *CheckRunner, ctx context.Context, a *P
 		env, err := protocol.CreateAuthenticatedExecute(
 			runtimeKp, runtimeIdentity, roleDerivedCap,
 			requestID, uri, "delegate", delegateParams, resource,
+			// Carried on the validator's session (DRAFT 2 §3).
+			&protocol.AsyncDelivery{ExpiresAt: protocol.RequestDeadline(capability.FreshnessNow())},
 		)
 		if err != nil {
 			return FailCheck("create authenticated EXECUTE: " + err.Error())

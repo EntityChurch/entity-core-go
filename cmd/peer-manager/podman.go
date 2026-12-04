@@ -355,7 +355,7 @@ func runContainerPeer(spec containerSpec) *PeerEntry {
 		os.Exit(1)
 	}
 
-	peerID := discoverPeerID(spec.addr)
+	peerID := discoverPeerID(spec.addr, 20*time.Second)
 
 	return &PeerEntry{
 		PID:       cmd.Process.Pid,

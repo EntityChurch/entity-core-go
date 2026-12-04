@@ -9,11 +9,18 @@ import (
 	"flag"
 	"fmt"
 	"os"
+
+	"go.entitychurch.org/entity-core-go/cmd/internal/validate"
 )
 
 func main() {
 	identity := flag.String("identity", "", "identity name from ~/.entity/identities/ (default: ephemeral)")
+	channel := flag.String("channel", "ecs", validate.ChannelUsage)
 	flag.Parse()
+	if err := validate.UseChannel(*channel); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 
 	sh := NewShell(*identity)
 

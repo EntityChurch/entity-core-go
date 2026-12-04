@@ -34,6 +34,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/conformance"
 
@@ -130,7 +131,15 @@ func (c *PeerClient) handleReentryEcho(env entity.Envelope) bool {
 		}
 		return true
 	}
-	respEnv := entity.Envelope{Root: respEnt}
+	// §3a (carried-request DRAFT 2): the validator answers as a peer, so it
+	// signs as one. Over plain a target discards an unsigned response.
+	respEnv, err := c.signResponse(respEnt, env)
+	if err != nil {
+		if c.verbose {
+			fmt.Fprintf(progressOut, "  [reentry-echo] sign response: %v\n", err)
+		}
+		return true
+	}
 
 	// Best-effort write. The bg reader runs without a request context;
 	// use a short deadline so a stuck socket doesn't park this goroutine
@@ -202,9 +211,13 @@ func (c *PeerClient) handleKeepalivePing(env entity.Envelope) bool {
 		}
 		return true
 	}
+	pong, err := c.signResponse(respEnt, env)
+	if err != nil {
+		return true
+	}
 	wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := c.writeEnvelope(wctx, entity.Envelope{Root: respEnt}); err != nil {
+	if err := c.writeEnvelope(wctx, pong); err != nil {
 		if c.verbose {
 			fmt.Fprintf(progressOut, "  [keepalive-pong] write response: %v\n", err)
 		}
@@ -931,3 +944,10 @@ func bytesEqRawMessages(a, b cbor.RawMessage) bool {
 // suppress unused-import compiler errors when this file is built before
 // all consumers land.
 var _ = hash.Hash{}
+
+// signResponse is a response the validator sends as a responder, signed by
+// its own key and naming the request it answers (carried-request DRAFT 2
+// §3a), as any peer's is.
+func (c *PeerClient) signResponse(resp entity.Entity, request entity.Envelope) (entity.Envelope, error) {
+	return protocol.SignResponse(c.keypair, c.identityEntity.ContentHash, entity.Envelope{Root: resp}, request.Root.ContentHash)
+}

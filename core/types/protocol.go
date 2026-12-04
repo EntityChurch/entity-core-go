@@ -107,6 +107,15 @@ type ExecuteData struct {
 	// it is for. Required on every EXECUTE that carries author where S-5 is
 	// enforced (a session).
 	Audience string `cbor:"audience,omitempty"`
+	// ExpiresAt is the author's deadline, ms since the epoch, signed with the
+	// request (carried-request proposal DRAFT 2 §3). Optional on a request
+	// sent on its author's own session over a secure binding; required on
+	// every other authored request — one whose author is not the session's
+	// peer, and any on a binding that is not secure.
+	ExpiresAt *uint64 `cbor:"expires_at,omitempty"`
+	// Once asks for at-most-once execution at the audience before
+	// expires_at (carried-request DRAFT 2 §6): executed once, or refused.
+	Once *bool `cbor:"once,omitempty"`
 }
 
 // ExecuteDefaults, when set, fills fields of an EXECUTE before it is encoded
@@ -145,6 +154,11 @@ type ExecuteResponseData struct {
 	// (EXTENSION-DURABILITY §5 — exploratory extension). Additive:
 	// durability-unaware consumers are unaffected.
 	Durability *DurabilityResultData `cbor:"durability,omitempty"`
+	// Request is the content hash of the EXECUTE this answers
+	// (carried-request DRAFT 2 §3a), signed with the response. Absent on
+	// §4.11's uncorrelated refusal and on a response from a peer built to
+	// the landed §3.3, which has no such field.
+	Request hash.Hash `cbor:"request,omitzero"`
 }
 
 // ToEntity creates a system/protocol/execute/response entity.

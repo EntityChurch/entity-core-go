@@ -25,7 +25,7 @@ import (
 // another connection — was accepted. These tests pin the rejections.
 
 // newF12Dispatcher builds a connect-only dispatcher for handshake tests.
-func newF12Dispatcher(t *testing.T, localKP crypto.Keypair) *Dispatcher {
+func newF12Dispatcher(t testing.TB, localKP crypto.Keypair) *Dispatcher {
 	t.Helper()
 	ch, err := NewConnectHandler(localKP, nil)
 	if err != nil {

@@ -166,7 +166,7 @@ sweep does not "fix" it. The pointer-vs-receipt distinction and the worked case:
 
 These broke Python/Rust interop before. Treat them as load-bearing — a regression here is a silent hash mismatch, not a test you'll notice:
 
-- **Hash wire format = a 33-byte CBOR byte string** (`algorithm || digest`), **NOT a CBOR map.** The `Hash` type carries custom CBOR marshal/unmarshal. In-memory it's `Algorithm byte` + `Digest [32]byte` (comparable → usable as a map key); the algorithm byte stays with the hash everywhere, validated once on receipt.
+- **Hash wire format = a 33-byte CBOR byte string** (`algorithm || digest`), **NOT a CBOR map.** The `Hash` type carries custom CBOR marshal/unmarshal. In-memory it's `Algorithm byte` + `Digest [64]byte` (comparable → usable as a map key); the algorithm byte stays with the hash everywhere, validated once on receipt.
 - **Entity `data` stays `cbor.RawMessage`.** Never decode it into a Go map and re-encode — the roundtrip loses byte fidelity → hash mismatch. Byte fidelity is the whole point.
 - **ECF must use `CoreDetEncOptions()`.** Any non-deterministic CBOR output breaks hashes.
 - **Hash input is `{type, data}` ONLY** — never URI, never content_hash.
@@ -210,7 +210,7 @@ one:
 
 **The shape, so it is recognizable:** a stale build-state claim is always *plausible* — it was
 true when written and reads fine forever after. Review does not catch it; only opening the tree
-does. It has been caught five times, every time by a peer, never by us re-reading our own text — the fifth (2026-10-09) was about go's **own** predicate, described from a check-set fixture instead of the function that decides it.
+does. Caught six times, always by a peer, never by us re-reading our own text. The last two were about go's **own** code: a predicate read off a fixture (10-09); "go mints a random request_id" — it used a counter (10-15).
 
 The accumulated instances of this class — build-state staleness, the sibling-negative miss,
 "filed not yours", the contradiction and over-broad-spec-text rules, the routing-and-census

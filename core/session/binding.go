@@ -42,3 +42,16 @@ type Channel struct {
 	Send  Protector
 	Recv  Unprotector
 }
+
+// Secure reports whether the binding named name is a secure binding: one that
+// provides C-1 to C-4 (channel DRAFT 3 §3). ecs and tls13 are; plain is not.
+// A name this package does not register is not secure — the carried-request
+// rule then asks every request on it to protect itself, which fails closed.
+func Secure(name string) bool {
+	switch name {
+	case ChannelECS, ChannelTLS13:
+		return true
+	default:
+		return false
+	}
+}

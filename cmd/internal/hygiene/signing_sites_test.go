@@ -37,6 +37,7 @@ var signingSites = map[string]struct {
 	"core/protocol/deliver_token.go":      {1, "a deliver token it mints"},
 	"core/protocol/session_connect.go":    {1, "its own session-proof over its own session's h (S-2; signed only for a live session whose binding is its own)"},
 	"core/protocol/helpers.go":            {1, "an EXECUTE it authors"},
+	"core/protocol/signed_response.go":    {1, "a response it re-encodes itself with request set, then signs (carried-request DRAFT 2 §3a); never a hash it was handed"},
 	"core/protocol/reentry_grant.go":      {1, "a re-entry grant it mints"},
 	"ext/capability/handler.go":           {1, "a capability it mints (request/delegate) from its policy"},
 	"ext/handlers/handler.go":             {1, "a handler grant it mints at register"},

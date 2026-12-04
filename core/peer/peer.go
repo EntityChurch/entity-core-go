@@ -92,6 +92,12 @@ type Peer struct {
 	acceptPlain bool
 	// acceptTLS13 is WithAcceptTLS13: a listener answers a tls13 ClientHello.
 	acceptTLS13 bool
+	// requireSignedResponses is WithRequireSignedResponses.
+	requireSignedResponses bool
+	// discardedResponses counts responses discarded by §3a's caller test
+	// (carried-request DRAFT 2): the one sign that someone on the path, or a
+	// carrier, is forging or replaying answers.
+	discardedResponses atomic.Uint64
 	// unestablished counts session handshakes in progress — §4.10(e).
 	unestablished atomic.Int64
 	// handshakes is §4.10(h)'s rate bound.
@@ -408,6 +414,13 @@ func New(opts ...Option) (*Peer, error) {
 	p.session = cfg.session
 	p.acceptPlain = cfg.acceptPlain
 	p.acceptTLS13 = cfg.acceptTLS13
+	p.requireSignedResponses = cfg.requireSignedResponses
+	if cfg.onceMaxMs > 0 {
+		dispatcher.Once = protocol.NewOnceRecord(cfg.onceMaxMs, protocol.DefaultOncePerAuthor, protocol.DefaultOnceTotal,
+			capability.FreshnessNow(), capability.Skew())
+		m := cfg.onceMaxMs
+		ch.OnceMaxMs = &m
+	}
 
 	// S-6: connect:renew counts against §4.10(h)'s handshake rate — the same
 	// counter the transport accept path admits a handshake through.
@@ -1339,3 +1352,10 @@ func seedFromRegistries(typeReg *types.TypeRegistry, reg *handler.Registry, cs s
 
 	return nil
 }
+
+// DiscardedResponses is how many responses this peer, as a caller, has
+// discarded because they failed §3a's test (not signed by the peer asked, or
+// not naming the request sent). Zero on a healthy path; anything else is the
+// sign of a forged or replayed answer, or of a counterpart that does not sign
+// over a binding that requires it.
+func (p *Peer) DiscardedResponses() uint64 { return p.discardedResponses.Load() }

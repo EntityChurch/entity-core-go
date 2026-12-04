@@ -73,6 +73,7 @@ func main() {
 	name := flag.String("name", "", "peer name from ~/.entity/peers/{name}/ (persistent identity + grants)")
 	addr := flag.String("addr", "", "TCP listen address (overrides config.toml)")
 	debug := flag.Bool("debug", false, "enable debug protocol logging")
+	onceMaxMs := flag.Uint64("once-max-ms", 0, "offer at-most-once execution at the author's request (carried-request DRAFT 2 §6): accept a once request whose expires_at is at most this many ms ahead, and declare once_max_ms in the hello. The record is in memory, so after a start every once request is refused 503 once_record_full for this long plus S (§6 item 5). 0 (the default) does not offer once: a once request is refused 501 once_unsupported.")
 	acceptTLS13 := flag.Bool("accept-tls13", true, "answer a tls13 ClientHello on this peer's listeners (channel DRAFT 3 §4.2: TLS 1.3, X25519MLKEM768 only, ALPN entity-core/1, binding value = the RFC 9266 exporter). A secure binding, served beside ecs by default; false closes a ClientHello with no byte. A dial speaks tls13 only to an address that names it (tls13://host:port).")
 	acceptPlain := flag.Bool("accept-plain", false, "answer a plain open on this peer's listeners (channel DRAFT 3 §4.4): the session with NO confidentiality — paths, operations and identities cross in the clear; identity, declarations, authority and requests stay signed. Off, a plain open is closed with no byte. ecs, the floor, is always served. A dial speaks plain only to an address that names it (plain://host:port).")
 	openAccess := flag.Bool("open-access", false, "[DEPRECATED in v7.74; removed in v7.75] grant full access to connecting peers (degenerate seed policy default → *). Migrate to --seed-policy / WithSeedPolicy.")
@@ -223,7 +224,7 @@ func main() {
 	// 2026-10-13). Its binding is ecs unless the dial's address names
 	// another; a listener serves ecs and tls13, and plain only when its
 	// operator enabled it (§4.4).
-	opts = append(opts, peer.WithSession(true), peer.WithAcceptPlain(*acceptPlain), peer.WithAcceptTLS13(*acceptTLS13))
+	opts = append(opts, peer.WithSession(true), peer.WithAcceptPlain(*acceptPlain), peer.WithAcceptTLS13(*acceptTLS13), peer.WithOnce(*onceMaxMs))
 	if *acceptPlain {
 		log.Printf("WARNING: --accept-plain: this peer also answers plain, the session with no confidentiality (channel DRAFT 3 §4.4)")
 	}
@@ -944,12 +945,26 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Graceful shutdown on SIGINT/SIGTERM.
-	sigCh := make(chan os.Signal, 1)
+	// Graceful shutdown on SIGINT/SIGTERM: drain every session first (§4.0),
+	// so a request outstanding at a caller ends as not admitted (503
+	// session_closing, then CLOSE) rather than outcome unknown, bounded by
+	// the drain deadline. A second signal closes at once.
+	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		sig := <-sigCh
-		log.Printf("Received %v, shutting down...", sig)
+		log.Printf("Received %v, draining sessions, then shutting down...", sig)
+		drainCtx, stopDrain := context.WithCancel(context.Background())
+		go func() {
+			select {
+			case sig := <-sigCh:
+				log.Printf("Received %v again, shutting down without waiting for the drain", sig)
+				stopDrain()
+			case <-drainCtx.Done():
+			}
+		}()
+		p.Drain(drainCtx)
+		stopDrain()
 		cancel()
 		p.Close()
 	}()

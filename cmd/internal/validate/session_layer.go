@@ -292,12 +292,18 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	}
 	addr := client.Addr()
 	r := NewCheckRunner(catSessionLayer)
-	r.Declare("session_malformed_flight_closed_no_byte", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-1): a byte stream that is not a flight 1 (here an HTTP request line, and a plaintext §1.6 frame) is closed with no byte")
-	r.Declare("session_wrong_length_m1_closed_no_byte", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-1, K-13): under the supported offer[0], an M1 of the wrong length is closed with no byte")
-	r.Declare("session_ek_modulus_check_closed_no_byte", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-13): an e1 whose ek fails the FIPS 203 §7.2 modulus check (ByteEncode12(ByteDecode12(ek[0:1152])) ≠ ek[0:1152]) is closed with no byte")
-	r.Declare("session_retry_under_first_supported_suite", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-12): offered [unknown, suite], the responder answers retry 0x01 and the handshake completes under P′")
-	r.Declare("session_no_common_suite_ff", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-12): offered only suites it does not run, the responder answers 0xFF")
-	r.Declare("session_suite_name_space_closed_no_byte", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 rev 5: a suite name with a byte outside 0x21–0x7E (a space) is a malformed offer, closed with no byte")
+	// The six S-1 handshake rows speak ecs's flight 1, so they measure a
+	// peer only at an address that names ecs (channel DRAFT 4 §4.3, F116: an
+	// address serves the binding it names, and a dialer speaks only that one
+	// there). Run against a plain or tls13 address they measure the harness.
+	if Channel == session.ChannelECS {
+		r.Declare("session_malformed_flight_closed_no_byte", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-1): a byte stream that is not a flight 1 (here an HTTP request line, and a plaintext §1.6 frame) is closed with no byte")
+		r.Declare("session_wrong_length_m1_closed_no_byte", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-1, K-13): under the supported offer[0], an M1 of the wrong length is closed with no byte")
+		r.Declare("session_ek_modulus_check_closed_no_byte", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-13): an e1 whose ek fails the FIPS 203 §7.2 modulus check (ByteEncode12(ByteDecode12(ek[0:1152])) ≠ ek[0:1152]) is closed with no byte")
+		r.Declare("session_retry_under_first_supported_suite", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-12): offered [unknown, suite], the responder answers retry 0x01 and the handshake completes under P′")
+		r.Declare("session_no_common_suite_ff", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 (K-12): offered only suites it does not run, the responder answers 0xFF")
+		r.Declare("session_suite_name_space_closed_no_byte", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1 rev 5: a suite name with a byte outside 0x21–0x7E (a space) is a malformed offer, closed with no byte")
+	}
 	switch Channel {
 	case session.ChannelECS:
 		r.Declare("session_hello_is_first_frame_and_encrypted", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-1/S-2 (K-11): the responder's first frame is its hello under the session's keys — the raw bytes after M2 carry no ECF of it — and its proof verifies over h")
@@ -330,15 +336,18 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("session_authenticate_undecodable_peer_id_400", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 / §4.7 step 4: an authenticate.peer_id that does not decode → 400 invalid_request")
 	r.Declare("session_refused_authenticate_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 (rev 4): a refused authenticate is answered, then the session closes; an EXECUTE pipelined behind it is never answered")
 	r.Declare("session_second_authenticate_409", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2: a second authenticate on an established session → 409 connection_already_established")
-	r.Declare("session_not_session_author_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-12 (K-22): an EXECUTE whose author is another peer → 401 not_session_author")
+	declareSessionCarried(r)
 	r.Declare("session_unauthored_non_connect_401", "V7 §4.6/§4.7/§6.5 as amended by core post-0.8.3.25 B C-14 (ruled 2026-10-13): an EXECUTE with no author whose target is not system/protocol/connect → 401 authentication_failed — §5.2's signature step is what an absent author fails (was not_session_author under S-12 rev 4)")
 	r.Declare("session_renew_returns_current_grant", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-6 (K-8): connect:renew on an established session returns the current grant, needing neither author nor capability, and carries its token")
+	if Channel == session.ChannelPlain {
+		r.Declare("plain_http_request_line_closed_no_byte", "core channel proposal §4.4 (DRAFT 4) / carried-request §9: a plain responder closes an HTTP request line at the first byte that is not \"ECP\", with no byte sent")
+	}
 
 	if ExpectPlainRefused {
 		r.Declare("plain_refused_unless_enabled", "core channel proposal §4.4 rule 3 (DRAFT 3): \"ECP\" at a responder whose operator did not enable plain is closed with no byte (run -plain-refused only against a peer started without plain)")
 	}
 	r.Declare("session_close_answers_admitted_then_closes", "V7 §4.0 as amended by core post-0.8.3.25 — S-1 Close (K-25): a request admitted before the other end's CLOSE is answered, and the peer then sends its own CLOSE")
-	r.Declare("session_response_carries_its_request_id", "V7 §4.2a / §6.11 (0.8.3.26): an EXECUTE_RESPONSE answers a request sent on that session and is correlated by its request_id (the proposal's S-5 `request` hash did not land; §3.3's response type has no such field)")
+	r.Declare("session_response_carries_its_request_id", "V7 §4.2a / §6.11 (0.8.3.26): an EXECUTE_RESPONSE answers a request sent on that session and is correlated by its request_id. Carried-request DRAFT 2 §3a returns `request` beside it; session_response_signed_names_its_request drives that")
 
 	if ExpectPlainRefused {
 		r.Run("plain_refused_unless_enabled", func() CheckOutcome {
@@ -348,93 +357,103 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 			return PassCheck("a plain open was closed with no byte by a responder that did not enable plain")
 		})
 	}
-	r.Run("session_malformed_flight_closed_no_byte", func() CheckOutcome {
-		for _, probe := range [][]byte{[]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"), {0, 0, 0, 5, 0xa1, 0x61, 0x61, 0x61, 0x61}} {
-			if ok, why := closedNoByte(addr, probe); !ok {
-				return FailCheck(fmt.Sprintf("%q: %s", probe, why))
+	if Channel == session.ChannelECS {
+		r.Run("session_malformed_flight_closed_no_byte", func() CheckOutcome {
+			for _, probe := range [][]byte{[]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"), {0, 0, 0, 5, 0xa1, 0x61, 0x61, 0x61, 0x61}} {
+				if ok, why := closedNoByte(addr, probe); !ok {
+					return FailCheck(fmt.Sprintf("%q: %s", probe, why))
+				}
 			}
-		}
-		return PassCheck("an HTTP request line and a plaintext frame were each closed with no byte")
-	})
-	r.Run("session_wrong_length_m1_closed_no_byte", func() CheckOutcome {
-		offer, _ := session.EncodeOffer([]string{session.SuiteName})
-		if ok, why := closedNoByte(addr, append(offer, session.EncodeMessage(make([]byte, session.M1Len-1))...)); !ok {
-			return FailCheck(why)
-		}
-		return PassCheck("an M1 of 1,215 bytes under the supported suite was closed with no byte")
-	})
-	r.Run("session_ek_modulus_check_closed_no_byte", func() CheckOutcome {
-		offer, _ := session.EncodeOffer([]string{session.SuiteName})
-		init, _ := session.NewInitiator(offer, 0)
-		m1, err := init.WriteM1()
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		bad := append([]byte(nil), m1...)
-		for i := 32; i < 32+1152; i++ { // every 12-bit coefficient becomes 4095 ≥ q
-			bad[i] = 0xFF
-		}
-		if ok, why := closedNoByte(addr, session.EncodeFlight1(offer, bad)); !ok {
-			return FailCheck(why)
-		}
-		return PassCheck("an ek that fails the FIPS 203 §7.2 check was closed with no byte")
-	})
-	r.Run("session_retry_under_first_supported_suite", func() CheckOutcome {
-		conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		defer conn.Close()
-		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-		offer, _ := session.EncodeOffer([]string{"Unknown_suite_for_K12", session.SuiteName})
-		i0, _ := session.NewInitiator(offer, 0)
-		m1, _ := i0.WriteM1()
-		if _, err := conn.Write(session.EncodeFlight1(offer, m1)); err != nil {
-			return FailCheck(err.Error())
-		}
-		f2, err := session.ReadFlight2(conn, 2, false)
-		if err != nil || f2.Retry != 1 {
-			return FailCheck(fmt.Sprintf("want retry 0x01, got %+v %v", f2, err))
-		}
-		i1, _ := session.NewInitiator(offer, 1)
-		m1b, _ := i1.WriteM1()
-		if _, err := conn.Write(session.EncodeMessage(m1b)); err != nil {
-			return FailCheck(err.Error())
-		}
-		f2b, err := session.ReadFlight2(conn, 2, true)
-		if err != nil {
-			return FailCheck("after the retry: " + err.Error())
-		}
-		if _, err := i1.ReadM2(f2b.M2); err != nil {
-			return FailCheck("M2′ under P′ = P ‖ 0x01 did not verify: " + err.Error())
-		}
-		return PassCheck("retry 0x01, then M2′ verified under P′")
-	})
-	r.Run("session_no_common_suite_ff", func() CheckOutcome {
-		conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		defer conn.Close()
-		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-		offer, _ := session.EncodeOffer([]string{"Unknown_suite_for_K12"})
-		if _, err := conn.Write(append(offer, session.EncodeMessage(make([]byte, 7))...)); err != nil {
-			return FailCheck(err.Error())
-		}
-		var b [1]byte
-		if _, err := io.ReadFull(conn, b[:]); err != nil || b[0] != 0xFF {
-			return FailCheck(fmt.Sprintf("want 0xFF, got %#x %v", b[0], err))
-		}
-		return PassCheck("0xFF for a well-formed offer it cannot meet")
-	})
-	r.Run("session_suite_name_space_closed_no_byte", func() CheckOutcome {
-		probe := append([]byte("ECS\x01\x01"), byte(len("A suite")))
-		probe = append(probe, "A suite"...)
-		if ok, why := closedNoByte(addr, append(probe, session.EncodeMessage(make([]byte, session.M1Len))...)); !ok {
-			return FailCheck(why)
-		}
-		return PassCheck("a suite name containing a space was refused with no byte")
-	})
+			return PassCheck("an HTTP request line and a plaintext frame were each closed with no byte")
+		})
+		r.Run("session_wrong_length_m1_closed_no_byte", func() CheckOutcome {
+			offer, _ := session.EncodeOffer([]string{session.SuiteName})
+			if ok, why := closedNoByte(addr, append(offer, session.EncodeMessage(make([]byte, session.M1Len-1))...)); !ok {
+				return FailCheck(why)
+			}
+			return PassCheck("an M1 of 1,215 bytes under the supported suite was closed with no byte")
+		})
+		r.Run("session_ek_modulus_check_closed_no_byte", func() CheckOutcome {
+			offer, _ := session.EncodeOffer([]string{session.SuiteName})
+			init, _ := session.NewInitiator(offer, 0)
+			m1, err := init.WriteM1()
+			if err != nil {
+				return FailCheck(err.Error())
+			}
+			bad := append([]byte(nil), m1...)
+			for i := 32; i < 32+1152; i++ { // every 12-bit coefficient becomes 4095 ≥ q
+				bad[i] = 0xFF
+			}
+			if ok, why := closedNoByte(addr, session.EncodeFlight1(offer, bad)); !ok {
+				return FailCheck(why)
+			}
+			return PassCheck("an ek that fails the FIPS 203 §7.2 check was closed with no byte")
+		})
+		r.Run("session_retry_under_first_supported_suite", func() CheckOutcome {
+			conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+			if err != nil {
+				return FailCheck(err.Error())
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+			offer, _ := session.EncodeOffer([]string{"Unknown_suite_for_K12", session.SuiteName})
+			i0, _ := session.NewInitiator(offer, 0)
+			m1, _ := i0.WriteM1()
+			if _, err := conn.Write(session.EncodeFlight1(offer, m1)); err != nil {
+				return FailCheck(err.Error())
+			}
+			f2, err := session.ReadFlight2(conn, 2, false)
+			if err != nil || f2.Retry != 1 {
+				return FailCheck(fmt.Sprintf("want retry 0x01, got %+v %v", f2, err))
+			}
+			i1, _ := session.NewInitiator(offer, 1)
+			m1b, _ := i1.WriteM1()
+			if _, err := conn.Write(session.EncodeMessage(m1b)); err != nil {
+				return FailCheck(err.Error())
+			}
+			f2b, err := session.ReadFlight2(conn, 2, true)
+			if err != nil {
+				return FailCheck("after the retry: " + err.Error())
+			}
+			if _, err := i1.ReadM2(f2b.M2); err != nil {
+				return FailCheck("M2′ under P′ = P ‖ 0x01 did not verify: " + err.Error())
+			}
+			return PassCheck("retry 0x01, then M2′ verified under P′")
+		})
+		r.Run("session_no_common_suite_ff", func() CheckOutcome {
+			conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+			if err != nil {
+				return FailCheck(err.Error())
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+			offer, _ := session.EncodeOffer([]string{"Unknown_suite_for_K12"})
+			if _, err := conn.Write(append(offer, session.EncodeMessage(make([]byte, 7))...)); err != nil {
+				return FailCheck(err.Error())
+			}
+			var b [1]byte
+			if _, err := io.ReadFull(conn, b[:]); err != nil || b[0] != 0xFF {
+				return FailCheck(fmt.Sprintf("want 0xFF, got %#x %v", b[0], err))
+			}
+			return PassCheck("0xFF for a well-formed offer it cannot meet")
+		})
+		r.Run("session_suite_name_space_closed_no_byte", func() CheckOutcome {
+			probe := append([]byte("ECS\x01\x01"), byte(len("A suite")))
+			probe = append(probe, "A suite"...)
+			if ok, why := closedNoByte(addr, append(probe, session.EncodeMessage(make([]byte, session.M1Len))...)); !ok {
+				return FailCheck(why)
+			}
+			return PassCheck("a suite name containing a space was refused with no byte")
+		})
+	}
+	if Channel == session.ChannelPlain {
+		r.Run("plain_http_request_line_closed_no_byte", func() CheckOutcome {
+			if ok, why := closedNoByte(addr, []byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n")); !ok {
+				return FailCheck(why)
+			}
+			return PassCheck("an HTTP request line at a plain address was closed with no byte")
+		})
+	}
 	switch Channel {
 	case session.ChannelECS:
 		r.Run("session_hello_is_first_frame_and_encrypted", func() CheckOutcome {
@@ -799,30 +818,7 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		return PassCheck("409 connection_already_established")
 	})
-	r.Run("session_not_session_author_401", func() CheckOutcome {
-		rs, _, sh, err := establishedRaw(addr)
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		defer rs.close()
-		stranger, _ := crypto.Generate()
-		sid, _ := stranger.IdentityEntity()
-		params, res, err := buildSimpleGetParams()
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		raw, _ := ecf.Encode(params)
-		exec, err := types.ExecuteData{RequestID: protocol.NewRequestID(), URI: "entity://" + string(sh.PeerID) + "/system/tree", Operation: "get",
-			Params: cbor.RawMessage(raw), Resource: res, Author: sid.ContentHash, Capability: sid.ContentHash}.ToEntity()
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		sig, _ := signEntity(exec.ContentHash, stranger, sid)
-		if err := rs.sendFrame(entity.NewEnvelope(exec, map[hash.Hash]entity.Entity{sid.ContentHash: sid, sig.ContentHash: sig})); err != nil {
-			return FailCheck(err.Error())
-		}
-		return expectCode(rs, 401, "not_session_author")
-	})
+	runSessionCarried(r, addr)
 	r.Run("session_unauthored_non_connect_401", func() CheckOutcome {
 		rs, _, sh, err := establishedRaw(addr)
 		if err != nil {

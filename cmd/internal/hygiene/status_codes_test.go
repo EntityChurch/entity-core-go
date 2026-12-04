@@ -52,7 +52,6 @@ var definedStatusCodes = map[string][]string{
 		"invalid_nonce",         // §4.7
 		"unresolvable_grantee",  // §5.2
 		"signature_invalid",     // EXTENSION-REGISTRY §6a.9 statuses table
-		"not_session_author",    // core post-0.8.3.25 rev 3 S-12 / Y-1 (the 401 row)
 	},
 	"409": {
 		"conflict",                       // §3.3 default (X-10)
@@ -79,6 +78,7 @@ var definedStatusCodes = map[string][]string{
 		"recv_timeout",         // §6.12
 		"connection_broken",    // §6.12
 		"blob_pending_sync",    // EXTENSION-CONTENT
+		"once_record_full",     // carried-request DRAFT 2 §6 items 4–5 (proposed; not yet folded)
 	},
 }
 
@@ -107,7 +107,7 @@ var (
 // reachable pairs by hand (2026-10-08). The count per file is pinned: a new
 // site fails until it is traced and the count moved.
 var variableStatusSites = map[string]int{
-	"core/protocol/execute.go":            1, // loadValidatedGrant → 403 permission_denied only
+	"core/protocol/execute.go":            5, // loadValidatedGrant → 403 permission_denied only; RequestStructureRefusal → 400 invalid_request; OnceStructuralRefusal → 400 invalid_request; stepRefusal (RequestDeadlineRefusal) → 403 request_expired; onceStep → 501 once_unsupported, 409 duplicate_request_id, 503 once_record_full
 	"core/protocol/local.go":              1, // same
 	"ext/compute/engine.go":               1, // auditError: 400/403/404/500 only
 	"ext/identity/configure.go":           1, // configureErr: 400/403/404/500 only

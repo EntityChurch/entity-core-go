@@ -106,6 +106,14 @@ func partitionByOwner(state *State, me string, anyOwner bool) (mine, theirs []st
 func stopPeer(state *State, name string) {
 	entry, ok := state.Peers[name]
 	if !ok {
+		// A container peer whose state entry is already gone (a failed run's
+		// cleanup drops the entry, and the container can outlive it) still has
+		// its deterministic name, so it is still stoppable by name. Without
+		// this an agent seat, which may not kill, cannot reap its own peer.
+		if cname := containerName(name); containerExists(cname) {
+			stopContainerPeer(state, name, &PeerEntry{Name: name, Container: cname})
+			return
+		}
 		fmt.Fprintf(os.Stderr, "Peer %q not found\n", name)
 		return
 	}
@@ -176,6 +184,15 @@ func stopContainerPeer(state *State, name string, entry *PeerEntry) {
 
 	fmt.Printf("Peer %q stopped\n", name)
 	delete(state.Peers, name)
+}
+
+// containerExists reports whether podman has a container named cname. No
+// podman on PATH: it has none.
+func containerExists(cname string) bool {
+	if _, err := exec.LookPath("podman"); err != nil {
+		return false
+	}
+	return exec.Command("podman", "container", "exists", cname).Run() == nil
 }
 
 // waitGone polls until the process is no longer alive or the timeout elapses.

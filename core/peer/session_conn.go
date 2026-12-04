@@ -140,6 +140,7 @@ func (p *Peer) acceptSession(raw net.Conn) *Connection {
 	c := newConnection(p, sc)
 	b := sc.Binding()
 	c.connState.SessionBinding, c.connState.SessionChannel, c.connState.SessionSuite = b[:], sc.Channel(), sc.Suite()
+	c.connState.SessionSecure = session.Secure(sc.Channel())
 	c.sessionPending = true
 	c.preAuth = counted
 	c.scheduleReplacement()
@@ -189,6 +190,7 @@ func (p *Peer) newOutboundOn(raw net.Conn, channel string) (*Connection, error) 
 	c := newConnection(p, sc)
 	b := sc.Binding()
 	c.connState.SessionBinding, c.connState.SessionChannel, c.connState.SessionSuite = b[:], sc.Channel(), sc.Suite()
+	c.connState.SessionSecure = session.Secure(sc.Channel())
 	c.scheduleReplacement()
 	return c, nil
 }
@@ -290,6 +292,11 @@ func (c *Connection) sessionConnect(kp crypto.Keypair, addr net.Addr) (crypto.Pe
 	if err := c.validateRecv("authenticate_response", resp); err != nil {
 		return "", entity.Envelope{}, fmt.Errorf("authenticate response: %w", err)
 	}
+	// §3a: the authenticate response is signed by the responder whose proof
+	// just verified, and names the authenticate it answers.
+	if err := protocol.VerifyResponse(resp, sh.Identity, auth.Root.ContentHash, c.requireSignedResponses()); err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("authenticate response: %w", err)
+	}
 	rd, err := types.ExecuteResponseDataFromEntity(resp.Root)
 	if err != nil {
 		return "", entity.Envelope{}, fmt.Errorf("authenticate response: %w", err)
@@ -333,9 +340,10 @@ func (c *Connection) sessionGrantFor(sh protocol.SessionHello) (*types.Capabilit
 const drainDeadline = 30 * time.Second
 
 // ErrNotAdmitted is the outcome of a request outstanding when the other end's
-// CLOSE arrived (§4.0 Close step 3): it was not admitted, and may be resent
-// with the same request_id on another session.
-var ErrNotAdmitted = errors.New("session closed by the other end: the request was not admitted and may be resent")
+// CLOSE arrived (§4.0 Close step 3): it was not admitted, and may be resent on
+// another session — as a new request under a new request_id, unless it
+// carries once (carried-request DRAFT 3 §4.2a, F108).
+var ErrNotAdmitted = errors.New("session closed by the other end: the request was not admitted and may be resent as a new request")
 
 // BeginDrain starts §4.0's two-phase close on a session connection: it stops
 // admitting (new EXECUTEs are refused 503 session_closing), answers what it
@@ -357,6 +365,45 @@ func (c *Connection) BeginDrain() {
 	}()
 }
 
+// Drain is §4.0's two-phase close of every session this peer holds, the
+// shutdown that lets a caller learn *not admitted* rather than *outcome
+// unknown*: each stops admitting (a new EXECUTE is refused 503
+// session_closing), answers what it admitted, sends CLOSE, and ends at the
+// other end's CLOSE or the drain deadline. Drain returns when every one has
+// ended, at the drain deadline, or when ctx is done, whichever is first; it
+// closes nothing else, so Close follows it. A connection with no session has
+// no drain and is not waited for.
+func (p *Peer) Drain(ctx context.Context) {
+	var draining []*Connection
+	for _, c := range p.Connections() {
+		if _, ok := c.conn.(*session.Conn); ok {
+			c.BeginDrain()
+			draining = append(draining, c)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, drainDeadline)
+	defer cancel()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		open := 0
+		for _, c := range draining {
+			if !c.IsClosed() {
+				open++
+			}
+		}
+		if open == 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			p.debugf("drain: %d session(s) still open at the deadline", open)
+			return
+		case <-tick.C:
+		}
+	}
+}
+
 // scheduleReplacement drains a session before MaxSessionAge, so it is
 // replaced by a fresh exchange rather than cut (§4.0).
 func (c *Connection) scheduleReplacement() {
@@ -364,9 +411,16 @@ func (c *Connection) scheduleReplacement() {
 }
 
 // buildSessionClosingResponse is the 503 session_closing a draining peer
-// answers a new EXECUTE with.
+// answers a new EXECUTE with, before it is signed (sessionClosing).
+//
+// The text is carried-request DRAFT 3 §4.2a (F108): a resend is a new request
+// under a new request_id, unless it carries once. A response names the bytes
+// it answers, not which arrival of them, so a kept copy of this 503 written
+// onto a resend of the same bytes would verify; a new request_id gives the
+// resend a hash no kept answer names. A once resend keeps its request_id and
+// expires_at, and the record answers 409 if the first was admitted.
 func buildSessionClosingResponse(requestID string) (entity.Envelope, error) {
-	errEnt, err := types.ErrorData{Code: "session_closing", Message: "this session is closing; the request was not admitted — resend it on another session with the same request_id (§4.0)"}.ToEntity()
+	errEnt, err := types.ErrorData{Code: "session_closing", Message: "this session is closing; the request was not admitted — resend it as a new request, under a new request_id, or unchanged if it carries once (§4.0; carried-request §4.2a)"}.ToEntity()
 	if err != nil {
 		return entity.Envelope{}, err
 	}

@@ -261,6 +261,25 @@ and routed the contradiction. rust described go's predicate wrongly in the other
 path makes the clause true. It does not show which path. This is the fifth catch of the build-state class,
 and the first about go's own tree. Like the other four, a peer caught it.
 
+## The sixth catch: a relay line about go's own caller, true of one call site (2026-10-15)
+
+go's routing packets told rust, py, arch and keystone that *"go's caller already mints a `request_id`
+per call"* for F108. The sentence was written from `protocol.NewRequestID`, 16 random bytes, which go uses for the
+**session authenticate only**. Every ordinary `Connection.Execute`, `ExecuteWithExtras` and `HTTPConnection` path
+minted `req-N` from a counter that restarts with the connection. So F108's premise, a byte-identical resend, was
+live at go. rust found it in its own tree and quoted our line back as true of go. It was not.
+Fixed: every site mints `protocol.NewRequestID`, gated by `TestResendOnANewConnectionIsANewRequestID`.
+
+**The shape is the same as the fifth catch, one level up.** Then it was a fixture standing in for a predicate. Here
+it is one call site standing in for all of them. **Before writing "go does X" in a packet, grep every site that
+does X**, not the one you remember. A peer caught it again.
+
+**The same session found the sweep version of it.** An earlier change gave every go tool that dials a peer the session
+default, by hand, and missed six (`peer-manager` and five more). Nothing failed, because a tool speaking the
+pre-session hello to a session peer just gets EOF. `peer-manager` then recorded every rust and python peer_id as a
+placeholder, and PASS 7 could not pass with them as A. **A by-hand sweep leaves no check**, so this one now has one:
+`TestEveryToolThatDialsRunsTheSession` (`cmd/internal/hygiene`).
+
 ## A 'routed divergence, not a defect' classification needs a conclusive control
 
 **A survey classification of "routed divergence, NOT a defect" requires a CONCLUSIVE control — an inconclusive control is a reason to INVESTIGATE, not a licence to call the other seat's result conformant (candidate, first bite 2026-09-13, py caught it in go's own survey).** go's three-way survey filed py's `include_payload_overlapping_exclude` 403/403 as "already-routed Q2 divergence, not a defect" — every clause true, conclusion wrong. It was an ordinary py bug (a wrong handler argument), and **a question being open upstream (routed to arch) does not make the behaviour under it conformant.** The survey itself noted py failed the well-formed positive control (denied the non-overlapping subject too); a peer that fails the control cannot attribute its refusal to the thing under test. **Enforcement: before classifying a cross-impl result "conformant divergence, routed," confirm the peer PASSES the arm's positive control; if it fails the control, the classification is "likely defect — investigate," and routing the spec question is a SEPARATE act from blessing the behaviour.** The divergence rule governs whether *go* changes, never whether the *other seat's* result is a bug — conflating the two mislabels a defect as a spec question and stops the investigation that would have caught it.

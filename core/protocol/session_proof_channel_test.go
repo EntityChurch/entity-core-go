@@ -5,6 +5,8 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/types"
 )
 
 // TestSessionProofNamesItsChannel is K-1 (core channel proposal §3, DRAFT 2):
@@ -93,5 +95,46 @@ func TestSessionProofCoversItsDeclarations(t *testing.T) {
 	hello.Root = altered
 	if _, err := VerifySessionHello(hello, kp.PeerID(), "ecs", binding); err == nil {
 		t.Fatal("an initiator accepted a hello whose declarations differ from the ones its proof covers (K-2)")
+	}
+}
+
+// TestSessionProofAbsenceFollowsTheBinding is the one trigger for K-1 and K-2
+// (carried-request DRAFT 3 §3a, F113; channel DRAFT 4 §4.4 rule 5): a proof
+// naming no channel, or no declarations, is refused over a binding that is
+// not secure from the first build, and accepted over a secure one until the
+// fold. Mutation: return true for absence in either predicate → a plain row
+// passes and this fails; return false → a secure row fails.
+func TestSessionProofAbsenceFollowsTheBinding(t *testing.T) {
+	kp, _ := crypto.Generate()
+	h, err := NewConnectHandler(kp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := make([]byte, 32)
+	bare, err := h.SessionHelloEnvelope("", binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifySessionHello(bare, kp.PeerID(), "plain", binding); err == nil {
+		t.Fatal("an initiator over plain accepted a proof naming no channel")
+	}
+	for _, ch := range []string{"ecs", "tls13"} {
+		if _, err := VerifySessionHello(bare, kp.PeerID(), ch, binding); err != nil {
+			t.Fatalf("over %s a proof naming no channel is heard until the fold: %v", ch, err)
+		}
+	}
+
+	var noDecl types.SessionProofData // Declarations nil
+	declared := entity.Entity{}
+	for _, r := range []struct {
+		channel string
+		want    bool
+	}{{"plain", false}, {"", false}, {"ecs", true}, {"tls13", true}} {
+		if got := proofDeclarationsHold(noDecl, declared, r.channel); got != r.want {
+			t.Errorf("no declarations over %q: holds=%v, want %v", r.channel, got, r.want)
+		}
+		if got := proofChannelHolds(noDecl, r.channel); got != r.want {
+			t.Errorf("no channel over %q: holds=%v, want %v", r.channel, got, r.want)
+		}
 	}
 }

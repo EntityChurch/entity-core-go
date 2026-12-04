@@ -246,3 +246,27 @@ worktree at the commit (`git worktree add --detach <dir> <sha>`). Under `/tmp` t
 are absent, so PASS 0/0b report NOT RUN (correctly). And `peer-manager` built every go peer into
 ONE shared `~/.entity/bin/entity-peer` until `9698086`: a start in any tree replaced the binary
 the next start, in any other tree or session, would exec. It is per-tree now.
+
+## A rule enforced at the caller binds the oracle too, wherever the oracle answers (2026-10-15)
+
+- **go's caller started discarding unsigned responses over `plain` (carried-request DRAFT 2 §3a), and PASS 6 lost
+  `concurrency.t1_2_concurrent_reentry` to a 15 s timeout** (gate at `7f6c8d6`). The target was right. The validator,
+  answering the target's reentry as a *responder* (the echo and the keepalive pong in `conformance_handlers.go`), had
+  never signed anything, because the validator was written as a client. Over `ecs` go's transition rule still heard
+  the unsigned answer, so only the `plain` pass showed it. Keystone hit the same wall from the other side: its
+  signing spike peers failed six reentry rows against go's oracle (keystone F113).
+- **When you add a rule a caller enforces, list every place the oracle plays the other end and make it emit the rule
+  first.** That means its responder paths, and any request it carries on a session its author is not the peer of:
+  `buildInnerExecute` and the acme controller requests needed `expires_at` for the same reason. Then enforce. An
+  oracle that does not obey the rule makes a correct target fail, and the failure points at the target.
+- **Ship emit and enforce as separate switches.** go hears an unsigned response over secure bindings until §3a folds
+  (`VerifyResponse`'s `requireSigned`). That transition is what kept the bug confined to one pass.
+
+## A row that waits must set its own deadlines (2026-10-15)
+
+- `session_once_at_most_once` waits out a peer's `once` quiet period (declared `once_max_ms` + `skew_ms`, up to 35 s
+  in the gate). Its first try failed with *"write: i/o timeout"* at 20 s: the raw probe session still carried the
+  deadline its dial set. **A probe exchange sets its own read and write deadline** (`sendCarried`). The symptom reads
+  like a peer that stopped answering.
+- **Bound a wait by what the peer declared, never by a guess.** The row reads both numbers from the target's hello,
+  so a peer that refuses forever fails at the declared bound, not at an arbitrary timeout.
