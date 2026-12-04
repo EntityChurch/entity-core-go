@@ -119,19 +119,30 @@ func (o *Orchestrator) checkConsultGrant(hctx *handler.HandlerContext, claimedSo
 }
 
 // consultConstraints decodes the ruling §4 narrowing fields off a grant.
-// Unknown keys are tolerated for forward compatibility; recognized keys
-// (`source_peer_id`) are enforced byte-equal per V7 §5.6.
+// Recognized and enforced: `source_peer_id`, byte-equal per V7 §5.6.
 type consultConstraints struct {
 	SourcePeerID *hash.Hash `cbor:"source_peer_id,omitempty"`
 }
 
-// enforceConsultConstraints walks the recognized narrowing fields off the
-// grant's constraints map. Currently enforces `source_peer_id` — if
-// present, the claimed source MUST equal it. Other keys (substitute_types
-// etc.) are placeholders for future narrowing and pass through.
+// enforceConsultConstraints enforces the consult-cap's narrowing fields.
+//
+// Core rev 3 S-13: a restriction a verifier does not understand DENIES. Every
+// key other than `source_peer_id` is refused — including EXTENSION-SUBSTITUTE
+// §7's `substitute_types`, which go does not yet enforce. Until 2026-10-06
+// unknown keys "passed through for forward compatibility", so a consult-cap
+// narrowed by substitute_types was silently as wide as one without it.
 func enforceConsultConstraints(raw cbor.RawMessage, claimedSourcePeerID hash.Hash) error {
 	if len(raw) == 0 {
 		return nil
+	}
+	var keys map[string]cbor.RawMessage
+	if err := cbor.Unmarshal(raw, &keys); err != nil {
+		return &ConsultGateDenied{Reason: "constraints decode failed: " + err.Error()}
+	}
+	for k := range keys {
+		if k != "source_peer_id" {
+			return &ConsultGateDenied{Reason: "constraint " + k + " is not enforced here (a restriction not understood denies)"}
+		}
 	}
 	var c consultConstraints
 	if err := cbor.Unmarshal(raw, &c); err != nil {

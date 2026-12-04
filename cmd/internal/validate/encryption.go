@@ -569,7 +569,12 @@ func publishInvariantSig(ctx context.Context, client *PeerClient, target hash.Ha
 	if err != nil {
 		return fmt.Errorf("build signature: %w", err)
 	}
-	if _, err := client.TreePut(ctx, "system/signature/"+hex.EncodeToString(target.Bytes()), sigEnt); err != nil {
+	// The CLIENT's slot, /{client}/system/signature/{hex} (V7 §3.5: the
+	// invariant pointer is keyed by signer). The harness publishes into the
+	// target's tree because it can write nowhere else; the peer-relative
+	// path would land in the TARGET's namespace and claim the target signed
+	// it — core rev 3 S-10's verify-before-bind refuses that (2026-10-06).
+	if _, err := client.TreePut(ctx, types.InvariantSignaturePath(string(client.LocalPeerID()), target), sigEnt); err != nil {
 		return fmt.Errorf("tree:put signature: %w", err)
 	}
 	return nil

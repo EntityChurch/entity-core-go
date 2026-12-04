@@ -1,21 +1,139 @@
 package capability
 
-// Expired reports whether a capability carrying the given expires_at is expired
-// at time now (both in ms since the Unix epoch).
+import (
+	"fmt"
+	"sync"
+	"time"
+
+	"go.entitychurch.org/entity-core-go/core/types"
+)
+
+// Core post-0.8.3.25 rev 3 S-8 — one validity predicate for every
+// time-bounded statement, on the verifier's clock:
 //
-// CAP-6 (0.8.1, ENTITY-CORE-PROTOCOL §5.6): expiry is an EXCLUSIVE upper bound —
-// a capability is expired when now >= expires_at, i.e. the validity window is the
-// half-open interval [not_before, expires_at). A nil expires_at never expires.
+//	valid  ⇔  start < end  ∧  start − S ≤ F < end + S
 //
-// This is the SINGLE enforcement point for the boundary. Every "is this capability
-// currently expired" gate — request/path permission checks, chain-link validation,
-// grant validity, and the ext consumers (compute installation grants, subscription
-// delivery tokens, network delivery-token liveness) — routes through here rather
-// than inlining the comparison. The inline form was `< now` (inclusive at the
-// boundary) until CAP-6; that made a token minted with ttl_ms:0 (expires_at ==
-// created_at, per §5.6 rule 2) valid for exactly one instant and racing. Do not
-// re-inline: the comparison has been wrong before, and one place is where it stays
-// pinned by TestExpiredExclusiveBoundary.
-func Expired(expiresAt *uint64, now uint64) bool {
-	return expiresAt != nil && *expiresAt <= now
+// F is the verifier's freshness clock and S its declared skew (S ≤ S_MAX).
+// For a capability or chain link, start = not_before if present else
+// created_at, and end = expires_at (absent: no end). Below start − S is not yet
+// valid; at or past end + S is expired; start ≥ end is an empty interval, valid
+// at no instant (CAP-6 rule 2: ttl_ms 0 never authorizes).
+//
+// It replaces four rules: §5.5's `expires_at < t`, §5.6's `now >= expires_at`
+// (this file's previous Expired), §6.2's `expires_at + δ < t` with a deployment
+// δ (W7 Knob 3 — S is that tolerance now, declared once and bounded), and S-5's
+// request deadline. Every "is this capability currently valid" gate routes
+// through CapabilityValidity; do not re-inline a comparison — it has been
+// wrong before (TestValidityBoundaries_K24).
+
+const (
+	// DefaultSkewMs is S's RECOMMENDED value (S-5): 30 s.
+	DefaultSkewMs uint64 = 30_000
+	// MaxSkewMs is S_MAX, a protocol constant (S-5): no peer declares more.
+	MaxSkewMs uint64 = 300_000
+)
+
+var (
+	clockMu sync.RWMutex
+	skewMs  = DefaultSkewMs
+	nowFn   = func() uint64 { return uint64(time.Now().UnixMilli()) }
+)
+
+// FreshnessNow is F, the verifier's freshness clock, in ms since the Unix
+// epoch. Until S-5's durable high-water clock lands this is the wall clock;
+// SetFreshnessClock is the seam that clock (and the check set's declared clock
+// seam, K-21/K-24) replaces it through.
+func FreshnessNow() uint64 {
+	clockMu.RLock()
+	defer clockMu.RUnlock()
+	return nowFn()
+}
+
+// Skew is S, this peer's declared clock skew in ms.
+func Skew() uint64 {
+	clockMu.RLock()
+	defer clockMu.RUnlock()
+	return skewMs
+}
+
+// SetSkew declares S. A value above S_MAX is refused, never clamped: a peer
+// that asked for more tolerance than the protocol allows has misconfigured
+// itself and should hear so.
+func SetSkew(ms uint64) error {
+	if ms > MaxSkewMs {
+		return fmt.Errorf("skew %d ms exceeds S_MAX %d ms", ms, MaxSkewMs)
+	}
+	clockMu.Lock()
+	skewMs = ms
+	clockMu.Unlock()
+	return nil
+}
+
+// SetFreshnessClock replaces F's source and returns a function restoring the
+// previous one.
+func SetFreshnessClock(fn func() uint64) (restore func()) {
+	clockMu.Lock()
+	prev := nowFn
+	nowFn = fn
+	clockMu.Unlock()
+	return func() {
+		clockMu.Lock()
+		nowFn = prev
+		clockMu.Unlock()
+	}
+}
+
+// Validity is the predicate's verdict.
+type Validity uint8
+
+const (
+	// Valid: start − S ≤ F < end + S and start < end.
+	Valid Validity = iota
+	// NotYetValid: F < start − S. Wire: 403 capability_not_yet_valid
+	// (401 stale_request for a request).
+	NotYetValid
+	// PastEnd: F ≥ end + S, or the interval is empty. Wire: 403
+	// capability_expired (401 stale_request for a request).
+	PastEnd
+)
+
+func (v Validity) String() string {
+	switch v {
+	case Valid:
+		return "valid"
+	case NotYetValid:
+		return "not yet valid"
+	default:
+		return "expired"
+	}
+}
+
+// ValidityAt evaluates the predicate for the interval [start, end) at F = f
+// with skew s. A nil end has no upper bound.
+func ValidityAt(start uint64, end *uint64, f, s uint64) Validity {
+	if end != nil && start >= *end {
+		return PastEnd
+	}
+	if f+s < start {
+		return NotYetValid
+	}
+	if end != nil && f >= *end+s {
+		return PastEnd
+	}
+	return Valid
+}
+
+// CapabilityValidity is the predicate for a capability or chain link: start is
+// not_before when present, else created_at; end is expires_at.
+func CapabilityValidity(c types.CapabilityTokenData, f, s uint64) Validity {
+	start := c.CreatedAt
+	if c.NotBefore != nil {
+		start = *c.NotBefore
+	}
+	return ValidityAt(start, c.ExpiresAt, f, s)
+}
+
+// CapabilityValidNow is CapabilityValidity on this peer's clock and skew.
+func CapabilityValidNow(c types.CapabilityTokenData) Validity {
+	return CapabilityValidity(c, FreshnessNow(), Skew())
 }

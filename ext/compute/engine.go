@@ -9,7 +9,6 @@ import (
 	"log"
 	"strings"
 	"sync"
-	"time"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
@@ -357,7 +356,7 @@ func (e *Engine) reEvaluate(expressionURI, subgraphPath string, evt store.TreeCh
 			"Installation grant invalid", expressionURI, evt)
 		return
 	}
-	if capability.Expired(capData.ExpiresAt, uint64(time.Now().UnixMilli())) { // CAP-6: exclusive bound
+	if capability.CapabilityValidNow(capData) == capability.PastEnd { // S-8: one predicate (F ≥ end + S)
 		e.freezeSubgraph(qualifiedSGPath, sgData, ErrInstallationGrantInvalid,
 			"Installation grant expired", expressionURI, evt)
 		return

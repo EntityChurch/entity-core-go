@@ -57,6 +57,10 @@ func NewHandler(typeIdx store.TypeIndex, reverseIdx store.ReverseHashIndex, path
 
 func (h *Handler) Name() string { return "query" }
 
+// ConstraintKeys declares the grant `constraints` keys query enforces (core
+// rev 3 S-13): types.QueryConstraintsData's fields.
+func (h *Handler) ConstraintKeys() []string { return []string{"max_results", "type_scope"} }
+
 // Manifest returns the handler's self-description.
 func (h *Handler) Manifest() types.HandlerManifestData {
 	return types.HandlerManifestData{

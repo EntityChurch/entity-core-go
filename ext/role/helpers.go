@@ -414,6 +414,7 @@ func sweepRoleDerivedTokens(hctx *handler.HandlerContext, context string, peerHa
 	revoked := make([]hash.Hash, 0, len(entries))
 	for _, e := range entries {
 		revoked = append(revoked, e.Hash)
+		revokeRoleDerived(hctx, e.Hash, "role-derived-sweep")
 		hctx.TreeRemove(e.Path, "role-derived-sweep")
 		hctx.TreeRemove(roleDerivedCapSigInvariantPath(hctx, e.Hash), "role-derived-sweep-invariant-sig")
 	}
@@ -442,6 +443,7 @@ func sweepRoleDerivedTokensForRole(hctx *handler.HandlerContext, context string,
 		return nil
 	}
 	revoked := []hash.Hash{}
+	revokeRoleDerived(hctx, link.TokenHash, "unassign-revoke")
 	capPath := RoleDerivedTokenPath(context, peerHash, link.TokenHash)
 	if _, removed, _ := hctx.TreeRemove(capPath, "unassign-revoke"); removed {
 		revoked = append(revoked, link.TokenHash)
@@ -470,8 +472,25 @@ func sweepRoleDerivedTokensExcluding(hctx *handler.HandlerContext, context strin
 			continue
 		}
 		revoked = append(revoked, e.Hash)
+		revokeRoleDerived(hctx, e.Hash, "re-derive-revoke")
 		hctx.TreeRemove(e.Path, "re-derive-revoke")
 		hctx.TreeRemove(roleDerivedCapSigInvariantPath(hctx, e.Hash), "re-derive-revoke-invariant-sig")
 	}
 	return revoked
+}
+
+// revokeRoleDerived writes the revocation marker for a role-derived
+// capability (core rev 3 S-7: markers are the sole revocation authority).
+// Unassign, exclude and re-derive are the role layer's explicit decision that
+// the token no longer stands, so each writes a marker; the path removals that
+// follow are housekeeping of the index and revoke nothing on their own.
+// Non-capability entries under a swept prefix are skipped.
+func revokeRoleDerived(hctx *handler.HandlerContext, h hash.Hash, reason string) {
+	if hctx == nil || hctx.Store == nil {
+		return
+	}
+	if ent, ok := hctx.Store.Get(h); !ok || ent.Type != types.TypeCapToken {
+		return
+	}
+	_, _ = hctx.RevokeCapability(h, reason)
 }

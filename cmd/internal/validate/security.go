@@ -1003,7 +1003,9 @@ func checkExpiredCapabilityDenied(ctx context.Context, client *PeerClient) Check
 	uri := fmt.Sprintf("entity://%s/system/tree", client.RemotePeerID())
 
 	now := uint64(time.Now().UnixMilli())
-	expired := now - 1000 // 1 second ago
+	// Past every declared skew: under core rev 3 S-8 a capability stays valid
+	// until F ≥ expires_at + S (S ≤ S_MAX = 300 s), so "1 s ago" is still valid.
+	expired := now - 2*300_000
 	tokenData := types.CapabilityTokenData{
 		Grants: []types.GrantEntry{{
 			Handlers:   types.CapabilityScope{Include: []string{"*"}},
@@ -1013,7 +1015,7 @@ func checkExpiredCapabilityDenied(ctx context.Context, client *PeerClient) Check
 		Granter:   types.SingleSigGranter(identity.ContentHash),
 		Grantee:   identity.ContentHash,
 		Parent:    &parentCap.ContentHash,
-		CreatedAt: now - 2000,
+		CreatedAt: now - 3_600_000,
 		ExpiresAt: &expired,
 	}
 
@@ -1068,7 +1070,9 @@ func checkExpiredCapabilityDeniedWrite(ctx context.Context, client *PeerClient) 
 	// nothing else. (Doctrine 2: a negative half needs a positive control
 	// built the identical way.)
 	now := uint64(time.Now().UnixMilli())
-	expired := now - 1000
+	// Past every declared skew: under core rev 3 S-8 a capability stays valid
+	// until F ≥ expires_at + S (S ≤ S_MAX = 300 s), so "1 s ago" is still valid.
+	expired := now - 2*300_000
 	tokenData := types.CapabilityTokenData{
 		Grants: []types.GrantEntry{{
 			Handlers:   types.CapabilityScope{Include: []string{"*"}},
@@ -1078,7 +1082,7 @@ func checkExpiredCapabilityDeniedWrite(ctx context.Context, client *PeerClient) 
 		Granter:   types.SingleSigGranter(identity.ContentHash),
 		Grantee:   identity.ContentHash,
 		Parent:    &parentCap.ContentHash,
-		CreatedAt: now - 2000,
+		CreatedAt: now - 3_600_000,
 		ExpiresAt: &expired,
 	}
 

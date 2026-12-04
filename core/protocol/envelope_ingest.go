@@ -135,14 +135,28 @@ func IngestEnvelopeSignatures(
 		if err != nil {
 			continue
 		}
+		// H-11 (go ROUTING-2026-10-06-d §3.2): verify BEFORE binding. An
+		// unverified signature bound first-writer-wins squats the signer's slot:
+		// the genuine one then hits signature_path_conflict and every later read
+		// of that signer's signature on that target fails — suppression, and
+		// revival of a signed revocation once only signed statements count. A
+		// signature that does not verify is not ingested (the request's own
+		// verification never read it from the tree).
+		if !signatureVerifies(sigData, idData, ktByte) {
+			continue
+		}
 		path := types.InvariantSignaturePath(string(signerPID), sigData.Target)
 		if existing, present := li.Get(path); present {
-			if existing != ent.ContentHash {
+			if existing == ent.ContentHash {
+				continue // identical hash — no-op (idempotent)
+			}
+			// A different entity holds the slot. If it verifies, this is a
+			// genuine conflict. If it does not — a slot squatted before H-11,
+			// in a persisted store — the verified signature replaces it.
+			if boundSignatureVerifies(cs, existing, sigData.Target, sigData.Signer, idData, ktByte) {
 				return fmt.Errorf("signature_path_conflict: %s already bound to %s, envelope offers %s",
 					path, existing, ent.ContentHash)
 			}
-			// Identical hash — no-op (idempotent).
-			continue
 		}
 		// Path is empty — persist the signature unless cs already holds
 		// it (orphaned-but-stored case after restart or partial ingest).
@@ -158,4 +172,27 @@ func IngestEnvelopeSignatures(
 		}
 	}
 	return nil
+}
+
+// signatureVerifies checks sig over its target against the signer identity's
+// key — the same test attestation.VerifySpecificSigner applies on read.
+func signatureVerifies(sig types.SignatureData, id types.PeerData, keyType byte) bool {
+	if sig.Algorithm != "" && sig.Algorithm != id.KeyType {
+		return false
+	}
+	return crypto.Verify(keyType, id.PublicKey, sig.Target.Bytes(), sig.Signature)
+}
+
+// boundSignatureVerifies reports whether the entity already bound at a slot is
+// a signature by signer over target that verifies.
+func boundSignatureVerifies(cs store.ContentStore, bound hash.Hash, target, signer hash.Hash, id types.PeerData, keyType byte) bool {
+	ent, ok := cs.Get(bound)
+	if !ok || ent.Type != types.TypeSignature {
+		return false
+	}
+	sd, err := types.SignatureDataFromEntity(ent)
+	if err != nil || sd.Target != target || sd.Signer != signer {
+		return false
+	}
+	return signatureVerifies(sd, id, keyType)
 }

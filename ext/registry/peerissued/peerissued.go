@@ -412,9 +412,12 @@ func (b *Backend) lookupBinding(ctx context.Context, hctx *handler.HandlerContex
 // cache preferred; live fetch falls back. The verify check (target /
 // signer / crypto) lives in verifyBinding.
 func (b *Backend) lookupSignature(ctx context.Context, hctx *handler.HandlerContext, bindingHash hash.Hash) (entity.Entity, error) {
+	// The registry's own peer-relative slot, as the registry serves it.
 	sigPointerPath := types.LocalSignaturePath(bindingHash)
 
-	if sigHash, ok := hctx.LocationIndex.Get(sigPointerPath); ok {
+	// The local cache holds it at the REGISTRY's namespace, never this peer's
+	// (cacheBinding): a slot under /{local}/ claims the local peer signed it.
+	if sigHash, ok := hctx.LocationIndex.Get(b.cachedSignaturePath(bindingHash)); ok {
 		if ent, ok := hctx.Store.Get(sigHash); ok {
 			return ent, nil
 		}
@@ -557,9 +560,28 @@ func (b *Backend) cacheBinding(hctx *handler.HandlerContext, name string, bindin
 	if _, err := hctx.Store.Put(sigEnt); err != nil {
 		return
 	}
+	// The pinned registry identity, so the cached signature resolves to the
+	// key it verifies against — a signature slot binds only a signature that
+	// verifies (core rev 3 S-10), and one whose signer is not held verifies
+	// for no one.
+	if !hctx.Store.Has(b.registryPeer.ContentHash) {
+		if _, err := hctx.Store.Put(b.registryPeer); err != nil {
+			return
+		}
+	}
 	_, _ = hctx.TreeSet(types.BindingStoragePath(bindingHash), bindingHash, "peer-issued-cache-body")
 	_, _ = hctx.TreeSet(types.PeerIssuedByNamePath(name), bindingHash, "peer-issued-cache-by-name")
-	_, _ = hctx.TreeSet(types.LocalSignaturePath(bindingHash), sigEnt.ContentHash, "peer-issued-cache-sig")
+	_, _ = hctx.TreeSet(b.cachedSignaturePath(bindingHash), sigEnt.ContentHash, "peer-issued-cache-sig")
+}
+
+// cachedSignaturePath is where this peer caches the registry's signature over
+// a binding: the V7 §3.5 invariant pointer in the REGISTRY's namespace,
+// /{registry_peer_id}/system/signature/{hex}. Until 2026-10-06 the cache wrote
+// it at this peer's own peer-relative slot, so the local tree said the local
+// peer had signed a binding the registry signed; core rev 3 S-10's
+// verify-before-bind refuses that bind, which is how it was found.
+func (b *Backend) cachedSignaturePath(bindingHash hash.Hash) string {
+	return types.InvariantSignaturePath(b.registryPeerID, bindingHash)
 }
 
 // NormalizeName is the exported form of the peer-issued name normalization —

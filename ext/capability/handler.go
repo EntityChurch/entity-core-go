@@ -395,11 +395,12 @@ func (h *Handler) handleDelegate(ctx context.Context, req *handler.Request) (*ha
 // if path-bound, tree-unbinds it; always writes a revocation marker at
 // system/capability/revocations/{cap_hash_hex}.
 //
-// Authorization is uniform with every other handler op: the caller MUST
-// hold a cap covering system/capability:revoke on the target. There is no
-// granter-only carve-out (dropped in §15; broke operator use cases) and
-// no cross-handler dispatch to role (also dropped; role's own ops cover
-// context-level operations).
+// Authorization (§6.2, core rev 3 S-7): the caller holds a cap covering
+// system/capability:revoke on the target (case a), or is a granter of a link
+// on the target's chain, which verifies here (case b — decided at the
+// dispatcher's capability check, capability.GranterMayRevoke). No
+// cross-handler dispatch to role (dropped; role's own ops cover context-level
+// operations).
 func (h *Handler) handleRevoke(ctx context.Context, req *handler.Request) (*handler.Response, error) {
 	hctx := req.Context
 
@@ -421,33 +422,19 @@ func (h *Handler) handleRevoke(ctx context.Context, req *handler.Request) (*hand
 			"revoke-request.token MUST be a non-zero hash")
 	}
 
-	// Build the marker. revoked_at is handler-set wall-clock millis per
-	// §2a (caller-supplied values would be ignored even if the input
-	// type carried one — it does not).
-	marker := types.CapabilityRevocationData{
-		Token:     rr.Token,
-		Reason:    rr.Reason,
-		RevokedAt: uint64(time.Now().UnixMilli()),
-	}
-	markerEnt, err := marker.ToEntity()
+	// The marker is the revocation (core rev 3 S-7). revoked_at is
+	// handler-set wall-clock millis per §2a; expires_at is copied from the
+	// capability; revoked_by is the caller. A second revoke of the same
+	// token returns the first marker — the set is grow-only.
+	marker, err := hctx.RevokeCapability(rr.Token, rr.Reason)
 	if err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
-			"failed to build revocation marker: "+err.Error())
-	}
-	if _, err := hctx.Store.Put(markerEnt); err != nil {
-		return handler.NewErrorResponse(500, "internal_error",
-			"failed to store revocation marker: "+err.Error())
-	}
-	markerPath := corecap.RevocationPathFor(rr.Token)
-	if _, err := hctx.TreeSet(markerPath, markerEnt.ContentHash, "capability-revoke"); err != nil {
-		return handler.NewErrorResponse(500, "internal_error",
-			"failed to bind revocation marker at "+markerPath+": "+err.Error())
+			"failed to write revocation marker: "+err.Error())
 	}
 
-	// If the cap has a known storage path, tree-unbind it too (defense in
-	// depth — covers both is_revoked checks). The capability_path_for
-	// index returns the recorded binding; wire-only caps fall through with
-	// nothing to unbind.
+	// Index housekeeping: drop the cap's storage-path binding if it has
+	// one. A path is an index, not evidence (S-7) — this revokes nothing on
+	// its own; the marker above does.
 	if hctx.CapabilityIndex != nil {
 		if capPath, ok := hctx.CapabilityIndex.PathFor(rr.Token); ok {
 			hctx.TreeRemove(capPath, "capability-revoke")

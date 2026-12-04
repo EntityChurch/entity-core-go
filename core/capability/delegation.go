@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"time"
+	"sort"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -115,6 +115,13 @@ func VerifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 			return fmt.Errorf("%w: %w", ecerrors.ErrCapabilityDenied, err)
 		}
 
+		// Core rev 3 S-13: a delegation caveat the verifier does not
+		// implement denies — MUST-ignore is the rule for extensibility and
+		// the wrong one for restriction, where skipping is widening.
+		if k := UnknownDelegationCaveat(current); k != "" {
+			return fmt.Errorf("%w: delegation_caveats field %q is not understood (a restriction not understood denies)", ecerrors.ErrCapabilityDenied, k)
+		}
+
 		// H1 (§5.2/§5.4, 0.8.2.21): a capability any of whose resource scope
 		// patterns is unmatchable (canonicalizes to NEVER_MATCH — a "*/"/"./"/
 		// "../"-leading pattern) is INVALID at verification. Unmatchable in an
@@ -135,12 +142,18 @@ func VerifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 		// delegated authority would still verify, a §5.10 verdict divergence
 		// (Python checks every link; Go/Rust did not). Checked here so it
 		// applies to root, intermediate, and leaf uniformly.
-		now := uint64(time.Now().UnixMilli())
-		if capData.NotBefore != nil && now < *capData.NotBefore {
-			return fmt.Errorf("%w: cap %s is not yet valid (not_before)", ecerrors.ErrCapabilityDenied, current.ContentHash)
+		// Core rev 3 S-8: one predicate, on F with skew S; and a link
+		// future-dated past F + S is refused whatever its not_before says (a
+		// delegator must not choose the clock its own bound is measured on).
+		f, s := FreshnessNow(), Skew()
+		switch CapabilityValidity(capData, f, s) {
+		case NotYetValid:
+			return fmt.Errorf("%w: %w: cap %s (start − S > F)", ecerrors.ErrCapabilityDenied, ecerrors.ErrCapabilityNotYetValid, current.ContentHash)
+		case PastEnd:
+			return fmt.Errorf("%w: %w: cap %s (F ≥ end + S, or an empty interval)", ecerrors.ErrCapabilityDenied, ecerrors.ErrCapabilityExpired, current.ContentHash)
 		}
-		if Expired(capData.ExpiresAt, now) { // CAP-6: exclusive upper bound, expired when now >= expires_at
-			return fmt.Errorf("%w: cap %s has expired (expires_at)", ecerrors.ErrCapabilityDenied, current.ContentHash)
+		if capData.CreatedAt > f+s {
+			return fmt.Errorf("%w: %w: cap %s is future-dated (created_at > F + S)", ecerrors.ErrCapabilityDenied, ecerrors.ErrCapabilityNotYetValid, current.ContentHash)
 		}
 
 		// Site 1: per-link signature verification (V7 §5.5; M4).
@@ -674,9 +687,19 @@ func checkDelegationCaveats(parent types.CapabilityTokenData, child types.Capabi
 		}
 	}
 
-	if caveats.MaxDelegationTTL != nil && child.ExpiresAt != nil {
-		ttl := *child.ExpiresAt - child.CreatedAt
-		if ttl > *caveats.MaxDelegationTTL {
+	if caveats.MaxDelegationTTL != nil {
+		// Core rev 3 S-8: under a TTL caveat a link with no expiry has an
+		// unbounded TTL, so it is refused (it used to skip the check). The TTL
+		// is measured from min(created_at, F + S): the delegator writes
+		// created_at, and a future-dated one would otherwise buy any lifetime.
+		if child.ExpiresAt == nil {
+			return fmt.Errorf("%w: delegation TTL caveat and the link has no expires_at", ecerrors.ErrCapabilityDenied)
+		}
+		from := child.CreatedAt
+		if bound := FreshnessNow() + Skew(); from > bound {
+			from = bound
+		}
+		if *child.ExpiresAt > from && *child.ExpiresAt-from > *caveats.MaxDelegationTTL {
 			return fmt.Errorf("%w: delegation TTL exceeded", ecerrors.ErrCapabilityDenied)
 		}
 	}
@@ -719,4 +742,46 @@ func findSignatureBySigner(target hash.Hash, signer hash.Hash, included map[hash
 		}
 	}
 	return entity.Entity{}, false
+}
+
+// knownDelegationCaveats are the `delegation_caveats` fields go enforces
+// (types.DelegationCaveats; checkDelegationCaveats).
+var knownDelegationCaveats = map[string]bool{
+	"no_delegation":        true,
+	"max_delegation_depth": true,
+	"max_delegation_ttl":   true,
+}
+
+// UnknownDelegationCaveat returns the first `delegation_caveats` field of a
+// capability entity that this verifier does not implement, or "" (core rev 3
+// S-13). Typed decoding drops unknown map keys silently, so the check reads the
+// raw map. A `delegation_caveats` value that is present but not a map returns a
+// placeholder, so the caller denies.
+func UnknownDelegationCaveat(capEnt entity.Entity) string {
+	var top map[string]cbor.RawMessage
+	if err := cbor.Unmarshal(capEnt.Data, &top); err != nil {
+		return ""
+	}
+	raw, ok := top["delegation_caveats"]
+	if !ok {
+		return ""
+	}
+	var cav map[string]cbor.RawMessage
+	if err := cbor.Unmarshal(raw, &cav); err != nil {
+		if bytes.Equal(raw, []byte{0xf6}) { // CBOR null: no caveats
+			return ""
+		}
+		return "<unreadable delegation_caveats>"
+	}
+	keys := make([]string, 0, len(cav))
+	for k := range cav {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !knownDelegationCaveats[k] {
+			return k
+		}
+	}
+	return ""
 }

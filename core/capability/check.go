@@ -3,7 +3,6 @@ package capability
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -133,12 +132,8 @@ func FindMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData,
 // Dimension 4 for the E1 outbound gate (see CheckPermissionRelaxPeers); every
 // other caller passes false, which is the full four-dimension check.
 func findMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData, handlerPattern string, localPeerID, granterPeerID crypto.PeerID, relaxPeers bool) (types.GrantEntry, bool) {
-	// Check temporal validity.
-	now := uint64(time.Now().UnixMilli())
-	if cap.NotBefore != nil && now < *cap.NotBefore {
-		return types.GrantEntry{}, false
-	}
-	if Expired(cap.ExpiresAt, now) { // CAP-6: exclusive upper bound, expired when now >= expires_at
+	// Temporal validity: core rev 3 S-8's one predicate.
+	if CapabilityValidNow(cap) != Valid {
 		return types.GrantEntry{}, false
 	}
 
@@ -614,12 +609,8 @@ func PatternsOverlap(a, b string) bool {
 // resource patterns canonicalize against granterPeerID (V7 §5.5 / PR-8).
 // Resolve granter via ResolveGranterPeerID before calling.
 func CheckPathPermission(operation, path string, cap types.CapabilityTokenData, handlerPattern string, localPeerID, granterPeerID crypto.PeerID) bool {
-	// Check temporal validity.
-	now := uint64(time.Now().UnixMilli())
-	if cap.NotBefore != nil && now < *cap.NotBefore {
-		return false
-	}
-	if Expired(cap.ExpiresAt, now) { // CAP-6: exclusive upper bound, expired when now >= expires_at
+	// Temporal validity: core rev 3 S-8's one predicate.
+	if CapabilityValidNow(cap) != Valid {
 		return false
 	}
 

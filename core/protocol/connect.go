@@ -777,6 +777,13 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 			"authenticate.peer_id does not match the hello peer_id for this connection (§4.6)")
 	}
 
+	// Core rev 3 S-9 (step 4): a revoked or denied key authenticates
+	// nothing. Run after the binding so the key it judges is the one proven.
+	if capability.KeyRevoked(req.Context.Store, req.Context.LocationIndex, authSigData.Signer, nil) {
+		return handler.NewErrorResponse(401, "peer_revoked",
+			"this key is revoked (its own signed revocation) or denied by this peer (S-9)")
+	}
+
 	// Create connection capability for the remote peer.
 	// V7.69 §1.8 application — identity references. The connecting peer's
 	// authored identity content_hash is carried on the wire as

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
-	"encoding/hex"
 	"fmt"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
@@ -91,7 +90,7 @@ func runEncSenderAuthPeer(ctx context.Context, client *PeerClient) CheckOutcome 
 	}
 
 	// === Positive recipient flow per §7.5 step 1 + §7.4 step 1–3 ===
-	sigPath := "system/signature/" + hex.EncodeToString(encEnt.ContentHash.Bytes())
+	sigPath := types.InvariantSignaturePath(string(client.LocalPeerID()), encEnt.ContentHash)
 	sigEnt, _, err := client.TreeGet(ctx, sigPath)
 	if err != nil {
 		return FailCheck("(positive) resolve sender signature at invariant pointer: " + err.Error())
@@ -141,7 +140,7 @@ func runEncSenderAuthPeer(ctx context.Context, client *PeerClient) CheckOutcome 
 	if tamperedEnt.ContentHash == encEnt.ContentHash {
 		return FailCheck("(tamper-outer) tampered entity hash unchanged — test setup broken")
 	}
-	tamperedSigPath := "system/signature/" + hex.EncodeToString(tamperedEnt.ContentHash.Bytes())
+	tamperedSigPath := types.InvariantSignaturePath(string(client.LocalPeerID()), tamperedEnt.ContentHash)
 	if _, _, err := client.TreeGet(ctx, tamperedSigPath); err == nil {
 		return FailCheck(fmt.Sprintf(
 			"(tamper-outer) sender signature resolved at h' invariant pointer %s — invariant-pointer binding broken",

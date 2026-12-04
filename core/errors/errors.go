@@ -65,15 +65,25 @@ var (
 	// cap's grantee MUST resolve, not just the leaf).
 	ErrUnresolvableGrantee = errors.New("unresolvable grantee")
 
-	// ErrCapabilityRevoked indicates a capability whose chain root has
-	// been revoked (a `system/capability/revocation` marker bound at
-	// `system/capability/revocations/{root_hash_hex}`, or — for path-bound
+	// ErrCapabilityRevoked indicates a capability any link of whose chain
+	// has been revoked (core rev 2 S-7: a `system/capability/revocation`
+	// marker bound at `system/capability/revocations/{link_hash_hex}`, or — for path-bound
 	// caps — its tree binding removed). V7 v7.71 §A4-AUTHZ pins this as
 	// the EXTENSION-ROLE §5.5 in-flight cascade's own defined code, distinct
 	// from the generic 403 `capability_denied` default. Wire status: 401
 	// `capability_revoked` (the ROLE §5.5 carve-out alongside PR-3's
 	// unresolvable_grantee 401).
 	ErrCapabilityRevoked = errors.New("capability revoked")
+
+	// ErrCapabilityExpired and ErrCapabilityNotYetValid are a chain link
+	// outside its validity interval (core rev 3 S-8's one predicate). They
+	// always travel WRAPPED TOGETHER WITH ErrCapabilityDenied, so every
+	// errors.Is(err, ErrCapabilityDenied) site still denies; the wire mapping
+	// tests these first. Wire: 403 capability_expired / 403
+	// capability_not_yet_valid (S-6) — the remedies differ from a scope
+	// denial: renew from whoever issued the link; wait.
+	ErrCapabilityExpired     = errors.New("capability expired")
+	ErrCapabilityNotYetValid = errors.New("capability not yet valid")
 
 	// ErrConnectionRequired indicates the connection has not been established.
 	ErrConnectionRequired = errors.New("connection required")

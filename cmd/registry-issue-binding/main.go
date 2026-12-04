@@ -80,7 +80,7 @@ func main() {
 	sigData := types.SignatureData{
 		Target:    bindingEnt.ContentHash,
 		Signer:    signerEnt.ContentHash,
-		Algorithm: signerEnt.Type, // surface only; backend verifies via PeerData.key_type
+		Algorithm: crypto.KeyTypeString(kp.KeyType),
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()

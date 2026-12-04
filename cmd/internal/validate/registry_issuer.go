@@ -1587,7 +1587,9 @@ func publishOwnershipProof(ctx context.Context, client *PeerClient, reqEnt entit
 	if err != nil {
 		return fmt.Errorf("build signature entity: %w", err)
 	}
-	if _, err := client.TreePut(ctx, types.LocalSignaturePath(reqEnt.ContentHash), sigEnt); err != nil {
+	// The requester's own slot (V7 §3.5; core rev 3 S-10) — never the
+	// issuer's peer-relative one, which would claim the issuer signed it.
+	if _, err := client.TreePut(ctx, types.InvariantSignaturePath(string(client.LocalPeerID()), reqEnt.ContentHash), sigEnt); err != nil {
 		return fmt.Errorf("publish ownership proof: %w", err)
 	}
 	return nil

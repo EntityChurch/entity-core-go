@@ -408,7 +408,7 @@ func (e *Engine) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult {
 			e.terminateSubscription(sub.data.SubscriptionID, "deliver_token_invalid")
 			continue
 		}
-		if capability.Expired(capData.ExpiresAt, uint64(time.Now().UnixMilli())) { // CAP-6: exclusive bound
+		if capability.CapabilityValidNow(capData) == capability.PastEnd { // S-8: one predicate (F ≥ end + S)
 			e.debugf("delivery token expired for subscription %s", sub.data.SubscriptionID)
 			e.bindLostMarker(chainID, sub.data.SubscriptionID, "deliver_token_expired", sub.data.DeliverURI, 0, "")
 			e.terminateSubscription(sub.data.SubscriptionID, "deliver_token_expired")

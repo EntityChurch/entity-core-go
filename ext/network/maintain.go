@@ -568,7 +568,7 @@ func (h *Handler) handleRestoreSubscriptions(ctx context.Context, req *handler.R
 		alive := ok
 		if ok {
 			if tok, terr := types.CapabilityTokenDataFromEntity(tokenEnt); terr == nil {
-				if capability.Expired(tok.ExpiresAt, nowMs) { // CAP-6: exclusive bound, expired when now >= expires_at
+				if capability.CapabilityValidity(tok, nowMs, capability.Skew()) == capability.PastEnd { // S-8: one predicate (F ≥ end + S)
 					alive = false
 				}
 			}

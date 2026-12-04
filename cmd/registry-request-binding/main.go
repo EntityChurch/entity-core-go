@@ -89,13 +89,13 @@ func main() {
 	}
 
 	// Layer-1 ownership proof — signature by target_peer_id (the publisher)
-	// over request.content_hash, at the §5.2 invariant-pointer path the
-	// handler reads (LocalSignaturePath).
+	// over request.content_hash, at the requester's V7 §3.5 invariant
+	// pointer /{target_peer_id}/system/signature/{hex}, which the handler reads.
 	sigBytes := kp.Sign(reqEnt.ContentHash.Bytes())
 	sigData := types.SignatureData{
 		Target:    reqEnt.ContentHash,
 		Signer:    signerEnt.ContentHash,
-		Algorithm: signerEnt.Type,
+		Algorithm: crypto.KeyTypeString(kp.KeyType),
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()
@@ -125,9 +125,9 @@ func main() {
 		}
 	}
 
-	// Publish signature at the invariant-pointer path. The handler reads
-	// this via hctx.LocationIndex.Get(LocalSignaturePath(req.content_hash)).
-	sigPath := types.LocalSignaturePath(reqEnt.ContentHash)
+	// Publish the signature at OUR invariant pointer (V7 §3.5; core rev 3
+	// S-10) — the issuer's peer-relative slot would claim the issuer signed it.
+	sigPath := types.InvariantSignaturePath(string(kp.PeerID()), reqEnt.ContentHash)
 	if _, err := client.TreePut(ctx, sigPath, sigEnt); err != nil {
 		fail("tree:put signature @ %s: %v", sigPath, err)
 	}

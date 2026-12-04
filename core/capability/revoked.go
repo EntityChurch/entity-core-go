@@ -3,6 +3,7 @@ package capability
 import (
 	"encoding/hex"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -10,86 +11,78 @@ import (
 )
 
 // RevocationContext carries the resolvers is_revoked needs to walk the chain
-// and look up bindings and markers per V7 v7.62 §5.1. It maps to the spec's
-// context-field table:
+// and read markers (core rev 3 S-7). It maps to the spec's context fields:
 //
 //   - ContentStore: ctx.content_store — local content store.
-//   - LocationIndex: ctx.entity_tree — local path → hash tree.
-//   - Included: ctx.included — the EXECUTE/response envelope's `included`
-//     map merged into the resolver, OR nil when no envelope context is
-//     active (background validation jobs). Callers that have an envelope
-//     MUST populate this so cross-peer chain walks succeed without round-
-//     trip GETs.
-//   - CapabilityIndex: ctx.capability_path_for(hash) — observational hash→
-//     path index for cap bindings.
+//   - LocationIndex: ctx.entity_tree — where the markers live. REQUIRED: with
+//     no tree a verifier cannot read a single marker, so IsRevoked fails
+//     closed (revoked) rather than report "not revoked" for a check it could
+//     not make.
+//   - Included: ctx.included — the envelope's `included` map, or nil when no
+//     envelope context is active. Callers that have an envelope MUST populate
+//     it so cross-peer chain links resolve.
+//
+// There is no capability-path field: a capability's storage path is an index,
+// and a missing or rebound path is not evidence either way (S-7).
 type RevocationContext struct {
-	ContentStore    store.ContentStore
-	LocationIndex   store.LocationIndex
-	Included        map[hash.Hash]entity.Entity
-	CapabilityIndex CapabilityIndex
+	ContentStore  store.ContentStore
+	LocationIndex store.LocationIndex
+	Included      map[hash.Hash]entity.Entity
 }
 
-// IsRevoked implements V7 v7.62 §5.1 `is_revoked(capability, ctx)`.
+// IsRevoked implements §5.1 `is_revoked(capability, ctx)` as amended by core
+// post-0.8.3.25 S-7 (rev 2: every link; rev 3: markers are the sole
+// authority). A chain is revoked if ANY link has a marker at
+// system/capability/revocations/{hex(link_hash)}. A cycle, an unresolvable
+// parent, an undecodable link, or a context with no tree → revoked
+// (fail-closed).
 //
-// Algorithm:
-//  1. Walk the delegation chain to the root cap. Any parent that cannot be
-//     resolved → revoked (fail-closed). Cycle → revoked.
-//  2. If capability_path_for(root) returns a path: read that path from the
-//     entity tree; revoked iff missing OR bound entity != root (binding
-//     check; defense-in-depth for path-bound caps).
-//  3. Always: read system/capability/revocations/{root_hash_hex}. Revoked
-//     iff a marker is present (covers wire-only caps; defense-in-depth
-//     for path-bound caps).
-//
-// The previous "unknown root policy" branch is gone (v7.62) — a cap with no
-// stored root path is no longer ambiguous; it's revoked iff a marker exists.
+// Before rev 2 only the ROOT was read, while §6.2 `revoke` writes its marker
+// at the revoked token's own hash — so revoking any delegated or intermediate
+// token was a no-op (TestIsRevokedChecksEveryLink_K23). Before rev 3 an
+// unbound or rebound storage path also counted as revoked, which a renewal
+// that rebinds the path turned into the revocation of every delegation through
+// the old token, and a re-bind turned into un-revocation
+// (TestIsRevokedPathIsAnIndex).
 func IsRevoked(capEntity entity.Entity, rctx RevocationContext) bool {
-	// Step 1: walk to root via the chain resolver (envelope + store).
+	if rctx.LocationIndex == nil {
+		return true
+	}
 	current := capEntity
 	visited := make(map[hash.Hash]struct{}, 4)
 	for {
-		capData, err := types.CapabilityTokenDataFromEntity(current)
-		if err != nil {
-			return true
-		}
-		if capData.Parent == nil {
-			break
-		}
 		if _, seen := visited[current.ContentHash]; seen {
 			return true
 		}
 		visited[current.ContentHash] = struct{}{}
+		if markerExists(current.ContentHash, rctx) {
+			return true
+		}
+		capData, err := types.CapabilityTokenDataFromEntity(current)
+		if err != nil {
+			return true
+		}
+		// S-9: a chain with a link granted or held by a revoked key is
+		// revoked.
+		if anyKeyRevoked(capData, rctx) {
+			return true
+		}
+		if capData.Parent == nil {
+			return false
+		}
 		parent, ok := resolveCapAncestor(*capData.Parent, rctx)
 		if !ok {
 			return true
 		}
 		current = parent
 	}
+}
 
-	// Step 2: binding check via capability_path_for + entity_tree.
-	if rctx.LocationIndex != nil && rctx.CapabilityIndex != nil {
-		if path, ok := rctx.CapabilityIndex.PathFor(current.ContentHash); ok {
-			stored, present := rctx.LocationIndex.Get(path)
-			if !present {
-				return true // root deleted from tree = revoked
-			}
-			if stored != current.ContentHash {
-				return true // bound entity differs from expected root
-			}
-		}
-		// path not recorded → wire-only cap. Fall through to marker check.
-	}
-
-	// Step 3: explicit revocation marker check.
-	// Marker lives at system/capability/revocations/{root_hash_hex} where
-	// the hex encodes the full 33-byte wire form (algorithm byte + digest).
-	if rctx.LocationIndex != nil {
-		markerPath := RevocationsRoot + "/" + hex.EncodeToString(current.ContentHash.Bytes())
-		if _, ok := rctx.LocationIndex.Get(markerPath); ok {
-			return true
-		}
-	}
-	return false
+// markerExists is S-7's `marker_exists(h, ctx)`: a marker at the link's own
+// hash (the full 33-byte wire form, hex).
+func markerExists(h hash.Hash, rctx RevocationContext) bool {
+	_, marked := rctx.LocationIndex.Get(RevocationsRoot + "/" + hex.EncodeToString(h.Bytes()))
+	return marked
 }
 
 // resolveCapAncestor looks up a parent capability by hash. Tries the local
@@ -108,4 +101,45 @@ func resolveCapAncestor(h hash.Hash, rctx RevocationContext) (entity.Entity, boo
 		}
 	}
 	return entity.Entity{}, false
+}
+
+// GranterMayRevoke is §6.2 *Authorization on `revoke`* case (b), core rev 3
+// S-7: a caller that holds no capability covering system/capability:revoke may
+// still revoke `token` when it is a granter of a link on the token's chain at
+// or above the token — the token's own granter or any granter upstream of it —
+// shown by the chain in `included`, which MUST verify to this peer. It is
+// self-certifying: a granter can only shrink authority it conferred.
+//
+// Fail-closed: the token not in `included`, a chain that does not verify here
+// (signatures, linkage, attenuation, validity, root = this peer), or an author
+// that granted no link on it → false, and the caller falls back to case (a).
+//
+// Multi-granter links do not qualify. Whether one signer of a K-of-N grant may
+// revoke it alone is held at arch (ROUTING-2026-10-06-e §3.3); until it is
+// ruled, such a link is revoked only under case (a).
+func GranterMayRevoke(token, author hash.Hash, included map[hash.Hash]entity.Entity, localPeerID crypto.PeerID) bool {
+	if token.IsZero() || author.IsZero() || included == nil {
+		return false
+	}
+	target, ok := included[token]
+	if !ok {
+		return false
+	}
+	if err := VerifyChain(target, included, localPeerID); err != nil {
+		return false
+	}
+	chain, err := CollectAuthorityChain(target, IncludedResolver(included))
+	if err != nil {
+		return false
+	}
+	for _, link := range chain {
+		data, err := types.CapabilityTokenDataFromEntity(link)
+		if err != nil {
+			return false
+		}
+		if g, single := data.Granter.SingleHash(); single && g == author {
+			return true
+		}
+	}
+	return false
 }

@@ -523,6 +523,14 @@ type CapabilityRevocationData struct {
 	Token     hash.Hash `cbor:"token"`
 	Reason    string    `cbor:"reason,omitempty"`
 	RevokedAt uint64    `cbor:"revoked_at"`
+	// ExpiresAt is the revoked capability's own expires_at, copied by the
+	// handler (core rev 3 S-7): it bounds how long the marker must be kept.
+	// Absent for a capability with no expiry — that marker is permanent.
+	ExpiresAt *uint64 `cbor:"expires_at,omitempty"`
+	// RevokedBy is the content hash of the revoking party's system/peer
+	// (core rev 3 S-7): the caller, or this peer when it revoked on its own
+	// decision (a role unassign, an identity cascade).
+	RevokedBy hash.Hash `cbor:"revoked_by,omitzero"`
 }
 
 // ToEntity creates a system/capability/revocation entity.

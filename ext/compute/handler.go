@@ -22,6 +22,11 @@ func NewHandler(engine *Engine) *Handler {
 
 func (h *Handler) Name() string { return "compute" }
 
+// ConstraintKeys declares the grant `constraints` keys compute enforces (core
+// rev 3 S-13): the handler-namespaced "system/compute" map carrying
+// max_compute_operations / max_compute_depth (computeLimitsFrom).
+func (h *Handler) ConstraintKeys() []string { return []string{"system/compute"} }
+
 func (h *Handler) Manifest() types.HandlerManifestData {
 	return types.HandlerManifestData{
 		Pattern: "system/compute",

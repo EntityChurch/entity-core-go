@@ -75,7 +75,7 @@ func publishBinding(t *testing.T, r *fakeReader, signer crypto.Keypair, body typ
 	sigData := types.SignatureData{
 		Target:    bindingEnt.ContentHash,
 		Signer:    signerEnt.ContentHash,
-		Algorithm: signerEnt.Type, // not load-bearing for verify
+		Algorithm: crypto.KeyTypeString(signer.KeyType),
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()
@@ -102,7 +102,7 @@ func publishRevocation(t *testing.T, r *fakeReader, signer crypto.Keypair, bindi
 	sigData := types.SignatureData{
 		Target:    revEnt.ContentHash,
 		Signer:    signerEnt.ContentHash,
-		Algorithm: signerEnt.Type,
+		Algorithm: crypto.KeyTypeString(signer.KeyType),
 		Signature: sigBytes,
 	}
 	sigEnt, _ := sigData.ToEntity()
@@ -247,7 +247,7 @@ func TestResolve_NullTTLRefused(t *testing.T) {
 	sigEnt, _ := types.SignatureData{
 		Target:    bindingEnt.ContentHash,
 		Signer:    signerEnt.ContentHash,
-		Algorithm: signerEnt.Type,
+		Algorithm: crypto.KeyTypeString(registryKey.KeyType),
 		Signature: sigBytes,
 	}.ToEntity()
 
@@ -255,8 +255,9 @@ func TestResolve_NullTTLRefused(t *testing.T) {
 	hctx := newHctx(t, newLocalPeer(t))
 	hctx.Store.Put(bindingEnt)
 	hctx.Store.Put(sigEnt)
+	hctx.Store.Put(signerEnt)
 	hctx.TreeSet(types.PeerIssuedByNamePath("billslab.com"), bindingEnt.ContentHash, "test-nullttl")
-	hctx.TreeSet(types.LocalSignaturePath(bindingEnt.ContentHash), sigEnt.ContentHash, "test-nullttl")
+	hctx.TreeSet(types.InvariantSignaturePath(registryPID, bindingEnt.ContentHash), sigEnt.ContentHash, "test-nullttl")
 
 	r, err := backend.Resolve(hctx, "billslab.com", nil)
 	if err == nil {
@@ -439,7 +440,7 @@ func TestResolve_PrecedeOffline(t *testing.T) {
 	sigEnt, _ := types.SignatureData{
 		Target:    bindingEnt.ContentHash,
 		Signer:    signerEnt.ContentHash,
-		Algorithm: signerEnt.Type,
+		Algorithm: crypto.KeyTypeString(registryKey.KeyType),
 		Signature: sigBytes,
 	}.ToEntity()
 
@@ -450,8 +451,9 @@ func TestResolve_PrecedeOffline(t *testing.T) {
 	// Seed local store + tree.
 	hctx.Store.Put(bindingEnt)
 	hctx.Store.Put(sigEnt)
+	hctx.Store.Put(signerEnt)
 	hctx.TreeSet(types.PeerIssuedByNamePath("billslab.com"), bindingEnt.ContentHash, "test-precede")
-	hctx.TreeSet(types.LocalSignaturePath(bindingEnt.ContentHash), sigEnt.ContentHash, "test-precede")
+	hctx.TreeSet(types.InvariantSignaturePath(registryPID, bindingEnt.ContentHash), sigEnt.ContentHash, "test-precede")
 
 	r, err := backend.Resolve(hctx, "billslab.com", nil)
 	if err != nil {

@@ -2,9 +2,14 @@ package handler
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"time"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -17,6 +22,52 @@ import (
 type Handler interface {
 	Handle(ctx context.Context, req *Request) (*Response, error)
 	Name() string
+}
+
+// ConstraintDeclarer is implemented by a handler that enforces grant
+// `constraints` keys (core rev 3 S-13). A restriction a verifier does not
+// understand denies: when the grant that authorizes a request carries a
+// `constraints` key its target handler does not declare here, dispatch
+// refuses 403 capability_denied before the handler runs — skipping an unknown
+// narrowing would silently widen the grant. A handler that does not implement
+// this declares none, so any constraint on a grant to it denies.
+//
+// The keys are top-level keys of the grant's `constraints` map. (The
+// manifest field that would publish them, §6.13, is not yet named by the
+// proposal; go keeps the declaration in code until it is.)
+type ConstraintDeclarer interface {
+	ConstraintKeys() []string
+}
+
+// UndeclaredConstraintKey returns the first top-level key of a grant's raw
+// `constraints` map that h does not declare, or "" when every key is
+// declared. Constraints that are present but are not a readable map return a
+// placeholder key, so the caller denies (present-but-unreadable fails closed).
+func UndeclaredConstraintKey(constraints cbor.RawMessage, h Handler) string {
+	if len(constraints) == 0 {
+		return ""
+	}
+	var m map[string]cbor.RawMessage
+	if err := cbor.Unmarshal(constraints, &m); err != nil {
+		return "<unreadable constraints>"
+	}
+	declared := map[string]bool{}
+	if d, ok := h.(ConstraintDeclarer); ok && h != nil {
+		for _, k := range d.ConstraintKeys() {
+			declared[k] = true
+		}
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !declared[k] {
+			return k
+		}
+	}
+	return ""
 }
 
 // ManifestProvider is implemented by handlers that can describe themselves.
@@ -257,10 +308,14 @@ type HandlerContext struct {
 	// identity* — e.g. RELAY §3.2 `put_by == authenticated caller`
 	// (cohort R6/R7 ratification: session-peer, not wire-author). Empty
 	// for in-process / internal dispatches (no wire session).
-	SessionPeerID    crypto.PeerID
-	LocalPeerID      crypto.PeerID
-	CallerCapability entity.Entity
-	HandlerGrant     entity.Entity
+	SessionPeerID crypto.PeerID
+	LocalPeerID   crypto.PeerID
+	// LocalIdentityHash is the content hash of this peer's own system/peer
+	// entity — the `revoked_by` of a revocation the peer decides itself
+	// (core rev 3 S-7), and the identity a handler acts as.
+	LocalIdentityHash hash.Hash
+	CallerCapability  entity.Entity
+	HandlerGrant      entity.Entity
 	// ServeBound is §6.8 row 1's ceiling — `ctx.serve_bound` (ENTITY-CORE-PROTOCOL
 	// §6.3, 0.8.3.3): how far a caller may DIRECT this handler. It is the manifest's
 	// `max_scope` grants when declared, otherwise the handler's own grant
@@ -476,6 +531,15 @@ func (hctx *HandlerContext) CheckCallerPath(operation, path string) *Response {
 // caller MUST propagate the error and abort the enclosing operation — partial
 // ingestion state is forbidden.
 func (hctx *HandlerContext) TreeSet(path string, h hash.Hash, operation string) (*store.CascadeResult, error) {
+	if err := hctx.refuseMarkerSet(path, h, operation); err != nil {
+		return nil, err
+	}
+	if err := hctx.refuseUnverifiedSignatureSet(path, h); err != nil {
+		return nil, err
+	}
+	if err := hctx.refusePeerRevocationSet(path, h); err != nil {
+		return nil, err
+	}
 	ctx := hctx.mutationContext(path, operation)
 	var (
 		cr  *store.CascadeResult
@@ -490,7 +554,8 @@ func (hctx *HandlerContext) TreeSet(path string, h hash.Hash, operation string) 
 	// is populated by recording every successful tree-bind of a
 	// system/capability/token entity. Lookup at is_revoked time then walks
 	// hash → path → check binding (defense in depth) and feeds the marker
-	// check at system/capability/revocations/{root_hash_hex}.
+	// check at system/capability/revocations/{link_hash_hex}, for every link
+	// (core rev 2 S-7).
 	if err == nil {
 		hctx.recordCapBinding(path, h)
 	}
@@ -500,6 +565,16 @@ func (hctx *HandlerContext) TreeSet(path string, h hash.Hash, operation string) 
 // TreeRemove removes a path from the location index with execution context.
 // All handler removals from the tree MUST use this method.
 func (hctx *HandlerContext) TreeRemove(path string, operation string) (hash.Hash, bool, *store.CascadeResult) {
+	if capability.IsPeerRevocationPath(path, hctx.LocalPeerID.String()) {
+		// Core rev 3 S-9: peer self-revocations are kept forever.
+		return hash.Hash{}, false, nil
+	}
+	if capability.IsRevocationMarkerPath(path, hctx.LocalPeerID.String()) {
+		// Core rev 2 S-7: the revocation set is grow-only. Unbinding a marker
+		// un-revokes, so no operation — tree:put delete, tree:merge, revision
+		// checkout/revert/merge, a handler's own cleanup — may remove one.
+		return hash.Hash{}, false, nil
+	}
 	ctx := hctx.mutationContext(path, operation)
 	var (
 		h  hash.Hash
@@ -515,6 +590,168 @@ func (hctx *HandlerContext) TreeRemove(path string, operation string) (hash.Hash
 		hctx.forgetCapBinding(h)
 	}
 	return h, ok, cr
+}
+
+// RevokeCapability is the one way a capability is revoked at this peer (core
+// rev 3 S-7: markers are the sole revocation authority). It writes the
+// system/capability/revocation marker at RevocationsRoot/{hex(token)}, copying
+// the revoked capability's expires_at when the capability resolves (store,
+// then the envelope's included) and recording revoked_by — the caller, or this
+// peer when no caller is attached (a handler's own decision).
+//
+// Grow-only and idempotent: if the token already has a marker, that marker is
+// returned unchanged and nothing is written — the first revocation stands.
+// Every revoking operation (capability:revoke, a role unassign or exclude, an
+// identity cascade) MUST come through here; unbinding a capability's storage
+// path revokes nothing, because a path is an index.
+func (hctx *HandlerContext) RevokeCapability(token hash.Hash, reason string) (types.CapabilityRevocationData, error) {
+	if hctx.Store == nil || hctx.LocationIndex == nil {
+		return types.CapabilityRevocationData{}, errors.New("revoke: no store or tree in this context")
+	}
+	if token.IsZero() {
+		return types.CapabilityRevocationData{}, errors.New("revoke: zero token hash")
+	}
+	path := capability.RevocationPathFor(token)
+	if cur, bound := hctx.LocationIndex.Get(path); bound {
+		if ent, ok := hctx.Store.Get(cur); ok {
+			var existing types.CapabilityRevocationData
+			if err := ecf.Decode(ent.Data, &existing); err == nil {
+				return existing, nil
+			}
+		}
+		// A bound marker this peer cannot read still revokes (the predicate
+		// reads presence); report it rather than overwrite it.
+		return types.CapabilityRevocationData{Token: token}, nil
+	}
+	marker := types.CapabilityRevocationData{
+		Token:     token,
+		Reason:    reason,
+		RevokedAt: uint64(time.Now().UnixMilli()),
+		RevokedBy: hctx.AuthorHash,
+	}
+	if marker.RevokedBy.IsZero() {
+		marker.RevokedBy = hctx.LocalIdentityHash
+	}
+	if capEnt, ok := hctx.resolveEntity(token); ok {
+		if capData, err := types.CapabilityTokenDataFromEntity(capEnt); err == nil && capData.ExpiresAt != nil {
+			exp := *capData.ExpiresAt
+			marker.ExpiresAt = &exp
+		}
+	}
+	markerEnt, err := marker.ToEntity()
+	if err != nil {
+		return types.CapabilityRevocationData{}, fmt.Errorf("revoke: build marker: %w", err)
+	}
+	if _, err := hctx.Store.Put(markerEnt); err != nil {
+		return types.CapabilityRevocationData{}, fmt.Errorf("revoke: store marker: %w", err)
+	}
+	if _, err := hctx.TreeSet(path, markerEnt.ContentHash, capability.RevokeTreeOperation); err != nil {
+		return types.CapabilityRevocationData{}, fmt.Errorf("revoke: bind marker at %s: %w", path, err)
+	}
+	return marker, nil
+}
+
+// resolveEntity finds an entity by hash in the content store, then in the
+// envelope's included map.
+func (hctx *HandlerContext) resolveEntity(h hash.Hash) (entity.Entity, bool) {
+	if hctx.Store != nil {
+		if ent, ok := hctx.Store.Get(h); ok {
+			return ent, true
+		}
+	}
+	if hctx.Included != nil {
+		if ent, ok := hctx.Included[h]; ok {
+			return ent, true
+		}
+	}
+	return entity.Entity{}, false
+}
+
+// ErrSignatureUnverified is returned by TreeSet for a binding at a V7 §3.5
+// invariant-pointer signature path of anything but a signature, by that
+// path's signer, over that path's target, that verifies (core rev 3 S-10).
+var ErrSignatureUnverified = errors.New("a signature slot binds only a signature that verifies for that signer and target")
+
+// ErrSignatureSlotTaken is returned by TreeSet for a binding that would
+// displace a verified signature at its slot (core rev 3 S-10: "a verified
+// binding is never displaced").
+var ErrSignatureSlotTaken = errors.New("signature slot already holds a verified signature")
+
+// refuseUnverifiedSignatureSet is core rev 3 S-10's verify-before-bind at
+// the one choke point every handler bind goes through — so tree:put, merge,
+// revision checkout and every handler are covered, not only envelope ingest
+// (H-11). A slot holding a signature that does not verify is reclaimed by one
+// that does; a verified binding is never displaced.
+func (hctx *HandlerContext) refuseUnverifiedSignatureSet(path string, h hash.Hash) error {
+	signer, target, ok := capability.SignatureSlot(path, hctx.LocalPeerID.String())
+	if !ok {
+		return nil
+	}
+	cur, bound := hctx.LocationIndex.Get(path)
+	if bound && cur == h {
+		return nil
+	}
+	if !capability.SignatureVerifiesAtSlot(hctx.Store, h, signer, target) {
+		return ErrSignatureUnverified
+	}
+	if bound && capability.SignatureVerifiesAtSlot(hctx.Store, cur, signer, target) {
+		return ErrSignatureSlotTaken
+	}
+	return nil
+}
+
+// ErrPeerRevocationRefused is returned by TreeSet for a binding under
+// system/peer/revocations/ that is not the revoked key's own verified
+// self-revocation, or that would overwrite one (core rev 3 S-9).
+var ErrPeerRevocationRefused = errors.New("a peer revocation binds only the key's own verified self-revocation, once")
+
+// refusePeerRevocationSet is S-9's acceptance rule at the choke point: the
+// self-revocation set binds only a system/peer/revocation signed by the key
+// it revokes, and is grow-only (no overwrite; TreeRemove refuses removal).
+//
+// Held, deliberately: S-9 says a revocation is "accepted from anywhere …
+// by tree:put at its path from any caller". Identities are free, so that
+// admits unbounded, permanent state (go ROUTING-2026-10-06-e §3.1, asked of
+// arch). Until it is ruled, a write here goes through ordinary tree
+// authorization — the caller's capability must cover the path — and this
+// guard only adds what any accepted revocation must satisfy.
+func (hctx *HandlerContext) refusePeerRevocationSet(path string, h hash.Hash) error {
+	if !capability.IsPeerRevocationPath(path, hctx.LocalPeerID.String()) {
+		return nil
+	}
+	cur, bound := hctx.LocationIndex.Get(path)
+	if bound && cur == h {
+		return nil
+	}
+	if bound || !capability.PeerRevocationBindable(hctx.Store, hctx.LocationIndex, path, hctx.LocalPeerID.String(), h) {
+		return ErrPeerRevocationRefused
+	}
+	return nil
+}
+
+// ErrRevocationMarkerImmutable is returned by TreeSet for a write under the
+// local revocation set by anything other than `revoke` (core rev 2 S-7).
+var ErrRevocationMarkerImmutable = errors.New("revocation markers are grow-only: written only by revoke, never overwritten or unbound")
+
+// refuseMarkerSet enforces S-7's grow-only revocation set at the one choke
+// point every handler bind goes through. `revoke` may write; any other
+// operation may only re-bind a marker to the hash it already has (a no-op a
+// merge or checkout of an unchanged subtree produces) and is otherwise refused.
+func (hctx *HandlerContext) refuseMarkerSet(path string, h hash.Hash, operation string) error {
+	if !capability.IsRevocationMarkerPath(path, hctx.LocalPeerID.String()) {
+		return nil
+	}
+	cur, bound := hctx.LocationIndex.Get(path)
+	if bound && cur == h {
+		return nil
+	}
+	// Core rev 3 S-7: revoke writes a marker where none is bound; even revoke
+	// never overwrites one (the first revocation stands — RevokeCapability
+	// returns it).
+	if operation == capability.RevokeTreeOperation && !bound {
+		return nil
+	}
+	return ErrRevocationMarkerImmutable
 }
 
 // recordCapBinding registers (capHash → path) in the capability index if the

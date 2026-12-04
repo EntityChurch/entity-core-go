@@ -88,7 +88,7 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("authz_no_catchall_1",
 		"V7 v7.71 §A4-AUTHZ (AUTHZ-NO-CATCHALL-1): granter identity unresolvable during chain verify MUST surface 403 capability_denied (§5.5 `granter is null → DENY`) — explicit regression pin against the verification_failed catch-all")
 	r.Declare("authz_expired_1",
-		"V7 v7.71 §A4-AUTHZ (AUTHZ-EXPIRED-1): cap used after expires_at MUST surface 403 capability_denied as the default code (§5.6 / §5.2 validity — NOT a separate capability_expired string)")
+		"V7 §5.2/§5.5 validity as amended by core post-0.8.3.25 rev 3 S-6/S-8 (AUTHZ-EXPIRED-1, reversing v7.71 §A4-AUTHZ): cap used past expires_at + S MUST surface 403 capability_expired — expiry has its own code, so a holder can tell renew from ask-for-more")
 	r.Declare("f40_id_scope_include_control",
 		"V7 §5.2 / F40 — control row A (VECTOR-SPEC-2026-07-27): the include-only grant (NO exclude) MUST allow a real `get`. This is the positive control that isolates the exclude entry so a Row-B deny is attributable to canonicalization and not an unrelated policy deny.")
 	r.Declare("f40_id_scope_exclude_literal",
@@ -535,9 +535,8 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 
 	r.Run("authz_expired_1", func() CheckOutcome {
 		// §5.6 + §5.2 validity: a cap whose expires_at is in the past MUST
-		// be refused with 403 capability_denied — NOT a separate
-		// capability_expired string. v7.71 §A4-AUTHZ pins that expiry
-		// surfaces as the default authorization code.
+		// be refused with 403 capability_expired (core post-0.8.3.25 rev 3
+		// S-6, reversing v7.71 §A4-AUTHZ's "expiry uses the default code").
 		if len(client.Grants()) == 0 {
 			return SkipCheck("no authenticated grants to attenuate from")
 		}
@@ -583,16 +582,16 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 		if err != nil {
 			return FailCheck("extract response: " + err.Error())
 		}
-		if status == 403 && code == "capability_denied" {
-			return PassCheck("expired cap on use refused with 403 capability_denied (v7.71 §A4-AUTHZ — expiry uses the default code, NOT a separate capability_expired string)")
-		}
 		if status == 403 && code == "capability_expired" {
-			return FailCheck("AUTHZ-EXPIRED-1 FAIL: returned 403 capability_expired; v7.71 §A4-AUTHZ explicitly pins that expiry uses the default `capability_denied` code (no separate capability_expired string)")
+			return PassCheck("expired cap on use refused with 403 capability_expired (core post-0.8.3.25 rev 3 S-6/S-8 — expiry has its own code; the remedy is renewal, not more scope)")
+		}
+		if status == 403 && code == "capability_denied" {
+			return FailCheck("AUTHZ-EXPIRED-1 FAIL: returned 403 capability_denied — core post-0.8.3.25 rev 3 S-6 gives expiry its own code, 403 capability_expired (\"There is no separate capability_expired string\" is deleted): a holder must be able to tell renew from ask-for-more")
 		}
 		if status == 403 && (code == "verification_failed" || code == "authentication_failed") {
-			return FailCheck(fmt.Sprintf("AUTHZ-EXPIRED-1 FAIL: returned 403 %q; v7.71 §3.3 prohibits catch-all defaults on the authz path — the authorization domain's defined code is `capability_denied`", code))
+			return FailCheck(fmt.Sprintf("AUTHZ-EXPIRED-1 FAIL: returned 403 %q; §3.3 prohibits catch-all defaults on the authz path — expiry's defined code is `capability_expired` (rev 3 S-6)", code))
 		}
-		return FailCheck(fmt.Sprintf("AUTHZ-EXPIRED-1 FAIL: returned status=%d code=%q; v7.71 pins 403 capability_denied", status, code))
+		return FailCheck(fmt.Sprintf("AUTHZ-EXPIRED-1 FAIL: returned status=%d code=%q; rev 3 S-6 pins 403 capability_expired", status, code))
 	})
 
 	r.Run("f40_id_scope_include_control", func() CheckOutcome {

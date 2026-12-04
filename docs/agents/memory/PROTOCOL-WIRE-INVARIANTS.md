@@ -41,3 +41,50 @@ _Moved verbatim from `AGENTS.md` during the 2026-09 memory split; content unchan
 - **The `invalid_request` / `non_canonical_ecf` split is RFC 8949 well-formedness (ECF 1.11 §9.2), so the well-formedness walk must run FIRST; run the canonical scan first and the earliest fault in byte order picks the code (earned 2026-10-05, found by an audit run on rust's grep).** `ecf.RequireCanonical`'s own doc said *"the caller MUST run it only on bytes ecf.Decode has already accepted as well-formed"* — and both receive sites called it BEFORE the decode. Measured wrong: a stray `0xff`, ai 31 on majors 0/1/6, a frame truncated after a tag head (§9.2 names it), and any non-canonical feature followed by a malformation all came back `non_canonical_ecf`. Fix: `wire.DecodeFrame` = `ecf.Wellformed` (syntactic, `checkBuiltinTags=false`, bounded at `MaxNestedLevels` — also §4.10(d)'s first walk) → `RequireCanonical` → struct decode, and both readers call it (the copy-pasted second site is how the order could have drifted). **Rule: when a function documents a precondition on its input, grep its callers the day you write it — the comment does not enforce itself.** Teeth: `TestDecodeFrame_WellformednessDecidesTheCode` (swap the order → exactly the seven "was" rows go red).
 
 - **A refused frame's `request_id` must be recovered with a decode the refusal's cause cannot defeat (§4.11 "where available"; rust §5's class, 2026-10-05).** go recovered it via a full `Envelope` decode then a typed `ExecuteData` decode, so an unassigned simple as the `uri` (or as an `included` key) lost an id that was present — the coded refusal went out uncorrelated and the sender blocked to its deadline. A status-scoring gate cannot see this: the refusal *is* on the wire. Now `wire.BestEffortEnvelope` falls back to `{root.type, root.data}` and `bestEffortRequestID` decodes `request_id` alone. Teeth: `TestDecodeFrame_RefusedFrameKeepsItsRequestID`, `TestBestEffortRequestID_SurvivesABadTypedField` (its control asserts the typed decode DOES fail on the input).
+
+---
+
+## A first-writer-wins slot that does not verify is a suppression primitive
+
+- **Anything bound at a constructable path by whoever arrives first MUST be verified before it is bound — otherwise
+  it forges nothing and suppresses everything (candidate, 2026-10-06 (c), H-11).** `IngestEnvelopeSignatures` bound
+  every `included` `system/signature` at `/{signer}/system/signature/{target}` on every authenticated EXECUTE without
+  verifying it; a later different entity is `signature_path_conflict`. Readers verify (`VerifySpecificSigner`), so a
+  junk signature was never *accepted* — it was *in the way*: the genuine one could no longer be bound, and every read
+  of that signer's signature on that target failed. Once a statement counts only when its signature does, that is
+  how a signed revocation is made to stop counting. Fix: verify before binding; a slot holding a signature that does
+  not verify is reclaimed by one that does; a verified binding is never displaced. Teeth:
+  `core/protocol.TestIngestSignatureVerifiedBeforeBinding_H11` (verification off → red). The shape to look for
+  elsewhere: **presence in an index read as validity** — arch's 2026-10-06 audit found it a layer up across the
+  extensions.
+- **Promoted to a ratified discipline, 2026-10-06 (d) — the second bite was a different shape.** H-11 was the
+  envelope-ingest path; building core rev 3 S-10 found the same unverified bind on every OTHER path that reaches the
+  tree — `tree:put`, merge, revision checkout, handler writes. **Enforcement point:** `HandlerContext.TreeSet`
+  (`refuseUnverifiedSignatureSet`), the one choke point every handler bind passes; teeth
+  `core/tree.TestSignatureSlotVerifyBeforeBind_K28` and `TestTreePutRefusesJunkSignature_K28` (call removed → both red);
+  wire `security.signature_junk_does_not_suppress_genuine` (rust and py: junk displaces the verified binding). **Rule:
+  a verify-before-bind lives at the choke point, never at one entry path** — an ingest-only check left four others open.
+
+## A signature lives at its SIGNER's slot — filing it under another peer's is a claim that the other peer signed
+
+**Ratified on arrival, 2026-10-06 (d): four instances in four shapes, all found in one gate run.** V7 §3.5 keys the
+invariant pointer by signer, `/{signer}/system/signature/{hex}`. The peer-relative shorthand `system/signature/{hex}`
+means *this tree's own peer* — correct only when this peer signed. go wrote someone else's signature there in four
+flows, each self-consistent (written and read at the same wrong path, so its own tests passed): the peer-issued
+resolver cache (the registry's signature at the consumer's slot), the PRECEDE-1 `offline_preseed` vector, the
+issuer's read of a requester's ownership proof (**wire-visible**: the issuer now reads `/{target_peer_id}/…`), and the
+encryption probes (the client's signature in the target's slot). V7 §3.5's discovery-locality paragraph predicts the
+mask exactly: *"typically masked by conformance tests that assert the divergent convention."* **Enforcement point:**
+the S-10 choke point above refuses the bind (signer must derive the slot's peer_id). **To look for:** any
+`LocalSignaturePath(…)` whose signature was not made by this peer's own key — `types.InvariantSignaturePath(signerPID, …)`
+is the form for anyone else's. Companion defect, swept by `TestNoSignatureAlgorithmFromEntityType`: a signature's
+`algorithm` is the key type, never the identity entity's `Type` (`"system/peer"`, seven sites).
+
+## Re-signing a hash read from the tree "to reproduce" a signature is a signing oracle
+
+**Candidate, 2026-10-06 (d) (core rev 3 S-11).** Subscription delivery and the network handler produced a handler
+grant's signature by re-signing the capability hash at `system/capability/grants/{pattern}` — *"deterministic ed25519
+reproduces it byte for byte."* It reproduces it only if the bound capability is the one the peer minted; it signs
+whatever is bound there. Read the signature bound at install (`capability.LocalBoundSignature`). **Enforcement point:**
+`cmd/internal/hygiene.TestSigningSitesAreReviewed` — every production `Sign` call is listed with what it signs; a new
+one fails until reviewed.

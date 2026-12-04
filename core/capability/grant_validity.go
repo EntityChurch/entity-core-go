@@ -3,7 +3,6 @@ package capability
 import (
 	"errors"
 	"fmt"
-	"time"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -164,14 +163,15 @@ func VerifyHandlerGrant(
 	}
 
 	// (7) temporal validity.
-	now := uint64(time.Now().UnixMilli())
-	if tok.NotBefore != nil && now < *tok.NotBefore {
+	// Core rev 3 S-8's one predicate.
+	f, s := FreshnessNow(), Skew()
+	switch CapabilityValidity(tok, f, s) {
+	case NotYetValid:
 		return grantInvalid("grant_not_yet_valid",
-			fmt.Sprintf("not_before=%d, now=%d", *tok.NotBefore, now))
-	}
-	if Expired(tok.ExpiresAt, now) { // CAP-6: exclusive upper bound, expired when now >= expires_at
+			fmt.Sprintf("start − S > F (created_at=%d, F=%d, S=%d)", tok.CreatedAt, f, s))
+	case PastEnd:
 		return grantInvalid("grant_expired",
-			fmt.Sprintf("expires_at=%d, now=%d", *tok.ExpiresAt, now))
+			fmt.Sprintf("F ≥ expires_at + S, or an empty interval (F=%d, S=%d)", f, s))
 	}
 
 	return nil

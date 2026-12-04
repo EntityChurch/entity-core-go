@@ -135,17 +135,18 @@ type LocalExecuteRequest struct {
 // status fields, not Go errors, matching the hctx.Execute contract.
 func (d *Dispatcher) DispatchLocalExecute(ctx context.Context, req LocalExecuteRequest) (*handler.Response, error) {
 	rootCtx := &handler.HandlerContext{
-		Author:           req.Author,
-		AuthorHash:       req.AuthorHash,
-		LocalPeerID:      d.LocalPeerID,
-		CallerCapability: req.CallerCapability,
-		Resource:         req.Resource,
-		Store:            d.Store,
-		LocationIndex:    d.LocationIndex,
-		CapabilityIndex:  d.CapabilityIndex,
-		RequestID:        req.RequestID,
-		Bounds:           req.Bounds,
-		Included:         req.Included,
+		Author:            req.Author,
+		AuthorHash:        req.AuthorHash,
+		LocalPeerID:       d.LocalPeerID,
+		LocalIdentityHash: d.LocalIdentityHash,
+		CallerCapability:  req.CallerCapability,
+		Resource:          req.Resource,
+		Store:             d.Store,
+		LocationIndex:     d.LocationIndex,
+		CapabilityIndex:   d.CapabilityIndex,
+		RequestID:         req.RequestID,
+		Bounds:            req.Bounds,
+		Included:          req.Included,
 	}
 	rootCtx.Execute = d.makeLocalExecute(ctx, rootCtx)
 	rootCtx.GoAsync = d.submitAsync
@@ -446,20 +447,21 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		childHGData, _ := types.CapabilityTokenDataFromEntity(childHandlerGrant)
 		childServeBound := capability.ServeBound(res.handlerData.MaxScope, childHGData).Grants
 		childCtx := &handler.HandlerContext{
-			Author:           callerCtx.Author,
-			AuthorHash:       callerCtx.AuthorHash,
-			LocalPeerID:      callerCtx.LocalPeerID,
-			CallerCapability: childCallerCap,
-			HandlerGrant:     childHandlerGrant,
-			ServeBound:       childServeBound,
-			Resource:         childResource,
-			Store:            callerCtx.Store,
-			LocationIndex:    callerCtx.LocationIndex,
-			CapabilityIndex:  callerCtx.CapabilityIndex,
-			HandlerPattern:   pattern,
-			RequestID:        callerCtx.RequestID,
-			Bounds:           childBounds,
-			ChainDepth:       childDepth,
+			Author:            callerCtx.Author,
+			AuthorHash:        callerCtx.AuthorHash,
+			LocalPeerID:       callerCtx.LocalPeerID,
+			LocalIdentityHash: callerCtx.LocalIdentityHash,
+			CallerCapability:  childCallerCap,
+			HandlerGrant:      childHandlerGrant,
+			ServeBound:        childServeBound,
+			Resource:          childResource,
+			Store:             callerCtx.Store,
+			LocationIndex:     callerCtx.LocationIndex,
+			CapabilityIndex:   callerCtx.CapabilityIndex,
+			HandlerPattern:    pattern,
+			RequestID:         callerCtx.RequestID,
+			Bounds:            childBounds,
+			ChainDepth:        childDepth,
 			// ReactiveTrigger is sourced per-dispatch from the option, NOT
 			// inherited from callerCtx: it marks only the one advance the
 			// delivery mechanism initiated (PROPOSAL-CONTINUATION-STANDING-MODEL

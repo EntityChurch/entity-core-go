@@ -201,7 +201,32 @@ func TestHG3_DifferentSignatureSameSignerReusesIdentity(t *testing.T) {
 	cs := &countingContentStore{inner: store.NewMemoryContentStore()}
 	li := &countingLocationIndex{inner: store.NewMemoryLocationIndex()}
 
-	idEnt, sigA, _, _ := buildIngestFixture(t)
+	// One signer, two real signatures over two targets. (These were opaque
+	// bytes until H-11: ingest now verifies before binding, so a signature
+	// that does not verify is — correctly — never Put.)
+	kp, err := crypto.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idEnt, err := kp.IdentityEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signOver := func(b byte) entity.Entity {
+		var target hash.Hash
+		target.Digest[0] = b
+		e, err := types.SignatureData{
+			Target:    target,
+			Signer:    idEnt.ContentHash,
+			Algorithm: "ed25519",
+			Signature: kp.Sign(target.Bytes()),
+		}.ToEntity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	sigA, sigB := signOver(0x11), signOver(0x22)
 
 	// First ingest — both Put.
 	if err := IngestEnvelopeSignatures(cs, li, map[hash.Hash]entity.Entity{
@@ -210,28 +235,6 @@ func TestHG3_DifferentSignatureSameSignerReusesIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	put1 := cs.put.Load()
-
-	// Build a second signature for the SAME signer over a different target.
-	idData, _ := types.PeerDataFromEntity(idEnt)
-	_ = idData
-	kp, _ := crypto.Generate()
-	var target2 hash.Hash
-	target2.Digest[0] = 0x22
-	// We need the signature signer to match idEnt.ContentHash, so re-derive
-	// the keypair-bound entity isn't possible from a different kp. Instead
-	// build a sigEnt with a synthetic signer field that points at idEnt —
-	// signer-field hash binds the lookup, signature content is opaque for
-	// the ingest path.
-	_ = kp
-	sigB, err := types.SignatureData{
-		Target:    target2,
-		Signer:    idEnt.ContentHash,
-		Algorithm: "ed25519",
-		Signature: []byte{0xde, 0xad, 0xbe, 0xef}, // opaque — ingest doesn't verify
-	}.ToEntity()
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	if err := IngestEnvelopeSignatures(cs, li, map[hash.Hash]entity.Entity{
 		idEnt.ContentHash: idEnt, sigB.ContentHash: sigB,

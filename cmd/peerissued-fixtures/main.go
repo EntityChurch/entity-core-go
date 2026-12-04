@@ -476,7 +476,12 @@ func run(outDir string) error {
 			Files: []string{"binding.cbor", "signature.cbor"},
 			OfflinePreseed: map[string]string{
 				types.PeerIssuedByNamePath(nameFor("PRECEDE-1")): bh,
-				types.LocalSignaturePath(bind.ContentHash):       hex.EncodeToString(sig.ContentHash.Bytes()),
+				// The REGISTRY's slot, never the receiver's own (V7 §3.5: the
+				// invariant pointer is /{signer}/system/signature/{hex}). Until
+				// 2026-10-06 this pre-seeded the receiver's peer-relative slot,
+				// so the local tree claimed the receiver had signed the binding;
+				// core rev 3 S-10's verify-before-bind refuses that bind.
+				types.InvariantSignaturePath(registryPID, bind.ContentHash): hex.EncodeToString(sig.ContentHash.Bytes()),
 			},
 		}
 		writeNotes(dir, entry,
@@ -485,7 +490,7 @@ func run(outDir string) error {
 			fmt.Sprintf("  ContentStore.Put(binding) — content_hash=%s", bh),
 			fmt.Sprintf("  ContentStore.Put(signature) — content_hash=%s", hex.EncodeToString(sig.ContentHash.Bytes())),
 			fmt.Sprintf("  LocationIndex.Bind(%q → binding_hash)", types.PeerIssuedByNamePath(nameFor("PRECEDE-1"))),
-			fmt.Sprintf("  LocationIndex.Bind(%q → signature_hash)", types.LocalSignaturePath(bind.ContentHash)),
+			fmt.Sprintf("  LocationIndex.Bind(%q → signature_hash) — the registry's invariant pointer, not the receiver's own slot", types.InvariantSignaturePath(registryPID, bind.ContentHash)),
 			"Gate: Reader.TreeGet for system/registry/binding/by-name/* MUST NOT be called; same for ContentGet on the binding/signature hashes. Resolve outcome MUST match RESOLVE-1's result.",
 		)
 		vectors = append(vectors, entry)
@@ -579,7 +584,7 @@ func buildBindingPair(signer crypto.Keypair, body types.BindingData) (entity.Ent
 	sigData := types.SignatureData{
 		Target:    bindEnt.ContentHash,
 		Signer:    signerEnt.ContentHash,
-		Algorithm: signerEnt.Type,
+		Algorithm: crypto.KeyTypeString(signer.KeyType),
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()
@@ -607,7 +612,7 @@ func buildRevocationPair(signer crypto.Keypair, bindingHash hash.Hash, revokedAt
 	sigData := types.SignatureData{
 		Target:    revEnt.ContentHash,
 		Signer:    signerEnt.ContentHash,
-		Algorithm: signerEnt.Type,
+		Algorithm: crypto.KeyTypeString(signer.KeyType),
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()
@@ -839,7 +844,10 @@ func verifyPrecede(registryKey crypto.Keypair, registryEnt entity.Entity, regist
 	if _, err := hctx.TreeSet(types.PeerIssuedByNamePath(v.Name), bind.ContentHash, "preseed"); err != nil {
 		return err
 	}
-	if _, err := hctx.TreeSet(types.LocalSignaturePath(bind.ContentHash), sig.ContentHash, "preseed"); err != nil {
+	if _, err := hctx.Store.Put(registryEnt); err != nil {
+		return err
+	}
+	if _, err := hctx.TreeSet(types.InvariantSignaturePath(registryPID, bind.ContentHash), sig.ContentHash, "preseed"); err != nil {
 		return err
 	}
 	be, _ := peerissued.New(registryEnt, registryPID, reader,

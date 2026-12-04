@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -96,19 +97,12 @@ func (h *Handler) handlerGrant() (entity.Entity, entity.Entity, error) {
 	if !ok {
 		return entity.Entity{}, entity.Entity{}, fmt.Errorf("handler grant entity not in store: %s", capHash)
 	}
-	// Deterministic ed25519: re-signing the same hash reproduces the
-	// install-time signature entity byte-for-byte.
-	kp := p.Keypair()
-	sig := kp.Sign(capEnt.ContentHash.Bytes())
-	sigData := types.SignatureData{
-		Target:    capEnt.ContentHash,
-		Signer:    p.Identity().ContentHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
-		Signature: sig,
-	}
-	sigEnt, err := sigData.ToEntity()
-	if err != nil {
-		return entity.Entity{}, entity.Entity{}, fmt.Errorf("build grant signature: %w", err)
+	// The signature bound at install (createHandlerGrants) — read, never
+	// re-signed: core rev 3 S-11. Re-signing whatever capability sat at the
+	// grant path signed whatever another writer had bound there.
+	sigEnt, ok := capability.LocalBoundSignature(p.Store(), p.LocationIndex(), capHash)
+	if !ok {
+		return entity.Entity{}, entity.Entity{}, fmt.Errorf("handler grant signature not bound at its invariant pointer: %s", capHash)
 	}
 	return capEnt, sigEnt, nil
 }

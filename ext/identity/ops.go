@@ -353,6 +353,11 @@ func cascadeCapCleanupOnRevoke(hctx *handler.HandlerContext, revokedAttested has
 		// ({cap_path}/signature) for backward compatibility with caps
 		// minted before EXTENSION-IDENTITY v3.6 removed that convention —
 		// no-op on caps issued post-v3.6.
+		// Core rev 3 S-7: the marker is the revocation; the unbind below is
+		// index housekeeping.
+		if _, err := hctx.RevokeCapability(entry.Hash, "revoke_attestation-cascade"); err != nil {
+			unboundFailures++
+		}
 		if _, ok, _ := hctx.TreeRemove(entry.Path, "revoke_attestation-cascade-cap"); !ok {
 			unboundFailures++
 		}
@@ -644,7 +649,12 @@ func (h *Handler) applyProcessAttestationSideEffects(
 			})
 			break
 		}
-		hctx.TreeRemove(localPeerToControllerCapPath(targetData.Attested), "process_attestation-revoke-cap")
+		capPath := localPeerToControllerCapPath(targetData.Attested)
+		if capHash, bound := hctx.LocationIndex.Get(capPath); bound {
+			// Core rev 3 S-7: write the marker; the unbind is housekeeping.
+			_, _ = hctx.RevokeCapability(capHash, "process_attestation-revoke-cap")
+		}
+		hctx.TreeRemove(capPath, "process_attestation-revoke-cap")
 
 	case types.KindRevocation:
 		// Authority-revocation already verified in IdentityVerifyCert.

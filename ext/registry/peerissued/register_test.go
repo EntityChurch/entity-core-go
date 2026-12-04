@@ -75,7 +75,7 @@ func stageProof(
 	sigData := types.SignatureData{
 		Target:    reqEnt.ContentHash,
 		Signer:    signerIdentity.ContentHash,
-		Algorithm: signerIdentity.Type,
+		Algorithm: crypto.KeyTypeString(signerKP.KeyType),
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()
@@ -85,7 +85,8 @@ func stageProof(
 	if _, err := hctx.Store.Put(sigEnt); err != nil {
 		t.Fatalf("store register-request signature: %v", err)
 	}
-	if err := hctx.LocationIndex.Set(types.LocalSignaturePath(reqEnt.ContentHash), sigEnt.ContentHash); err != nil {
+	// The requester's slot (V7 §3.5), where the issuer reads the proof.
+	if err := hctx.LocationIndex.Set(types.InvariantSignaturePath(string(signerKP.PeerID()), reqEnt.ContentHash), sigEnt.ContentHash); err != nil {
 		t.Fatalf("set signature pointer: %v", err)
 	}
 	return reqEnt

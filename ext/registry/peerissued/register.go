@@ -512,7 +512,13 @@ func (i *Issuer) handleRegisterRequest(_ context.Context, req *handler.Request) 
 // request's content_hash. Returns ("", "", "") on success; (status, code,
 // message) on rejection.
 func (i *Issuer) verifyOwnershipProof(hctx *handler.HandlerContext, reqEnt entity.Entity, targetPeerID string) (uint, string, string) {
-	sigPath := types.LocalSignaturePath(reqEnt.ContentHash)
+	// The REQUESTER's invariant pointer, /{target_peer_id}/system/signature/{hex}
+	// (V7 §3.5: the slot is keyed by signer) — where envelope ingest binds a
+	// proof carried in `included`, and where a requester publishes one. Until
+	// 2026-10-06 this read the ISSUER's own peer-relative slot, so a proof
+	// signed by target_peer_id had to sit in a slot that says the issuer signed
+	// it; core rev 3 S-10's verify-before-bind refuses that bind.
+	sigPath := types.InvariantSignaturePath(targetPeerID, reqEnt.ContentHash)
 	sigHash, ok := hctx.LocationIndex.Get(sigPath)
 	if !ok {
 		return 401, types.RegistryErrSignatureInvalid,
@@ -1149,7 +1155,7 @@ func (i *Issuer) issueBinding(hctx *handler.HandlerContext, normalizedName, targ
 	sigData := types.SignatureData{
 		Target:    bindingEnt.ContentHash,
 		Signer:    identityEnt.ContentHash,
-		Algorithm: identityEnt.Type, // surface only; backend verifies via key_type
+		Algorithm: crypto.KeyTypeString(i.keypair.KeyType),
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()
@@ -1158,6 +1164,9 @@ func (i *Issuer) issueBinding(hctx *handler.HandlerContext, normalizedName, targ
 	}
 	if _, err := hctx.Store.Put(bindingEnt); err != nil {
 		return hash.Hash{}, fmt.Errorf("store binding: %w", err)
+	}
+	if err := i.storeSignerIdentity(hctx); err != nil {
+		return hash.Hash{}, fmt.Errorf("store signer identity: %w", err)
 	}
 	if _, err := hctx.Store.Put(sigEnt); err != nil {
 		return hash.Hash{}, fmt.Errorf("store signature: %w", err)
@@ -1231,7 +1240,7 @@ func (i *Issuer) handleRevokeRequest(_ context.Context, req *handler.Request) (*
 	sigData := types.SignatureData{
 		Target:    revEnt.ContentHash,
 		Signer:    i.signerHash,
-		Algorithm: i.identityType(),
+		Algorithm: crypto.KeyTypeString(i.keypair.KeyType),
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()
@@ -1242,6 +1251,10 @@ func (i *Issuer) handleRevokeRequest(_ context.Context, req *handler.Request) (*
 	if _, err := hctx.Store.Put(revEnt); err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
 			"store revocation: "+err.Error())
+	}
+	if err := i.storeSignerIdentity(hctx); err != nil {
+		return handler.NewErrorResponse(500, "internal_error",
+			"store signer identity: "+err.Error())
 	}
 	if _, err := hctx.Store.Put(sigEnt); err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
@@ -1376,7 +1389,7 @@ func (i *Issuer) handleRenewRequest(_ context.Context, req *handler.Request) (*h
 	sigData := types.SignatureData{
 		Target:    successorEnt.ContentHash,
 		Signer:    i.signerHash,
-		Algorithm: i.identityType(),
+		Algorithm: crypto.KeyTypeString(i.keypair.KeyType),
 		Signature: sigBytes,
 	}
 	sigEnt, err := sigData.ToEntity()
@@ -1387,6 +1400,10 @@ func (i *Issuer) handleRenewRequest(_ context.Context, req *handler.Request) (*h
 	if _, err := hctx.Store.Put(successorEnt); err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
 			"store renewal: "+err.Error())
+	}
+	if err := i.storeSignerIdentity(hctx); err != nil {
+		return handler.NewErrorResponse(500, "internal_error",
+			"store signer identity: "+err.Error())
 	}
 	if _, err := hctx.Store.Put(sigEnt); err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
@@ -1413,12 +1430,20 @@ func (i *Issuer) handleRenewRequest(_ context.Context, req *handler.Request) (*h
 // — recovered from the identity entity (system/peer/ed25519 etc.). Used as
 // SignatureData.Algorithm; the verifier resolves the real key type via the
 // signer's PeerData.key_type.
-func (i *Issuer) identityType() string {
+// storeSignerIdentity puts the issuer's own system/peer in the content store,
+// so every signature it binds resolves to a key a reader can verify against.
+// Core rev 3 S-10: a signature slot binds only a signature that verifies, and
+// one whose signer cannot be resolved verifies for no one.
+func (i *Issuer) storeSignerIdentity(hctx *handler.HandlerContext) error {
 	ent, err := i.keypair.IdentityEntity()
 	if err != nil {
-		return ""
+		return err
 	}
-	return ent.Type
+	if hctx.Store.Has(ent.ContentHash) {
+		return nil
+	}
+	_, err = hctx.Store.Put(ent)
+	return err
 }
 
 func init() {

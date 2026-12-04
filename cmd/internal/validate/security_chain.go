@@ -30,7 +30,7 @@ import (
 // Revocation (register §3 item 7) is intentionally NOT added here — but the
 // reason is now "vector owed," not "mechanism unpinned": D-VOC was RULED at
 // V7 v7.62 (§5.1/§6.2 — an explicit marker check at
-// system/capability/revocations/{root_hash_hex}, not the old V-1-tree-unbind
+// system/capability/revocations/{hash_hex} — at every link since core rev 2 S-7 — not the old V-1-tree-unbind
 // vs V-2-list framing this comment used to cite). The owed work is the two
 // go-authored conformance vectors in GUIDE-CONFORMANCE §9's capability-handler
 // register — item (i) wire-only cap revocation distinguishing (request → revoke
@@ -71,6 +71,13 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	r.Declare("chain_max_delegation_depth_within_admitted", "V7 §5.7 — a chain WITHIN max_delegation_depth MUST be admitted (the accept direction; the deny direction is below)")
 	r.Declare("chain_max_delegation_depth_exceeded_denied", "V7 §5.7 — a chain EXCEEDING max_delegation_depth MUST be denied 403 capability_denied (nothing drove max_delegation_depth before; impl in core/capability/delegation.go)")
 	r.Declare("chain_max_delegation_ttl_within_admitted", "V7 §5.7 — a child whose lifetime is WITHIN the parent's max_delegation_ttl MUST be admitted (the accept arm for chain_max_delegation_ttl_denied)")
+	r.Declare("revocation_intermediate_link_denied", "V7 §5.1/§6.2 (is_revoked, revoke) as amended by core post-0.8.3.25 rev 2 S-7 (K-23) — delegate conn→L0→L1, revoke the INTERMEDIATE L0 at the peer → the same chain MUST be denied (a root-only is_revoked admits it)")
+	r.Declare("revocation_leaf_link_denied", "V7 §5.1/§6.2 (is_revoked, revoke) as amended by core post-0.8.3.25 rev 2 S-7 (K-23) — revoke the PRESENTED leaf L1 at the peer → the same chain MUST be denied")
+	r.Declare("revocation_by_granter_without_revoke_cap", "V7 §6.2 Authorization on `revoke` case (b), core post-0.8.3.25 rev 3 S-7 (K-23) — delegate conn→L0→L1; presenting L0 (which covers only tree:get), revoke L1, the link we granted → accepted with no revoke capability, and the chain through L1 MUST then be denied")
+	r.Declare("restriction_undeclared_constraint_denied", "V7 §5.6 constraints as amended by core post-0.8.3.25 rev 3 S-13 (K-29) — a tree:get grant whose constraints carry a key the tree handler does not declare MUST be denied (positive control: the same grant without it is admitted)")
+	r.Declare("restriction_unknown_caveat_denied", "V7 §5.7 delegation_caveats as amended by core post-0.8.3.25 rev 3 S-13 (K-29) — a link carrying a delegation_caveats field the verifier does not implement MUST be denied (positive control: the same link with known caveats only is admitted)")
+	r.Declare("signature_junk_does_not_suppress_genuine", "V7 §3.5 Signature storage as amended by core post-0.8.3.25 rev 3 S-10 (K-28) — a junk signature put first at a signer's invariant-pointer slot MUST NOT suppress the genuine signature put after it, and MUST NOT displace it afterwards")
+	r.Declare("revocation_marker_delete_refused", "V7 §5.1/§6.2 (is_revoked, revoke) as amended by core post-0.8.3.25 rev 2 S-7 (K-23) — tree:put delete of a revocation marker MUST be refused (403 permission_denied) and the token MUST stay revoked: the revocation set is grow-only")
 	r.Declare("level2_path_authority_no_existence_leak", "V7 §6.5 (0.8.3.17 Level-1/Level-2 observation property [MUST]) — a caller admitted for the handler+op but with NO authority over path p gets the SAME answer whether p exists or not. No answer may depend on p's existence or content before the Level-2 check passes (a handler that 404s a missing path before its Level-2 check leaks existence)")
 	r.Declare("level2_unimplemented_op_no_existence_leak", "V7 §6.5/§6.2 (0.8.3.17 Level-2 property + 0.8.2.30) — the 501 of the three observable answers: a caller ADMITTED for a handler+op the handler does not implement gets 501, emitted after check_permission and before path resolution, so it is the SAME whether the path exists or not. The permission_denied third answer is not wire-reachable (every handler is seeded a grant, §6.9)")
 
@@ -152,6 +159,55 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 		}
 		return toOutcome(probeMaxDelegationTTLWithinAdmitted(client))
 	})
+	// K-23 (S-7). Gated on the admit posture like the KS-44 arms: each probe's
+	// positive control needs the chain admitted before the revocation.
+	var revokedChain selfChain
+	r.Run("revocation_intermediate_link_denied", func() CheckOutcome {
+		if admitSkip != "" {
+			return SkipCheck(admitSkip)
+		}
+		out, chain := probeRevokedLinkDenied(client, "revocation_intermediate_link_denied", 0, "intermediate")
+		revokedChain = chain
+		return out
+	})
+	r.Run("revocation_leaf_link_denied", func() CheckOutcome {
+		if admitSkip != "" {
+			return SkipCheck(admitSkip)
+		}
+		out, _ := probeRevokedLinkDenied(client, "revocation_leaf_link_denied", 1, "presented leaf")
+		return out
+	})
+	r.Run("revocation_marker_delete_refused", func() CheckOutcome {
+		if admitSkip != "" {
+			return SkipCheck(admitSkip)
+		}
+		return probeRevocationMarkerDeleteRefused(client, revokedChain)
+	})
+	r.Run("revocation_by_granter_without_revoke_cap", func() CheckOutcome {
+		if admitSkip != "" {
+			return SkipCheck(admitSkip)
+		}
+		return probeGranterRevokesWithoutRevokeCap(client)
+	})
+	// K-29 (S-13). Gated on the admit posture: each arm's positive control
+	// needs the restriction-free twin admitted.
+	r.Run("restriction_undeclared_constraint_denied", func() CheckOutcome {
+		if admitSkip != "" {
+			return SkipCheck(admitSkip)
+		}
+		return probeUndeclaredConstraintDenied(client)
+	})
+	r.Run("restriction_unknown_caveat_denied", func() CheckOutcome {
+		if admitSkip != "" {
+			return SkipCheck(admitSkip)
+		}
+		return probeUnknownCaveatDenied(client)
+	})
+	// K-28 (S-10). Not gated on admit: it writes at the client's own
+	// signature slot, and SKIPs if the connection cap cannot tree:put there.
+	r.Run("signature_junk_does_not_suppress_genuine", func() CheckOutcome {
+		return probeJunkSignatureDoesNotSuppress(client)
+	})
 	r.Run("level2_path_authority_no_existence_leak", func() CheckOutcome {
 		return toOutcome(probeLevel2NoExistenceLeak(client))
 	})
@@ -209,14 +265,34 @@ type chainCap struct {
 // (every cap + its signature + our identity + the connection cap chain) is
 // placed in `included` so the responder can walk it to the local-peer root.
 func buildSelfChainExecute(client *PeerClient, caps []chainCap, uri, operation string, resource *types.ResourceTarget) (entity.Envelope, hash.Hash, error) {
+	chain, err := mintSelfChain(client, caps)
+	if err != nil {
+		return entity.Envelope{}, hash.Hash{}, err
+	}
+	env, err := executeWithSelfChain(client, chain, uri, operation, resource)
+	if err != nil {
+		return entity.Envelope{}, hash.Hash{}, err
+	}
+	return env, chain.links[len(chain.links)-1], nil
+}
+
+// selfChain is a minted self-delegated chain: links[0] is delegated from the
+// connection cap, the last element is the leaf presented as the capability.
+// Kept so one chain can be presented more than once — before and after a
+// revocation (K-23) — under fresh request_ids.
+type selfChain struct {
+	links    []hash.Hash
+	included map[hash.Hash]entity.Entity
+}
+
+func mintSelfChain(client *PeerClient, caps []chainCap) (selfChain, error) {
 	kp := client.Keypair()
 	identity := client.IdentityEntity()
 	now := uint64(time.Now().UnixMilli())
 	defaultExp := now + 5*60*1000
 
 	parentHash := client.CapEntity().ContentHash
-	chainIncluded := map[hash.Hash]entity.Entity{}
-	var leafCap entity.Entity
+	chain := selfChain{included: map[hash.Hash]entity.Entity{}}
 	for _, c := range caps {
 		ph := parentHash
 		exp := c.expiresAt
@@ -236,21 +312,39 @@ func buildSelfChainExecute(client *PeerClient, caps []chainCap, uri, operation s
 		}
 		capEnt, sigEnt, err := createCapabilityToken(td, kp, identity)
 		if err != nil {
-			return entity.Envelope{}, hash.Hash{}, err
+			return selfChain{}, err
 		}
-		chainIncluded[capEnt.ContentHash] = capEnt
-		chainIncluded[sigEnt.ContentHash] = sigEnt
+		chain.included[capEnt.ContentHash] = capEnt
+		chain.included[sigEnt.ContentHash] = sigEnt
 		parentHash = capEnt.ContentHash
-		leafCap = capEnt
+		chain.links = append(chain.links, capEnt.ContentHash)
 	}
+	if len(chain.links) == 0 {
+		return selfChain{}, fmt.Errorf("mintSelfChain: no links")
+	}
+	return chain, nil
+}
 
+// executeWithSelfChain builds a fresh signed EXECUTE (new request_id) whose
+// capability is chain's leaf. The full chain (every cap + its signature + our
+// identity + the connection cap chain) is placed in `included` so the
+// responder can walk it to the local-peer root.
+func executeWithSelfChain(client *PeerClient, chain selfChain, uri, operation string, resource *types.ResourceTarget) (entity.Envelope, error) {
 	params, _, err := buildSimpleGetParams()
 	if err != nil {
-		return entity.Envelope{}, hash.Hash{}, err
+		return entity.Envelope{}, err
 	}
+	return executeWithSelfChainParams(client, chain, uri, operation, params, resource)
+}
+
+// executeWithSelfChainParams is executeWithSelfChain with caller-chosen params.
+func executeWithSelfChainParams(client *PeerClient, chain selfChain, uri, operation string, params entity.Entity, resource *types.ResourceTarget) (entity.Envelope, error) {
+	kp := client.Keypair()
+	identity := client.IdentityEntity()
+
 	rawParams, err := ecf.Encode(params)
 	if err != nil {
-		return entity.Envelope{}, hash.Hash{}, err
+		return entity.Envelope{}, err
 	}
 
 	execData := types.ExecuteData{
@@ -259,23 +353,23 @@ func buildSelfChainExecute(client *PeerClient, caps []chainCap, uri, operation s
 		Operation:  operation,
 		Params:     rawParams,
 		Author:     identity.ContentHash,
-		Capability: leafCap.ContentHash,
+		Capability: chain.links[len(chain.links)-1],
 		Resource:   resource,
 	}
 	execEntity, err := execData.ToEntity()
 	if err != nil {
-		return entity.Envelope{}, hash.Hash{}, err
+		return entity.Envelope{}, err
 	}
 	execSig, err := signEntity(execEntity.ContentHash, kp, identity)
 	if err != nil {
-		return entity.Envelope{}, hash.Hash{}, err
+		return entity.Envelope{}, err
 	}
 
 	included := map[hash.Hash]entity.Entity{
 		identity.ContentHash: identity,
 		execSig.ContentHash:  execSig,
 	}
-	for h, e := range chainIncluded {
+	for h, e := range chain.included {
 		included[h] = e
 	}
 	// Connection cap + its chain (server identity + connection cap signature).
@@ -285,7 +379,7 @@ func buildSelfChainExecute(client *PeerClient, caps []chainCap, uri, operation s
 		included[h] = entity.Entity{Type: ent.Type, Data: ent.Data, ContentHash: h}
 	}
 
-	return entity.NewEnvelope(execEntity, included), leafCap.ContentHash, nil
+	return entity.NewEnvelope(execEntity, included), nil
 }
 
 // denyOutcome sends env and classifies the result as a security outcome.
@@ -560,8 +654,8 @@ func probeContentHashSubstitution(client *PeerClient) CheckResult {
 // transitively by verify_cap_chain; this vector pins it directly.
 func probeChainMidLinkExpiryDenied(client *PeerClient) CheckResult {
 	now := uint64(time.Now().UnixMilli())
-	middleExpired := now - 1      // middle: expired 1ms ago
-	leafValid := now + 60*60*1000 // leaf: valid for another hour
+	middleExpired := now - 2*300_000 // middle: expired past every declared skew (S-8: valid until F ≥ end + S, S ≤ 300 s)
+	leafValid := now + 60*60*1000    // leaf: valid for another hour
 	wildcard := types.GrantEntry{
 		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
 		Resources:  types.CapabilityScope{Include: []string{"*"}},

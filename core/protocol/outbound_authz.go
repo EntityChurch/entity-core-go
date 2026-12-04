@@ -192,10 +192,9 @@ func (d *Dispatcher) presentedAuthorizes(capEnt entity.Entity, includedChain []e
 
 	// Not revoked (§6.2 Capability validity).
 	if capability.IsRevoked(capEnt, capability.RevocationContext{
-		ContentStore:    d.Store,
-		LocationIndex:   d.LocationIndex,
-		Included:        included,
-		CapabilityIndex: d.CapabilityIndex,
+		ContentStore:  d.Store,
+		LocationIndex: d.LocationIndex,
+		Included:      included,
 	}) {
 		return false
 	}

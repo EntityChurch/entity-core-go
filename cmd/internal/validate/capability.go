@@ -11,7 +11,9 @@
 //
 //   1. subset-validation at request (against caller's cap AND policy)
 //   2. revoke happy path (marker written; revoked cap rejected on use)
-//   3. revoke authz (no granter-only carve-out)
+//   3. revoke authz — a revoke capability (case a), or a granter on the
+//      target's chain (case b, core rev 3 S-7; driven by
+//      security.revocation_by_granter_without_revoke_cap)
 //   4. configure (writes policy entry; rejects partial prefixes)
 //   5. §4.4 union at authenticate-response
 //      (deferred — needs a fresh handshake; see running log §5)

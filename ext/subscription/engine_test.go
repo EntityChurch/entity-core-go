@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -426,7 +427,9 @@ func TestDeliverTokenExpiryTerminates(t *testing.T) {
 
 	// Create an already-expired token.
 	now := uint64(time.Now().UnixMilli())
-	expired := now - 1000 // expired 1 second ago
+	// Expired beyond S_MAX: under core rev 3 S-8 a token is still valid until
+	// F ≥ expires_at + S, so "1 s ago" is inside every declared skew.
+	expired := now - 2*capability.MaxSkewMs
 	capData := types.CapabilityTokenData{
 		Grants: []types.GrantEntry{
 			{

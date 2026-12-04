@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"sync"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
-	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -136,32 +136,16 @@ func lookupHandlerGrant(kp crypto.Keypair, identity entity.Entity, cs store.Cont
 		return entity.Entity{}, entity.Entity{}, fmt.Errorf("handler grant entity not in store: %s", capHash)
 	}
 
-	// Find the signature for this capability token.
-	sigEntity, ok := findSignatureFor(kp, identity, cs, capEntity.ContentHash)
+	// The grant's signature, bound at its invariant pointer when the peer
+	// minted it (createHandlerGrants). Never re-signed here: core rev 3
+	// S-11 — a key signs only as its holder's decision over an entity it
+	// built, never a hash read from a tree path another writer may have
+	// bound. Re-signing whatever capability sat at the grant path made this
+	// a signing oracle for any party able to bind one there.
+	sigEntity, ok := capability.LocalBoundSignature(cs, li, capEntity.ContentHash)
 	if !ok {
 		return entity.Entity{}, entity.Entity{}, fmt.Errorf("no signature found for handler grant %s", capHash)
 	}
 
 	return capEntity, sigEntity, nil
-}
-
-// findSignatureFor reconstructs and looks up the signature for the given hash.
-func findSignatureFor(kp crypto.Keypair, identity entity.Entity, cs store.ContentStore, targetHash hash.Hash) (entity.Entity, bool) {
-	sig := kp.Sign(targetHash.Bytes())
-	sigData := types.SignatureData{
-		Target:    targetHash,
-		Signer:    identity.ContentHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
-		Signature: sig,
-	}
-	sigEntity, err := sigData.ToEntity()
-	if err != nil {
-		return entity.Entity{}, false
-	}
-	// Verify it's in the store.
-	stored, ok := cs.Get(sigEntity.ContentHash)
-	if ok {
-		return stored, true
-	}
-	return sigEntity, true // Return freshly created — same content
 }

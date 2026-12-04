@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -235,6 +236,12 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 			return d.makeErrorResponse(execData.RequestID, 401, "unresolvable_grantee", err.Error())
 		case errors.Is(err, ecerrors.ErrCapabilityRevoked):
 			return d.makeErrorResponse(execData.RequestID, 403, "capability_revoked", err.Error())
+		case errors.Is(err, ecerrors.ErrCapabilityExpired):
+			// Core rev 3 S-6/S-8: expiry has its own code — the remedy is to
+			// renew from whoever issued the link, not to ask for more scope.
+			return d.makeErrorResponse(execData.RequestID, 403, "capability_expired", err.Error())
+		case errors.Is(err, ecerrors.ErrCapabilityNotYetValid):
+			return d.makeErrorResponse(execData.RequestID, 403, "capability_not_yet_valid", err.Error())
 		case errors.Is(err, ecerrors.ErrCapabilityDenied):
 			return d.makeErrorResponse(execData.RequestID, 403, "capability_denied", err.Error())
 		case errors.Is(err, ecerrors.ErrAuthenticationFailed):
@@ -246,10 +253,10 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	d.debugf("execute: auth ok")
 
 	// V7 v7.62 §5.1 + RULING-CLASS-C-403-CAPABILITY-REVOKED-CORE:
-	// revocation check on the presented capability. Walks the chain to its
-	// root, checks the binding (via the observational capability_path_for
-	// index), and checks the explicit marker at
-	// system/capability/revocations/{root_hash_hex}. Wire-only caps are
+	// revocation check on the presented capability. Walks the chain from the
+	// presented link to its root and, at EVERY link (core rev 2 S-7), checks
+	// the binding (via the observational capability_path_for index) and the
+	// explicit marker at system/capability/revocations/{link_hash_hex}. Wire-only caps are
 	// covered by the marker check; path-bound caps get defense in depth.
 	//
 	// RULING-CLASS-C: when is_revoked returns true the verifier KNOWS the
@@ -260,12 +267,18 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// in-flight cascade race (fail-fast retry semantics); we don't
 	// distinguish race from non-race here, so the conservative call is the
 	// 403 surface that applies to both.
+	// Core rev 3 S-9: a request whose author is a revoked or denied key is
+	// refused 403 peer_revoked — at the revocation step of the pinned
+	// order, after the signature and the chain verified.
+	if capability.KeyRevoked(d.Store, d.LocationIndex, execData.Author, nil) {
+		return d.makeErrorResponse(execData.RequestID, 403, "peer_revoked",
+			"the request's author key is revoked or denied by this peer (S-9)")
+	}
 	if capEntity, ok := env.FindIncluded(execData.Capability); ok {
 		if capability.IsRevoked(capEntity, capability.RevocationContext{
-			ContentStore:    d.Store,
-			LocationIndex:   d.LocationIndex,
-			Included:        env.Included,
-			CapabilityIndex: d.CapabilityIndex,
+			ContentStore:  d.Store,
+			LocationIndex: d.LocationIndex,
+			Included:      env.Included,
 		}) {
 			return d.makeErrorResponse(execData.RequestID, 403, "capability_revoked",
 				"capability revoked")
@@ -339,11 +352,29 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 			"granter unresolvable: "+gerr.Error(), rejectedMarker)
 	}
 	matchingGrant, permitted := capability.FindMatchingGrant(execData, capData, pattern, d.LocalPeerID, granterPeerID)
+	if !permitted && granterRevokes(pattern, execData, env.Included, d.LocalPeerID) {
+		// §6.2 Authorization on `revoke` case (b), core rev 3 S-7: the author
+		// granted a link on the target's chain, which verifies here. It needs
+		// no revoke capability — a granter can only shrink what it conferred.
+		// The request itself was authenticated above like any other.
+		permitted = true
+	}
 	if !permitted {
 		rejectedMarker := d.bindRejectedChainErrorMarker(
 			execData, "capability_denied", execData.URI, requestingPeerIDFromExec(execData, env))
 		return d.makeErrorResponseWithRejectedMarker(execData.RequestID, 403, "capability_denied",
 			"insufficient capability for handler scope", rejectedMarker)
+	}
+
+	// Core rev 3 S-13: a restriction a verifier does not understand denies.
+	// The authorizing grant's `constraints` keys must each be declared by the
+	// target handler (handler.ConstraintDeclarer); an undeclared one is a
+	// narrowing nobody enforces, and skipping it widens the grant.
+	if bad := handler.UndeclaredConstraintKey(matchingGrant.Constraints, h); bad != "" {
+		rejectedMarker := d.bindRejectedChainErrorMarker(
+			execData, "capability_denied", execData.URI, requestingPeerIDFromExec(execData, env))
+		return d.makeErrorResponseWithRejectedMarker(execData.RequestID, 403, "capability_denied",
+			"grant constraint "+strconv.Quote(bad)+" is not declared by handler "+pattern+" (a restriction not understood denies)", rejectedMarker)
 	}
 
 	// Handler grant (0.8.3.13 / §6.8): validated AFTER check_permission and
@@ -459,24 +490,25 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	hgData, _ := types.CapabilityTokenDataFromEntity(handlerGrant)
 	serveBound := capability.ServeBound(res.handlerData.MaxScope, hgData).Grants
 	hctx := &handler.HandlerContext{
-		Author:           authorPeerID,
-		AuthorHash:       execData.Author,
-		SessionPeerID:    sessionPeerID,
-		LocalPeerID:      d.LocalPeerID,
-		CallerCapability: capEntity,
-		HandlerGrant:     handlerGrant,
-		ServeBound:       serveBound,
-		MatchingGrant:    &matchingGrant,
-		Resource:         normalizedResource,
-		Store:            d.Store,
-		LocationIndex:    d.LocationIndex,
-		CapabilityIndex:  d.CapabilityIndex,
-		HandlerPattern:   pattern,
-		RequestID:        execData.RequestID,
-		Bounds:           bounds,
-		ChainDepth:       inheritedChainDepth(bounds),
-		Included:         env.Included,
-		ConnectionState:  connState,
+		Author:            authorPeerID,
+		AuthorHash:        execData.Author,
+		SessionPeerID:     sessionPeerID,
+		LocalPeerID:       d.LocalPeerID,
+		CallerCapability:  capEntity,
+		LocalIdentityHash: d.LocalIdentityHash,
+		HandlerGrant:      handlerGrant,
+		ServeBound:        serveBound,
+		MatchingGrant:     &matchingGrant,
+		Resource:          normalizedResource,
+		Store:             d.Store,
+		LocationIndex:     d.LocationIndex,
+		CapabilityIndex:   d.CapabilityIndex,
+		HandlerPattern:    pattern,
+		RequestID:         execData.RequestID,
+		Bounds:            bounds,
+		ChainDepth:        inheritedChainDepth(bounds),
+		Included:          env.Included,
+		ConnectionState:   connState,
 	}
 	hctx.Execute = d.makeLocalExecute(ctx, hctx)
 	hctx.GoAsync = d.submitAsync
@@ -677,15 +709,16 @@ func (d *Dispatcher) dispatchToHandler(ctx context.Context, handlerPath string, 
 		sessionPeerID = connState.RemotePeerID
 	}
 	hctx := &handler.HandlerContext{
-		LocalPeerID:     d.LocalPeerID,
-		SessionPeerID:   sessionPeerID,
-		Store:           d.Store,
-		LocationIndex:   d.LocationIndex,
-		CapabilityIndex: d.CapabilityIndex,
-		HandlerPattern:  res.pattern,
-		RequestID:       execData.RequestID,
-		Included:        env.Included,
-		ConnectionState: connState,
+		LocalPeerID:       d.LocalPeerID,
+		LocalIdentityHash: d.LocalIdentityHash,
+		SessionPeerID:     sessionPeerID,
+		Store:             d.Store,
+		LocationIndex:     d.LocationIndex,
+		CapabilityIndex:   d.CapabilityIndex,
+		HandlerPattern:    res.pattern,
+		RequestID:         execData.RequestID,
+		Included:          env.Included,
+		ConnectionState:   connState,
 	}
 	hctx.Execute = d.makeLocalExecute(ctx, hctx)
 	hctx.GoAsync = d.submitAsync
@@ -964,4 +997,23 @@ func absoluteURIPathInvalid(uri string) bool {
 		return false
 	}
 	return store.ValidateAbsolutePath(p) != nil
+}
+
+// granterRevokes reports whether an EXECUTE is a `system/capability:revoke`
+// whose author is a granter on the target token's chain (§6.2 case (b), core
+// rev 3 S-7). Any other request, an undecodable revoke-request, or a chain that
+// does not verify here → false.
+func granterRevokes(pattern string, execData types.ExecuteData, included map[hash.Hash]entity.Entity, localPeerID crypto.PeerID) bool {
+	if pattern != "system/capability" || execData.Operation != "revoke" {
+		return false
+	}
+	var paramsEntity entity.Entity
+	if err := decodeRawEntity(execData.Params, &paramsEntity); err != nil {
+		return false
+	}
+	var rr types.CapabilityRevokeRequestData
+	if err := ecf.Decode(paramsEntity.Data, &rr); err != nil {
+		return false
+	}
+	return capability.GranterMayRevoke(rr.Token, execData.Author, included, localPeerID)
 }

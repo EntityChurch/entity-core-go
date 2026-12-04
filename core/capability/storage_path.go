@@ -2,6 +2,7 @@ package capability
 
 import (
 	"encoding/hex"
+	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -43,7 +44,7 @@ func RevocationPathFor(capHash hash.Hash) string {
 // resolves a capability's content hash to its canonical storage path via the
 // observational reverse index. Returns ("", false) for wire-only caps (no
 // recorded binding) — the is_revoked algorithm then falls through to the
-// marker check at system/capability/revocations/{root_hash_hex}.
+// marker check at system/capability/revocations/{link_hash_hex}.
 //
 // Per V7 v7.62 §5.1, the signature is (hash) → (path, bool). The index is
 // scheme-agnostic by construction: the verifier need not know the
@@ -86,4 +87,27 @@ func PathFor(capEntity entity.Entity) (string, bool, error) {
 		return MultiSigRootGrantsPrefix + "/" + hex.EncodeToString(capEntity.ContentHash.Bytes()), true, nil
 	}
 	return "", false, nil
+}
+
+// RevokeTreeOperation is the mutation-context operation the `revoke` handler
+// binds a marker under. Core rev 2 S-7: markers are written ONLY by `revoke`,
+// so it is the one operation HandlerContext.TreeSet admits under
+// RevocationsRoot.
+const RevokeTreeOperation = "capability-revoke"
+
+// IsRevocationMarkerPath reports whether path names the LOCAL peer's
+// revocation set — RevocationsRoot or anything under it — in either the
+// peer-relative form or the absolute /{localPeerID}/ form. Core rev 2 S-7:
+// the set is grow-only, so every write that could unbind or overwrite an
+// entry here is refused for every caller.
+func IsRevocationMarkerPath(path, localPeerID string) bool {
+	rel := path
+	if strings.HasPrefix(rel, "/") {
+		prefix := "/" + localPeerID + "/"
+		if localPeerID == "" || !strings.HasPrefix(rel, prefix) {
+			return false
+		}
+		rel = rel[len(prefix):]
+	}
+	return rel == RevocationsRoot || strings.HasPrefix(rel, RevocationsRoot+"/")
 }
