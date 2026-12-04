@@ -30,27 +30,6 @@ func (e Envelope) FindIncluded(h hash.Hash) (Entity, bool) {
 	return ent, ok
 }
 
-// FindSignatureFor scans the included entities for a system/signature entity
-// whose data.target matches the given hash.
-func (e Envelope) FindSignatureFor(target hash.Hash) (Entity, bool) {
-	for _, ent := range e.Included {
-		if ent.Type != "system/signature" {
-			continue
-		}
-		// Target is a Hash (CBOR byte string on wire).
-		var sigData struct {
-			Target hash.Hash `cbor:"target"`
-		}
-		if err := cborDecode(ent.Data, &sigData); err != nil {
-			continue
-		}
-		if sigData.Target == target {
-			return ent, true
-		}
-	}
-	return Entity{}, false
-}
-
 // ValidateAll validates the root entity and all included entity hashes, and
 // binds every included MAP KEY to the entity it addresses.
 func (e Envelope) ValidateAll() error {

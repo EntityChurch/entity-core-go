@@ -14,12 +14,14 @@ import (
 // and true on hit, zero value and false on miss.
 type EntityResolver func(hash.Hash) (entity.Entity, bool)
 
-// SignatureResolver looks up a signature entity by both target hash and
-// signer identity hash. Used by CheckCreatorAuthority's multi-sig branch
-// (M7) where multiple constituents sign the same target. Per
+// SignatureResolver returns EVERY signature by the given signer over the given
+// target. Used by CheckCreatorAuthority's multi-sig branch (M7) where multiple
+// constituents sign the same target. It returns all of them, not the first,
+// because any one that verifies suffices and a planted one that does not must
+// not hide it (§5.5 signature_verifies, 0.8.3.29 F159). Per
 // PROPOSAL-MULTISIG-CORE-PRIMITIVE §4.0, signature scope is the envelope's
 // `included` set only — signatures are wire artifacts, not persistent state.
-type SignatureResolver func(target, signer hash.Hash) (entity.Entity, bool)
+type SignatureResolver func(target, signer hash.Hash) []types.SignatureData
 
 // IncludedResolver wraps a static included map as an EntityResolver. Useful
 // when only the envelope's included set is in scope (e.g., dispatch chain
@@ -34,8 +36,8 @@ func IncludedResolver(included map[hash.Hash]entity.Entity) EntityResolver {
 // IncludedSignatureResolver wraps an envelope's included map as a
 // SignatureResolver, enumerating signature entities by (target, signer).
 func IncludedSignatureResolver(included map[hash.Hash]entity.Entity) SignatureResolver {
-	return func(target, signer hash.Hash) (entity.Entity, bool) {
-		return findSignatureBySigner(target, signer, included)
+	return func(target, signer hash.Hash) []types.SignatureData {
+		return signaturesBy(signaturesOver(target, included), signer)
 	}
 }
 
@@ -175,12 +177,8 @@ func CheckCreatorAuthority(capEntity entity.Entity, identity hash.Hash, resolve 
 		if findSig == nil {
 			continue
 		}
-		sigEntity, ok := findSig(ent.ContentHash, identity)
-		if !ok {
-			continue
-		}
-		sigData, sigErr := types.SignatureDataFromEntity(sigEntity)
-		if sigErr != nil {
+		sigs := findSig(ent.ContentHash, identity)
+		if len(sigs) == 0 {
 			continue
 		}
 		// Identity-entity lookup mirrors V7 line 1986–1988's dual-lookup
@@ -197,8 +195,11 @@ func CheckCreatorAuthority(capEntity entity.Entity, identity hash.Hash, resolve 
 		if !ktOK {
 			continue
 		}
-		if crypto.Verify(ktByte, writerIdentity.PublicKey, ent.ContentHash.Bytes(), sigData.Signature) {
-			return true, chain, nil
+		// Any verifying signature by the writer counts (0.8.3.29 F159).
+		for _, sigData := range sigs {
+			if crypto.Verify(ktByte, writerIdentity.PublicKey, ent.ContentHash.Bytes(), sigData.Signature) {
+				return true, chain, nil
+			}
 		}
 	}
 	return false, chain, nil

@@ -144,24 +144,52 @@ func (NopInboxRelayResolver) Resolve(string) (types.InboxRelayData, bool) {
 // forwarding relay's own relay-forward grant. The caller observes this as
 // forward-result{status: queued-fallback, stored_at: ...}.
 type OutboundDispatcher interface {
-	// ForwardToNextHop sends a `system/relay:forward` EXECUTE to nextHopPeerID
-	// carrying the (TTL-decremented) forward-request + the same inner envelope.
-	// Used on intermediate hops.
-	ForwardToNextHop(ctx context.Context, nextHopPeerID string, req types.ForwardRequestData, inner entity.Entity) (*handler.Response, error)
+	// ConnectHop connects to peerID (or reuses the held connection) and
+	// returns the grant peerID delivered when this relay connected — or one
+	// it issued since — with the entities its chain verifies against
+	// (EXTENSION-RELAY 1.8 §3.1.1; V7 §4.4, §6.9a.2). Connecting spends no
+	// handler's grant. The forward and the carried delivery are then sent
+	// through the handler's own Execute, so the §1.4 PD-2 gate runs on them
+	// with this grant as the presented credential. Returns
+	// ErrDestinationUnreachable when peerID cannot be reached.
+	ConnectHop(ctx context.Context, peerID string) (entity.Entity, []entity.Entity, error)
 	// DeliverInner sends the inner envelope to destinationPeerID as a normal
-	// inbound EXECUTE — byte-identical to direct delivery (§3.1.1 + §9).
+	// inbound EXECUTE — byte-identical to direct delivery (§3.1.1 + §9). It
+	// authors no request and spends no grant of this relay's.
 	// Returns ErrDestinationUnreachable when there's no live session.
 	DeliverInner(ctx context.Context, destinationPeerID string, inner entity.Entity) (*handler.Response, error)
 }
 
-// CarriedDeliverer is the RELAY v1.6 terminal hop (§3.1.1): the relay authors
-// a system/inbox:receive at the destination's declared inbox path, carrying
-// the inner envelope's bytes unaltered as its content, under the capability
-// the destination granted it. The destination executes the inner request by
-// carried admission (EXTENSION-INBOX §3.2a). A dispatcher without it can only
-// deliver the inner raw, which a session refuses (§4.2a).
-type CarriedDeliverer interface {
-	DeliverCarried(ctx context.Context, destinationPeerID, inboxPath string, inner entity.Entity) (*handler.Response, error)
+// errNoOutboundGate: the request carries no Execute, so a hop cannot be sent
+// through the PD-2 gate. Never sent around it.
+var errNoOutboundGate = errors.New("relay: no handler Execute to send the hop through the outbound gate")
+
+// sendHop sends operation to peerID's handler at uri under the grant peerID
+// delivered on connect, through the handler's own Execute — the path that
+// runs the §1.4 PD-2 gate (the relay's grant answers what; the next hop's
+// grant relaxes only where). The inner envelope rides in included, unaltered.
+// A refusal comes back as a response, never as an error: a refused hop is not
+// an unreachable one (EXTENSION-RELAY 1.8 §3.1.1), so §6.2.1 does not fire.
+func (h *Handler) sendHop(ctx context.Context, req *handler.Request, dispatcher OutboundDispatcher, peerID, uri, operation string, params entity.Entity, resource *types.ResourceTarget, inner entity.Entity) (*handler.Response, error) {
+	grant, chain, err := dispatcher.ConnectHop(ctx, peerID)
+	if err != nil {
+		return nil, err
+	}
+	if req == nil || req.Context == nil || req.Context.Execute == nil {
+		return nil, errNoOutboundGate
+	}
+	opts := []handler.ExecuteOption{
+		handler.WithCapability(grant),
+		handler.WithIncludedChain(append(chain, inner)),
+	}
+	if resource != nil {
+		opts = append(opts, handler.WithResource(resource))
+	}
+	resp, err := req.Context.Execute(ctx, uri, operation, params, opts...)
+	if err == nil && resp == nil {
+		return nil, fmt.Errorf("relay: %s %s returned no response", uri, operation)
+	}
+	return resp, err
 }
 
 // currentResolver is the §3.5 declaration resolver, read under the lock.
@@ -177,8 +205,8 @@ func (h *Handler) currentResolver() InboxRelayResolver {
 // exercises the §6.2.1 fallback path until production wiring lands.
 type noopDispatcher struct{}
 
-func (noopDispatcher) ForwardToNextHop(_ context.Context, _ string, _ types.ForwardRequestData, _ entity.Entity) (*handler.Response, error) {
-	return nil, ErrDestinationUnreachable
+func (noopDispatcher) ConnectHop(_ context.Context, _ string) (entity.Entity, []entity.Entity, error) {
+	return entity.Entity{}, nil, ErrDestinationUnreachable
 }
 func (noopDispatcher) DeliverInner(_ context.Context, _ string, _ entity.Entity) (*handler.Response, error) {
 	return nil, ErrDestinationUnreachable
@@ -543,6 +571,16 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 				Resources:  types.CapabilityScope{Include: []string{HandlerPattern, HandlerPattern + "/*"}},
 				Operations: types.CapabilityScope{Include: []string{OpForward, OpPut, OpPoll, OpAdvertise}},
 			},
+			// §3.1.1 terminal hop: the relay authors system/inbox:receive at
+			// the destination's declared inbox. Through the §1.4 PD-2 gate
+			// this grant answers WHAT (Dimensions 1–3); the destination's
+			// grant, delivered on connect, answers WHERE (§3.5: receive on
+			// exactly the declared path).
+			{
+				Handlers:   types.CapabilityScope{Include: []string{"system/inbox"}},
+				Resources:  types.CapabilityScope{Include: []string{"system/inbox", "system/inbox/*"}},
+				Operations: types.CapabilityScope{Include: []string{"receive"}},
+			},
 		},
 	}
 }
@@ -659,11 +697,19 @@ func (h *Handler) handleForward(ctx context.Context, req *handler.Request) (*han
 		// delivery works over a session too. RELAY Part II (draft) makes the
 		// raw forward the only path; until it folds both stay (A-81).
 		var err error
-		cd, isCarried := dispatcher.(CarriedDeliverer)
-		if decl, ok := h.currentResolver().Resolve(rd.Destination); ok && decl.Inbox != "" && isCarried {
+		if decl, ok := h.currentResolver().Resolve(rd.Destination); ok && decl.Inbox != "" {
+			// The carried delivery is an inbox:receive this relay authors
+			// under the grant the destination delivered: an outbound
+			// sub-dispatch, through the gate like the forward.
+			if innerEnt.Type != types.TypeEnvelope || len(innerEnt.Data) == 0 {
+				return handler.NewErrorResponse(400, "invalid_request",
+					"relay terminal-hop: inner entity must be a non-empty "+types.TypeEnvelope)
+			}
 			var resp *handler.Response
-			resp, err = cd.DeliverCarried(ctx, rd.Destination, decl.Inbox, innerEnt)
-			if err == nil && resp != nil && resp.Status >= 400 {
+			resp, err = h.sendHop(ctx, req, dispatcher, rd.Destination,
+				"entity://"+rd.Destination+"/system/inbox", "receive", innerEnt,
+				&types.ResourceTarget{Targets: []string{decl.Inbox}}, innerEnt)
+			if err == nil && resp.Status >= 400 {
 				return resp, nil
 			}
 		} else {
@@ -733,8 +779,23 @@ func (h *Handler) handleForward(ctx context.Context, req *handler.Request) (*han
 		// indistinguishable at the next hop from the originator asking for less.
 		ExpiresAt: rd.ExpiresAt,
 	}
-	_, err = dispatcher.ForwardToNextHop(ctx, next, relayed, innerEnt)
+	relayedEnt, err := relayed.ToEntity()
+	if err != nil {
+		return handler.NewErrorResponse(500, "internal_error", "build forward-request for next hop: "+err.Error())
+	}
+	resp, err := h.sendHop(ctx, req, dispatcher, next, "entity://"+next+"/"+HandlerPattern, OpForward, relayedEnt, nil, innerEnt)
 	if err == nil {
+		// The next hop's refusal OF THIS HOP — 403 capability_denied when the
+		// grant it delivered does not cover relay-forward, or this relay's own
+		// gate refusing on it — is the caller's answer. It is not
+		// unreachability, so nothing is stored (EXTENSION-RELAY 1.8 §3.1.1).
+		// Only an authorization refusal is returned: what the next hop met
+		// further down the path (its own no_route, ttl, a later hop) is not
+		// ruled to flow back hop by hop, and returning it would make every
+		// forward wait on the whole remaining path. Held for arch.
+		if resp.Status == 401 || resp.Status == 403 {
+			return resp, nil
+		}
 		return handler.NewResponse(200, types.TypeRelayForwardResult,
 			types.ForwardResultData{
 				Status:  types.ForwardStatusForwarded,

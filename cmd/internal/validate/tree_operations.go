@@ -1465,6 +1465,19 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 		subs = append(subs, sub{"reject_leading_slash", runSinglePathRejection(ctx, client, "/system/validate/core-tree/path-flex/bad",
 			"V7 §1.4", "leading / on caller-supplied path; caller paths are peer-relative")})
 
+		// post-0.8.3.29 D-16: C0 and DEL are refused 400 invalid_path at a
+		// tree write, each beside an admitted path from just outside the
+		// set — C1 (U+0085) and SPACE — that PUT→GET round-trips
+		// (GUIDE-CONFORMANCE §2.4a, F165). The strict code is the ruling's:
+		// runSinglePathRejection's any-4xx predates it.
+		for _, pair := range []struct{ label, refused, admitted string }{
+			{"d16_c0_vs_c1", "system/validate/core-tree/path-flex/a\x01b", "system/validate/core-tree/path-flex/a\u0085b"},
+			{"d16_del_vs_space", "system/validate/core-tree/path-flex/a\x7fb", "system/validate/core-tree/path-flex/a b"},
+		} {
+			subs = append(subs, sub{pair.label + "_refused", runExactPathRejection(ctx, client, pair.refused)})
+			subs = append(subs, sub{pair.label + "_admitted", runPathRoundTrip(ctx, client, pair.admitted)})
+		}
+
 		// Accept multi-segment Unicode. Use Cyrillic + Japanese segments.
 		// The PUT should succeed; the GET should return byte-identical.
 		unicodePath := "system/validate/core-tree/path-flex/привет/日本語/item"
@@ -1657,6 +1670,54 @@ func runSinglePathRejection(ctx context.Context, client *PeerClient, path, spec,
 	}
 	// Non-200, non-4xx status — ambiguous but not a success.
 	return PassCheck(fmt.Sprintf("did not accept %q (status %d) — %s", path, resp.Status, why))
+}
+
+// runExactPathRejection is a tree:put at path that must be refused
+// 400 invalid_path (post-0.8.3.29 D-16: one code, at admission and at a tree
+// write).
+func runExactPathRejection(ctx context.Context, client *PeerClient, path string) CheckOutcome {
+	uri := fmt.Sprintf("entity://%s/system/tree", string(client.RemotePeerID()))
+	data, _ := ecf.Encode(map[string]string{"label": "reject-test"})
+	ent, _ := entity.NewEntity("system/validate/reject-test", cbor.RawMessage(data))
+	raw, _ := ecf.Encode(ent)
+	params, _ := types.PutRequestData{Entity: cbor.RawMessage(raw)}.ToEntity()
+	_, respEnv, _, err := client.SendExecuteRaw(ctx, uri, "put", params, &types.ResourceTarget{Targets: []string{path}})
+	if err != nil {
+		return FailCheck(fmt.Sprintf("put %q: %v", path, err))
+	}
+	st, code, _, _ := extractStatusAndCode(respEnv)
+	if st == 200 {
+		if cp, cr, _ := createRemoveRequest(path); cp.Type != "" {
+			client.SendExecute(ctx, uri, "put", cp, cr)
+		}
+	}
+	if st != 400 || code != "invalid_path" {
+		return FailCheck(fmt.Sprintf("put %q answered %d/%q, want 400 invalid_path (§1.4, post-0.8.3.29 D-16)", path, st, code))
+	}
+	return PassCheck(fmt.Sprintf("put %q: 400 invalid_path", path))
+}
+
+// runPathRoundTrip is a tree:put at path that must be admitted and read back
+// byte-identical, then removed.
+func runPathRoundTrip(ctx context.Context, client *PeerClient, path string) CheckOutcome {
+	data, _ := ecf.Encode(map[string]string{"v": "admitted-path"})
+	ent, _ := entity.NewEntity("system/validate/core-tree", cbor.RawMessage(data))
+	if _, err := client.TreePut(ctx, path, ent); err != nil {
+		return FailCheck(fmt.Sprintf("put %q refused: %v — not in §1.4's refused set (post-0.8.3.29 D-16)", path, err))
+	}
+	defer func() {
+		if cp, cr, _ := createRemoveRequest(path); cp.Type != "" {
+			client.SendExecute(ctx, fmt.Sprintf("entity://%s/system/tree", string(client.RemotePeerID())), "put", cp, cr)
+		}
+	}()
+	got, _, err := client.TreeGet(ctx, path)
+	if err != nil {
+		return FailCheck(fmt.Sprintf("get %q after put: %v", path, err))
+	}
+	if got.ContentHash != ent.ContentHash {
+		return FailCheck(fmt.Sprintf("get %q returned a different entity", path))
+	}
+	return PassCheck(fmt.Sprintf("put %q → get round-trips", path))
 }
 
 // createRemoveRequest creates a PUT request with no entity (removes binding).

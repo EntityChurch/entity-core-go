@@ -56,6 +56,7 @@ func newTestContext() *handler.HandlerContext {
 		HandlerPattern: HandlerPattern,
 		RequestID:      "test-req-1",
 		Included:       make(map[hash.Hash]entity.Entity),
+		Execute:        fakeHopExecute,
 	}
 }
 
@@ -80,6 +81,7 @@ func newSharedContext(cs store.ContentStore, li store.LocationIndex) *handler.Ha
 		HandlerPattern: HandlerPattern,
 		RequestID:      "test-req-1",
 		Included:       make(map[hash.Hash]entity.Entity),
+		Execute:        fakeHopExecute,
 	}
 }
 
@@ -607,16 +609,28 @@ func TestForward_RejectsMissingInner(t *testing.T) {
 // fakeDispatcher is a tunable OutboundDispatcher for testing the §3.1.1
 // routing decisions + §6.2.1 fallback path. Set deliverErr / forwardErr
 // to ErrDestinationUnreachable to exercise fallback; nil for happy path.
+// hopResp is what the next hop answers the forward (nil → 200).
+//
+// The handler sends a hop through its context's Execute (the PD-2 gate in
+// production). The test contexts' Execute is fakeHopExecute, which records
+// into the fake that last answered ConnectHop — ConnectHop always runs
+// immediately before that Execute, and no test here is parallel.
 type fakeDispatcher struct {
 	deliverErr error
 	forwardErr error
+	hopResp    *handler.Response
 
 	deliveredTo    string
 	deliveredInner entity.Entity
 	forwardedTo    string
 	forwardedReq   types.ForwardRequestData
 	forwardedInner entity.Entity
+	hopGrant       entity.Entity
+	hopOp          string
+	hopCap         entity.Entity
 }
+
+var hopFake *fakeDispatcher
 
 func (f *fakeDispatcher) DeliverInner(ctx context.Context, dest string, inner entity.Entity) (*handler.Response, error) {
 	f.deliveredTo = dest
@@ -627,12 +641,43 @@ func (f *fakeDispatcher) DeliverInner(ctx context.Context, dest string, inner en
 	return &handler.Response{Status: 200}, nil
 }
 
-func (f *fakeDispatcher) ForwardToNextHop(ctx context.Context, next string, req types.ForwardRequestData, inner entity.Entity) (*handler.Response, error) {
-	f.forwardedTo = next
-	f.forwardedReq = req
-	f.forwardedInner = inner
+func (f *fakeDispatcher) ConnectHop(ctx context.Context, peerID string) (entity.Entity, []entity.Entity, error) {
+	f.forwardedTo = peerID
 	if f.forwardErr != nil {
-		return nil, f.forwardErr
+		return entity.Entity{}, nil, f.forwardErr
+	}
+	f.hopGrant, _ = entity.NewEntity("test/hop-grant", mustEncodeTest(map[string]any{"to": peerID}))
+	hopFake = f
+	return f.hopGrant, nil, nil
+}
+
+func mustEncodeTest(v any) []byte {
+	b, err := ecf.Encode(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// fakeHopExecute stands in for the gated Execute: it records what the handler
+// sent and under which presented credential, then answers hopResp.
+func fakeHopExecute(_ context.Context, uri, operation string, params entity.Entity, opts ...handler.ExecuteOption) (*handler.Response, error) {
+	f := hopFake
+	if f == nil {
+		return nil, errors.New("fakeHopExecute: no ConnectHop preceded this Execute")
+	}
+	o := handler.ApplyOpts(opts)
+	f.hopOp, f.hopCap = operation, o.Capability
+	if operation == OpForward {
+		f.forwardedReq, _ = types.ForwardRequestDataFromEntity(params)
+		for _, e := range o.IncludedChain {
+			if e.ContentHash == f.forwardedReq.EnvelopeInner {
+				f.forwardedInner = e
+			}
+		}
+	}
+	if f.hopResp != nil {
+		return f.hopResp, nil
 	}
 	return &handler.Response{Status: 200}, nil
 }
@@ -815,6 +860,7 @@ func TestResolveFromTable_ExactForward_NamespacedIndex(t *testing.T) {
 		HandlerPattern: HandlerPattern,
 		RequestID:      "test-ns",
 		Included:       make(map[hash.Hash]entity.Entity),
+		Execute:        fakeHopExecute,
 	}
 	inner := makeInnerEnvelope(t, "ns-exact-forward")
 	hctx.Included[inner.ContentHash] = inner
@@ -1193,7 +1239,7 @@ func TestForward_SourceRouteSingleElement_Terminal(t *testing.T) {
 	}
 	// Must NOT have forwarded to a next relay.
 	if disp.forwardedTo != "" {
-		t.Fatalf("unexpected ForwardToNextHop call to %q on single-element route", disp.forwardedTo)
+		t.Fatalf("unexpected forward to %q on single-element route", disp.forwardedTo)
 	}
 }
 

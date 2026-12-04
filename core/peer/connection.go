@@ -478,11 +478,17 @@ type pendingCall struct {
 }
 
 // registerPending records a request awaiting its response, keyed by its
-// request_id, before it is sent.
-func (c *Connection) registerPending(requestID string, env entity.Envelope) chan responseResult {
+// request_id, before it is sent. Every request this peer sends and awaits
+// passes here, so it is where the sender's half of D-8 holds: a request_id
+// is never the empty string, which is what a refusal that read none carries
+// (amendment PROPOSAL-POST-0.8.3.28 D-8).
+func (c *Connection) registerPending(requestID string, env entity.Envelope) (chan responseResult, error) {
+	if err := protocol.SendableRequestID(requestID); err != nil {
+		return nil, err
+	}
 	ch := make(chan responseResult, 1)
 	c.pending.Store(requestID, &pendingCall{ch: ch, request: protocol.RequestName(env)})
-	return ch
+	return ch, nil
 }
 
 // deliverResponse routes a response to the call waiting on its request_id,
@@ -1764,7 +1770,10 @@ func (c *Connection) Execute(ctx context.Context, uri, operation string, params 
 	if c.IsClosed() {
 		return entity.Envelope{}, fmt.Errorf("execute: %w", ErrConnClosed)
 	}
-	respCh := c.registerPending(requestID, env)
+	respCh, err := c.registerPending(requestID, env)
+	if err != nil {
+		return entity.Envelope{}, err
+	}
 	cleanup := func() {
 		// Only deletes if still present — if the reader already
 		// LoadAndDelete'd, this is a no-op.
@@ -1849,7 +1858,10 @@ func (c *Connection) sendConnectPing(ctx context.Context, uri string, sequence u
 	if c.IsClosed() {
 		return fmt.Errorf("keepalive ping: %w", ErrConnClosed)
 	}
-	respCh := c.registerPending(requestID, env)
+	respCh, err := c.registerPending(requestID, env)
+	if err != nil {
+		return err
+	}
 	cleanup := func() { c.pending.Delete(requestID) }
 
 	if err := c.SendEnvelope(env); err != nil {
@@ -1962,7 +1974,10 @@ func (c *Connection) ExecuteWithIncluded(
 	if c.IsClosed() {
 		return entity.Envelope{}, fmt.Errorf("execute: %w", ErrConnClosed)
 	}
-	respCh := c.registerPending(requestID, env)
+	respCh, err := c.registerPending(requestID, env)
+	if err != nil {
+		return entity.Envelope{}, err
+	}
 	cleanup := func() {
 		c.pending.Delete(requestID)
 	}

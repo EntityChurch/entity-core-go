@@ -78,10 +78,11 @@ func TestDrainAnswersAnExecuteWhoseMembersDoNotDecode(t *testing.T) {
 }
 
 // TestExecuteSendsAConnectOperationBare is the sender half of the amendment's
-// D-6 leaning (c): a peer refuses a connect operation that carries an author
-// or a capability, so go's general Execute sends one bare, as its keepalive
-// ping always did. Mutation: make isConnectURI return false → the ping is
-// authored and answered 400.
+// D-6 and D-13: a peer refuses a connect operation that carries any of
+// author, capability, audience or expires_at, so go's general Execute sends
+// one bare, as its keepalive ping always did — the responder here is go's,
+// so any of the four written would read 400. Mutation: make isConnectURI
+// return false → the ping is authored and answered 400.
 func TestExecuteSendsAConnectOperationBare(t *testing.T) {
 	server := startPeer(t, WithSession(true))
 	client := startPeer(t, WithSession(true), WithRemotePeer(server.PeerID(), server.Addr().String()))

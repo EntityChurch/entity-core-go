@@ -5,6 +5,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -51,23 +52,17 @@ type authoredGrantSet struct {
 	byCapHash map[hash.Hash]map[hash.Hash]entity.Entity
 }
 
-// reciprocalCapEntity picks the capability token out of a grant frame built by
-// protocol.BuildReentryGrantEnvelope. That builder puts exactly one there; the
-// second-hit guard keeps a future builder change from silently registering the
-// wrong entity as the wieldable cap.
+// reciprocalCapEntity is the capability token a grant frame built by
+// protocol.BuildReentryGrantEnvelope names in its root, resolved out of
+// included by that hash — never chosen by type, so a builder change that puts
+// a second token there cannot register the wrong one as the wieldable cap.
 func reciprocalCapEntity(grantEnv entity.Envelope) (entity.Entity, bool) {
-	var found entity.Entity
-	var ok bool
-	for _, ent := range grantEnv.Included {
-		if ent.Type != types.TypeCapToken {
-			continue
-		}
-		if ok {
-			return entity.Entity{}, false
-		}
-		found, ok = ent, true
+	token, err := protocol.ReentryGrantToken(grantEnv)
+	if err != nil {
+		return entity.Entity{}, false
 	}
-	return found, ok
+	ent, ok := grantEnv.Included[token]
+	return ent, ok && ent.Type == types.TypeCapToken && ent.ContentHash == token
 }
 
 // record registers a reciprocal grant this peer minted and sent. supporting is

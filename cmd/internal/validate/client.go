@@ -927,38 +927,54 @@ func (c *PeerClient) finishHandshake(ctx context.Context, checks []CheckResult) 
 		checks = append(checks, fail(cat, "authenticate_granter_identity", "V7 §4.4", "granter identity entity NOT found in included"))
 	}
 
-	// Check: valid signature on capability token in included.
-	capSigEntity, capSigFound := authenticateRespEnv.FindSignatureFor(capEntity.ContentHash)
-	if !capSigFound {
-		checks = append(checks, fail(cat, "authenticate_capability_signature", "V7 §5.5", "no signature for capability token in included"))
-	} else {
-		sigData, err := types.SignatureDataFromEntity(capSigEntity)
-		if err != nil {
-			checks = append(checks, fail(cat, "authenticate_capability_signature", "V7 §5.5", "failed to decode cap signature: "+err.Error()))
-		} else if !granterFound {
-			checks = append(checks, warn(cat, "authenticate_capability_signature", "V7 §5.5", "cannot verify signature: granter identity missing"))
-		} else {
-			// Verify: signer must equal granter identity hash.
-			if sigData.Signer != granterIdentity.ContentHash {
-				checks = append(checks, fail(cat, "authenticate_capability_signature", "V7 §5.5",
-					fmt.Sprintf("cap signature signer %s != granter identity %s", sigData.Signer, granterIdentity.ContentHash)))
-			} else {
-				// Verify signature, dispatching on granter's declared key_type
-				// (v7.67 §3 crypto-agility).
-				var idData types.PeerData
-				if err := ecf.Decode(granterIdentity.Data, &idData); err != nil {
-					checks = append(checks, fail(cat, "authenticate_capability_signature", "V7 §5.5", "failed to decode granter identity: "+err.Error()))
-				} else if ktByte, ktOK := idData.KeyTypeByte(); !ktOK {
-					checks = append(checks, fail(cat, "authenticate_capability_signature", "V7 §5.5",
-						fmt.Sprintf("unsupported granter key_type %q", idData.KeyType)))
-				} else if crypto.Verify(ktByte, idData.PublicKey, capEntity.ContentHash.Bytes(), sigData.Signature) {
-					checks = append(checks, pass(cat, "authenticate_capability_signature", "V7 §5.5",
-						fmt.Sprintf("valid %s signature on capability token", idData.KeyType)))
-				} else {
-					checks = append(checks, fail(cat, "authenticate_capability_signature", "V7 §5.5",
-						fmt.Sprintf("%s signature verification failed", idData.KeyType)))
-				}
+	// Check: valid signature on capability token in included. Every signature
+	// over the cap is considered and one by the granter that verifies suffices
+	// (§5.5 signature_verifies, 0.8.3.29 F159): an oracle that judged the first
+	// in map order would fail a responder that carries a second, sometimes.
+	const capSigRow = "authenticate_capability_signature"
+	var overCap []types.SignatureData
+	for _, e := range authenticateRespEnv.Included {
+		if e.Type != types.TypeSignature {
+			continue
+		}
+		if sd, err := types.SignatureDataFromEntity(e); err == nil && sd.Target == capEntity.ContentHash {
+			overCap = append(overCap, sd)
+		}
+	}
+	var idData types.PeerData
+	switch {
+	case len(overCap) == 0:
+		checks = append(checks, fail(cat, capSigRow, "V7 §5.5", "no signature for capability token in included"))
+	case !granterFound:
+		checks = append(checks, warn(cat, capSigRow, "V7 §5.5", "cannot verify signature: granter identity missing"))
+	case ecf.Decode(granterIdentity.Data, &idData) != nil:
+		checks = append(checks, fail(cat, capSigRow, "V7 §5.5", "failed to decode granter identity"))
+	default:
+		ktByte, ktOK := idData.KeyTypeByte()
+		if !ktOK {
+			checks = append(checks, fail(cat, capSigRow, "V7 §5.5", fmt.Sprintf("unsupported granter key_type %q", idData.KeyType)))
+			break
+		}
+		byGranter, verified := 0, false
+		for _, sd := range overCap {
+			if sd.Signer != granterIdentity.ContentHash {
+				continue
 			}
+			byGranter++
+			if crypto.Verify(ktByte, idData.PublicKey, capEntity.ContentHash.Bytes(), sd.Signature) {
+				verified = true
+				break
+			}
+		}
+		switch {
+		case verified:
+			checks = append(checks, pass(cat, capSigRow, "V7 §5.5", fmt.Sprintf("valid %s signature on capability token", idData.KeyType)))
+		case byGranter == 0:
+			checks = append(checks, fail(cat, capSigRow, "V7 §5.5",
+				fmt.Sprintf("%d signature(s) over the capability token, none by the granter identity %s", len(overCap), granterIdentity.ContentHash)))
+		default:
+			checks = append(checks, fail(cat, capSigRow, "V7 §5.5",
+				fmt.Sprintf("%s signature verification failed (%d by the granter, none verifies)", idData.KeyType, byGranter)))
 		}
 	}
 

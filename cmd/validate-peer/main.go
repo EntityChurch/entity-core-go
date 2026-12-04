@@ -54,6 +54,7 @@ func main() {
 	plainRefused := flag.Bool("plain-refused", false, "assert the target was started WITHOUT plain: declares session_layer's plain_refused_unless_enabled row (a plain open is closed with no byte, channel DRAFT 3 §4.4 rule 3)")
 	failuresOnly := flag.Bool("failures-only", false, "show only failed/skipped/warned checks (suppresses passing checks)")
 	exclude := flag.String("exclude", "", "comma-separated selectors to exclude from output — either a whole category (local_files) or a single check (serving_mode.content_get_out_of_scope_404). Prefer the check form: excluding a category to silence a handful of checks stops scoring every other check in it, which is how a peer failing all of closure-scope serving still reported 0 failures.")
+	only := flag.String("only", "", "comma-separated selectors (a category, or category.check) — score ONLY these; every other check runs but is excluded. A selector that matches no check is an error (exit 1), never an empty pass. For a posture pass that arms one surface the main pass cannot.")
 	allowSkip := flag.String("allow-skip", "", "comma-separated check names that are allowed to skip without failing the PASS/FAIL gate. Use when a skip is intentional (test requires a setup the current run isn't exercising). Default: every skip is treated as a FAIL.")
 	corpus := flag.String("corpus", "", "ECF conformance corpus path (.cbor produced by wire-conformance build-fixture). Required when -category=conformance.")
 	hashFormat := flag.String("hash-format", "", "preferred content_hash_format for the hello advertisement (sha256 or sha384). When unset, advertises only sha256 (matches v7.66 default). Set to sha384 when probing a peer started with --hash-type sha384 so negotiation lands on sha384 and locally-authored test entities (delivery tokens, comparison blobs, hash-gate constants) match the peer's substrate format.")
@@ -125,6 +126,13 @@ func main() {
 		}
 	}
 	validate.SetExcludedSelectors(excludeSel)
+	onlySel := make(map[string]bool)
+	for _, sel := range strings.Split(*only, ",") {
+		if sel = strings.TrimSpace(sel); sel != "" {
+			onlySel[sel] = true
+		}
+	}
+	validate.SetOnlySelectors(onlySel)
 
 	var report *validate.Report
 	var err error
@@ -252,6 +260,12 @@ func main() {
 	// Apply output filters.
 	if len(excludeSel) > 0 {
 		report.ExcludeCategories(excludeSel)
+	}
+	if len(onlySel) > 0 {
+		if err := report.OnlyChecks(onlySel); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 	}
 
 	report.Finalize()

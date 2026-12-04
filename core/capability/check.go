@@ -305,6 +305,17 @@ func EffectiveTargets(resource *types.ResourceTarget, localPeerID crypto.PeerID)
 	if resource == nil {
 		return nil
 	}
+	// An unmatchable caller exclude covers every target, so the set is empty:
+	// §3.3's narrowed-to-empty (§5.2 effective_targets, 0.8.3.29 F156). It is
+	// FIRST because IsCoveredBy cannot see it — MatchesPattern is false on an
+	// unmatchable pattern — so without this arm the exclude is ignored and the
+	// operation is wider than the request. An inbound request never reaches
+	// here with one (§6.5 admission refuses it); in-process sub-dispatch can.
+	for _, e := range resource.Exclude {
+		if CanonicalizesToNeverMatch(e, localPeerID) {
+			return []string{}
+		}
+	}
 	out := make([]string, 0, len(resource.Targets))
 	for _, target := range resource.Targets {
 		// Caller excludes are request-path fields: both target and exclude
@@ -916,16 +927,12 @@ func Canonicalize(path string, localPeerID crypto.PeerID) string {
 	if strings.HasPrefix(path, "*/") {
 		return path
 	}
-	// Full entity URI → absolute path.
-	if strings.HasPrefix(path, entity.Scheme) {
-		parsed, err := entity.ParseURI(path)
-		if err == nil && parsed.PeerID != "" {
-			if parsed.Path == "" {
-				return "/" + parsed.PeerID
-			}
-			return "/" + parsed.PeerID + "/" + parsed.Path
-		}
-	}
+	// Full entity URI → absolute path: canonicalize's first step is §1.4's
+	// normalize (post-0.8.3.29 D-15). It is the identity on every input not
+	// starting with entity://. Until 2026-10-19 this went through ParseURI and
+	// sent entity:///x (no peer) to the peer-relative arm below, as
+	// /{local}/entity:///x; normalize gives //x, which admission refuses.
+	path = entity.NormalizePath(path)
 	// Already absolute — pass through.
 	if strings.HasPrefix(path, "/") {
 		return path
@@ -996,6 +1003,19 @@ func IsUnmatchablePattern(pattern string) bool {
 	return strings.HasPrefix(pattern, "./") ||
 		strings.HasPrefix(pattern, "../") ||
 		strings.HasPrefix(pattern, "*/")
+}
+
+// NeverMatch is §5.4's NEVER_MATCH spelled as a value. go's Canonicalize does
+// not return it — it passes the unmatchable forms through unchanged, and
+// IsUnmatchablePattern detects them — but a caller can write it, and the spec
+// reads that as the sentinel.
+const NeverMatch = "/never-match"
+
+// CanonicalizesToNeverMatch reports whether p canonicalizes to §5.4's
+// NEVER_MATCH: one of the unmatchable forms, or the sentinel written out.
+func CanonicalizesToNeverMatch(p string, localPeerID crypto.PeerID) bool {
+	c := Canonicalize(p, localPeerID)
+	return IsUnmatchablePattern(c) || c == NeverMatch
 }
 
 // FirstUnmatchableScopePattern returns the first PATH-SCOPE include/exclude

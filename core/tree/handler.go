@@ -169,8 +169,10 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 	// vacuous).
 	//
 	// N6 (0.8.2.24, EXTENSION-TREE §get row): the TWO empties are not the same.
-	// A genuinely absent resource (no field, or no targets) asks for the root
-	// listing — a legitimate tree:get. But a resource PRESENT with a non-empty
+	// A genuinely absent resource asks for the root listing — a legitimate
+	// tree:get, checked on its prefix below (D-10: the root, as dispatch
+	// would have checked it named). A resource with no targets never reaches
+	// here on the wire: member types refuses it (D-11). But a resource PRESENT with a non-empty
 	// target set whose effective set is empty (the caller named a target and
 	// excluded it, §5.2) is a different request and MUST be refused
 	// 400 path_required: serving it the root listing answers a request for one
@@ -545,10 +547,12 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 		// Core rev 3 S-10: the tree refuses, for every caller, a binding at a
 		// signature slot of anything but a signature that verifies for that
 		// slot's signer and target, and the displacement of a verified one —
-		// the squat that suppresses a genuine signature. Same answer as a
-		// refused revocation-marker write: the tree will not hold it.
+		// the squat that suppresses a genuine signature. post-0.8.3.29 DRAFT 2
+		// D-17: every such refusal is 400 signature_path_conflict, and the
+		// write lands nowhere — never relocated to the slot it could bind at.
+		// 403 permission_denied is §3.3's for the handler's own grant only.
 		if errors.Is(err, handler.ErrSignatureUnverified) || errors.Is(err, handler.ErrSignatureSlotTaken) {
-			return handler.NewErrorResponse(403, "permission_denied", err.Error())
+			return handler.NewErrorResponse(400, "signature_path_conflict", err.Error())
 		}
 		return nil, fmt.Errorf("tree put: bind %q: %w", path, err)
 	}

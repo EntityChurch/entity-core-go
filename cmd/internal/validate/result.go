@@ -292,6 +292,37 @@ func (r *Report) ExcludeCategories(sel map[string]bool) {
 	r.applyBudgetCheck()
 }
 
+// OnlyChecks keeps exactly the checks sel selects (a category, or
+// category.name) and re-sums the report. A selector that matches no check is
+// an error, never an empty pass: a scored set that silently shrank to nothing
+// would print 0 F for a run that measured nothing.
+func (r *Report) OnlyChecks(sel map[string]bool) error {
+	matched := make(map[string]bool)
+	var drop = make(map[string]bool)
+	for _, c := range r.Checks {
+		switch {
+		case sel[c.Category+"."+c.Name]:
+			matched[c.Category+"."+c.Name] = true
+		case sel[c.Category]:
+			matched[c.Category] = true
+		default:
+			drop[c.Category+"."+c.Name] = true
+		}
+	}
+	var missing []string
+	for s := range sel {
+		if !matched[s] {
+			missing = append(missing, s)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return fmt.Errorf("-only selects no check for: %s", strings.Join(missing, ", "))
+	}
+	r.ExcludeCategories(drop)
+	return nil
+}
+
 // applyBudgetCheck populates BudgetWarning if Summary.ElapsedMs exceeds
 // RuntimeBudgetMs. Idempotent — safe to call after summary recomputation.
 func (r *Report) applyBudgetCheck() {

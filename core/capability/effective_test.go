@@ -200,3 +200,25 @@ func TestIsCoveredByBarePeerWildcardMatchesNothing(t *testing.T) {
 		t.Fatal(`"/*/system" must cover /{peer}/system (peer-wildcard, §5.4)`)
 	}
 }
+
+// TestEffectiveTargetsUnmatchableCallerExcludeCoversEverything is F156
+// (0.8.3.29 §5.2 effective_targets' sentinel arm): a caller exclude that
+// canonicalizes to NEVER_MATCH narrows the set to empty, whatever the targets.
+// Without the arm IsCoveredBy ignores it and every target survives — the
+// operation is wider than the request. In-process only: §6.5 admission
+// refuses such an exclude on the wire.
+func TestEffectiveTargetsUnmatchableCallerExcludeCoversEverything(t *testing.T) {
+	pid := testPeerID
+	a, b := "/"+string(pid)+"/a", "/"+string(pid)+"/b"
+	for _, bad := range []string{"*/a", "./a", "../a", NeverMatch} {
+		got := EffectiveTargets(&types.ResourceTarget{Targets: []string{a, b}, Exclude: []string{"/" + string(pid) + "/zzz", bad}}, pid)
+		if got == nil || len(got) != 0 {
+			t.Fatalf("exclude %q: want the empty (non-nil) set, got %q", bad, got)
+		}
+	}
+	// Control: a matchable exclude carves out only what it names.
+	got := EffectiveTargets(&types.ResourceTarget{Targets: []string{a, b}, Exclude: []string{"/*/a"}}, pid)
+	if len(got) != 1 || got[0] != b {
+		t.Fatalf(`exclude "/*/a": want [%s], got %q`, b, got)
+	}
+}

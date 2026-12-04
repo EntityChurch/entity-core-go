@@ -15,8 +15,9 @@ import (
 // TestResourceAdmissionPrecedesResolutionScopeAndOnce is §6.5's order as the
 // amendment's F128 row restates it (PROPOSAL-POST-0.8.3.28 Part C): resource
 // admission (400 invalid_path) comes before handler resolution (404) and
-// scope (403), because check_permission takes the canonicalized targets as
-// input — and so before the once step, which is last. Until 2026-10-17 go
+// scope (403), because an inadmissible target is a fault in the caller's own
+// bytes, the same for every caller — and so before the once step, which is
+// last. Until 2026-10-17 go
 // admitted resources after the once step: a once request with a bad target
 // was recorded, then refused, and its honest retry drew 409.
 //
@@ -149,13 +150,14 @@ func TestAnyAuthorSignatureOverTheRootSuffices(t *testing.T) {
 	}
 }
 
-// TestConnectOperationMembersAtStep4 is the amendment's D-6 leaning (c) and
-// D-7 leaning (b) on an established session: §4.7's order — the operation
-// (501), the state (409), then the members (step 4), where a connect
-// operation carrying an author or a capability is refused, and so is once.
-// Mutations: drop the author/capability refusal → the authored renew reads
-// 200; judge once before the connect branch again → the unimplemented-op and
-// second-authenticate rows read 400.
+// TestConnectOperationMembersAtStep4 is the amendment's D-6, D-7 and D-13 on
+// an established session: §4.7's order — the operation (501), the state
+// (409), then the members (step 4), where a connect operation carrying any of
+// author, capability, audience or expires_at is refused, and so is once.
+// Mutations: drop the step-4 member refusal → the authored, audience-only and
+// expires_at-only renews read 200; judge once, S-5's audience or the
+// structure step before the connect branch again → the unimplemented-op and
+// second-authenticate rows read 400 (G-K32-1).
 func TestConnectOperationMembersAtStep4(t *testing.T) {
 	localKP, _ := crypto.Generate()
 	callerKP, _ := crypto.Generate()
@@ -181,6 +183,16 @@ func TestConnectOperationMembersAtStep4(t *testing.T) {
 		{"once on an unimplemented connect operation → 501 first", types.ExecuteData{Operation: "frobnicate", Once: &yes, ExpiresAt: &exp}, 501, "unsupported_operation"},
 		{"once on a second authenticate → 409 first", types.ExecuteData{Operation: "authenticate", Once: &yes, ExpiresAt: &exp}, 409, "connection_already_established"},
 		{"once on renew → 400", types.ExecuteData{Operation: "renew", Once: &yes, ExpiresAt: &exp}, 400, "invalid_request"},
+		// G-K32-1 (keystone -18-a §3): authored forms, as keystone sends them
+		// — author and expires_at, no audience. S-5's audience gate and the
+		// structure step ran ahead of the connect branch and answered 400.
+		{"author, expires_at, once on an unimplemented connect operation → 501 first", types.ExecuteData{Operation: "frobnicate", Author: callerID.ContentHash, Once: &yes, ExpiresAt: &exp}, 501, "unsupported_operation"},
+		{"author, expires_at, once on a second authenticate → 409 first", types.ExecuteData{Operation: "authenticate", Author: callerID.ContentHash, Once: &yes, ExpiresAt: &exp}, 409, "connection_already_established"},
+		{"author naming another audience on a second authenticate → 409 first", types.ExecuteData{Operation: "authenticate", Author: callerID.ContentHash, Audience: "not-this-peer"}, 409, "connection_already_established"},
+		// D-13: the four authoring members, each alone, unsigned.
+		{"renew carrying audience alone → 400", types.ExecuteData{Operation: "renew", Audience: string(localKP.PeerID())}, 400, "invalid_request"},
+		{"renew carrying expires_at alone → 400", types.ExecuteData{Operation: "renew", ExpiresAt: &exp}, 400, "invalid_request"},
+		{"unimplemented connect operation carrying audience → 501 first", types.ExecuteData{Operation: "frobnicate", Audience: string(localKP.PeerID())}, 501, "unsupported_operation"},
 	} {
 		t.Run(r.name, func(t *testing.T) {
 			ed := r.ed
@@ -262,5 +274,64 @@ func TestParamsIsAnEntityAtMemberTypes(t *testing.T) {
 				t.Fatalf("got (%d, %q), want 400 invalid_request at member types", st, code)
 			}
 		})
+	}
+}
+
+// TestResourceAdmissionIsF157 is §6.5's admission arm as 0.8.3.29 rules it
+// (F157): an entry of targets or exclude, as written, is refused 400
+// invalid_path for a null byte, an empty segment, or a NEVER_MATCH form — and
+// for nothing else. validate_absolute_path's peer-id test is not an admission
+// rule, because an entry may be a pattern: until 2026-10-18 go ran it here
+// and refused `exclude: ["/*/secret"]`.
+//
+// Mutation: restore store.ValidateAbsolutePath(Canonicalize(p)) in
+// inadmissibleResourcePath → the "/*/secret" exclude reads 400.
+func TestResourceAdmissionIsF157(t *testing.T) {
+	local := crypto.PeerID("12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo")
+	refused := []string{"a//b", "/" + string(local) + "//b", "./a", "../a", "*/a", capability.NeverMatch, "a\x00b"}
+	for _, p := range refused {
+		if inadmissibleResourcePath(p, local) == "" {
+			t.Errorf("%q: admitted, want 400 invalid_path", p)
+		}
+	}
+	admitted := []string{"", "*", "a/b", "/*/secret", "/*/*", "/" + string(local) + "/a/*"}
+	for _, p := range admitted {
+		if msg := inadmissibleResourcePath(p, local); msg != "" {
+			t.Errorf("%q: refused (%s), want admitted — an entry may be a pattern", p, msg)
+		}
+	}
+
+	// On the wire: a pattern exclude reaches the handler.
+	localKP, _ := crypto.Generate()
+	callerKP, _ := crypto.Generate()
+	h := &grant813OKHandler{}
+	d := newF12Dispatcher(t, localKP)
+	d.Registry.Register("app/ord", h)
+	if err := SeedHandlersFromRegistry(d.Store, d.LocationIndex, d.Registry); err != nil {
+		t.Fatal(err)
+	}
+	callerID, _ := callerKP.IdentityEntity()
+	lp := string(localKP.PeerID())
+	exp := capability.FreshnessNow() + 5_000
+	caps := capFromLocal(t, localKP, callerID, "app/ord")
+	ed := types.ExecuteData{
+		RequestID: "f157-1", URI: entity.PathToURI("/" + lp + "/app/ord"), Operation: "get",
+		Author: callerID.ContentHash, Capability: caps[0].ContentHash,
+		Resource: &types.ResourceTarget{Targets: []string{"/" + lp + "/a/b"}, Exclude: []string{"/*/secret"}},
+		Audience: lp, ExpiresAt: &exp,
+	}
+	env := signExecuteAs(t, callerKP, callerID, ed)
+	for _, e := range caps {
+		env.Included[e.ContentHash] = e
+	}
+	cs := NewConnectionState()
+	cs.Completed = true
+	cs.SessionBinding = make([]byte, 32)
+	cs.SessionChannel = "ecs"
+	cs.SessionSecure = true
+	cs.RemoteIdentityHash = callerID.ContentHash
+	cs.RemotePeerID = callerKP.PeerID()
+	if st, code := dispatchStatusCode(t, d, env, cs); st != 200 {
+		t.Fatalf(`exclude ["/*/secret"]: got (%d, %q), want 200 — a pattern exclude is admissible`, st, code)
 	}
 }

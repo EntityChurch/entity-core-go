@@ -110,3 +110,42 @@ needs a *serve bound* (`max_scope`), not authority. `ext/revision`'s manifest ha
 self-grant, verbatim"* as a declared entry since 0.8.2.19, which is exactly that trap. The one place go declares
 the whole space (`system/continuation`) does it because E1 requires it, says so in the manifest, and is routed
 (go `ROUTING-2026-10-12-a-…` §4.1).
+
+## A ruling's list of sites is a lower bound on yours — sweep the class with a check (F159, 2026-10-18)
+
+**Symptom:** the `0.8.3.29` F159 ruling (§5.5 `signature_verifies`: any verifying signature by the named signer
+suffices) named four sites. go fixed those four, and the gate was green. The two sibling implementations then counted
+nine and seven sites in their own trees, each correct about their own code. A second sweep of go found three more:
+`AcceptReentryGrant` (the `authenticate.grant` acceptance and the reentry-grant frame), which is live on the wire; the
+library's pre-session `handleAuthenticate`, which also used the verifying signature's unbound `signer` field as the
+connecting identity; and the validator's `authenticate_capability_signature` oracle.
+
+**The rule:** a site list in a ruling or a relay is a starting point. When the defect is a *shape*, the sweep is a
+check over that shape, not a re-read of the list. Here the check is `TestNoSignatureLoopCommitsToTheFirstCandidate`
+(`cmd/internal/hygiene`): an AST scan for a loop over signature candidates that returns on the first one that fails
+`Verify`. It fails closed below 20 loops (27 when written). `Envelope.FindSignatureFor`, the first-pick helper, was
+deleted rather than left for the next caller.
+
+**The second half — a severity estimate travels worse than a defect.** go reported F159 as intermittent ("about half
+the time"), because Go's map iteration order is random. An implementation that iterates `included` in received ECF
+key order loses every time to a decoy whose hash sorts first: one packet gives a reliable remote denial. When you
+route a defect, say which part of its consequence comes from your own language's runtime.
+
+**The third half — the scan sweeps one spelling of the shape (post-0.8.3.29 F160, 2026-10-19).** Arch named the
+initiator's check of the responder's proof (§4.7) as a site. Its signature loop was already any-candidate, and the
+scan was green. The defect was one step earlier: `VerifySessionHello` took the **first** included `system/peer` that
+derives to the proof's peer_id, then `break`, and judged only that one. Two `system/peer` entities derive to one
+peer_id when one carries an extra data member (decoded and ignored), and a signature names exactly one content hash,
+so a decoy sorted first ended the handshake. **The scan looks for `if !Verify → return` inside a signature loop. Here
+a candidate was selected by another key (the derived identity) before any verify ran, and the scan has no rule for
+that.** Fixed at `fa80b4f`; `TestSessionHelloAcceptsAnyDerivingIdentity`. When you sweep F160's class, the question
+is *"is anything chosen before the verify?"*, not *"does the verify loop return early?"*
+
+**The fourth half — the shape had a third spelling, and now it has a check (2026-10-20).** `AcceptReentryGrant` took
+*the one* `system/capability/token` in `included` and refused a second — chosen by **type**, before anything
+verified it — while the frame's root already named the cap by hash. A planted second token ended an honest grant.
+Fixed to resolve the cap by the hash the caller names (`AcceptGrant`: the frame's root, or the authenticate's
+`grant.token`); `TestF160_ReentryGrantPlantedCapTokenDoesNotDropIt`. **Gate:** `TestNoIncludedLoopChoosesBeforeItVerifies`
+(`cmd/internal/hygiene`), over `core/` and `ext/`: a `break` out of a loop over `included` must sit under a
+verification, and nothing refuses a second candidate of a kind. Mutation-checked against this fix and against the
+pre-`fa80b4f` `VerifySessionHello`; it fails closed below 12 loops (18 when written).

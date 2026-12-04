@@ -63,6 +63,8 @@ func runLiveness(ctx context.Context, client *PeerClient, keepaliveEnvelopeMs in
 	r.Declare("liveness_suspect_on_transport_error", "Amendment 12 §A1 — direct-dispatch demotion seam")
 	r.Declare("liveness_disconnected_on_keepalive_miss", "EXTENSION-NETWORK §5.4 / Amendment 12 rung 2 + §A4 last_seen snapshot")
 	r.Declare("liveness_escalate_after_eviction", "EXTENSION-NETWORK §5.4a [MUST] — NET-LIVENESS-ESCALATE-AFTER-EVICTION-1")
+	r.Declare(rowDecoyHello, "V7 §4.7 — the initiator authenticates the responder: identity, key type and signature hold for one included system/peer, and any candidate satisfying all three passes; a decoy system/peer examined first does not end the session")
+	r.Declare(rowPlainEmitExpiresAt, "V7 §4.0a / §4.2a — EMIT side: a profile naming plain is dialed over plain, and each request the target authors on it carries expires_at")
 
 	if client.Profile() == ProfileCore {
 		for _, name := range []string{
@@ -72,6 +74,8 @@ func runLiveness(ctx context.Context, client *PeerClient, keepaliveEnvelopeMs in
 			"liveness_suspect_on_transport_error",
 			"liveness_disconnected_on_keepalive_miss",
 			"liveness_escalate_after_eviction",
+			rowPlainEmitExpiresAt,
+			rowDecoyHello,
 		} {
 			r.Run(name, func() CheckOutcome {
 				return SkipCheck("outside --profile core (NETWORK-extension liveness, V7 §9.0)")
@@ -375,6 +379,9 @@ func runLiveness(ctx context.Context, client *PeerClient, keepaliveEnvelopeMs in
 		}
 		return PassCheck("suspect(transport-error) → disconnected escalated after the §A1 eviction, with no dispatch traffic, and the originating reason preserved (§5.4a)")
 	})
+
+	runPlainEmitRow(ctx, r, client)
+	runDecoyHelloRow(ctx, r, client)
 
 	return r.Results()
 }

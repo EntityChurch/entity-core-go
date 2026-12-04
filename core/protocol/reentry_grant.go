@@ -217,18 +217,46 @@ func IsConnectPing(env entity.Envelope) bool {
 // A rejected grant is not a connection error: we simply keep no originating
 // authority, which is the pre-adoption state and fails closed.
 func AcceptReentryGrant(env entity.Envelope, remoteIdentityHash hash.Hash) (entity.Entity, map[hash.Hash]entity.Entity, error) {
-	var capEntity entity.Entity
-	var found bool
-	for _, ent := range env.Included {
-		if ent.Type == types.TypeCapToken {
-			if found {
-				return entity.Entity{}, nil, fmt.Errorf("reentry grant: more than one capability token in included")
-			}
-			capEntity, found = ent, true
-		}
+	token, err := ReentryGrantToken(env)
+	if err != nil {
+		return entity.Entity{}, nil, err
 	}
-	if !found {
-		return entity.Entity{}, nil, fmt.Errorf("reentry grant: no capability token in included")
+	return AcceptGrant(env.Included, token, remoteIdentityHash)
+}
+
+// ReentryGrantToken is the content hash of the capability a reentry-grant
+// frame names: the root's params ARE the cap (BuildReentryGrantEnvelope). A
+// root that names none refuses; it is never answered by picking a cap out of
+// included.
+func ReentryGrantToken(env entity.Envelope) (hash.Hash, error) {
+	execData, err := types.ExecuteDataFromEntity(env.Root)
+	if err != nil {
+		return hash.Hash{}, fmt.Errorf("reentry grant: decode root: %w", err)
+	}
+	var named entity.Entity
+	if err := ecf.Decode(execData.Params, &named); err != nil || named.Type != types.TypeCapToken || named.ContentHash.IsZero() {
+		return hash.Hash{}, fmt.Errorf("reentry grant: the root's params name no capability token")
+	}
+	return named.ContentHash, nil
+}
+
+// AcceptGrant is AcceptReentryGrant's checks over the capability token names,
+// resolved out of included BY THAT HASH (§1.8). Both callers name it: the
+// reentry-grant frame in its root, the authenticate in grant.token.
+//
+// Until 2026-10-20 the frame path took the one system/capability/token in
+// included and refused a second — a candidate chosen by type before anything
+// verified it, post-0.8.3.29 F160's shape. A planted second token ended an
+// honest grant, and the F159 scan could not see it, because it looks for an
+// early return on a failed verify. TestNoIncludedLoopChoosesBeforeItVerifies
+// is the scan for this shape.
+func AcceptGrant(included map[hash.Hash]entity.Entity, token, remoteIdentityHash hash.Hash) (entity.Entity, map[hash.Hash]entity.Entity, error) {
+	capEntity, ok := included[token]
+	if !ok || capEntity.Type != types.TypeCapToken {
+		return entity.Entity{}, nil, fmt.Errorf("reentry grant: the named capability token is not in included")
+	}
+	if capEntity.ContentHash != token {
+		return entity.Entity{}, nil, fmt.Errorf("reentry grant: included entry keyed %s hashes to %s", token, capEntity.ContentHash)
 	}
 
 	// Structural integrity: recompute the hash the entity claims.
@@ -249,12 +277,12 @@ func AcceptReentryGrant(env entity.Envelope, remoteIdentityHash hash.Hash) (enti
 		return entity.Entity{}, nil, fmt.Errorf("reentry grant: granter is not the peer authenticated on this connection")
 	}
 
-	if err := verifyGrantSignature(env, capEntity, remoteIdentityHash); err != nil {
+	if err := verifyGrantSignature(included, capEntity, remoteIdentityHash); err != nil {
 		return entity.Entity{}, nil, err
 	}
 
-	supporting := make(map[hash.Hash]entity.Entity, len(env.Included))
-	for h, ent := range env.Included {
+	supporting := make(map[hash.Hash]entity.Entity, len(included))
+	for h, ent := range included {
 		if h == capEntity.ContentHash {
 			continue
 		}
@@ -271,8 +299,8 @@ func AcceptReentryGrant(env entity.Envelope, remoteIdentityHash hash.Hash) (enti
 // thing that ever checks it: an unverifiable grant can authorize nothing, so
 // installing it only trades this named local drop for a `403 missing_signature`
 // one dispatch later, at the cross-peer seam, where it is hardest to attribute.
-func verifyGrantSignature(env entity.Envelope, capEntity entity.Entity, granterHash hash.Hash) error {
-	granterEntity, ok := env.Included[granterHash]
+func verifyGrantSignature(included map[hash.Hash]entity.Entity, capEntity entity.Entity, granterHash hash.Hash) error {
+	granterEntity, ok := included[granterHash]
 	if !ok {
 		return fmt.Errorf("reentry grant: granter identity entity not in included")
 	}
@@ -285,7 +313,12 @@ func verifyGrantSignature(env entity.Envelope, capEntity entity.Entity, granterH
 		return fmt.Errorf("reentry grant: granter key_type %q not supported", granterData.KeyType)
 	}
 
-	for _, ent := range env.Included {
+	// Every signature by the granter over the cap is tried, and one that
+	// verifies suffices (§5.5 signature_verifies, 0.8.3.29 F159). Committing to
+	// the first in map order let a planted one drop an honest grant about half
+	// the time — the fifth F159 site at go, which arch's four did not name.
+	sawByGranter := false
+	for _, ent := range included {
 		if ent.Type != types.TypeSignature {
 			continue
 		}
@@ -296,10 +329,13 @@ func verifyGrantSignature(env entity.Envelope, capEntity entity.Entity, granterH
 		if sigData.Target != capEntity.ContentHash || sigData.Signer != granterHash {
 			continue
 		}
-		if !crypto.Verify(ktByte, granterData.PublicKey, capEntity.ContentHash.Bytes(), sigData.Signature) {
-			return fmt.Errorf("reentry grant: granter signature did not verify")
+		sawByGranter = true
+		if crypto.Verify(ktByte, granterData.PublicKey, capEntity.ContentHash.Bytes(), sigData.Signature) {
+			return nil
 		}
-		return nil
+	}
+	if sawByGranter {
+		return fmt.Errorf("reentry grant: no granter signature over the cap verifies")
 	}
 	return fmt.Errorf("reentry grant: no granter signature targeting the cap")
 }

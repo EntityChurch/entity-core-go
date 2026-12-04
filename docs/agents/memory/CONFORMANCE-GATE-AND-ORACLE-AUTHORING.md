@@ -13,6 +13,7 @@ _Moved verbatim from `AGENTS.md` during the 2026-09 memory split; content unchan
   > **Sharpened 2026-08-22 — read the gate's exit FROM the gate, never through a pipe: `validate-complete.sh | tail` returns TAIL's 0 and masks the gate's own exit 1 (earned; a prior close-out shipped on the masked form).** The rule above says a close-out claiming "green" MUST run `validate-complete.sh` to exit 0 — but running it as `./scripts/validate-complete.sh 2>&1 | tail` reports `[exited with code 0]` from **tail**, not the script, because a bash pipeline without `pipefail` takes the last command's status. Line 532 of the script exits 0 only if all six `RC*` are 0; the human-readable tell is its own summary line — `PASS 0 exit 0 · … · PASS 1 exit 1 · …` — where **any nonzero `PASS k exit` means the gate FAILED**, whatever a piped `[exited with code 0]` says. This bit twice: this session's first run printed `[exited with code 0]` over a real exit 1, and the immediately-prior go close-out claimed *"exit 0 on all six passes"* while the transcript's own summary read `PASS 1 exit 1` — the masked exit shipped as a green sign-off. **Enforcement: run the gate UNPIPED to a file and read `$?` (`./scripts/validate-complete.sh >log 2>&1; echo $?`), or `set -o pipefail`; and a close-out that quotes "exit 0" must quote the six per-pass `exit N` values, not a pipeline's status.** Same family as "presence is not validity" (a green `plan` that made no call) — here a green *exit* that was never the gate's. The nonzero this session was itself instructive but NOT a code defect: the six `peer_issued` FAILs were a sibling's leftover peer squatting `PI_PORT` 9401 (core-py's documented hazard — re-run with `PI_PORT=<free>`), a cross-session environmental collision, not a go regression; re-run clean on 9411. **No new discipline in the C-1..C-4 corpus work itself** — the de-version fold RE-APPLIED the standing "a Skip-on-missing-file guard is only a guard if its path is live" rule (the PASS 0 `[ -d …/v767 ]` guard and `corpus.Check()`'s `ErrAbsent` both went quiet, exactly as predicted, when arch deleted `v767/`), recorded per the close-out floor; the only rule earned is the pipe-masks-exit one above.
   > **Third manifestation 2026-09-06 — pass 0b flips from a SIBLING'S spec-move alone, so a green go-code diff is NOT evidence the gate still exits 0 (py caught it; no new discipline, the enforcement is the same "run the gate unpiped to a true exit 0").** The cycle-5 close-out (`2026-09-05-b`) claimed "exit 0 all six passes" and had NOT been run to a true exit 0: pass 0b (the static conformance register, no peer) was exiting 1 on `registry.v16_ttl_ceiling_reread [was PARTIAL]` — a baseline entry that stopped applying because arch's REGISTRY v1.17/v1.18 citations began resolving, flipping the check PARTIAL → RESOLVED **with zero change to go's tree**. The baseline was last written cycle-2 `be35f90`; four go commits landed after it touching only tree/content, all unit-green, all vet-clean — and pass 0b was red the whole time, invisible to every go-scoped signal because the input that moved was a *spec repo*. The tell: pass 0b reads the register against a committed baseline, and the register resolves citations against `../entity-core-protocol` and `../entity-system-architecture` — so **any arch spec bump can flip a citation's resolution and drift the baseline without a single go byte changing.** Re-pinned (`go run ./cmd/conformance-register -write-baseline`, one line removed — a gain, not a regression), pass 0b → exit 0, full gate re-run unpiped on free ports to a true `PASS 0..4 exit 0`. **Enforcement (unchanged, just re-stated with the new trigger): after any arch spec move — and ALWAYS before a close-out — run `go run ./cmd/conformance-register -check` (or the whole gate unpiped) and read its own exit; a green `go test`/`go vet`/unit suite is silent on a pass-0b baseline drift, because the drift's cause lives in a sibling repo.**
   > **Fourth, 2026-10-08 — editing a `Declare` description is editing a citation (candidate rule, second shape after 2026-10-07's string-built citations).** Re-wording `authz_grantee_1`'s description to `… as amended by core post-0.8.3.25 rev 8 R-i: …` gave PASS 0b `NO_CITATION`: the register parses an amended citation only when a section ref follows it (`… rev 8 R-i (§5.2/§5.5): …`, the form `authz_revoked_1` already used). **Enforcement: after touching any `r.Declare(` string, run `go run ./cmd/conformance-register -check` (seconds, no peer) before starting the gate**; the gate is 20 minutes to the same answer.
+  > **Third shape, 2026-10-18: a word in the prose that parses as a citation kind.** The eleven `session_amend_*` descriptions said *"(amendment 0.8.3.28 D-1)"*. The register reads *amendment* followed by a number as an amendment citation, resolved "Amendment 0", found no such section, and marked all eleven `PARTIAL`. Rewritten as *"(post-0.8.3.28 D-1)"*, they resolve. **This is the third bite in a third shape**, after string-built citations (10-07) and an amended citation with no section ref (10-08). The enforcement is unchanged and it worked: `go run ./cmd/conformance-register -check` before the gate caught it in seconds, where pass 0b would have taken twenty minutes. **Ratified as a habit, with that command as its enforcement point:** a `Declare` string is parsed, so check it like code.
   > **Sharpened again 2026-09-04 — the http-poll port collision is WORSE than the PI_PORT one, because its FALSE FAILs are indistinguishable from a real conformance defect, and the peer FAIL-OPENs on its own bind failure (candidate — the pre-flight guard is the enforcement point; cost a full bisect to attribute).** The 9401 hazard above produced `peer_issued` FAILs recognizable as a posture artifact. A leftover peer squatting `POLL_PORT` (9451, the `--http-poll-addr` listener) is nastier: `entity-peer` logs `WARNING: http-poll listener: … address already in use` and CONTINUES with **no content server**, so `serving_mode` 404s EVERY in-scope serve — ~23 checks — and the gate scores them as conformance FAILs that look exactly like a real serving defect. This session's go gate read `PASS 1 exit 1` with 23 `serving_mode` FAILs on a clean tree; only a `git stash` bisect (clean `c14a1d3` reproduced identically → not my diff) plus tracing the peer log to the bind WARNING (A1, trace the value — the tell was `content_get_in_scope_status 404, want 200` while `pass 2`'s namespace-scoped serving PASSed) attributed it. **The peer's warn-and-continue is a fail-open on its own configuration (the "a control MUST fail closed on its own config" discipline, applied to the serving listener surface); the gate must fail closed for it.** Enforcement, landed: `validate-complete.sh` now PRE-flights `POLL_PORT` and `POLL_PORT+1` (a bare `/dev/tcp` connect BEFORE the peer starts — a squatted port IS listening, so an *after*-start liveness probe cannot tell the target's own listener from the squatter's) and aborts exit 2 with the free-port re-run command rather than emitting false FAILs. Two sub-lessons: (1) run the gate on free ports on any box that has run peers this session (`POLL_PORT=<free> PI_PORT=<free>`), and never label a `serving_mode` FAIL a defect without checking the target log for the bind WARNING; (2) a bash gotcha caught building the guard — `exec 3>&- 2>/dev/null` redirects the SHELL's stderr to `/dev/null` for good (an `exec` with a redirection applies it to the current shell), which silently swallowed the abort message; close an fd with a bare `exec 3>&-`. **Re-application of "fail closed on own config," not a novel discipline** — recorded because the enforcement (pre-flight port guard) is concrete and the false-FAIL-vs-real-defect indistinguishability is the new, sharper bite.
   > **Completion on the CHECK axis (2026-08-19, §4.3 set-resolver-config close-out — no new discipline, recorded per the floor).** The producer-sweep rule above is written for a refuse-*shape*; the same blast-radius holds one axis over, for landing a new *validate-peer check*. Adding `v15_dispatch_config_refused` / `v16_ttl_ceiling_reread` was `go test`-green and `validate-peer -category registry`-green, and STILL failed the gate at **pass 0b** — the static conformance-register (`cmd/conformance-register/baseline.json`) flags any check whose citation is newly unresolved, and a new check is by definition newly-present. So a new check's producer surfaces are: the **type-count guards** (`core/types/types_test.go`) when it adds a type, and the **conformance-register baseline** (re-pin with `go run ./cmd/conformance-register -write-baseline` once the citation is confirmed grounded) — both static gates a green `go test` and even a green single-category `validate-peer` run do not touch. This is the same "name the suite, run `validate-complete.sh` to exit 0" enforcement, with the bite that the two gates a new check trips are **passes 0 and 0b**, upstream of any peer.
 
@@ -54,6 +55,7 @@ _Moved verbatim from `AGENTS.md` during the 2026-09 memory split; content unchan
 - **PROMOTED 2026-10-06 (c) — second bite, different shape, and this time it was BEHAVIOR at all three seats.** The rule generalizes past connection state: **a MUST that holds for EVERY element of a structure — every state, every chain link, every position — gets driven only at the cheap element, and the defect lives at the others.** §5.1 `is_revoked` must honour a revocation at any link; the only revocation row (`capability.revoked_cap_denied_on_use`) revoked a `request`-minted token, which is a ROOT — the one position a root-only `is_revoked` gets right. go, rust and py all checked only the root's marker while `revoke` writes at the revoked token's own hash; revoking a delegated token was a no-op at every seat, and the row stayed green for its whole life. Enforcement: the K-23 rows (`security.revocation_{intermediate,leaf}_link_denied`, `revocation_marker_delete_refused`, `cmd/internal/validate/security_revocation.go`) drive the intermediate and the leaf, and `TestIsRevokedChecksEveryLink_K23` drives root, intermediate and leaf. **For any new "for every X" row: enumerate the positions, drive at least one that is not the cheapest, and plant the cheap-only implementation — it must turn the row red** (the plant here is the pre-S-7 `IsRevoked`, which went red at go and fails at rust/py live).
 
 - **A wire probe reaches a STATE-INDEPENDENT `[MUST]` only in the cheap-to-reach state, so an "in any state" clause is driven in exactly ONE state cohort-wide and no cross-impl run catches a regression on the arm nobody dials into — a probe DIALS IN, and reaching the expensive state (established, mid-handshake) is written as SETUP rather than as a state under test (candidate, py earned it 2026-09-02).** §4.7 row 10 (an unknown connect op → `400 invalid_request`) is "in any state," but every seat's `connect_unknown_operation` probe sends the unknown op on a FRESH connection, so the established arm went untested in all three harnesses; py's established boundary was actually wrong there (it answered `409` for the connection's STATE when the defect was the operation's NAME), and no cohort run could have said so because the cohort never drove that arm. go was already correct (`execute.go`: the unknown-op switch runs AHEAD of the state branch), so **this bit go's COVERAGE, not its behavior** — hence candidate, not ratified here. Enforcement: for a state-independent MUST, drive it in the EXPENSIVE state too and carry an in-probe control that the expensive-state branch still discriminates (here `connect_unknown_operation_established` sends `frobnicate` on an established connection → `400`, with a control that a `hello` in the same state → `409 connection_already_established`; if the control does not hold the branch is degenerate and the check WARNs rather than PASSes). Same family as carry-the-teeth: the arm you do not exercise is the arm that ships wrong. Teeth: `core/protocol.TestFold0902_UnknownConnectOperationIsInvalidRequestInAnyState` (mutation-verified — moving the unknown-op switch below the state branch reddens step 1). A related applicability control landed the same session: `connect_ping_before_hello`'s "peer must serve ping" caveat is now ASSERTED (`pingServedOnceEstablished`) instead of prose, so a peer that does not serve ping SKIPs the row rather than the `409` quietly failing a peer that conformantly answers `400`.
+- **Instance 2026-10-18 (an order test): the authored row was the WELL-FORMED one.** §4.7 orders a connect operation `501` → `409` → step 4 for *every* member set. go's `TestConnectOperationMembersAtStep4` had one authored row, and it wrote a correct `audience`, the one input S-5's pre-branch audience gate lets through. So the test was green while go answered `400` ahead of `501`/`409` to keystone's `author`+`expires_at`-with-no-`audience` (G-K32-1). **For an order row, the input that discriminates is the one an EARLIER, WRONGLY-PLACED check would refuse. Drive the input that check refuses, not the one it passes.** Enforcement: the test's G-K32-1 rows, and `session_amend_d7_once_on_connect`'s authored arm; both go red against the pre-fix `execute.go`.
 
 ---
 
@@ -217,6 +219,14 @@ draw is what failed, redraw the whole attempt (a fresh session and key), never r
 peer's answer, and keep the redraw keyed to the build error alone so a peer's real refusal cannot
 trigger it.
 
+**A second shape, 2026-10-18: a draw that is not random at all.** `session_amend_f159_any_link_signature_suffices`
+ground an extra signature's hash to sort before or after the real one. For "valid by another signer" over the
+session grant's root, both the target and the other key were fixed, and ed25519 is deterministic, so every try
+gave the same hash. The grind could never flip the order, and the row failed "could not grind the order" against
+a conformant peer. **Before grinding, name what varies per try.** If nothing does, the loop is a constant. The fix
+was a fresh signer per try. This is the same class as above (the probe failed on its own draw), now bitten twice
+in two shapes. It is a candidate for ratification, not yet claimed.
+
 ## A check that leaves state behind fails the next run, and reads like a peer defect (2026-10-15)
 
 `route6`/`route7` published a `*` default route on B and never removed it. A `*` route matches
@@ -317,3 +327,73 @@ or use a worktree (`git worktree add`), which leaves this tree alone. **Enforcem
 fingerprints `HEAD`, the diff of `*.go`/`*.mod`/`*.sum`/`go.work`, and untracked `.go` files at the start and at the
 end (`tree_sig`). If they differ, it prints ⛔ and exits 1, whatever the passes said. It exits 2 if it cannot read git,
 so a missing input never reads as a match.
+
+
+## A refusal rule is built in two halves, and the admitted half is the one nobody drives (2026-10-18)
+
+D-14 put `exclude` under resource admission. go's test drove 12 inputs that must be refused, and **not one that
+must be admitted**. go's admission ran the whole of `ValidateAbsolutePath`, whose peer-id test refuses any entry
+whose first segment is `*`, so `exclude: ["/*/secret"]` (a legitimate pattern) was `400 invalid_path`. Arch's F157
+said *"go already refuses"* `a//b`, which was true of the input it named and silent on the rule. go found the
+over-refusal only by reading its admission code against the ruling's *"and for nothing else"*.
+
+**When you build a refusal, list what sits just inside the line and drive it too.** For a path rule that means a
+pattern, the root `""`, a bare `*`, and an absolute pattern. A who-moves table that says a seat *already* complies
+is a claim about the inputs it names, never about the rule. Enforced by the admitted list in
+`TestResourceAdmissionIsF157` (`core/protocol/resource_admission_order_test.go`). This is the *"§2.4a negative
+halves"* domain `AGENTS.md` lists as unaudited, bitten once: an anti-pattern entry, not yet a discipline.
+
+**Second bite, a different shape (2026-10-19) — where a refusal happened, and what the check was shown.** Two
+defects in the post-0.8.3.29 D-15/D-16 build:
+
+- **A check fed a transformed input judges the transformation.** Admission iterated the output of
+  `normalizeResourceTargets`, which strips a *local* `entity://` prefix through `ParseURI`. That turned
+  `entity://{local}//x` into `/x`, so the empty segment was gone before the path rules saw it, and the request
+  reached scope (403). Admission now reads the entries as the caller wrote them and normalizes per §1.4 itself.
+  **Run a refusal on what the caller sent, not on what a convenience pass produced from it.**
+- **A refusal row that runs where something later can also refuse does not show where it refused.** The first D-16
+  row sent `a\x01b` under the session grant, and py passed it with `400 invalid_path`, which came from storage.
+  Driven under a child whose operations exclude `get` (control: 403), py answered 403. The ruling says *at
+  admission*, and only the out-of-scope drive tests that. This is F128's technique, and it applies to every
+  "refused at X" row. `session_post29_d16_control_characters`.
+
+GUIDE-CONFORMANCE §2.4a now **requires** the admitted half (arch F165), so the first entry above is enforced by the
+guide on every check set, not only by this repo's test.
+
+## A pass no target can pass teaches nothing, and our own receiver hides our own sender (2026-10-19)
+
+**Two go-side defects that made three seats look slower than they were.**
+
+- **Pass 7 exited 1 for every target, go included,** because three role rows need a peer that gates
+  strangers and the cohort grants them open access. Every round reported "pass 7 exit 1", so the exit
+  code carried no information and each seat spent prose explaining it. The posture already existed
+  (`peer-manager --admin-identity`, proven 2026-08-14) and was never wired into the gate. **Fix
+  shape:** exclude the rows where they cannot be observed and score exactly them in their own posture
+  pass (7b) via `validate-peer -only`, which errors when a selector matches no check — coverage
+  unchanged, each row scored where it can be seen. Same pattern as `T4_UNSATISFIABLE` / `PASS3_ONLY`.
+  **Ask of any pass: can ANY conformant target exit 0 here?** If not, the pass is broken, not the target.
+- **go's HTTP POST sender wrote no `expires_at`, and go's receiver could not see it** — the
+  pre-session path skips the structure step, so go-on-go was green. A sender invariant is asserted at
+  a counterpart the harness owns, on the bytes, never by our own receiver
+  (`TestHTTPAuthoredRequestCarriesExpiresAt`, and `liveness_plain_dial_carries_expires_at` for the
+  target's send side). py found it by asking; nothing of ours was positioned to.
+- **And a sibling's report built on a bare peer is not a measurement of the sibling.** rust's "23 F"
+  were posture; under the gate it was 0 F. Run the gate before reading a sibling's count as a defect.
+
+## Green rows held up by a swallowed answer; and a row that names whose refusal it is (2026-10-19)
+
+**A response thrown away keeps rows green that should not be.** go's relay discarded the next hop's answer
+(`_, err = dispatcher.ForwardToNextHop(...)`), so a remote `403` became `200 forwarded`. Fixing it to return every
+next-hop error turned pass 7's four `route.*` rows red: they had been passing on a `502 no_route` the relay never
+looked at. The fix was not to return every error — the spec rules only the refused hop, and returning the rest made
+each forward wait on the whole path (arch Q-22). **When fixing a swallowed result, list the rows that start reading
+it, and decide for each status what the spec actually obliges** before returning it.
+
+**A row must not assert which party produced a refusal unless the spec does.** The first `relay_hop_refused_*`
+required the next relay to have *received* the forward. go's own relay correctly refused at its own gate after
+connecting, on the grant it received, without sending — and the row failed go. The spec fixes the caller's answer
+and that nothing is queued, not who said no. The row now requires only that the target *connected* (which makes the
+403 a judgement on the next relay's grant), and SKIPs otherwise. Caught on the first live run, before any packet.
+
+**Third bite of "the tree is frozen":** a `git commit` during a gate run changes `HEAD`. `tree_sig` caught it and the
+run was discarded. Commit before starting the gate, or after it ends — never during.

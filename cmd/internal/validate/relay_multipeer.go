@@ -227,7 +227,9 @@ func runRelayMultiPeer(ctx context.Context, clients []*PeerClient, httpURLs, wsU
 		}
 		strangerPath := "system/peer/transport/" + types.PeerIdentityHashHex(strangerHash) + "/primary"
 		// Intentionally don't publish stranger's profile → first dial-attempt
-		// fails with "no transport profile" → ErrDestinationUnreachable.
+		// fails with "no transport profile" → ErrDestinationUnreachable. The
+		// dead-ADDRESS case (a profile nobody answers at) is driven against
+		// the target's own relay by relay_hop_to_a_dead_address_is_unreachable_and_falls_back.
 		_ = strangerPath
 		_ = deadProfile
 

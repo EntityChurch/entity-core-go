@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -158,6 +159,17 @@ func (c *HTTPConnection) PerformConnect(ctx context.Context) error {
 	return nil
 }
 
+// httpRequestExpiry is the expires_at every request authored over POST
+// signs. A POST is not a session, so every authored request on it is carried
+// (carried-request DRAFT 2 §3; protocol.IsCarried) and must protect itself
+// with a deadline. Until 2026-10-19 none was written: go's own receiver keeps
+// the pre-session path off the structure step, so go-on-go never saw it, and
+// a peer enforcing §3 on its POST attachment refused every request 400
+// (py ROUTING-2026-10-19-a-…-the-plain-red-was-a-duplicated-field §4, P-19-D).
+func httpRequestExpiry() *uint64 {
+	return protocol.RequestDeadline(capability.FreshnessNow())
+}
+
 // Execute sends an authenticated EXECUTE over POST and returns the
 // response envelope. Safe for concurrent callers (sessionID + session
 // are read-only post-PerformConnect; each call gets its own POST).
@@ -187,7 +199,7 @@ func (c *HTTPConnection) Execute(ctx context.Context, uri, operation string, par
 		operation,
 		params,
 		resource,
-		async...,
+		protocol.WithExpiry(async, httpRequestExpiry())...,
 	)
 	if err != nil {
 		return entity.Envelope{}, fmt.Errorf("create execute: %w", err)
@@ -234,7 +246,7 @@ func (c *HTTPConnection) ExecuteWithIncluded(ctx context.Context, uri, operation
 		operation,
 		params,
 		resource,
-		async...,
+		protocol.WithExpiry(async, httpRequestExpiry())...,
 	)
 	if err != nil {
 		return entity.Envelope{}, fmt.Errorf("create execute: %w", err)
@@ -305,6 +317,13 @@ func (c *HTTPConnection) SendRawFrame(ctx context.Context, data []byte) error {
 // round-trip. Post-handshake calls pass false; the server echoes the
 // same ID and we don't need to re-read it.
 func (c *HTTPConnection) roundTrip(ctx context.Context, env entity.Envelope, captureSession bool) (entity.Envelope, error) {
+	// Every request this connection sends passes here (D-8's sender half,
+	// as registerPending holds it for a framed connection).
+	if env.Root.Type == types.TypeExecute {
+		if err := protocol.SendableRequestID(bestEffortRequestID(env.Root)); err != nil {
+			return entity.Envelope{}, err
+		}
+	}
 	reqBytes, err := ecf.Encode(env)
 	if err != nil {
 		return entity.Envelope{}, fmt.Errorf("encode request envelope: %w", err)

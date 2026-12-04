@@ -116,6 +116,24 @@ type ExecuteData struct {
 	// Once asks for at-most-once execution at the audience before
 	// expires_at (carried-request DRAFT 2 §6): executed once, or refused.
 	Once *bool `cbor:"once,omitempty"`
+
+	// DeliverTokenMalformed and DurabilityRequestMalformed record that the
+	// extension member was present and did not decode as its extension's
+	// type. Core member types judges only §3.2's members (amendment
+	// PROPOSAL-POST-0.8.3.28 D-9; §2.10): the extension refuses it where it
+	// reads it, with its own code, after §5.2's order has admitted the
+	// request. Never encoded.
+	DeliverTokenMalformed      bool `cbor:"-"`
+	DurabilityRequestMalformed bool `cbor:"-"`
+}
+
+// executeDecode is ExecuteData with its extension members held raw, so a
+// mistyped one cannot fail the core decode. The outer fields shadow the
+// embedded ones of the same key.
+type executeDecode struct {
+	ExecuteData
+	DeliverToken      cbor.RawMessage `cbor:"deliver_token,omitempty"`
+	DurabilityRequest cbor.RawMessage `cbor:"durability_request,omitempty"`
 }
 
 // ExecuteDefaults, when set, fills fields of an EXECUTE before it is encoded
@@ -136,11 +154,27 @@ func (d ExecuteData) ToEntity() (entity.Entity, error) {
 	return entity.NewEntity(TypeExecute, cbor.RawMessage(raw))
 }
 
-// ExecuteDataFromEntity decodes an execute entity's data.
+// ExecuteDataFromEntity decodes an execute entity's data. Its error is core
+// member types (§5.2): only §3.2's members can fail it. An extension member
+// that does not decode is zero, with its Malformed flag set (D-9).
 func ExecuteDataFromEntity(e entity.Entity) (ExecuteData, error) {
-	var d ExecuteData
-	if err := ecf.Decode(e.Data, &d); err != nil {
+	var w executeDecode
+	if err := ecf.Decode(e.Data, &w); err != nil {
 		return ExecuteData{}, err
+	}
+	d := w.ExecuteData
+	if len(w.DeliverToken) > 0 {
+		if err := ecf.Decode(w.DeliverToken, &d.DeliverToken); err != nil {
+			d.DeliverToken, d.DeliverTokenMalformed = hash.Hash{}, true
+		}
+	}
+	if len(w.DurabilityRequest) > 0 {
+		var dr *DurabilityRequestData
+		if err := ecf.Decode(w.DurabilityRequest, &dr); err != nil {
+			d.DurabilityRequestMalformed = true
+		} else {
+			d.DurabilityRequest = dr
+		}
 	}
 	return d, nil
 }

@@ -39,7 +39,7 @@ func TestForgedResponseIsDiscardedAndCounted(t *testing.T) {
 
 	sent, _ := types.ExecuteData{RequestID: "forge-1", URI: uri, Operation: "get", Params: cbor.RawMessage{0xf6}}.ToEntity()
 	sentEnv := entity.NewEnvelope(sent, nil)
-	ch := c.registerPending("forge-1", sentEnv)
+	ch, _ := c.registerPending("forge-1", sentEnv)
 	defer c.pending.Delete("forge-1")
 
 	stranger, _ := crypto.Generate()
@@ -109,7 +109,7 @@ func TestKeptSessionClosingIsDiscardedOnResend(t *testing.T) {
 
 	// A resend without once: a new request_id. The kept 503 is an orphan.
 	resend, _ := types.ExecuteData{RequestID: "f108-2", URI: uri, Operation: "get", Params: cbor.RawMessage{0xf6}}.ToEntity()
-	ch := c.registerPending("f108-2", entity.NewEnvelope(resend, nil))
+	ch, _ := c.registerPending("f108-2", entity.NewEnvelope(resend, nil))
 	c.deliverResponse("test", kept)
 	select {
 	case r := <-ch:
@@ -123,7 +123,7 @@ func TestKeptSessionClosingIsDiscardedOnResend(t *testing.T) {
 	yes := true
 	exp := uint64(time.Now().UnixMilli() + 30_000)
 	onceResend, _ := types.ExecuteData{RequestID: "f108-1", URI: uri, Operation: "get", Params: cbor.RawMessage{0xf6}, Once: &yes, ExpiresAt: &exp}.ToEntity()
-	ch = c.registerPending("f108-1", entity.NewEnvelope(onceResend, nil))
+	ch, _ = c.registerPending("f108-1", entity.NewEnvelope(onceResend, nil))
 	defer c.pending.Delete("f108-1")
 	before := client.DiscardedResponses()
 	c.deliverResponse("test", kept)
@@ -156,7 +156,7 @@ func TestNoNameEndsNothing(t *testing.T) {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			rid := protocol.NewRequestID()
 			sent, _ := types.ExecuteData{RequestID: rid, URI: uri, Operation: "get", Params: cbor.RawMessage{0xf6}}.ToEntity()
-			ch := c.registerPending(rid, entity.NewEnvelope(sent, nil))
+			ch, _ := c.registerPending(rid, entity.NewEnvelope(sent, nil))
 			defer c.pending.Delete(rid)
 			root, _ := types.ExecuteResponseData{RequestID: rid, Status: status, Result: cbor.RawMessage{0xf6}}.ToEntity()
 			noName, err := server.Dispatcher().SignWireResponse(entity.NewEnvelope(root, nil), hash.Hash{})
@@ -228,7 +228,7 @@ func TestBrokenCopysRefusalIsDiscarded(t *testing.T) {
 		env  entity.Envelope
 	}{{"the author's signature altered", altered}, {"a chain signature removed", stripped}} {
 		t.Run(copy.name, func(t *testing.T) {
-			ch := c.registerPending(rid, r)
+			ch, _ := c.registerPending(rid, r)
 			defer c.pending.Delete(rid)
 			// The responder names what it received: the copy.
 			copysRefusal, err := server.Dispatcher().SignWireResponse(entity.NewEnvelope(refusal, nil), protocol.RequestName(copy.env))

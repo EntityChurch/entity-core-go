@@ -282,16 +282,17 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 // short-circuits at threshold.
 func verifyLinkSignatures(current entity.Entity, capData types.CapabilityTokenData, included map[hash.Hash]entity.Entity) error {
 	if granterHash, single := capData.Granter.SingleHash(); single {
-		sigEntity, ok := findSignatureForTarget(current.ContentHash, included)
-		if !ok {
+		// Any signature by the granter over this link that verifies suffices;
+		// signatures by other signers, and ones by the granter that do not
+		// verify, are ignored (§5.5 signature_verifies, 0.8.3.29 F159). Taking
+		// the first signature over the link let anyone who can add to included
+		// deny an honest chain by adding one that sorted first.
+		overLink := signaturesOver(current.ContentHash, included)
+		if len(overLink) == 0 {
 			return fmt.Errorf("%w: no signature found for capability %s", ecerrors.ErrCapabilityDenied, current.ContentHash)
 		}
-		sigData, err := types.SignatureDataFromEntity(sigEntity)
-		if err != nil {
-			return fmt.Errorf("%w: invalid signature data: %v", ecerrors.ErrCapabilityDenied, err)
-		}
-		if sigData.Signer != granterHash {
-			return fmt.Errorf("%w: signer %s != granter %s", ecerrors.ErrCapabilityDenied, sigData.Signer, granterHash)
+		if len(signaturesBy(overLink, granterHash)) == 0 {
+			return fmt.Errorf("%w: no signature over capability %s is by its granter %s", ecerrors.ErrCapabilityDenied, current.ContentHash, granterHash)
 		}
 		granterEntity, ok := included[granterHash]
 		if !ok {
@@ -301,11 +302,10 @@ func verifyLinkSignatures(current entity.Entity, capData types.CapabilityTokenDa
 		if err != nil {
 			return fmt.Errorf("%w: invalid granter identity: %v", ecerrors.ErrCapabilityDenied, err)
 		}
-		ktByte, ktOK := granterData.KeyTypeByte()
-		if !ktOK {
+		if _, ktOK := granterData.KeyTypeByte(); !ktOK {
 			return fmt.Errorf("%w: granter key_type %q not supported", ecerrors.ErrAuthenticationFailed, granterData.KeyType)
 		}
-		if !crypto.Verify(ktByte, granterData.PublicKey, current.ContentHash.Bytes(), sigData.Signature) {
+		if !signatureVerifies(current.ContentHash, granterHash, granterData, included) {
 			return fmt.Errorf("%w: signature verification failed", ecerrors.ErrAuthenticationFailed)
 		}
 		return nil
@@ -332,19 +332,9 @@ func verifyLinkSignatures(current entity.Entity, capData types.CapabilityTokenDa
 		if err != nil {
 			continue
 		}
-		sigEntity, ok := findSignatureBySigner(current.ContentHash, candidate, included)
-		if !ok {
-			continue
-		}
-		sigData, err := types.SignatureDataFromEntity(sigEntity)
-		if err != nil {
-			continue
-		}
-		ktByte, ktOK := idData.KeyTypeByte()
-		if !ktOK {
-			continue
-		}
-		if !crypto.Verify(ktByte, idData.PublicKey, current.ContentHash.Bytes(), sigData.Signature) {
+		// Any verifying signature by this constituent counts it (0.8.3.29
+		// F159): a planted non-verifying one naming it must not remove it.
+		if !signatureVerifies(current.ContentHash, candidate, idData, included) {
 			continue
 		}
 		valid++
@@ -410,16 +400,9 @@ func verifyRootGranter(root entity.Entity, capData types.CapabilityTokenData, in
 		if string(candPID) != string(localPeerID) {
 			continue
 		}
-		// This candidate is the local peer. Confirm they actually signed.
-		sigEntity, ok := findSignatureBySigner(root.ContentHash, candidate, included)
-		if !ok {
-			continue
-		}
-		sigData, err := types.SignatureDataFromEntity(sigEntity)
-		if err != nil {
-			continue
-		}
-		if crypto.Verify(ktByte, idData.PublicKey, root.ContentHash.Bytes(), sigData.Signature) {
+		// This candidate is the local peer. Confirm they actually signed:
+		// any verifying signature by it suffices (0.8.3.29 F159).
+		if signatureVerifies(root.ContentHash, candidate, idData, included) {
 			return nil
 		}
 	}
@@ -761,8 +744,10 @@ func checkDelegationCaveats(parent types.CapabilityTokenData, child types.Capabi
 	return nil
 }
 
-// findSignatureForTarget looks for a signature entity that targets the given hash.
-func findSignatureForTarget(target hash.Hash, included map[hash.Hash]entity.Entity) (entity.Entity, bool) {
+// signaturesOver returns every signature entity in included whose target is
+// the given hash, in no particular order.
+func signaturesOver(target hash.Hash, included map[hash.Hash]entity.Entity) []types.SignatureData {
+	var out []types.SignatureData
 	for _, ent := range included {
 		if ent.Type != types.TypeSignature {
 			continue
@@ -772,30 +757,43 @@ func findSignatureForTarget(target hash.Hash, included map[hash.Hash]entity.Enti
 			continue
 		}
 		if sigData.Target == target {
-			return ent, true
+			out = append(out, sigData)
 		}
 	}
-	return entity.Entity{}, false
+	return out
 }
 
-// findSignatureBySigner looks for a signature entity that targets the given
-// hash AND was produced by the given signer identity. Used on the multi-sig
-// path where multiple constituents sign the same target — see
-// PROPOSAL-MULTISIG-CORE-PRIMITIVE §4.0.
-func findSignatureBySigner(target hash.Hash, signer hash.Hash, included map[hash.Hash]entity.Entity) (entity.Entity, bool) {
-	for _, ent := range included {
-		if ent.Type != types.TypeSignature {
-			continue
-		}
-		sigData, err := types.SignatureDataFromEntity(ent)
-		if err != nil {
-			continue
-		}
-		if sigData.Target == target && sigData.Signer == signer {
-			return ent, true
+// signaturesBy filters sigs to those whose signer is the given identity hash.
+func signaturesBy(sigs []types.SignatureData, signer hash.Hash) []types.SignatureData {
+	var out []types.SignatureData
+	for _, s := range sigs {
+		if s.Signer == signer {
+			out = append(out, s)
 		}
 	}
-	return entity.Entity{}, false
+	return out
+}
+
+// signatureVerifies is §5.5's signature_verifies (0.8.3.29, F159): true when
+// ANY signature in included with this target AND this signer verifies under
+// the signer's key. Signatures by other signers, and ones by this signer that
+// do not verify, are ignored. included is outside the signed root, so a
+// first-match lookup — by target alone, or by target and signer — lets anyone
+// who can add to it deny an honest chain. Order-independent and fail-closed.
+// Every chain-link, multi-sig constituent and writer-check verification goes
+// through it; the request's own signature has the same rule in
+// protocol.authenticateRequest (D-5).
+func signatureVerifies(target, signerID hash.Hash, signer types.PeerData, included map[hash.Hash]entity.Entity) bool {
+	ktByte, ok := signer.KeyTypeByte()
+	if !ok {
+		return false
+	}
+	for _, s := range signaturesBy(signaturesOver(target, included), signerID) {
+		if crypto.Verify(ktByte, signer.PublicKey, target.Bytes(), s.Signature) {
+			return true
+		}
+	}
+	return false
 }
 
 // knownDelegationCaveats are the `delegation_caveats` fields go enforces

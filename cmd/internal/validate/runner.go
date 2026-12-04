@@ -23,7 +23,18 @@ var excludedSelectors map[string]bool
 // SetExcludedSelectors records the -exclude set for progress annotation.
 func SetExcludedSelectors(sel map[string]bool) { excludedSelectors = sel }
 
+// onlySelectors mirrors the -only set: when non-empty, every check it does not
+// select is reported as excluded, so the progress stream agrees with the
+// scored report.
+var onlySelectors map[string]bool
+
+// SetOnlySelectors records the -only set for progress annotation.
+func SetOnlySelectors(sel map[string]bool) { onlySelectors = sel }
+
 func isExcludedSelector(category, name string) bool {
+	if len(onlySelectors) > 0 && !onlySelectors[category] && !onlySelectors[category+"."+name] {
+		return true
+	}
 	if excludedSelectors == nil {
 		return false
 	}

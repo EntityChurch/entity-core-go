@@ -14,7 +14,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
-	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/relay"
@@ -34,12 +33,12 @@ import (
 //     §3.1.1 + §5.1). Fire-and-forget: any response from the destination
 //     flows back via INBOX deliver_to (§3.1), not through the relay.
 //
-//   - ForwardToNextHop (intermediate hop): we re-encode the (TTL-decremented)
-//     forward-request as a fresh entity and dispatch system/relay:forward
-//     to next_hop, with the inner ENTITY included in the envelope's
-//     included set so the next relay's lookupIncluded resolves it. The
-//     inner entity's bytes are carried verbatim (we never decode .Data —
-//     §9 / §10.4 opacity holds across every hop).
+//   - ConnectHop (intermediate hop, carried terminal hop): connects and
+//     returns the grant the hop delivered. The relay handler authors the
+//     system/relay:forward or system/inbox:receive itself, through its own
+//     Execute, so the §1.4 PD-2 gate runs on it (EXTENSION-RELAY 1.8
+//     §3.1.1). The inner entity rides in included, its bytes verbatim (§9 /
+//     §10.4 opacity holds across every hop).
 //
 // When the destination has no live session AND no transport profile to
 // dial, the raw-frame send fails — we translate that to
@@ -81,48 +80,19 @@ func (d *PeerDispatcher) DeliverInner(ctx context.Context, destinationPeerID str
 	return nil, nil
 }
 
-// DeliverCarried implements the RELAY v1.6 terminal hop (§3.1.1): an
-// inbox:receive this relay authors at the destination's declared inbox path,
-// whose content is the inner envelope, unaltered (§9: never decoded or
-// re-encoded). It rides this relay's own session with the destination, under
-// the grant the destination's policy entry gave it (§3.5).
-func (d *PeerDispatcher) DeliverCarried(ctx context.Context, destinationPeerID, inboxPath string, inner entity.Entity) (*handler.Response, error) {
-	if inner.Type != types.TypeEnvelope || len(inner.Data) == 0 {
-		return nil, fmt.Errorf("relay terminal-hop: inner entity must be a non-empty %q", types.TypeEnvelope)
-	}
-	uri := "entity://" + destinationPeerID + "/system/inbox"
-	resource := &types.ResourceTarget{Targets: []string{inboxPath}}
-	resp, err := d.peer.RemoteExecuteWithIncluded(ctx, uri, "receive", inner, resource,
-		map[hash.Hash]entity.Entity{inner.ContentHash: inner})
+// ConnectHop connects to peerID (or reuses the held connection) and returns
+// the grant peerID delivered on connect with its chain (peer.HeldGrant). The
+// relay handler sends the forward and the carried delivery through its own
+// Execute under that grant, so the §1.4 PD-2 gate runs on both.
+func (d *PeerDispatcher) ConnectHop(ctx context.Context, peerID string) (entity.Entity, []entity.Entity, error) {
+	grant, chain, err := d.peer.HeldGrant(ctx, crypto.PeerID(peerID))
 	if err != nil {
 		if isUnreachable(err) {
-			return nil, relay.ErrDestinationUnreachable
+			return entity.Entity{}, nil, relay.ErrDestinationUnreachable
 		}
-		return nil, err
+		return entity.Entity{}, nil, err
 	}
-	return resp, nil
-}
-
-var _ relay.CarriedDeliverer = (*PeerDispatcher)(nil)
-
-// ForwardToNextHop implements §3.1.1 intermediate-hop forwarding.
-func (d *PeerDispatcher) ForwardToNextHop(ctx context.Context, nextHopPeerID string, req types.ForwardRequestData, inner entity.Entity) (*handler.Response, error) {
-	reqEnt, err := req.ToEntity()
-	if err != nil {
-		return nil, fmt.Errorf("relay intermediate-hop: build forward-request entity: %w", err)
-	}
-	uri := "entity://" + nextHopPeerID + "/system/relay"
-	extras := map[hash.Hash]entity.Entity{
-		inner.ContentHash: inner,
-	}
-	resp, err := d.peer.RemoteExecuteWithIncluded(ctx, uri, "forward", reqEnt, nil, extras)
-	if err != nil {
-		if isUnreachable(err) {
-			return nil, relay.ErrDestinationUnreachable
-		}
-		return nil, err
-	}
-	return resp, nil
+	return grant, chain, nil
 }
 
 // isUnreachable identifies the "no live session + can't dial" surface from

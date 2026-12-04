@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
+	"strconv"
 	"strings"
 	"time"
 
@@ -114,14 +115,18 @@ func (d *Dispatcher) handleSessionConnect(ctx context.Context, handlerPath strin
 		return d.makeErrorResponse(execData.RequestID, 501, "unsupported_operation", "connect operation not implemented: "+execData.Operation)
 	}
 	// §4.7 step 4, after the operation (501) and the state (409): a connect
-	// operation is the session's own, so it carries no author and no
-	// capability (§4.2a's partition; amendment PROPOSAL-POST-0.8.3.28 D-6,
-	// leaning (c)) — served, an authored renew carried on another peer's
-	// session was answered as that session's own. once is judged here too
-	// (D-7, leaning (b)): with no author, §4.2b item 1 refuses every once: true.
-	if !execData.Author.IsZero() || !execData.Capability.IsZero() {
+	// operation is the session's own, so it carries none of the members that
+	// bind a request to an author — author, capability, audience, expires_at
+	// (§4.2a's partition; amendment PROPOSAL-POST-0.8.3.28 D-6 and D-13) —
+	// served, an authored renew carried on another peer's session was
+	// answered as that session's own. once is judged here too (D-7): with no
+	// author, §4.2b item 1 refuses every once: true. None of these is judged
+	// before this point on a connect operation (handleExecute skips S-5's
+	// audience gate and the carried-request structure step for it), so the
+	// 501 and the 409 above answer whatever these members hold (G-K32-1).
+	if !execData.Author.IsZero() || !execData.Capability.IsZero() || execData.Audience != "" || execData.ExpiresAt != nil {
 		return d.makeErrorResponse(execData.RequestID, 400, "invalid_request",
-			"a connect operation carries no author and no capability: it is the session's own (§4.2a, §4.7 step 4)")
+			"a connect operation carries no author, capability, audience or expires_at: it is the session's own (§4.2a, §4.7 step 4; D-6, D-13)")
 	}
 	if st, code, msg := OnceStructuralRefusal(execData, d.Once, capability.FreshnessNow()); st != 0 {
 		return d.makeErrorResponse(execData.RequestID, st, code, msg)
@@ -143,6 +148,9 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	if connState != nil {
 		if perr := paramsIsEntity(execData.Params); perr != nil {
 			return entity.Envelope{}, &undecodedRoot{requestID: execData.RequestID, cause: perr}
+		}
+		if merr := statedMinimums(execData); merr != nil {
+			return entity.Envelope{}, &undecodedRoot{requestID: execData.RequestID, cause: merr}
 		}
 	}
 
@@ -185,6 +193,13 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	handlerPath := entity.ExtractHandlerPath(execData.URI)
 	d.debugf("execute: req=%s uri=%s op=%s", execData.RequestID, execData.URI, execData.Operation)
 	isConnect := handlerPath == connectPath || (len(handlerPath) > len(connectPath) && handlerPath[:len(connectPath)+1] == connectPath+"/")
+	// A connect operation on a session judges every authoring member at §4.7
+	// step 4, after its 501 and 409 (handleSessionConnect; D-6, D-7, D-13):
+	// §6.5's connect branch comes before the address gate, so neither S-5's
+	// audience gate nor the carried-request structure step reaches it. Until
+	// 2026-10-18 both ran first, and an authored connect operation was 400
+	// where the text answers 501 or 409 (keystone G-K32-1).
+	sessionConnect := isConnect && connState != nil && connState.SessionBinding != nil
 
 	// An EXECUTE with no author whose target is not system/protocol/connect
 	// is 401 authentication_failed on a session (B C-14). One whose author is
@@ -196,7 +211,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// checks it on every channel, not only a session. Wire dispatch only:
 	// internal dispatch builds its own requests. request_id is landed's: the
 	// per-connection correlation key.
-	if connState != nil && !execData.Author.IsZero() {
+	if connState != nil && !execData.Author.IsZero() && !sessionConnect {
 		if execData.Audience != string(d.LocalPeerID) {
 			return d.makeErrorResponse(execData.RequestID, 400, "invalid_request",
 				fmt.Sprintf("audience %q is not this peer; a signed request names its receiver (S-5)", execData.Audience))
@@ -209,7 +224,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// peer, on a secure binding, is protected by the channel. Every other one
 	// is unprotected and must carry the expiry its author signed. The
 	// deadline itself is judged after the signature (deadlineStep, below).
-	if connState != nil && connState.Completed && !execData.Author.IsZero() {
+	if connState != nil && connState.Completed && !execData.Author.IsZero() && !sessionConnect {
 		if st, code, msg := RequestStructureRefusal(execData, connState); st != 0 {
 			return d.makeErrorResponse(execData.RequestID, st, code, msg)
 		}
@@ -219,7 +234,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// handler (onceStep, below).
 	// On a session a connect operation's once is judged at §4.7 step 4
 	// instead (handleSessionConnect; D-7).
-	if connState != nil && !(isConnect && connState.SessionBinding != nil) {
+	if connState != nil && !sessionConnect {
 		if st, code, msg := OnceStructuralRefusal(execData, d.Once, capability.FreshnessNow()); st != 0 {
 			return d.makeErrorResponse(execData.RequestID, st, code, msg)
 		}
@@ -426,33 +441,28 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// core rev 7 R-1 makes it a charged durable write, or request-scoped.
 
 	// Resource admission (§6.5, §5.4), before handler resolution and scope:
-	// check_permission takes the canonicalized targets as input, so a target
-	// it cannot canonicalize is 400 invalid_path ahead of 404 and every 403
+	// an inadmissible path is a fault in the caller's own bytes, the same for
+	// every caller, so it is 400 invalid_path ahead of 404 and every 403
 	// (amendment PROPOSAL-POST-0.8.3.28 F128). It ran after the once step
 	// until 2026-10-17, so a once request with a bad target was recorded and
-	// then refused.
+	// then refused. Every path the caller writes in resource is admitted —
+	// exclude as well as targets (D-14): an exclude that canonicalizes to
+	// NEVER_MATCH would otherwise empty the set and draw path_required, the
+	// remedy for a resource never supplied.
 	// Normalize resource targets: entity://local_peer/path → path.
 	// Cross-peer URIs (entity://other_peer/path) stay as-is.
+	//
+	// Admission reads the entries the caller WROTE, not normalizeResourceTargets'
+	// output (post-0.8.3.29 D-15): that strips a local entity:// prefix through
+	// ParseURI, which turned entity://{local}//x into /x and so hid its empty
+	// segment from the path rules until 2026-10-19.
 	normalizedResource := normalizeResourceTargets(execData.Resource, d.LocalPeerID)
-
-	// Validate resource target paths (R12 V1): reject reserved prefixes,
-	// empty segments, and malformed peer IDs. Canonicalize to absolute form
-	// first so validate_absolute_path can check the peer ID segment.
-	if normalizedResource != nil {
-		for _, target := range normalizedResource.Targets {
-			if strings.HasPrefix(target, "./") || strings.HasPrefix(target, "../") {
-				return d.makeErrorResponse(execData.RequestID, 400, "invalid_path",
-					"reserved path prefix: paths starting with ./ or ../ are not allowed")
-			}
-			if strings.Contains(target, "//") {
-				return d.makeErrorResponse(execData.RequestID, 400, "invalid_path",
-					"invalid path: contains empty segments (consecutive //)")
-			}
-			// Canonicalize to absolute and validate peer ID segment.
-			abs := capability.Canonicalize(target, d.LocalPeerID)
-			if err := store.ValidateAbsolutePath(abs); err != nil {
-				return d.makeErrorResponse(execData.RequestID, 400, "invalid_path",
-					"invalid resource path: "+err.Error())
+	if execData.Resource != nil {
+		for _, paths := range [][]string{execData.Resource.Targets, execData.Resource.Exclude} {
+			for _, p := range paths {
+				if msg := inadmissibleResourcePath(p, d.LocalPeerID); msg != "" {
+					return d.makeErrorResponse(execData.RequestID, 400, "invalid_path", msg)
+				}
 			}
 		}
 	}
@@ -731,6 +741,12 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// double execution (EXTENSION-DURABILITY §5 invariant).
 	var durResult *types.DurabilityResultData
 	var durAsync bool
+	// D-9: a durability_request that is not a system/durability/request is
+	// the extension's to refuse, here, never a core member-types 400.
+	if execData.DurabilityRequestMalformed {
+		return d.makeErrorResponse(execData.RequestID, 400, "invalid_request",
+			"durability_request is not a system/durability/request (EXTENSION-DURABILITY §2)")
+	}
 	if execData.DurabilityRequest != nil {
 		// EXTENSION-DURABILITY §5 / §8 — duplicate (author, request_id) → 409. Idempotency
 		// check fires BEFORE reconcile so a replayed durable request never
@@ -832,6 +848,13 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 
 	// Async delivery detection: if deliver_to is present, validate and handle async.
 	if execData.DeliverTo != nil {
+		// A deliver_token that is not a system/hash reaches here (D-9: core
+		// member types does not judge it); EXTENSION-INBOX refuses it as it
+		// refuses an absent one, now that §5.2's order has admitted the request.
+		if execData.DeliverTokenMalformed {
+			return d.makeErrorResponse(execData.RequestID, 400, "missing_deliver_token",
+				"deliver_token is not a system/hash (EXTENSION-INBOX §2.3)")
+		}
 		if execData.DeliverToken.IsZero() {
 			return d.makeErrorResponse(execData.RequestID, 400, "missing_deliver_token",
 				"deliver_to field present but deliver_token is missing")
@@ -959,6 +982,54 @@ type grantLoadError struct {
 	code    string // "missing" | "missing_entity" | "permission_denied"
 	status  uint
 	message string
+}
+
+// inadmissibleResourcePath is §6.5's resource admission on one entry of
+// resource.targets or resource.exclude (0.8.3.29 F157, as amended by
+// post-0.8.3.29 DRAFT 1): the entry, normalized (§1.4) and otherwise as
+// written, breaking §1.4's path rules (store.PathRulesHold: a control
+// character, an empty segment), or canonicalizing to NEVER_MATCH. It returns
+// the refusal's message, or "" when the entry is admitted.
+//
+// D-15: the scheme is not a segment. entity://{p}/x normalizes to /{p}/x and
+// is admitted, answered by scope; entity://{p}//x and entity:///x keep their
+// empty segment through normalize and are refused. go tested the raw string
+// for "//" until 2026-10-19 and so refused every entity:// entry naming
+// another peer, which §5.5a requires a cross-peer capability to be able to
+// write.
+//
+// F164: admission does not call validate_absolute_path and does not test the
+// first segment, because an entry may be a pattern ("/*/secret"); a concrete
+// entry whose first segment is not a peer-id is admitted and answered by
+// scope (check_resource_scope fails it closed, G6).
+func inadmissibleResourcePath(p string, local crypto.PeerID) string {
+	if err := store.PathRulesHold(entity.NormalizePath(p)); err != nil {
+		return err.Error() + " (§1.4 path rules, §6.5 admission; post-0.8.3.29 D-15, D-16)"
+	}
+	if capability.CanonicalizesToNeverMatch(p, local) {
+		return "unmatchable path: " + strconv.Quote(p) + " canonicalizes to NEVER_MATCH (./, ../ or */ leading, §1.4, §5.4)"
+	}
+	return ""
+}
+
+// statedMinimums is member types on the two minimums §3.2 states for the
+// EXECUTE's members: resource.targets "MUST contain at least one entry", and
+// request_id is "any non-empty string" (amendment PROPOSAL-POST-0.8.3.28
+// D-11). Presence and cardinality are structure, so a resource with no
+// targets key, or targets: [], is refused here, before any authority:
+// check_resource_scope returns true over an empty list without evaluating
+// anything. Until 2026-10-18 both reached scope and the handler, which
+// answered 403 (keystone G-K32-2, F152). The self-excluded resource
+// (targets: [P], exclude: [P]) is well-typed and stays the handler's
+// 400 path_required (§3.3).
+func statedMinimums(d types.ExecuteData) error {
+	if d.RequestID == "" {
+		return fmt.Errorf("request_id is the empty string: §3.2 declares it non-empty, and the empty string is reserved for a refusal that read none (D-8, D-11)")
+	}
+	if d.Resource != nil && len(d.Resource.Targets) == 0 {
+		return fmt.Errorf("resource has no targets: system/protocol/resource-target.targets is required and MUST contain at least one entry (§3.2, NTS §9.4a; D-2, D-11)")
+	}
+	return nil
 }
 
 // paramsIsEntity is D-2's member-types test on params: it decodes as an

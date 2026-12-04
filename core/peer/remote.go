@@ -1141,6 +1141,48 @@ func (p *Peer) EnsureConnected(ctx context.Context, peerID crypto.PeerID) error 
 	return err
 }
 
+// HeldGrant connects to peerID — or reuses the connection already held — and
+// returns the capability an EXECUTE on that connection presents, with the
+// entities its chain verifies against: the grant peerID delivered when this
+// peer connected (V7 §4.4; §6.9a.2 "the path by which a remote peer receives
+// authority over the local peer's namespace"), or the connection-scoped grant
+// it issued since. It is minted by peerID and names this peer, so it is
+// exactly §1.4 PD-2's presented credential for a handler's outbound
+// sub-dispatch to peerID. Connecting spends no handler's grant, so the
+// connection comes first and the gate runs on what it delivered
+// (EXTENSION-RELAY 1.8 §3.1.1). The error on a failed connection reads as the
+// one RemoteExecuteWithIncluded returns, so callers classify it the same way.
+func (p *Peer) HeldGrant(ctx context.Context, peerID crypto.PeerID) (entity.Entity, []entity.Entity, error) {
+	conn, err := p.establishRemote(ctx, peerID, establishDispatch)
+	if err != nil {
+		return entity.Entity{}, nil, fmt.Errorf("remote connection to %s: %w", peerID, err)
+	}
+	var sess *Session
+	switch c := conn.(type) {
+	case *Connection:
+		if cap, sup, ok := c.OriginatingCapability(); ok {
+			chain := make([]entity.Entity, 0, len(sup))
+			for _, e := range sup {
+				chain = append(chain, e)
+			}
+			return cap, chain, nil
+		}
+		sess = c.session
+	case *HTTPConnection:
+		sess = c.session
+	default:
+		return entity.Entity{}, nil, fmt.Errorf("held grant for %s: endpoint %T carries no session grant", peerID, conn)
+	}
+	if sess == nil || sess.Capability == nil {
+		return entity.Entity{}, nil, fmt.Errorf("held grant for %s: connection not established", peerID)
+	}
+	chain := make([]entity.Entity, 0, len(sess.Envelope.Included))
+	for _, e := range sess.Envelope.Included {
+		chain = append(chain, e)
+	}
+	return *sess.Capability, chain, nil
+}
+
 // IsConnected reports whether an outbound pooled connection (or a §6.11
 // inbound-reentry binding) currently exists for peerID. Observational only —
 // liveness truth is the system/peer/status entity.

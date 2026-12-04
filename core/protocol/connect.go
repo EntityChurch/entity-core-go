@@ -827,16 +827,18 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 	if !bytes.Equal(authenticateData.Nonce, issuedNonce) {
 		return handler.NewErrorResponse(401, "invalid_nonce", "authenticate nonce does not echo the issued hello nonce")
 	}
-	authSig, ok := (entity.Envelope{Included: req.Context.Included}).FindSignatureFor(req.Params.ContentHash)
-	if !ok {
-		return handler.NewErrorResponse(401, "authentication_failed", "no signature found for authenticate entity")
-	}
-	authSigData, err := types.SignatureDataFromEntity(authSig)
+	// Step 2, as the session handshake runs it: the signer is the identity
+	// built from {public_key, key_type}, and any signature by it over the
+	// authenticate that verifies suffices (§5.5 signature_verifies, 0.8.3.29
+	// F159). This took the first signature over the target in map order and
+	// then used ITS signer field, which nothing bound to the key, as the
+	// connecting identity. Only the library's pre-session path reaches it.
+	identity, err := types.PeerData{PublicKey: authenticateData.PublicKey, KeyType: authenticateData.KeyType}.ToEntity()
 	if err != nil {
-		return handler.NewErrorResponse(401, "authentication_failed", "invalid authenticate signature entity")
+		return handler.NewErrorResponse(401, "authentication_failed", "authenticate.public_key does not form an identity")
 	}
-	if !crypto.Verify(claimedKeyType, authenticateData.PublicKey, req.Params.ContentHash.Bytes(), authSigData.Signature) {
-		return handler.NewErrorResponse(401, "authentication_failed", "authenticate signature verification failed")
+	if !proofSignedBy(req.Context.Included, req.Params.ContentHash, identity.ContentHash, claimedKeyType, authenticateData.PublicKey) {
+		return handler.NewErrorResponse(401, "authentication_failed", "no signature over the authenticate by the identity built from authenticate.public_key verifies")
 	}
 
 	// §4.6 step 3 — the identity binding, run AFTER step 2 per the normative
@@ -862,7 +864,7 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 			"authenticate.peer_id does not match the hello peer_id for this connection (§4.6)")
 	}
 
-	return h.issueConnectionGrant(req, cs, claimedPeerID, authenticateData.PublicKey, authSigData.Signer)
+	return h.issueConnectionGrant(req, cs, claimedPeerID, authenticateData.PublicKey, identity.ContentHash)
 }
 
 // issueConnectionGrant is the tail of a successful authenticate, shared by the

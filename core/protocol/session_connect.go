@@ -145,10 +145,10 @@ func proofSignedBy(included map[hash.Hash]entity.Entity, proof hash.Hash, signer
 // (§4.7 as amended by S-2), in the pinned order: the root is a hello; the
 // proof's peer_id is the dialed peer (dialed == "" is a discovery dial — the
 // caller then decides whether to trust the identity before sending anything);
-// the included system/peer derives to that peer_id;
-// its key_type is one this peer verifies; the proof's role is "responder" and
-// its binding is our h; the signature's signer is that system/peer and it
-// verifies; and the hello's peer_id equals the proof's and is canonical.
+// the proof's role is "responder" and its binding is our h; and a signature
+// over the proof by an included system/peer that derives to that peer_id, of
+// a key_type this peer verifies, verifies (any candidate, F160); and the
+// hello's peer_id equals the proof's and is canonical.
 func VerifySessionHello(env entity.Envelope, dialed crypto.PeerID, channel string, binding []byte) (SessionHello, error) {
 	fail := func(f string, a ...any) (SessionHello, error) {
 		return SessionHello{}, fmt.Errorf("%w: "+f, append([]any{ErrSessionHello}, a...)...)
@@ -166,9 +166,26 @@ func VerifySessionHello(env entity.Envelope, dialed crypto.PeerID, channel strin
 	if dialed != "" && pd.PeerID != string(dialed) {
 		return fail("the proof names %s, not the dialed peer %s", pd.PeerID, dialed)
 	}
+	if pd.Role != types.SessionRoleResponder || !bytes.Equal(pd.Binding, binding) {
+		return fail("the proof's role is %q or its binding is not this session's h", pd.Role)
+	}
+	if !proofChannelHolds(pd, channel) {
+		return fail("the proof names channel %q, and this session runs over %q (K-1)", pd.Channel, channel)
+	}
+	if !proofDeclarationsHold(pd, env.Root) {
+		return fail("the proof names no declarations, or not the hello it arrived with (K-2)")
+	}
+	// The responder's identity and its signature are one check over every
+	// candidate (§5.2 signature_verifies; post-0.8.3.29 F160, §4.7): any
+	// included system/peer that derives to the proof's peer_id, of a key_type
+	// this peer verifies, with a signature over the proof that verifies, is
+	// the responder. Two system/peer entities derive to one peer_id when one
+	// carries an extra data member (decoded and ignored), so they differ by
+	// content hash; a signature names one hash. Until 2026-10-19 this took the
+	// first deriving entity in map order and judged only it, so a decoy that
+	// sorts first ended the handshake every time.
 	var peerEnt entity.Entity
-	var peerData types.PeerData
-	found := false
+	derives, verifiable := false, false
 	for _, e := range env.Included {
 		if e.Type != types.TypePeer {
 			continue
@@ -181,28 +198,25 @@ func VerifySessionHello(env entity.Envelope, dialed crypto.PeerID, channel strin
 		if !ok {
 			continue
 		}
-		if pid, err := crypto.PeerIDFromPublicKey(d.PublicKey, kt); err == nil && string(pid) == pd.PeerID {
-			peerEnt, peerData, found = e, d, true
+		if pid, err := crypto.PeerIDFromPublicKey(d.PublicKey, kt); err != nil || string(pid) != pd.PeerID {
+			continue
+		}
+		derives = true
+		if kt != crypto.KeyTypeEd25519 && kt != crypto.KeyTypeEd448 {
+			continue
+		}
+		verifiable = true
+		if proofSignedBy(env.Included, proof.ContentHash, e.ContentHash, kt, d.PublicKey) {
+			peerEnt = e
 			break
 		}
 	}
-	if !found {
+	switch {
+	case !derives:
 		return fail("no included system/peer derives to the proof's peer_id")
-	}
-	kt, ok := peerData.KeyTypeByte()
-	if !ok || (kt != crypto.KeyTypeEd25519 && kt != crypto.KeyTypeEd448) {
-		return fail("the responder's key_type %q is not one this peer verifies", peerData.KeyType)
-	}
-	if pd.Role != types.SessionRoleResponder || !bytes.Equal(pd.Binding, binding) {
-		return fail("the proof's role is %q or its binding is not this session's h", pd.Role)
-	}
-	if !proofChannelHolds(pd, channel) {
-		return fail("the proof names channel %q, and this session runs over %q (K-1)", pd.Channel, channel)
-	}
-	if !proofDeclarationsHold(pd, env.Root) {
-		return fail("the proof names no declarations, or not the hello it arrived with (K-2)")
-	}
-	if !proofSignedBy(env.Included, proof.ContentHash, peerEnt.ContentHash, kt, peerData.PublicKey) {
+	case !verifiable:
+		return fail("the responder's key_type is not one this peer verifies")
+	case peerEnt.Type == "":
 		return fail("no signature by the responder's system/peer over its proof verifies")
 	}
 	hello, err := sessionHelloData(env.Root)
@@ -227,6 +241,17 @@ func NewRequestID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+// SendableRequestID is the sender's half of D-8 (amendment
+// PROPOSAL-POST-0.8.3.28): a request is never sent with the empty string as
+// its request_id, because the empty string is what a refusal that read no
+// request_id carries.
+func SendableRequestID(requestID string) error {
+	if requestID == "" {
+		return errors.New("request_id is empty: a sender never writes the empty string, which a refusal that read none carries (D-8)")
+	}
+	return nil
 }
 
 // CreateSessionAuthenticate is the initiator's authenticate on a session: an
@@ -376,8 +401,7 @@ func (h *ConnectHandler) handleSessionAuthenticate(req *handler.Request, cs *Con
 	// peer and signed; anything else confers nothing (and refuses nothing —
 	// the initiator's floor may be empty).
 	if ad.Grant != nil && !ad.Grant.Token.IsZero() {
-		if capEnt, sup, err := AcceptReentryGrant(entity.Envelope{Included: grantBundle(req.Context.Included, ad.Grant.Token)}, identity.ContentHash); err == nil &&
-			capEnt.ContentHash == ad.Grant.Token {
+		if capEnt, sup, err := AcceptGrant(grantBundle(req.Context.Included, ad.Grant.Token), ad.Grant.Token, identity.ContentHash); err == nil {
 			if cd, err := types.CapabilityTokenDataFromEntity(capEnt); err == nil && cd.Grantee == h.localIdentity.ContentHash {
 				cs.HeldGrant, cs.HeldGrantSupporting = &capEnt, sup
 			}
@@ -409,7 +433,8 @@ func (h *ConnectHandler) handleRenew(req *handler.Request, cs *ConnectionState) 
 }
 
 // grantBundle is the authenticate's included with every capability token but
-// the granted one removed, so AcceptReentryGrant sees exactly one.
+// the granted one removed: what rides as the grant's supporting entities when
+// this peer originates under it. Selection is AcceptGrant's, by grant.token.
 func grantBundle(included map[hash.Hash]entity.Entity, token hash.Hash) map[hash.Hash]entity.Entity {
 	out := make(map[hash.Hash]entity.Entity, len(included))
 	for h, e := range included {

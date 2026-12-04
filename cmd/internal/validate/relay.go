@@ -62,6 +62,10 @@ func runRelay(ctx context.Context, client *PeerClient) []CheckResult {
 	r.DeclareSelf("v14_inbox_relay_round_trip", "RELAY §3.5 (R6/R7 fold at arch faf3fa9) — system/peer/inbox-relay declaration ECF round-trip + Base58 peer-id on entries + supersede-grounded hash distinctness")
 	r.DeclareSelf("v15_inbox_relay_storage_path", "RELAY §3.5 — InboxRelayStoragePath canonical form system/peer/inbox-relay/{peer_id} (REGISTRY-served per §3.5)")
 
+	r.Declare(rowRelayHopAdmitted, "EXTENSION-RELAY 1.8 §3.1.1 — the intermediate hop forwards under the relay-forward grant the next relay delivered when the relay connected (V7 §4.4, §6.9a.2)")
+	r.Declare(rowRelayHopRefused, "EXTENSION-RELAY 1.8 §3.1.1 / §5.4 — a next relay that grants nothing refuses the hop capability_denied/403; a refused hop is not an unreachable one, so §6.2.1's fallback does not fire")
+	r.Declare(rowRelayHopDead, "EXTENSION-RELAY 1.8 §6.2.1 with §3.1.1 — a next relay whose published address refuses connections is unreachable, not a refusal: 200 forward-result queued-fallback (a 403 is held as a WARN pending py SA-PY-98)")
+
 	r.Run("v1_forward_request_round_trip", runRelayForwardRequestRoundTrip)
 	r.Run("v2_store_entry_round_trip", runRelayStoreEntryRoundTrip)
 	r.Run("v3_advertise_no_refs_block", runRelayAdvertiseNoRefsBlock)
@@ -77,6 +81,7 @@ func runRelay(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Run("v13_expired_on_arrival_live", func() CheckOutcome { return runRelayExpiredOnArrivalLive(ctx, client) })
 	r.Run("v14_inbox_relay_round_trip", runRelayInboxRelayRoundTrip)
 	r.Run("v15_inbox_relay_storage_path", runRelayInboxRelayStoragePath)
+	runRelayHopGrantRows(ctx, r, client)
 
 	return r.Results()
 }

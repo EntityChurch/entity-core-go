@@ -219,3 +219,12 @@ A clause one has and the other lacks is a finding before any symptom is.
   `TestRequestNameSeparatesEnvelopes`, `TestBrokenCopysRefusalIsDiscarded`, `TestNoNameEndsNothing`,
   `TestPreAdmissionCodesAndNames`; oracle rows `session_preadmission_refusal_names_only_an_established_envelope`
   and `session_broken_copy_refusal_names_the_copy`.
+
+## A core decode struct that also carries extension members makes the core judge them
+
+- **Symptom (keystone `-17-a` §5, 2026-10-17; ruled as D-9 in the post-0.8.3.28 amendment DRAFT 2):** a mistyped `deliver_token` on a request whose signature failed was `400 invalid_request` at go, while every other peer answered `401`. go was the only peer whose answer to one input depended on which extensions it runs, and that answer came ahead of the signature.
+- **Mechanism:** `types.ExecuteData` is the one struct for the EXECUTE, so it also carries `deliver_token` (EXTENSION-INBOX) and `durability_request` (EXTENSION-DURABILITY) as typed fields. `ExecuteDataFromEntity`'s typed decode is core member types (§5.2's first step), so a member §3.2 does not declare could still fail it. §2.10 forbids this: *"Type validation checks defined fields only."*
+- **Fix:** `executeDecode` holds the two extension members raw. A mistyped one decodes to zero with a `…Malformed` flag, and the extension refuses it where it reads it, after §5.2's order (`execute.go`: `missing_deliver_token` when `deliver_to` is present; `invalid_request` for durability).
+- **Rule:** adding a field to `ExecuteData` for an extension also means adding it to `executeDecode` as `cbor.RawMessage`, with its flag. Otherwise the core starts judging it again, and nothing fails until another peer's answer is compared with ours.
+- **Teeth:** `TestAnExtensionMemberIsNotJudgedAtMemberTypes` and `TestExecuteDataDecodeHoldsExtensionMembersApart`. Row `session_amend_d9_extension_member_not_core_typed`. `TestExecuteDataTypesOnlyTheSpecMembers` re-derives §3.2's member set from the spec text, and fails on a typed field the spec does not declare.
+

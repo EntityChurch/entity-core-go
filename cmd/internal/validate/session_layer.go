@@ -338,6 +338,8 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("session_second_authenticate_409", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2: a second authenticate on an established session → 409 connection_already_established")
 	declareSessionCarried(r)
 	declareSessionFold27(r)
+	declareSessionAmend28(r)
+	declareSessionPost08329(r)
 	r.Declare("session_unauthored_non_connect_401", "V7 §4.6/§4.7/§6.5 as amended by core post-0.8.3.25 B C-14 (ruled 2026-10-13): an EXECUTE with no author whose target is not system/protocol/connect → 401 authentication_failed — §5.2's signature step is what an absent author fails (was not_session_author under S-12 rev 4)")
 	r.Declare("session_renew_returns_current_grant", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-6 (K-8): connect:renew on an established session returns the current grant, needing neither author nor capability, and carries its token")
 	if Channel == session.ChannelPlain {
@@ -503,27 +505,25 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 		})
 	case session.ChannelPlain:
 		r.Run("plain_hello_is_first_frame_in_the_clear", func() CheckOutcome {
+			// The first FRAME, not the first transport message: §4.0 C-5 lets a
+			// frame span messages, split to the binding's largest DATA body,
+			// and the split is not observable above the channel. So the frame
+			// stream is reassembled from the DATA bodies (readEnvelope) and the
+			// first frame is asserted. "In the clear" is the binding: the plain
+			// open completed, and the proof must verify over plain's binding
+			// value and name plain — a session over anything else cannot.
 			rs, err := dialRawSession(addr)
 			if err != nil {
 				return FailCheck(err.Error())
 			}
 			defer rs.close()
-			m, err := rs.readCiphertext()
-			if err != nil {
-				return FailCheck("no transport message after the plain exchange: " + err.Error())
+			if rs.ch.Name != session.ChannelPlain {
+				return FailCheck(fmt.Sprintf("the session ran over %q, not plain", rs.ch.Name))
 			}
-			if len(m) < 1 || m[0] != session.TypeData || !bytes.Contains(m, []byte(types.TypeHello)) {
-				return FailCheck("the first plain message is not a DATA message carrying the hello in the clear: the session ran over something other than plain")
-			}
-			typ, body, err := rs.rcv.Open(m)
-			if err != nil || typ != session.TypeData {
-				return FailCheck(fmt.Sprintf("the first transport message did not open as DATA: %#x %v", typ, err))
-			}
-			rs.buf = append(rs.buf, body...)
 			if _, err := rs.helloAndProof(); err != nil {
 				return FailCheck(err.Error())
 			}
-			return PassCheck("the hello arrived first, in the clear, and its proof verified over plain's binding value")
+			return PassCheck("the first frame, reassembled from the DATA bodies, is the hello, in the clear, and its proof verified over plain's binding value")
 		})
 		r.Run("plain_open_unknown_version_closed_no_byte", func() CheckOutcome {
 			if ok, why := closedNoByte(addr, append([]byte("ECP\x02"), make([]byte, 32)...)); !ok {
@@ -821,6 +821,8 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	})
 	runSessionCarried(r, addr)
 	runSessionFold27(r, addr)
+	runSessionAmend28(r, addr)
+	runSessionPost08329(r, addr)
 	r.Run("session_unauthored_non_connect_401", func() CheckOutcome {
 		rs, _, sh, err := establishedRaw(addr)
 		if err != nil {

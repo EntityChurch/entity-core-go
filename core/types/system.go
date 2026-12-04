@@ -247,6 +247,21 @@ type CapabilityTokenData struct {
 	DelegationCaveats *DelegationCaveats `cbor:"delegation_caveats,omitempty"`
 }
 
+// MarshalCBOR writes a nil Grants as [] — the CapabilityScope hazard one
+// level up. `grants` is a list_of field and null is not a value of one;
+// fxamacker/cbor encodes a nil slice as CBOR null, so a token minted with no
+// grants went on the wire as `grants: null` and a peer that refuses null
+// answered 400 where the token's real defect — it authorizes nothing — is
+// 403 (rust ROUTING-2026-10-19-a-…-a-null-grants-blocked-four-of-your-rows §4).
+func (d CapabilityTokenData) MarshalCBOR() ([]byte, error) {
+	type onWire CapabilityTokenData
+	w := onWire(d)
+	if w.Grants == nil {
+		w.Grants = []GrantEntry{}
+	}
+	return ecf.Encode(w)
+}
+
 // ValidateStructure enforces structural constraints on the token:
 //
 //   - M3 granter shape (K, N, dedupe via Granter.Validate).

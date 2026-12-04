@@ -100,19 +100,15 @@ func ValidateURLPathXSegment(s string) error {
 // path validation; v7.72 §9.5a CORE-TREE-PATH-FLEX-1). Returns nil on
 // success, descriptive error on failure.
 func ValidateAbsolutePath(p string) error {
+	if err := PathRulesHold(p); err != nil {
+		return err
+	}
 	if !strings.HasPrefix(p, "/") {
 		return fmt.Errorf("not absolute: path does not start with /")
-	}
-	if err := ValidatePathChars(p); err != nil {
-		return err
 	}
 	rest := p[1:]
 	if rest == "" {
 		return fmt.Errorf("not absolute: empty path after /")
-	}
-	// Check for empty segments (consecutive slashes).
-	if strings.Contains(rest, "//") {
-		return fmt.Errorf("invalid path: contains empty segments (consecutive //)")
 	}
 	idx := strings.IndexByte(rest, '/')
 	var firstSeg string
@@ -149,9 +145,27 @@ func ValidateAbsolutePath(p string) error {
 	return nil
 }
 
+// PathRulesHold is §1.4's path rules at their one site, the predicate
+// path_rules_hold of §5.4 (post-0.8.3.29 DRAFT 1, D-16 / F163): no control
+// character (U+0000–U+001F, U+007F) and no empty segment. ValidateAbsolutePath
+// calls it first (dispatch, storage, entity-data path fields), and §6.5
+// admission calls it on each resource entry after normalize (D-15). It is a
+// byte test: C1 (U+0080–U+009F) is two bytes ≥ 0x80 in UTF-8 and is admitted,
+// as is SPACE.
+func PathRulesHold(p string) error {
+	if err := ValidatePathChars(p); err != nil {
+		return err
+	}
+	if strings.Contains(p, "//") {
+		return fmt.Errorf("invalid path: contains empty segments (consecutive //)")
+	}
+	return nil
+}
+
 // ValidatePathChars rejects paths that contain ASCII control characters
 // (incl. NUL) in any segment, per V7 §1.4 + v7.72 §9.5a CORE-TREE-PATH-
-// FLEX-1. Callable on any path form (absolute, peer-relative, raw). Used
+// FLEX-1 (post-0.8.3.29 D-16 writes the rule into §1.4). Callable on any
+// path form (absolute, peer-relative, raw). Used
 // by handlers at the entry boundary to reject malformed caller paths
 // before the caller's bytes touch the store or location index.
 func ValidatePathChars(p string) error {

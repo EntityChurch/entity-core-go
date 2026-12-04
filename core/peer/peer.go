@@ -347,6 +347,12 @@ func New(opts ...Option) (*Peer, error) {
 
 	dispatcher := protocol.NewDispatcher(reg, cs, namespacedLI, kp, cfg.debugLog)
 	dispatcher.CapabilityIndex = capability.NewMemoryCapabilityIndex()
+	// The dispatcher's own identity, wired here and not only by
+	// cmd/entity-peer: a library-built peer left it zero, so the PD-2 gate's
+	// grantee test (`grantee == local identity`, §1.4) failed for every
+	// presented credential and no outbound sub-dispatch could be relaxed past
+	// Dimension 4 — and handler-grant verification skipped (§S2).
+	dispatcher.LocalIdentityHash = identity.ContentHash
 	if cfg.identityBindingChecker != nil {
 		dispatcher.IdentityBindingChecker = cfg.identityBindingChecker
 	}
