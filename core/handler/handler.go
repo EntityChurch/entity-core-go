@@ -311,19 +311,18 @@ type HandlerContext struct {
 	// authority is its own grant on the target's chain. The revoke handler
 	// reads it to tell a constituent's withdrawal from a whole-root revoke.
 	GranterRevoke bool
-	// RevokePayer is whose quota a case-(b) record is charged to, already
-	// counted by the dispatcher (core rev 7 S-7): the withdrawing constituent
-	// for a withdrawal, the chain's operator-chosen root grantee for a marker.
-	// It is recorded as the record's `charged_to`. Zero on case (a).
-	RevokePayer hash.Hash
-	// RevokeCached marks a case-(b) revoke on a chain whose root is
-	// floor-minted (core rev 7 R-2): it makes no durable write, and is held in
-	// MarkerCache instead.
-	RevokeCached bool
-	// MarkerCache is the dispatcher's S-7 bounded cache (core rev 7).
-	MarkerCache *capability.MarkerCache
-	Author      crypto.PeerID
-	AuthorHash  hash.Hash
+	// RevokeUnresolved marks a case-(a) revoke whose target does not resolve
+	// here to a chain rooted at this peer, and that this peer did not author
+	// (core rev 10 S-7). The handler answers 404 target_unresolved: nothing
+	// is recorded, and the revoker's remedy is to present the chain.
+	RevokeUnresolved bool
+	// CarriedSignatures are the verified signatures this request's
+	// `included` carries, by target (core rev 9 S-10). They are request-scoped
+	// — visible through the overlay — until an operation binds their target:
+	// TreeSet then binds them with it.
+	CarriedSignatures map[hash.Hash][]CarriedSignature
+	Author            crypto.PeerID
+	AuthorHash        hash.Hash
 	// SessionPeerID is the authenticated session/connection peer — the
 	// peer that holds the underlying connection over which this EXECUTE
 	// arrived. For direct EXECUTE this equals Author (the wire-author);
@@ -593,8 +592,54 @@ func (hctx *HandlerContext) TreeSet(path string, h hash.Hash, operation string) 
 			}
 		}
 		hctx.bindCachedOnAuthority(path, h)
+		if err2 := hctx.bindCarriedSignatures(path, h); err2 != nil {
+			return cr, err2
+		}
 	}
 	return cr, err
+}
+
+// CarriedSignature is one verified signature an envelope's `included` carries
+// (core rev 9 S-10): its invariant-pointer slot, the signature, and its
+// signer's system/peer.
+type CarriedSignature struct {
+	Path      string
+	Signature entity.Entity
+	Signer    entity.Entity
+}
+
+// bindCarriedSignatures is core rev 9 S-10's "an operation that binds an
+// entity also binds the verified signatures its `included` carries over that
+// entity": the caller's capability for the operation authorizes both, and the
+// statement goes on counting (§7.8 (a)). Carrying alone persists nothing.
+// A signature slot bind is not itself an entity bind for this purpose.
+func (hctx *HandlerContext) bindCarriedSignatures(path string, h hash.Hash) error {
+	sigs := hctx.CarriedSignatures[h]
+	if len(sigs) == 0 {
+		return nil
+	}
+	if _, _, slot := capability.SignatureSlot(path, hctx.LocalPeerID.String()); slot {
+		return nil
+	}
+	durable := store.DurableContent(hctx.Store)
+	idx := store.DurableIndex(hctx.LocationIndex)
+	for _, c := range sigs {
+		if cur, ok := idx.Get(c.Path); ok && cur == c.Signature.ContentHash {
+			continue // a re-carried signature already bound: unchanged
+		}
+		for _, e := range []entity.Entity{c.Signer, c.Signature} {
+			if !durable.Has(e.ContentHash) {
+				if _, err := durable.Put(e); err != nil {
+					return fmt.Errorf("bind carried signature %s: %w", c.Signature.ContentHash, err)
+				}
+			}
+		}
+		if _, err := hctx.TreeSet(c.Path, c.Signature.ContentHash, "signature-bind"); err != nil &&
+			!errors.Is(err, ErrSignatureSlotTaken) {
+			return fmt.Errorf("bind carried signature at %s: %w", c.Path, err)
+		}
+	}
+	return nil
 }
 
 // bindCachedOnAuthority is S-9's "bound if the key gains authority while
@@ -686,8 +731,6 @@ func (hctx *HandlerContext) WithdrawSignature(root hash.Hash) (types.CapabilityW
 		Token:     root,
 		Signer:    hctx.AuthorHash,
 		RevokedAt: capability.FreshnessNow(),
-		// Core rev 7 R-4: a withdrawal is charged to its constituent, always.
-		ChargedTo: hctx.AuthorHash,
 	}
 	if capEnt, ok := hctx.resolveEntity(root); ok {
 		if capData, err := types.CapabilityTokenDataFromEntity(capEnt); err == nil && capData.ExpiresAt != nil {
@@ -732,9 +775,6 @@ func (hctx *HandlerContext) RevokeCapability(token hash.Hash, reason string) (ty
 		Reason:    reason,
 		RevokedAt: capability.FreshnessNow(),
 		RevokedBy: hctx.AuthorHash,
-		// Core rev 6 S-7: whose quota a case-(b) marker counts against;
-		// absent on a case-(a) marker, which no quota charges.
-		ChargedTo: hctx.RevokePayer,
 	}
 	if marker.RevokedBy.IsZero() {
 		marker.RevokedBy = hctx.LocalIdentityHash

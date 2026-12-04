@@ -302,7 +302,8 @@ func (c *Connection) sessionGrantFor(sh protocol.SessionHello) (*types.Capabilit
 		return nil, nil
 	}
 	grants := c.peer.connectHandler.AssembleInboundGrants(c.peer.store, c.peer.locationIndex, sh.PeerID, sh.Identity.ContentHash)
-	env, err := protocol.BuildReentryGrantEnvelope(c.peer.keypair, sh.Identity.ContentHash, grants, c.connState.ActiveHashFormat)
+	lifetime := c.peer.connectHandler.HandshakeLifetime(c.peer.store, c.peer.locationIndex, sh.PeerID, sh.Identity.ContentHash)
+	env, err := protocol.BuildReentryGrantEnvelope(c.peer.keypair, sh.Identity.ContentHash, grants, c.connState.ActiveHashFormat, lifetime)
 	if err != nil {
 		c.debugf("session: no grant for %s: %v", sh.PeerID, err)
 		return nil, nil

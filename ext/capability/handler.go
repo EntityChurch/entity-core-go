@@ -233,11 +233,25 @@ func (h *Handler) handleRequest(ctx context.Context, req *handler.Request) (*han
 	// from the caller's cap still works without policy). The lookup is
 	// hoisted out of the guard so the entry's ttl_ms is available to the
 	// temporal ceiling below.
-	policy, policyOK := h.lookupPolicy(hctx, hctx.AuthorHash, hctx.Author)
+	policy, policyOK, policyExact := h.lookupPolicy(hctx, hctx.AuthorHash, hctx.Author)
 	if policyOK {
 		if err := requireAttenuation(rr.Grants, policy.Grants, hctx.LocalPeerID); err != nil {
 			return handler.NewErrorResponse(403, "scope_exceeds_authority",
 				"request grants exceed policy entry: "+err.Error())
+		}
+	}
+
+	// Core rev 10 §7, the mint-side half of go's reading (rust R-10-1, built
+	// identically at rust and py): request mints a ROOT, so a floor `*` caller
+	// could otherwise be minted one naming system/validate/* and pass
+	// RootNamesSeams. A root this peer mints names a seam only for a key an
+	// exact-match policy entry names. A mixed request is narrowed and minted;
+	// one naming only seams is refused rather than minted granting nothing.
+	if !policyExact {
+		rr.Grants = corecap.WithoutSeamNames(rr.Grants)
+		if len(rr.Grants) == 0 {
+			return handler.NewErrorResponse(403, "scope_exceeds_authority",
+				"system/validate/* is minted into a root only for a key an exact-match policy entry names (core rev 10 §7)")
 		}
 	}
 
@@ -432,13 +446,15 @@ func (h *Handler) handleRevoke(ctx context.Context, req *handler.Request) (*hand
 	// a marker); the root dies only when fewer than `threshold` live
 	// signatures remain. The audience's operator revokes the whole root by
 	// case (a), which writes a marker.
-	// Core rev 7 R-2: a case-(b) revoke on a chain whose root is floor-minted
-	// makes no durable write. It is held in the bounded cache — which every
-	// revocation check consults beside the marker subtree — and the result
-	// says it was not bound.
-	if hctx.GranterRevoke && hctx.RevokeCached {
-		hctx.MarkerCache.Add(rr.Token)
-		return revokeResult(hctx, "", true)
+	// Core rev 10 S-7: a revoke whose target does not resolve here to a chain
+	// rooted at this peer, and that this peer did not author, records
+	// nothing. A token whose chain is not rooted here confers nothing here
+	// until it is presented, and it cannot be presented without its chain, so
+	// the revoker presents the chain. (Revision 9 held it in a bounded cache,
+	// which junk revokes could evict before the token was next used.)
+	if hctx.RevokeUnresolved {
+		return handler.NewErrorResponse(404, "target_unresolved",
+			"the revoke target does not resolve here to a chain rooted at this peer; present its chain in included (S-7)")
 	}
 	if hctx.GranterRevoke {
 		if target, ok := hctx.Included[rr.Token]; ok && corecap.IsConstituentWithdrawal(target, hctx.AuthorHash, hctx.Included) {
@@ -446,7 +462,7 @@ func (h *Handler) handleRevoke(ctx context.Context, req *handler.Request) (*hand
 				return handler.NewErrorResponse(500, "internal_error",
 					"failed to write withdrawal: "+err.Error())
 			}
-			return revokeResult(hctx, corecap.WithdrawalPathFor(rr.Token, hctx.AuthorHash), false)
+			return revokeResult(hctx, corecap.WithdrawalPathFor(rr.Token, hctx.AuthorHash))
 		}
 	}
 	if _, err := hctx.RevokeCapability(rr.Token, rr.Reason); err != nil {
@@ -463,24 +479,22 @@ func (h *Handler) handleRevoke(ctx context.Context, req *handler.Request) (*hand
 		}
 	}
 
-	return revokeResult(hctx, corecap.RevocationPathFor(rr.Token), false)
+	return revokeResult(hctx, corecap.RevocationPathFor(rr.Token))
 }
 
-// revokeResult is `revoke`'s answer (core rev 7 S-7, G-3):
-// system/capability/revoke-result {path?, record?, cached}. A bound record is
-// named by path and hash, and carried in the response's included; a repeat
-// answers the record already bound there, which is never overwritten.
-func revokeResult(hctx *handler.HandlerContext, path string, cached bool) (*handler.Response, error) {
-	res := types.CapabilityRevokeResultData{Cached: cached}
-	var rec entity.Entity
-	if path != "" {
-		if h, ok := hctx.LocationIndex.Get(path); ok {
-			res.Path = path
-			hh := h
-			res.Record = &hh
-			rec, _ = hctx.Store.Get(h)
-		}
+// revokeResult is `revoke`'s answer (core rev 7 S-7, G-3; rev 10):
+// system/capability/revoke-result {path, record}. A 200 always means a record
+// is bound: it is named by path and hash, and carried in the response's
+// included; a repeat answers the record already bound there, which is never
+// overwritten.
+func revokeResult(hctx *handler.HandlerContext, path string) (*handler.Response, error) {
+	h, ok := hctx.LocationIndex.Get(path)
+	if !ok {
+		return handler.NewErrorResponse(500, "internal_error",
+			"revocation record not bound at "+path)
 	}
+	res := types.CapabilityRevokeResultData{Path: path, Record: h}
+	rec, _ := hctx.Store.Get(h)
 	resp, err := handler.NewResponse(200, types.TypeCapRevokeResult, res)
 	if err != nil {
 		return nil, err
@@ -684,14 +698,14 @@ func isHexString(s string) bool {
 //
 // If both hex and Base58 entries exist for the same peer (inconsistent state
 // — should not happen with normal tooling), the hex form wins per §2.2.
-func (h *Handler) lookupPolicy(hctx *handler.HandlerContext, caller hash.Hash, callerPeerID crypto.PeerID) (types.CapabilityPolicyEntryData, bool) {
+func (h *Handler) lookupPolicy(hctx *handler.HandlerContext, caller hash.Hash, callerPeerID crypto.PeerID) (entry types.CapabilityPolicyEntryData, ok, exact bool) {
 	if hctx.LocationIndex == nil || hctx.Store == nil {
-		return types.CapabilityPolicyEntryData{}, false
+		return types.CapabilityPolicyEntryData{}, false, false
 	}
 	callerHex := hex.EncodeToString(caller.Bytes())
 	// 1. Hex form: canonical precedence.
 	if entry, ok := readPolicyEntry(hctx, callerHex); ok {
-		return entry, true
+		return entry, true, true
 	}
 	// 2. Base58 form: pre-policy affordance for hash-form peers.
 	if len(callerPeerID) > 0 {
@@ -708,14 +722,14 @@ func (h *Handler) lookupPolicy(hctx *handler.HandlerContext, caller hash.Hash, c
 				h.debugLog("v7.65 §3.6 rule 3: canonicalizing peer_pattern on first cap-match (Base58=%s → hex=%s)", callerPeerID, callerHex)
 			}
 			canonicalizePolicyEntry(hctx, entry, callerHex, string(callerPeerID))
-			return entry, true
+			return entry, true, true
 		}
 	}
 	// 3. Default-for-unknown-peers entry.
 	if entry, ok := readPolicyEntry(hctx, policyFallbackSegment); ok {
-		return entry, true
+		return entry, true, false
 	}
-	return types.CapabilityPolicyEntryData{}, false
+	return types.CapabilityPolicyEntryData{}, false, false
 }
 
 // canonicalizePolicyEntry implements §2.3 self-healing canonicalization:

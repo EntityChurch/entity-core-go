@@ -435,12 +435,11 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// is skipped inside the grant search; the next entry may authorize.
 	// Core rev 7 G-1: scope alone here; validity is the next step.
 	matchingGrant, permitted := capability.ScopeMatchingGrantForHandler(execData, capData, pattern, d.LocalPeerID, granterPeerID, res.handlerData.ConstraintKeys, handler.ConstraintValueCheck(h))
-	// Core rev 7 S-7: who a case-(b) revoke's record is charged to — the
-	// withdrawing constituent, always, for a withdrawal; the chain's root
-	// grantee when that grantee is operator-chosen, for a marker; and nobody
-	// for a floor-rooted chain, whose revoke is held in the bounded cache.
-	var revokePayer hash.Hash
-	revokeCached := false
+	// Core rev 10 S-7: a revocation record is bound only when its lifetime is
+	// known here, and is never refused for want of a budget. A case-(b)
+	// target's chain has verified to this peer by signature and root, so its
+	// record — a marker, or a constituent's withdrawal — is always bound.
+	revokeUnresolved := false
 	if caseB {
 		// §6.2 case (b), core rev 4 S-7: authority is the author's own grant on
 		// the target's chain, already verified (VerifyRevokeByGranter). The
@@ -451,26 +450,14 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 				"a granter's revoke is valid only at system/capability")
 		}
 		permitted, matchingGrant = true, types.GrantEntry{}
-		if target, ok := env.FindIncluded(execData.Capability); ok {
-			path := capability.RevocationPathFor(execData.Capability)
-			payer, chosen := d.chainPayer(target, env.Included)
-			if capability.IsConstituentWithdrawal(target, execData.Author, env.Included) {
-				// Rev 7 R-4: the withdrawer never chooses its payer.
-				path = capability.WithdrawalPathFor(execData.Capability, execData.Author)
-				payer, chosen = execData.Author, true
-			}
-			switch {
-			case d.LocationIndex.Has(path):
-				// Already bound: the repeat answers the existing record and
-				// writes nothing, so nothing is charged.
-			case !chosen:
-				revokeCached = true
-			case !d.quotaCharge(payer, 1):
-				return d.makeErrorResponse(execData.RequestID, 429, "rate_limited",
-					"the quota of the party this revocation record is charged to is reached (S-7)")
-			default:
-				revokePayer = payer
-			}
+	} else if pattern == "system/capability" && execData.Operation == "revoke" {
+		// Case (a): bound when the target resolves — presented in `included`
+		// or held in the store — to a chain that verifies to this peer, or
+		// when this peer authored the revoke; otherwise 404 target_unresolved
+		// (core rev 10), answered by the handler once the caller's own
+		// authority has passed every check below.
+		if token, ok := revokeTargetToken(execData); ok {
+			revokeUnresolved = !d.revocationLifetimeKnown(token, execData.Author, env.Included)
 		}
 	}
 	if !permitted {
@@ -480,15 +467,12 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 			"insufficient capability for handler scope", rejectedMarker)
 	}
 
-	// Core rev 7 R-3: the conformance surface needs a capability the
-	// operator chose. Neither the floor nor the `default` entry may cover
-	// system/validate/*, whatever a deployment configured them to grant: a
-	// chain rooted at no operator-chosen grantee is refused here.
-	if strings.HasPrefix(pattern, capability.SeamsPrefix) {
-		if _, chosen := d.chainPayer(capEntity, env.Included); !chosen {
-			return d.makeErrorResponse(execData.RequestID, 403, "capability_denied",
-				"system/validate/* is reachable only on a chain rooted at a party the operator chose; the floor and the default entry never cover it (core rev 7 R-3)")
-		}
+	// Core rev 10 §7: a seam is reached only by a capability covering it,
+	// which neither the floor nor the `default` entry may — read here as a
+	// chain whose root names system/validate/ (RootNamesSeams).
+	if strings.HasPrefix(pattern, capability.SeamsPrefix) && !d.seamRootNamed(capEntity, env.Included) {
+		return d.makeErrorResponse(execData.RequestID, 403, "capability_denied",
+			"system/validate/* is reached only by a capability whose root names it; the floor and the default entry never do (core rev 10 §7)")
 	}
 
 	// Validity — S-8's predicate on every link, its own step after scope
@@ -536,7 +520,6 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 			LocationIndex: d.LocationIndex,
 			Included:      env.Included,
 			KeyCache:      d.peerRevocationCache(),
-			MarkerCache:   d.markerCache(),
 		}) {
 			return d.makeErrorResponse(execData.RequestID, 403, "capability_revoked",
 				"capability revoked")
@@ -655,24 +638,14 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// caller-serving access (CheckPathCapability) need not re-decode per path.
 	hgData, _ := types.CapabilityTokenDataFromEntity(handlerGrant)
 	serveBound := capability.ServeBound(res.handlerData.MaxScope, hgData).Grants
-	// Core rev 7 R-1 (S-10 §6.5): the signatures this EXECUTE carries are
-	// planned here and decided by the chain's root. Rooted at an
-	// operator-chosen grantee → bound, charged to it, and refused 429 past
-	// its quota before anything is recorded; otherwise → request-scoped,
-	// visible at their pointer to this request's handlers, persisted nowhere.
+	// Core rev 9 S-10: the signatures this EXECUTE carries are verified and
+	// request-scoped — visible at their pointer to this request's handlers,
+	// persisted nowhere. An operation that binds an entity binds the carried
+	// signatures over it (HandlerContext.TreeSet).
 	sigPlan, perr := PlanEnvelopeSignatures(d.Store, d.LocationIndex, env.Included, env.Root.ContentHash)
 	if perr != nil {
 		d.debugf("execute: signature ingestion failed: %s", perr)
 		return d.makeErrorResponse(execData.RequestID, 400, "signature_path_conflict", perr.Error())
-	}
-	var sigPayer hash.Hash
-	sigDurable := false
-	if len(sigPlan) > 0 {
-		sigPayer, sigDurable = d.chainPayer(capEntity, env.Included)
-		if sigDurable && !d.quotaAdmits(sigPayer, len(sigPlan)) {
-			return d.makeErrorResponse(execData.RequestID, 429, "rate_limited",
-				"the quota of this chain's root grantee for ingested signatures is reached (S-7, S-10)")
-		}
 	}
 
 	// S-5 repeat and capacity: after every authorization step, durable
@@ -684,19 +657,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	}
 
 	reqIndex := reqOverlay.Index(d.LocationIndex)
-	if len(sigPlan) > 0 {
-		if sigDurable {
-			if !d.quotaCharge(sigPayer, len(sigPlan)) {
-				return d.makeErrorResponse(execData.RequestID, 429, "rate_limited",
-					"the quota of this chain's root grantee for ingested signatures is reached (S-7, S-10)")
-			}
-			if err := BindPlannedSignatures(d.Store, d.LocationIndex, sigPlan); err != nil {
-				return d.makeErrorResponse(execData.RequestID, 500, "storage_error", err.Error())
-			}
-		} else {
-			addPlannedSignatures(reqOverlay, sigPlan)
-		}
-	}
+	addPlannedSignatures(reqOverlay, sigPlan)
 
 	hctx := &handler.HandlerContext{
 		Author:            authorPeerID,
@@ -719,9 +680,8 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 		Included:          env.Included,
 		ConnectionState:   connState,
 		GranterRevoke:     caseB,
-		RevokePayer:       revokePayer,
-		RevokeCached:      revokeCached,
-		MarkerCache:       d.markerCache(),
+		RevokeUnresolved:  revokeUnresolved,
+		CarriedSignatures: carriedByTarget(sigPlan),
 		PeerRevocations:   d.peerRevocationCache(),
 		OnKeyRevoked:      d.OnKeyRevoked,
 	}
@@ -1225,6 +1185,19 @@ func absoluteURIPathInvalid(uri string) bool {
 // request of this form that neither case authorizes is 403
 // capability_denied — which is what a multi-granter constituent's revoke of a
 // link below the root gets.
+// revokeTargetToken is a system/capability:revoke's `token`, from its params.
+func revokeTargetToken(execData types.ExecuteData) (hash.Hash, bool) {
+	var paramsEntity entity.Entity
+	if err := decodeRawEntity(execData.Params, &paramsEntity); err != nil {
+		return hash.Hash{}, false
+	}
+	var rr types.CapabilityRevokeRequestData
+	if err := ecf.Decode(paramsEntity.Data, &rr); err != nil || rr.Token.IsZero() {
+		return hash.Hash{}, false
+	}
+	return rr.Token, true
+}
+
 func isGranterRevoke(handlerPath string, execData types.ExecuteData, included map[hash.Hash]entity.Entity) bool {
 	if execData.Operation != "revoke" || execData.Capability.IsZero() {
 		return false

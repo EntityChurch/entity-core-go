@@ -120,3 +120,18 @@ _Moved verbatim from `AGENTS.md` during the 2026-09 memory split; content unchan
 ## Session mode doubles the gate, it does not fork the suite
 
 - **PASS 6 runs the SAME armed suite with `--session` on, rather than a session-only subset (2026-10-07).** The validator adapts below the probes: every client, every client it opens and every peer it embeds run the session; an EXECUTE authored by another key travels on that key's own session (`sendAs`, keyed by `signEntity`'s record of the key); S-5's fields are stamped by `types.ExecuteDefaults`; a deliberately resent envelope is re-minted under a fresh request_id. Only the nonce handshake's probes are replaced (by `session_layer`). The payoff was immediate: pass 6 found the signaling punch dialing without naming its peer, the reentry echo answering without `request`, and the records-in-the-tree serving break — none of which a session-only category would have reached.
+
+## A seam left stepped looks like a dozen unrelated categories failing (2026-10-09)
+
+When revision 9 made the harness's handshake token expire, K-21's ten-year forward step outlived it. The
+correcting step back was refused `403`, the peer stayed ten years ahead, and **every later signed request
+answered `401 stale_request`**: authz, registry, relay, peer_issued and seven more categories, all red in
+pass 6 only. The signature to recognise is **a cascade of `stale_request` after a clock row**. Read the clock
+row's own failure first; it names the refused step.
+
+The fix is the protocol's own remedy. The harness renews on the live session (`PeerClient.Renew`,
+`connect:renew`, which mints on `F`), corrects the step, then re-handshakes, because a token minted ten years
+ahead is not yet valid afterwards. The row's deferred cleanup does the same, so a mid-row failure cannot
+strand the clock. **A harness that steps a peer's clock past its own authority's lifetime must renew first.**
+The same round's second instance: a harness link minted with no `expires_at` below a now-expiring parent is a
+widening, and B refused the dispatch (`origination.rexec_delivered`). Give a harness link its parent's expiry.

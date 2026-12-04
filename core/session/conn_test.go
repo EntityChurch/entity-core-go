@@ -185,3 +185,33 @@ func TestServerRetriesUnderTheFirstSupportedSuite(t *testing.T) {
 		t.Fatal("retry: the ends disagree on h")
 	}
 }
+
+// TestConnIgnoresCarrierBoundaries is K-36 (core rev 9, rev 10 A-27) at the
+// session: two short transport messages written as one carrier write, and one
+// transport message split across two writes, both read as the stream they
+// carry. The reader frames by len16 over a byte stream, so a carrier's message
+// boundaries carry no meaning.
+func TestConnIgnoresCarrierBoundaries(t *testing.T) {
+	cli, srv, rawCli, _ := pair(t)
+	a, err := cli.snd.Seal(TypeData, []byte("one"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := cli.snd.Seal(TypeData, []byte("two"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := cli.snd.Seal(TypeData, []byte("three"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_, _ = rawCli.Write(append(append([]byte(nil), a[0]...), b[0]...)) // two in one
+		_, _ = rawCli.Write(c[0][:3])                                      // one in two
+		_, _ = rawCli.Write(c[0][3:])
+	}()
+	got := make([]byte, len("onetwothree"))
+	if _, err := io.ReadFull(srv, got); err != nil || string(got) != "onetwothree" {
+		t.Fatalf("carrier boundaries changed the stream: %q %v", got, err)
+	}
+}

@@ -1135,7 +1135,11 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 			Resources:  types.CapabilityScope{Include: []string{"/" + peerBID + "/" + srcPath}},
 			Operations: types.CapabilityScope{Include: []string{"get"}},
 		}
-		scopedCap, scopedSig, err := b.CreateChainedCapGrantedTo(b.CapEntity(), []types.GrantEntry{dispGrant}, a.RemotePeerIdentityHash(), nil)
+		// Core rev 9 S-7: B's handshake token expires, so the delegated link
+		// carries its parent's expires_at (landed §5.6: no expiry under a finite
+		// parent is a widening, refused at B).
+		parentExp, _ := b.ConnectionCapExpiresAt()
+		scopedCap, scopedSig, err := b.CreateChainedCapGrantedTo(b.CapEntity(), []types.GrantEntry{dispGrant}, a.RemotePeerIdentityHash(), parentExp)
 		if err != nil {
 			return FailCheck(fmt.Sprintf("mint B-rooted dispatch_capability: %v", err))
 		}

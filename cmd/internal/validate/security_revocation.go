@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
+	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -23,15 +24,17 @@ import (
 const k23Ref = "V7 §5.1/§6.2 (is_revoked, revoke) as amended by core post-0.8.3.25 rev 2 S-7 (K-23)"
 
 // revokeAtPeer revokes tok through system/capability:revoke on the
-// connection cap. ok=false with a reason when the peer refused the revoke
-// itself (the probe is then unmeasured, not passed).
-func revokeAtPeer(client *PeerClient, tok hash.Hash) (bool, string) {
+// connection cap, presenting chain (tok's links and their signatures): a
+// target that does not resolve here is 404 target_unresolved (core rev 10
+// S-7). ok=false with a reason when the peer refused the revoke itself (the
+// probe is then unmeasured, not passed).
+func revokeAtPeer(client *PeerClient, tok hash.Hash, chain map[hash.Hash]entity.Entity) (bool, string) {
 	params, err := (types.CapabilityRevokeRequestData{Token: tok, Reason: "validate-peer K-23"}).ToEntity()
 	if err != nil {
 		return false, "build revoke-request: " + err.Error()
 	}
 	uri := fmt.Sprintf("entity://%s/system/capability", client.RemotePeerID())
-	respEnv, _, err := client.SendExecute(context.Background(), uri, "revoke", params, nil)
+	respEnv, _, err := client.SendExecuteWithIncluded(context.Background(), uri, "revoke", params, nil, chain)
 	if err != nil {
 		return false, "send revoke: " + err.Error()
 	}
@@ -61,7 +64,7 @@ func probeRevokedLinkDenied(client *PeerClient, name string, revokeIdx int, what
 	if ctl := admitOutcome(client, before, "K-23 positive control: the 2-link chain before any revocation"); ctl.Severity != Pass {
 		return FailCheck("positive control failed, so the revocation arm cannot discriminate: " + ctl.Message), chain
 	}
-	if ok, why := revokeAtPeer(client, chain.links[revokeIdx]); !ok {
+	if ok, why := revokeAtPeer(client, chain.links[revokeIdx], chain.included); !ok {
 		return SkipCheck(why), chain
 	}
 	after, err := executeWithSelfChain(client, chain, serverTreeURI(client), "get", admitResource())

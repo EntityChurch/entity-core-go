@@ -1397,7 +1397,8 @@ func (c *Connection) sendReciprocalGrant(addr net.Addr, remotePeerID crypto.Peer
 		remotePeerID,
 		granteeHash,
 	)
-	grantEnv, err := protocol.BuildReentryGrantEnvelope(c.peer.keypair, granteeHash, grants, c.connState.ActiveHashFormat)
+	lifetime := c.peer.connectHandler.HandshakeLifetime(c.peer.store, c.peer.locationIndex, remotePeerID, granteeHash)
+	grantEnv, err := protocol.BuildReentryGrantEnvelope(c.peer.keypair, granteeHash, grants, c.connState.ActiveHashFormat, lifetime)
 	if err != nil {
 		c.debugf("[%s] §6.5 reciprocal grant not minted: %v", addr, err)
 		return

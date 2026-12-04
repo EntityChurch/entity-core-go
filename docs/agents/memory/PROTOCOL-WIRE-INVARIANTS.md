@@ -112,3 +112,54 @@ can never be verified once the request ends. Gate: `TestRequestOverlay` (core/st
 **Corollary for other seats.** Any flow that defers authority — continuations, inbox installs, stored grants — loses
 its signatures under R-1 at a seat that implements request-scoping, unless the installing handler persists them.
 Routed to arch in go's revision-7 report.
+
+## A mint is stamped by the clock its validity is judged on, and reuse never hands back a dead token (2026-10-09)
+
+Revision 9 made every handshake and renewal capability expire. Building it turned up three defects, none of
+which a unit test of the mint would have caught:
+
+- **The handshake mint stamped `created_at` by the wall clock, while validity is judged on `F`** (S-8). The
+  two agree in production, so nothing noticed. When the clock seam moved `F`, renewal re-issued a token that
+  was already expired on `F`. Stamp every mint by `capability.FreshnessNow()`.
+- **R3a's "same token on every handshake" meets revocation.** A holder revoked its own handshake token, and
+  the reconnect handed it back. A cached token is reused only when no marker or cache entry names it, its
+  `created_at` is not ahead of now, and more than half its lifetime remains, which is what lets renewal
+  extend authority.
+- **Content addressing makes a same-millisecond re-mint the revoked token itself.** Identical fields hash
+  identically, so "mint fresh" produced the revoked hash. Step `created_at` (and `expires_at`) **back**
+  until no marker or cache entry names the result. go first stepped forward, and py caught that a step
+  forward mints a token not yet valid on `F`: only the declared skew saved it.
+
+Gate: `TestHandshakeTokensExpire` (core/protocol), which covers all three (its same-millisecond arm fails on
+a forward step), and
+`security.revocation_case_a_own_handshake_token_bound` on the wire.
+
+**The general shape:** a content-addressed thing that is *re-created* rather than *looked up* inherits every
+fact recorded against its hash, revocation included.
+
+## The configuration S-9 keeps revocations for is wider than policy and deny (2026-10-09)
+
+"This peer's configuration names the key" includes any entry an **extension** keys by a party. go's test
+read policy, deny and bound grants, and missed role assignments. A role-holding key whose revocation landed
+in the evictable cache would have had its role handed back on eviction. Core cannot import an extension, so
+an extension registers its party-keyed configuration with `capability.RegisterPartyConfig`. Gate:
+`TestRoleAssignmentIsPartyConfiguration` (ext/role). **A new extension that keys configuration by a party
+registers, or this hole reopens.**
+
+## A bounded cache of revocations needs a way out that is not eviction (2026-10-09)
+
+Revision 9 gave two revocation caches the same job, and only S-9's had a promotion rule (*"bound if the key
+gains authority while cached"*). S-7's marker cache had none, so a record cached because the **revoker**
+could not resolve the token stayed evictable while the **holder** presented the whole chain at use. Since
+revocations are never refused, junk revokes could evict it and the authority came back. py found it by
+comparing the two caches, not with a probe (SA-PY-82). go built it as `BindCachedMarkers`: at the revocation
+step, where the chain has verified, a cached link's marker is bound with that chain's earliest `expires_at`.
+Gate: `TestCachedMarkerBoundWhenChainResolves` (core/capability), with a control half that shows the
+eviction.
+
+Fixing it turned up a second gap. **The outbound sub-dispatch revocation check did not consult the cache at
+all.** Every `RevocationContext` that a verifier builds has to carry every cache.
+
+**The general shape:** when two parts of the spec share one structure, compare their clauses side by side.
+A clause one has and the other lacks is a finding before any symptom is.
+

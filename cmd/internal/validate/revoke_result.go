@@ -35,11 +35,11 @@ func decodeRevokeResult(resp entity.Envelope) (types.CapabilityRevokeResultData,
 	if err := ecf.Decode(inner.Data, &res); err != nil {
 		return types.CapabilityRevokeResultData{}, entity.Entity{}, fmt.Errorf("decode revoke-result: %w", err)
 	}
-	if res.Record == nil {
-		return res, entity.Entity{}, nil
+	if res.Record.IsZero() {
+		return res, entity.Entity{}, fmt.Errorf("revoke-result names no record; a 200 always means a record is bound (core rev 10 S-7)")
 	}
 	for _, inc := range []map[hash.Hash]entity.Entity{wrapped, resp.Included} {
-		if rec, ok := inc[*res.Record]; ok && rec.ContentHash == *res.Record {
+		if rec, ok := inc[res.Record]; ok && rec.ContentHash == res.Record {
 			return res, rec, nil
 		}
 	}

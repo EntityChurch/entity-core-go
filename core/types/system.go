@@ -539,13 +539,9 @@ type CapabilityRevocationData struct {
 	// RevokedBy is the content hash of the revoking party's system/peer
 	// (core rev 3 S-7): the caller, or this peer when it revoked on its own
 	// decision (a role unassign, an identity cascade). Required (core rev 8
-	// R-h), under the local peer's hash format.
+	// R-h). It is the identity hash, which landed §4.5a 1a pins to
+	// ECFv1-SHA-256 at every peer (core rev 9 S-7).
 	RevokedBy hash.Hash `cbor:"revoked_by"`
-	// ChargedTo is the system/peer whose quota a case-(b) marker counts
-	// against (core rev 6 S-7, §3.6): the chain's root grantee, when that
-	// grantee is operator-chosen (rev 7). Absent on a marker no quota
-	// charged — a case-(a) revoke. The quota is rebuilt from this field.
-	ChargedTo hash.Hash `cbor:"charged_to,omitzero"`
 }
 
 // ToEntity creates a system/capability/revocation entity.
@@ -569,9 +565,6 @@ type CapabilityWithdrawalData struct {
 	Signer    hash.Hash `cbor:"signer"`
 	RevokedAt uint64    `cbor:"revoked_at"`
 	ExpiresAt *uint64   `cbor:"expires_at,omitempty"`
-	// ChargedTo is whose quota the withdrawal counts against (core rev 6
-	// S-7): always the withdrawing constituent (rev 7), so it equals Signer.
-	ChargedTo hash.Hash `cbor:"charged_to,omitzero"`
 }
 
 // ToEntity creates a system/capability/withdrawal entity.
@@ -584,15 +577,14 @@ func (d CapabilityWithdrawalData) ToEntity() (entity.Entity, error) {
 }
 
 // CapabilityRevokeResultData is what system/capability:revoke answers (core
-// rev 7 S-7, §3.6 and §6.2, G-3): where the record is bound, which record it
-// is (also in the response's included), or that it was held in the bounded
-// cache and bound nowhere (a floor-rooted chain). A revoke whose record is
-// already bound answers with the existing one — the record is never
-// overwritten, so a repeat is idempotent and says so.
+// rev 7 S-7, §3.6 and §6.2, G-3; rev 10): where the record is bound and which
+// record it is (also in the response's included). Both are required: a 200
+// always means a record is bound — revision 9's `cached` went with the cache.
+// A revoke whose record is already bound answers with the existing one — the
+// record is never overwritten, so a repeat is idempotent and says so.
 type CapabilityRevokeResultData struct {
-	Path   string     `cbor:"path,omitempty"`
-	Record *hash.Hash `cbor:"record,omitempty"`
-	Cached bool       `cbor:"cached"`
+	Path   string    `cbor:"path"`
+	Record hash.Hash `cbor:"record"`
 }
 
 // ToEntity creates a system/capability/revoke-result entity.

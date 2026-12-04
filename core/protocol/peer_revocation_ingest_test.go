@@ -180,9 +180,9 @@ func TestIngestPeerRevocation_S9Rev5(t *testing.T) {
 
 // TestIngestPeerRevocation_BesideAChain_S9Rev5 pins core rev 5 S-9's second
 // retention tier: a key that holds nothing here BUT is named by a chain
-// rooted here, delivered beside its revocation, has that revocation bound —
-// and charged to the chain's root grantee — so flooding the cache cannot
-// revive a delegated key. A chain rooted elsewhere confers nothing.
+// rooted here, delivered beside its revocation, has that revocation bound, so
+// flooding the cache cannot revive a delegated key (rev 9: no payer, and no
+// chosen root grantee). A chain rooted elsewhere confers nothing.
 func TestIngestPeerRevocation_BesideAChain_S9Rev5(t *testing.T) {
 	local, _ := crypto.Generate()
 	localID, _ := local.IdentityEntity()
@@ -207,16 +207,14 @@ func TestIngestPeerRevocation_BesideAChain_S9Rev5(t *testing.T) {
 		inc[e.ContentHash] = e
 	}
 
-	// Core rev 7 (K-27): beside a FLOOR-rooted chain — its root grantee is no
-	// one the operator chose — the revocation is the cache tier, not bound.
+	// Core rev 9 (K-27): beside a chain rooted here — the floor's own mint
+	// included, since it now expires — the revocation is bound; the chain's
+	// lifetime bounds the record. (Rev 7 cached it for a floor-rooted chain.)
 	floor := &Dispatcher{Store: store.NewMemoryContentStore(), LocationIndex: store.NewMemoryLocationIndex(), LocalPeerID: local.PeerID(),
 		LocalIdentityHash: localID.ContentHash, PeerRevocations: capability.NewPeerRevocationCache(1)}
 	floor.ingestPeerRevocations(inc)
-	if floor.LocationIndex.Has(types.PeerRevocationPath(peer)) {
-		t.Error("beside a floor-rooted chain the revocation must be held in the cache, not bound (rev 7)")
-	}
-	if !floor.peerRevocationCache().Has(peer) {
-		t.Error("beside a floor-rooted chain the revocation must still be held, and enforced, in the cache")
+	if !floor.LocationIndex.Has(types.PeerRevocationPath(peer)) {
+		t.Error("beside a chain rooted here that names the key, the revocation must be bound, whoever the root grantee is (rev 9)")
 	}
 
 	d := &Dispatcher{Store: store.NewMemoryContentStore(), LocationIndex: store.NewMemoryLocationIndex(), LocalPeerID: local.PeerID(),
@@ -224,7 +222,7 @@ func TestIngestPeerRevocation_BesideAChain_S9Rev5(t *testing.T) {
 	putPolicy(t, d, holderID.ContentHash, g)
 	d.ingestPeerRevocations(inc)
 	if !d.LocationIndex.Has(types.PeerRevocationPath(peer)) {
-		t.Fatal("a revocation delivered beside a chain rooted here at an operator-chosen grantee that names the key must be bound")
+		t.Fatal("a revocation delivered beside a chain rooted here that names the key must be bound")
 	}
 	// Flood the cache; the bound revocation must not depend on it.
 	for i := 0; i < 3; i++ {

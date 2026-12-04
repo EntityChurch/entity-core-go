@@ -536,7 +536,15 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 		if err != nil {
 			return FailCheck("build revoke-request: " + err.Error())
 		}
-		respEnv, _, err := client.SendExecute(ctx, uri, "revoke", params, nil)
+		// Core rev 9 S-7: a revocation record is bound only when its lifetime
+		// is known here, and the revoker's remedy is to present the chain. A
+		// peer need not keep a token `request` returned, so the revoke carries
+		// it — with its signature, from the request's response — and a bound
+		// marker is then owed by every seat. (Revoking by hash alone is 404
+		// target_unresolved, rev 10; revocation_case_a_unresolvable_404
+		// drives that half.)
+		carried, _ := r.Load("response_included").(map[hash.Hash]entity.Entity)
+		respEnv, _, err := client.SendExecuteWithIncluded(ctx, uri, "revoke", params, nil, carried)
 		if err != nil {
 			return FailCheck("send: " + err.Error())
 		}

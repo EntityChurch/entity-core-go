@@ -56,7 +56,61 @@ func KeyHoldsAuthority(cs store.ContentStore, li store.LocationIndex, peer hash.
 			return true
 		}
 	}
-	return false
+	// Core rev 9 S-9 names "a held group" in the configuration tier.
+	for _, e := range li.List(types.MultiGrantersRoot + "/") {
+		ent, ok := cs.Get(e.Hash)
+		if !ok || ent.Type != types.TypeMultiGranterGroup {
+			continue
+		}
+		var g types.MultiGranterGroup
+		if ecf.Decode(ent.Data, &g) != nil {
+			continue
+		}
+		for _, s := range g.Signers {
+			if s == peer {
+				return true
+			}
+		}
+	}
+	if extensionConfigNames(li, peer) {
+		return true
+	}
+	return KeyHasBoundStatements(cs, li, peer)
+}
+
+// KeyHasBoundStatements reports whether a signature by peer is bound at one of
+// its invariant-pointer slots here. Rev 9 S-10 binds the verified signatures an
+// operation's `included` carries over the entity it binds, and such a
+// statement goes on counting (§7.8 (a)) until its key is revoked. A revocation
+// of that key held only in S-9's evictable cache would, once evicted, let the
+// bound statements count again — which is not "nothing a fresh identity could
+// not already have here". go binds such a revocation (routed to arch as G-1 in
+// ROUTING-2026-10-09-a-entity-system-architecture-revision-9-built-...).
+func KeyHasBoundStatements(cs store.ContentStore, li store.LocationIndex, peer hash.Hash) bool {
+	if cs == nil || li == nil {
+		return false
+	}
+	ent, ok := cs.Get(peer)
+	if !ok {
+		return false
+	}
+	pd, err := types.PeerDataFromEntity(ent)
+	if err != nil {
+		return false
+	}
+	kt, ok := pd.KeyTypeByte()
+	if !ok {
+		return false
+	}
+	pid, err := crypto.PeerIDFromPublicKey(pd.PublicKey, kt)
+	if err != nil {
+		return false
+	}
+	prefix := "/" + string(pid) + "/system/signature/"
+	if lp, ok := li.(interface{ LenPrefix(string) int }); ok {
+		return lp.LenPrefix(prefix) > 0
+	}
+	return len(li.List(prefix)) > 0
 }
 
 // LinkNamesKey reports whether a capability link's grantee or single granter
@@ -130,6 +184,20 @@ func BindPeerRevocation(cs store.ContentStore, li store.LocationIndex, localPeer
 // link's grantee and single granter bound under system/capability/grants/. A
 // cached revocation of such a key is then bound.
 func KeysGainingAuthority(cs store.ContentStore, path, localPeerID string, h hash.Hash) []hash.Hash {
+	// Core rev 9 S-10: a bound signature makes its signer's revocation one
+	// this peer keeps (KeyHasBoundStatements). A slot is under its signer's
+	// namespace, local or foreign.
+	if _, _, ok := SignatureSlot(path, localPeerID); ok {
+		if cs == nil {
+			return nil
+		}
+		if ent, ok := cs.Get(h); ok && ent.Type == types.TypeSignature {
+			if sd, err := types.SignatureDataFromEntity(ent); err == nil && !sd.Signer.IsZero() {
+				return []hash.Hash{sd.Signer}
+			}
+		}
+		return nil
+	}
 	rel := path
 	if strings.HasPrefix(rel, "/") {
 		prefix := "/" + localPeerID + "/"
@@ -165,5 +233,5 @@ func KeysGainingAuthority(cs store.ContentStore, path, localPeerID string, h has
 		}
 		return keys
 	}
-	return nil
+	return extensionKeysAt(rel)
 }

@@ -249,6 +249,18 @@ map/fold, both short-circuit sites mutation-verified.)
 
 ---
 
+## A claim about go's OWN predicate is a build-state claim too — read the predicate, not the fixture (2026-10-09)
+
+go's rev-9 packets told arch (R9-8, A-28) and the siblings (`-09-b` T-7) that a withdrawal's *"this peer
+signed the root"* now holds only when the signature is bound. That was true of go's **check-set fixture**,
+which binds with a `tree:put`. It was not true of go's **predicate**: `VerifyWithdrawal` accepts this peer's
+own signature from `included` once it verifies. py built what go described, went red on two rows go passes,
+and routed the contradiction. rust described go's predicate wrongly in the other direction in the same round.
+
+**Before describing what go does, open the function that decides it.** A row passing at go shows that some
+path makes the clause true. It does not show which path. This is the fifth catch of the build-state class,
+and the first about go's own tree. Like the other four, a peer caught it.
+
 ## A 'routed divergence, not a defect' classification needs a conclusive control
 
 **A survey classification of "routed divergence, NOT a defect" requires a CONCLUSIVE control — an inconclusive control is a reason to INVESTIGATE, not a licence to call the other seat's result conformant (candidate, first bite 2026-09-13, py caught it in go's own survey).** go's three-way survey filed py's `include_payload_overlapping_exclude` 403/403 as "already-routed Q2 divergence, not a defect" — every clause true, conclusion wrong. It was an ordinary py bug (a wrong handler argument), and **a question being open upstream (routed to arch) does not make the behaviour under it conformant.** The survey itself noted py failed the well-formed positive control (denied the non-overlapping subject too); a peer that fails the control cannot attribute its refusal to the thing under test. **Enforcement: before classifying a cross-impl result "conformant divergence, routed," confirm the peer PASSES the arm's positive control; if it fails the control, the classification is "likely defect — investigate," and routing the spec question is a SEPARATE act from blessing the behaviour.** The divergence rule governs whether *go* changes, never whether the *other seat's* result is a bug — conflating the two mislabels a defect as a spec question and stops the investigation that would have caught it.

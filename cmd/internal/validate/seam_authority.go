@@ -88,3 +88,44 @@ func (c *PeerClient) Reconnect(ctx context.Context) error {
 	}
 	return nil
 }
+
+// Renew is connect:renew on this client's live session (S-6): it needs
+// neither author nor capability, and the peer answers with the grant its
+// handshake would mint now, on its own clock. The client adopts the returned
+// token. Core rev 9 S-7 makes every handshake-minted capability expire, so a
+// row that steps the peer's clock past the harness's token — K-21's ten years
+// forward — renews before it can authorize the correcting step.
+func (c *PeerClient) Renew(ctx context.Context) error {
+	env, err := renewEnvelope(c.remotePeerID)
+	if err != nil {
+		return err
+	}
+	resp, _, err := c.SendRawEnvelope(env)
+	if err != nil {
+		return err
+	}
+	st, code, rd, err := extractStatusAndCode(resp)
+	if err != nil {
+		return err
+	}
+	if st != 200 {
+		return fmt.Errorf("connect:renew answered %d/%q", st, code)
+	}
+	var ge entity.Entity
+	var g types.CapabilityGrantData
+	if ecf.Decode(rd.Result, &ge) != nil || ecf.Decode(ge.Data, &g) != nil || g.Token.IsZero() {
+		return fmt.Errorf("connect:renew's result is not a grant naming a token")
+	}
+	tok, ok := resp.Included[g.Token]
+	if !ok {
+		return fmt.Errorf("connect:renew's grant names a token its response does not carry")
+	}
+	td, err := types.CapabilityTokenDataFromEntity(tok)
+	if err != nil {
+		return err
+	}
+	c.capEntity = tok
+	c.capGrants = td.Grants
+	c.authenticateIncluded = resp.Included
+	return nil
+}

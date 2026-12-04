@@ -174,11 +174,8 @@ func checkMultiSigWithdrawal(ctx context.Context, client *PeerClient, name strin
 			return fail(catMultiSig, name, multiSigRev4Ref, fmt.Sprintf("constituent %d's withdrawal: %v", i+1, err))
 		}
 		var wd types.CapabilityWithdrawalData
-		if ent.Type != types.TypeCapWithdrawal || res.Cached || ecf.Decode(ent.Data, &wd) != nil || wd.Token != root.ContentHash || wd.Signer != withdrawer.identity.ContentHash {
-			return fail(catMultiSig, name, multiSigRev4Ref, fmt.Sprintf("constituent %d's withdrawal recorded a %q (cached %v, token match %v, signer match %v); core rev 5 types it system/capability/withdrawal {token, signer, revoked_at, expires_at?, charged_to?}, bound", i+1, ent.Type, res.Cached, wd.Token == root.ContentHash, wd.Signer == withdrawer.identity.ContentHash))
-		}
-		if wd.ChargedTo != withdrawer.identity.ContentHash {
-			return fail(catMultiSig, name, multiSigRev4Ref, fmt.Sprintf("constituent %d's withdrawal is charged_to %s, not the withdrawing constituent; core rev 7 R-4: a withdrawal is charged to its constituent, always", i+1, wd.ChargedTo))
+		if ent.Type != types.TypeCapWithdrawal || ecf.Decode(ent.Data, &wd) != nil || wd.Token != root.ContentHash || wd.Signer != withdrawer.identity.ContentHash {
+			return fail(catMultiSig, name, multiSigRev4Ref, fmt.Sprintf("constituent %d's withdrawal recorded a %q at %q (token match %v, signer match %v); core rev 5 types it system/capability/withdrawal {token, signer, revoked_at, expires_at?}, bound", i+1, ent.Type, res.Path, wd.Token == root.ContentHash, wd.Signer == withdrawer.identity.ContentHash))
 		}
 		use, err := executeUnderRoot(client, base, root.ContentHash, client.Keypair(), client.IdentityEntity(), treeURI, "get", getRaw, &types.ResourceTarget{Targets: []string{"system/type/system/peer"}})
 		if err != nil {

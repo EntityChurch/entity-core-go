@@ -291,7 +291,7 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("session_second_authenticate_409", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2: a second authenticate on an established session → 409 connection_already_established")
 	r.Declare("session_not_session_author_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-12 (K-22): an EXECUTE whose author is another peer → 401 not_session_author")
 	r.Declare("session_unauthored_non_connect_401", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-12 rev 4: an EXECUTE with no author whose target is not system/protocol/connect → 401 not_session_author")
-	r.Declare("session_renew_returns_current_grant", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-6 (K-8): connect:renew on an established session returns the current grant, needing neither author nor capability")
+	r.Declare("session_renew_returns_current_grant", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-6 (K-8), rev 9 S-7: connect:renew on an established session returns the current grant, needing neither author nor capability, and the capability it mints carries expires_at")
 
 	r.Declare("session_request_audience_other_400", "V7 §6.5/§5.2 as amended by core post-0.8.3.25 — S-5 (K-6): a signed request whose audience is another peer → 400 invalid_request")
 	r.Declare("session_request_issued_ahead_stale_401", "V7 §5.2/§5.5 as amended by core post-0.8.3.25 — S-5 (K-6): issued_at ahead of the receiver by more than S → 401 stale_request, the refusal carrying the receiver's now")
@@ -664,11 +664,39 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 			return FailCheck(err.Error())
 		}
 		defer rs.close()
-		st, code, err := rs.renew(sh.PeerID)
+		env, err := renewEnvelope(sh.PeerID)
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		if err := rs.sendFrame(env); err != nil {
+			return FailCheck(err.Error())
+		}
+		resp, err := rs.readEnvelope()
+		if err != nil {
+			return FailCheck("no answer to renew: " + err.Error())
+		}
+		st, code, rd, err := extractStatusAndCode(resp)
 		if err != nil || st != 200 {
 			return FailCheck(fmt.Sprintf("renew answered %d/%q, %v", st, code, err))
 		}
-		return PassCheck("renew answered 200 with the current grant")
+		// Core rev 9 S-7: the capability renewal mints carries expires_at.
+		var ge entity.Entity
+		var g types.CapabilityGrantData
+		if ecf.Decode(rd.Result, &ge) != nil || ecf.Decode(ge.Data, &g) != nil || g.Token.IsZero() {
+			return FailCheck("renew answered 200, but its result is not a capability grant naming a token")
+		}
+		tokEnt, ok := resp.Included[g.Token]
+		if !ok {
+			return FailCheck("renew's grant names a token its response does not carry, so its expires_at cannot be read")
+		}
+		tok, err := types.CapabilityTokenDataFromEntity(tokEnt)
+		if err != nil {
+			return FailCheck("renew's token does not decode: " + err.Error())
+		}
+		if tok.ExpiresAt == nil || *tok.ExpiresAt <= tok.CreatedAt {
+			return FailCheck(fmt.Sprintf("the capability renew minted has expires_at %s (created_at %d); every capability connect:renew mints carries one after its created_at (rev 9 S-7)", fmtExp(tok.ExpiresAt), tok.CreatedAt))
+		}
+		return PassCheck(fmt.Sprintf("renew answered 200 with the current grant, its token expiring %d ms after it was created", *tok.ExpiresAt-tok.CreatedAt))
 	})
 	runSessionFreshness(client, r)
 	r.Run("session_close_answers_admitted_then_closes", func() CheckOutcome {
@@ -713,7 +741,7 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	// so the row is the session layer's.
 	r.Declare("discovery_dial_decides_on_received_peer_id", "V7 §4.7 as amended by core post-0.8.3.25 rev 6 S-2 #6 (K-17, through system/validate/discovery-dial) — a dial whose decision refuses the received peer_id ends with no authenticate at the responder; one that accepts it authenticates")
 	r.Run("discovery_dial_decides_on_received_peer_id", func() CheckOutcome { return probeDiscoveryDialSeam(ctx, client) })
-	r.Declare("clock_steps_without_discard", "V7 §5.2 as amended by core post-0.8.3.25 rev 5/6 S-5 (K-21, through system/validate/clock) — a request admitted, then the clock set back past its issue → its repeat is 409; a forward step of years with no discard → a fresh request is refused during it and served at once after it; D ≤ F and does not follow a step; R does not move without a discard")
+	r.Declare("clock_steps_without_discard", "V7 §5.2 as amended by core post-0.8.3.25 rev 5/6 S-5 (K-21, through system/validate/clock) — a request admitted, then the clock set back past its issue → its repeat is 409; a forward step of years with no discard → a fresh request is refused during it and served at once after it; R does not move without a discard (rev 9: D's advancement is a note, not driven)")
 	r.Run("clock_steps_without_discard", func() CheckOutcome { return probeClockStepsWithoutDiscard(ctx, client) })
 	return r.Results()
 }

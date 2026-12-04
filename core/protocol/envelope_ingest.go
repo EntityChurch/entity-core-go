@@ -5,6 +5,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -12,11 +13,10 @@ import (
 
 // IngestEnvelopeSignatures is §6.5's ingestion for an envelope this peer
 // SOLICITED — the connect response, an EXECUTE_RESPONSE (notably
-// request/delegate's), a notification on its own subscription — which core
-// rev 7 R-1 leaves as landed: the parties are this peer itself, the one
-// party S-7's durable-write bound always admits. An inbound EXECUTE does not
-// come here; the dispatcher plans its signatures (PlanEnvelopeSignatures) and
-// binds them only for an operator-chosen chain.
+// request/delegate's), a notification on its own subscription: what it keeps
+// is its own decision as the caller (core rev 9 S-10). An inbound EXECUTE does
+// not come here; its signatures are request-scoped (PlanEnvelopeSignatures),
+// and bound only with an entity an operation binds.
 //
 // ingestEnvelopeSignatures persists `system/signature` entities from an
 // envelope's `included` map into the content store and binds them at
@@ -104,11 +104,10 @@ type PlannedSignature struct {
 // that verifies against its signer's key (H-11, S-10: verify before bind) and
 // whose slot does not already hold it. A slot holding a different signature
 // that verifies is a signature_path_conflict; one holding a signature that
-// does not verify is reclaimed. Core rev 7 R-1 splits what happens next: an
-// envelope this peer solicited binds the plan (BindPlannedSignatures); an
-// inbound EXECUTE binds it only when its chain is rooted at an
-// operator-chosen grantee, and otherwise makes it visible for the request
-// alone (addPlannedSignatures).
+// does not verify is reclaimed. What happens next: an envelope this peer
+// solicited binds the plan (BindPlannedSignatures); an inbound EXECUTE makes
+// it visible for the request alone (addPlannedSignatures), because carrying
+// persists nothing — an operation binds what it binds (core rev 9 S-10).
 //
 // A signer's system/peer resolves from the store, then from `included`.
 func PlanEnvelopeSignatures(
@@ -217,13 +216,31 @@ func BindPlannedSignatures(cs store.ContentStore, li store.LocationIndex, plan [
 }
 
 // addPlannedSignatures makes each planned signature visible at its slot, and
-// its signer's system/peer by hash, for one request only (core rev 7 R-1:
-// request-scoped — verified, visible through ctx, persisted nowhere).
+// its signer's system/peer by hash, for one request only (core rev 9 S-10:
+// carrying a thing persists nothing — verified, visible through ctx,
+// persisted nowhere).
 func addPlannedSignatures(o *store.RequestOverlay, plan []PlannedSignature) {
 	for _, p := range plan {
 		o.Bind(p.Path, p.Signature)
 		o.Hold(p.Signer)
 	}
+}
+
+// carriedByTarget indexes a plan by the entity each signature is over, for
+// HandlerContext.TreeSet to bind with that entity (core rev 9 S-10).
+func carriedByTarget(plan []PlannedSignature) map[hash.Hash][]handler.CarriedSignature {
+	if len(plan) == 0 {
+		return nil
+	}
+	out := make(map[hash.Hash][]handler.CarriedSignature, len(plan))
+	for _, p := range plan {
+		sd, err := types.SignatureDataFromEntity(p.Signature)
+		if err != nil {
+			continue
+		}
+		out[sd.Target] = append(out[sd.Target], handler.CarriedSignature{Path: p.Path, Signature: p.Signature, Signer: p.Signer})
+	}
+	return out
 }
 
 // signatureVerifies checks sig over its target against the signer identity's

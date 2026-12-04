@@ -3,11 +3,13 @@ package validate
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -20,13 +22,13 @@ import (
 // capability_denied.
 func runMultiSigRev67(ctx context.Context, client *PeerClient) []CheckResult {
 	r := NewCheckRunner(catMultiSig)
-	r.Declare("withdrawal_group_held_before_threshold", "V7 §5.1/§6.2 as amended by core post-0.8.3.25 rev 6/7 S-7 (K-23) — a 2-of-3 root signed by one constituent only, the peer under test not among the signers that signed: its withdrawal is 403 with no group held, still 403 with a DIFFERENT group bound at the group's path (a bound entity whose hash is not its path's is no group), and 200 once the operator binds the group, charged to the constituent; a repeat answers the same record")
-	r.Declare("withdrawal_charged_to_constituent_without_cosignatures", "V7 §5.1/§6.2 as amended by core post-0.8.3.25 rev 6/7 S-7 (K-23) — a root this peer signed and has seen in use: a constituent's withdrawal carrying only its own signature is accepted (the root is signed here) and charged to that constituent, never to the root grantee")
+	r.Declare("withdrawal_group_held_before_threshold", "V7 §5.1/§6.2 as amended by core post-0.8.3.25 rev 6/7 S-7 (K-23) — a 2-of-3 root signed by one constituent only, the peer under test not among the signers that signed: its withdrawal is 403 with no group held, still 403 with a DIFFERENT group bound at the group's path (a bound entity whose hash is not its path's is no group), and 200 once the operator binds the group, naming the constituent; a repeat answers the same record")
+	r.Declare("withdrawal_by_constituent_without_cosignatures", "V7 §5.1/§6.2 as amended by core post-0.8.3.25 rev 7/9 S-7/S-10 (K-23) — a root this peer signed (its signature bound by a tree:put of the root that carried it): a constituent's withdrawal carrying only its own signature is accepted, naming that constituent")
 	r.Declare("root_never_at_threshold_denied", "V7 §5.1/§6.2 as amended by core post-0.8.3.25 rev 6/7 S-7 (K-23) — a 2-of-3 root signed by the peer under test alone never reached threshold: 403 capability_denied (it fails M4), not capability_revoked")
 	r.Declare("multisig_root_forged_local_signature_binds_nothing", "V7 §5.5 M6 and §6.5 as amended by core post-0.8.3.25 rev 7 S-7/R-1 (K-34) — a fresh identity's own multi-granter root listing the peer under test, carrying a system/signature that NAMES the peer as signer but was made with another key: not admitted (M6 verifies the local signature, it does not locate one), and nothing the request carried is bound; control: the same root with the peer's genuine signature is admitted")
 	r.Declare("withdrawal_forged_local_signature_refused", "V7 §5.1/§6.2 as amended by core post-0.8.3.25 rev 6/7 S-7 (K-23) — a constituent's withdrawal from a root no group held here, carrying a system/signature that NAMES the peer as signer of the root but was made with the constituent's key: 403 (\"this peer has signed the root\" is a verified signature, never a located one); control: the same withdrawal is accepted once the operator binds the group")
 	r.Run("withdrawal_group_held_before_threshold", func() CheckOutcome { return probeWithdrawalGroupHeld(ctx, client) })
-	r.Run("withdrawal_charged_to_constituent_without_cosignatures", func() CheckOutcome { return probeWithdrawalWithoutCosignatures(ctx, client) })
+	r.Run("withdrawal_by_constituent_without_cosignatures", func() CheckOutcome { return probeWithdrawalWithoutCosignatures(ctx, client) })
 	r.Run("root_never_at_threshold_denied", func() CheckOutcome { return probeRootNeverAtThreshold(client) })
 	r.Run("multisig_root_forged_local_signature_binds_nothing", func() CheckOutcome { return probeForgedLocalSignatureRoot(ctx, client) })
 	r.Run("withdrawal_forged_local_signature_refused", func() CheckOutcome { return probeForgedLocalSignatureWithdrawal(ctx, client) })
@@ -76,7 +78,7 @@ func withdraw(client *PeerClient, base map[hash.Hash]entity.Entity, root hash.Ha
 	}
 	var wd types.CapabilityWithdrawalData
 	if rec.Type != types.TypeCapWithdrawal || ecf.Decode(rec.Data, &wd) != nil {
-		return st, code, wd, hash.Hash{}, fmt.Errorf("revoke-result's record is a %q, not a withdrawal (cached=%v)", rec.Type, res.Cached)
+		return st, code, wd, hash.Hash{}, fmt.Errorf("revoke-result's record is a %q, not a withdrawal (path %q)", rec.Type, res.Path)
 	}
 	return st, code, wd, rec.ContentHash, nil
 }
@@ -122,20 +124,20 @@ func probeWithdrawalGroupHeld(ctx context.Context, client *PeerClient) CheckOutc
 	if err != nil || st != 200 {
 		return FailCheck(fmt.Sprintf("with the group held, the pre-threshold withdrawal answered %d/%q (%v); rev 6: accepted. Where to look: threshold is not a condition of a withdrawal, including at the chain step that admits the revoke (S-7) — a §5.5 M4 count ahead of the withdrawal arm refuses every pre-threshold row", st, code, err))
 	}
-	if wd.Signer != aux[0].identity.ContentHash || wd.ChargedTo != aux[0].identity.ContentHash {
-		return FailCheck(fmt.Sprintf("the withdrawal names signer %s, charged_to %s; both must be the withdrawing constituent (rev 7 R-4)", wd.Signer, wd.ChargedTo))
+	if wd.Signer != aux[0].identity.ContentHash {
+		return FailCheck(fmt.Sprintf("the withdrawal names signer %s; it must be the withdrawing constituent", wd.Signer))
 	}
 	if st, _, _, rec2, err := withdraw(client, base, root.ContentHash, aux[0]); err != nil || st != 200 || rec2 != rec {
 		return FailCheck(fmt.Sprintf("a repeat withdrawal answered %d with record %s, want the same record %s (rev 7 G-3: a repeat answers the bound record) (%v)", st, rec2, rec, err))
 	}
-	return PassCheck("403 with no group, 403 with a different group at the path, 200 with the group held — charged to the constituent; the repeat answered the same record")
+	return PassCheck("403 with no group, 403 with a different group at the path, 200 with the group held, naming the constituent; the repeat answered the same record")
 }
 
 func probeWithdrawalWithoutCosignatures(ctx context.Context, client *PeerClient) CheckOutcome {
 	if err := ensureOperatorChosen(ctx, client); err != nil {
 		return FailCheck("the harness could not become operator-chosen, so the row cannot run: " + err.Error())
 	}
-	peer, sk := peerSignerOrSkip(client, "withdrawal_charged_to_constituent_without_cosignatures")
+	peer, sk := peerSignerOrSkip(client, "withdrawal_by_constituent_without_cosignatures")
 	if sk != nil {
 		return toOutcome(*sk)
 	}
@@ -148,8 +150,15 @@ func probeWithdrawalWithoutCosignatures(ctx context.Context, client *PeerClient)
 	if err != nil {
 		return FailCheck(err.Error())
 	}
-	if c := sendExpectAccept(client, env, "withdrawal_charged_to_constituent_without_cosignatures", k23r67); c.Severity != Pass {
+	if c := sendExpectAccept(client, env, "withdrawal_by_constituent_without_cosignatures", k23r67); c.Severity != Pass {
 		return FailCheck("positive control: the root's first use was not admitted: " + c.Message)
+	}
+	// Rev 9 S-10: carrying the peer's signature on the first use bound
+	// nothing. A peer that signed the root during approval did so by its own
+	// act, which binds its signature here; the harness models that act with a
+	// tree:put of the root carrying that signature, which binds both.
+	if err := bindRootWithPeerSignature(ctx, client, root, env.Included, peer.identity.ContentHash); err != nil {
+		return FailCheck("could not bind the root with this peer's signature, so the row cannot run: " + err.Error())
 	}
 	// Only the withdrawer's own signature on the root, and the identities.
 	base := map[hash.Hash]entity.Entity{root.ContentHash: root}
@@ -165,12 +174,12 @@ func probeWithdrawalWithoutCosignatures(ctx context.Context, client *PeerClient)
 	}
 	st, code, wd, _, err := withdraw(client, base, root.ContentHash, aux[0])
 	if err != nil || st != 200 {
-		return FailCheck(fmt.Sprintf("a constituent's withdrawal of a root this peer signed, carrying only its own signature, answered %d/%q (%v); rev 7: group held OR root signed here — the peer signed it. Where to look: the peer's signature on the root was carried by the root's first use (admitted above, from an operator-chosen harness), so it must have been BOUND then (R-1 binds for a chosen root grantee) or be read from the request — and threshold is not a condition of a withdrawal at the chain step either (S-7)", st, code, err))
+		return FailCheck(fmt.Sprintf("a constituent's withdrawal of a root this peer signed, carrying only its own signature, answered %d/%q (%v); rev 7: group held OR root signed here — the peer signed it. Where to look: the peer's signature on the root was bound by a tree:put of the root that carried it (rev 9 S-10: the operation that binds an entity binds the signatures carried over it), so \"signed here\" must read it — and threshold is not a condition of a withdrawal at the chain step either (S-7)", st, code, err))
 	}
-	if wd.ChargedTo != aux[0].identity.ContentHash {
-		return FailCheck(fmt.Sprintf("charged_to %s, not the constituent: the withdrawer never chooses its payer (rev 7 R-4)", wd.ChargedTo))
+	if wd.Signer != aux[0].identity.ContentHash {
+		return FailCheck(fmt.Sprintf("the withdrawal names signer %s, not the withdrawing constituent", wd.Signer))
 	}
-	return PassCheck("accepted without the co-signatures and charged to the constituent")
+	return PassCheck("accepted without the co-signatures, naming the constituent")
 }
 
 func probeRootNeverAtThreshold(client *PeerClient) CheckOutcome {
@@ -337,4 +346,33 @@ func probeForgedLocalSignatureWithdrawal(ctx context.Context, client *PeerClient
 		return FailCheck(fmt.Sprintf("the forged withdrawal was refused (%d/%q), but the control — the same withdrawal with the group held — answered %d/%q (%v), so the refusal is not attributable to the forgery", st, code, cst, ccode, err))
 	}
 	return PassCheck(fmt.Sprintf("forged: %d/%q; with the group held: accepted", st, code))
+}
+
+// bindRootWithPeerSignature tree:puts root, carrying this peer's signature on
+// it from inc, so the operation binds both (rev 9 S-10).
+func bindRootWithPeerSignature(ctx context.Context, client *PeerClient, root entity.Entity, inc map[hash.Hash]entity.Entity, peerID hash.Hash) error {
+	carry := map[hash.Hash]entity.Entity{}
+	for h, e := range inc {
+		if e.Type == types.TypePeer {
+			carry[h] = e
+		}
+		if e.Type == types.TypeSignature {
+			if sd, err := types.SignatureDataFromEntity(e); err == nil && sd.Target == root.ContentHash && sd.Signer == peerID {
+				carry[h] = e
+			}
+		}
+	}
+	path := fmt.Sprintf("test/rev9-signed-root/%d", time.Now().UnixNano())
+	params, resource, err := tree.CreatePutRequest(path, &root)
+	if err != nil {
+		return err
+	}
+	env, _, err := client.SendExecuteWithIncluded(ctx, serverTreeURI(client), "put", params, resource, carry)
+	if err != nil {
+		return err
+	}
+	if st, code, _, _ := extractStatusAndCode(env); st != 200 {
+		return fmt.Errorf("tree:put of the root answered %d/%q", st, code)
+	}
+	return nil
 }

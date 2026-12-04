@@ -214,7 +214,11 @@ func InstallCrossPeerContinuation(ctx context.Context, a, b *PeerClient, install
 		Resources:  types.CapabilityScope{Include: resources},
 		Operations: types.CapabilityScope{Include: dispatchCapOperations(handlerPattern, cont.Operation)},
 	}
-	scopedCap, scopedSig, err := b.CreateChainedCapGrantedTo(b.CapEntity(), []types.GrantEntry{grant}, a.RemotePeerIdentityHash(), nil)
+	// Core rev 9 S-7: B's handshake token expires, so the delegated link
+	// carries its parent's expires_at (landed §5.6: no expiry under a finite
+	// parent is a widening, refused at B).
+	parentExp, _ := b.ConnectionCapExpiresAt()
+	scopedCap, scopedSig, err := b.CreateChainedCapGrantedTo(b.CapEntity(), []types.GrantEntry{grant}, a.RemotePeerIdentityHash(), parentExp)
 	if err != nil {
 		return fmt.Errorf("mint B-rooted dispatch_capability: %w", err)
 	}

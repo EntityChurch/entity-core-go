@@ -16,11 +16,13 @@ import (
 	"sync"
 	"time"
 
+	corecap "go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -185,6 +187,16 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 	grantScope := rr.RequestedScope
 	if len(grantScope) == 0 {
 		grantScope = rr.Manifest.InternalScope
+	}
+	// Core rev 10 §7, the mint-side half of go's reading: the handler's grant
+	// is a root this peer self-issues from the registrant's declaration, and a
+	// root naming system/validate/ passes the seam gate. So a seam is kept only
+	// when this peer registers its own handler or an exact-match policy entry
+	// names the registrant — on an open-access peer anyone can register, and
+	// would otherwise mint itself a seam by proxy. An absent author is not named.
+	if hctx.AuthorHash.IsZero() || (hctx.AuthorHash != identity.ContentHash &&
+		!protocol.NamedByExactPolicyEntry(hctx.Store, hctx.LocationIndex, hctx.AuthorHash, hctx.Author)) {
+		grantScope = corecap.WithoutSeamNames(grantScope)
 	}
 
 	grantData := types.CapabilityTokenData{

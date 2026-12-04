@@ -196,10 +196,9 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 				fmt.Sprintf("persist chain entity %s: %v", ent.ContentHash, err))
 		}
 	}
-	// Core post-0.8.3.25 rev 7 R-1: an inbound EXECUTE's signatures are
-	// request-scoped unless its chain is rooted at an operator-chosen grantee,
-	// and "persisting a signature on behalf of anyone else is a handler's
-	// authorized effect". The deferred dispatch verifies this chain long
+	// Core post-0.8.3.25 rev 9 S-10 (rev 10 A-40): an inbound EXECUTE's
+	// signatures are request-scoped — carrying persists nothing — and install
+	// persists its dispatch chain as a handler that stores authority. The deferred dispatch verifies this chain long
 	// after this request — so install persists what that verification reads:
 	// each link's signatures (verified before they bind, S-10) and the
 	// system/peer entities they and the links name. Landed §6.5 bound these

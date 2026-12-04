@@ -175,6 +175,7 @@ func TestReciprocalGrantRejectsForeignGranter(t *testing.T) {
 		acceptor.identity.ContentHash,
 		protocol.DefaultConnectionGrants(),
 		conn.connState.ActiveHashFormat,
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("build foreign grant: %v", err)

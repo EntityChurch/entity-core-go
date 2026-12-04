@@ -30,10 +30,6 @@ type RevocationContext struct {
 	// KeyCache is S-9's bounded cache of revocations for keys this peer does
 	// not know (core rev 4); nil holds nothing.
 	KeyCache *PeerRevocationCache
-	// MarkerCache is S-7's bounded cache of case-(b) revocations on
-	// floor-rooted chains (core rev 7), consulted beside the marker subtree;
-	// nil holds nothing.
-	MarkerCache *MarkerCache
 }
 
 // IsRevoked implements §5.1 `is_revoked(capability, ctx)` as amended by core
@@ -93,7 +89,7 @@ func IsRevoked(capEntity entity.Entity, rctx RevocationContext) bool {
 // hash (the full 33-byte wire form, hex).
 func markerExists(h hash.Hash, rctx RevocationContext) bool {
 	_, marked := rctx.LocationIndex.Get(RevocationsRoot + "/" + hex.EncodeToString(h.Bytes()))
-	return marked || rctx.MarkerCache.Has(h)
+	return marked
 }
 
 // resolveCapAncestor looks up a parent capability by hash. Tries the local

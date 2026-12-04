@@ -208,7 +208,7 @@ one:
 
 **The shape, so it is recognizable:** a stale build-state claim is always *plausible* — it was
 true when written and reads fine forever after. Review does not catch it; only opening the tree
-does. It has been caught four times, every time by a peer, never by us re-reading our own text.
+does. It has been caught five times, every time by a peer, never by us re-reading our own text — the fifth (2026-10-09) was about go's **own** predicate, described from a check-set fixture instead of the function that decides it.
 
 The accumulated instances of this class — build-state staleness, the sibling-negative miss,
 "filed not yours", the contradiction and over-broad-spec-text rules, the routing-and-census

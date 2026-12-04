@@ -2,7 +2,7 @@ package protocol
 
 import (
 	"fmt"
-	"time"
+	"go.entitychurch.org/entity-core-go/core/capability"
 
 	"github.com/fxamacker/cbor/v2"
 	"go.entitychurch.org/entity-core-go/core/crypto"
@@ -67,7 +67,10 @@ const (
 // activeFormat is the connection's negotiated `content_hash_format`: every
 // entity that goes on a connection is authored under it (V7 v7.69 §4.5a), and
 // a cap chain that crosses a format boundary cannot be walked.
-func BuildReentryGrantEnvelope(kp crypto.Keypair, granteeHash hash.Hash, grants []types.GrantEntry, activeFormat byte) (entity.Envelope, error) {
+//
+// lifetime is ConnectHandler.HandshakeLifetime for the grantee (core rev 10
+// S-7): nil mints no expires_at, which only a key a policy entry names gets.
+func BuildReentryGrantEnvelope(kp crypto.Keypair, granteeHash hash.Hash, grants []types.GrantEntry, activeFormat byte, lifetime *uint64) (entity.Envelope, error) {
 	if granteeHash.IsZero() {
 		return entity.Envelope{}, fmt.Errorf("reentry grant: zero grantee (unresolvable_grantee by construction)")
 	}
@@ -91,11 +94,16 @@ func BuildReentryGrantEnvelope(kp crypto.Keypair, granteeHash hash.Hash, grants 
 	// floor ∪ policy, advertisement-filtered (§6.5 (b) "Contents"). Assembled
 	// by the caller so this stays one mint over whatever the caller's §6.6
 	// assembly produced, rather than a second, drifting copy of it.
+	// Core rev 10 S-7: a stranger's capability carries expires_at — this one
+	// included, and the counterpart renews it on the live session; a key a
+	// policy entry names gets that entry's lifetime.
+	created := capability.FreshnessNow()
 	capToken := types.CapabilityTokenData{
 		Grants:    grants,
 		Granter:   types.SingleSigGranter(localIdentity.ContentHash),
 		Grantee:   granteeHash,
-		CreatedAt: uint64(time.Now().UnixMilli()),
+		CreatedAt: created,
+		ExpiresAt: HandshakeExpiresAt(created, lifetime),
 	}
 	capRaw, err := ecf.Encode(capToken)
 	if err != nil {

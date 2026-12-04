@@ -3,6 +3,7 @@ package protocol
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
@@ -406,6 +407,15 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			resp, _ := handler.NewErrorResponse(403, "capability_denied", "insufficient capability for handler scope: "+pattern)
 			return resp, nil
 		}
+		// Core rev 10 §7 on the in-process path: the same seam gate as wire
+		// entry. Every handler declaring no scope holds the default self-grant
+		// (`*` on every axis), so without it a handler dispatching a URI its
+		// caller chose reaches system/validate/* for a caller the wire refuses.
+		if strings.HasPrefix(pattern, capability.SeamsPrefix) && !d.seamRootNamed(grantToCheck, includedByHash(execOpts.IncludedChain)) {
+			resp, _ := handler.NewErrorResponse(403, "capability_denied",
+				"system/validate/* is reached only by a capability whose root names it (core rev 10 §7)")
+			return resp, nil
+		}
 
 		// Resolve and validate the child handler's grant — same V7 §6.2 / §6.8
 		// validation as wire-entry dispatch. A handler-internal sub-dispatch
@@ -617,3 +627,13 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 
 // decrementBounds creates a copy of bounds with TTL decremented by 1.
 // Returns an error if TTL is already exhausted.
+
+// includedByHash keys a carried chain by content hash, the shape the chain
+// resolver reads (it re-checks each key against the entity's own hash).
+func includedByHash(chain []entity.Entity) map[hash.Hash]entity.Entity {
+	m := make(map[hash.Hash]entity.Entity, len(chain))
+	for _, e := range chain {
+		m[e.ContentHash] = e
+	}
+	return m
+}

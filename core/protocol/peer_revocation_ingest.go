@@ -15,17 +15,17 @@ import (
 // verifies against it, is accepted from anyone. A thief can only destroy a
 // key with it, never extend one.
 //
-// What is kept is decided by the authority the key holds HERE, because a
-// revocation exists to cancel authority and identities are free:
+// What is kept is decided by what the revocation cancels here (core rev 9):
 //
-//   - the key holds authority a fresh identity does not get
-//     (capability.KeyHoldsAuthority — a policy or deny entry, a stored link)
-//     → bound in the grow-only subtree;
-//   - the revocation arrives beside a chain rooted here that verifies here,
-//     names the key, and whose root grantee is operator-chosen → bound,
-//     charged to that grantee's quota (S-7's durable-write bound, rev 7);
-//   - otherwise (the floor, a session, a record, a floor-rooted chain) → the
-//     bounded cache, which is bound if the key gains authority while cached.
+//   - configuration — this peer's configuration names the key (a policy or
+//     deny entry, a held group, a bound link), or a statement it signed is
+//     bound here (go's G-1, capability.KeyHasBoundStatements) → bound in the
+//     grow-only subtree, permanent;
+//   - a chain — the revocation arrives beside a chain rooted here that
+//     verifies here and names the key → bound; it MAY be removed once D ≥
+//     that chain's latest expires_at + S_MAX (go discards nothing yet);
+//   - otherwise → the bounded cache, which is bound if the key gains
+//     authority while cached.
 //
 // Either way every session with the key ends. Anything that does not verify is
 // ignored — the request it rode is decided on its own.
@@ -48,14 +48,10 @@ func (d *Dispatcher) ingestPeerRevocations(included map[hash.Hash]entity.Entity)
 		rev := capability.CachedRevocation{Revocation: revEnt, Signature: sigEnt, Peer: included[rd.Peer]}
 		bind := capability.KeyHoldsAuthority(d.Store, d.LocationIndex, rd.Peer)
 		if !bind {
-			// Core rev 7 S-9 tier 2: beside a chain rooted here whose root
-			// grantee is operator-chosen → bound, charged to that grantee. A
-			// floor-rooted chain is tier 3, the cache.
-			if chainTarget, ok := d.presentedChainNaming(rd.Peer, included); ok {
-				if payer, chosen := d.chainPayer(chainTarget, included); chosen {
-					bind = d.quotaCharge(payer, 1)
-				}
-			}
+			// Core rev 9 S-9 tier 2: beside a chain rooted here → bound. Every
+			// handshake-minted chain expires (S-7), so this tier is bounded by
+			// lifetimes, as markers are.
+			_, bind = d.presentedChainNaming(rd.Peer, included)
 		}
 		if !bind {
 			// Cached, not bound — and still a revocation: a key revoked
