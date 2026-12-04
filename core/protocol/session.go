@@ -226,9 +226,11 @@ func commitSession(cs store.ContentStore, li store.LocationIndex, localPeerID st
 //
 //   - identity-form PeerID (v7.65 canonical for Ed25519): derive public_key
 //     locally from the PeerID. Pure local computation; no out-of-band data.
-//   - SHA-256-form PeerID (§5 wire-acceptance carve-out, legacy decode):
-//     the caller MUST provide remotePublicKey from the handshake's
-//     AUTHENTICATE response. Returns an error if remotePublicKey is empty.
+//   - SHA-256-form PeerID: the canonical form of Ed448 (and 0xFE); the
+//     caller MUST provide remotePublicKey from the handshake's AUTHENTICATE
+//     response. Returns an error if remotePublicKey is empty. (The SHA-256
+//     form of an Ed25519 key is not a peer-id since 0.8.3.21 and is refused
+//     at §4.6 step 0 / §4.7 step 7 before it can reach here.)
 //
 // Both branches return content_hash(system/peer({public_key, key_type})),
 // which is the canonical form for storage and tree-path use per v7.65 §5.

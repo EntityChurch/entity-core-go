@@ -1,10 +1,12 @@
 package peer
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -84,6 +86,15 @@ func TestP4_InitiatorRejectsResponseHelloWithoutTimestamp(t *testing.T) {
 		{"null peer_id", func(d map[string]any) { d["peer_id"] = nil }},
 		{"peer_id that is not a peer-id", func(d map[string]any) { d["peer_id"] = "not-a-peer-id" }},
 		{"timestamp of the wrong type", func(d map[string]any) { d["timestamp"] = "yesterday" }},
+		// X-4 (PROPOSAL-POST-0.8.3.24): the response peer_id is a `peer_id`
+		// field, so it must be CANONICAL, not merely decodable. Both of these
+		// decode, and both completed the handshake before X-4.
+		{"peer_id in the SHA-256 form of an Ed25519 key (X-4)", func(d map[string]any) {
+			d["peer_id"] = crypto.Base58EncodeForTests(append([]byte{0x01, 0x01}, bytes.Repeat([]byte{0x33}, 32)...))
+		}},
+		{"Ed25519 peer_id with a 33-byte digest (X-4)", func(d map[string]any) {
+			d["peer_id"] = crypto.Base58EncodeForTests(append([]byte{0x01, 0x00}, bytes.Repeat([]byte{0x33}, 33)...))
+		}},
 	} {
 		t.Run(tc.name+" fails the handshake", func(t *testing.T) {
 			d := base()

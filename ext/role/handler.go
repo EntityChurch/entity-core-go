@@ -73,7 +73,7 @@ func (h *Handler) authority() (crypto.Keypair, entity.Entity, *handler.Response)
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	if !h.ready {
-		resp, _ := handler.NewErrorResponse(503, "authority_not_ready",
+		resp, _ := handler.NewErrorResponse(503, "service_unavailable",
 			"role handler authority not yet wired (SetupAuthority pending)")
 		return crypto.Keypair{}, entity.Entity{}, resp
 	}

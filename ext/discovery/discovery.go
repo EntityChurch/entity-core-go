@@ -225,7 +225,7 @@ func (h *Handler) Handle(ctx context.Context, req *handler.Request) (*handler.Re
 	ready := h.ready
 	h.mu.RUnlock()
 	if !ready {
-		return handler.NewErrorResponse(503, "authority_not_ready",
+		return handler.NewErrorResponse(503, "service_unavailable",
 			"discovery substrate not yet wired (SetupStore pending)")
 	}
 	switch req.Operation {

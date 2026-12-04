@@ -1,6 +1,6 @@
 # entity-core-go — status
 
-_Updated: 2026-10-05 · released version: the newest git tag on `master` (authoritative in `CHANGELOG.md` + `go.mod`) — deliberately not restated here, so it cannot go stale on a cut_
+_Updated: 2026-10-06 · released version: the newest git tag on `master` (authoritative in `CHANGELOG.md` + `go.mod`) — deliberately not restated here, so it cannot go stale on a cut_
 
 **This file is the canonical rolling log for this repo** — one file, re-measured
 rather than appended to, and the only status document that publishes. The dated
@@ -40,6 +40,48 @@ live-HTTP transport surfaces.
 
 ## Where we left off
 
+> **2026-10-06 — a peer identity binds only a public key it names in canonical form, a
+> double handler registration answers the defined code, and the conformance gate refuses to run
+> on a port another process holds.** (1) **The handshake's identity binding now requires the one
+> form the protocol admits for the key type.** It still accepted a second spelling of an Ed25519
+> identity that the protocol removed in an earlier revision. An earlier check refused that
+> spelling first, so it was never reachable, but the binding no longer depends on that order. A
+> test that asserted the removed rule was turned into a test of the current one. (2) **Registering
+> a handler where one is already registered is refused with `path_exists`**, the code the protocol
+> defines for that condition, rather than the generic conflict code. (3) **The test that holds
+> every 401/409/429/503 error code to a specification-defined spelling now also checks codes
+> passed through named constants.** It had seen only codes written inline. (4) **The
+> wrong-length peer-identity check now tries four digest lengths rather than one**, so it catches
+> a peer that refuses only one particular wrong length. (5) **The full-suite script now stops
+> before starting if the peer-issued registry's port is already taken.** It had checked its other
+> ports but not that one, so a stray process on it showed up as six conformance failures. The
+> full conformance suite is a true green on every pass on both a SHA-256 and a SHA-384 home.
+>
+> **2026-10-05 (later) — the address of a request is judged before its signature on every
+> connection, a peer identity is judged by the protocol's tables rather than by what this
+> implementation can verify, and every error code this peer sends is one a specification defines.**
+> (1) **A peer identity in a key type this implementation does not implement is still a peer
+> identity**, when it is in the form the protocol declares for that key type. It had been judged
+> invalid here, so a grant naming one in an exclusion list authorized nothing on this peer while
+> authorizing on a peer that reads the table. (2) **A handshake greeting whose peer identity has a
+> digest of the wrong length is refused as an unsupported key**, at the step the protocol names,
+> rather than completing. (3) **When this peer opens a connection, it refuses a greeting whose peer
+> identity is not in canonical form**, not only one that fails to decode. (4) **A policy's peer
+> pattern is classified in the protocol's single order**, which closed a gap: a 66-character
+> hexadecimal pattern not beginning `00` was accepted although it can never match. (5) **Handler
+> patterns in a grant are put in standard form before they are compared**, as resource paths
+> already were, so a bare `*` covers only this peer's own handlers. (6) **Every error code sent with
+> a 401, 409, 429 or 503 status is one a specification defines**; seven bespoke spellings were
+> renamed, and a test fails if an undefined one returns. (7) **A malformed frame refused after a
+> complete message keeps its request id.** (8) **Twelve new conformance checks** drive these rules on
+> the wire, plus seven more from a review of the previous revision: a wrong-length peer identity in a
+> requested or stored grant is refused with the unsupported-key code; in a received exclusion list it
+> makes the grant authorize nothing; as the first segment of a path it is an invalid path; a grant
+> whose `constraints` is present but not a map authorizes nothing; and a credential the target
+> minted cannot widen where a request may go if its own grant is unreadable. Each new check was
+> shown to fail against a build with the rule it guards removed. The full conformance suite is a
+> true green on every pass on both a SHA-256 and a SHA-384 home.
+>
 > **2026-10-05 — a capability grant the verifier cannot fully read now authorizes nothing, and a peer
 > on a SHA-384 home can complete a handshake again.** (1) **A grant missing one of its required
 > dimensions no longer authorizes anything.** A grant must say which handlers, resources and

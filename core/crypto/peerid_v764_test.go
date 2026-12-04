@@ -75,9 +75,12 @@ func TestPIM2_SHA256FormRoundTrip(t *testing.T) {
 	}
 }
 
-// PIM-3 (mixed-form interop): peer A uses identity form, peer B uses
-// SHA-256 form; verify both PeerIDs validate AND each correctly verifies
-// against its own public_key under VerifyPublicKey.
+// PIM-3 (mixed-form interop), as 0.8.3.21 left it: the SHA-256 form of an
+// Ed25519 key is not a peer-id, so it binds NO public key — not even its own.
+// Until 2026-10-06 this test asserted the opposite (pidB verified against kpB),
+// the v7.65 carve-out 0.8.3.21 deleted, and it was load-bearing: it pinned
+// VerifyPublicKey's either-hash_type acceptance open. A removal has no new
+// assertion to write, so the old one has to be turned around in the same unit.
 func TestPIM3_MixedFormInterop(t *testing.T) {
 	kpA, _ := Generate()
 	kpB, _ := Generate()
@@ -87,23 +90,29 @@ func TestPIM3_MixedFormInterop(t *testing.T) {
 		t.Fatalf("derive A: %v", err)
 	}
 	pidB := sha256FormPeerIDBytes(kpB.PublicKey)
-	if err := pidA.Validate(); err != nil {
-		t.Fatalf("A.Validate: %v", err)
-	}
-	if err := pidB.Validate(); err != nil {
-		t.Fatalf("B.Validate: %v", err)
-	}
 	if !pidA.VerifyPublicKey(kpA.PublicKey) {
 		t.Fatal("pidA.VerifyPublicKey(kpA.PublicKey) = false")
 	}
-	if !pidB.VerifyPublicKey(kpB.PublicKey) {
-		t.Fatal("pidB.VerifyPublicKey(kpB.PublicKey) = false")
+	if pidB.VerifyPublicKey(kpB.PublicKey) {
+		t.Fatal("pidB (SHA-256 form of an Ed25519 key) verified against its own key; 0.8.3.21 removed that spelling, so it binds nothing")
 	}
 	if pidA.VerifyPublicKey(kpB.PublicKey) {
 		t.Fatal("pidA.VerifyPublicKey(kpB.PublicKey) = true; want false")
 	}
 	if pidB.VerifyPublicKey(kpA.PublicKey) {
 		t.Fatal("pidB.VerifyPublicKey(kpA.PublicKey) = true; want false")
+	}
+	// Ed448's canonical form IS SHA-256: the form test must not refuse it.
+	kp448, err := GenerateForKeyType(KeyTypeEd448)
+	if err != nil {
+		t.Fatalf("GenerateForKeyType(Ed448): %v", err)
+	}
+	pid448, err := PeerIDFromPublicKey(kp448.PublicKey, KeyTypeEd448)
+	if err != nil {
+		t.Fatalf("derive Ed448: %v", err)
+	}
+	if !pid448.VerifyPublicKey(kp448.PublicKey) {
+		t.Fatal("canonical SHA-256-form Ed448 peer-id did not verify its own key")
 	}
 }
 
@@ -234,12 +243,12 @@ func TestTwoFormsSameKeypairDistinct(t *testing.T) {
 	if identity == legacy {
 		t.Fatal("identity-form and sha256-form PeerIDs collided for same keypair")
 	}
-	// But both verify against the same public_key.
+	// Only the canonical one binds the key (0.8.3.21: one form per key_type).
 	if !identity.VerifyPublicKey(kp.PublicKey) {
 		t.Fatal("identity-form did not verify own public_key")
 	}
-	if !legacy.VerifyPublicKey(kp.PublicKey) {
-		t.Fatal("sha256-form did not verify own public_key")
+	if legacy.VerifyPublicKey(kp.PublicKey) {
+		t.Fatal("sha256-form of an Ed25519 key verified its public_key; 0.8.3.21 removed that spelling")
 	}
 }
 

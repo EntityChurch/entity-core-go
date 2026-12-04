@@ -423,6 +423,38 @@ func (h *ConnectHandler) handleHello(ctx context.Context, req *handler.Request) 
 			"hello.timestamp is required and MUST be an unsigned integer (§4.7 step 4, §3.8, 0.8.3.22)")
 	}
 
+	// §4.7 step 4 — the rest of hello's structure: the params decode as the
+	// declared type, `peer_id` and `nonce` are present, and `peer_id` decodes
+	// (§7.4 decode_peer_id) → else 400 invalid_request. A peer_id that DECODES
+	// but names no admitted key is step 7, below.
+	//
+	// Until 2026-10-06 none of these four arms existed: step 7 ran inside
+	// `if Decode() == nil`, so a peer_id that did not decode — not Base58, a
+	// truncated or non-minimal varint, an empty digest, key_type 0xFF (which go's
+	// decoder refused) — and an ABSENT peer_id skipped every check and got
+	// 200. authenticate still refused the connection (401 identity_mismatch:
+	// no key derives such a value), so nothing authenticated; the refusal was
+	// one step late, under the wrong code, after a nonce was issued. The probe
+	// set never sent the input. A check that runs only when decoding succeeds
+	// must REFUSE when it fails — TestHelloPeerIDMalformedCorpus drives every
+	// shape at both operations.
+	if !helloDecoded {
+		return handler.NewErrorResponse(400, "invalid_request",
+			"hello params do not decode as system/protocol/connect/hello (§4.7 step 4, §3.8)")
+	}
+	if helloDataIn.PeerID == "" {
+		return handler.NewErrorResponse(400, "invalid_request",
+			"hello.peer_id is required (§4.7 step 4, §3.8)")
+	}
+	if len(helloDataIn.Nonce) == 0 {
+		return handler.NewErrorResponse(400, "invalid_request",
+			"hello.nonce is required (§4.7 step 4, §3.8)")
+	}
+	if !crypto.DecodesAsPeerID(crypto.PeerID(helloDataIn.PeerID)) {
+		return handler.NewErrorResponse(400, "invalid_request",
+			"hello.peer_id does not decode as a peer-id (§4.7 step 4, §7.4 decode_peer_id)")
+	}
+
 	// V7 §4.5 protocols negotiation — two refusals, folded into
 	// ENTITY-CORE-PROTOCOL 0.8.2.4 (SA-PY-31 / SA-PY-32, §4.7 rows 1/10):
 	//
@@ -485,34 +517,48 @@ func (h *ConnectHandler) handleHello(ctx context.Context, req *handler.Request) 
 	// Before 0.8.3.10 this ran before protocols/hash_formats (go's PD-era order),
 	// which let a peer_id key-type fact outrank an incompatible protocol — a
 	// cross-peer code divergence the total order closes.
-	if helloDecoded && helloDataIn.PeerID != "" {
-		if dec, derr := crypto.PeerID(helloDataIn.PeerID).Decode(); derr == nil {
-			switch dec.KeyType {
-			case crypto.KeyTypeEd25519, crypto.KeyTypeEd448:
-				// supported
-			default:
-				return handler.NewErrorResponse(400, "unsupported_key_type",
-					fmt.Sprintf("this peer supports sign/verify for key_type=0x%02x (Ed25519) and 0x%02x (Ed448) only; received hello with key_type=0x%02x (§4.7 step 7, v7.67 §3)",
-						crypto.KeyTypeEd25519, crypto.KeyTypeEd448, dec.KeyType))
-			}
-			// 0.8.3.21 — §1.5 admits ONE hash_type per key_type (the canonical
-			// form): the SHA-256 form of an Ed25519 identity-canonical key is not a
-			// peer-id. A peer_id whose hash_type is unallocated (0x02+), OR allocated
-			// but not the canonical hash_type for its key_type, names a value this
-			// version does not admit in the identity's construction — a key-type
-			// fact, refused with the key types → 400 unsupported_key_type (§4.7
-			// step 7), NOT invalid_request (kept for a peer_id that does not decode
-			// at all) and NOT unsupported_content_hash_format (a peer_id is not a
-			// content hash). This retired go's lenient 0.8.2.29 accept-and-
-			// canonicalize-later policy, whose only stated purpose was backward
-			// compatibility with implementations that do not exist and which was the
-			// source of every peers defect since 0.8.2.29.
-			canonHT, chErr := crypto.CanonicalHashType(dec.KeyType)
-			if chErr != nil || dec.HashType != canonHT {
-				return handler.NewErrorResponse(400, "unsupported_key_type",
-					fmt.Sprintf("peer_id hash_type=0x%02x is not the one form §1.5 admits for key_type=0x%02x (canonical hash_type=0x%02x); the second peer-id spelling was removed in 0.8.3.21 (§4.7 step 7, §1.5)",
-						dec.HashType, dec.KeyType, canonHT))
-			}
+	{
+		// Step 4 above guarantees the peer_id decodes; the only Decode error left
+		// is a well-formed code above 0xFF, which names no key → step 7.
+		dec, derr := crypto.PeerID(helloDataIn.PeerID).Decode()
+		if derr != nil {
+			return handler.NewErrorResponse(400, "unsupported_key_type",
+				fmt.Sprintf("hello peer_id names a key_type/hash_type code no version allocates: %v (§4.7 step 7)", derr))
+		}
+		switch dec.KeyType {
+		case crypto.KeyTypeEd25519, crypto.KeyTypeEd448:
+			// supported
+		default:
+			return handler.NewErrorResponse(400, "unsupported_key_type",
+				fmt.Sprintf("this peer supports sign/verify for key_type=0x%02x (Ed25519) and 0x%02x (Ed448) only; received hello with key_type=0x%02x (§4.7 step 7, v7.67 §3)",
+					crypto.KeyTypeEd25519, crypto.KeyTypeEd448, dec.KeyType))
+		}
+		// 0.8.3.21 — §1.5 admits ONE hash_type per key_type (the canonical
+		// form): the SHA-256 form of an Ed25519 identity-canonical key is not a
+		// peer-id. A peer_id whose hash_type is unallocated (0x02+), OR allocated
+		// but not the canonical hash_type for its key_type, names a value this
+		// version does not admit in the identity's construction — a key-type
+		// fact, refused with the key types → 400 unsupported_key_type (§4.7
+		// step 7), NOT invalid_request (kept for a peer_id that does not decode
+		// at all) and NOT unsupported_content_hash_format (a peer_id is not a
+		// content hash). This retired go's lenient 0.8.2.29 accept-and-
+		// canonicalize-later policy, whose only stated purpose was backward
+		// compatibility with implementations that do not exist and which was the
+		// source of every peers defect since 0.8.2.29.
+		canonHT, chErr := crypto.CanonicalHashType(dec.KeyType)
+		if chErr != nil || dec.HashType != canonHT {
+			return handler.NewErrorResponse(400, "unsupported_key_type",
+				fmt.Sprintf("peer_id hash_type=0x%02x is not the one form §1.5 admits for key_type=0x%02x (canonical hash_type=0x%02x); the second peer-id spelling was removed in 0.8.3.21 (§4.7 step 7, §1.5)",
+					dec.HashType, dec.KeyType, canonHT))
+		}
+		// 0.8.3.24 in_declared_form: the form fixes the digest length too
+		// (PROPOSAL-POST-0.8.3.24 X-6, C-16). decode_peer_id checks no
+		// form, so Base58(01 00 ‖ 33 B) decodes and reaches here; until
+		// 2026-10-05 go completed hello with it.
+		if !crypto.InDeclaredForm(dec.KeyType, dec.HashType, dec.Digest) {
+			return handler.NewErrorResponse(400, "unsupported_key_type",
+				fmt.Sprintf("peer_id digest is %d bytes, not the length §1.5's form fixes for key_type=0x%02x (§4.7 step 7, 0.8.3.24 in_declared_form)",
+					len(dec.Digest), dec.KeyType))
 		}
 	}
 
@@ -608,7 +654,10 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 	// does not decode is a structural error (the nonce is already consumed).
 	var authenticateData types.AuthenticateData
 	if err := ecf.Decode(req.Params.Data, &authenticateData); err != nil {
-		return handler.NewErrorResponse(400, "invalid_authenticate", "could not decode authenticate data")
+		// `invalid_authenticate` was emitted here until 2026-10-06. Neither spec
+		// repo defines it, so under §3.3's default-code force it is an undefined
+		// spelling and the status's default applies.
+		return handler.NewErrorResponse(400, "invalid_request", "authenticate params do not decode (§4.7 step 4, §3.8)")
 	}
 
 	// §8.3 (0.8.3.14) — an absent nonce FIELD is structure (§4.7 step 4), whose
@@ -629,8 +678,22 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 	// structure, and BEFORE the nonce-mismatch arm (which keeps its place after
 	// step 0), the signature (step 2) and the identity binding (step 3).
 	claimedPeerID := crypto.PeerID(authenticateData.PeerID)
+	// §4.7 step 4 — an absent peer_id, or one decode_peer_id (§7.4) cannot
+	// decode, is structure → 400 invalid_request, ahead of step 0. Until
+	// 2026-10-06 step 0 ran inside `if Decode() == nil` and both shapes fell
+	// through to step 3's 401 identity_mismatch (same defect as hello's; see
+	// there). A well-formed code above 0xFF decodes and is step 0's.
+	if authenticateData.PeerID == "" || !crypto.DecodesAsPeerID(claimedPeerID) {
+		return handler.NewErrorResponse(400, "invalid_request",
+			"authenticate.peer_id is absent or does not decode as a peer-id (§4.7 step 4, §7.4 decode_peer_id)")
+	}
 	var claimedKeyType byte
-	if dec, decErr := claimedPeerID.Decode(); decErr == nil {
+	dec, decErr := claimedPeerID.Decode()
+	if decErr != nil {
+		return handler.NewErrorResponse(400, "unsupported_key_type",
+			fmt.Sprintf("authenticate peer_id names a key_type/hash_type code no version allocates: %v (§4.6 step 0)", decErr))
+	}
+	{
 		claimedKeyType = dec.KeyType
 		switch dec.KeyType {
 		case crypto.KeyTypeEd25519, crypto.KeyTypeEd448:
@@ -652,6 +715,12 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 			return handler.NewErrorResponse(400, "unsupported_key_type",
 				fmt.Sprintf("peer_id hash_type=0x%02x is not the one form §1.5 admits for key_type=0x%02x (canonical hash_type=0x%02x); the second peer-id spelling was removed in 0.8.3.21 (§4.6 step 0, §1.5)",
 					dec.HashType, dec.KeyType, canonHT))
+		}
+		// 0.8.3.24 in_declared_form: the digest length too (X-6), as at hello.
+		if !crypto.InDeclaredForm(dec.KeyType, dec.HashType, dec.Digest) {
+			return handler.NewErrorResponse(400, "unsupported_key_type",
+				fmt.Sprintf("peer_id digest is %d bytes, not the length §1.5's form fixes for key_type=0x%02x (§4.6 step 0, 0.8.3.24 in_declared_form)",
+					len(dec.Digest), dec.KeyType))
 		}
 	}
 	// §4.6 step 3 (the identity binding) runs AFTER step 2 (signature
@@ -719,12 +788,10 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 	// content_hash for one identity (the v7.69 trigger bug).
 	remoteIdentityContentHash := authSigData.Signer
 
-	// v7.65 §5 wire-acceptance carve-out: the remote's wire peer_id
-	// (authenticateData.PeerID) is the presentation layer; the stored
-	// system/peer entity is in v7.65 canonical shape ({public_key,
-	// key_type}). The wire peer_id is still carried on the connection
-	// for routing/display, but it is not part of the entity's hashable
-	// basis.
+	// The remote's wire peer_id (authenticateData.PeerID, canonical by step 0
+	// — 0.8.3.21 retired the v7.65 §5 carve-out) is carried on the connection
+	// for routing/display; the stored system/peer entity is {public_key,
+	// key_type}, so the peer_id is not part of the entity's hashable basis.
 
 	// Resolve grants: dynamic resolver → static overrides → defaults.
 	// remoteIdentityContentHash is the connecting peer's `system/peer`
@@ -1303,13 +1370,15 @@ func advertisedCovers(advertised []types.GrantEntry, g types.GrantEntry, localPe
 // category, whose v7.14 grant entries carry `constraints`/`allowances` by
 // requirement. Four axes means four.
 func coversFourAxes(advertised, g types.GrantEntry, localPeerID crypto.PeerID) bool {
-	if !scopeCovered(g.Handlers.Include, advertised.Handlers.Include, nil) {
+	// handlers and resources are path-scope (§3.6): both canonicalize. handlers
+	// was compared raw until 2026-10-05 (PROPOSAL-POST-0.8.3.24 §3).
+	canon := func(s string) string { return capability.Canonicalize(s, localPeerID) }
+	if !scopeCovered(g.Handlers.Include, advertised.Handlers.Include, canon) {
 		return false
 	}
 	if !scopeCovered(g.Operations.Include, advertised.Operations.Include, nil) {
 		return false
 	}
-	canon := func(s string) string { return capability.Canonicalize(s, localPeerID) }
 	if !scopeCovered(g.Resources.Include, advertised.Resources.Include, canon) {
 		return false
 	}
@@ -1326,7 +1395,7 @@ func coversFourAxes(advertised, g types.GrantEntry, localPeerID crypto.PeerID) b
 
 // scopeCovered reports whether every pattern the entry claims is matched by some
 // pattern the advertisement offers. canon, when non-nil, canonicalizes both
-// sides before matching (resources are paths; handlers and operations are not).
+// sides before matching (handlers and resources are paths; operations is not).
 func scopeCovered(entry, advertised []string, canon func(string) string) bool {
 	for _, claimed := range entry {
 		if canon != nil {

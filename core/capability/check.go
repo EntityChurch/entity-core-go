@@ -169,7 +169,7 @@ func findMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData,
 		}
 
 		// Dimension 2: Handlers.
-		if !scopeContains(handlerPattern, grant.Handlers) {
+		if !scopeContains(handlerPattern, grant.Handlers, localPeerID) {
 			continue
 		}
 
@@ -639,7 +639,7 @@ func CheckPathPermission(operation, path string, cap types.CapabilityTokenData, 
 		// the dispatch check honor a handler exclude identically. Reading only
 		// Handlers.Include here was a fail-open: a grant excluding a handler still
 		// authorized it at the path level (G-3, both siblings routed 2026-09-11).
-		if !scopeContains(handlerPattern, grant.Handlers) {
+		if !scopeContains(handlerPattern, grant.Handlers, localPeerID) {
 			continue
 		}
 
@@ -891,13 +891,21 @@ func Canonicalize(path string, localPeerID crypto.PeerID) string {
 // The include-then-exclude shape mirrors matchesIDScope. The exclude arm carries
 // the H1 (0.8.2.21) reading: an UNMATCHABLE exclude excludes EVERYTHING (fail
 // closed). Without it a granter's misspelled handler exclude ("*/x") carves out
-// nothing and the grant is silently wider than written. Handler patterns are
-// matched raw (go does not canonicalize the handlers dimension); IsUnmatchable-
-// Pattern is peer-independent, so the H1 arm is correct on the raw form.
-func scopeContains(value string, scope types.CapabilityScope) bool {
+// nothing and the grant is silently wider than written.
+//
+// `handlers` is path-scope (§3.6), so both operands canonicalize against
+// localPeerID before matching (§5.2 scope_value_matches' path-scope arm). Until
+// 2026-10-05 go matched them RAW: a bare-`*` handler grant covered a
+// foreign-rooted handler value ("/{P2}/system/tree") that the text's `*` — the
+// local namespace only — does not, and `system/tree` vs `/{local}/system/tree`
+// were two handlers. Arch ruled raw matching non-conformant
+// (PROPOSAL-POST-0.8.3.24 §3). IsUnmatchablePattern is peer-independent and
+// Canonicalize passes the unmatchable forms through unchanged.
+func scopeContains(value string, scope types.CapabilityScope, localPeerID crypto.PeerID) bool {
+	value = Canonicalize(value, localPeerID)
 	matched := false
 	for _, pattern := range scope.Include {
-		if MatchesPattern(value, pattern) {
+		if MatchesPattern(value, Canonicalize(pattern, localPeerID)) {
 			matched = true
 			break
 		}
@@ -909,7 +917,7 @@ func scopeContains(value string, scope types.CapabilityScope) bool {
 		if IsUnmatchablePattern(pattern) {
 			return false
 		}
-		if MatchesPattern(value, pattern) {
+		if MatchesPattern(value, Canonicalize(pattern, localPeerID)) {
 			return false
 		}
 	}
@@ -1002,15 +1010,13 @@ func FirstInvalidPeersValue(grants []types.GrantEntry) (value string, decodes bo
 			if p == "*" || crypto.IsCanonicalPeerID(crypto.PeerID(p)) {
 				continue
 			}
-			_, err := crypto.PeerID(p).Decode()
-			return p, err == nil
+			return p, crypto.DecodesAsPeerID(crypto.PeerID(p))
 		}
 		for _, p := range g.Peers.Exclude {
 			if p == "*" || crypto.IsCanonicalPeerID(crypto.PeerID(p)) {
 				continue
 			}
-			_, err := crypto.PeerID(p).Decode()
-			return p, err == nil
+			return p, crypto.DecodesAsPeerID(crypto.PeerID(p))
 		}
 	}
 	return "", false

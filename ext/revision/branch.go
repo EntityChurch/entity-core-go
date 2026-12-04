@@ -57,7 +57,7 @@ func (h *Handler) branchCreate(hctx *handler.HandlerContext, params types.Revisi
 
 	bp := branchPath(ph, params.Name)
 	if _, exists := hctx.LocationIndex.Get(bp); exists {
-		resp, _ := handler.NewErrorResponse(409, "already_exists", "branch already exists: "+params.Name)
+		resp, _ := handler.NewErrorResponse(409, "conflict", "branch already exists: "+params.Name)
 		return resp, nil
 	}
 

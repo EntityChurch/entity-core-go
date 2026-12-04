@@ -135,7 +135,7 @@ func WithSeedPolicy(p types.IssuerPolicyData) IssuerOption {
 //     SetupAuthority installs the keypair post-build (mirrors the
 //     SetupAuthority pattern used by handlers/capability/identity/role).
 //
-// Handle() rejects requests with 503 "not_ready" if SetupAuthority has not
+// Handle() rejects requests with 503 "service_unavailable" if SetupAuthority has not
 // yet been called.
 type Issuer struct {
 	mu         sync.Mutex
@@ -310,7 +310,7 @@ func (i *Issuer) Handle(ctx context.Context, req *handler.Request) (*handler.Res
 	ready := i.ready
 	i.mu.Unlock()
 	if !ready {
-		return handler.NewErrorResponse(503, "not_ready",
+		return handler.NewErrorResponse(503, "service_unavailable",
 			IssuerHandlerPattern+": SetupAuthority not called — registry keypair unavailable")
 	}
 	switch req.Operation {

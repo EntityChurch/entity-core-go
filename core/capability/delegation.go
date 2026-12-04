@@ -414,11 +414,14 @@ func grantCovers(parent, child types.GrantEntry, parentGranterPeerID, childGrant
 		return false
 	}
 	// All child handlers must be covered by some parent handler pattern
-	// (path-scope, §5.4).
+	// (path-scope, §5.4). §5.6 pattern_covers canonicalizes both operands
+	// against local_peer_id; go compared them raw until 2026-10-05
+	// (PROPOSAL-POST-0.8.3.24 §3, the `handlers` row).
+	canonLocal := func(s string) string { return Canonicalize(s, localPeerID) }
 	for _, childHandler := range child.Handlers.Include {
 		matched := false
 		for _, parentHandler := range parent.Handlers.Include {
-			if pathPatternCovers(parentHandler, childHandler) {
+			if pathPatternCovers(canonLocal(parentHandler), canonLocal(childHandler)) {
 				matched = true
 				break
 			}
@@ -483,11 +486,10 @@ func grantCovers(parent, child types.GrantEntry, parentGranterPeerID, childGrant
 	// id-scope dimensions (operations, peers) fold their exclude-inheritance
 	// into idScopeSubset above; only handlers/resources remain here. Resources
 	// canonicalize against each cap's own granter namespace (PR-8); handlers
-	// match literally.
-	identity := func(s string) string { return s }
+	// against local_peer_id (§5.6 pattern_covers).
 	canonChild := func(s string) string { return Canonicalize(s, childGranterPeerID) }
 	canonParent := func(s string) string { return Canonicalize(s, parentGranterPeerID) }
-	if !excludesInherited(parent.Handlers.Exclude, child.Handlers.Exclude, identity, identity) {
+	if !excludesInherited(parent.Handlers.Exclude, child.Handlers.Exclude, canonLocal, canonLocal) {
 		return false
 	}
 	if !excludesInherited(parent.Resources.Exclude, child.Resources.Exclude, canonParent, canonChild) {

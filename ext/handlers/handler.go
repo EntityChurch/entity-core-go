@@ -118,7 +118,7 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 	identity := h.identity
 	h.mu.RUnlock()
 	if !ready {
-		return handler.NewErrorResponse(503, "authority_not_ready",
+		return handler.NewErrorResponse(503, "service_unavailable",
 			"handlers handler authority not yet wired (SetupAuthority pending)")
 	}
 
@@ -169,9 +169,12 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 	rr.Manifest.Pattern = pattern
 
 	// Refuse to clobber an existing registration. Unregister first, then re-register.
+	// path_exists, not the 409 default: §3.3 enumerates it and the condition is
+	// literally a binding already at the resolved path (rust, 2026-10-05; go
+	// took `conflict` at X-10, which is conformant but drops the remedy).
 	if existing, ok := hctx.LocationIndex.Get(pattern); ok {
 		if ent, ok := hctx.Store.Get(existing); ok && ent.Type == types.TypeHandler {
-			return handler.NewErrorResponse(409, "already_registered",
+			return handler.NewErrorResponse(409, "path_exists",
 				"handler already registered at pattern: "+pattern)
 		}
 	}

@@ -9,6 +9,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/core/wire"
 )
 
@@ -66,7 +67,14 @@ func runPreadmissionRefusal(ctx context.Context, newClient func() (*PeerClient, 
 	r.Declare("preadmission_multiplex_inflight_survives",
 		"ENTITY-CORE-PROTOCOL §4.9(c) / §4.11 (0.8.2.25) arm (f) — arch §5, 'the one arm nothing else implies and it has never been driven anywhere': a framing refusal (arm a) injected on a MULTIPLEXED connection that is carrying an admitted in-flight request MUST NOT destroy that request — it still gets its response. A bare close on the bad frame destroys unrelated admitted work; this arm is what makes the difference between close and coded-frame-continue observable. The bad frame's empty-request_id coded response is dropped (a sacrificial waiter keeps bgWaiters>=2) so the in-flight request keeps its own id-matched routing; the survival of the in-flight 200 is the witness.")
 
+	r.Declare("preadmission_stray_break_invalid_request_correlated",
+		"PROPOSAL-POST-0.8.3.24 X-9 (C-18) / ENTITY-CBOR-ENCODING §9.2 + RFC 8949 §3 / ENTITY-CORE-PROTOCOL §4.11 — a frame whose `included` value is a break (0xff) outside any indefinite-length item is NOT well-formed: 400 invalid_request (not non_canonical_ecf), and since the frame's complete EXECUTE root precedes the malformation the request_id is available, so the coded refusal MUST carry it (§4.11 'correlated by request_id where the id is available'). An uncorrelated refusal leaves the sender waiting to its deadline.")
+	r.Declare("preadmission_ai31_major0_invalid_request_correlated",
+		"PROPOSAL-POST-0.8.3.24 X-9 (C-18) / ENTITY-CBOR-ENCODING §9.2 + RFC 8949 §3 / ENTITY-CORE-PROTOCOL §4.11 — additional-information 31 on major type 0 (0x1f) as the `included` value is NOT well-formed: 400 invalid_request, correlated by the request_id of the complete EXECUTE root that precedes it.")
+
 	names := []string{
+		"preadmission_stray_break_invalid_request_correlated",
+		"preadmission_ai31_major0_invalid_request_correlated",
 		"preadmission_undecodable_cbor_invalid_request",
 		"preadmission_wrong_root_type_invalid_request",
 		"preadmission_oversize_payload_too_large",
@@ -353,6 +361,61 @@ func runPreadmissionRefusal(ctx context.Context, newClient func() (*PeerClient, 
 			return PassCheck("multiplex: the admitted in-flight tree:get survived the framing refusal (200) AND a NEW request on the same connection after it also returned 200 — the connection kept serving, distinguishing §4.11 continue from drain-then-close (§4.9(c); arch §5 arm (f))")
 		}
 		return FailCheck(fmt.Sprintf("new request after the bad frame did not return 200: status=%d code=%q", nst, ncode))
+	})
+
+	// C-18 (X-9). The frame is the envelope map {root, included} written by hand:
+	// a complete, well-formed EXECUTE root first, then `included` whose value is
+	// the malformation. Only the malformation is wrong, and the request_id is in
+	// bytes the receiver has already read whole, so it is available (§4.11). The
+	// code is §9.2's well-formedness line; non_canonical_ecf is the misclassified
+	// answer (go's own pre-63aff76 order), and any other refusal is wrong too.
+	notWellFormed := func(label string, bad []byte) CheckOutcome {
+		c, done, se := fresh()
+		if se != "" {
+			return FailCheck(se)
+		}
+		defer done()
+		reqID := "c18-" + c.NextRequestID()
+		root, err := types.ExecuteData{RequestID: reqID, URI: treeURIOf(c), Operation: "get"}.ToEntity()
+		if err != nil {
+			return FailCheck("build root: " + err.Error())
+		}
+		rootBytes, err := ecf.Encode(root)
+		if err != nil {
+			return FailCheck("encode root: " + err.Error())
+		}
+		payload := []byte{0xa2, 0x64, 'r', 'o', 'o', 't'}
+		payload = append(payload, rootBytes...)
+		payload = append(payload, 0x68, 'i', 'n', 'c', 'l', 'u', 'd', 'e', 'd')
+		payload = append(payload, bad...)
+		if ecf.Wellformed(payload) == nil {
+			return FailCheck(fmt.Sprintf("fixture: the %s frame must not be well-formed", label))
+		}
+		raw, err := c.SendRawBytesAwaitID(ctx, reqID, frame(payload))
+		if err != nil {
+			return FailCheck(fmt.Sprintf("%s: no coded response (a bare close / silent drop is a §4.11 non-conformance): %v", label, err))
+		}
+		var env entity.Envelope
+		if derr := ecf.Decode(raw, &env); derr != nil {
+			return FailCheck(fmt.Sprintf("%s: the response does not decode as an envelope: %v", label, derr))
+		}
+		st, code, data, xerr := extractStatusAndCode(env)
+		if xerr != nil {
+			return FailCheck(fmt.Sprintf("%s: the response is not an EXECUTE_RESPONSE: %v", label, xerr))
+		}
+		if st != 400 || code != "invalid_request" {
+			return FailCheck(fmt.Sprintf("%s: got %d %q; want 400 invalid_request — RFC 8949 §3 makes it not well-formed, and §9.2 sends not-well-formed to invalid_request (non_canonical_ecf is for well-formed bytes that are not ECF)", label, st, code))
+		}
+		if data.RequestID != reqID {
+			return FailCheck(fmt.Sprintf("%s: refused 400 invalid_request but UNCORRELATED (request_id %q, want %q) — the complete EXECUTE root precedes the malformation, so the id is available and §4.11 requires the refusal to carry it", label, data.RequestID, reqID))
+		}
+		return PassCheck(fmt.Sprintf("%s: 400 invalid_request, correlated (request_id %q)", label, reqID))
+	}
+	r.Run("preadmission_stray_break_invalid_request_correlated", func() CheckOutcome {
+		return notWellFormed("stray break (0xff)", []byte{0xff})
+	})
+	r.Run("preadmission_ai31_major0_invalid_request_correlated", func() CheckOutcome {
+		return notWellFormed("ai 31 on major type 0 (0x1f)", []byte{0x1f})
 	})
 
 	return r.Results()

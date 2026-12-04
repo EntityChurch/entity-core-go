@@ -593,7 +593,7 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 				}
 			}) {
 				d.debugf("local async delivery: dispatch pool saturated, returning 429")
-				resp, _ := handler.NewErrorResponse(429, "async_dispatch_overflow",
+				resp, _ := handler.NewErrorResponse(429, "rate_limited",
 					"async delivery pool saturated; retry later")
 				return resp, nil
 			}

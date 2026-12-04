@@ -95,6 +95,22 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 		"V7 §5.2 / F40 — operations/peers are id-scope (literal match): an operations exclude \"/*/get\" is a literal string that MUST NOT be canonicalized as a §5.4 path and block a real `get`. Scored on the A→B differential (VECTOR-SPEC-2026-07-27): (ALLOW,ALLOW)=PASS literal · (ALLOW,DENY)=FAIL canonicalization · (DENY,DENY)=unrelated deny, not F40.")
 	r.Declare("f40_id_scope_include_no_overgrant",
 		"V7 §5.2 / F40 — a path-syntax operations include (probed across /*/get, /{local}/get, /*/*, /*/{peer}) matches only the literal op string; none may canonicalize as a path and over-grant a real `get` (reject-path complement; a canonicalizing peer wrongly allows at least one)")
+	r.Declare("peers_exclude_experimental_id_readable",
+		"ENTITY-CORE-PROTOCOL §5.2 / §1.5 — is_canonical_peer_id reads the protocol's tables, never the evaluating peer's algorithm set (PROPOSAL-POST-0.8.3.24 X-5, check-set C-15): a declared-form 0xFE id (0xFE, 0x01 SHA-256-form, 32 B) in a grant's peers.exclude is a peer-id on EVERY peer, so the grant is READABLE and admits a local dispatch the exclude does not name. A peer that voids the grant (refuses) splits ALLOW from a table-reading peer on the same signed bytes. Control: the same child without the exclude is admitted.")
+	r.Declare("peers_exclude_allocated_unimplemented_id_readable",
+		"ENTITY-CORE-PROTOCOL §5.2 / §1.5 — the same rule for ML-DSA-65 (0x03), Allocated in the seed table with a declared form (0x01 SHA-256-form, 32 B) and implemented by no seat today (PROPOSAL-POST-0.8.3.24 X-5; go's extension of C-15): a grant whose peers.exclude names its canonical id is readable on every peer. go voided it until 2026-10-05 (its predicate knew only the key types it implements).")
+	r.Declare("request_peers_wrong_length_unsupported_key_type",
+		"ENTITY-CORE-PROTOCOL §3.6 / §1.5 (0.8.3.24; keystone V1a, request arm) — a requested grant whose peers value is Base58(01 00 ‖ 33 B), an Ed25519 identity-form id with a digest of the wrong length for its hash_type, decodes but is not in the one form §1.5 admits: 400 unsupported_key_type at mint. Control: the same grant naming the peer's own id mints. (delegate is same-peer only, so its arm is not reachable from a remote validator.)")
+	r.Declare("peers_exclude_wrong_length_id_voids_grant",
+		"ENTITY-CORE-PROTOCOL §5.2 / §3.6 (0.8.3.24; keystone V1c) — a RECEIVED grant whose peers.exclude names Base58(01 00 ‖ 33 B) is unreadable and satisfies nothing: 403 at dispatch, where it once read as a peer-id and granted. Control: the same grant without the exclude is admitted.")
+	r.Declare("path_first_segment_wrong_length_invalid_path",
+		"ENTITY-CORE-PROTOCOL §5.4 validate_absolute_path (0.8.3.24; keystone V1d) — an EXECUTE whose first path segment is Base58(01 00 ‖ 33 B) (≥ 46 chars, so is_peer_id's length floor does not decide it) is 400 invalid_path. Control: the same verifiable request at the local namespace is admitted.")
+	r.Declare("established_foreign_namespace_bad_signature_address_first",
+		"ENTITY-CORE-PROTOCOL §6.5 / §4.7 — the address is evaluated before verify_request in every connection state (PROPOSAL-POST-0.8.3.24 X-2, check-set C-13). On an ESTABLISHED connection a foreign-namespace EXECUTE whose signature does not verify is refused AS AN ADDRESS: 400 invalid_request, never 401/403. Control: the same tamper on a LOCAL uri is refused by verification (not 400 invalid_request), so the tamper is live and the 400 is attributable to the order.")
+	r.Declare("established_foreign_namespace_unreadable_grant_address_first",
+		"ENTITY-CORE-PROTOCOL §6.5 / §5.2 — the same order with the verification defect being an UNREADABLE grant (a grant missing resources, grant_readable) (PROPOSAL-POST-0.8.3.24 X-2, C-13): a foreign-namespace EXECUTE presenting it is 400 invalid_request, not 403. Under the ladder as drawn before the proposal, attenuation inside verify_request answered first and the foreign-namespace gate was unreachable for exactly the input it exists to catch. Control: the same cap on a LOCAL uri is refused (non-2xx).")
+	r.Declare("established_invalid_path_bad_signature_address_first",
+		"ENTITY-CORE-PROTOCOL §6.5 / §5.4 — on an ESTABLISHED connection an EXECUTE whose path fails validate_absolute_path (a declared-form key_type in a non-canonical form as the first segment) AND whose signature does not verify is 400 invalid_path, ahead of verification (PROPOSAL-POST-0.8.3.24 X-2, C-13).")
 	r.Declare("dispatch_inbound_foreign_namespace_refused",
 		"V7 §1.4 dispatch routing + §9.1 (PD-1h, 0.8.2.2) — an inbound EXECUTE whose HANDLER uri names a non-local peer_id MUST be refused at canonicalization with 400 invalid_request, BEFORE handler resolution. §6.5 step 3 is a gate, not an ordering preference: a peer MUST NOT strip the peer id, resolve the local handler, and let §5.2 decide (that path lets a matching `peers` scope authorize a foreign namespace — the live escalation). Positive control: a LOCAL handler uri is NOT gated, so the 400 is attributable to the foreign handler uri and not to a malformed request.")
 
@@ -776,6 +792,235 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck(fmt.Sprintf(
 			"§1.4/§9.1 routing gate correct: foreign handler uri refused (400 invalid_request) at canonicalization, while the local handler uri is NOT gated (s=%d %q) — the refusal is attributable to the foreign peer segment, not a malformed request",
 			ls, lc)).WithDetails(det)
+	})
+
+	// C-13 (X-2). Every row sends a request with TWO defects — an address defect
+	// and a verification defect — on the established suite connection; the
+	// address answer must win. The controls send the verification defect alone at
+	// a LOCAL uri: if that is not refused by verification, the tamper is not live
+	// and the row cannot tell the two orders apart.
+	c13Send := func(uri string, unreadable, badSig bool) (uint, string, error) {
+		var capEnt, sigEnt entity.Entity
+		var err error
+		if unreadable {
+			capEnt, sigEnt, err = childCapOmitting(client, "resources")
+		} else {
+			capEnt, sigEnt, err = buildAttenuatedChildCap(client, validChainCaps(nil, 1)[0].grant)
+		}
+		if err != nil {
+			return 0, "", fmt.Errorf("build child cap: %w", err)
+		}
+		params, resource, err := buildSimpleGetParams()
+		if err != nil {
+			return 0, "", err
+		}
+		env, err := buildDelegatedExecute(client, capEnt, sigEnt, uri, "get", params, resource)
+		if err != nil {
+			return 0, "", err
+		}
+		if badSig {
+			if err := tamperExecuteSignature(&env); err != nil {
+				return 0, "", err
+			}
+		}
+		respEnv, _, err := client.SendRawEnvelope(env)
+		if err != nil {
+			return 0, "", fmt.Errorf("send: %w", err)
+		}
+		st, code, _, err := extractStatusAndCode(respEnv)
+		return st, code, err
+	}
+	c13 := func(label, uri string, unreadable, badSig bool, wantCode string) CheckOutcome {
+		if len(client.Grants()) == 0 {
+			return SkipCheck("no authenticated grants to delegate from")
+		}
+		cs, cc, err := c13Send(treeURI, unreadable, badSig)
+		if err != nil {
+			return FailCheck("control: " + err.Error())
+		}
+		if (cs >= 200 && cs < 300) || (cs == 400 && (cc == "invalid_request" || cc == "invalid_path")) {
+			return FailCheck(fmt.Sprintf("control: the %s alone at a LOCAL uri answered %d %q — it must be refused by verification/authorization, or the probe cannot attribute the order", label, cs, cc))
+		}
+		ps, pc, err := c13Send(uri, unreadable, badSig)
+		if err != nil {
+			return FailCheck("probe: " + err.Error())
+		}
+		det := map[string]any{"control_local": map[string]any{"status": cs, "code": cc}, "probe": map[string]any{"status": ps, "code": pc, "uri": uri}}
+		if ps != 400 || pc != wantCode {
+			return FailCheck(fmt.Sprintf("X-2: an established-connection EXECUTE with an address defect AND a %s got %d %q; want 400 %s — the address is evaluated before verify_request in every connection state (a 401/403 here is the verification verdict answering first; local control: %d %q)", label, ps, pc, wantCode, cs, cc)).WithDetails(det)
+		}
+		return PassCheck(fmt.Sprintf("X-2: address answered first — 400 %s with a %s (local control refused by verification: %d %q)", wantCode, label, cs, cc)).WithDetails(det)
+	}
+	const c13ForeignID = "1FZfarForeignPeerRRRRRRRRRRRRRRRRRRRRRRRRRRRRR"
+	r.Run("established_foreign_namespace_bad_signature_address_first", func() CheckOutcome {
+		return c13("signature that does not verify", "entity://"+c13ForeignID+"/system/tree", false, true, "invalid_request")
+	})
+	r.Run("established_foreign_namespace_unreadable_grant_address_first", func() CheckOutcome {
+		return c13("unreadable grant (missing resources)", "entity://"+c13ForeignID+"/system/tree", true, false, "invalid_request")
+	})
+	r.Run("established_invalid_path_bad_signature_address_first", func() CheckOutcome {
+		kp, err := crypto.Generate()
+		if err != nil {
+			return FailCheck("generate keypair: " + err.Error())
+		}
+		return c13("signature that does not verify", "entity://"+string(makeSHA256FormPeerID(kp.PublicKey))+"/system/tree", false, true, "invalid_path")
+	})
+
+	// C-15 (X-5). The probe child's peers scope is {include:[local], exclude:[X]},
+	// which is an attenuation of any parent peers scope that admits the local
+	// peer (adding an exclude only narrows), so the probe and its control differ
+	// ONLY in whether X makes the grant unreadable. X names no peer the request
+	// targets, so a readable grant admits the local get; a peer that judges X
+	// "not a peer-id" voids the grant (§3.6 peers_scope_readable) and refuses.
+	// The other half of C-15 — the EXCLUDED peer is refused — is not drivable
+	// from this seat: a dispatch naming X's namespace is refused at the address
+	// gate (§6.5) before any grant is read, so its verdict cannot see the exclude.
+	// The fixture is checked against §1.5's table by its own bytes, never by the
+	// validator's IsCanonicalPeerID — the oracle must not lean on the predicate
+	// under test (built from the same tree, it would share the defect).
+	peersExcludeReadable := func(label string, x string, keyType byte) CheckOutcome {
+		localID := string(client.RemotePeerID())
+		if dec, derr := crypto.PeerID(x).Decode(); derr != nil || dec.KeyType != keyType || dec.HashType != crypto.HashTypeSHA256 || len(dec.Digest) != 32 {
+			return FailCheck(fmt.Sprintf("fixture: %s id %s must decode as (0x%02x, 0x01 SHA-256-form, 32 B) — its declared form in §1.5's table", label, x, keyType))
+		}
+		ok, cs, cc, err := probePeersRow(client, treeURI, &types.CapabilityScope{Include: []string{localID}})
+		if err != nil {
+			return FailCheck("control: " + err.Error())
+		}
+		if !ok {
+			return FailCheck(fmt.Sprintf("control: the same child without the exclude was refused (%d %q), so the probe cannot discriminate — a local get under {include:[local]} must be admitted", cs, cc))
+		}
+		ok, ps, pc, err := probePeersRow(client, treeURI, &types.CapabilityScope{Include: []string{localID}, Exclude: []string{x}})
+		if err != nil {
+			return FailCheck("probe: " + err.Error())
+		}
+		det := map[string]any{"control": map[string]any{"status": cs, "code": cc}, "probe": map[string]any{"status": ps, "code": pc, "exclude": x}}
+		if !ok {
+			return FailCheck(fmt.Sprintf("X-5: a grant whose peers.exclude names a declared-form %s id was VOIDED (%d %q) — is_canonical_peer_id is a function of §1.5's tables, not of the key types this peer implements; a table-reading peer admits this dispatch (control admitted: %d)", label, ps, pc, cs)).WithDetails(det)
+		}
+		return PassCheck(fmt.Sprintf("X-5: peers.exclude naming a declared-form %s id is readable — local get admitted (%d), as the control (%d)", label, ps, cs)).WithDetails(det)
+	}
+	r.Run("peers_exclude_experimental_id_readable", func() CheckOutcome {
+		return peersExcludeReadable("0xFE experimental-test", rawPeerID([]byte{0xFE, 0x01, crypto.HashTypeSHA256}, 32, 0x7e), crypto.KeyTypeExperimentalTest)
+	})
+	r.Run("peers_exclude_allocated_unimplemented_id_readable", func() CheckOutcome {
+		return peersExcludeReadable("0x03 ML-DSA-65", rawPeerID([]byte{crypto.KeyTypeMLDSA65, crypto.HashTypeSHA256}, 32, 0x3c), crypto.KeyTypeMLDSA65)
+	})
+
+	// Keystone's 0.8.3.24 check-set asks (its
+	// ROUTING-2026-10-05-a-entity-system-architecture-0-8-3-24-is-vendored-and-built-on-m1-but-rev-2-was-not-a-no-op-four-fail-opens-closed-and-nine-questions
+	// §6). The fixture is Ed25519's identity form (0x01, 0x00) with a 33-byte
+	// digest: it decodes, its key_type is declared, and its length is not the one
+	// hash_type 0x00 fixes for Ed25519 — so it is not a peer-id (§1.5). It is
+	// checked by its own bytes, never by IsCanonicalPeerID (the predicate under
+	// test), and it must clear is_peer_id's 46-char floor or the floor answers
+	// whatever the length test does (keystone's own first V1d draft did that).
+	wrongLengthID := rawPeerID([]byte{crypto.KeyTypeEd25519, crypto.HashTypeIdentity}, 33, 0x5b)
+	wrongLengthFixture := func() *CheckOutcome {
+		dec, err := crypto.PeerID(wrongLengthID).Decode()
+		if err != nil || dec.KeyType != crypto.KeyTypeEd25519 || dec.HashType != crypto.HashTypeIdentity || len(dec.Digest) != 33 || len(wrongLengthID) < 46 {
+			out := FailCheck(fmt.Sprintf("fixture: %s must decode as (0x01, 0x00, 33 B) and be >= 46 chars (len %d, err %v)", wrongLengthID, len(wrongLengthID), err))
+			return &out
+		}
+		return nil
+	}
+
+	r.Run("request_peers_wrong_length_unsupported_key_type", func() CheckOutcome {
+		if out := wrongLengthFixture(); out != nil {
+			return *out
+		}
+		grants := client.Grants()
+		if len(grants) == 0 {
+			return SkipCheck("no authenticated grants to attenuate from")
+		}
+		mint := func(peer string) (uint, string, error) {
+			g := grants[0]
+			g.Peers = &types.CapabilityScope{Include: []string{peer}}
+			params, err := types.CapabilityRequestData{Grants: []types.GrantEntry{g}}.ToEntity()
+			if err != nil {
+				return 0, "", err
+			}
+			respEnv, _, err := client.SendExecute(ctx, capURI, "request", params, nil)
+			if err != nil {
+				return 0, "", err
+			}
+			st, code, _, err := extractStatusAndCode(respEnv)
+			return st, code, err
+		}
+		cs, cc, err := mint(string(client.RemotePeerID()))
+		if err != nil {
+			return FailCheck("control: " + err.Error())
+		}
+		if cs != 200 {
+			return FailCheck(fmt.Sprintf("control: requesting the caller's own grant with peers {include:[<peer's own id>]} answered %d %q, not 200, so the probe cannot attribute a refusal to the peers value", cs, cc))
+		}
+		ps, pc, err := mint(wrongLengthID)
+		if err != nil {
+			return FailCheck("probe: " + err.Error())
+		}
+		det := map[string]any{"control": map[string]any{"status": cs, "code": cc}, "probe": map[string]any{"status": ps, "code": pc, "peers": wrongLengthID}}
+		if ps != 400 || pc != "unsupported_key_type" {
+			return FailCheck(fmt.Sprintf("V1a: request with peers {include:[Base58(01 00 ‖ 33 B)]} answered %d %q; want 400 unsupported_key_type — the value decodes in a form §1.5 does not admit (a 2xx mints a grant that satisfies nothing; control minted 200)", ps, pc)).WithDetails(det)
+		}
+		return PassCheck("V1a: a wrong-length Ed25519 identity-form id in peers refused at request, 400 unsupported_key_type (control minted 200)").WithDetails(det)
+	})
+
+	r.Run("peers_exclude_wrong_length_id_voids_grant", func() CheckOutcome {
+		if out := wrongLengthFixture(); out != nil {
+			return *out
+		}
+		if len(client.Grants()) == 0 {
+			return SkipCheck("no authenticated grants to delegate from")
+		}
+		// {include:[local]} rather than keystone's {include:["*"]}: the child must
+		// attenuate the connection cap, whose absent peers scope is {local}. The
+		// exclude is the only variable either way.
+		localID := string(client.RemotePeerID())
+		ok, cs, cc, err := probePeersRow(client, treeURI, &types.CapabilityScope{Include: []string{localID}})
+		if err != nil {
+			return FailCheck("control: " + err.Error())
+		}
+		if !ok {
+			return FailCheck(fmt.Sprintf("control: the same child without the exclude was refused (%d %q) — a local get under {include:[local]} must be admitted", cs, cc))
+		}
+		ok, ps, pc, err := probePeersRow(client, treeURI, &types.CapabilityScope{Include: []string{localID}, Exclude: []string{wrongLengthID}})
+		if err != nil {
+			return FailCheck("probe: " + err.Error())
+		}
+		det := map[string]any{"control": map[string]any{"status": cs, "code": cc}, "probe": map[string]any{"status": ps, "code": pc, "exclude": wrongLengthID}}
+		switch {
+		case ok:
+			return FailCheck(fmt.Sprintf("V1c FAIL-OPEN: a grant whose peers.exclude names Base58(01 00 ‖ 33 B) authorized a local get (%d) — the value is not a peer-id, so the scope is unreadable and the grant satisfies nothing (§5.2)", ps)).WithDetails(det)
+		case ps == 403:
+			return PassCheck(fmt.Sprintf("V1c: a wrong-length id in a received exclude voids the grant — 403 %q (control admitted %d)", pc, cs)).WithDetails(det)
+		default:
+			return FailCheck(fmt.Sprintf("V1c fail-CLOSED, wrong code: %d %q — an unreadable grant is an authorization DENY, 403 with the domain's code (§3.3; control admitted %d)", ps, pc, cs)).WithDetails(det)
+		}
+	})
+
+	r.Run("path_first_segment_wrong_length_invalid_path", func() CheckOutcome {
+		if out := wrongLengthFixture(); out != nil {
+			return *out
+		}
+		if len(client.Grants()) == 0 {
+			return SkipCheck("no authenticated grants to delegate from")
+		}
+		cs, cc, err := c13Send(treeURI, false, false)
+		if err != nil {
+			return FailCheck("control: " + err.Error())
+		}
+		if cs < 200 || cs >= 300 {
+			return FailCheck(fmt.Sprintf("control: the same verifiable get at the local namespace answered %d %q, not 2xx", cs, cc))
+		}
+		ps, pc, err := c13Send("entity://"+wrongLengthID+"/system/tree", false, false)
+		if err != nil {
+			return FailCheck("probe: " + err.Error())
+		}
+		det := map[string]any{"control": map[string]any{"status": cs, "code": cc}, "probe": map[string]any{"status": ps, "code": pc, "segment": wrongLengthID}}
+		if ps != 400 || pc != "invalid_path" {
+			return FailCheck(fmt.Sprintf("V1d: an EXECUTE whose first path segment is Base58(01 00 ‖ 33 B) answered %d %q; want 400 invalid_path — a declared key_type in a form §1.5 does not admit fails validate_absolute_path (400 invalid_request would mean the segment was read as a foreign peer; control %d)", ps, pc, cs)).WithDetails(det)
+		}
+		return PassCheck(fmt.Sprintf("V1d: wrong-length first segment refused 400 invalid_path (local control %d)", cs)).WithDetails(det)
 	})
 
 	// PD-1d #2 (2026-08-31) — `authz_peers_dimension_subdispatch` is deliberately

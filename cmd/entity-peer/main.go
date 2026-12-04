@@ -342,7 +342,7 @@ func main() {
 	//
 	// Identity's first configure goes through identity.Startup (L0 path,
 	// peer-owner authority) before any cross-peer calls. Until then,
-	// identity ops requiring peer-config return 503 authority_not_ready.
+	// identity ops requiring peer-config return 503 service_unavailable.
 	attH := attestation.NewHandler()
 	quorumH := quorum.NewHandler()
 	identityH := identity.NewHandler()

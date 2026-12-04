@@ -57,7 +57,7 @@ func (h *Handler) tagCreate(hctx *handler.HandlerContext, params types.RevisionT
 
 	tp := tagPath(ph, params.Name)
 	if _, exists := hctx.LocationIndex.Get(tp); exists {
-		resp, _ := handler.NewErrorResponse(409, "already_exists", "tag already exists: "+params.Name)
+		resp, _ := handler.NewErrorResponse(409, "tag_exists", "tag already exists: "+params.Name)
 		return resp, nil
 	}
 

@@ -245,6 +245,14 @@ const reentryOutOfScopeOp = "reentry-oos-probe"
 // the validator = the reentry sub-dispatch TARGET, so presentedAuthorizes reads
 // it as target-minted and it relaxes Dimension 4 (§5.2/§6.8 E1).
 func (c *PeerClient) mintReentryCapForOps(ops []string) (cap, granter, sig entity.Entity, err error) {
+	return c.mintReentryCapEdited(ops, nil)
+}
+
+// mintReentryCapEdited is mintReentryCapForOps with edit (nil = none) applied to
+// the one raw grant map before the credential is encoded and signed — for the
+// shapes a typed GrantEntry cannot carry (a non-map `constraints`). The chain is
+// otherwise identical, so a row's only variable is the grant's readability.
+func (c *PeerClient) mintReentryCapEdited(ops []string, edit func(g map[interface{}]interface{})) (cap, granter, sig entity.Entity, err error) {
 	if c.identityEntity.ContentHash.IsZero() {
 		return entity.Entity{}, entity.Entity{}, entity.Entity{},
 			fmt.Errorf("validator identity not initialized")
@@ -279,6 +287,28 @@ func (c *PeerClient) mintReentryCapForOps(ops []string) (cap, granter, sig entit
 	if encErr != nil {
 		return entity.Entity{}, entity.Entity{}, entity.Entity{},
 			fmt.Errorf("build reentry capability entity: %w", encErr)
+	}
+	if edit != nil {
+		var m map[interface{}]interface{}
+		if err := ecf.Decode(capEnt.Data, &m); err != nil {
+			return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("decode reentry capability: %w", err)
+		}
+		grants, ok := m["grants"].([]interface{})
+		if !ok || len(grants) != 1 {
+			return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("unexpected grants shape %T", m["grants"])
+		}
+		g, ok := grants[0].(map[interface{}]interface{})
+		if !ok {
+			return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("unexpected grant shape %T", grants[0])
+		}
+		edit(g)
+		raw, err := ecf.Encode(m)
+		if err != nil {
+			return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("re-encode reentry capability: %w", err)
+		}
+		if capEnt, encErr = entity.NewEntity(types.TypeCapToken, raw); encErr != nil {
+			return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("build edited reentry capability: %w", encErr)
+		}
 	}
 
 	sigBytes := c.keypair.Sign(capEnt.ContentHash.Bytes())
@@ -819,6 +849,52 @@ func (c *PeerClient) SendDispatchOutboundE3MultiSig(ctx context.Context, echoSt 
 		return out, fmt.Errorf("multi-sig arm (op=echo): %w", err)
 	}
 	out.multiSigOuterStatus, out.multiSigOuterCode, out.multiSigInnerStatus, out.hitsAfterMultiSig = os2, oc2, is2, echoSt.Hits()
+	return out, nil
+}
+
+// v4aOutcome carries the two arms of keystone's V4a: a readable target-minted
+// credential (the control, which relaxes Dimension 4) and the same credential
+// with its one grant made unreadable (which must relax nothing).
+type v4aOutcome struct {
+	ctlOuterStatus int
+	ctlInnerStatus int
+	hitsAfterCtl   int32 // expect 1
+	outerStatus    int
+	outerCode      string
+	innerStatus    int
+	hitsAfter      int32 // expect still 1
+}
+
+// SendDispatchOutboundUnreadableCredential drives keystone V4a (0.8.3.24 §3.6
+// "satisfies nothing … whichever dimension"; readability is a precondition of
+// the relaxation). Keystone found three of its five peers rescuing an unreadable
+// grant through the PD-2 relaxation, which ORs in after the matcher, so a
+// matcher-level readability test cannot see it. The only variable between the
+// arms is edit.
+func (c *PeerClient) SendDispatchOutboundUnreadableCredential(ctx context.Context, echoSt *reentryEchoState, edit func(g map[interface{}]interface{})) (v4aOutcome, error) {
+	var out v4aOutcome
+	if echoSt == nil {
+		return out, fmt.Errorf("reentry echo not armed (call ArmReentryEcho before this probe)")
+	}
+	ctlCap, ctlGranter, ctlSig, err := c.mintReentryCapForOps([]string{"echo"})
+	if err != nil {
+		return out, fmt.Errorf("mint readable control credential: %w", err)
+	}
+	os1, _, is1, err := c.sendDispatchOutboundPresented(ctx, "echo", ctlCap, []entity.Entity{ctlGranter}, []entity.Entity{ctlSig})
+	if err != nil {
+		return out, fmt.Errorf("readable control (op=echo): %w", err)
+	}
+	out.ctlOuterStatus, out.ctlInnerStatus, out.hitsAfterCtl = os1, is1, echoSt.Hits()
+
+	bCap, bGranter, bSig, err := c.mintReentryCapEdited([]string{"echo"}, edit)
+	if err != nil {
+		return out, fmt.Errorf("mint unreadable credential: %w", err)
+	}
+	os2, oc2, is2, err := c.sendDispatchOutboundPresented(ctx, "echo", bCap, []entity.Entity{bGranter}, []entity.Entity{bSig})
+	if err != nil {
+		return out, fmt.Errorf("unreadable arm (op=echo): %w", err)
+	}
+	out.outerStatus, out.outerCode, out.innerStatus, out.hitsAfter = os2, oc2, is2, echoSt.Hits()
 	return out, nil
 }
 

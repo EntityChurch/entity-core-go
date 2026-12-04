@@ -620,7 +620,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 			d.processAsyncDelivery(ctx, invoke, execData, deliverTokenEntity, included)
 		}) {
 			d.debugf("execute: async dispatch pool saturated, returning 429")
-			return d.makeErrorResponse(execData.RequestID, 429, "async_dispatch_overflow",
+			return d.makeErrorResponse(execData.RequestID, 429, "rate_limited",
 				"async delivery pool saturated; retry later")
 		}
 

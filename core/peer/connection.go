@@ -507,7 +507,7 @@ func (c *Connection) reader() {
 			}
 			if errors.Is(err, ecerrors.ErrEnvelopeDecode) {
 				c.debugf("[%s] reader: pre-admission refusal of un-decodable frame: %v", c.conn.RemoteAddr(), err)
-				if respEnv, berr := buildInvalidRequestResponse("",
+				if respEnv, berr := buildInvalidRequestResponse(bestEffortRequestID(env.Root),
 					"frame is not a decodable ECF envelope (§4.11 pre-admission refusal)"); berr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
@@ -715,7 +715,7 @@ func (c *Connection) serve(ctx context.Context) {
 				// not decode into an Envelope. 400 invalid_request, and KEEP the
 				// connection — §4.9(c) forbids destroying admitted in-flight
 				// requests on a multiplexed connection over one bad frame.
-				if respEnv, berr := buildInvalidRequestResponse("",
+				if respEnv, berr := buildInvalidRequestResponse(bestEffortRequestID(env.Root),
 					"frame is not a decodable ECF envelope (§4.11 pre-admission refusal)"); berr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
@@ -1364,14 +1364,15 @@ func extractHelloResponse(env entity.Envelope) (nonce []byte, peerID crypto.Peer
 // §3.8 declares without optional:true — peer_id, nonce, protocols, timestamp —
 // must be present and non-null; member TYPES are enforced by the typed decode
 // the caller has already run (HelloDataFromEntity fails on a mistyped member).
-// peer_id is declared system/peer-id, so it must decode as one.
+// peer_id is a `peer_id` field, so §1.5's form rule binds it: it must be a
+// canonical peer-id (PROPOSAL-POST-0.8.3.24 X-4) — decoding is not enough. A
+// decodable value in another form (the SHA-256 form of an Ed25519 key, a wrong
+// digest length) names no peer, and every later identity comparison against it
+// would be undefined.
 //
 // Until 2026-10-05 this checked `timestamp` presence alone, so a response hello
 // with no peer_id completed the handshake with an empty remote identity, and the
 // session / reciprocal-grant writes were skipped behind a debug log.
-//
-// Whether the responder's peer_id must also be in §1.5's CANONICAL form is
-// routed to arch (keystone's 0.8.3.24 reading 8), not decided here.
 func requireHelloDeclarations(helloEnt entity.Entity, hd *types.HelloData) error {
 	var m map[string]cbor.RawMessage
 	if err := ecf.Decode(helloEnt.Data, &m); err != nil {
@@ -1383,8 +1384,8 @@ func requireHelloDeclarations(helloEnt entity.Entity, hd *types.HelloData) error
 			return fmt.Errorf("response hello omits the §3.8-required %q member (P-4): handshake failed", member)
 		}
 	}
-	if _, err := crypto.PeerID(hd.PeerID).Decode(); err != nil {
-		return fmt.Errorf("response hello peer_id is not a system/peer-id (§3.8, P-4): handshake failed: %w", err)
+	if !crypto.IsCanonicalPeerID(crypto.PeerID(hd.PeerID)) {
+		return fmt.Errorf("response hello peer_id is not a canonical peer-id (§1.5, §4.7, X-4): handshake failed")
 	}
 	return nil
 }

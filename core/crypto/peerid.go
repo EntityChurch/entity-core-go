@@ -2,6 +2,7 @@ package crypto
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
@@ -47,6 +48,11 @@ const (
 	// promotes it to a full canonical-form-bearing key_type for crypto-
 	// agility validation.
 	KeyTypeExperimentalTest byte = 0xFE
+
+	// KeyTypeMLDSA65 is ML-DSA-65, §1.5's one Allocated (not Reserved)
+	// post-quantum code. go does not implement it; the constant exists so the
+	// readability predicates can read §1.5's table (AllocatedKeyType).
+	KeyTypeMLDSA65 byte = 0x03
 
 	// KeyTypeReservedTest is the v7.64 alias for KeyTypeExperimentalTest.
 	// Retained for backwards-source-compat with v7.64-era test vectors;
@@ -285,41 +291,54 @@ func appendVarintU8(buf []byte, v byte) []byte {
 	return append(buf, v|0x80, 0x01)
 }
 
-// readVarintU8 reads a u8 value from b as LEB128 varint. Returns the
-// decoded value, the number of bytes consumed, and an error if the
-// encoding is malformed or overflows u8 (only u8-range values are
-// permitted at the key_type / hash_type surfaces per V7 §1.5).
-func readVarintU8(b []byte) (byte, int, error) {
+// ErrPeerIDCodeOutOfRange marks a peer_id whose key_type or hash_type varint is
+// well-formed but names a code above 0xFF. decode_peer_id (§7.4) DECODES such a
+// value — it is malformed only if a varint is malformed or the digest is empty —
+// so it is not a structure error (§4.7 step 4, 400 invalid_request): it names a
+// code no version allocates, which is a key-type fact (step 7 / §4.6 step 0,
+// 400 unsupported_key_type). DecodedPeerID carries u8 codes, so Decode returns
+// this sentinel instead of a value; DecodesAsPeerID folds it back into "decodes".
+var ErrPeerIDCodeOutOfRange = errors.New("peer_id code out of u8 range")
+
+// maxVarintLen is §7.3's bound (PROPOSAL-POST-0.8.3.25 Y-2): a varint of more
+// than nine bytes is malformed.
+const maxVarintLen = 9
+
+// readVarint reads one LEB128 varint from b (§7.3). Malformed — "does not
+// decode" in §7.4's sense — is: empty, truncated, longer than nine bytes, or
+// NOT MINIMAL (PROPOSAL-POST-0.8.3.25 Y-2: a multi-byte varint whose final byte
+// is 0x00). Until 2026-10-06 go accepted 0x81 0x00 as a second spelling of
+// key_type 0x01, so one Ed25519 identity had two peer-id strings — the shape
+// that splits a byte-equality `peers` exclusion across peers.
+//
+// It does NOT refuse a value because the value is reserved (0xFF) or
+// unallocated: decode_peer_id "does NOT check the form" (§7.4). Refusing a
+// reserved code is §1.2/§1.5's job at the call site, with the table's code
+// (400 unsupported_key_type) — never decode's, whose failure is
+// 400 invalid_request. go refused 0xFF here until 2026-10-06 (arch's ruling on
+// py SA-PY-73 q2), which turned a step-7 fact into a step-4 one.
+func readVarint(b []byte) (uint64, int, error) {
+	var v uint64
+	for i := 0; i < len(b); i++ {
+		if i >= maxVarintLen {
+			return 0, 0, fmt.Errorf("%w: varint longer than %d bytes (§7.3, Y-2)",
+				ecerrors.ErrAuthenticationFailed, maxVarintLen)
+		}
+		c := b[i]
+		v |= uint64(c&0x7F) << (7 * uint(i))
+		if c < 0x80 {
+			if i > 0 && c == 0x00 {
+				return 0, 0, fmt.Errorf("%w: non-minimal varint (%d bytes, final byte 0x00) (§7.3, Y-2)",
+					ecerrors.ErrAuthenticationFailed, i+1)
+			}
+			return v, i + 1, nil
+		}
+	}
 	if len(b) == 0 {
 		return 0, 0, fmt.Errorf("%w: empty varint", ecerrors.ErrAuthenticationFailed)
 	}
-	if b[0] < 0x80 {
-		return b[0], 1, nil
-	}
-	if len(b) < 2 {
-		return 0, 0, fmt.Errorf("%w: truncated varint (continuation bit set but no following byte)",
-			ecerrors.ErrAuthenticationFailed)
-	}
-	// Two-byte form: lower 7 bits from b[0], high bit from b[1].
-	// b[1] MUST be < 0x80 (no further continuation) AND ≤ 0x01 (so total
-	// value fits in u8).
-	if b[1] >= 0x80 {
-		return 0, 0, fmt.Errorf("%w: varint exceeds u8 (continuation past second byte)",
-			ecerrors.ErrAuthenticationFailed)
-	}
-	if b[1] > 0x01 {
-		return 0, 0, fmt.Errorf("%w: varint exceeds u8 (second byte 0x%02x > 0x01)",
-			ecerrors.ErrAuthenticationFailed, b[1])
-	}
-	v := (b[0] & 0x7F) | (b[1] << 7)
-	if v == 0xFF {
-		// V7.67 §5: the integer value 255 is reserved on both axes and
-		// SHALL NOT be allocated as an algorithm code (key_type or
-		// content_hash_format). Decode rejects.
-		return 0, 0, fmt.Errorf("%w: varint value 255 is reserved (v7.67 §5)",
-			ecerrors.ErrAuthenticationFailed)
-	}
-	return v, 2, nil
+	return 0, 0, fmt.Errorf("%w: truncated varint (continuation bit set on the last byte)",
+		ecerrors.ErrAuthenticationFailed)
 }
 
 func validatePublicKeyLen(pub []byte, keyType byte) error {
@@ -375,11 +394,11 @@ func (p PeerID) Decode() (DecodedPeerID, error) {
 	if err != nil {
 		return DecodedPeerID{}, fmt.Errorf("%w: invalid base58: %v", ecerrors.ErrAuthenticationFailed, err)
 	}
-	keyType, ktN, err := readVarintU8(raw)
+	keyType, ktN, err := readVarint(raw)
 	if err != nil {
 		return DecodedPeerID{}, fmt.Errorf("read key_type varint: %w", err)
 	}
-	hashType, htN, err := readVarintU8(raw[ktN:])
+	hashType, htN, err := readVarint(raw[ktN:])
 	if err != nil {
 		return DecodedPeerID{}, fmt.Errorf("read hash_type varint: %w", err)
 	}
@@ -388,11 +407,25 @@ func (p PeerID) Decode() (DecodedPeerID, error) {
 		return DecodedPeerID{}, fmt.Errorf("%w: peer_id has no digest after varint prefix (%d bytes total)",
 			ecerrors.ErrAuthenticationFailed, len(raw))
 	}
+	if keyType > 0xFF || hashType > 0xFF {
+		return DecodedPeerID{}, fmt.Errorf("%w: key_type=%d hash_type=%d", ErrPeerIDCodeOutOfRange, keyType, hashType)
+	}
 	return DecodedPeerID{
-		KeyType:  keyType,
-		HashType: hashType,
+		KeyType:  byte(keyType),
+		HashType: byte(hashType),
 		Digest:   raw[digestStart:],
 	}, nil
+}
+
+// DecodesAsPeerID is §7.4's "decode_peer_id(p) decodes": true for every value
+// Decode returns, and for a well-formed value whose code exceeds a byte
+// (ErrPeerIDCodeOutOfRange). A caller choosing between §4.7 step 4
+// (400 invalid_request — does not decode) and step 7 (400 unsupported_key_type
+// — decodes, but names no key this version admits) asks THIS, never
+// `Decode() == nil`, and never skips the refusal when decoding fails.
+func DecodesAsPeerID(p PeerID) bool {
+	_, err := p.Decode()
+	return err == nil || errors.Is(err, ErrPeerIDCodeOutOfRange)
 }
 
 // DerivePeerFromPeerID extracts (public_key, key_type) from an
@@ -467,43 +500,51 @@ func InDeclaredForm(keyType, hashType byte, digest []byte) bool {
 }
 
 // IsCanonicalPeerID reports whether p is a peer-id in the one form §1.5 admits
-// for its key_type (ENTITY-CORE-PROTOCOL §1.5 / §3.6, 0.8.3.21):
+// for its key_type (ENTITY-CORE-PROTOCOL §1.5 / §3.6 / §5.2):
 //
 //	is_canonical_peer_id(p):
 //	  (key_type, hash_type, digest) = decode_peer_id(p)
-//	  if p does not decode, or key_type is not allocated: return false
-//	  return hash_type == canonical_hash_type(key_type)
+//	  if p does not decode, or key_type is not allocated (§1.5): return false
+//	  return in_declared_form(key_type, hash_type, digest)
 //
 // 0.8.3.21 removed the second peer-id spelling: the SHA-256 form of an Ed25519
 // key is no longer a peer-id. There is no comparison-time canonicalization and
 // no `recorded_public_key` lookup — every comparison of peer-ids is byte
 // equality, and a value that is not canonical "satisfies nothing" wherever a
 // peer-id is expected (a `peers` scope value, a dispatch target, a path's first
-// segment, a `peer_id` field). The well-formedness check (Validate) is folded in
-// so a value that decodes with the right key_type and canonical hash_type but a
-// wrong-length digest is not treated as canonical.
+// segment, a `peer_id` field).
 //
-// This replaces the former CanonicalizePeerID (the 0.8.2.29 tri-state
-// comparison-time canonicalizer), whose inputs §1.5 no longer admits.
+// The predicate reads §1.5's TABLES, never the key types go implements
+// (PROPOSAL-POST-0.8.3.24 X-5): two peers MUST decide one grant's readability
+// identically. Until 2026-10-05 it went through CanonicalHashType and Validate,
+// which know only the key types go can sign or verify, so a declared-form
+// ML-DSA-65 (0x03, allocated) id was "not a peer-id" here and a peer-id on a
+// peer that reads the table — a grant naming one was void at go only. Refusing
+// a key type go cannot VERIFY is §4.7 step 7's job, at a `peer_id` field.
 func IsCanonicalPeerID(p PeerID) bool {
 	dec, err := p.Decode()
 	if err != nil {
 		return false
 	}
-	ct, err := CanonicalHashType(dec.KeyType)
-	if err != nil {
-		return false // unknown / unallocated key_type
-	}
-	if dec.HashType != ct {
+	if !AllocatedKeyType(dec.KeyType) {
 		return false
 	}
-	// 0.8.3.24 in_declared_form: the digest length too (keystone U-1).
-	// Validate already enforced it for every key type CanonicalHashType knows;
-	// stated here so the predicate is the spec's, not an effect of Validate.
-	if !InDeclaredForm(dec.KeyType, dec.HashType, dec.Digest) {
-		return false
+	return InDeclaredForm(dec.KeyType, dec.HashType, dec.Digest)
+}
+
+// AllocatedKeyType is is_canonical_peer_id's "allocated" (0.8.3.24): listed in
+// §1.5's key_type seed table with a status other than Reserved. Experimental
+// codes are allocated — 0xFE and the 0xF0–0xFD range — though only 0xFE has a
+// declared form, so only it can be canonical. Like declaredForms, a fact about
+// the protocol version, not about what this peer implements.
+func AllocatedKeyType(keyType byte) bool {
+	switch {
+	case keyType == KeyTypeEd25519, keyType == KeyTypeEd448, keyType == KeyTypeMLDSA65:
+		return true
+	case keyType >= 0xF0 && keyType <= 0xFE:
+		return true
 	}
-	return p.Validate() == nil
+	return false
 }
 
 // Validate checks that the PeerID is well-formed under v7.64/v7.65/v7.66
@@ -555,16 +596,26 @@ func (p PeerID) Validate() error {
 	return nil
 }
 
-// VerifyPublicKey checks that the PeerID corresponds to the given public_key
-// under either hash_type form. The caller is responsible for asserting the
-// key_type matches the signer's PeerData.KeyType separately — this method
-// only compares the digest portion.
+// VerifyPublicKey checks that the PeerID is in §1.5's one form for its key_type
+// AND names the given public_key under that form's hash_type. The caller is
+// responsible for asserting the key_type matches the signer's PeerData.KeyType
+// separately — this method only compares the digest portion.
+//
+// It is §4.6 step 3's identity binding. Until 2026-10-06 it accepted EITHER
+// hash_type for any key_type — the v7.65 carve-out 0.8.3.21 deleted — so the
+// SHA-256 spelling of an Ed25519 key would have bound an identity at step 3; it
+// was unreachable only because step 0 refuses the form first. A binding that
+// holds by the order of the checks around it is not a binding (rust's GO-R2,
+// ROUTING-2026-10-05-b-entity-core-go-rust-built-the-post-0-8-3-24-proposal-six-items-both-gates-exit-0-and-three-corrections-to-your-x-10-list).
 //
 // V7.67 Phase 2: pub generalized to []byte; works for Ed25519 (32 B) and
 // Ed448 (57 B) identity-form peer_ids.
 func (p PeerID) VerifyPublicKey(pub []byte) bool {
 	dec, err := p.Decode()
 	if err != nil {
+		return false
+	}
+	if !InDeclaredForm(dec.KeyType, dec.HashType, dec.Digest) {
 		return false
 	}
 	switch dec.HashType {

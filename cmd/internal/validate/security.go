@@ -739,32 +739,34 @@ func checkSignerAuthorMismatch(ctx context.Context, client *PeerClient) CheckRes
 func checkTamperedSignature(ctx context.Context, client *PeerClient) CheckResult {
 	return sendTamperedExecute(ctx, client, "tampered_signature", "V7 §5.2",
 		func(env *entity.Envelope, execEntity *entity.Entity) error {
-			// Find the execute signature and flip some bytes.
-			for h, ent := range env.Included {
-				if ent.Type == types.TypeSignature {
-					sigData, err := types.SignatureDataFromEntity(ent)
-					if err == nil && sigData.Target == execEntity.ContentHash {
-						delete(env.Included, h)
-
-						// Flip bytes in the signature.
-						tampered := make([]byte, len(sigData.Signature))
-						copy(tampered, sigData.Signature)
-						for i := 0; i < 4 && i < len(tampered); i++ {
-							tampered[i] ^= 0xFF
-						}
-
-						sigData.Signature = tampered
-						newSigEntity, err := sigData.ToEntity()
-						if err != nil {
-							return err
-						}
-						env.Included[newSigEntity.ContentHash] = newSigEntity
-						return nil
-					}
-				}
-			}
-			return fmt.Errorf("no execute signature found to tamper")
+			return tamperExecuteSignature(env)
 		})
+}
+
+// tamperExecuteSignature replaces the envelope's EXECUTE signature with one whose
+// first four signature bytes are flipped, so it no longer verifies.
+func tamperExecuteSignature(env *entity.Envelope) error {
+	for h, ent := range env.Included {
+		if ent.Type == types.TypeSignature {
+			sigData, err := types.SignatureDataFromEntity(ent)
+			if err == nil && sigData.Target == env.Root.ContentHash {
+				delete(env.Included, h)
+				tampered := make([]byte, len(sigData.Signature))
+				copy(tampered, sigData.Signature)
+				for i := 0; i < 4 && i < len(tampered); i++ {
+					tampered[i] ^= 0xFF
+				}
+				sigData.Signature = tampered
+				newSigEntity, err := sigData.ToEntity()
+				if err != nil {
+					return err
+				}
+				env.Included[newSigEntity.ContentHash] = newSigEntity
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("no execute signature found to tamper")
 }
 
 func checkGranteeAuthorMismatch(ctx context.Context, client *PeerClient) CheckResult {

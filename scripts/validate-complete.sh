@@ -352,14 +352,24 @@ else
     echo "WARN: /proc/sys/net/ipv4/ip_local_port_range unreadable — skipping the ephemeral-range port guard." >&2
 fi
 
-for probe in "${POLL_PORT}:target(pass1)" "$((POLL_PORT + 1)):NS_PORT(pass2)" "$((POLL_PORT + 2)):CS_PORT(pass5)"; do
+# PI_PORT is probed too whenever the peer-issued fixture registry is in use. It
+# was not until 2026-10-06: the ephemeral-range guard above named it, this
+# free-now probe did not, and AGENTS.md said both pre-flighted it. A stray peer
+# from another session on PI_PORT then made peerissued-fixtures fail to bind and
+# the gate scored the six REG-PEERISSUED-* rows as FAILs (PASS 1 exit 1) instead
+# of aborting here with exit 2.
+FREE_PROBES=("${POLL_PORT}:target(pass1)" "$((POLL_PORT + 1)):NS_PORT(pass2)" "$((POLL_PORT + 2)):CS_PORT(pass5)")
+if [ "${#PI_ARGS_VALIDATE[@]}" -gt 0 ]; then
+    FREE_PROBES+=("${PI_PORT}:PI_PORT(peer-issued registry)")
+fi
+for probe in "${FREE_PROBES[@]}"; do
     p="${probe%%:*}"; role="${probe##*:}"
     if (exec 3<>"/dev/tcp/127.0.0.1/${p}") 2>/dev/null; then
         # NB: close fd 3 with a bare `exec 3>&-` — do NOT append `2>/dev/null`,
         # which on an exec line redirects the SHELL's stderr to /dev/null for
         # good and swallows the abort message below (caught 2026-09-04).
         exec 3>&-
-        echo "ABORT: 127.0.0.1:${p} — the ${role} http-poll port — is already bound before we start the peer." >&2
+        echo "ABORT: 127.0.0.1:${p} — the ${role} port — is already bound before we start the peer." >&2
         echo "       A leftover peer is squatting it (this box's recurring cross-session collision). If we" >&2
         echo "       continued, the target's http-poll listener would fail to bind, serving_mode would 404" >&2
         echo "       every in-scope serve, and the gate would score ~23 FALSE conformance FAILs." >&2

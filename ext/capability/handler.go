@@ -41,6 +41,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -176,12 +177,12 @@ func (h *Handler) handleRequest(ctx context.Context, req *handler.Request) (*han
 	identity := h.identity
 	h.mu.RUnlock()
 	if !ready {
-		return handler.NewErrorResponse(503, "authority_not_ready",
+		return handler.NewErrorResponse(503, "service_unavailable",
 			"capability handler authority not yet wired (SetupAuthority pending)")
 	}
 
 	if hctx.CallerCapability.ContentHash.IsZero() {
-		return handler.NewErrorResponse(401, "unauthenticated",
+		return handler.NewErrorResponse(401, "authentication_failed",
 			"request requires an authenticated caller capability")
 	}
 
@@ -281,12 +282,12 @@ func (h *Handler) handleDelegate(ctx context.Context, req *handler.Request) (*ha
 	identity := h.identity
 	h.mu.RUnlock()
 	if !ready {
-		return handler.NewErrorResponse(503, "authority_not_ready",
+		return handler.NewErrorResponse(503, "service_unavailable",
 			"capability handler authority not yet wired (SetupAuthority pending)")
 	}
 
 	if hctx.CallerCapability.ContentHash.IsZero() {
-		return handler.NewErrorResponse(401, "unauthenticated",
+		return handler.NewErrorResponse(401, "authentication_failed",
 			"delegate requires an authenticated caller capability")
 	}
 
@@ -406,7 +407,7 @@ func (h *Handler) handleRevoke(ctx context.Context, req *handler.Request) (*hand
 	ready := h.ready
 	h.mu.RUnlock()
 	if !ready {
-		return handler.NewErrorResponse(503, "authority_not_ready",
+		return handler.NewErrorResponse(503, "service_unavailable",
 			"capability handler authority not yet wired (SetupAuthority pending)")
 	}
 
@@ -485,7 +486,7 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 	ready := h.ready
 	h.mu.RUnlock()
 	if !ready {
-		return handler.NewErrorResponse(503, "authority_not_ready",
+		return handler.NewErrorResponse(503, "service_unavailable",
 			"capability handler authority not yet wired (SetupAuthority pending)")
 	}
 
@@ -612,6 +613,9 @@ func clampMintExpiry(createdAt uint64, callerExp, policyTTLMs, reqTTLMs *uint64)
 }
 
 // isHexString reports whether s consists only of lowercase hex digits.
+// Lowercase only: path segments are lowercase-hex-normative (RT-14), and §6.2's
+// classification order (X-7 step 3) reads "a lowercase hex digit"; an uppercase
+// A-F value goes on to the Base58 decode test.
 // Used by handleConfigure to distinguish canonical hex peer_pattern from
 // Base58 wire-form peer_pattern under v7.65 §3.6 rule 3.
 func isHexString(s string) bool {
@@ -728,83 +732,48 @@ func readPolicyEntry(hctx *handler.HandlerContext, pattern string) (types.Capabi
 	return entry, true
 }
 
-// validatePeerPattern enforces V7 v7.64 §6.2 dual-form policy pattern
-// validation: peer_pattern is exactly ONE of:
+// validatePeerPattern classifies a policy peer_pattern at `configure` in the one
+// order §6.2 states (PROPOSAL-POST-0.8.3.24 X-7, folding at 0.8.3.25); the first
+// step that applies decides the outcome:
 //
-//  1. The literal segment "default" (F8, fallback for unknown peers).
-//  2. A 66-hex-char identity-hash invariant pointer (canonical hex form).
-//  3. A valid Base58 PeerID (PROPOSAL-V7-POLICY-DUAL-FORM-PRE-CONFIGURATION
-//     §2.1 — operator pre-policy affordance; resolves to the same peer the
-//     hex form would at handshake time).
+//  1. the literal "default" → the default entry;
+//  2. is_canonical_peer_id(p) (§5.2) → the Base58 form;
+//  3. non-empty and all lowercase hex → the hex form if it is "00" followed by
+//     64 hex digits (X-1: an identity hash is a floor hash on every home, §4.5a
+//     item 1a), otherwise invalid_request;
+//  4. decode_peer_id(p) (§7.4) decodes → unsupported_key_type (a peer-id in a
+//     form §1.5 does not admit — the same predicate a `peers` value uses);
+//  5. anything else → invalid_request.
 //
-// Partial-prefix patterns and glob wildcards are rejected. The hex and
-// Base58 patterns are length-disjoint for Ed25519 (66 hex chars vs ~46
-// Base58 chars) so resolution unambiguously dispatches to one branch.
+// It returns the refusal CODE a caller passes straight to the wire ("" on
+// success); never the no-such-spec `invalid_peer_pattern` (P-8).
 //
-// P-8 (PROPOSAL-POST-0.8.3.23 §1 P-8 / keystone U-2, py §2.2): the refusal code
-// is one §4.7 admits, not the no-such-spec `invalid_peer_pattern` go emitted (a
-// synonym of invalid_request, which §4.7 forbids minting). validatePeerPattern
-// returns the refusal CODE a caller passes straight to the wire ("" on success):
-//
-//   - a Base58 value that DECODES as a peer-id but is not canonical (the SHA-256
-//     spelling of an Ed25519 key, or an unallocated key_type) → unsupported_key_type.
-//     §1.5's position list now names the policy peer_pattern among the places a
-//     non-canonical peer-id is refused at that code.
-//   - anything outside the three admitted forms (partial prefix, wildcard, slash,
-//     empty, length-but-non-hex, non-Base58 garbage) → invalid_request.
-//
-// This mirrors FirstInvalidPeersValue's split in core/capability: decode-succeeds
-// ⇒ it IS a peer-id in the wrong form (unsupported_key_type); decode-fails ⇒ it is
-// not a peer-id at all (invalid_request).
+// Before X-7 go tested the 66-character width first and the hex alphabet second:
+// a 66-character hex value not starting "00" was ACCEPTED (it can never match a
+// caller), a short lowercase-hex value that Base58-decodes was
+// unsupported_key_type, and a 66-character non-hex value never reached the
+// decode test.
 func validatePeerPattern(p string) (code string, err error) {
 	if p == policyFallbackSegment {
 		return "", nil
 	}
-	// Hex form: the identity-hash width (peerPatternHexLen). A hex string of
-	// any other width — the 98-char SHA-384 width included — is none of the
-	// three forms (0.8.3.24 §6.2, U-2) and falls through to the refusal below.
-	if len(p) == peerPatternHexLen {
-		for _, c := range p {
-			if !isHexChar(c) {
-				return "invalid_request", fmt.Errorf("policy-entry.peer_pattern: %d-char value contains non-hex character %q (expected canonical hex identity hash) — none of the three §6.2 forms", len(p), c)
-			}
+	if crypto.IsCanonicalPeerID(crypto.PeerID(p)) {
+		return "", nil
+	}
+	if p != "" && isHexString(p) {
+		if len(p) == peerPatternHexLen && strings.HasPrefix(p, "00") {
+			return "", nil
 		}
-		return "", nil
+		return "invalid_request", fmt.Errorf("policy-entry.peer_pattern: a %d-char lowercase-hex value is not \"00\" followed by 64 hex digits, the only hex form a system/peer identity hash takes (§6.2, §4.5a item 1a, X-1/X-7)", len(p))
 	}
-	// Base58 form: must be a peer-id in the one form §1.5 admits for its key_type
-	// (0.8.3.21). A policy peer_pattern is a peer reference presented at configure,
-	// so the §1.5 "MUST refuse a non-canonical peer-id wherever a peer-id is
-	// presented" rule applies: a SHA-256-form spelling of an Ed25519 key names no
-	// peer and is refused.
-	if pid := crypto.PeerID(p); crypto.IsCanonicalPeerID(pid) {
-		return "", nil
+	// §7.4 "decodes" — crypto.DecodesAsPeerID, not `Decode() == nil`: a key_type
+	// of 0xFF decodes (go's decoder refused it until 2026-10-06, which answered
+	// invalid_request here), and so does a well-formed code above 0xFF.
+	if crypto.DecodesAsPeerID(crypto.PeerID(p)) {
+		return "unsupported_key_type", fmt.Errorf("policy-entry.peer_pattern %q decodes as a peer-id but is not the one form §1.5 admits for its key_type (X-7 step 4)", p)
 	}
-	// A lowercase hex string of invariant-pointer scale (64+ chars; the longest
-	// declared-form peer-id is 35 bytes, ~48 Base58 chars) at any width other
-	// than peerPatternHexLen is a hex identity hash of the wrong width, none of
-	// the three forms — invalid_request (U-2). Without this, a zero-free hex
-	// string decodes as Base58 and would be misfiled as a wrong-form peer-id.
-	if len(p) >= 64 && isHexString(p) {
-		return "invalid_request", fmt.Errorf("policy-entry.peer_pattern: a %d-char hex identity hash is not the %d-char width of a system/peer identity hash (§6.2, §4.5a item 1a, 0.8.3.24 U-2) — none of the three §6.2 forms", len(p), peerPatternHexLen)
-	}
-	// Not canonical. Split on whether it decodes as a peer-id at all (P-8).
-	if _, derr := crypto.PeerID(p).Decode(); derr == nil {
-		return "unsupported_key_type", fmt.Errorf("policy-entry.peer_pattern %q decodes as a peer-id but is not the one canonical form §1.5 admits for its key_type (0.8.3.21 / P-8)", p)
-	}
-	return "invalid_request", fmt.Errorf("policy-entry.peer_pattern MUST be one of the three §6.2 forms: %q, a %d-hex-char identity hash, or a canonical Base58 peer-id (got len=%d, none of the three)",
-		policyFallbackSegment, peerPatternHexLen, len(p))
-}
-
-// isHexChar reports whether c is a canonical (lowercase) hex digit. Path
-// segments are lowercase-hex-normative (ENTITY-CORE-PROTOCOL RT-14), so an
-// uppercase A-F in a peer_pattern is NOT a valid canonical hex identity hash
-// and must fall through to the Base58 branch (or be rejected). This was
-// `A-F`-permissive until 2026-08-17, disagreeing with isHexString four
-// functions up (lowercase-only) inside this same file — arch's F6 ruling
-// (ROUTING-2026-08-17-f §4) flagged the self-inconsistency; the cohort
-// (py capability.py, rust is_invariant_pointer_hex) is lowercase-only.
-func isHexChar(c rune) bool {
-	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+	return "invalid_request", fmt.Errorf("policy-entry.peer_pattern MUST be one of the three §6.2 forms: %q, \"00\" + 64 lowercase hex, or a canonical Base58 peer-id (got len=%d, none of the three)",
+		policyFallbackSegment, len(p))
 }
 
 // mintAndReturn signs the supplied token data, persists token +

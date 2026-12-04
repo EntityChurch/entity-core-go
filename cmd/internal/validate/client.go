@@ -489,13 +489,21 @@ func (c *PeerClient) writeRawBytes(ctx context.Context, data []byte) error {
 // (bgWaiters==1). REQUIRES the bg reader active and NO other request in flight.
 // Used by the framing / oversize arms, which each drive one frame in isolation.
 func (c *PeerClient) SendRawBytesSingleAwait(ctx context.Context, data []byte) ([]byte, error) {
+	return c.SendRawBytesAwaitID(ctx, "preadmission-"+c.NextRequestID(), data)
+}
+
+// SendRawBytesAwaitID writes raw bytes and awaits the response under id — the
+// request_id the raw frame carries, when it carries one the peer can recover
+// (C-18). A refusal that comes back UNCORRELATED still reaches this waiter
+// through the single-in-flight fallback, so the caller can tell the two apart by
+// the response's own request_id. Same preconditions as SendRawBytesSingleAwait.
+func (c *PeerClient) SendRawBytesAwaitID(ctx context.Context, id string, data []byte) ([]byte, error) {
 	if !c.bgReader {
 		if err := c.writeRawBytes(ctx, data); err != nil {
 			return nil, fmt.Errorf("send raw: %w", err)
 		}
 		return c.readResponseFrame(ctx)
 	}
-	id := "preadmission-" + c.NextRequestID()
 	ch := make(chan bgFrame, 1)
 	c.bgPending.Store(id, ch)
 	c.bgWaiters.Add(1)

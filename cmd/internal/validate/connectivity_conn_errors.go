@@ -583,6 +583,162 @@ func probeAbsentProtocols(ctx context.Context, addr string) CheckResult {
 	return scoreConnErr(name, desc, 400, "invalid_request", sendConnectAndRead(ctx, pc, entity.NewEnvelope(execEnt, nil)))
 }
 
+// probeHelloWrongLengthPeerID — PROPOSAL-POST-0.8.3.24 X-6 (check-set C-16). A
+// hello whose peer_id is Base58(01 00 ‖ n B) with n ≠ 32: Ed25519's canonical
+// hash_type with a wrong-length digest. decode_peer_id (§7.4) checks no form, so
+// it DECODES — §4.7 step 4 (does not decode) does not fire. It is a
+// peer-id-shaped value in a form §1.5 does not admit, which is step 7: 400
+// unsupported_key_type. A peer that applies §1.2's content_hash length rule to a
+// peer-id answers 400 invalid_request at step 4 (keystone's five, measured).
+//
+// Driven at four lengths — 1, 31, 33, 64 — on a fresh connection each, and the
+// row passes only if all four do. The defect is the ABSENCE of a length check,
+// so one length alone passes a peer that hardcodes `!= 33` (py's C-16 note,
+// 2026-10-05). Until 2026-10-06 this row drove 33 only.
+func probeHelloWrongLengthPeerID(ctx context.Context, addr string) CheckResult {
+	const name = "connect_hello_wrong_length_peer_id_unsupported_key_type"
+	var last CheckResult
+	for _, n := range []int{1, 31, 33, 64} {
+		last = probeHelloWrongLengthPeerIDAt(ctx, addr, name, n)
+		if last.Severity != Pass {
+			return last
+		}
+	}
+	last.Message = "a hello whose peer_id is Base58(01 00 ‖ n B) for n = 1, 31, 33, 64 — decodes, wrong digest length — rejected with (400 unsupported_key_type) at every length (§4.7 step 7)"
+	return last
+}
+
+func probeHelloWrongLengthPeerIDAt(ctx context.Context, addr, name string, n int) CheckResult {
+	desc := fmt.Sprintf("a hello whose peer_id is Base58(01 00 ‖ %d B) — decodes, wrong digest length", n)
+	pc, err := NewPeerClient(addr)
+	if err != nil {
+		return warn(catConnectivity, name, catConnErrRef, "could not create probe client: "+err.Error())
+	}
+	defer pc.Close()
+	if err := pc.Connect(ctx); err != nil {
+		return warn(catConnectivity, name, catConnErrRef, "probe connect failed: "+err.Error())
+	}
+	badPeerID := rawPeerID([]byte{crypto.KeyTypeEd25519, crypto.HashTypeIdentity}, n, 0x44)
+	if _, derr := crypto.PeerID(badPeerID).Decode(); derr != nil {
+		return warn(catConnectivity, name, catConnErrRef, fmt.Sprintf("fixture: the %d-byte Ed25519 peer_id must decode: %v", n, derr))
+	}
+	helloEnt, err := types.HelloData{
+		PeerID:      badPeerID,
+		Nonce:       make([]byte, 32),
+		Protocols:   []string{"entity-core/1.0"},
+		HashFormats: protocol.DefaultAdvertisedHashFormats(),
+		KeyTypes:    protocol.DefaultAdvertisedKeyTypes(),
+	}.ToEntity()
+	if err != nil {
+		return warn(catConnectivity, name, catConnErrRef, "could not build hello: "+err.Error())
+	}
+	paramsRaw, err := ecf.Encode(helloEnt)
+	if err != nil {
+		return warn(catConnectivity, name, catConnErrRef, "could not encode hello: "+err.Error())
+	}
+	execEnt, err := types.ExecuteData{
+		RequestID: fmt.Sprintf("connect-error-wrong-length-peer-id-%d", n),
+		URI:       connectURI,
+		Operation: "hello",
+		Params:    cbor.RawMessage(paramsRaw),
+	}.ToEntity()
+	if err != nil {
+		return warn(catConnectivity, name, catConnErrRef, "could not build execute: "+err.Error())
+	}
+	return scoreConnErr(name, desc, 400, "unsupported_key_type", sendConnectAndRead(ctx, pc, entity.NewEnvelope(execEnt, nil)))
+}
+
+// helloPeerIDShape is one peer_id value a hello probe sends, and the code §4.7
+// assigns it.
+type helloPeerIDShape struct {
+	label, pid, code string
+}
+
+// probeHelloUndecodablePeerID — §4.7 step 4 (landed at 0.8.3.25): a hello
+// whose `peer_id` is absent, or that decode_peer_id (§7.4) cannot decode — not
+// Base58, a truncated varint, an empty digest — is structure, 400
+// invalid_request. And key_type 0xFF, which DOES decode (§7.4 checks no form;
+// arch's ruling on py SA-PY-73 q2), is step 7, 400 unsupported_key_type.
+//
+// Added 2026-10-06 because go answered 200 to every one of these: its step-7
+// check ran only when the peer_id decoded, and nothing refused on the other
+// branch. No probe in the set sent a peer_id that fails to decode, so the gate
+// reported go clean. authenticate still refused the connection — nothing
+// authenticated — but the hello was answered as if valid. Each shape runs on a
+// fresh connection; the row passes only if every one does.
+func probeHelloUndecodablePeerID(ctx context.Context, addr string) CheckResult {
+	const name = "connect_hello_undecodable_peer_id_invalid_request"
+	return probeHelloPeerIDShapes(ctx, addr, name, []helloPeerIDShape{
+		{"absent", "", "invalid_request"},
+		{"not Base58", "0OIl-not-base58", "invalid_request"},
+		{"truncated varint (81)", rawPeerID([]byte{0x81}, 0, 0), "invalid_request"},
+		{"empty digest (01 00)", rawPeerID([]byte{0x01, 0x00}, 0, 0), "invalid_request"},
+		{"key_type 0xFF (FF 01 01 ‖ 32 B)", rawPeerID([]byte{0xFF, 0x01, 0x01}, 32, 0x44), "unsupported_key_type"},
+	}, "a hello whose peer_id is absent, not Base58, a truncated varint or an empty digest → 400 invalid_request (§4.7 step 4); key_type 0xFF → 400 unsupported_key_type (§4.7 step 7)")
+}
+
+// probeHelloNonMinimalVarintPeerID — PROPOSAL-POST-0.8.3.25 Y-2 / check-set
+// K-9 (DRAFT, ruled by arch 2026-10-06): a varint has one encoding, at most nine
+// bytes; anything else is malformed, so a peer_id carrying one does not decode →
+// 400 invalid_request. Kept as its own row, apart from the landed one above, so a
+// seat that has not yet built the draft is not scored red on landed text.
+func probeHelloNonMinimalVarintPeerID(ctx context.Context, addr string) CheckResult {
+	const name = "connect_hello_non_minimal_varint_peer_id_invalid_request"
+	return probeHelloPeerIDShapes(ctx, addr, name, []helloPeerIDShape{
+		{"key_type 81 00", rawPeerID([]byte{0x81, 0x00, 0x00}, 32, 0x44), "invalid_request"},
+		{"hash_type 80 00", rawPeerID([]byte{0x01, 0x80, 0x00}, 32, 0x44), "invalid_request"},
+		{"ten-byte key_type varint", rawPeerID([]byte{0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00}, 32, 0x44), "invalid_request"},
+	}, "a hello whose peer_id carries a non-minimal or ten-byte varint → 400 invalid_request (§7.3 / Y-2, K-9)")
+}
+
+func probeHelloPeerIDShapes(ctx context.Context, addr, name string, shapes []helloPeerIDShape, passMsg string) CheckResult {
+	var last CheckResult
+	for i, sh := range shapes {
+		last = probeHelloPeerIDShape(ctx, addr, name, i, sh)
+		if last.Severity != Pass {
+			return last
+		}
+	}
+	last.Message = passMsg
+	return last
+}
+
+func probeHelloPeerIDShape(ctx context.Context, addr, name string, i int, sh helloPeerIDShape) CheckResult {
+	desc := fmt.Sprintf("a hello whose peer_id is %s", sh.label)
+	pc, err := NewPeerClient(addr)
+	if err != nil {
+		return warn(catConnectivity, name, catConnErrRef, "could not create probe client: "+err.Error())
+	}
+	defer pc.Close()
+	if err := pc.Connect(ctx); err != nil {
+		return warn(catConnectivity, name, catConnErrRef, "probe connect failed: "+err.Error())
+	}
+	helloEnt, err := types.HelloData{
+		PeerID:      sh.pid,
+		Nonce:       make([]byte, 32),
+		Protocols:   []string{"entity-core/1.0"},
+		HashFormats: protocol.DefaultAdvertisedHashFormats(),
+		KeyTypes:    protocol.DefaultAdvertisedKeyTypes(),
+	}.ToEntity()
+	if err != nil {
+		return warn(catConnectivity, name, catConnErrRef, "could not build hello: "+err.Error())
+	}
+	paramsRaw, err := ecf.Encode(helloEnt)
+	if err != nil {
+		return warn(catConnectivity, name, catConnErrRef, "could not encode hello: "+err.Error())
+	}
+	execEnt, err := types.ExecuteData{
+		RequestID: fmt.Sprintf("connect-error-peer-id-shape-%d", i),
+		URI:       connectURI,
+		Operation: "hello",
+		Params:    cbor.RawMessage(paramsRaw),
+	}.ToEntity()
+	if err != nil {
+		return warn(catConnectivity, name, catConnErrRef, "could not build execute: "+err.Error())
+	}
+	return scoreConnErr(name, desc, 400, sh.code, sendConnectAndRead(ctx, pc, entity.NewEnvelope(execEnt, nil)))
+}
+
 // probeSecondHelloMidHandshake — §4.7 out-of-order row (0.8.2.4). A valid hello
 // (connection now mid-handshake, awaiting authenticate), then a SECOND hello on
 // the same connection → 409 connection_sequence_error: an operation the responder
@@ -726,6 +882,11 @@ func probeAuthenticatePeerIDMismatchHello(ctx context.Context, addr string) Chec
 // vocabulary. The note NAMES connection_required (go's old code) and handshake_failed
 // (rust's) non-conformant. This probe measured the three-way divergence that surfaced
 // the two-release-old gap; now that it is ruled it ASSERTS the pair.
+//
+// It is also check-set requirement C-14 (PROPOSAL-POST-0.8.3.24 X-3): the URI is
+// RELATIVE, so a peer that applies validate_absolute_path before canonicalizing
+// answers 400 invalid_path here. The pre-establishment address gate canonicalizes
+// first (§1.4), and the relative own-namespace path is then the 401.
 //
 // The EXECUTE targets the responder's OWN namespace (peer-relative system/tree), so
 // the only ground for refusal is the un-established connection — not a foreign
@@ -950,6 +1111,9 @@ func runConnectErrorChecks(ctx context.Context, addr string) []CheckResult {
 		probeUnknownConnectOperation(ctx, addr),
 		probeUnknownConnectOperationEstablished(ctx, addr),
 		probeAbsentProtocols(ctx, addr),
+		probeHelloWrongLengthPeerID(ctx, addr),
+		probeHelloUndecodablePeerID(ctx, addr),
+		probeHelloNonMinimalVarintPeerID(ctx, addr),
 		probeSecondHelloMidHandshake(ctx, addr),
 		probePingBeforeHello(ctx, addr),
 		probeAuthenticatePeerIDMismatchHello(ctx, addr),

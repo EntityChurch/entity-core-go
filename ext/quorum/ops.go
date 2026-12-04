@@ -54,7 +54,7 @@ func (h *Handler) handleUpdate(ctx context.Context, req *handler.Request) (*hand
 	att := h.att
 	h.mu.RUnlock()
 	if att == nil {
-		return handler.NewErrorResponse(503, "not_ready",
+		return handler.NewErrorResponse(503, "service_unavailable",
 			"quorum handler attestation dependency not wired")
 	}
 	body, err := types.QuorumUpdateRequestDataFromEntity(req.Params)
@@ -113,7 +113,7 @@ func (h *Handler) handlePublish(ctx context.Context, req *handler.Request) (*han
 	att := h.att
 	h.mu.RUnlock()
 	if att == nil {
-		return handler.NewErrorResponse(503, "not_ready",
+		return handler.NewErrorResponse(503, "service_unavailable",
 			"quorum handler attestation dependency not wired")
 	}
 	body, err := types.QuorumPublishRequestDataFromEntity(req.Params)

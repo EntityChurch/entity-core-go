@@ -43,6 +43,12 @@ func runPolicyDualForm(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("poldf_configure_default_accepted", "V7 §3.6 (default literal fallback)")
 	r.Declare("poldf_configure_garbage_rejected", "V7 §3.6 (MUST validation; garbage rejected)")
 	r.Declare("poldf_configure_wildcard_rejected", "V7 §3.6 (no globs in peer_pattern)")
+	// C-17 (PROPOSAL-POST-0.8.3.24 §4; X-7 classification order, X-1 floor width).
+	r.Declare("poldf_c17_sha384_width_hex_refused", "ENTITY-CORE-PROTOCOL §6.2 — configure classification (PROPOSAL-POST-0.8.3.24 X-7 step 3 / X-1, check-set C-17): a 98-char lowercase-hex peer_pattern (\"ab\"×49, zero-free so it would also Base58-decode) is decided by the hex rule: 400 invalid_request, not unsupported_key_type.")
+	r.Declare("poldf_c17_short_digest_base58_unsupported_key_type", "ENTITY-CORE-PROTOCOL §6.2 / §7.4 — configure classification (PROPOSAL-POST-0.8.3.24 X-7 step 4, C-17): Base58(01 00 ‖ 31 B), a 44-char value that decode_peer_id decodes in a form the canonical-form table does not admit: 400 unsupported_key_type (classified by decode_peer_id, never by is_peer_id's 46-char path floor).")
+	r.Declare("poldf_c17_floor_hex_accepted", "ENTITY-CORE-PROTOCOL §6.2 / §4.5a — \"00\" + 64 lowercase hex is the one hex form an identity hash takes on EVERY home (item 1a) (PROPOSAL-POST-0.8.3.24 X-1, C-17); it is accepted at configure whatever the peer's active content_hash_format (the gate's SHA-384 run is the non-floor home).")
+	r.Declare("poldf_configure_grant_peers_wrong_length_unsupported_key_type", "ENTITY-CORE-PROTOCOL §3.6 / §1.5 (0.8.3.24; keystone V1a, configure arm): a policy grant whose peers value is Base58(01 00 ‖ 33 B) decodes in a form §1.5 does not admit: 400 unsupported_key_type. Control: the same entry with peers naming a canonical id is written.")
+	r.Declare("poldf_c17_hex66_without_floor_prefix_refused", "ENTITY-CORE-PROTOCOL §6.2 — configure classification (PROPOSAL-POST-0.8.3.24 X-1 / X-7 step 3, C-17): a 66-char lowercase-hex peer_pattern not starting \"00\" can never match a floor identity hash: 400 invalid_request.")
 
 	if !client.GrantsAllow("system/capability/policy/*") {
 		skip := SkipCheck("connection grants do not allow writes under system/capability/policy/* — run with -identity framework-admin")
@@ -53,6 +59,11 @@ func runPolicyDualForm(ctx context.Context, client *PeerClient) []CheckResult {
 			"poldf_configure_default_accepted",
 			"poldf_configure_garbage_rejected",
 			"poldf_configure_wildcard_rejected",
+			"poldf_c17_sha384_width_hex_refused",
+			"poldf_c17_short_digest_base58_unsupported_key_type",
+			"poldf_c17_floor_hex_accepted",
+			"poldf_c17_hex66_without_floor_prefix_refused",
+			"poldf_configure_grant_peers_wrong_length_unsupported_key_type",
 		} {
 			r.Run(n, func() CheckOutcome { return skip })
 		}
@@ -86,6 +97,7 @@ func runPolicyDualForm(ctx context.Context, client *PeerClient) []CheckResult {
 	// the validator's identity hash, so their policy entries never gate
 	// the validator's own requests.
 	mirrorGrants := append([]types.GrantEntry(nil), client.Grants()...)
+	var configureWith func(pattern string, grants []types.GrantEntry) error
 	configure := func(pattern string) error {
 		safeSuffix := pattern
 		if len(safeSuffix) > 6 {
@@ -101,6 +113,9 @@ func runPolicyDualForm(ctx context.Context, client *PeerClient) []CheckResult {
 				Operations: types.CapabilityScope{Include: []string{"get"}},
 			}}
 		}
+		return configureWith(pattern, grants)
+	}
+	configureWith = func(pattern string, grants []types.GrantEntry) error {
 		pe := types.CapabilityPolicyEntryData{
 			PeerPattern: pattern,
 			Grants:      grants,
@@ -214,6 +229,74 @@ func runPolicyDualForm(ctx context.Context, client *PeerClient) []CheckResult {
 			return FailCheck(fmt.Sprintf("wildcard peer_pattern refused but not with 400 invalid_request (P-8 / §6.2): %v", err))
 		}
 		return PassCheck(fmt.Sprintf("wildcard peer_pattern rejected 400 invalid_request (P-8 / §6.2): %v", err))
+	})
+
+	// C-17. expectRefused compares the WHOLE "status <n> <code>" verdict, so an
+	// answer with the right code at the wrong status, or a different code, FAILs.
+	expectRefused := func(label, pattern, wantCode string) CheckOutcome {
+		err := configure(pattern)
+		want := "status 400 " + wantCode
+		if err == nil {
+			return FailCheck(fmt.Sprintf("%s: configure ACCEPTED peer_pattern %q; want 400 %s — an entry no caller can match is a policy the operator believes is in force when it is not", label, pattern, wantCode))
+		}
+		if err.Error() != want {
+			return FailCheck(fmt.Sprintf("%s: peer_pattern %q refused with %q; want %q (§6.2 classification order, X-7)", label, pattern, err.Error(), want))
+		}
+		return PassCheck(fmt.Sprintf("%s: peer_pattern (len %d) refused 400 %s", label, len(pattern), wantCode))
+	}
+
+	r.Run("poldf_c17_sha384_width_hex_refused", func() CheckOutcome {
+		return expectRefused("X-7 step 3", strings.Repeat("ab", 49), "invalid_request")
+	})
+
+	r.Run("poldf_c17_short_digest_base58_unsupported_key_type", func() CheckOutcome {
+		p := rawPeerID([]byte{crypto.KeyTypeEd25519, crypto.HashTypeIdentity}, 31, 0x5a)
+		if crypto.IsCanonicalPeerID(crypto.PeerID(p)) || len(p) >= 46 {
+			return SkipCheck(fmt.Sprintf("precondition: the 31-byte Ed25519 fixture must be non-canonical and shorter than the 46-char path floor (len %d)", len(p)))
+		}
+		return expectRefused("X-7 step 4", p, "unsupported_key_type")
+	})
+
+	r.Run("poldf_c17_floor_hex_accepted", func() CheckOutcome {
+		// A floor identity hash's hex, independent of how this validator computes
+		// its own identity hash: "00" + 64 lowercase hex.
+		p := "00" + strings.Repeat("c1", 32)
+		if err := configure(p); err != nil {
+			return FailCheck(fmt.Sprintf("X-1: configure refused the floor-width hex peer_pattern %q…: %v — \"00\" + 64 hex is the one hex form on every home (§4.5a item 1a); a SHA-384-home peer that refuses it cannot key a policy at all", p[:12], err))
+		}
+		return PassCheck("X-1: \"00\" + 64 lowercase hex accepted at configure")
+	})
+
+	r.Run("poldf_c17_hex66_without_floor_prefix_refused", func() CheckOutcome {
+		return expectRefused("X-1", "01"+strings.Repeat("ab", 32), "invalid_request")
+	})
+
+	r.Run("poldf_configure_grant_peers_wrong_length_unsupported_key_type", func() CheckOutcome {
+		bad := rawPeerID([]byte{crypto.KeyTypeEd25519, crypto.HashTypeIdentity}, 33, 0x5c)
+		if dec, err := crypto.PeerID(bad).Decode(); err != nil || len(dec.Digest) != 33 || len(bad) < 46 {
+			return FailCheck(fmt.Sprintf("fixture: %s must decode with a 33-byte digest and be >= 46 chars", bad))
+		}
+		// Keyed to the synthetic peer's hex, which never gates the validator.
+		pattern := synthHex
+		grant := func(peer string) []types.GrantEntry {
+			return []types.GrantEntry{{
+				Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+				Resources:  types.CapabilityScope{Include: []string{"system/validate/poldf/v1a/"}},
+				Operations: types.CapabilityScope{Include: []string{"get"}},
+				Peers:      &types.CapabilityScope{Include: []string{peer}},
+			}}
+		}
+		if err := configureWith(pattern, grant(string(synthPid))); err != nil {
+			return FailCheck(fmt.Sprintf("control: the same entry with peers naming a canonical id was refused (%v), so the probe cannot attribute a refusal to the peers value", err))
+		}
+		err := configureWith(pattern, grant(bad))
+		if err == nil {
+			return FailCheck("V1a: configure ACCEPTED a grant whose peers value is Base58(01 00 ‖ 33 B); want 400 unsupported_key_type — the entry satisfies nothing while reading as policy in force")
+		}
+		if err.Error() != "status 400 unsupported_key_type" {
+			return FailCheck(fmt.Sprintf("V1a: configure refused the wrong-length peers value with %q; want \"status 400 unsupported_key_type\" (§3.6)", err.Error()))
+		}
+		return PassCheck("V1a: configure refused a wrong-length Ed25519 identity-form peers value, 400 unsupported_key_type (control written)")
 	})
 
 	return r.Results()

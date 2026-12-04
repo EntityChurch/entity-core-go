@@ -55,6 +55,7 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	r.Declare("chain_malformed_resource_pattern", "V7 §1.11 fail-closed (F5)")
 	r.Declare("chain_content_hash_substitution", "V7 §5.2 (F6)")
 	r.Declare("grant_missing_resources_denied", "V7 §3.6/§5.2 grant_readable (0.8.3.24, G-2)")
+	r.Declare("grant_non_map_constraints_denied", "V7 §3.6/§5.2 grant_readable (0.8.3.24, keystone V2a) — a present non-map `constraints` makes the grant unreadable at dispatch")
 	r.Declare("grant_missing_operations_denied", "V7 §3.6/§5.2 grant_readable (0.8.3.24, G-2)")
 	r.Declare("captok_form_dispatch_minted_pl_presented_xpeer", "V7 §3.6 / §5.2 PR-8 / §5.5 (V2a peer-local mint, cross-peer presentation)")
 	r.Declare("captok_form_dispatch_minted_xpeer_presented_pl", "V7 §3.6 / §5.2 PR-8 / §4.5a (V2b cross-peer mint, peer-local presentation — informative)")
@@ -108,6 +109,9 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	})
 	r.Run("grant_missing_operations_denied", func() CheckOutcome {
 		return toOutcome(probeMissingDimensionDenied(client, "operations"))
+	})
+	r.Run("grant_non_map_constraints_denied", func() CheckOutcome {
+		return toOutcome(probeNonMapConstraintsDenied(client))
 	})
 	r.Run("authz_attenuation_foreign_granter_1", func() CheckOutcome {
 		return toOutcome(probeAuthzAttenuationForeignGranter1(client))

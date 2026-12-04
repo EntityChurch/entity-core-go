@@ -119,7 +119,7 @@ func TestHandleReturns503BeforeSetupStore(t *testing.T) {
 		t.Fatalf("Handle: %v", err)
 	}
 	if resp.Status != 503 {
-		t.Fatalf("status: want 503 (authority_not_ready), got %d", resp.Status)
+		t.Fatalf("status: want 503 (service_unavailable), got %d", resp.Status)
 	}
 }
 

@@ -77,7 +77,7 @@ func ReadEnvelopeNoValidate(r io.Reader) (entity.Envelope, error) {
 // for request_id correlation of the coded refusal (§4.11).
 func DecodeFrame(data []byte) (entity.Envelope, error) {
 	if werr := ecf.Wellformed(data); werr != nil {
-		return entity.Envelope{}, fmt.Errorf("decode envelope: %w: %w", ecerrors.ErrEnvelopeDecode, werr)
+		return wellformedPrefixRoot(data), fmt.Errorf("decode envelope: %w: %w", ecerrors.ErrEnvelopeDecode, werr)
 	}
 	if cerr := ecf.RequireCanonical(data); cerr != nil {
 		return BestEffortEnvelope(data), cerr
@@ -91,6 +91,51 @@ func DecodeFrame(data []byte) (entity.Envelope, error) {
 		return entity.Envelope{}, fmt.Errorf("decode envelope: %w: %w", ecerrors.ErrEnvelopeDecode, err)
 	}
 	return env, nil
+}
+
+// wellformedPrefixRoot recovers the root of a frame that is NOT well-formed, when
+// the malformation lies after a complete, well-formed root (§4.11: "correlated
+// by request_id where the id is available"; PROPOSAL-POST-0.8.3.24 C-18). It
+// walks the top-level map one item at a time — UnmarshalFirst checks each item
+// for well-formedness on its own — and stops at the first that is not. A root
+// read whole before that point carries an available request_id; anything else
+// returns the zero envelope, as before. Only a definite-length map with fewer
+// than 24 pairs is walked: an envelope has two keys, and any other head is not
+// an envelope whose root could be found.
+//
+// Until 2026-10-05 a not-well-formed frame was refused 400 invalid_request with
+// no request_id even when its EXECUTE root had been read whole, so the sender
+// waited out its deadline (found by the C-18 wire rows).
+func wellformedPrefixRoot(data []byte) entity.Envelope {
+	if len(data) == 0 || data[0]>>5 != 5 || data[0]&0x1f >= 24 {
+		return entity.Envelope{}
+	}
+	pairs := int(data[0] & 0x1f)
+	rest := data[1:]
+	for i := 0; i < pairs; i++ {
+		var key string
+		r, err := ecf.DecMode.UnmarshalFirst(rest, &key)
+		if err != nil {
+			return entity.Envelope{}
+		}
+		var val cbor.RawMessage
+		r, err = ecf.DecMode.UnmarshalFirst(r, &val)
+		if err != nil {
+			return entity.Envelope{}
+		}
+		if key == "root" {
+			var root struct {
+				Type string          `cbor:"type"`
+				Data cbor.RawMessage `cbor:"data"`
+			}
+			if ecf.Decode(val, &root) != nil {
+				return entity.Envelope{}
+			}
+			return entity.Envelope{Root: entity.Entity{Type: root.Type, Data: root.Data}}
+		}
+		rest = r
+	}
+	return entity.Envelope{}
 }
 
 // BestEffortEnvelope recovers what it can from a frame that is well-formed but

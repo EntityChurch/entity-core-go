@@ -226,7 +226,7 @@ func (h *Handler) authority() (crypto.Keypair, entity.Entity, *handler.Response)
 	id := h.identity
 	h.mu.RUnlock()
 	if !ready {
-		resp, _ := handler.NewErrorResponse(503, "authority_not_ready",
+		resp, _ := handler.NewErrorResponse(503, "service_unavailable",
 			"identity handler authority not yet wired (SetupAuthority pending)")
 		return crypto.Keypair{}, entity.Entity{}, resp
 	}
@@ -241,7 +241,7 @@ func (h *Handler) substrate() (*attestation.Handler, *quorum.Handler, *handler.R
 	q := h.q
 	h.mu.RUnlock()
 	if att == nil || q == nil {
-		resp, _ := handler.NewErrorResponse(503, "substrate_not_ready",
+		resp, _ := handler.NewErrorResponse(503, "service_unavailable",
 			"identity handler substrate dependencies not wired (SetupSubstrate pending)")
 		return nil, nil, resp
 	}

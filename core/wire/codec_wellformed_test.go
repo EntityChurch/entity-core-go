@@ -128,3 +128,50 @@ func TestDecodeFrame_RefusedFrameKeepsItsRequestID(t *testing.T) {
 		}
 	})
 }
+
+// TestDecodeFrame_NotWellFormedAfterACompleteRootKeepsItsRequestID pins C-18
+// (PROPOSAL-POST-0.8.3.24 X-9 / §4.11): a frame that is not well-formed only
+// AFTER a complete EXECUTE root is still 400 invalid_request, and the root's
+// request_id is available, so it is recovered for the coded refusal. A
+// malformation before the root leaves nothing to recover.
+func TestDecodeFrame_NotWellFormedAfterACompleteRootKeepsItsRequestID(t *testing.T) {
+	rootData, err := ecf.Encode(map[string]interface{}{"request_id": "rq-18", "uri": "system/tree"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := entity.NewEntity("system/execute", cbor.RawMessage(rootData))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootBytes, err := ecf.Encode(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootKey := []byte{0x64, 'r', 'o', 'o', 't'}
+	includedKey := []byte{0x68, 'i', 'n', 'c', 'l', 'u', 'd', 'e', 'd'}
+	cat := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
+
+	for _, bad := range []struct {
+		name  string
+		bytes []byte
+	}{{"stray break", []byte{0xff}}, {"ai 31 on major 0", []byte{0x1f}}} {
+		t.Run(bad.name+" after the root", func(t *testing.T) {
+			env, err := DecodeFrame(cat([]byte{0xa2}, rootKey, rootBytes, includedKey, bad.bytes))
+			if !errors.Is(err, ecerrors.ErrEnvelopeDecode) {
+				t.Fatalf("want ErrEnvelopeDecode (400 invalid_request), got %v", err)
+			}
+			if got := recoveredRequestID(t, env); got != "rq-18" {
+				t.Fatalf("request_id = %q, want rq-18", got)
+			}
+		})
+		t.Run(bad.name+" before the root", func(t *testing.T) {
+			env, err := DecodeFrame(cat([]byte{0xa2}, includedKey, bad.bytes, rootKey, rootBytes))
+			if !errors.Is(err, ecerrors.ErrEnvelopeDecode) {
+				t.Fatalf("want ErrEnvelopeDecode, got %v", err)
+			}
+			if env.Root.Type != "" {
+				t.Fatalf("nothing before the malformation is a root; recovered %q", env.Root.Type)
+			}
+		})
+	}
+}

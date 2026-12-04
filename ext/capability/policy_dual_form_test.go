@@ -24,12 +24,22 @@ func TestPOLDF6_ValidatePeerPattern_InvalidRejected(t *testing.T) {
 		{"empty", "", "invalid_request"},
 		{"glob_star", "*", "invalid_request"},
 		{"glob_in_hex", "ab*ef", "invalid_request"},
-		{"short_garbage", "deadbeef", "invalid_request"}, // too short to decode as a peer-id
-		// A 60-char all-Base58 string decodes to a peer-id-shaped value with a
-		// non-canonical key_type: "decodes ⇒ wrong-form peer-id" ⇒ unsupported_key_type,
-		// the same split FirstInvalidPeersValue draws for a peers value.
-		{"decodes_wrong_keytype", strings.Repeat("a", 60), "unsupported_key_type"},
-		{"non_hex_at_hex_length", strings.Repeat("z", 66), "invalid_request"},
+		{"short_lowercase_hex", "deadbeef", "invalid_request"},
+		// X-7 step 3: a non-empty all-lowercase-hex value is decided by the hex
+		// rule, even when it would also decode as Base58. 60 'a' decodes as a
+		// peer-id-shaped value and was unsupported_key_type before X-7.
+		{"lowercase_hex_that_also_decodes_X7", strings.Repeat("a", 60), "invalid_request"},
+		// X-7 step 4: not hex, decodes as a peer-id in a form §1.5 does not
+		// admit — the 44-character Base58(01 00 ‖ 31 B) case (C-17).
+		{"ed25519_31_byte_digest_X7", base58.Encode(append([]byte{0x01, 0x00}, make([]byte, 31)...)), "unsupported_key_type"},
+		// X-1 / C-17: 66 lowercase hex not starting "00" can never match a
+		// floor identity hash. go ACCEPTED it before X-7.
+		{"hex66_without_00_prefix_X1", "01" + strings.Repeat("ab", 32), "invalid_request"},
+		// X-7: the hex-form width is not tested before the alphabet. 66 'z' is
+		// not hex, and it decodes as a peer-id-shaped value, so step 4 decides it
+		// — the code a `peers` scope gives the same bytes (§3.6). It was
+		// invalid_request before X-7.
+		{"non_hex_at_hex_length_X7", strings.Repeat("z", 66), "unsupported_key_type"},
 		// RT-14: path segments are lowercase-hex-normative, so an uppercase
 		// A-F at hex length is NOT a canonical identity hash (isHexChar
 		// lowercase-only, arch F6 / ROUTING-2026-08-17-f §4).
@@ -59,7 +69,7 @@ func TestPOLDF6_ValidatePeerPattern_InvalidRejected(t *testing.T) {
 // POL-DF accepted shapes (the dual-form expansion): hex, Base58, default — each
 // returns an empty code and no error.
 func TestValidatePeerPattern_AcceptedShapes(t *testing.T) {
-	hex66 := strings.Repeat("0a", 33)
+	hex66 := "00" + strings.Repeat("0a", 32) // X-1: "00" + 64 lowercase hex
 	if code, err := validatePeerPattern(hex66); err != nil || code != "" {
 		t.Fatalf("validatePeerPattern(hex66): code=%q err=%v", code, err)
 	}
