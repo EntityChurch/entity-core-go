@@ -70,7 +70,7 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("authz_grantee_1",
 		"V7 v7.71 §A4-AUTHZ (AUTHZ-GRANTEE-1): cap whose grantee does not resolve to a system/peer entity MUST surface 401 unresolvable_grantee (§5.2 / PR-3 single 401 carve-out — NOT 403 authentication_failed)")
 	r.Declare("authz_revoked_1",
-		"V7 v7.71 §A4-AUTHZ (AUTHZ-REVOKED-1) + RULING-CLASS-C: revoked cap presented on use MUST surface one of (403, capability_revoked) | (403, capability_denied) | (401, capability_revoked); first is RECOMMENDED when verifier has is_revoked semantic, third is the ROLE §5.5 T_old/T_new in-flight cascade carve-out")
+		"V7 §A4-AUTHZ (AUTHZ-REVOKED-1) as amended by core post-0.8.3.25 rev 4 L-18 (§3.3/§5.2a): the ROLE §5.5 401 carve-out is deleted — revocation is 403 capability_revoked everywhere, and under S-7 every verifier checks every link's marker, so it always knows the reason: a revoked cap presented on use MUST surface 403 capability_revoked")
 	// V7 v7.72 §9.0 + RULING-CLASS-C-403-CAPABILITY-REVOKED-CORE:
 	// three blessed surfaces for revoked-cap-on-use. (1) (403, capability_revoked)
 	// — core, RECOMMENDED when the verifier knows the cap is revoked
@@ -84,7 +84,7 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 	// a ROLE-installed test env; the (403, verification_failed) catch-all
 	// remains FAIL per v7.71's no-catch-all MUST.
 	r.Declare("authz_revoked_core_1",
-		"V7 v7.72 §9.0 + RULING-CLASS-C: revoked cap on use MUST surface one of (403, capability_revoked), (403, capability_denied), or (401, capability_revoked); first is RECOMMENDED when verifier has the is_revoked semantic, third is the ROLE §5.5 cascade carve-out")
+		"V7 §9.0 (AUTHZ-REVOKED-CORE-1) as amended by core post-0.8.3.25 rev 4 L-18 (§3.3/§5.2a): the ROLE §5.5 401 carve-out is deleted — revocation is 403 capability_revoked everywhere, and under S-7 every verifier checks every link's marker, so it always knows the reason: a revoked cap on use MUST surface 403 capability_revoked")
 	r.Declare("authz_no_catchall_1",
 		"V7 v7.71 §A4-AUTHZ (AUTHZ-NO-CATCHALL-1): granter identity unresolvable during chain verify MUST surface 403 capability_denied (§5.5 `granter is null → DENY`) — explicit regression pin against the verification_failed catch-all")
 	r.Declare("authz_expired_1",
@@ -359,38 +359,15 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 	})
 
 	r.Run("authz_revoked_1", func() CheckOutcome {
-		// V7 v7.72 §9.0 carve-out: this check expects the EXTENSION-ROLE
-		// §5.5 in-flight cascade vocabulary (401 capability_revoked).
-		// A core peer's revoked-cap-on-use returns the §5.2 step-4
-		// default (403 capability_denied) — confirmed by F19 §5.3 of
-		// the v7.72 proposal. The core surface is asserted by
-		// authz_revoked_core_1 below.
-		if client.Profile() == ProfileCore {
-			return SkipCheck("V7 v7.72 §9.0 carve-out: expects ROLE §5.5 401 capability_revoked (extension vocabulary). Core peer's revocation denial is 403 capability_denied (v7.71 §5.2 step-4 default); see authz_revoked_core_1.")
-		}
-		// EXTENSION-ROLE §5.5 in-flight cascade: a revoked cap presented on
-		// use MUST surface 401 capability_revoked. Mint an attenuated child
-		// cap, revoke it via the cap-handler, then use it on a fresh EXECUTE.
-		// (Different from the capability.go `revoked_cap_denied_on_use`
-		// vector — that one tests the marker-write mechanism; this one
-		// tests the surfaced status+code per v7.71.)
+		// Core rev 4 L-18 deleted the ROLE §5.5 in-flight-cascade 401: the
+		// ROLE cascade writes markers (S-7) and a revoked capability on use is
+		// 403 capability_revoked under every profile, so this row and
+		// authz_revoked_core_1 now assert the same single pair.
 		status, code, setup := stageRevokedCapProbe(ctx, client, capURI, treeURI)
 		if setup != nil {
 			return *setup
 		}
-		if status == 403 && code == "capability_revoked" {
-			return PassCheck("revoked cap on use refused with 403 capability_revoked (RULING-CLASS-C RECOMMENDED core surface — verifier preserves is_revoked semantic)")
-		}
-		if status == 403 && code == "capability_denied" {
-			return PassCheck("revoked cap on use refused with 403 capability_denied (RULING-CLASS-C legitimate core fallback when no specific reason tracked)")
-		}
-		if status == 401 && code == "capability_revoked" {
-			return PassCheck("revoked cap on use refused with 401 capability_revoked (ROLE §5.5 in-flight cascade carve-out surface)")
-		}
-		if status == 403 && (code == "verification_failed" || code == "authentication_failed") {
-			return FailCheck(fmt.Sprintf("AUTHZ-REVOKED-1 FAIL: returned 403 %q; v7.71 §3.3 prohibits catch-all defaults on the authz path", code))
-		}
-		return FailCheck(fmt.Sprintf("AUTHZ-REVOKED-1 FAIL: returned status=%d code=%q; RULING-CLASS-C blesses (403, capability_revoked) | (403, capability_denied) | (401, capability_revoked)", status, code))
+		return revokedOnUseOutcome("AUTHZ-REVOKED-1", status, code)
 	})
 
 	// V7 v7.72 §9.0 + RULING-CLASS-C-403-CAPABILITY-REVOKED-CORE:
@@ -408,19 +385,7 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 		if setup != nil {
 			return *setup
 		}
-		if status == 403 && code == "capability_revoked" {
-			return PassCheck("revoked cap on use refused with 403 capability_revoked (RULING-CLASS-C: recommended core surface — verifier preserves the is_revoked semantic per v7.71 §3.3 line 900)")
-		}
-		if status == 403 && code == "capability_denied" {
-			return PassCheck("revoked cap on use refused with 403 capability_denied (V7 §5.2 step-4 default; legitimate core fallback per RULING-CLASS-C)")
-		}
-		if status == 401 && code == "capability_revoked" {
-			return PassCheck("revoked cap on use refused with 401 capability_revoked (ROLE §5.5 cascade surface; conformant in ROLE-installed env per RULING-CLASS-C)")
-		}
-		if status == 403 && (code == "verification_failed" || code == "authentication_failed") {
-			return FailCheck(fmt.Sprintf("AUTHZ-REVOKED-CORE-1 FAIL: returned 403 %q; v7.71 §3.3 prohibits catch-all defaults on the authz path", code))
-		}
-		return FailCheck(fmt.Sprintf("AUTHZ-REVOKED-CORE-1 FAIL: returned status=%d code=%q; RULING-CLASS-C blesses (403, capability_revoked) | (403, capability_denied) | (401, capability_revoked)", status, code))
+		return revokedOnUseOutcome("AUTHZ-REVOKED-CORE-1", status, code)
 	})
 
 	r.Run("authz_no_catchall_1", func() CheckOutcome {
@@ -1053,8 +1018,28 @@ func stageRevokedCapProbe(ctx context.Context, client *PeerClient, capURI, treeU
 		out := SkipCheck("no authenticated grants to attenuate from")
 		return 0, "", &out
 	}
+	// The probe's use step is a tree:get, so the minted cap must cover it:
+	// the pinned verify_request order (core post-0.8.3.25 S-5) puts scope
+	// before revocation, and a revoked cap that also misses scope is answered
+	// capability_denied. Request the first connection grant that reaches
+	// system/tree.
 	grants := client.Grants()
-	params, err := types.CapabilityRequestData{Grants: grants[:1]}.ToEntity()
+	pick := grants[:1]
+	covers := func(list []string, want string) bool {
+		for _, v := range list {
+			if v == "*" || v == want {
+				return true
+			}
+		}
+		return false
+	}
+	for i, g := range grants {
+		if covers(g.Handlers.Include, "system/tree") && covers(g.Operations.Include, "get") {
+			pick = grants[i : i+1]
+			break
+		}
+	}
+	params, err := types.CapabilityRequestData{Grants: pick}.ToEntity()
 	if err != nil {
 		out := FailCheck("build cap-request params: " + err.Error())
 		return 0, "", &out
@@ -1084,6 +1069,60 @@ func stageRevokedCapProbe(ctx context.Context, client *PeerClient, capURI, treeU
 		return 0, "", &out
 	}
 	issued := grant.Token
+	issuedEnt, ok := respEnv.Included[issued]
+	if !ok {
+		out := SkipCheck("issued token entity not present in original response.included")
+		return 0, "", &out
+	}
+	var issuedSig entity.Entity
+	for _, e := range respEnv.Included {
+		if e.Type != types.TypeSignature {
+			continue
+		}
+		var sd types.SignatureData
+		if ecf.Decode(e.Data, &sd) == nil && sd.Target == issued {
+			issuedSig = e
+			break
+		}
+	}
+	if issuedSig.Type == "" {
+		out := SkipCheck("issued token signature not present in original response.included")
+		return 0, "", &out
+	}
+	use := func() (uint, string, *CheckOutcome) {
+		probeParams, _, err := buildSimpleGetParams()
+		if err != nil {
+			out := FailCheck("build probe params: " + err.Error())
+			return 0, "", &out
+		}
+		env, err := buildDelegatedExecute(client, issuedEnt, issuedSig, treeURI, "get",
+			probeParams, &types.ResourceTarget{Targets: []string{"system/type/system/peer"}})
+		if err != nil {
+			out := FailCheck("build delegated execute: " + err.Error())
+			return 0, "", &out
+		}
+		probeResp, _, err := client.SendRawEnvelope(env)
+		if err != nil {
+			out := FailCheck("send: " + err.Error())
+			return 0, "", &out
+		}
+		status, code, _, err := extractStatusAndCode(probeResp)
+		if err != nil {
+			out := FailCheck("extract response: " + err.Error())
+			return 0, "", &out
+		}
+		return status, code, nil
+	}
+	// Positive control: the minted cap authorizes the probe's use before it
+	// is revoked. Without it, a revoked cap that also misses scope is
+	// answered capability_denied — scope precedes revocation in the pinned
+	// verify_request order — and the row would measure scope, not revocation.
+	if st, code, out := use(); out != nil {
+		return 0, "", out
+	} else if st < 200 || st >= 300 {
+		o := FailCheck(fmt.Sprintf("positive control: the minted cap's use answered %d/%q before any revocation, so the row cannot measure revocation", st, code))
+		return 0, "", &o
+	}
 	revokeParams, err := types.CapabilityRevokeRequestData{
 		Token:  issued,
 		Reason: "AUTHZ-REVOKED probe v7.72 §9.0 / v7.71 §A4-AUTHZ",
@@ -1110,48 +1149,7 @@ func stageRevokedCapProbe(ctx context.Context, client *PeerClient, capURI, treeU
 		out := FailCheck(fmt.Sprintf("revoke setup returned status=%d", revRespData.Status))
 		return 0, "", &out
 	}
-	issuedEnt, ok := respEnv.Included[issued]
-	if !ok {
-		out := SkipCheck("issued token entity not present in original response.included")
-		return 0, "", &out
-	}
-	var issuedSig entity.Entity
-	for _, e := range respEnv.Included {
-		if e.Type != types.TypeSignature {
-			continue
-		}
-		var sd types.SignatureData
-		if ecf.Decode(e.Data, &sd) == nil && sd.Target == issued {
-			issuedSig = e
-			break
-		}
-	}
-	if issuedSig.Type == "" {
-		out := SkipCheck("issued token signature not present in original response.included")
-		return 0, "", &out
-	}
-	probeParams, _, err := buildSimpleGetParams()
-	if err != nil {
-		out := FailCheck("build probe params: " + err.Error())
-		return 0, "", &out
-	}
-	env, err := buildDelegatedExecute(client, issuedEnt, issuedSig, treeURI, "get",
-		probeParams, &types.ResourceTarget{Targets: []string{"system/type/system/peer"}})
-	if err != nil {
-		out := FailCheck("build delegated execute: " + err.Error())
-		return 0, "", &out
-	}
-	probeResp, _, err := client.SendRawEnvelope(env)
-	if err != nil {
-		out := FailCheck("send: " + err.Error())
-		return 0, "", &out
-	}
-	status, code, _, err := extractStatusAndCode(probeResp)
-	if err != nil {
-		out := FailCheck("extract response: " + err.Error())
-		return 0, "", &out
-	}
-	return status, code, nil
+	return use()
 }
 
 // probeF40Row runs one F40 id-scope row: an attenuated child cap granting an
@@ -1231,4 +1229,25 @@ func probePeersRow(client *PeerClient, foreignURI string, peers *types.Capabilit
 		return false, 0, "", fmt.Errorf("extract response: %w", err)
 	}
 	return status >= 200 && status < 300, status, code, nil
+}
+
+// revokedOnUseOutcome scores a revoked-capability-on-use refusal under core
+// rev 4 L-18: 403 capability_revoked is the one conformant pair. RULING-CLASS-C's
+// two other blessings are retired — (401, capability_revoked) was the ROLE §5.5
+// cascade carve-out rev 4 deleted, and (403, capability_denied) was the
+// fallback for a verifier that did not track the reason, which S-7's
+// every-link marker check removes.
+func revokedOnUseOutcome(row string, status uint, code string) CheckOutcome {
+	if status == 403 && code == "capability_revoked" {
+		return PassCheck("revoked cap on use refused with 403 capability_revoked (core rev 4 L-18)")
+	}
+	switch {
+	case status == 401 && code == "capability_revoked":
+		return FailCheck(row + " FAIL: returned 401 capability_revoked — the ROLE §5.5 cascade carve-out core rev 4 L-18 deleted; revocation is 403 capability_revoked everywhere")
+	case status == 403 && code == "capability_denied":
+		return FailCheck(row + " FAIL: returned 403 capability_denied — under core rev 3/4 S-7 the verifier checks every link's marker and knows the capability is revoked; rev 4 L-18 pins 403 capability_revoked")
+	case status >= 200 && status < 300:
+		return FailCheck(fmt.Sprintf("%s FAIL: a revoked capability was ADMITTED (status %d)", row, status))
+	}
+	return FailCheck(fmt.Sprintf("%s FAIL: returned status=%d code=%q; core rev 4 L-18 pins 403 capability_revoked", row, status, code))
 }

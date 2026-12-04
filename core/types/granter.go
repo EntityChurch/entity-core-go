@@ -19,6 +19,10 @@ const TypeMultiGranter = "system/capability/multi-granter"
 type MultiGranter struct {
 	Signers   []hash.Hash `cbor:"signers"`
 	Threshold uint64      `cbor:"threshold"`
+	// Audience is the one peer at which the root is valid (core rev 4 §3.6,
+	// §5.5 M6): required, and it MUST be a member of Signers. A group that
+	// wants authority at several peers issues one root for each.
+	Audience string `cbor:"audience"`
 }
 
 // Validate enforces M3 structural constraints: N >= 2, K in [2, N], no
@@ -34,6 +38,9 @@ func (mg MultiGranter) Validate() error {
 	}
 	if mg.Threshold > uint64(n) {
 		return fmt.Errorf("multi-granter: threshold %d > signers count %d", mg.Threshold, n)
+	}
+	if mg.Audience == "" {
+		return fmt.Errorf("multi-granter: audience is required (core rev 4 §3.6: the one peer at which the root is valid)")
 	}
 	seen := make(map[hash.Hash]struct{}, n)
 	for i, s := range mg.Signers {

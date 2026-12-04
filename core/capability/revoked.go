@@ -3,7 +3,6 @@ package capability
 import (
 	"encoding/hex"
 
-	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -28,6 +27,9 @@ type RevocationContext struct {
 	ContentStore  store.ContentStore
 	LocationIndex store.LocationIndex
 	Included      map[hash.Hash]entity.Entity
+	// KeyCache is S-9's bounded cache of revocations for keys this peer does
+	// not know (core rev 4); nil holds nothing.
+	KeyCache *PeerRevocationCache
 }
 
 // IsRevoked implements §5.1 `is_revoked(capability, ctx)` as amended by core
@@ -67,6 +69,11 @@ func IsRevoked(capEntity entity.Entity, rctx RevocationContext) bool {
 		if anyKeyRevoked(capData, rctx) {
 			return true
 		}
+		// Rev 4: a multi-granter root is revoked when fewer than `threshold`
+		// live, unwithdrawn signatures remain.
+		if mg, multi := capData.Granter.Multi(); multi && !multiRootLive(current, mg, capData.CreatedAt, rctx) {
+			return true
+		}
 		if capData.Parent == nil {
 			return false
 		}
@@ -103,29 +110,17 @@ func resolveCapAncestor(h hash.Hash, rctx RevocationContext) (entity.Entity, boo
 	return entity.Entity{}, false
 }
 
-// GranterMayRevoke is §6.2 *Authorization on `revoke`* case (b), core rev 3
-// S-7: a caller that holds no capability covering system/capability:revoke may
-// still revoke `token` when it is a granter of a link on the token's chain at
-// or above the token — the token's own granter or any granter upstream of it —
-// shown by the chain in `included`, which MUST verify to this peer. It is
-// self-certifying: a granter can only shrink authority it conferred.
-//
-// Fail-closed: the token not in `included`, a chain that does not verify here
-// (signatures, linkage, attenuation, validity, root = this peer), or an author
-// that granted no link on it → false, and the caller falls back to case (a).
-//
-// Multi-granter links do not qualify. Whether one signer of a K-of-N grant may
-// revoke it alone is held at arch (ROUTING-2026-10-06-e §3.3); until it is
-// ruled, such a link is revoked only under case (a).
-func GranterMayRevoke(token, author hash.Hash, included map[hash.Hash]entity.Entity, localPeerID crypto.PeerID) bool {
-	if token.IsZero() || author.IsZero() || included == nil {
-		return false
-	}
-	target, ok := included[token]
-	if !ok {
-		return false
-	}
-	if err := VerifyChain(target, included, localPeerID); err != nil {
+// AuthorGrantedAtOrAbove is §6.2 case (b)'s granter test (core rev 5 S-7):
+// author is the single granter of the target or of any link upstream of it,
+// walking the chain as carried in `included`. The chain's validity to this
+// peer is the caller's (VerifyChainForRevoke); this answers only "did the
+// author confer a link at or above the target?". A multi-granter root's
+// constituents are NOT granters of anything: alone, one of N conferred
+// nothing, and a veto below a K-of-N root is what the threshold denies. A
+// constituent's revoke OF THE ROOT is a withdrawal (IsConstituentWithdrawal),
+// never a marker.
+func AuthorGrantedAtOrAbove(target entity.Entity, author hash.Hash, included map[hash.Hash]entity.Entity) bool {
+	if author.IsZero() || included == nil {
 		return false
 	}
 	chain, err := CollectAuthorityChain(target, IncludedResolver(included))
@@ -142,4 +137,28 @@ func GranterMayRevoke(token, author hash.Hash, included map[hash.Hash]entity.Ent
 		}
 	}
 	return false
+}
+
+// IsConstituentWithdrawal reports whether a case-(b) revoke of target by
+// author is a multi-granter constituent withdrawing its own signature (core
+// rev 5 S-7): target is a multi-granter root, author is one of its signers,
+// and author is not the root's `audience` — the audience's own revoke of the
+// root is case (a), which writes a marker. The audience is resolved from the
+// author's system/peer in `included`; an author whose key cannot be resolved
+// is not the audience.
+func IsConstituentWithdrawal(target entity.Entity, author hash.Hash, included map[hash.Hash]entity.Entity) bool {
+	data, err := types.CapabilityTokenDataFromEntity(target)
+	if err != nil || data.Parent != nil {
+		return false
+	}
+	mg, multi := data.Granter.Multi()
+	if !multi || !mg.HasSigner(author) {
+		return false
+	}
+	if idEnt, ok := included[author]; ok && idEnt.ContentHash == author {
+		if pid, err := peerIDFromPeerEntity(idEnt); err == nil && string(pid) == mg.Audience {
+			return false
+		}
+	}
+	return true
 }

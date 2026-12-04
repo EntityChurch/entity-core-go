@@ -475,6 +475,14 @@ func attemptHandshakeWithKeyType(ctx context.Context, addr string, keyTypeByte b
 	if err != nil {
 		return 0, "", "", fmt.Errorf("generate keypair: %w", err)
 	}
+	if SessionMode {
+		// On a session the initiator's peer_id first reaches the responder in
+		// authenticate (S-2): that is the one handshake surface.
+		st, code, err := sessionAuthStatus(addr, kp, func(ad *types.SessionAuthenticateData) {
+			ad.PeerID = keyTypePeerID(kp, keyTypeByte)
+		})
+		return st, code, "authenticate", err
+	}
 	c, err := NewPeerClientWithKeypair(addr, kp)
 	if err != nil {
 		return 0, "", "", fmt.Errorf("new client: %w", err)
@@ -488,15 +496,7 @@ func attemptHandshakeWithKeyType(ctx context.Context, addr string, keyTypeByte b
 	//   Base58(varint(key_type) || varint(hash_type=0x01) || sha256(pub))
 	// For key_type 0xFD: varint = [0xFD, 0x01] (two-byte LEB128); for
 	// 0x01..0x7F: single-byte varint identical to raw byte.
-	sum := sha256.Sum256(kp.PublicKey)
-	var prefix []byte
-	if keyTypeByte < 0x80 {
-		prefix = []byte{keyTypeByte, crypto.HashTypeSHA256}
-	} else {
-		prefix = []byte{keyTypeByte | 0x80, 0x01, crypto.HashTypeSHA256}
-	}
-	badPeerIDBytes := append(prefix, sum[:]...)
-	badPeerID := base58.Encode(badPeerIDBytes)
+	badPeerID := keyTypePeerID(kp, keyTypeByte)
 
 	identity, err := kp.IdentityEntity()
 	if err != nil {
@@ -687,4 +687,18 @@ func extractStatusAndCode(respEnv entity.Envelope) (uint, string, types.ExecuteR
 		}
 	}
 	return resp.Status, code, resp, nil
+}
+
+// keyTypePeerID builds kp's peer_id with key_type keyTypeByte at the §1.5
+// varint layout, Base58(varint(key_type) ‖ varint(hash_type = 0x01) ‖
+// SHA-256(pub)): a lie about the prefix, for the unknown-key_type probes.
+func keyTypePeerID(kp crypto.Keypair, keyTypeByte byte) string {
+	sum := sha256.Sum256(kp.PublicKey)
+	var prefix []byte
+	if keyTypeByte < 0x80 {
+		prefix = []byte{keyTypeByte, crypto.HashTypeSHA256}
+	} else {
+		prefix = []byte{keyTypeByte | 0x80, 0x01, crypto.HashTypeSHA256}
+	}
+	return base58.Encode(append(prefix, sum[:]...))
 }

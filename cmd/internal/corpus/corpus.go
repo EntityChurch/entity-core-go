@@ -45,13 +45,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"go.entitychurch.org/entity-core-go/cmd/internal/diagcodec"
 )
 
-// Root is the spec repo the corpora live in. They are arch's artifacts; this
-// repo builds and checks them but never commits them.
-const Root = "../entity-core-protocol/specs/test-vectors"
+// SpecRepo is the sibling checkout the corpora live in, and Root the
+// directory within it. They are arch's artifacts; this repo builds and checks
+// them but never commits them.
+const (
+	SpecRepo = "../entity-core-protocol"
+	Root     = SpecRepo + "/specs/test-vectors"
+)
 
 // Copy is one committed location of a corpus.
 type Copy struct {
@@ -122,7 +127,13 @@ func All() []Corpus {
 			// these bytes, so the gate goes in green rather than red.
 			ExpectedSHA: "9695b1f1d939cfdfdd4297f8ad32122d424b1ec180cfae74c92d509d88f7c6dc",
 			Copies: []Copy{
-				{"ecf-conformance", Root + "/ecf-conformance/conformance-vectors-v1.diag", Root + "/ecf-conformance/conformance-vectors-v1.cbor"},
+				// Renamed upstream from conformance-vectors-v1.{cbor,diag}; the
+				// .cbor is byte-identical across the rename (the corpus
+				// CHANGELOG measures both sides). This path still named -v1
+				// until 2026-10-07, and because a missing file read as an
+				// absent checkout, the corpus was SKIPPED on every run while
+				// pass 0 printed "exit 0".
+				{"ecf-conformance", Root + "/ecf-conformance/conformance-vectors.diag", Root + "/ecf-conformance/conformance-vectors.cbor"},
 			},
 		},
 	}
@@ -131,7 +142,24 @@ func All() []Corpus {
 // ErrAbsent means the spec repo is not checked out. Reported as a loud skip by
 // callers rather than swallowed: an absent input is not a passing check, and it
 // is also not a corpus defect.
+//
+// It means the REPO is absent, never that a file is. A corpus file missing
+// from a checkout that is present is a renamed or moved artifact, and Check
+// returns it as an error — a skip there is a gate switched off by a rename.
 var ErrAbsent = errors.New("spec repo not present")
+
+// absent classifies a corpus path that could not be read: ErrAbsent when the
+// checkout holding it is missing, otherwise a failure naming the file.
+func absent(path string, statErr error) error {
+	root := filepath.Dir(path)
+	if strings.HasPrefix(path, SpecRepo+"/") {
+		root = SpecRepo
+	}
+	if _, err := os.Stat(root); err != nil {
+		return fmt.Errorf("%w: %s", ErrAbsent, filepath.Dir(path))
+	}
+	return fmt.Errorf("corpus file missing from a present checkout (%s) — renamed or moved upstream, not an absent repo: %w", root, statErr)
+}
 
 // Result is one corpus's outcome under the contract.
 type Result struct {
@@ -154,8 +182,10 @@ func (c Corpus) Check() (Result, error) {
 		Sizes:   map[string]int{},
 	}
 	for _, cp := range c.Copies {
-		if _, err := os.Stat(cp.Diag); err != nil {
-			return res, fmt.Errorf("%w: %s", ErrAbsent, filepath.Dir(cp.Diag))
+		for _, f := range []string{cp.Diag, cp.Cbor} {
+			if _, err := os.Stat(f); err != nil {
+				return res, absent(f, err)
+			}
 		}
 	}
 

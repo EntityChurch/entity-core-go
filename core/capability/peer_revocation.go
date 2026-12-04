@@ -23,12 +23,18 @@ import (
 //     read refuses everything (fail-closed).
 //
 // A nil index cannot answer and reports revoked.
-func KeyRevoked(cs store.ContentStore, li store.LocationIndex, peer hash.Hash, at *uint64) bool {
+func KeyRevoked(cs store.ContentStore, li store.LocationIndex, cache *PeerRevocationCache, peer hash.Hash, at *uint64) bool {
 	if li == nil {
 		return true
 	}
 	if peer.IsZero() {
 		return false
+	}
+	// Core rev 4 S-9: a verified revocation of a key this peer does not know
+	// is held in a bounded cache, consulted wherever the subtree is. A
+	// revocation is total: no `at` saves a statement from it.
+	if cache.Has(peer) {
+		return true
 	}
 	if _, ok := li.Get(types.PeerRevocationPath(peer)); ok {
 		return true
@@ -60,19 +66,15 @@ func KeyRevoked(cs store.ContentStore, li store.LocationIndex, peer hash.Hash, a
 // granter cannot otherwise name.
 func anyKeyRevoked(link types.CapabilityTokenData, rctx RevocationContext) bool {
 	at := link.CreatedAt
-	if KeyRevoked(rctx.ContentStore, rctx.LocationIndex, link.Grantee, &at) {
+	if KeyRevoked(rctx.ContentStore, rctx.LocationIndex, rctx.KeyCache, link.Grantee, &at) {
 		return true
 	}
 	if g, single := link.Granter.SingleHash(); single {
-		return KeyRevoked(rctx.ContentStore, rctx.LocationIndex, g, &at)
+		return KeyRevoked(rctx.ContentStore, rctx.LocationIndex, rctx.KeyCache, g, &at)
 	}
-	if mg, ok := link.Granter.Multi(); ok {
-		for _, s := range mg.Signers {
-			if KeyRevoked(rctx.ContentStore, rctx.LocationIndex, s, &at) {
-				return true
-			}
-		}
-	}
+	// A multi-granter root's constituents are not "any key": a revoked
+	// constituent removes one signature from the count (multiRootLive, core
+	// rev 4), and kills the root only when the count falls below threshold.
 	return false
 }
 
@@ -141,4 +143,49 @@ func PeerRevocationBindable(cs store.ContentStore, li store.LocationIndex, path,
 		return false
 	}
 	return SignatureVerifiesAtSlot(cs, sigHash, string(pid), ent.ContentHash)
+}
+
+// KeyEndingBind reports whether binding h at path is one that ends every
+// session with a key (core rev 4 S-9) — a self-revocation at
+// system/peer/revocations/{hex(peer)}, or a deny entry with no `before` at
+// system/peer/deny/{hex(peer)} — and names the key.
+func KeyEndingBind(cs store.ContentStore, path, localPeerID string, h hash.Hash) (hash.Hash, bool) {
+	rel := path
+	if strings.HasPrefix(rel, "/") {
+		prefix := "/" + localPeerID + "/"
+		if !strings.HasPrefix(rel, prefix) {
+			return hash.Hash{}, false
+		}
+		rel = rel[len(prefix):]
+	}
+	var keyHex string
+	deny := false
+	switch {
+	case strings.HasPrefix(rel, types.PeerRevocationsRoot+"/"):
+		keyHex = strings.TrimPrefix(rel, types.PeerRevocationsRoot+"/")
+	case strings.HasPrefix(rel, types.PeerDenyRoot+"/"):
+		keyHex, deny = strings.TrimPrefix(rel, types.PeerDenyRoot+"/"), true
+	default:
+		return hash.Hash{}, false
+	}
+	raw, err := hex.DecodeString(keyHex)
+	if err != nil {
+		return hash.Hash{}, false
+	}
+	peer, err := hash.FromBytes(raw)
+	if err != nil {
+		return hash.Hash{}, false
+	}
+	if deny {
+		if cs == nil {
+			return peer, true
+		}
+		if ent, ok := cs.Get(h); ok {
+			var d types.PeerDenyData
+			if ecf.Decode(ent.Data, &d) == nil && d.Before != nil {
+				return hash.Hash{}, false
+			}
+		}
+	}
+	return peer, true
 }

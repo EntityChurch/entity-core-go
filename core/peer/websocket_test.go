@@ -13,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fxamacker/cbor/v2"
+
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -21,18 +24,18 @@ import (
 
 // startWSPeerForTest builds a peer that listens on a ws:// endpoint and
 // returns the peer + its ws URL + a teardown.
-func startWSPeerForTest(t *testing.T, name string) (*Peer, crypto.Keypair, string, func()) {
+func startWSPeerForTest(t *testing.T, name string, extra ...Option) (*Peer, crypto.Keypair, string, func()) {
 	t.Helper()
 
 	kp, err := crypto.Generate()
 	if err != nil {
 		t.Fatalf("[%s] keypair: %v", name, err)
 	}
-	p, err := New(
+	p, err := New(append([]Option{
 		WithIdentity(kp),
 		WithConnectionGrants(OpenAccessGrants()),
 		WithHandler("system/tree", tree.NewHandler()),
-	)
+	}, extra...)...)
 	if err != nil {
 		t.Fatalf("[%s] peer.New: %v", name, err)
 	}
@@ -150,4 +153,47 @@ func TestWebSocket_TransportProfileRoundTrip(t *testing.T) {
 	if tgt.endpoint != bURL {
 		t.Fatalf("resolved endpoint = %q, want %q", tgt.endpoint, bURL)
 	}
+}
+
+// TestWebSocket_Session: the session runs over the WebSocket binding — each
+// flight element and each transport message one binary message — and a put
+// with a payload larger than one transport message (it spans several, each
+// under the 65,537-byte read limit) lands at the far peer.
+func TestWebSocket_Session(t *testing.T) {
+	a, _, _, aDown := startWSPeerForTest(t, "A", WithSession(true))
+	defer aDown()
+	b, bKP, bURL, bDown := startWSPeerForTest(t, "B", WithSession(true))
+	defer bDown()
+	if err := a.RegisterRemoteWS(bKP.PeerID(), bURL); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	big := make([]byte, 200_000)
+	for i := range big {
+		big[i] = byte(i)
+	}
+	raw, _ := ecf.Encode(map[string][]byte{"blob": big})
+	payload, err := entity.NewEntity("test/ws-session-payload", cbor.RawMessage(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Store().Put(payload); err != nil {
+		t.Fatal(err)
+	}
+	putReq, putRes, err := tree.CreatePutRequest("local/ws-session/big", &payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.RemoteExecute(ctx, "entity://"+string(bKP.PeerID())+"/system/tree", "put", putReq, putRes); err != nil {
+		t.Fatalf("put over a WebSocket session: %v", err)
+	}
+	path := "/" + string(bKP.PeerID()) + "/local/ws-session/big"
+	for i := 0; i < 40; i++ {
+		if h, ok := b.LocationIndex().Get(path); ok && h == payload.ContentHash {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("the payload did not land over the WebSocket session")
 }

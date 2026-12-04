@@ -9,6 +9,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -110,5 +111,32 @@ func TestRevokeNeverOverwritesAMarker(t *testing.T) {
 	cs.Put(other)
 	if _, err := b.TreeSet(capability.RevocationPathFor(tok), other.ContentHash, capability.RevokeTreeOperation); !errors.Is(err, handler.ErrRevocationMarkerImmutable) {
 		t.Fatalf("revoke-operation overwrite: err = %v, want ErrRevocationMarkerImmutable", err)
+	}
+}
+
+// TestMarkerExpiresAtIsTheChainsEarliest (core rev 5 S-7): a marker's
+// expires_at is the earliest expires_at on the revoked capability's chain,
+// because the chain dies when its first link does — not the target's own.
+func TestMarkerExpiresAtIsTheChainsEarliest(t *testing.T) {
+	_, cs, li, pid := setup(t)
+	early, late := uint64(1_000_000), uint64(9_000_000)
+	g := hash.Hash{Digest: [64]byte{0x07}}
+	parent, err := types.CapabilityTokenData{Granter: types.SingleSigGranter(g), Grantee: g, CreatedAt: 1, ExpiresAt: &early}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ph := parent.ContentHash
+	child, err := types.CapabilityTokenData{Granter: types.SingleSigGranter(g), Grantee: g, Parent: &ph, CreatedAt: 2, ExpiresAt: &late}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hctx := &handler.HandlerContext{LocalPeerID: pid, Store: cs, LocationIndex: li, AuthorHash: g,
+		Included: map[hash.Hash]entity.Entity{parent.ContentHash: parent, child.ContentHash: child}}
+	m, err := hctx.RevokeCapability(child.ContentHash, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ExpiresAt == nil || *m.ExpiresAt != early {
+		t.Fatalf("marker expires_at = %v, want the parent's %d (the chain's earliest)", m.ExpiresAt, early)
 	}
 }

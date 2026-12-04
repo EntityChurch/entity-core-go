@@ -156,6 +156,8 @@ func runSecurity(ctx context.Context, client *PeerClient) []CheckResult {
 	// overshooting scope; the chain/attenuation surface is where the
 	// cross-impl §5.5/§5.6/§5.7 divergences live. See security_chain.go.
 	results = append(results, runSecurityChain(client)...)
+	// Core rev 4 S-9 (K-27): a key's revocation carried by another peer.
+	results = append(results, runSecurityPeerRevocation(ctx, client)...)
 
 	return results
 }
@@ -491,6 +493,9 @@ func rebuildExecuteEntity(execEntity entity.Entity, modify func(d *types.Execute
 
 // signEntity creates a signature entity for the given target using the given keypair and identity.
 func signEntity(target hash.Hash, kp crypto.Keypair, identity entity.Entity) (entity.Entity, error) {
+	if SessionMode {
+		rememberAuthorKey(identity.ContentHash, kp)
+	}
 	sig := kp.Sign(target.Bytes())
 	sigData := types.SignatureData{
 		Target:    target,

@@ -701,6 +701,9 @@ func (cp *networkCounterpart) start() error {
 		peer.WithIdentity(cp.kp),
 		peer.WithListenAddr(cp.addr),
 		peer.WithConnectionGrants(peer.OpenAccessGrants()),
+		// A counterpart speaks whatever the target speaks (core post-0.8.3.25
+		// S-1): a plaintext counterpart cannot reach a session peer.
+		peer.WithSession(SessionMode),
 		// Count the TARGET's inbound §5.4 keepalive pings. The counterpart —
 		// not the validator's client — is the peer the target MAINTAINS, so
 		// this is the only place the target's real keepalive cadence is

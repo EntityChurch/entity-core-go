@@ -50,11 +50,11 @@ func TestKeyRevoked_K27(t *testing.T) {
 		{"unreadable deny entry", garbled, u(5000), true},
 		{"no revocation, no deny", clean, u(5000), false},
 	} {
-		if got := KeyRevoked(cs, li, tc.peer, tc.at); got != tc.want {
+		if got := KeyRevoked(cs, li, nil, tc.peer, tc.at); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
 	}
-	if !KeyRevoked(cs, nil, clean, nil) {
+	if !KeyRevoked(cs, nil, nil, clean, nil) {
 		t.Error("no tree: KeyRevoked must fail closed")
 	}
 }
@@ -80,5 +80,31 @@ func TestIsRevokedReadsKeys_K27(t *testing.T) {
 	_ = idx.Set(types.PeerRevocationPath(bData.Grantee), hash.Hash{Digest: [64]byte{0xAA}})
 	if !IsRevoked(c, rctx) {
 		t.Fatal("a chain with a link held by a self-revoked key must be revoked")
+	}
+}
+
+// TestKeyEndingBind_S9Rev4: binding a self-revocation, or a deny entry with
+// no `before`, ends the key's sessions; a deny with `before` does not (it
+// bounds old statements, not the key).
+func TestKeyEndingBind_S9Rev4(t *testing.T) {
+	cs := store.NewMemoryContentStore()
+	peer := hash.Hash{Algorithm: hash.AlgorithmSHA256}
+	peer.Digest[0] = 7
+	before := uint64(5)
+	full, _ := types.PeerDenyData{Peer: peer}.ToEntity()
+	partial, _ := types.PeerDenyData{Peer: peer, Before: &before}.ToEntity()
+	_, _ = cs.Put(full)
+	_, _ = cs.Put(partial)
+	if p, ok := KeyEndingBind(cs, types.PeerRevocationPath(peer), "", peer); !ok || p != peer {
+		t.Error("a revocation bind must end the key's sessions")
+	}
+	if _, ok := KeyEndingBind(cs, types.PeerDenyPath(peer), "", full.ContentHash); !ok {
+		t.Error("a deny without before must end the key's sessions")
+	}
+	if _, ok := KeyEndingBind(cs, types.PeerDenyPath(peer), "", partial.ContentHash); ok {
+		t.Error("a deny with before must not end the key's sessions")
+	}
+	if _, ok := KeyEndingBind(cs, "system/tree/x", "", peer); ok {
+		t.Error("an unrelated bind ends nothing")
 	}
 }

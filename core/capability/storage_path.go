@@ -28,6 +28,12 @@ const (
 	// capability-handler ambiguities — cross-impl convergence requires a
 	// normative path; V7 leaves it "implementation-specific" today.
 	RevocationsRoot = "system/capability/revocations"
+
+	// WithdrawalsRoot is where a multi-granter constituent's withdrawal of
+	// its own signature is recorded (core rev 4 S-7), at
+	// WithdrawalsRoot/{hex(capability)}/{hex(signer's system/peer)}. Grow-only,
+	// under the same reservation as RevocationsRoot.
+	WithdrawalsRoot = "system/capability/withdrawals"
 )
 
 // RevocationPathFor returns the canonical storage path for a revocation
@@ -96,7 +102,8 @@ func PathFor(capEntity entity.Entity) (string, bool, error) {
 const RevokeTreeOperation = "capability-revoke"
 
 // IsRevocationMarkerPath reports whether path names the LOCAL peer's
-// revocation set — RevocationsRoot or anything under it — in either the
+// revocation set — RevocationsRoot or WithdrawalsRoot (core rev 4), or
+// anything under either — in either the
 // peer-relative form or the absolute /{localPeerID}/ form. Core rev 2 S-7:
 // the set is grow-only, so every write that could unbind or overwrite an
 // entry here is refused for every caller.
@@ -109,5 +116,12 @@ func IsRevocationMarkerPath(path, localPeerID string) bool {
 		}
 		rel = rel[len(prefix):]
 	}
-	return rel == RevocationsRoot || strings.HasPrefix(rel, RevocationsRoot+"/")
+	return rel == RevocationsRoot || strings.HasPrefix(rel, RevocationsRoot+"/") ||
+		rel == WithdrawalsRoot || strings.HasPrefix(rel, WithdrawalsRoot+"/")
+}
+
+// WithdrawalPathFor is where signer's withdrawal of its signature on the
+// multi-granter root capHash is recorded (core rev 4 S-7).
+func WithdrawalPathFor(capHash, signer hash.Hash) string {
+	return WithdrawalsRoot + "/" + hex.EncodeToString(capHash.Bytes()) + "/" + hex.EncodeToString(signer.Bytes())
 }

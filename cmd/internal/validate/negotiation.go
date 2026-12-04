@@ -50,17 +50,9 @@ func runNegotiation(ctx context.Context, client *PeerClient) []CheckResult {
 	// sets (per §4.5 the two negotiated fields a v7.69 peer SHALL
 	// populate).
 	r.Run("format_advertised", func() CheckOutcome {
-		var helloEnt entity.Entity
-		respData, err := types.ExecuteResponseDataFromEntity(client.HelloResponseEnvelope.Root)
+		helloData, err := responderHelloSets(client)
 		if err != nil {
-			return FailCheck(fmt.Sprintf("decode hello response: %v", err))
-		}
-		if err := ecf.Decode(respData.Result, &helloEnt); err != nil {
-			return FailCheck(fmt.Sprintf("decode hello result entity: %v", err))
-		}
-		helloData, err := types.HelloDataFromEntity(helloEnt)
-		if err != nil {
-			return FailCheck(fmt.Sprintf("decode hello data: %v", err))
+			return FailCheck(err.Error())
 		}
 		if len(helloData.HashFormats) == 0 {
 			return FailCheck("NEGOTIATE-FORMAT-1 a FAIL: responder advertised no hash_formats (empty list)")
@@ -81,17 +73,9 @@ func runNegotiation(ctx context.Context, client *PeerClient) []CheckResult {
 	})
 
 	r.Run("keytype_advertised", func() CheckOutcome {
-		var helloEnt entity.Entity
-		respData, err := types.ExecuteResponseDataFromEntity(client.HelloResponseEnvelope.Root)
+		helloData, err := responderHelloSets(client)
 		if err != nil {
-			return FailCheck(fmt.Sprintf("decode hello response: %v", err))
-		}
-		if err := ecf.Decode(respData.Result, &helloEnt); err != nil {
-			return FailCheck(fmt.Sprintf("decode hello result entity: %v", err))
-		}
-		helloData, err := types.HelloDataFromEntity(helloEnt)
-		if err != nil {
-			return FailCheck(fmt.Sprintf("decode hello data: %v", err))
+			return FailCheck(err.Error())
 		}
 		if len(helloData.KeyTypes) == 0 {
 			return FailCheck("NEGOTIATE-KEYTYPE-1 a FAIL: responder advertised no key_types accept-set (empty list)")
@@ -163,6 +147,12 @@ func attemptHelloWithAdvertisedSets(ctx context.Context, addr string, hashFormat
 	if err != nil {
 		return 0, "", fmt.Errorf("generate keypair: %w", err)
 	}
+	if SessionMode {
+		// On a session the initiator declares its sets in authenticate (S-2).
+		return sessionAuthStatus(addr, kp, func(ad *types.SessionAuthenticateData) {
+			ad.HashFormats, ad.KeyTypes = hashFormats, keyTypes
+		})
+	}
 	c, err := NewPeerClientWithKeypair(addr, kp)
 	if err != nil {
 		return 0, "", fmt.Errorf("new client: %w", err)
@@ -217,4 +207,25 @@ func attemptHelloWithAdvertisedSets(ctx context.Context, addr string, hashFormat
 		return 0, "", err
 	}
 	return status, code, nil
+}
+
+// responderHelloSets is the responder's declared hash_formats and key_types:
+// from its hello response on a plaintext connection, or from its session
+// hello — the first frame — on a session (S-2).
+func responderHelloSets(client *PeerClient) (types.HelloData, error) {
+	if SessionMode {
+		if client.sessionHello == nil {
+			return types.HelloData{}, fmt.Errorf("no session hello was recorded")
+		}
+		return types.HelloData{HashFormats: client.sessionHello.HashFormats, KeyTypes: client.sessionHello.KeyTypes}, nil
+	}
+	var helloEnt entity.Entity
+	respData, err := types.ExecuteResponseDataFromEntity(client.HelloResponseEnvelope.Root)
+	if err != nil {
+		return types.HelloData{}, fmt.Errorf("decode hello response: %v", err)
+	}
+	if err := ecf.Decode(respData.Result, &helloEnt); err != nil {
+		return types.HelloData{}, fmt.Errorf("decode hello result entity: %v", err)
+	}
+	return types.HelloDataFromEntity(helloEnt)
 }

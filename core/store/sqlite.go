@@ -290,6 +290,11 @@ func (s *SqliteStore) init(opts SqliteOptions) error {
 			path TEXT PRIMARY KEY,
 			hash BLOB NOT NULL
 		)`,
+		// A peer's private durable state (LocalState): never in the tree.
+		`CREATE TABLE IF NOT EXISTS local_state (
+			key   TEXT PRIMARY KEY,
+			value BLOB NOT NULL
+		)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.writeDB.Exec(stmt); err != nil {

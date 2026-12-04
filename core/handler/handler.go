@@ -24,50 +24,33 @@ type Handler interface {
 	Name() string
 }
 
-// ConstraintDeclarer is implemented by a handler that enforces grant
-// `constraints` keys (core rev 3 S-13). A restriction a verifier does not
-// understand denies: when the grant that authorizes a request carries a
-// `constraints` key its target handler does not declare here, dispatch
-// refuses 403 capability_denied before the handler runs — skipping an unknown
-// narrowing would silently widen the grant. A handler that does not implement
-// this declares none, so any constraint on a grant to it denies.
-//
-// The keys are top-level keys of the grant's `constraints` map. (The
-// manifest field that would publish them, §6.13, is not yet named by the
-// proposal; go keeps the declaration in code until it is.)
+// ConstraintDeclarer is implemented by a compiled handler that enforces grant
+// `constraints` keys (core rev 4 S-13). Its keys are SEEDED into the stored
+// system/handler's `constraint_keys` (§3.6) when the peer binds the handler;
+// dispatch reads them from there, and an entry carrying a key the handler does
+// not declare is skipped (never ignored — skipping a narrowing nobody enforces
+// would widen the grant). A handler that does not implement this declares none.
 type ConstraintDeclarer interface {
 	ConstraintKeys() []string
 }
 
+// DeclaredConstraintKeys returns the constraint keys h declares, sorted, or
+// nil when it declares none (or h is nil).
+func DeclaredConstraintKeys(h Handler) []string {
+	d, ok := h.(ConstraintDeclarer)
+	if !ok || h == nil {
+		return nil
+	}
+	keys := append([]string(nil), d.ConstraintKeys()...)
+	sort.Strings(keys)
+	return keys
+}
+
 // UndeclaredConstraintKey returns the first top-level key of a grant's raw
 // `constraints` map that h does not declare, or "" when every key is
-// declared. Constraints that are present but are not a readable map return a
-// placeholder key, so the caller denies (present-but-unreadable fails closed).
+// declared. Unreadable constraints return a placeholder key (fail closed).
 func UndeclaredConstraintKey(constraints cbor.RawMessage, h Handler) string {
-	if len(constraints) == 0 {
-		return ""
-	}
-	var m map[string]cbor.RawMessage
-	if err := cbor.Unmarshal(constraints, &m); err != nil {
-		return "<unreadable constraints>"
-	}
-	declared := map[string]bool{}
-	if d, ok := h.(ConstraintDeclarer); ok && h != nil {
-		for _, k := range d.ConstraintKeys() {
-			declared[k] = true
-		}
-	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		if !declared[k] {
-			return k
-		}
-	}
-	return ""
+	return capability.UndeclaredConstraintKey(constraints, DeclaredConstraintKeys(h))
 }
 
 // ManifestProvider is implemented by handlers that can describe themselves.
@@ -296,8 +279,20 @@ func WithReactiveTrigger() ExecuteOption {
 
 // HandlerContext provides the execution environment for handlers.
 type HandlerContext struct {
-	Author     crypto.PeerID
-	AuthorHash hash.Hash
+	// PeerRevocations is the dispatcher's S-9 cache of revocations for keys
+	// this peer does not know (core rev 4); consulted with the subtree.
+	PeerRevocations *capability.PeerRevocationCache
+	// OnKeyRevoked, when set, is called after this context binds a key's
+	// revocation, or a deny entry without `before` (core rev 4 S-9): every
+	// session with that key ends.
+	OnKeyRevoked func(peer hash.Hash)
+	// GranterRevoke is true when this request is a §6.2 case-(b) revoke
+	// (core rev 4 S-7): its `capability` is the target, and the author's
+	// authority is its own grant on the target's chain. The revoke handler
+	// reads it to tell a constituent's withdrawal from a whole-root revoke.
+	GranterRevoke bool
+	Author        crypto.PeerID
+	AuthorHash    hash.Hash
 	// SessionPeerID is the authenticated session/connection peer — the
 	// peer that holds the underlying connection over which this EXECUTE
 	// arrived. For direct EXECUTE this equals Author (the wire-author);
@@ -558,8 +553,39 @@ func (hctx *HandlerContext) TreeSet(path string, h hash.Hash, operation string) 
 	// (core rev 2 S-7).
 	if err == nil {
 		hctx.recordCapBinding(path, h)
+		// Core rev 4 S-9: binding a key's revocation, or a deny entry without
+		// `before`, ends every session with that key.
+		if hctx.OnKeyRevoked != nil {
+			if peer, ok := capability.KeyEndingBind(hctx.Store, path, hctx.LocalPeerID.String(), h); ok {
+				hctx.OnKeyRevoked(peer)
+			}
+		}
+		hctx.bindCachedOnAuthority(path, h)
 	}
 	return cr, err
+}
+
+// bindCachedOnAuthority is S-9's "bound if the key gains authority while
+// cached" (core rev 5): after a bind of h at path, every key that bind gives
+// authority here (a policy entry, a stored link) whose revocation the cache
+// holds is bound in the grow-only subtree, and its sessions end.
+func (hctx *HandlerContext) bindCachedOnAuthority(path string, h hash.Hash) {
+	cache := hctx.PeerRevocations
+	if cache.Len() == 0 {
+		return
+	}
+	for _, k := range capability.KeysGainingAuthority(hctx.Store, path, hctx.LocalPeerID.String(), h) {
+		rev, ok := cache.Get(k)
+		if !ok {
+			continue
+		}
+		if capability.BindPeerRevocation(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID.String(), rev) {
+			cache.Remove(k)
+			if hctx.OnKeyRevoked != nil {
+				hctx.OnKeyRevoked(k)
+			}
+		}
+	}
 }
 
 // TreeRemove removes a path from the location index with execution context.
@@ -604,6 +630,50 @@ func (hctx *HandlerContext) TreeRemove(path string, operation string) (hash.Hash
 // Every revoking operation (capability:revoke, a role unassign or exclude, an
 // identity cascade) MUST come through here; unbinding a capability's storage
 // path revokes nothing, because a path is an index.
+// WithdrawSignature records the request author's withdrawal of its own
+// signature on the multi-granter root `root` (core rev 5 S-7, §3.6), at
+// WithdrawalsRoot/{hex(root)}/{hex(author)}, as a system/capability/withdrawal
+// {token, signer, revoked_at, expires_at?} — expires_at is the root's.
+// Grow-only and idempotent, like a marker. It removes ONE signature from the
+// root's count; the root dies only when fewer than `threshold` remain.
+func (hctx *HandlerContext) WithdrawSignature(root hash.Hash) (types.CapabilityWithdrawalData, error) {
+	if hctx.Store == nil || hctx.LocationIndex == nil || hctx.AuthorHash.IsZero() {
+		return types.CapabilityWithdrawalData{}, errors.New("withdraw: no store, tree or author in this context")
+	}
+	path := capability.WithdrawalPathFor(root, hctx.AuthorHash)
+	if cur, bound := hctx.LocationIndex.Get(path); bound {
+		if ent, ok := hctx.Store.Get(cur); ok {
+			var existing types.CapabilityWithdrawalData
+			if err := ecf.Decode(ent.Data, &existing); err == nil {
+				return existing, nil
+			}
+		}
+		return types.CapabilityWithdrawalData{Token: root, Signer: hctx.AuthorHash}, nil
+	}
+	rec := types.CapabilityWithdrawalData{
+		Token:     root,
+		Signer:    hctx.AuthorHash,
+		RevokedAt: uint64(time.Now().UnixMilli()),
+	}
+	if capEnt, ok := hctx.resolveEntity(root); ok {
+		if capData, err := types.CapabilityTokenDataFromEntity(capEnt); err == nil && capData.ExpiresAt != nil {
+			exp := *capData.ExpiresAt
+			rec.ExpiresAt = &exp
+		}
+	}
+	ent, err := rec.ToEntity()
+	if err != nil {
+		return types.CapabilityWithdrawalData{}, fmt.Errorf("withdraw: build record: %w", err)
+	}
+	if _, err := hctx.Store.Put(ent); err != nil {
+		return types.CapabilityWithdrawalData{}, fmt.Errorf("withdraw: store record: %w", err)
+	}
+	if _, err := hctx.TreeSet(path, ent.ContentHash, capability.RevokeTreeOperation); err != nil {
+		return types.CapabilityWithdrawalData{}, fmt.Errorf("withdraw: bind record at %s: %w", path, err)
+	}
+	return rec, nil
+}
+
 func (hctx *HandlerContext) RevokeCapability(token hash.Hash, reason string) (types.CapabilityRevocationData, error) {
 	if hctx.Store == nil || hctx.LocationIndex == nil {
 		return types.CapabilityRevocationData{}, errors.New("revoke: no store or tree in this context")
@@ -632,12 +702,7 @@ func (hctx *HandlerContext) RevokeCapability(token hash.Hash, reason string) (ty
 	if marker.RevokedBy.IsZero() {
 		marker.RevokedBy = hctx.LocalIdentityHash
 	}
-	if capEnt, ok := hctx.resolveEntity(token); ok {
-		if capData, err := types.CapabilityTokenDataFromEntity(capEnt); err == nil && capData.ExpiresAt != nil {
-			exp := *capData.ExpiresAt
-			marker.ExpiresAt = &exp
-		}
-	}
+	marker.ExpiresAt = hctx.chainEarliestExpiry(token)
 	markerEnt, err := marker.ToEntity()
 	if err != nil {
 		return types.CapabilityRevocationData{}, fmt.Errorf("revoke: build marker: %w", err)
@@ -649,6 +714,39 @@ func (hctx *HandlerContext) RevokeCapability(token hash.Hash, reason string) (ty
 		return types.CapabilityRevocationData{}, fmt.Errorf("revoke: bind marker at %s: %w", path, err)
 	}
 	return marker, nil
+}
+
+// chainEarliestExpiry is a marker's expires_at (core rev 5 S-7): the earliest
+// expires_at on the revoked capability's chain, because the chain dies when
+// its first link does; nil only if no link has one. Links resolve from the
+// store, then `included` (bound to their content hash). A link that does not
+// resolve ends the walk: the minimum over the links found is never earlier
+// than the true one, so the marker is kept at least as long as it must be.
+func (hctx *HandlerContext) chainEarliestExpiry(token hash.Hash) *uint64 {
+	var earliest *uint64
+	seen := map[hash.Hash]struct{}{}
+	for h := token; ; {
+		if _, dup := seen[h]; dup || len(seen) >= 64 {
+			return earliest
+		}
+		seen[h] = struct{}{}
+		ent, ok := hctx.resolveEntity(h)
+		if !ok || ent.ContentHash != h {
+			return earliest
+		}
+		data, err := types.CapabilityTokenDataFromEntity(ent)
+		if err != nil {
+			return earliest
+		}
+		if data.ExpiresAt != nil && (earliest == nil || *data.ExpiresAt < *earliest) {
+			exp := *data.ExpiresAt
+			earliest = &exp
+		}
+		if data.Parent == nil {
+			return earliest
+		}
+		h = *data.Parent
+	}
 }
 
 // resolveEntity finds an entity by hash in the content store, then in the

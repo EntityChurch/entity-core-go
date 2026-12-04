@@ -186,6 +186,7 @@ func cmdStart(args []string) {
 	keyType := fs.String("key-type", "ed25519", "peer keypair algorithm: ed25519 (default) | ed448 (v7.67 §3). Applies when minting a new identity for this peer. Honored by all three: Go --key-type, Python --key-type, Rust `key_type` on `peer init` (cmd/entity-peer/src/main.rs, PeerAction::Init) — and peer-manager HAS been forwarding it to rust init all along (see startRustPeer below). This note read \"forwarded to Rust once its CLI lands\" until 2026-08-12 (e), which was the SECOND claim in this file to contradict the forwarding code sitting a few hundred lines beneath it. A false negative about a sibling reads as their gap and is ours."+siblingSurfaceVerifiedAt())
 	hashType := fs.String("hash-type", "sha256", "content_hash_format / home format the peer authors content + substrate under: sha256 (default, 0x00) | sha384 (0x01). V7 v7.70 §1.2. Honored by all three: Go --hash-type, Rust `hash_type` (cmd/entity-peer/src/main.rs, on both `peer start` and `peer issue-binding`), Python --hash-type. NOTE: sha384 is accepted by all three CLIs. The two spec pins that blocked it are GONE as of 2026-08-10 (verified in spec text 2026-08-11): EXTENSION-NETWORK §6.5.3.1 has no 33-byte pin left, and EXTENSION-SIGNALING §6.3 carries an explicit \"Corrected 2026-08-10\" dropping the fixed-33 requirement on inner_content_hash — it is authored content and follows the signing peer's home format. §3.1's 33-byte rendezvous_key is deliberate and NOT the defect: it is pinned to the SHA-256 floor because a rendezvous key is a reproduced lookup token, not authored content. GO NOW RUNS SHA-384 END TO END, MEASURED 2026-08-12 (e): `HASH_TYPE=sha384 ./scripts/validate-complete.sh` → 1571 · 0F · 0S · 0W / 633 / 55 / 19, exit 0 on all four passes. This sentence read \"UNMEASURED SINCE THAT CORRECTION — re-measure before relying on it\" for two days, and the honest part of that warning was warranted: the first run found 1 F plus two more defects hidden behind it, all of them §4.5a item 1a identity-format violations in our own code. Fixed; see WORK-STATUS G-9. See docs/validation/spec-issues/2026-08-10-the-33-byte-hash-*."+siblingSurfaceVerifiedAt())
 	inboxRelayRegistry := fs.String("inbox-relay-registry", "", "EXTENSION-RELAY §3.5 REGISTRY-served inbox-relay decl chain (Go-only initially): comma-separated peer-names of registries to consult (in order). The names are translated to peer-ids from state. Forwarded as --inbox-relay-registry to entity-peer.")
+	sessionMode := fs.Bool("session", false, "core post-0.8.3.25 S-1/S-2/S-12: run the peer's connections over the encrypted hybrid Noise session. Go-only until rust and py build it — dropped with a warning for those types rather than passed and rejected. A session peer and a plaintext peer cannot talk to each other; validate a session peer with validate-peer -session.")
 	validate := fs.Bool("validate", false, "GUIDE-CONFORMANCE §7a: enable system/validate/echo + system/validate/dispatch-outbound test handlers (unblocks concurrency.t1_2_concurrent_reentry). MUST NOT be on in production. Honored by all three: Go -validate, Rust `validate` (cmd/entity-peer/src/main.rs), Python --validate (entity-cli argparse; handlers in packages/entity-handlers/src/entity_handlers/conformance.py). This was the one 'honored by all three' claim in this file carrying NO pin at all — unfalsifiable rather than merely stale."+siblingSurfaceVerifiedAt())
 	signalingNode := fs.Bool("signaling-node", false, "EXTENSION-SIGNALING §4/§5: serve the system/signaling rendezvous node (offer/collect/advertise) for the punch gate. Honored by all three: Go -signaling-node, Rust `signaling_node` (cmd/entity-peer/src/main.rs), Python --signaling-node. Off by default everywhere — a peer is a signaling CLIENT by default and only a deployed introducer serves. The flag registers the handler but grants nobody access, so it needs an admission posture: Go/Python get the default --open-access, Rust gets --debug-grants (passed unconditionally; rust has no --open-access, `debug_grants` is its equivalent)."+siblingSurfaceVerifiedAt())
 	publishRoot := fs.Bool("publish-root", false, "PROPOSAL-PEER-MANIFEST §4: mint signed system/peer/published-root on every tree-root change + serve via http-poll. Pair with --http-poll-addr to expose the manifest on the wire. Honored by all three, and all three republish on a root change. THAT SECOND HALF IS A RUNTIME CLAIM, so it carries its own measurement pin and not the CLI-surface one: `serving_mode.seed_republished` PASSes three ways on real seq advances — **re-measured 2026-08-12 (e) against live rust `dfd4d45` and py `ad0ef98` peers**, both started `--publish-root --http-poll-addr --serve-closure-root`. Reading a CLI cannot establish it, so it is re-run rather than re-dated. The 2026-08-07 measurement of Rust + Python frozen at seq=0 (docs/validation/reports/2026-08-07-f-...md) is superseded: both built it after that report. NOTE the wording above describes what these impls DO, not what the spec requires — no landed spec obliges a publisher to ever republish, so a peer that mints once and freezes is conformant today. That gap is PROPOSAL-PUBLISHED-ROOT-PREFIX-AND-REPUBLISH §5 (DRAFT); until it folds, a non-republishing peer is not a sibling bug.")
@@ -240,6 +241,7 @@ func cmdStart(args []string) {
 		serveClosureRoot:    *serveClosureRoot,
 		serveCapScope:       *serveCapScope,
 		validate:            *validate,
+		session:             *sessionMode,
 		signalingNode:       *signalingNode,
 		publishRoot:         *publishRoot,
 		publishDescriptors:  *publishDescriptors,
@@ -369,6 +371,7 @@ type chunkEFlags struct {
 	// Beyond Chunk E, but plumbed alongside since the orchestrator path
 	// (validate-peers-green.sh) brings them up as a bundle.
 	validate           bool
+	session            bool
 	signalingNode      bool
 	publishRoot        bool
 	publishDescriptors bool
@@ -547,6 +550,9 @@ func startGoPeer(name, addr string, debug, openAccess bool, files, history, stor
 	}
 	if poll.serveClosureRoot {
 		cmdArgs = append(cmdArgs, "-serve-closure-root")
+	}
+	if poll.session {
+		cmdArgs = append(cmdArgs, "-session")
 	}
 	if poll.serveCapScope != "" {
 		cmdArgs = append(cmdArgs, "-serve-cap-scope", poll.serveCapScope)
@@ -825,6 +831,9 @@ func startRustPeer(name, addr string, debug bool, storage, history, files, httpA
 			}
 		}
 	}
+	if poll.session {
+		fmt.Fprintf(os.Stderr, "Warning: --session ignored for this peer type (Go-only until the cohort builds S-1; this peer runs plaintext)\n")
+	}
 	if poll.publishPrefix != "" {
 		// Absent from both sibling CLIs — established by enumerating rust's full
 		// PeerAction::Start arg set and python's full argparse surface, at the
@@ -1098,6 +1107,9 @@ func startPythonPeer(name, addr string, debug, openAccess bool, history, files, 
 		// run --network host, so a 127.0.0.1 fixture URL resolves to the same
 		// loopback the validator serves on.
 		cmdArgs = append(cmdArgs, "--peer-issued-registry", poll.peerIssuedRegistry)
+	}
+	if poll.session {
+		fmt.Fprintf(os.Stderr, "Warning: --session ignored for this peer type (Go-only until the cohort builds S-1; this peer runs plaintext)\n")
 	}
 	if poll.publishPrefix != "" {
 		// Absent from both sibling CLIs — established by enumerating rust's full

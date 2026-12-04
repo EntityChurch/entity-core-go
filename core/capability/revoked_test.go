@@ -172,13 +172,13 @@ func TestGranterMayRevoke_K23b(t *testing.T) {
 		{"B cannot revoke its own link", ab.ContentHash, b, false},
 		{"a stranger revokes nothing", cd.ContentHash, stranger, false},
 	} {
-		if got := GranterMayRevoke(tc.token, tc.author.id.ContentHash, included, local); got != tc.want {
+		if got := granterMayRevoke(tc.token, tc.author.id.ContentHash, included, local); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
 	}
 	// The chain must verify HERE: at a peer that did not root it, B's claim
 	// proves nothing.
-	if GranterMayRevoke(bc.ContentHash, b.id.ContentHash, included, stranger.kp.PeerID()) {
+	if granterMayRevoke(bc.ContentHash, b.id.ContentHash, included, stranger.kp.PeerID()) {
 		t.Error("a chain rooted elsewhere must not authorize case (b)")
 	}
 	// A link whose signature does not verify proves nothing.
@@ -193,7 +193,102 @@ func TestGranterMayRevoke_K23b(t *testing.T) {
 			}
 		}
 	}
-	if GranterMayRevoke(cd.ContentHash, b.id.ContentHash, forged, local) {
+	if granterMayRevoke(cd.ContentHash, b.id.ContentHash, forged, local) {
 		t.Error("a chain with an unsigned link must not authorize case (b)")
+	}
+}
+
+// granterMayRevoke is §6.2 case (b)'s whole predicate as verify_request runs it
+// (core rev 4 S-7): the target's chain verifies here by signature and root,
+// and the author granted a link at or above it.
+func granterMayRevoke(token, author hash.Hash, included map[hash.Hash]entity.Entity, local crypto.PeerID) bool {
+	target, ok := included[token]
+	if !ok {
+		return false
+	}
+	return VerifyChainForRevoke(target, included, local) == nil && AuthorGrantedAtOrAbove(target, author, included)
+}
+
+// TestCaseBIsSignatureLinkageRoot_Q32 pins core rev 5 S-7: case (b)'s chain
+// predicate is exactly signatures, linkage and root. A link that WIDENS its
+// parent (not attenuated) and carries a caveat this verifier does not
+// understand is still revocable by its granter — refusing to revoke a
+// malformed link is the one outcome that keeps it alive — while VerifyChain,
+// which authorizes USE, refuses it.
+func TestCaseBIsSignatureLinkageRoot_Q32(t *testing.T) {
+	now := uint64(time.Now().UnixMilli())
+	exp := now + 3_600_000
+	narrow := []types.GrantEntry{{Handlers: types.CapabilityScope{Include: []string{"system/tree"}}, Resources: types.CapabilityScope{Include: []string{"/*/a"}}, Operations: types.CapabilityScope{Include: []string{"get"}}}}
+	wide := []types.GrantEntry{{Handlers: types.CapabilityScope{Include: []string{"*"}}, Resources: types.CapabilityScope{Include: []string{"*"}}, Operations: types.CapabilityScope{Include: []string{"*"}}}}
+	a, _ := crypto.Generate()
+	b, _ := crypto.Generate()
+	c, _ := crypto.Generate()
+	aID, _ := a.IdentityEntity()
+	bID, _ := b.IdentityEntity()
+	cID, _ := c.IdentityEntity()
+	included := map[hash.Hash]entity.Entity{aID.ContentHash: aID, bID.ContentHash: bID, cID.ContentHash: cID}
+	ab, _ := types.CapabilityTokenData{Grants: narrow, Granter: types.SingleSigGranter(aID.ContentHash), Grantee: bID.ContentHash, CreatedAt: now - 1000, ExpiresAt: &exp}.ToEntity()
+	sab := signCap(t, a, ab, aID.ContentHash)
+	parent := ab.ContentHash
+	bc, _ := types.CapabilityTokenData{Grants: wide, Granter: types.SingleSigGranter(bID.ContentHash), Grantee: cID.ContentHash, Parent: &parent, CreatedAt: now - 500, ExpiresAt: &exp}.ToEntity()
+	sbc := signCap(t, b, bc, bID.ContentHash)
+	for _, e := range []entity.Entity{ab, sab, bc, sbc} {
+		included[e.ContentHash] = e
+	}
+	if VerifyChain(bc, included, a.PeerID()) == nil {
+		t.Fatal("setup: a widening link must not verify for use")
+	}
+	if !granterMayRevoke(bc.ContentHash, bID.ContentHash, included, a.PeerID()) {
+		t.Error("B must be able to revoke the widening link it granted: case (b) does not check attenuation")
+	}
+}
+
+// TestConstituentWithdrawal_Rev5 pins core rev 5 S-7: a constituent of a
+// multi-granter root revokes only its own signature, as a withdrawal, and only
+// if its own signature on the root verifies; the audience's own revoke of the
+// root is case (a); a constituent is a granter of nothing below the root.
+func TestConstituentWithdrawal_Rev5(t *testing.T) {
+	now := uint64(time.Now().UnixMilli())
+	exp := now + 3_600_000
+	g := []types.GrantEntry{{Handlers: types.CapabilityScope{Include: []string{"system/tree"}}, Resources: types.CapabilityScope{Include: []string{"/*/*"}}, Operations: types.CapabilityScope{Include: []string{"get"}}}}
+	type party struct {
+		kp crypto.Keypair
+		id entity.Entity
+	}
+	mk := func() party { kp, _ := crypto.Generate(); id, _ := kp.IdentityEntity(); return party{kp, id} }
+	local, x, y, holder, sub := mk(), mk(), mk(), mk(), mk()
+	included := map[hash.Hash]entity.Entity{}
+	for _, p := range []party{local, x, y, holder, sub} {
+		included[p.id.ContentHash] = p.id
+	}
+	root, _ := types.CapabilityTokenData{Grants: g, Granter: types.MultiSigGranter(types.MultiGranter{
+		Signers: []hash.Hash{local.id.ContentHash, x.id.ContentHash, y.id.ContentHash}, Threshold: 2, Audience: string(local.kp.PeerID())}),
+		Grantee: holder.id.ContentHash, CreatedAt: now - 1000, ExpiresAt: &exp}.ToEntity()
+	included[root.ContentHash] = root
+	for _, p := range []party{local, x} { // y is listed and has NOT signed
+		s := signCap(t, p.kp, root, p.id.ContentHash)
+		included[s.ContentHash] = s
+	}
+	rh := root.ContentHash
+	below, _ := types.CapabilityTokenData{Grants: g, Granter: types.SingleSigGranter(holder.id.ContentHash), Grantee: sub.id.ContentHash, Parent: &rh, CreatedAt: now - 500, ExpiresAt: &exp}.ToEntity()
+	sb := signCap(t, holder.kp, below, holder.id.ContentHash)
+	included[below.ContentHash] = below
+	included[sb.ContentHash] = sb
+	lp := local.kp.PeerID()
+
+	if !IsConstituentWithdrawal(root, x.id.ContentHash, included) || VerifyWithdrawal(root, x.id.ContentHash, included, lp) != nil {
+		t.Error("a constituent that signed must be able to withdraw its own signature")
+	}
+	if VerifyWithdrawal(root, y.id.ContentHash, included, lp) == nil {
+		t.Error("a constituent that never signed has no signature to withdraw")
+	}
+	if IsConstituentWithdrawal(root, local.id.ContentHash, included) {
+		t.Error("the audience's own revoke of the root is case (a), never a withdrawal")
+	}
+	if AuthorGrantedAtOrAbove(below, x.id.ContentHash, included) || IsConstituentWithdrawal(below, x.id.ContentHash, included) {
+		t.Error("a constituent is a granter of nothing below the root: one of N must not veto a K-of-N grant")
+	}
+	if !granterMayRevoke(below.ContentHash, holder.id.ContentHash, included, lp) {
+		t.Error("the root's grantee granted the link below it and may revoke it")
 	}
 }

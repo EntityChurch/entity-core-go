@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -88,6 +89,12 @@ func CreateAuthenticatedExecute(
 		Params:     cbor.RawMessage(paramsRaw),
 		Author:     identityEntity.ContentHash,
 		Capability: capEntity.ContentHash,
+		// Core post-0.8.3.25 S-5: the request names its receiver and when it
+		// was issued (F); with no expires_at its deadline is issued_at +
+		// W_DEFAULT. A peer that does not enforce S-5 ignores both (unknown
+		// fields are MUST-ignore).
+		Audience: requestAudience(uri),
+		IssuedAt: capability.FreshnessNow(),
 	}
 
 	// Include optional fields from AsyncDelivery.
@@ -138,4 +145,13 @@ func CreateAuthenticatedExecute(
 	}
 
 	return entity.NewEnvelope(execEntity, included), nil
+}
+
+// requestAudience is the peer an EXECUTE to uri is for (S-5's audience): the
+// uri's peer segment, or "" for a bare handler path.
+func requestAudience(uri string) string {
+	if pid, ok := capability.ExtractPeerStrict(uri); ok {
+		return string(pid)
+	}
+	return ""
 }

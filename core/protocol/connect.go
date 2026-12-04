@@ -67,6 +67,21 @@ type ConnectionState struct {
 	// dialable to §10. It is read from the live connection and returned; it is
 	// never connection-state-of-record.
 	ObservedAddress string
+
+	// SessionBinding is the session's h (core post-0.8.3.25 S-1) when this
+	// connection runs over an encrypted session, and nil on a plaintext
+	// (nonce-handshake) connection. Session mode changes the connect
+	// exchange (S-2) and adds the authorship rule (S-12).
+	SessionBinding []byte
+	// RemoteIdentityHash is the authenticated peer's system/peer content
+	// hash, set when authenticate succeeds: S-12 compares every EXECUTE's
+	// author against it.
+	RemoteIdentityHash hash.Hash
+	// HeldGrant is the initiator's grant to this peer, carried in its
+	// session authenticate (S-4), verified: the capability this peer
+	// originates with on the session, and its supporting entities.
+	HeldGrant           *entity.Entity
+	HeldGrantSupporting map[hash.Hash]entity.Entity
 }
 
 // EffectiveFrameBudget returns the configured FrameBudget when set,
@@ -122,6 +137,11 @@ type ConnectHandler struct {
 	handlerRegistered HandlerRegisteredFn              // nil means skip discipline check
 	advertisedScope   AdvertisedScopeFn                // nil means skip the §3 subset filter
 	debugLog          func(format string, args ...any) // nil → silent; v7.65 §5 wire-acceptance debug
+	// renewAdmit is §4.10(h)'s handshake-rate counter, shared with the
+	// transport accept path: S-6's connect:renew does a handshake's minting
+	// work and "counts against it too". nil means no bound is wired (an
+	// in-process handler); a peer with sessions always wires it.
+	renewAdmit func(source string) bool
 
 	// V7.69 §4.5 — what this peer advertises in hello negotiation.
 	// hash_formats: preference-ordered list of content_hash_format strings
@@ -281,6 +301,14 @@ func (h *ConnectHandler) SetGrantResolver(r GrantResolver) {
 	h.grantResolver = r
 }
 
+// SetRenewAdmit wires §4.10(h)'s handshake-rate counter into connect:renew
+// (S-6). admit is called with the session's observed source address and
+// returns false once the bound is reached; renew then answers 429
+// rate_limited.
+func (h *ConnectHandler) SetRenewAdmit(admit func(source string) bool) {
+	h.renewAdmit = admit
+}
+
 // SetHandlerRegisteredFn wires the V7 v7.62 §3 "advertisement discipline"
 // predicate: at authenticate-response build time, the resolved grant set is
 // filtered so that any grant referencing a handler pattern NOT registered on
@@ -327,6 +355,23 @@ func (h *ConnectHandler) RegisterTypes(r *types.TypeRegistry) {
 
 // Handle processes connect operations (hello, authenticate, ping).
 func (h *ConnectHandler) Handle(ctx context.Context, req *handler.Request) (*handler.Response, error) {
+	// Core post-0.8.3.25 S-2: on a session the exchange has no hello request
+	// (the responder's hello is its first frame) and authenticate carries a
+	// session-proof instead of a nonce; renew (S-6) exists only on a session.
+	var sessCS *ConnectionState
+	if req.Context != nil {
+		sessCS, _ = req.Context.ConnectionState.(*ConnectionState)
+	}
+	if cs := sessCS; cs != nil && cs.SessionBinding != nil {
+		switch req.Operation {
+		case "authenticate":
+			return h.handleSessionAuthenticate(req, cs)
+		case "renew":
+			return h.handleRenew(req, cs)
+		case "hello":
+			return handler.NewErrorResponse(409, "connection_sequence_error", "on a session the responder's hello is its first frame; there is no hello request (S-2)")
+		}
+	}
 	switch req.Operation {
 	case "hello":
 		return h.handleHello(ctx, req)
@@ -779,11 +824,22 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 
 	// Core rev 3 S-9 (step 4): a revoked or denied key authenticates
 	// nothing. Run after the binding so the key it judges is the one proven.
-	if capability.KeyRevoked(req.Context.Store, req.Context.LocationIndex, authSigData.Signer, nil) {
+	if capability.KeyRevoked(req.Context.Store, req.Context.LocationIndex, req.Context.PeerRevocations, authSigData.Signer, nil) {
 		return handler.NewErrorResponse(401, "peer_revoked",
 			"this key is revoked (its own signed revocation) or denied by this peer (S-9)")
 	}
 
+	return h.issueConnectionGrant(req, cs, claimedPeerID, authenticateData.PublicKey, authSigData.Signer)
+}
+
+// issueConnectionGrant is the tail of a successful authenticate, shared by the
+// nonce handshake and the session handshake (S-2): assemble the grant set for
+// the authenticated identity, reuse or mint its connection capability (R3a),
+// persist the session entity, and mark the connection established.
+// remoteIdentityContentHash is the identity hash the proof's signature
+// named — the authored hash, never a re-derivation (v7.69 §1.8).
+func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *ConnectionState, claimedPeerID crypto.PeerID, publicKey []byte, remoteIdentityContentHash hash.Hash) (*handler.Response, error) {
+	var err error
 	// Create connection capability for the remote peer.
 	// V7.69 §1.8 application — identity references. The connecting peer's
 	// authored identity content_hash is carried on the wire as
@@ -793,7 +849,6 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 	// under the connection's active format, so the wire-authored hash IS
 	// the canonical reference. Re-deriving would manufacture a second
 	// content_hash for one identity (the v7.69 trigger bug).
-	remoteIdentityContentHash := authSigData.Signer
 
 	// The remote's wire peer_id (authenticateData.PeerID, canonical by step 0
 	// — 0.8.3.21 retired the v7.65 §5 carve-out) is carried on the connection
@@ -871,6 +926,10 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 			}
 		}
 	}
+	if !found && !capability.MayMint() {
+		return handler.NewErrorResponse(503, "service_unavailable",
+			"this peer's clock is behind its discard record (F < R); it mints nothing until it is corrected (S-5)")
+	}
 	if !found {
 		// §4.5a item 1a — the local identity entity is the floor-authored
 		// one, full stop. This previously re-derived under
@@ -935,7 +994,7 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 					req.Context.LocationIndex,
 					string(h.localPeerID),
 					string(claimedPeerID),
-					authenticateData.PublicKey,
+					publicKey,
 					remoteIdentityContentHash,
 					capEntity,
 					now,
@@ -976,6 +1035,7 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 	cs.Phase = "completed"
 	cs.RemotePeerID = claimedPeerID
 	cs.GrantedCapability = &capEntity
+	cs.RemoteIdentityHash = remoteIdentityContentHash
 
 	// Return the grant entity as result, with supporting entities in Included.
 	// responseLocalIdentity is the active-format local identity entity

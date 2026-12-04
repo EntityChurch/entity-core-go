@@ -232,6 +232,7 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 		MaxScope:       rr.Manifest.MaxScope,
 		InternalScope:  rr.Manifest.InternalScope,
 		ExpressionPath: rr.Manifest.ExpressionPath,
+		ConstraintKeys: rr.Manifest.ConstraintKeys,
 	}
 	handlerEnt, err := handlerData.ToEntity()
 	if err != nil {
@@ -326,13 +327,14 @@ func (h *Handler) handleUnregister(ctx context.Context, req *handler.Request) (*
 			"no handler entity at pattern: "+pattern)
 	}
 
-	// v7.74 v0.4 §3.4: signature lives at system/signature/{grant_hash}.
-	// Resolve grant content_hash from the grant entity at the colocated grant
-	// path so we can remove the signature at its invariant-pointer location.
+	// Core rev 5 §6.2/§6.13(a): unregister unbinds the manifest, the
+	// interface and the grant at system/capability/grants/{pattern}, and
+	// REMOVES NO SIGNATURE. A signature is not authority (markers are, S-7)
+	// and a verified binding is never displaced (S-10). The landed form
+	// removed the signature over whatever token grants/{pattern} named at the
+	// time — a path anyone holding a capability on it can rebind to another
+	// token this peer signed, so unregister deleted that token's signature.
 	grantPath := "system/capability/grants/" + pattern
-	if grantHash, ok := hctx.LocationIndex.Get(grantPath); ok {
-		hctx.TreeRemove(types.LocalSignaturePath(grantHash), "unregister-grant-signature")
-	}
 
 	hctx.TreeRemove(pattern, "unregister-handler")
 	hctx.TreeRemove("system/handler/"+pattern, "unregister-interface")

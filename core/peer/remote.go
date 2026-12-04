@@ -1042,6 +1042,7 @@ func (p *Peer) getRemoteConnection(ctx context.Context, peerID crypto.PeerID) (r
 		if err != nil {
 			return nil, fmt.Errorf("dial %s at %s: %w", peerID, target.endpoint, err)
 		}
+		tcpConn.ExpectPeer(peerID)
 		if err := tcpConn.PerformConnect(ctx); err != nil {
 			tcpConn.Close()
 			return nil, fmt.Errorf("handshake with %s: %w", peerID, err)
@@ -1059,6 +1060,7 @@ func (p *Peer) getRemoteConnection(ctx context.Context, peerID crypto.PeerID) (r
 		if err != nil {
 			return nil, fmt.Errorf("ws-dial %s at %s: %w", peerID, target.endpoint, err)
 		}
+		wsConn.ExpectPeer(peerID)
 		if err := wsConn.PerformConnect(ctx); err != nil {
 			wsConn.Close()
 			return nil, fmt.Errorf("ws-handshake with %s: %w", peerID, err)

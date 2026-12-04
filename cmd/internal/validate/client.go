@@ -15,6 +15,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/protocol"
+	"go.entitychurch.org/entity-core-go/core/session"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 
@@ -33,6 +34,11 @@ import (
 type PeerClient struct {
 	addr      string
 	transport peerTransport
+	// sessionConn is the encrypted session under the TCP transport when
+	// SessionMode is on (core post-0.8.3.25 S-1); nil on a plaintext client.
+	sessionConn *session.Conn
+	// sessionHello is the responder's verified session hello.
+	sessionHello *types.SessionHelloData
 
 	// Client identity.
 	keypair        crypto.Keypair
@@ -166,6 +172,15 @@ func (c *PeerClient) Connect(ctx context.Context) error {
 	t, err := newTCPTransport(ctx, c.addr)
 	if err != nil {
 		return err
+	}
+	if SessionMode {
+		_ = t.conn.SetDeadline(time.Now().Add(10 * time.Second))
+		sc, err := session.Client(t.conn)
+		if err != nil {
+			return fmt.Errorf("session handshake: %w", err)
+		}
+		_ = sc.SetDeadline(time.Time{})
+		t.conn, c.sessionConn = sc, sc
 	}
 	c.transport = t
 	return nil
@@ -673,6 +688,9 @@ func (c *PeerClient) traceExchange(label string, uri, operation string, params e
 // PerformHandshake performs the hello/authenticate handshake and returns check results
 // for each sub-step. On success, the client is ready for authenticated requests.
 func (c *PeerClient) PerformHandshake(ctx context.Context) []CheckResult {
+	if c.sessionConn != nil {
+		return c.performSessionHandshake(ctx)
+	}
 	const cat = "connectivity"
 	var checks []CheckResult
 
@@ -798,6 +816,14 @@ func (c *PeerClient) PerformHandshake(ctx context.Context) []CheckResult {
 		return checks
 	}
 
+	return c.finishHandshake(ctx, checks)
+}
+
+// finishHandshake reads and checks the authenticate response — shared by the
+// nonce handshake and the session handshake — and starts the background
+// reader.
+func (c *PeerClient) finishHandshake(ctx context.Context, checks []CheckResult) []CheckResult {
+	const cat = "connectivity"
 	// --- Receive authenticate response (raw bytes) ---
 	authenticateRespBytes, err := c.readFrame(ctx)
 	if err != nil {
@@ -1819,6 +1845,27 @@ func (c *PeerClient) SendRawEnvelope(env entity.Envelope) (entity.Envelope, []by
 	var rawReqID string
 	if execData, derr := types.ExecuteDataFromEntity(env.Root); derr == nil {
 		rawReqID = execData.RequestID
+		// S-12: on a session, an EXECUTE authored by another key travels on
+		// that key's own session. A probe that signed as that key (signEntity
+		// records it) is routed there, so it measures what it was written to
+		// measure instead of scoring 401 not_session_author.
+		// S-5: a session peer executes a recorded request once; a probe that
+		// presents the same envelope again means "the same request, asked
+		// again" — under a fresh request_id and issued_at, re-signed by its
+		// author — never a replay (the replay rows build their own).
+		if SessionMode && !execData.Author.IsZero() {
+			if fresh, ok := c.freshenIfResent(env, execData); ok {
+				env = fresh
+				execData, _ = types.ExecuteDataFromEntity(env.Root)
+				rawReqID = execData.RequestID
+			}
+		}
+		if SessionMode && !execData.Author.IsZero() && execData.Author != c.identityEntity.ContentHash {
+			if kp, ok := authorKey(execData.Author); ok {
+				resp, err := sendAs(c, kp, env)
+				return resp, nil, err
+			}
+		}
 	}
 	rawBytes, err := c.sendAndReadResponse(ctx, rawReqID, env)
 	if err != nil {

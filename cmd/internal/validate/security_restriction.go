@@ -2,6 +2,7 @@ package validate
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -51,6 +52,34 @@ func probeUndeclaredConstraintDenied(client *PeerClient) CheckOutcome {
 	}
 	return toOutcome(withCheck(denyOutcome(client, env,
 		"a tree:get grant whose constraints carry a key the tree handler does not declare (skipping it widens the grant)", false), name, k29Ref))
+}
+
+// probeUndeclaredConstraintEntrySkipped (core rev 4 S-13): the same unreadable
+// entry, now BESIDE a readable one, MUST NOT deny the request — the entry is
+// skipped and the readable sibling authorizes. Paired with the arm above, it
+// discriminates both wrong readings: a peer that ignores the unknown key
+// admits the lone entry (FAILs above); a peer that denies the whole request on
+// an undeclared key refuses here (FAILs this).
+func probeUndeclaredConstraintEntrySkipped(client *PeerClient) CheckOutcome {
+	const name = "restriction_undeclared_constraint_entry_skipped"
+	raw, err := ecf.Encode(map[string]any{"k29_unknown_restriction": uint64(1)})
+	if err != nil {
+		return FailCheck("encode constraints: " + err.Error())
+	}
+	caps := validChainCaps(nil, 1)
+	readable := caps[0].grant
+	caps[0].grant.Constraints = cbor.RawMessage(raw)
+	caps[0].extra = []types.GrantEntry{readable}
+	chain, err := mintSelfChain(client, caps)
+	if err != nil {
+		return FailCheck("mint: " + err.Error())
+	}
+	env, err := executeWithSelfChain(client, chain, serverTreeURI(client), "get", admitResource())
+	if err != nil {
+		return FailCheck("build: " + err.Error())
+	}
+	c := admitOutcome(client, env, "a grant whose first entry carries an undeclared constraint key and whose second entry is the same scope with none (the entry is skipped, the sibling authorizes)")
+	return toOutcome(withCheck(c, name, strings.Replace(k29Ref, "rev 3", "rev 4", 1)))
 }
 
 // probeUnknownCaveatDenied: a link carrying a `delegation_caveats` field the

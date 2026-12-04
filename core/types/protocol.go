@@ -103,10 +103,27 @@ type ExecuteData struct {
 	// (EXTENSION-DURABILITY §2 — exploratory extension extracted from
 	// EXTENSION-INBOX §10). Independent of DeliverTo/DeliverToken.
 	DurabilityRequest *DurabilityRequestData `cbor:"durability_request,omitempty"`
+	// Core post-0.8.3.25 S-5: a signed request names its receiver and its
+	// lifetime. audience is the peer it is for; issued_at and expires_at are
+	// ms since the Unix epoch. Required on every EXECUTE that carries author
+	// where S-5 is enforced (a session); a deadline is a function of these
+	// signed bytes alone.
+	Audience  string  `cbor:"audience,omitempty"`
+	IssuedAt  uint64  `cbor:"issued_at,omitempty"`
+	ExpiresAt *uint64 `cbor:"expires_at,omitempty"`
 }
+
+// ExecuteDefaults, when set, fills fields of an EXECUTE before it is encoded
+// — the validator's seam for stamping S-5's audience and issued_at onto every
+// request it builds by hand while it validates a session peer. A peer never
+// sets it: its requests are stamped where they are authored.
+var ExecuteDefaults func(*ExecuteData)
 
 // ToEntity creates a system/protocol/execute entity.
 func (d ExecuteData) ToEntity() (entity.Entity, error) {
+	if ExecuteDefaults != nil {
+		ExecuteDefaults(&d)
+	}
 	raw, err := ecf.Encode(d)
 	if err != nil {
 		return entity.Entity{}, err
@@ -125,6 +142,9 @@ func ExecuteDataFromEntity(e entity.Entity) (ExecuteData, error) {
 
 // ExecuteResponseData is the data payload for system/protocol/execute/response.
 type ExecuteResponseData struct {
+	// Request is the content hash of the EXECUTE this answers (core
+	// post-0.8.3.25 S-5): a caller matches by it, per session.
+	Request   hash.Hash       `cbor:"request,omitzero"`
 	RequestID string          `cbor:"request_id"`
 	Status    uint            `cbor:"status"`
 	Result    cbor.RawMessage `cbor:"result"`
@@ -166,6 +186,11 @@ type ErrorData struct {
 	Code           string    `cbor:"code"`
 	Message        string    `cbor:"message,omitempty"`
 	RejectedMarker hash.Hash `cbor:"rejected_marker,omitzero"`
+	// Now and Bound are carried by a 401 stale_request (core post-0.8.3.25
+	// S-5): the receiver's clock, or the lifetime bound that refused the
+	// request, in ms. go's reading of "the refusal's result carries".
+	Now   uint64 `cbor:"now,omitempty"`
+	Bound uint64 `cbor:"bound,omitempty"`
 }
 
 // ToEntity creates a system/protocol/error entity.

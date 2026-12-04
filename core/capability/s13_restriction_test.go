@@ -105,3 +105,69 @@ func TestVerifyChainDeniesUnknownCaveat_K29(t *testing.T) {
 		}
 	}
 }
+
+// TestFindMatchingGrantForHandler_SkipsUndeclaredEntry_K29 pins core rev 4
+// S-13's constraint half: an entry carrying a key the target handler does not
+// declare is SKIPPED (the next entry may authorize), never ignored and never a
+// deny of the whole request. Rev 3 go denied the request; rev 4 corrected it.
+func TestFindMatchingGrantForHandler_SkipsUndeclaredEntry_K29(t *testing.T) {
+	local := testPeerID
+	enc := func(m map[string]any) cbor.RawMessage {
+		b, err := ecf.Encode(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	plain := types.GrantEntry{
+		Handlers:   types.CapabilityScope{Include: []string{"system/query"}},
+		Operations: types.CapabilityScope{Include: []string{"find"}},
+		Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+	}
+	withKey := func(k string) types.GrantEntry {
+		g := plain
+		g.Constraints = enc(map[string]any{k: uint64(1)})
+		return g
+	}
+	now := uint64(time.Now().UnixMilli())
+	exec := types.ExecuteData{Operation: "find"}
+	for _, tc := range []struct {
+		name     string
+		grants   []types.GrantEntry
+		declared []string
+		wantOK   bool
+		wantKey  string // the constraint key on the entry that authorized, "" = none
+	}{
+		{"lone undeclared entry → no entry authorizes", []types.GrantEntry{withKey("region")}, []string{"max_results"}, false, ""},
+		{"undeclared entry beside a plain one → the plain one authorizes", []types.GrantEntry{withKey("region"), plain}, []string{"max_results"}, true, ""},
+		{"declared key → that entry authorizes", []types.GrantEntry{withKey("max_results")}, []string{"max_results"}, true, "max_results"},
+		{"handler declares none, nil", []types.GrantEntry{withKey("max_results")}, nil, false, ""},
+		{"unreadable constraints entry skipped, sibling authorizes", []types.GrantEntry{{Handlers: plain.Handlers, Operations: plain.Operations, Resources: plain.Resources, Constraints: cbor.RawMessage{0x01}}, plain}, []string{"max_results"}, true, ""},
+	} {
+		td := types.CapabilityTokenData{Grants: tc.grants, CreatedAt: now - 1000}
+		g, ok := FindMatchingGrantForHandler(exec, td, "system/query", local, local, tc.declared)
+		if ok != tc.wantOK {
+			t.Errorf("%s: permitted=%v, want %v", tc.name, ok, tc.wantOK)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		got := ""
+		if len(g.Constraints) > 0 {
+			var m map[string]any
+			_ = cbor.Unmarshal(g.Constraints, &m)
+			for k := range m {
+				got = k
+			}
+		}
+		if got != tc.wantKey {
+			t.Errorf("%s: authorizing entry carries %q, want %q", tc.name, got, tc.wantKey)
+		}
+	}
+	// Without the handler (FindMatchingGrant), constraints are the caller's to
+	// interpret: the lone entry matches and is returned for the caller to read.
+	if _, ok := FindMatchingGrant(exec, types.CapabilityTokenData{Grants: []types.GrantEntry{withKey("region")}, CreatedAt: now - 1000}, "system/query", local, local); !ok {
+		t.Error("FindMatchingGrant must leave constraints to its caller")
+	}
+}

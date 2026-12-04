@@ -34,9 +34,10 @@ import (
 //          §3.4 invariant-pointer convergence)
 //   4. Wire dispatch EXECUTE entity://<target>/<pattern> + assert the
 //      response round-trips correctly (proves the body is invoked).
-//   5. Wire unregister + assert the grant-signature is also removed
-//      (writer/unregister symmetry — v0.4 §10.1 unregister-teardown
-//      addition per Go cohort review).
+//   5. Wire unregister + assert the grant-signature is STILL bound (core
+//      rev 5: unregister removes no signature — it reversed v0.4 §10.1's
+//      writer/unregister symmetry, which let a rebind of grants/{pattern}
+//      aim the removal at any token the peer signed).
 //
 // What this gate does NOT test: the body-binding mechanism itself
 // (impl-private per §9.4). A 501-stubbed register or a peer with no
@@ -84,7 +85,7 @@ func runCoreRegisterGate(ctx context.Context, client *PeerClient, r *CheckRunner
 	r.Declare("core_register_grant_at_path", "V7 §6.2, §6.8; PROPOSAL v7.74 §10.1 step 4")
 	r.Declare("core_register_grant_signature_at_invariant_path", "V7 §3.5, v7.74 v0.4 §3.4; PROPOSAL v7.74 §10.1 step 4")
 	r.Declare("core_register_unregister_status", "V7 §6.2; PROPOSAL v7.74 §10.1 unregister teardown")
-	r.Declare("core_register_unregister_signature_removed", "v7.74 v0.4 §3.4 writer/unregister symmetry; PROPOSAL v7.74 §10.1 unregister teardown")
+	r.Declare("core_register_unregister_signature_kept", "V7 §6.2/§6.13(a) as amended by core post-0.8.3.25 rev 5 S-7 (K-23; keystone Q-33) — unregister unbinds the manifest, the interface and the grant, and REMOVES NO SIGNATURE: a signature is not authority, and a verified binding is never displaced (S-10). Replaces the v7.74 writer/unregister-symmetry row, which asserted the removal rev 5 withdraws")
 	r.Declare("validate_echo_dispatch", "GUIDE-CONFORMANCE §7a.1 — verbatim-echo dispatch (the §10.1 dispatch half, moved off compute/literal)")
 	r.Declare("core_register_dispatch_reached", "V7 §6.13, §6.2; PROPOSAL v7.74 §10.1 (KS-62) — one EXECUTE at the REGISTERED pattern asserts the dispatch REACHED the handler (not 404 handler_not_found). The §7a.3/A-011 move sent the dispatch half to system/validate/echo, so nothing ever dispatched the pattern the gate registered — a registration that wrote the three artifacts but wired no dispatchable handler passed every check")
 
@@ -103,7 +104,7 @@ func runCoreRegisterGate(ctx context.Context, client *PeerClient, r *CheckRunner
 			"core_register_grant_at_path",
 			"core_register_grant_signature_at_invariant_path",
 			"core_register_unregister_status",
-			"core_register_unregister_signature_removed",
+			"core_register_unregister_signature_kept",
 			"validate_echo_dispatch",
 		} {
 			n := n
@@ -323,7 +324,7 @@ func runCoreRegisterGate(ctx context.Context, client *PeerClient, r *CheckRunner
 	// Half-removed state — grant gone, signature lingering — is the
 	// v0.4 §10.1 hazard the unregister-teardown coverage exists to
 	// prevent.
-	r.Run("core_register_unregister_signature_removed", func() CheckOutcome {
+	r.Run("core_register_unregister_signature_kept", func() CheckOutcome {
 		if out, ok := r.Require("core_register_unregister_status"); !ok {
 			return out
 		}
@@ -331,13 +332,11 @@ func runCoreRegisterGate(ctx context.Context, client *PeerClient, r *CheckRunner
 			return out
 		}
 		sigPath := r.Load("grant_sig_path").(string)
-		_, _, err := client.TreeGet(ctx, sigPath)
-		if err == nil {
-			return FailCheck(fmt.Sprintf("signature still present at %s after unregister (writer/unregister symmetry violation)", sigPath))
+		if _, _, err := client.TreeGet(ctx, sigPath); err != nil {
+			return FailCheck(fmt.Sprintf("the grant's signature at %s was removed by unregister (%v) — rev 5: unregister removes no signature; the landed removal let a rebind of grants/{pattern} delete any token's signature this peer made", sigPath, err))
 		}
-		return PassCheck(fmt.Sprintf("signature at %s removed by unregister", sigPath))
+		return PassCheck(fmt.Sprintf("signature at %s still bound after unregister", sigPath))
 	})
-
 }
 
 // sendCoreRegister issues the wire register-op without the

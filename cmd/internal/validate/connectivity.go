@@ -45,7 +45,11 @@ func runConnectivity(ctx context.Context, client *PeerClient) ([]CheckResult, bo
 	// SPEC-FINDING F12: negative proof-of-possession probes (nonce-echo +
 	// signature verification at §4.6). These use fresh connections, so they
 	// run independent of the main handshake's success.
-	results = append(results, runHandshakeProofChecks(ctx, client.Addr())...)
+	if !SessionMode {
+		// The nonce handshake's probes. On a session (S-2) there is no hello
+		// request and no nonce; session_layer drives the session's own.
+		results = append(results, runHandshakeProofChecks(ctx, client.Addr())...)
+	}
 
 	// S2: request_id correlation — the peer MUST echo the EXECUTE's
 	// request_id (§6.11(b)/§3.3:742). Runs on the established connection.

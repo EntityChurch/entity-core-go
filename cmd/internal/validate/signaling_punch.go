@@ -104,6 +104,7 @@ func runSignalingPunch(ctx context.Context, r *CheckRunner, sigA, sigB *signalin
 		// §6.5 (b) §4.4: initiator drove the crossing off the §3 key —
 		// symmetric. Set before the handshake; the mint fires at its tail.
 		conn.MarkEstablishedViaRendezvousKey()
+		conn.ExpectPeer(crypto.PeerID(idB)) // §7.4.1: the punched path names its peer
 		if err := conn.PerformConnect(pctx); err != nil {
 			conn.Close()
 			return FailCheck("handshake over punched path: " + err.Error())
@@ -232,6 +233,7 @@ func buildInProcPunchPeer() (*peer.Peer, error) {
 		peer.WithStore(store.NewMemoryContentStore()),
 		peer.WithLocationIndex(store.NewMemoryLocationIndex()),
 		peer.WithConnectionGrants(peer.OpenAccessGrants()),
+		peer.WithSession(SessionMode),
 	)
 }
 

@@ -195,6 +195,7 @@ func (d *Dispatcher) presentedAuthorizes(capEnt entity.Entity, includedChain []e
 		ContentStore:  d.Store,
 		LocationIndex: d.LocationIndex,
 		Included:      included,
+		KeyCache:      d.peerRevocationCache(),
 	}) {
 		return false
 	}

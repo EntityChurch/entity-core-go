@@ -210,6 +210,11 @@ func runInitiator(ctx context.Context, p *peer.Peer, party *signaling.PunchParty
 	// the handshake — the reciprocal mint fires at its tail. Locally derived;
 	// nothing about it goes on the wire.
 	conn.MarkEstablishedViaRendezvousKey()
+	if expected != "" {
+		conn.ExpectPeer(crypto.PeerID(expected)) // §7.4.1: pair mode names the peer
+	} else {
+		conn.AllowDiscovery() // an unpaired punch learns who answered
+	}
 	if err := conn.PerformConnect(ctx); err != nil {
 		conn.Close()
 		return map[string]any{"ok": false, "dialed_outbound": dialed.Load(), "error": "handshake over punched path: " + err.Error()}

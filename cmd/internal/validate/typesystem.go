@@ -257,7 +257,9 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 // Q1/Q2/Q3 corrections and Rust's SUBSTITUTE leg holds — then divergences
 // promote to ratified-core FAIL behavior.
 func isProvisionalType(name string) bool {
-	return strings.HasPrefix(name, "system/substitute/")
+	// system/capability/withdrawal is core post-0.8.3.25 rev 5's (S-7, §3.6),
+	// unfolded: matched where present, owed by nobody until the fold.
+	return strings.HasPrefix(name, "system/substitute/") || name == types.TypeCapWithdrawal
 }
 
 // isOptionalDeferredImplType names types that are RATIFIED and pinned but

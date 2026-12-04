@@ -6,7 +6,6 @@
     "?.core_register_capability_refused": "NON_NORMATIVE",
     "?.core_register_dispatch_reached": "PARTIAL",
     "?.core_register_refused_publishes_nothing": "NON_NORMATIVE",
-    "?.core_register_unregister_signature_removed": "UNRESOLVED",
     "?.role_int_2_assignment_propagation": "NON_NORMATIVE",
     "?.role_stage2_cap_survives_revoke": "NO_CITATION",
     "?.role_stage2_encoding_consistency": "NO_CITATION",

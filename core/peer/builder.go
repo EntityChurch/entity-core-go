@@ -51,6 +51,7 @@ type config struct {
 	maxCascadeDepth        *uint64
 	ownerIdentityHash      *hash.Hash
 	seedPolicy             []SeedPolicyEntry
+	session                bool
 }
 
 // handlerEntry preserves WithHandler insertion order so type registration
@@ -67,6 +68,15 @@ type handlerEntry struct {
 
 // Option configures a Peer during construction.
 type Option func(*config)
+
+// WithSession runs every TCP and WebSocket connection, in both directions,
+// over an encrypted session (core post-0.8.3.25 S-1, S-2, S-12): a hybrid
+// Noise handshake, then the §1.6 frame stream inside transport messages, then
+// the session-proof connect exchange. Off by default until the cohort builds
+// it: a session peer and a plaintext peer cannot talk to each other.
+func WithSession(on bool) Option {
+	return func(c *config) { c.session = on }
+}
 
 // WithIdentity sets the peer's keypair.
 func WithIdentity(kp crypto.Keypair) Option {

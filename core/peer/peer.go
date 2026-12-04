@@ -85,6 +85,13 @@ type Peer struct {
 	// self-limiting (the external-admission carve-out). Fixed at
 	// construction via WithMaxInboundConnections.
 	maxInboundConns int
+	// session is WithSession: every connection runs over an encrypted
+	// session (core post-0.8.3.25 S-1).
+	session bool
+	// unestablished counts session handshakes in progress — §4.10(e).
+	unestablished atomic.Int64
+	// handshakes is §4.10(h)'s rate bound.
+	handshakes handshakeRate
 	// inboundConns is the live count, held as an atomic rather than derived
 	// from p.connections because that slice mixes inbound and outbound and
 	// is walked under p.mu on every add/remove — the admission decision sits
@@ -327,6 +334,13 @@ func New(opts ...Option) (*Peer, error) {
 	notifyingLI.SetEmitSuppressed(false)
 
 	dispatcher := protocol.NewDispatcher(reg, cs, namespacedLI, kp, cfg.debugLog)
+	// S-5's records and clocks live in the peer's private durable state, not
+	// the tree: a sqlite index carries a local_state table; otherwise memory.
+	if ls, ok := li.(store.LocalState); ok {
+		dispatcher.LocalState = ls
+	} else {
+		dispatcher.LocalState = store.NewMemoryLocalState()
+	}
 	dispatcher.CapabilityIndex = capability.NewMemoryCapabilityIndex()
 	if cfg.identityBindingChecker != nil {
 		dispatcher.IdentityBindingChecker = cfg.identityBindingChecker
@@ -390,6 +404,11 @@ func New(opts ...Option) (*Peer, error) {
 	if cfg.maxInboundConns != nil {
 		p.maxInboundConns = *cfg.maxInboundConns
 	}
+	p.session = cfg.session
+
+	// S-6: connect:renew counts against §4.10(h)'s handshake rate — the same
+	// counter the transport accept path admits a handshake through.
+	ch.SetRenewAdmit(func(src string) bool { return p.handshakes.admitSource(sourceKeyOf(src)) })
 
 	// Wire remote execute.
 	dispatcher.RemoteExecute = p.remoteExecute
@@ -399,6 +418,10 @@ func New(opts ...Option) (*Peer, error) {
 	// here instead of re-inlining the chain. Inert until some counterpart
 	// actually sends references (see core/peer/authored_grants.go).
 	dispatcher.AuthoredGrantSupplier = p.authoredGrants.supply
+
+	// Core rev 5 S-9: a key's revocation, bound or cached, ends its sessions.
+	// A live session no longer makes a key's revocation permanent.
+	dispatcher.OnKeyRevoked = p.endSessionsWithKey
 
 	// Register configured remote peers (seeds transport addresses in tree).
 	for _, r := range cfg.remotes {
@@ -569,6 +592,19 @@ func (p *Peer) ListenReady(ctx context.Context, ready chan struct{}) error {
 			continue
 		}
 		p.debugf("accepted connection from %s", conn.RemoteAddr())
+		if p.session {
+			p.inboundConns.Add(1)
+			go func() {
+				defer p.inboundConns.Add(-1)
+				c := p.acceptSession(conn)
+				if c == nil {
+					return
+				}
+				p.addConnection(c)
+				c.serve(p.serveCtx)
+			}()
+			continue
+		}
 		c := newConnection(p, conn)
 		p.addConnection(c)
 		p.inboundConns.Add(1)
@@ -599,7 +635,10 @@ func (p *Peer) Connect(ctx context.Context, addr string) (*Connection, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dial: %w", err)
 	}
-	c := newConnection(p, conn)
+	c, err := p.newOutbound(conn)
+	if err != nil {
+		return nil, err
+	}
 	p.addConnection(c)
 	return c, nil
 }
@@ -614,7 +653,12 @@ func (p *Peer) Connect(ctx context.Context, addr string) (*Connection, error) {
 // through the NETWORK §10.3 live-establishment seam. The punch INITIATOR (the
 // side that offered connect-request) takes the client role.
 func (p *Peer) ConnectVia(conn net.Conn) *Connection {
-	c := newConnection(p, conn)
+	c, err := p.newOutbound(conn)
+	if err != nil {
+		// The session handshake failed and closed conn; the caller's
+		// PerformConnect then fails on the closed transport.
+		c = newConnection(p, conn)
+	}
 	p.addConnection(c)
 	return c
 }
@@ -629,6 +673,15 @@ func (p *Peer) ConnectVia(conn net.Conn) *Connection {
 // PerformConnect completes. Serving stops when the connection closes or the
 // peer's serveCtx is cancelled.
 func (p *Peer) ServeConn(conn net.Conn) *Connection {
+	if p.session {
+		c := p.acceptSession(conn)
+		if c == nil {
+			return newConnection(p, conn) // closed: the handshake failed
+		}
+		p.addConnection(c)
+		go c.serve(p.serveCtx)
+		return c
+	}
 	c := newConnection(p, conn)
 	p.addConnection(c)
 	go c.serve(p.serveCtx)
@@ -673,11 +726,24 @@ func (p *Peer) ListenWebSocketReady(ctx context.Context, addr, urlPath string, r
 		// Connection lifetime is bounded by the peer-lifetime serveCtx,
 		// NOT the http.Request ctx (which expires after this handler
 		// returns — see http.Hijacker note in coder/websocket docs).
+		if p.session {
+			// §1.6 as amended by S-1: each WebSocket message carries one
+			// flight element or one transport message, so the read limit is
+			// 65,537 bytes, set before anything is buffered.
+			c.SetReadLimit(65_537)
+		}
 		local := wsAddr{url: "ws://" + ln.Addr().String() + urlPath}
 		remote := wsAddr{url: "ws://" + r.RemoteAddr + urlPath}
 		wConn := newWSConn(p.serveCtx, c, local, remote)
 		p.debugf("ws: accepted connection from %s", r.RemoteAddr)
-		conn := newConnection(p, wConn)
+		var conn *Connection
+		if p.session {
+			if conn = p.acceptSession(wConn); conn == nil {
+				return
+			}
+		} else {
+			conn = newConnection(p, wConn)
+		}
 		p.addConnection(conn)
 		// Block until the connection's serve loop returns. http.Server
 		// would otherwise close the underlying TCP socket as soon as
@@ -715,10 +781,16 @@ func (p *Peer) ConnectWebSocket(ctx context.Context, url string) (*Connection, e
 	if err != nil {
 		return nil, fmt.Errorf("ws dial %s: %w", url, err)
 	}
+	if p.session {
+		c.SetReadLimit(65_537) // §1.6 as amended by S-1
+	}
 	local := wsAddr{url: "ws://local"}
 	remote := wsAddr{url: url}
 	wConn := newWSConn(p.serveCtx, c, local, remote)
-	conn := newConnection(p, wConn)
+	conn, err := p.newOutbound(wConn)
+	if err != nil {
+		return nil, err
+	}
 	p.addConnection(conn)
 	return conn, nil
 }
@@ -1271,7 +1343,10 @@ func seedFromRegistries(typeReg *types.TypeRegistry, reg *handler.Registry, cs s
 			// that honors "tree is the source of truth." No grant is
 			// emitted; loadValidatedGrant allows the missing-grant
 			// fall-through for compiled handlers (dispatch.go:341).
-			hd := types.HandlerData{Interface: "system/handler/" + pattern}
+			hd := types.HandlerData{
+				Interface:      "system/handler/" + pattern,
+				ConstraintKeys: handler.DeclaredConstraintKeys(h),
+			}
 			ent, err := hd.ToEntity()
 			if err != nil {
 				return fmt.Errorf("create minimal handler entity %s: %w", pattern, err)
@@ -1286,6 +1361,11 @@ func seedFromRegistries(typeReg *types.TypeRegistry, reg *handler.Registry, cs s
 			continue
 		}
 		manifest := mp.Manifest()
+		if len(manifest.ConstraintKeys) == 0 {
+			// Core rev 4 S-13: a compiled declaration publishes through the
+			// manifest and the stored system/handler, where dispatch reads it.
+			manifest.ConstraintKeys = handler.DeclaredConstraintKeys(h)
+		}
 
 		// Interface entity (public contract: pattern, name, operations).
 		ifacePath := "system/handler/" + pattern
@@ -1307,6 +1387,7 @@ func seedFromRegistries(typeReg *types.TypeRegistry, reg *handler.Registry, cs s
 			MaxScope:       manifest.MaxScope,
 			InternalScope:  manifest.InternalScope,
 			ExpressionPath: manifest.ExpressionPath,
+			ConstraintKeys: manifest.ConstraintKeys,
 		}
 		handlerEnt, err := handlerData.ToEntity()
 		if err != nil {

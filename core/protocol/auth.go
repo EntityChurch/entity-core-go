@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"errors"
 	"fmt"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
@@ -89,10 +90,12 @@ func (d *Dispatcher) resolveAuthoredGrant(env entity.Envelope, execData types.Ex
 	return entity.Envelope{Root: env.Root, Included: augmented}
 }
 
-// VerifyRequest verifies the integrity and authenticity of an EXECUTE envelope.
-// It checks: content hashes, signature target-matching, Ed25519 signature,
-// capability chain, and grantee == author.
-func VerifyRequest(env entity.Envelope, localPeerID crypto.PeerID) error {
+// authenticateRequest is verify_request's authentication half (steps 0–3):
+// the included-map key binding, the author's identity, the signature found by
+// target-matching, signer == author, and the signature over the EXECUTE's
+// content hash under the author's key_type. Shared by the ordinary path and
+// §6.2's case-(b) revoke, which differ only in what the capability step checks.
+func authenticateRequest(env entity.Envelope) (types.ExecuteData, error) {
 	// 0. Bind every included map key to the entity it addresses BEFORE any
 	// authority lookup. Author identity (step 1), signature signer, capability,
 	// grantee and the whole chain (step 5) all resolve BY HASH out of
@@ -105,50 +108,62 @@ func VerifyRequest(env entity.Envelope, localPeerID crypto.PeerID) error {
 	// hence the auth-class code), and because VerifyRequest is a standalone
 	// verifier that may be reached without a prior ValidateAll.
 	if err := entity.VerifyIncludedKeyBinding(env.Included); err != nil {
-		return fmt.Errorf("%w: %v", ecerrors.ErrAuthenticationFailed, err)
+		return types.ExecuteData{}, fmt.Errorf("%w: %v", ecerrors.ErrAuthenticationFailed, err)
 	}
 
 	execData, err := types.ExecuteDataFromEntity(env.Root)
 	if err != nil {
-		return fmt.Errorf("%w: invalid execute: %v", ecerrors.ErrAuthenticationFailed, err)
+		return types.ExecuteData{}, fmt.Errorf("%w: invalid execute: %v", ecerrors.ErrAuthenticationFailed, err)
 	}
 
 	// 1. Find author identity.
 	if execData.Author.IsZero() {
-		return fmt.Errorf("%w: missing author", ecerrors.ErrAuthenticationFailed)
+		return types.ExecuteData{}, fmt.Errorf("%w: missing author", ecerrors.ErrAuthenticationFailed)
 	}
 	authorEntity, ok := env.FindIncluded(execData.Author)
 	if !ok {
-		return fmt.Errorf("%w: author identity not in included", ecerrors.ErrAuthenticationFailed)
+		return types.ExecuteData{}, fmt.Errorf("%w: author identity not in included", ecerrors.ErrAuthenticationFailed)
 	}
 	authorData, err := types.PeerDataFromEntity(authorEntity)
 	if err != nil {
-		return fmt.Errorf("%w: invalid author identity: %v", ecerrors.ErrAuthenticationFailed, err)
+		return types.ExecuteData{}, fmt.Errorf("%w: invalid author identity: %v", ecerrors.ErrAuthenticationFailed, err)
 	}
 
 	// 2. Find signature via target-matching.
 	sigEntity, ok := env.FindSignatureFor(env.Root.ContentHash)
 	if !ok {
-		return fmt.Errorf("%w: no signature found for execute", ecerrors.ErrAuthenticationFailed)
+		return types.ExecuteData{}, fmt.Errorf("%w: no signature found for execute", ecerrors.ErrAuthenticationFailed)
 	}
 	sigData, err := types.SignatureDataFromEntity(sigEntity)
 	if err != nil {
-		return fmt.Errorf("%w: invalid signature: %v", ecerrors.ErrAuthenticationFailed, err)
+		return types.ExecuteData{}, fmt.Errorf("%w: invalid signature: %v", ecerrors.ErrAuthenticationFailed, err)
 	}
 
 	// Verify signer matches author.
 	if sigData.Signer != execData.Author {
-		return fmt.Errorf("%w: signer %s != author %s", ecerrors.ErrAuthenticationFailed, sigData.Signer, execData.Author)
+		return types.ExecuteData{}, fmt.Errorf("%w: signer %s != author %s", ecerrors.ErrAuthenticationFailed, sigData.Signer, execData.Author)
 	}
 
 	// 3. Verify author signature over execute's content_hash bytes,
 	// dispatching on author's declared key_type (v7.67 §3 crypto-agility).
 	ktByte, ktOK := authorData.KeyTypeByte()
 	if !ktOK {
-		return fmt.Errorf("%w: author key_type %q not supported", ecerrors.ErrAuthenticationFailed, authorData.KeyType)
+		return types.ExecuteData{}, fmt.Errorf("%w: author key_type %q not supported", ecerrors.ErrAuthenticationFailed, authorData.KeyType)
 	}
 	if !crypto.Verify(ktByte, authorData.PublicKey, env.Root.ContentHash.Bytes(), sigData.Signature) {
-		return fmt.Errorf("%w: signature verification failed", ecerrors.ErrAuthenticationFailed)
+		return types.ExecuteData{}, fmt.Errorf("%w: signature verification failed", ecerrors.ErrAuthenticationFailed)
+	}
+
+	return execData, nil
+}
+
+// VerifyRequest verifies the integrity and authenticity of an EXECUTE envelope.
+// It checks: content hashes, signature target-matching, Ed25519 signature,
+// capability chain, and grantee == author.
+func VerifyRequest(env entity.Envelope, localPeerID crypto.PeerID) error {
+	execData, err := authenticateRequest(env)
+	if err != nil {
+		return err
 	}
 
 	// 4. Verify capability.
@@ -245,4 +260,38 @@ func VerifyRequestWithBinding(env entity.Envelope, localPeerID crypto.PeerID, lo
 		return nil
 	}
 	return checker.CheckGranteeBinding(capData.Grantee, env)
+}
+
+// VerifyRevokeByGranter is verify_request for §6.2's case-(b) revoke (core rev
+// 5 S-7). The EXECUTE's `capability` is the TARGET — the link being revoked —
+// and the chain step checks a different predicate for it: the target's chain
+// verifies to this peer by signature and root (VerifyChainForRevoke: exactly
+// signatures, linkage and root), and the request's author is a granter of a
+// link at or above the target. A multi-granter constituent's revoke of the
+// root is a withdrawal of its own signature, checked by VerifyWithdrawal. The
+// target's expiry and revocation are NOT checked. Authentication is the
+// ordinary path's. A failure here is not final: the caller decides the
+// request as case (a) when this predicate does not hold.
+func VerifyRevokeByGranter(env entity.Envelope, localPeerID crypto.PeerID) error {
+	execData, err := authenticateRequest(env)
+	if err != nil {
+		return err
+	}
+	target, ok := env.FindIncluded(execData.Capability)
+	if !ok {
+		return fmt.Errorf("%w: case-(b) revoke: target capability not in included", ecerrors.ErrCapabilityDenied)
+	}
+	if capability.IsConstituentWithdrawal(target, execData.Author, env.Included) {
+		return capability.VerifyWithdrawal(target, execData.Author, env.Included, localPeerID)
+	}
+	if err := capability.VerifyChainForRevoke(target, env.Included, localPeerID); err != nil {
+		if errors.Is(err, ecerrors.ErrChainTooDeep) {
+			return err
+		}
+		return fmt.Errorf("%w: case-(b) revoke: target chain does not verify here: %v", ecerrors.ErrCapabilityDenied, err)
+	}
+	if !capability.AuthorGrantedAtOrAbove(target, execData.Author, env.Included) {
+		return fmt.Errorf("%w: case-(b) revoke: author granted no link at or above the target", ecerrors.ErrCapabilityDenied)
+	}
+	return nil
 }

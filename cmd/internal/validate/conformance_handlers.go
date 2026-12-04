@@ -119,6 +119,7 @@ func (c *PeerClient) handleReentryEcho(env entity.Envelope) bool {
 	// is already the same encoding of the params entity, so we copy it
 	// through unchanged.
 	respData := types.ExecuteResponseData{
+		Request:   env.Root.ContentHash, // S-5: a response names the EXECUTE it answers
 		RequestID: execData.RequestID,
 		Status:    200,
 		Result:    execData.Params,
@@ -191,6 +192,7 @@ func (c *PeerClient) handleKeepalivePing(env entity.Envelope) bool {
 		return true
 	}
 	respData := types.ExecuteResponseData{
+		Request:   env.Root.ContentHash, // S-5: a response names the EXECUTE it answers
 		RequestID: execData.RequestID,
 		Status:    200,
 		Result:    cbor.RawMessage(resultRaw),
@@ -748,6 +750,8 @@ func (c *PeerClient) mintMultiSigReentryCap() (cap entity.Entity, granters, sigs
 		Granter: types.MultiSigGranter(types.MultiGranter{
 			Signers:   []hash.Hash{c.identityEntity.ContentHash, coIdent.ContentHash},
 			Threshold: 2,
+			// Rooted at this validator, which verifies it on re-entry (rev 4 M6).
+			Audience: c.identityPeerIDString(),
 		}),
 		Grantee:   c.remotePeerIdentityHash,
 		CreatedAt: now,

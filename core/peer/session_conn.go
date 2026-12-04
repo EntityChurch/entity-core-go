@@ -1,0 +1,342 @@
+package peer
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"go.entitychurch.org/entity-core-go/core/capability"
+	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/protocol"
+	"go.entitychurch.org/entity-core-go/core/session"
+	"go.entitychurch.org/entity-core-go/core/types"
+)
+
+// Pre-authentication bounds for a session-mode responder (core post-0.8.3.25
+// §4.10(e)–(g)). Past any of them the transport is closed with no byte.
+const (
+	// sessionHandshakeDeadline is §4.10(f): from accept to a verified
+	// authenticate.
+	sessionHandshakeDeadline = 10 * time.Second
+	// maxUnestablished is §4.10(e): session handshakes in progress at once.
+	maxUnestablished = 256
+	// maxPreEstablishment is §4.10(g): every byte received before
+	// establishment — flight 1, the authenticate envelope, anything pipelined
+	// behind it (RECOMMENDED 64 KiB).
+	maxPreEstablishment = 64 << 10
+	// handshakesPerSecond and handshakesPerSourcePerSecond are §4.10(h):
+	// handshakes begun per second in total, and per source address (an IPv6
+	// source counts per /64).
+	handshakesPerSecond          = 1000
+	handshakesPerSourcePerSecond = 200
+)
+
+// handshakeRate is §4.10(h)'s counter: a one-second window, in total and per
+// source.
+type handshakeRate struct {
+	mu     sync.Mutex
+	window int64
+	total  int
+	per    map[string]int
+}
+
+func (r *handshakeRate) admit(remote net.Addr) bool {
+	return r.admitSource(sourceKey(remote))
+}
+
+// admitSource counts one handshake — or one connect:renew, which S-6 says
+// counts too — against src, an address string as sourceKey reads it ("" when
+// the session has no observed source: the total still applies).
+func (r *handshakeRate) admitSource(src string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if now := time.Now().Unix(); now != r.window {
+		r.window, r.total, r.per = now, 0, map[string]int{}
+	}
+	if r.total >= handshakesPerSecond || r.per[src] >= handshakesPerSourcePerSecond {
+		return false
+	}
+	r.total++
+	r.per[src]++
+	return true
+}
+
+// sourceKey is the address a handshake counts against: the IP, and for IPv6
+// its /64.
+func sourceKey(a net.Addr) string {
+	return sourceKeyOf(a.String())
+}
+
+// sourceKeyOf is sourceKey over an "ip:port" string, which is how a session's
+// observed source is carried (ConnectionState.ObservedAddress).
+func sourceKeyOf(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return host
+	}
+	if ip.To4() == nil {
+		return ip.Mask(net.CIDRMask(64, 128)).String()
+	}
+	return ip.String()
+}
+
+// preAuthConn counts the bytes read from a responder's transport until the
+// session is established, and fails the read that would pass §4.10(g)'s
+// bound — the session then ends and the transport closes with no byte.
+type preAuthConn struct {
+	net.Conn
+	read     atomic.Int64
+	released atomic.Bool
+}
+
+func (c *preAuthConn) Read(p []byte) (int, error) {
+	if !c.released.Load() {
+		if room := maxPreEstablishment - c.read.Load(); room <= 0 {
+			return 0, fmt.Errorf("session: §4.10(g) pre-establishment size bound (%d bytes) reached", maxPreEstablishment)
+		} else if int64(len(p)) > room {
+			p = p[:room]
+		}
+	}
+	n, err := c.Conn.Read(p)
+	c.read.Add(int64(n))
+	return n, err
+}
+
+// sessionFreshness is this peer's declared request-freshness bounds (S-5),
+// carried in its session hello: W 300 s, W_max 7 days, S 30 s.
+var sessionFreshness = &types.FreshnessData{WindowMs: 300_000, MaxWindowMs: 7 * 24 * 3_600_000, SkewMs: 30_000}
+
+// acceptSession runs the responder's side of a session over raw — the
+// handshake, then its hello as the first frame — and returns the connection
+// ready to serve, or nil when the transport was closed (a malformed flight,
+// a failed handshake, a bound reached). The handshake deadline stays armed
+// until authenticate succeeds (Connection.serve clears it).
+func (p *Peer) acceptSession(raw net.Conn) *Connection {
+	if !p.handshakes.admit(raw.RemoteAddr()) {
+		p.debugf("session: §4.10(h) handshake rate reached; closing %s with no byte", raw.RemoteAddr())
+		raw.Close()
+		return nil
+	}
+	if p.unestablished.Add(1) > maxUnestablished {
+		p.unestablished.Add(-1)
+		p.debugf("session: §4.10(e) unestablished bound reached; closing %s with no byte", raw.RemoteAddr())
+		raw.Close()
+		return nil
+	}
+	_ = raw.SetDeadline(time.Now().Add(sessionHandshakeDeadline))
+	counted := &preAuthConn{Conn: raw}
+	sc, err := session.Server(counted)
+	if err != nil {
+		p.unestablished.Add(-1)
+		p.debugf("session: handshake from %s failed: %v", raw.RemoteAddr(), err)
+		return nil
+	}
+	c := newConnection(p, sc)
+	b := sc.Binding()
+	c.connState.SessionBinding = b[:]
+	c.sessionPending = true
+	c.preAuth = counted
+	c.scheduleReplacement()
+	hello, err := p.connectHandler.SessionHelloEnvelope(b[:], sessionFreshness)
+	if err == nil {
+		err = c.SendEnvelope(hello)
+	}
+	if err != nil {
+		p.debugf("session: hello to %s: %v", raw.RemoteAddr(), err)
+		c.establishedOrGone()
+		sc.Close()
+		return nil
+	}
+	return c
+}
+
+// newOutbound wraps a dialed transport as a Connection: in session mode it
+// runs the initiator's handshake first, bounded by the handshake deadline.
+func (p *Peer) newOutbound(raw net.Conn) (*Connection, error) {
+	if !p.session {
+		return newConnection(p, raw), nil
+	}
+	_ = raw.SetDeadline(time.Now().Add(sessionHandshakeDeadline))
+	sc, err := session.Client(raw)
+	if err != nil {
+		return nil, fmt.Errorf("session handshake: %w", err)
+	}
+	c := newConnection(p, sc)
+	b := sc.Binding()
+	c.connState.SessionBinding = b[:]
+	c.scheduleReplacement()
+	return c, nil
+}
+
+// establishedOrGone releases this connection's place in the §4.10(e) count,
+// once: when authenticate succeeds, or when it closes first.
+func (c *Connection) establishedOrGone() {
+	if c.preAuth != nil {
+		c.preAuth.released.Store(true)
+	}
+	if c.sessionPending && c.peer != nil {
+		c.sessionPending = false
+		c.peer.unestablished.Add(-1)
+	}
+}
+
+// ExpectPeer names the peer this dial is for. On a session, the responder's
+// proof MUST name it (§4.7 as amended by S-2: dialing names the peer); a dial
+// with no expected peer is a discovery dial, which must be asked for with
+// AllowDiscovery.
+func (c *Connection) ExpectPeer(pid crypto.PeerID) { c.expectPeer = pid }
+
+// AllowDiscovery makes this dial an explicit discovery dial: the session
+// authenticates whatever key answers, and the caller decides by its own
+// policy whether to trust it (§4.7). PerformConnect then sends authenticate
+// at once, so a caller that wants to decide first must not use this.
+func (c *Connection) AllowDiscovery() { c.discovery = true }
+
+// sessionConnect is the initiator's connect exchange on a session (S-2): it
+// authenticates the responder from its first frame before identifying
+// itself, then sends authenticate with its own proof.
+func (c *Connection) sessionConnect(kp crypto.Keypair, addr net.Addr) (crypto.PeerID, entity.Envelope, error) {
+	if c.expectPeer == "" && !c.discovery {
+		return "", entity.Envelope{}, fmt.Errorf("session: a dial names its peer (ExpectPeer); a discovery dial is asked for explicitly (§4.7)")
+	}
+	first, err := c.RecvEnvelope()
+	if err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("recv session hello: %w", err)
+	}
+	if err := c.validateRecv("session_hello", first); err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("session hello: %w", err)
+	}
+	revoked := func(h hash.Hash) bool {
+		return capability.KeyRevoked(c.peer.Store(), c.peer.LocationIndex(), c.peer.dispatcher.PeerRevocations, h, nil)
+	}
+	sh, err := protocol.VerifySessionHello(first, c.expectPeer, c.connState.SessionBinding, revoked)
+	if err != nil {
+		return "", entity.Envelope{}, err
+	}
+	c.debugf("[%s] <- SESSION HELLO peer_id=%s (proof verified over h)", addr, sh.PeerID)
+	active, activeName, ok := protocol.NegotiateActiveHashFormat(protocol.DefaultAdvertisedHashFormats(), sh.Hello.HashFormats)
+	if !ok {
+		return "", entity.Envelope{}, fmt.Errorf("hash_formats negotiation failed: ours=%v theirs=%v (§4.5)", protocol.DefaultAdvertisedHashFormats(), sh.Hello.HashFormats)
+	}
+	c.debugf("[%s] negotiated active content_hash_format=%s", addr, activeName)
+	c.connState.ActiveHashFormat = active
+	c.connState.RemoteIdentityHash = sh.Identity.ContentHash
+	if st := c.peer.Store(); st != nil {
+		_, _ = st.Put(sh.Identity)
+	}
+	grant, grantInc := c.sessionGrantFor(sh)
+	auth, err := protocol.CreateSessionAuthenticate(kp, sh.PeerID, c.connState.SessionBinding,
+		protocol.DefaultAdvertisedHashFormats(), protocol.DefaultAdvertisedKeyTypes(), grant, grantInc)
+	if err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("create authenticate: %w", err)
+	}
+	c.debugf("[%s] -> SESSION AUTHENTICATE", addr)
+	if err := c.SendEnvelope(auth); err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("send authenticate: %w", err)
+	}
+	resp, err := c.RecvEnvelope()
+	if err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("recv authenticate response: %w", err)
+	}
+	if err := c.validateRecv("authenticate_response", resp); err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("authenticate response: %w", err)
+	}
+	rd, err := types.ExecuteResponseDataFromEntity(resp.Root)
+	if err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("authenticate response: %w", err)
+	}
+	if rd.Status != 200 {
+		return "", entity.Envelope{}, fmt.Errorf("authenticate refused: status %d", rd.Status)
+	}
+	_ = c.conn.SetDeadline(time.Time{})
+	c.debugf("[%s] <- SESSION AUTHENTICATE_RESPONSE", addr)
+	return sh.PeerID, resp, nil
+}
+
+// sessionGrantFor is S-4's initiator half: a peer that dials grants by the
+// same rule it grants when dialed — floor ∪ its policy entry for that
+// identity — so the session is symmetric whichever end dialed. A peer whose
+// assembly is empty (it serves nothing to this identity) sends no grant. The
+// grant is recorded as one this peer authored, so the responder may wield it
+// by reference.
+func (c *Connection) sessionGrantFor(sh protocol.SessionHello) (*types.CapabilityGrantData, map[hash.Hash]entity.Entity) {
+	if c.peer == nil || c.peer.connectHandler == nil {
+		return nil, nil
+	}
+	grants := c.peer.connectHandler.AssembleInboundGrants(c.peer.store, c.peer.locationIndex, sh.PeerID, sh.Identity.ContentHash)
+	env, err := protocol.BuildReentryGrantEnvelope(c.peer.keypair, sh.Identity.ContentHash, grants, c.connState.ActiveHashFormat)
+	if err != nil {
+		c.debugf("session: no grant for %s: %v", sh.PeerID, err)
+		return nil, nil
+	}
+	capEnt, ok := reciprocalCapEntity(env)
+	if !ok {
+		return nil, nil
+	}
+	c.peer.authoredGrants.record(capEnt.ContentHash, env.Included)
+	return &types.CapabilityGrantData{Token: capEnt.ContentHash}, env.Included
+}
+
+// drainDeadline is §4.0's declared drain bound (RECOMMENDED 30 s): past it
+// the transport ends with requests still outstanding at the other end, which
+// then sees truncation.
+const drainDeadline = 30 * time.Second
+
+// ErrNotAdmitted is the outcome of a request outstanding when the other end's
+// CLOSE arrived (§4.0 Close step 3): it was not admitted, and may be resent
+// with the same request_id on another session.
+var ErrNotAdmitted = errors.New("session closed by the other end: the request was not admitted and may be resent")
+
+// BeginDrain starts §4.0's two-phase close on a session connection: it stops
+// admitting (new EXECUTEs are refused 503 session_closing), answers what it
+// admitted, then sends CLOSE and keeps reading until the other end's CLOSE —
+// or the drain deadline — ends the transport.
+func (c *Connection) BeginDrain() {
+	sc, ok := c.conn.(*session.Conn)
+	if !ok || !c.draining.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		deadline := time.Now().Add(drainDeadline)
+		for c.inflight.Load() > 0 && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		c.closeSent.Store(true)
+		_ = sc.CloseWrite()
+		time.AfterFunc(time.Until(deadline), func() { _ = c.Close() })
+	}()
+}
+
+// scheduleReplacement drains a session before MaxSessionAge, so it is
+// replaced by a fresh exchange rather than cut (§4.0 Rekey and replacement).
+func (c *Connection) scheduleReplacement() {
+	time.AfterFunc(session.MaxSessionAge-drainDeadline-time.Minute, c.BeginDrain)
+}
+
+// buildSessionClosingResponse is the 503 session_closing a draining peer
+// answers a new EXECUTE with.
+func buildSessionClosingResponse(requestID string, request hash.Hash) (entity.Envelope, error) {
+	errEnt, err := types.ErrorData{Code: "session_closing", Message: "this session is closing; the request was not admitted — resend it on another session with the same request_id (§4.0)"}.ToEntity()
+	if err != nil {
+		return entity.Envelope{}, err
+	}
+	raw, err := ecf.Encode(errEnt)
+	if err != nil {
+		return entity.Envelope{}, err
+	}
+	root, err := types.ExecuteResponseData{Request: request, RequestID: requestID, Status: 503, Result: raw}.ToEntity()
+	if err != nil {
+		return entity.Envelope{}, err
+	}
+	return entity.NewEnvelope(root, nil), nil
+}

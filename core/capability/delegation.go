@@ -59,6 +59,121 @@ func ResolveGranterPeerIDFromIncluded(granter types.Granter, included map[hash.H
 	return granterPeerIDFromIncluded(granter, included, localPeerID)
 }
 
+// VerifyChainForRevoke is §6.2 case (b)'s chain predicate (core rev 5 S-7):
+// the target's chain verifies to this peer "by signature and root", which is
+// exactly three checks — every link's signature verifies against its granter
+// (a multi-granter root's against its threshold), each link's granter is its
+// parent's grantee, and the root is rooted at this peer (§5.5 M6 for a
+// multi-granter root). Expiry, revocation, attenuation, caveats and
+// representability are NOT checked: a revocation only shrinks authority, and
+// refusing to revoke a malformed or dead link is the one outcome that keeps it
+// alive. Each link is resolved from `included` by its parent hash and every
+// key is bound to its recomputed content hash first, so a forged ancestor
+// naming the author as granter cannot pass.
+func VerifyChainForRevoke(capEntity entity.Entity, included map[hash.Hash]entity.Entity, localPeerID crypto.PeerID) error {
+	if err := entity.VerifyIncludedKeyBinding(included); err != nil {
+		return fmt.Errorf("%w: %v", ecerrors.ErrCapabilityDenied, err)
+	}
+	chain, err := CollectAuthorityChain(capEntity, IncludedResolver(included))
+	if err != nil {
+		if errors.Is(err, ecerrors.ErrChainTooDeep) {
+			return err
+		}
+		return fmt.Errorf("%w: %v", ecerrors.ErrCapabilityDenied, err)
+	}
+	for i, current := range chain {
+		capData, err := types.CapabilityTokenDataFromEntity(current)
+		if err != nil {
+			return fmt.Errorf("%w: invalid capability data: %v", ecerrors.ErrCapabilityDenied, err)
+		}
+		if err := verifyLinkSignatures(current, capData, included); err != nil {
+			return err
+		}
+		if i == len(chain)-1 {
+			return verifyRootGranter(current, capData, included, localPeerID)
+		}
+		granter, single := capData.Granter.SingleHash()
+		if !single {
+			return fmt.Errorf("%w: non-root capability has a multi-granter granter", ecerrors.ErrCapabilityDenied)
+		}
+		parentData, err := types.CapabilityTokenDataFromEntity(chain[i+1])
+		if err != nil {
+			return fmt.Errorf("%w: invalid parent capability: %v", ecerrors.ErrCapabilityDenied, err)
+		}
+		if parentData.Grantee != granter {
+			return fmt.Errorf("%w: parent grantee != current granter", ecerrors.ErrCapabilityDenied)
+		}
+	}
+	return nil
+}
+
+// VerifyWithdrawal is the acceptance rule for a multi-granter constituent's
+// withdrawal of its own signature (core rev 5 S-7): the target is a root
+// whose `audience` is the local peer, the author is in `signers`, and the
+// author's own signature on the root verifies. A withdrawal does not wait for
+// the root to reach `threshold` when `signers` and `threshold` equal a group
+// definition the local peer holds (S-11 (1)). go holds no group definitions,
+// so a root below threshold must still verify here (signatures and root, as
+// VerifyChainForRevoke) — a pre-threshold withdrawal is refused.
+func VerifyWithdrawal(root entity.Entity, author hash.Hash, included map[hash.Hash]entity.Entity, localPeerID crypto.PeerID) error {
+	if err := entity.VerifyIncludedKeyBinding(included); err != nil {
+		return fmt.Errorf("%w: %v", ecerrors.ErrCapabilityDenied, err)
+	}
+	data, err := types.CapabilityTokenDataFromEntity(root)
+	if err != nil {
+		return fmt.Errorf("%w: invalid capability data: %v", ecerrors.ErrCapabilityDenied, err)
+	}
+	mg, multi := data.Granter.Multi()
+	if !multi || data.Parent != nil {
+		return fmt.Errorf("%w: a withdrawal's target is a multi-granter root", ecerrors.ErrCapabilityDenied)
+	}
+	if mg.Audience != string(localPeerID) {
+		return fmt.Errorf("%w: withdrawal: the root's audience is not this peer", ecerrors.ErrCapabilityDenied)
+	}
+	if !mg.HasSigner(author) {
+		return fmt.Errorf("%w: withdrawal: the author is not in signers", ecerrors.ErrCapabilityDenied)
+	}
+	if !signerSignedIncluded(root.ContentHash, author, included) {
+		return fmt.Errorf("%w: withdrawal: the author's own signature on the root does not verify", ecerrors.ErrCapabilityDenied)
+	}
+	if err := verifyLinkSignatures(root, data, included); err != nil {
+		return fmt.Errorf("%w: withdrawal before threshold needs a local group definition, and this peer holds none: %v", ecerrors.ErrCapabilityDenied, err)
+	}
+	return verifyRootGranter(root, data, included, localPeerID)
+}
+
+// signerSignedIncluded reports whether ANY system/signature in `included` by
+// signer over target verifies against signer's identity (also from
+// `included`). Every candidate is tried, so a junk signature beside the real
+// one cannot suppress it.
+func signerSignedIncluded(target, signer hash.Hash, included map[hash.Hash]entity.Entity) bool {
+	idEnt, ok := included[signer]
+	if !ok {
+		return false
+	}
+	idData, err := types.PeerDataFromEntity(idEnt)
+	if err != nil {
+		return false
+	}
+	kt, ok := idData.KeyTypeByte()
+	if !ok {
+		return false
+	}
+	for _, e := range included {
+		if e.Type != types.TypeSignature {
+			continue
+		}
+		sd, err := types.SignatureDataFromEntity(e)
+		if err != nil || sd.Target != target || sd.Signer != signer {
+			continue
+		}
+		if crypto.Verify(kt, idData.PublicKey, target.Bytes(), sd.Signature) {
+			return true
+		}
+	}
+	return false
+}
+
 // VerifyChain validates a capability token's delegation chain end-to-end:
 // signatures, temporal validity, grantee→granter linkage, attenuation,
 // delegation caveats, and that the root cap's granter is the local peer.
@@ -70,6 +185,10 @@ func ResolveGranterPeerIDFromIncluded(granter types.Granter, included map[hash.H
 // validation runs). Both fail closed; the difference is which error code
 // fires for compound-failure cases.
 func VerifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, localPeerID crypto.PeerID) error {
+	return verifyChain(capEntity, included, localPeerID)
+}
+
+func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, localPeerID crypto.PeerID) error {
 	// Bind every included map key to the entity it addresses before any
 	// resolution. Chain-granter, per-link signer identity, and grantee
 	// resolution all read entities BY HASH out of `included`; a mis-keyed entry
@@ -145,15 +264,17 @@ func VerifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 		// Core rev 3 S-8: one predicate, on F with skew S; and a link
 		// future-dated past F + S is refused whatever its not_before says (a
 		// delegator must not choose the clock its own bound is measured on).
-		f, s := FreshnessNow(), Skew()
-		switch CapabilityValidity(capData, f, s) {
-		case NotYetValid:
-			return fmt.Errorf("%w: %w: cap %s (start − S > F)", ecerrors.ErrCapabilityDenied, ecerrors.ErrCapabilityNotYetValid, current.ContentHash)
-		case PastEnd:
-			return fmt.Errorf("%w: %w: cap %s (F ≥ end + S, or an empty interval)", ecerrors.ErrCapabilityDenied, ecerrors.ErrCapabilityExpired, current.ContentHash)
-		}
-		if capData.CreatedAt > f+s {
-			return fmt.Errorf("%w: %w: cap %s is future-dated (created_at > F + S)", ecerrors.ErrCapabilityDenied, ecerrors.ErrCapabilityNotYetValid, current.ContentHash)
+		{
+			f, s := FreshnessNow(), Skew()
+			switch CapabilityValidity(capData, f, s) {
+			case NotYetValid:
+				return fmt.Errorf("%w: %w: cap %s (start − S > F)", ecerrors.ErrCapabilityDenied, ecerrors.ErrCapabilityNotYetValid, current.ContentHash)
+			case PastEnd:
+				return fmt.Errorf("%w: %w: cap %s (F ≥ end + S, or an empty interval)", ecerrors.ErrCapabilityDenied, ecerrors.ErrCapabilityExpired, current.ContentHash)
+			}
+			if capData.CreatedAt > f+s {
+				return fmt.Errorf("%w: %w: cap %s is future-dated (created_at > F + S)", ecerrors.ErrCapabilityDenied, ecerrors.ErrCapabilityNotYetValid, current.ContentHash)
+			}
 		}
 
 		// Site 1: per-link signature verification (V7 §5.5; M4).
@@ -331,10 +452,14 @@ func verifyRootGranter(root entity.Entity, capData types.CapabilityTokenData, in
 		return nil
 	}
 
-	// Multi-sig root: local peer must be in signers AND have signed.
-	// Site 3 runs before Site 1 in V7 §5.5 ordering; this branch does its
-	// own signature verification rather than depending on Site 1's loop.
+	// Multi-sig root (core rev 4 §5.5 M6): valid only where local_peer_id =
+	// audience, the audience is a member of signers, and the local peer has
+	// signed. Site 3 runs before Site 1 in V7 §5.5 ordering; this branch does
+	// its own signature verification rather than depending on Site 1's loop.
 	multi, _ := capData.Granter.Multi()
+	if multi.Audience != string(localPeerID) {
+		return fmt.Errorf("%w: multi-granter root's audience %q is not this peer (rev 4 M6: valid at one peer only)", ecerrors.ErrCapabilityDenied, multi.Audience)
+	}
 	for _, candidate := range multi.Signers {
 		candidateIdentity, ok := included[candidate]
 		if !ok {

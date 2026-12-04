@@ -34,10 +34,36 @@ const (
 )
 
 var (
-	clockMu sync.RWMutex
-	skewMs  = DefaultSkewMs
-	nowFn   = func() uint64 { return uint64(time.Now().UnixMilli()) }
+	clockMu   sync.RWMutex
+	skewMs    = DefaultSkewMs
+	nowFn     = func() uint64 { return uint64(time.Now().UnixMilli()) }
+	discardFn = func() uint64 { return 0 }
 )
+
+// DiscardRecord is R (core rev 5 S-5): the highest end + S_MAX of anything
+// this peer has actually discarded. Expiry is judged on max(F, R), so a
+// discarded record, marker or floor stays expired whatever the wall clock
+// does. 0 until a peer installs its clocks (SetDiscardRecord).
+func DiscardRecord() uint64 {
+	clockMu.RLock()
+	defer clockMu.RUnlock()
+	return discardFn()
+}
+
+// SetDiscardRecord installs R's source — the peer's durable discard record.
+// It is process-wide, as F's seam is; a process that runs several peers shares
+// the highest, which can only refuse earlier.
+func SetDiscardRecord(fn func() uint64) (restore func()) {
+	clockMu.Lock()
+	prev := discardFn
+	discardFn = fn
+	clockMu.Unlock()
+	return func() {
+		clockMu.Lock()
+		discardFn = prev
+		clockMu.Unlock()
+	}
+}
 
 // FreshnessNow is F, the verifier's freshness clock, in ms since the Unix
 // epoch. Until S-5's durable high-water clock lands this is the wall clock;
@@ -109,7 +135,9 @@ func (v Validity) String() string {
 }
 
 // ValidityAt evaluates the predicate for the interval [start, end) at F = f
-// with skew s. A nil end has no upper bound.
+// with skew s. A nil end has no upper bound. Not-yet-valid is judged on F;
+// expired on max(F, R) (core rev 5 S-5): R, the discard record, never
+// decreases, so what was discarded stays expired after any clock step.
 func ValidityAt(start uint64, end *uint64, f, s uint64) Validity {
 	if end != nil && start >= *end {
 		return PastEnd
@@ -117,7 +145,7 @@ func ValidityAt(start uint64, end *uint64, f, s uint64) Validity {
 	if f+s < start {
 		return NotYetValid
 	}
-	if end != nil && f >= *end+s {
+	if end != nil && max(f, DiscardRecord()) >= *end+s {
 		return PastEnd
 	}
 	return Valid
@@ -137,3 +165,9 @@ func CapabilityValidity(c types.CapabilityTokenData, f, s uint64) Validity {
 func CapabilityValidNow(c types.CapabilityTokenData) Validity {
 	return CapabilityValidity(c, FreshnessNow(), Skew())
 }
+
+// MayMint reports whether this peer may mint or sign a time-bounded statement
+// now (core rev 5 S-5): never while F < R, when its clock is provably behind
+// what it has already discarded — whatever it stamped would be expired on its
+// own predicate.
+func MayMint() bool { return FreshnessNow() >= DiscardRecord() }

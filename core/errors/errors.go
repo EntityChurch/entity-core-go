@@ -69,10 +69,9 @@ var (
 	// has been revoked (core rev 2 S-7: a `system/capability/revocation`
 	// marker bound at `system/capability/revocations/{link_hash_hex}`, or — for path-bound
 	// caps — its tree binding removed). V7 v7.71 §A4-AUTHZ pins this as
-	// the EXTENSION-ROLE §5.5 in-flight cascade's own defined code, distinct
-	// from the generic 403 `capability_denied` default. Wire status: 401
-	// `capability_revoked` (the ROLE §5.5 carve-out alongside PR-3's
-	// unresolvable_grantee 401).
+	// a defined code distinct from the generic 403 `capability_denied`
+	// default. Wire status: 403 `capability_revoked` everywhere — core rev 4
+	// L-18 deleted the ROLE §5.5 401 in-flight-cascade carve-out.
 	ErrCapabilityRevoked = errors.New("capability revoked")
 
 	// ErrCapabilityExpired and ErrCapabilityNotYetValid are a chain link

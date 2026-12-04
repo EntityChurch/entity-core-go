@@ -147,6 +147,8 @@ func (d *Dispatcher) DispatchLocalExecute(ctx context.Context, req LocalExecuteR
 		RequestID:         req.RequestID,
 		Bounds:            req.Bounds,
 		Included:          req.Included,
+		PeerRevocations:   d.peerRevocationCache(),
+		OnKeyRevoked:      d.OnKeyRevoked,
 	}
 	rootCtx.Execute = d.makeLocalExecute(ctx, rootCtx)
 	rootCtx.GoAsync = d.submitAsync
@@ -458,6 +460,8 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			Store:             callerCtx.Store,
 			LocationIndex:     callerCtx.LocationIndex,
 			CapabilityIndex:   callerCtx.CapabilityIndex,
+			PeerRevocations:   callerCtx.PeerRevocations,
+			OnKeyRevoked:      callerCtx.OnKeyRevoked,
 			HandlerPattern:    pattern,
 			RequestID:         callerCtx.RequestID,
 			Bounds:            childBounds,

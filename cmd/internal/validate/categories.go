@@ -47,6 +47,7 @@ func AllCategories() []string {
 		catLocalFiles,
 		catMultiSig,
 		catNegotiation,
+		catSessionLayer,
 		catNetwork,
 		catOrigination,
 		catPeerCanonicalization,

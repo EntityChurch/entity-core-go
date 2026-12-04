@@ -29,6 +29,7 @@ const (
 	TypeCapIDScope         = "system/capability/id-scope"
 	TypeCapRequest         = "system/capability/request"
 	TypeCapRevocation      = "system/capability/revocation"
+	TypeCapWithdrawal      = "system/capability/withdrawal"
 	TypeCapRevokeRequest   = "system/capability/revoke-request"
 	TypeCapDelegateRequest = "system/capability/delegate-request"
 	TypeCapPolicyEntry     = "system/capability/policy-entry"
@@ -128,6 +129,9 @@ type HandlerManifestData struct {
 	MaxScope       []GrantEntry                    `cbor:"max_scope,omitempty"`
 	InternalScope  []GrantEntry                    `cbor:"internal_scope,omitempty"`
 	ExpressionPath string                          `cbor:"expression_path,omitempty"`
+	// ConstraintKeys are the grant `constraints` keys the handler enforces
+	// (core rev 4 S-13, §3.6); absent means none.
+	ConstraintKeys []string `cbor:"constraint_keys,omitempty"`
 }
 
 // ToEntity creates a system/handler/manifest entity.
@@ -156,6 +160,10 @@ type HandlerData struct {
 	MaxScope       []GrantEntry `cbor:"max_scope,omitempty"`
 	InternalScope  []GrantEntry `cbor:"internal_scope,omitempty"`
 	ExpressionPath string       `cbor:"expression_path,omitempty"`
+	// ConstraintKeys are the grant `constraints` keys this handler enforces
+	// (core rev 4 S-13, §3.6). The dispatcher reads them from here — the stored
+	// system/handler — never from a compiled declaration. Absent means none.
+	ConstraintKeys []string `cbor:"constraint_keys,omitempty"`
 }
 
 // ToEntity creates a system/handler entity.
@@ -540,6 +548,29 @@ func (d CapabilityRevocationData) ToEntity() (entity.Entity, error) {
 		return entity.Entity{}, err
 	}
 	return entity.NewEntity(TypeCapRevocation, cbor.RawMessage(raw))
+}
+
+// CapabilityWithdrawalData is a multi-granter constituent's withdrawal of its
+// own signature from a root (core rev 5 S-7, §3.6), bound at
+// system/capability/withdrawals/{hex(token)}/{hex(signer)}. It is not a
+// revocation — it removes one signature from the root's count, never the
+// token — so it is its own type, and a system/capability/revocation is never
+// written at a withdrawal path. Written only by a constituent's case-(b)
+// revoke; revoked_at and expires_at (the root's) are handler-set.
+type CapabilityWithdrawalData struct {
+	Token     hash.Hash `cbor:"token"`
+	Signer    hash.Hash `cbor:"signer"`
+	RevokedAt uint64    `cbor:"revoked_at"`
+	ExpiresAt *uint64   `cbor:"expires_at,omitempty"`
+}
+
+// ToEntity creates a system/capability/withdrawal entity.
+func (d CapabilityWithdrawalData) ToEntity() (entity.Entity, error) {
+	raw, err := ecf.Encode(d)
+	if err != nil {
+		return entity.Entity{}, err
+	}
+	return entity.NewEntity(TypeCapWithdrawal, cbor.RawMessage(raw))
 }
 
 // CapabilityRevokeRequestData is the input type for system/capability:revoke.

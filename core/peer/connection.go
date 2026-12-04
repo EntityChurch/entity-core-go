@@ -17,6 +17,7 @@ import (
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/protocol"
+	"go.entitychurch.org/entity-core-go/core/session"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/core/wire"
 
@@ -113,6 +114,25 @@ type Connection struct {
 	// that races the ≈1-round-trip delivery window can wait on it instead of
 	// dispatching under authority it does not yet hold.
 	originatingReady chan struct{}
+	// sessionPending is true while a session-mode inbound connection counts
+	// toward the §4.10(e) unestablished bound (core post-0.8.3.25).
+	// expectPeer is the peer this dial is for, and discovery an explicit
+	// discovery dial (§4.7 as amended by S-2).
+	expectPeer     crypto.PeerID
+	discovery      bool
+	sessionPending bool
+	// draining, closeSent and inflight are §4.0's two-phase close on a
+	// session: draining refuses new EXECUTEs 503 session_closing; CLOSE goes
+	// out once inflight (admitted, unanswered) reaches zero.
+	draining  atomic.Bool
+	closeSent atomic.Bool
+	inflight  atomic.Int64
+	// sentRequests maps a request_id sent on a session to its EXECUTE's
+	// content hash: a response must name that hash (S-5).
+	sentRequests sync.Map
+	// preAuth counts a session responder's bytes until establishment
+	// (§4.10(g)); nil otherwise.
+	preAuth *preAuthConn
 }
 
 func newConnection(p *Peer, conn net.Conn) *Connection {
@@ -291,6 +311,11 @@ func (c *Connection) ConnState() *protocol.ConnectionState {
 // Wire hooks (GUIDE-INSPECTABILITY v1.1 §2.1 #7) fire post-write with the
 // raw CBOR frame bytes when registered on the owning peer.
 func (c *Connection) SendEnvelope(env entity.Envelope) error {
+	if c.connState != nil && c.connState.SessionBinding != nil && env.Root.Type == types.TypeExecute {
+		if ed, err := types.ExecuteDataFromEntity(env.Root); err == nil {
+			c.sentRequests.Store(ed.RequestID, env.Root.ContentHash)
+		}
+	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
@@ -475,8 +500,21 @@ func (c *Connection) reader() {
 			if exitErr == nil {
 				exitErr = ErrConnClosed
 			}
+			// §4.0 Close step 3: the other end's CLOSE means every request
+			// outstanding here was not admitted — resendable — and this end
+			// answers what it admitted and sends its own CLOSE (Close below).
+			// A transport that ended otherwise is a truncation.
+			peerClosed := false
+			if sc, ok := c.conn.(*session.Conn); ok && sc.PeerClosed() {
+				exitErr, peerClosed = ErrNotAdmitted, true
+			}
 			c.closeErr = exitErr
 			c.failPending(exitErr)
+			if peerClosed {
+				// Originate nothing new and send our own CLOSE: the
+				// transport ends once both sides have sent and received one.
+				go func() { _ = c.Close() }()
+			}
 		})
 		close(c.readerDone)
 	}()
@@ -591,6 +629,10 @@ func (c *Connection) reader() {
 			c.debugf("[%s] reader: response without request_id (type=%s); dropped", c.conn.RemoteAddr(), env.Root.Type)
 			continue
 		}
+		if !c.responseNamesItsRequest(env, reqID) {
+			c.debugf("[%s] response to %q does not name the request this session sent; discarded (S-5)", c.conn.RemoteAddr(), reqID)
+			continue
+		}
 		ch, found := c.pending.LoadAndDelete(reqID)
 		if !found {
 			// Orphan response — no caller is waiting for this
@@ -679,6 +721,7 @@ func (c *Connection) serve(ctx context.Context) {
 			c.peer.unregisterInboundForReentry(c.connState.RemotePeerID, c)
 		}
 		c.debugf("[%s] connection closed", c.conn.RemoteAddr())
+		c.establishedOrGone()
 		c.Close()
 	}()
 
@@ -783,6 +826,13 @@ func (c *Connection) serve(ctx context.Context) {
 
 		// Handshake frames mutate connState and require strict ordering.
 		if !c.connState.Completed {
+			// Core post-0.8.3.25 S-2: before establishment the only frame a
+			// session responder accepts is authenticate; anything else ends
+			// the session with no frame.
+			if c.connState.SessionBinding != nil && !isSessionAuthenticate(env) {
+				c.debugf("[%s] session: a %s before authenticate; ending the session", c.conn.RemoteAddr(), env.Root.Type)
+				return
+			}
 			respEnv, err := c.peer.dispatcher.DispatchEnvelope(ctx, env, c.connState)
 			if err != nil {
 				c.debugf("[%s] dispatch error: %v", c.conn.RemoteAddr(), err)
@@ -805,6 +855,21 @@ func (c *Connection) serve(ctx context.Context) {
 			// Idempotent on second post-handshake frame via session-nil check.
 			if c.connState.Completed && c.session == nil {
 				c.initServerSessionLocked()
+			}
+			if c.connState.SessionBinding != nil {
+				if !c.connState.Completed {
+					// A refused authenticate is answered, then the session
+					// closes; EXECUTEs pipelined behind it are discarded —
+					// neither admitted, recorded nor answered (S-2, rev 4).
+					return
+				}
+				_ = c.conn.SetDeadline(time.Time{}) // §4.10(f) met
+				c.establishedOrGone()
+				// S-4: the initiator's grant, carried in its authenticate,
+				// is what this peer originates with on the session.
+				if g := c.connState.HeldGrant; g != nil {
+					c.SetOriginatingCapability(*g, c.connState.HeldGrantSupporting)
+				}
 			}
 			continue
 		}
@@ -871,6 +936,22 @@ func (c *Connection) serve(ctx context.Context) {
 			c.peer.startKeepalive(c.connState.RemotePeerID)
 		}
 
+		// §4.0 Close (core post-0.8.3.25 S-1): a draining peer admits
+		// nothing new — an EXECUTE is refused 503 session_closing (not
+		// admitted; its sender resends it elsewhere) — and after its CLOSE it
+		// reads and discards every EXECUTE without admitting or recording it.
+		if c.draining.Load() && env.Root.Type == types.TypeExecute {
+			if c.closeSent.Load() {
+				continue
+			}
+			if ed, err := types.ExecuteDataFromEntity(env.Root); err == nil {
+				if resp, err := buildSessionClosingResponse(ed.RequestID, env.Root.ContentHash); err == nil {
+					_ = c.SendEnvelope(resp)
+				}
+			}
+			continue
+		}
+
 		// Post-handshake: dispatch concurrently. Acquire a slot or abort on
 		// shutdown rather than queueing more reads behind a saturated pool.
 		select {
@@ -879,9 +960,11 @@ func (c *Connection) serve(ctx context.Context) {
 			return
 		}
 		wg.Add(1)
+		c.inflight.Add(1)
 		go func(env entity.Envelope) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			defer c.inflight.Add(-1)
 
 			respEnv, err := c.peer.dispatcher.DispatchEnvelope(ctx, env, c.connState)
 			if err != nil {
@@ -992,6 +1075,10 @@ func (c *Connection) routeServerResponse(env entity.Envelope) {
 		c.debugf("[%s] serve: response without request_id (type=%s); dropped", c.conn.RemoteAddr(), env.Root.Type)
 		return
 	}
+	if !c.responseNamesItsRequest(env, reqID) {
+		c.debugf("[%s] response to %q does not name the request this session sent; discarded (S-5)", c.conn.RemoteAddr(), reqID)
+		return
+	}
 	ch, found := c.pending.LoadAndDelete(reqID)
 	if !found {
 		c.debugf("[%s] serve: orphan response request_id=%q (caller deadline likely fired)", c.conn.RemoteAddr(), reqID)
@@ -1024,72 +1111,17 @@ func (c *Connection) PerformConnect(ctx context.Context) error {
 	kp := c.peer.keypair
 	addr := c.conn.RemoteAddr()
 
-	// 1. Send hello.
-	helloEnv, ourNonce, err := protocol.CreateHelloExecute(kp, nil)
+	var remotePeerID crypto.PeerID
+	var authenticateResp entity.Envelope
+	var err error
+	if c.connState.SessionBinding != nil {
+		remotePeerID, authenticateResp, err = c.sessionConnect(kp, addr)
+	} else {
+		remotePeerID, authenticateResp, err = c.legacyConnect(kp, addr)
+	}
 	if err != nil {
-		return fmt.Errorf("create hello: %w", err)
+		return err
 	}
-	c.debugf("[%s] -> HELLO", addr)
-	if err := c.SendEnvelope(helloEnv); err != nil {
-		return fmt.Errorf("send hello: %w", err)
-	}
-
-	// 2. Receive their hello response.
-	theirHelloResp, err := c.RecvEnvelope()
-	if err != nil {
-		return fmt.Errorf("recv hello response: %w", err)
-	}
-	c.debugf("[%s] <- envelope root_type=%s included=%d", addr, theirHelloResp.Root.Type, len(theirHelloResp.Included))
-	if err := c.validateRecv("hello_response", theirHelloResp); err != nil {
-		return fmt.Errorf("hello response: %w", err)
-	}
-
-	// Extract their nonce, peer ID, and advertised hash_formats from the
-	// hello response.
-	theirNonce, remotePeerID, theirHashFormats, err := extractHelloResponse(theirHelloResp)
-	if err != nil {
-		return fmt.Errorf("extract hello response: %w", err)
-	}
-	c.debugf("[%s] <- HELLO_RESPONSE peer_id=%s hash_formats=%v", addr, remotePeerID, theirHashFormats)
-
-	// V7 v7.69 §4.5 — derive the connection's active content_hash_format.
-	// First match in our preference order that is also in the responder's
-	// advertised set. Empty intersection fails the connection.
-	activeFormat, activeFormatString, ok := protocol.NegotiateActiveHashFormat(
-		protocol.DefaultAdvertisedHashFormats(),
-		theirHashFormats,
-	)
-	if !ok {
-		return fmt.Errorf("hash_formats negotiation failed: ours=%v theirs=%v (V7 v7.69 §4.5 — incompatible_hash_format)",
-			protocol.DefaultAdvertisedHashFormats(), theirHashFormats)
-	}
-	c.debugf("[%s] negotiated active content_hash_format=%s", addr, activeFormatString)
-	c.connState.OurNonce = ourNonce
-	c.connState.TheirNonce = theirNonce
-	c.connState.Phase = "awaiting_authenticate"
-	c.connState.ActiveHashFormat = activeFormat
-
-	// 3. Send authenticate with their nonce, authored under the
-	//    negotiated active content_hash_format (V7 v7.69 §4.5a).
-	authenticateEnv, err := protocol.CreateAuthenticateExecuteFormat(kp, theirNonce, activeFormat)
-	if err != nil {
-		return fmt.Errorf("create authenticate: %w", err)
-	}
-	c.debugf("[%s] -> AUTHENTICATE", addr)
-	if err := c.SendEnvelope(authenticateEnv); err != nil {
-		return fmt.Errorf("send authenticate: %w", err)
-	}
-
-	// 4. Receive authenticate response (contains capability grant).
-	authenticateResp, err := c.RecvEnvelope()
-	if err != nil {
-		return fmt.Errorf("recv authenticate response: %w", err)
-	}
-	c.debugf("[%s] <- envelope root_type=%s included=%d", addr, authenticateResp.Root.Type, len(authenticateResp.Included))
-	if err := c.validateRecv("authenticate_response", authenticateResp); err != nil {
-		return fmt.Errorf("authenticate response: %w", err)
-	}
-	c.debugf("[%s] <- AUTHENTICATE_RESPONSE", addr)
 
 	c.connState.Completed = true
 	c.connState.Phase = "completed"
@@ -1255,6 +1287,78 @@ func (c *Connection) PerformConnect(ctx context.Context) error {
 	// above — they do not flow through the reader.
 	c.startReader()
 	return nil
+}
+
+// legacyConnect is the plaintext nonce handshake (landed §4.6): hello, its
+// response, authenticate echoing the nonce, its response.
+func (c *Connection) legacyConnect(kp crypto.Keypair, addr net.Addr) (crypto.PeerID, entity.Envelope, error) {
+	// 1. Send hello.
+	helloEnv, ourNonce, err := protocol.CreateHelloExecute(kp, nil)
+	if err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("create hello: %w", err)
+	}
+	c.debugf("[%s] -> HELLO", addr)
+	if err := c.SendEnvelope(helloEnv); err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("send hello: %w", err)
+	}
+
+	// 2. Receive their hello response.
+	theirHelloResp, err := c.RecvEnvelope()
+	if err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("recv hello response: %w", err)
+	}
+	c.debugf("[%s] <- envelope root_type=%s included=%d", addr, theirHelloResp.Root.Type, len(theirHelloResp.Included))
+	if err := c.validateRecv("hello_response", theirHelloResp); err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("hello response: %w", err)
+	}
+
+	// Extract their nonce, peer ID, and advertised hash_formats from the
+	// hello response.
+	theirNonce, remotePeerID, theirHashFormats, err := extractHelloResponse(theirHelloResp)
+	if err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("extract hello response: %w", err)
+	}
+	c.debugf("[%s] <- HELLO_RESPONSE peer_id=%s hash_formats=%v", addr, remotePeerID, theirHashFormats)
+
+	// V7 v7.69 §4.5 — derive the connection's active content_hash_format.
+	// First match in our preference order that is also in the responder's
+	// advertised set. Empty intersection fails the connection.
+	activeFormat, activeFormatString, ok := protocol.NegotiateActiveHashFormat(
+		protocol.DefaultAdvertisedHashFormats(),
+		theirHashFormats,
+	)
+	if !ok {
+		return "", entity.Envelope{}, fmt.Errorf("hash_formats negotiation failed: ours=%v theirs=%v (V7 v7.69 §4.5 — incompatible_hash_format)",
+			protocol.DefaultAdvertisedHashFormats(), theirHashFormats)
+	}
+	c.debugf("[%s] negotiated active content_hash_format=%s", addr, activeFormatString)
+	c.connState.OurNonce = ourNonce
+	c.connState.TheirNonce = theirNonce
+	c.connState.Phase = "awaiting_authenticate"
+	c.connState.ActiveHashFormat = activeFormat
+
+	// 3. Send authenticate with their nonce, authored under the
+	//    negotiated active content_hash_format (V7 v7.69 §4.5a).
+	authenticateEnv, err := protocol.CreateAuthenticateExecuteFormat(kp, theirNonce, activeFormat)
+	if err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("create authenticate: %w", err)
+	}
+	c.debugf("[%s] -> AUTHENTICATE", addr)
+	if err := c.SendEnvelope(authenticateEnv); err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("send authenticate: %w", err)
+	}
+
+	// 4. Receive authenticate response (contains capability grant).
+	authenticateResp, err := c.RecvEnvelope()
+	if err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("recv authenticate response: %w", err)
+	}
+	c.debugf("[%s] <- envelope root_type=%s included=%d", addr, authenticateResp.Root.Type, len(authenticateResp.Included))
+	if err := c.validateRecv("authenticate_response", authenticateResp); err != nil {
+		return "", entity.Envelope{}, fmt.Errorf("authenticate response: %w", err)
+	}
+	c.debugf("[%s] <- AUTHENTICATE_RESPONSE", addr)
+	return remotePeerID, authenticateResp, nil
 }
 
 // sendReciprocalGrant mints the §6.5 (b) reciprocal capability for the peer we
@@ -1986,4 +2090,36 @@ func buildPayloadTooLargeResponse() (entity.Envelope, error) {
 	return entity.NewEnvelope(respEntity, map[hash.Hash]entity.Entity{
 		errEntity.ContentHash: errEntity,
 	}), nil
+}
+
+// isSessionAuthenticate reports whether env is an EXECUTE of
+// system/protocol/connect:authenticate.
+func isSessionAuthenticate(env entity.Envelope) bool {
+	if env.Root.Type != types.TypeExecute {
+		return false
+	}
+	ed, err := types.ExecuteDataFromEntity(env.Root)
+	return err == nil && ed.Operation == "authenticate" && entity.ExtractHandlerPath(ed.URI) == "system/protocol/connect"
+}
+
+// responseNamesItsRequest is S-5's caller rule on a session: a response
+// answers a request sent on this session, matched by `request` — the content
+// hash of the EXECUTE. One that names anything else (or nothing) is
+// discarded and the request stays outstanding. An uncorrelated refusal
+// (§4.11, no request_id) is the session's own report and is not matched.
+// Off a session, request_id alone matches, as landed.
+func (c *Connection) responseNamesItsRequest(env entity.Envelope, reqID string) bool {
+	if c.connState == nil || c.connState.SessionBinding == nil || reqID == "" {
+		return true
+	}
+	sent, ok := c.sentRequests.Load(reqID)
+	if !ok {
+		return true // not ours to judge: the orphan path reports it
+	}
+	rd, err := types.ExecuteResponseDataFromEntity(env.Root)
+	if err != nil || rd.Request != sent.(hash.Hash) {
+		return false
+	}
+	c.sentRequests.Delete(reqID)
+	return true
 }

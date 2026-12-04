@@ -426,6 +426,21 @@ func (h *Handler) handleRevoke(ctx context.Context, req *handler.Request) (*hand
 	// handler-set wall-clock millis per §2a; expires_at is copied from the
 	// capability; revoked_by is the caller. A second revoke of the same
 	// token returns the first marker — the set is grow-only.
+	// Core rev 5 S-7: a multi-granter constituent's case-(b) revoke of the
+	// root withdraws its OWN signature (a system/capability/withdrawal, never
+	// a marker); the root dies only when fewer than `threshold` live
+	// signatures remain. The audience's operator revokes the whole root by
+	// case (a), which writes a marker.
+	if hctx.GranterRevoke {
+		if target, ok := hctx.Included[rr.Token]; ok && corecap.IsConstituentWithdrawal(target, hctx.AuthorHash, hctx.Included) {
+			rec, err := hctx.WithdrawSignature(rr.Token)
+			if err != nil {
+				return handler.NewErrorResponse(500, "internal_error",
+					"failed to write withdrawal: "+err.Error())
+			}
+			return handler.NewResponse(200, types.TypeCapWithdrawal, rec)
+		}
+	}
 	marker, err := hctx.RevokeCapability(rr.Token, rr.Reason)
 	if err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
@@ -773,6 +788,10 @@ func (h *Handler) mintAndReturn(
 	identity entity.Entity,
 	childData types.CapabilityTokenData,
 ) (*handler.Response, error) {
+	if !corecap.MayMint() {
+		return handler.NewErrorResponse(503, "service_unavailable",
+			"this peer's clock is behind its discard record (F < R); it mints nothing until it is corrected (S-5)")
+	}
 	capEnt, err := childData.ToEntity()
 	if err != nil {
 		return handler.NewErrorResponse(500, "internal_error",

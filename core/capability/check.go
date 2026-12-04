@@ -115,7 +115,7 @@ func CheckPermission(execute types.ExecuteData, cap types.CapabilityTokenData, h
 // reaching the target (see core/protocol.presentedAuthorizes). With relaxPeers
 // false it is identical to CheckPermission.
 func CheckPermissionRelaxPeers(execute types.ExecuteData, cap types.CapabilityTokenData, handlerPattern string, localPeerID, granterPeerID crypto.PeerID, relaxPeers bool) bool {
-	_, ok := findMatchingGrant(execute, cap, handlerPattern, localPeerID, granterPeerID, relaxPeers)
+	_, ok := findMatchingGrant(execute, cap, handlerPattern, localPeerID, granterPeerID, relaxPeers, nil)
 	return ok
 }
 
@@ -125,13 +125,33 @@ func CheckPermissionRelaxPeers(execute types.ExecuteData, cap types.CapabilityTo
 //
 // granterPeerID applies to peer-relative cap resource patterns (PR-8).
 func FindMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData, handlerPattern string, localPeerID, granterPeerID crypto.PeerID) (types.GrantEntry, bool) {
-	return findMatchingGrant(execute, cap, handlerPattern, localPeerID, granterPeerID, false)
+	return findMatchingGrant(execute, cap, handlerPattern, localPeerID, granterPeerID, false, nil)
+}
+
+// FindMatchingGrantForHandler is check_permission at dispatch, where the
+// target handler is known: FindMatchingGrant plus core rev 4 S-13's
+// readability rule for `constraints`. constraintKeys is the target handler's
+// declared `constraint_keys` (§3.6 system/handler; nil or empty = declares
+// none). An entry carrying a key the handler does not declare is unreadable
+// for that handler and is SKIPPED — the next entry may still authorize, as for
+// an entry that fails grant_readable (0.8.3.24). A grant entry is a union
+// term: one that cannot be enforced contributes nothing and takes nothing from
+// its siblings. No entry authorizing → false (403 capability_denied).
+func FindMatchingGrantForHandler(execute types.ExecuteData, cap types.CapabilityTokenData, handlerPattern string, localPeerID, granterPeerID crypto.PeerID, constraintKeys []string) (types.GrantEntry, bool) {
+	declared := constraintKeys
+	if declared == nil {
+		declared = []string{}
+	}
+	return findMatchingGrant(execute, cap, handlerPattern, localPeerID, granterPeerID, false, &declared)
 }
 
 // findMatchingGrant is the shared 4-dimensional check body. relaxPeers exempts
 // Dimension 4 for the E1 outbound gate (see CheckPermissionRelaxPeers); every
 // other caller passes false, which is the full four-dimension check.
-func findMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData, handlerPattern string, localPeerID, granterPeerID crypto.PeerID, relaxPeers bool) (types.GrantEntry, bool) {
+// declaredConstraints non-nil applies S-13's per-entry readability rule against
+// the target handler's declared constraint keys; nil leaves constraints to the
+// caller (a gate that interprets them itself, or no target handler).
+func findMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData, handlerPattern string, localPeerID, granterPeerID crypto.PeerID, relaxPeers bool, declaredConstraints *[]string) (types.GrantEntry, bool) {
 	// Temporal validity: core rev 3 S-8's one predicate.
 	if CapabilityValidNow(cap) != Valid {
 		return types.GrantEntry{}, false
@@ -155,6 +175,12 @@ func findMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData,
 		// (keystone G-2, measured in go). It also carries the peers readability
 		// rule (0.8.3.21), and applies under relaxPeers too.
 		if !GrantReadable(grant) {
+			continue
+		}
+		// Core rev 4 S-13: a `constraints` key the target handler does not
+		// declare makes this entry unreadable for that handler — skipped, never
+		// a deny of the whole request, and never ignored (ignoring widens).
+		if declaredConstraints != nil && UndeclaredConstraintKey(grant.Constraints, *declaredConstraints) != "" {
 			continue
 		}
 

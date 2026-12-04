@@ -132,6 +132,8 @@ cleanup() {
     if [ "${KEEP:-0}" != "1" ]; then
         go run ./cmd/peer-manager stop "$TARGET" >/dev/null 2>&1 || true
         go run ./cmd/peer-manager stop "$REF"    >/dev/null 2>&1 || true
+        go run ./cmd/peer-manager stop "vcss-${STAMP}"    >/dev/null 2>&1 || true
+        go run ./cmd/peer-manager stop "vcssref-${STAMP}" >/dev/null 2>&1 || true
     fi
     rm -rf "$FILES_DIR" "$PI_DIR"
 }
@@ -238,6 +240,7 @@ if [ -d "../entity-core-protocol/specs/test-vectors" ]; then
     fi
     set -e
 else
+    SKIP0=1
     echo "    SKIPPED — ../entity-core-protocol is not present."
     echo "    This is the spec repo's artifact; without it there is nothing to verify."
     echo "    Clone the sibling to run this pass. Not an allowlisted skip: it is an"
@@ -268,6 +271,7 @@ if [ -d "../entity-core-protocol/specs" ] && [ -d "../entity-system-architecture
     RC0B=$?
     set -e
 else
+    SKIP0B=1
     echo "    SKIPPED — a sibling spec tree is not present."
     echo "    The register resolves citations against ../entity-core-protocol and"
     echo "    ../entity-system-architecture. Without them every citation would read as"
@@ -358,7 +362,7 @@ fi
 # from another session on PI_PORT then made peerissued-fixtures fail to bind and
 # the gate scored the six REG-PEERISSUED-* rows as FAILs (PASS 1 exit 1) instead
 # of aborting here with exit 2.
-FREE_PROBES=("${POLL_PORT}:target(pass1)" "$((POLL_PORT + 1)):NS_PORT(pass2)" "$((POLL_PORT + 2)):CS_PORT(pass5)")
+FREE_PROBES=("${POLL_PORT}:target(pass1)" "$((POLL_PORT + 1)):NS_PORT(pass2)" "$((POLL_PORT + 2)):CS_PORT(pass5)" "$((POLL_PORT + 3)):SS_PORT(pass6)")
 if [ "${#PI_ARGS_VALIDATE[@]}" -gt 0 ]; then
     FREE_PROBES+=("${PI_PORT}:PI_PORT(peer-issued registry)")
 fi
@@ -662,13 +666,79 @@ if [ "$TYPE" = "go" ]; then
         go run ./cmd/peer-manager stop "$CS_TARGET" >/dev/null 2>&1 || true
     fi
 else
+    SKIP5=1
     echo
     echo "==> PASS 5/5 — serving_cap_scope SKIPPED for type=$TYPE (--serve-cap-scope is Go-only; rust/py inherit the category once they land the flag)"
 fi
 
+# PASS 6 — every surface again, over the encrypted session.
+#
+# Core post-0.8.3.25 S-1/S-2/S-12: every connection is a hybrid Noise session,
+# the connect exchange is the session-proof one, and a session carries only
+# frames its authenticated peer authored. go builds it behind --session, OFF by
+# default until rust and py build it, so pass 1 stays the plaintext measurement
+# the cohort shares and this pass is the same armed suite with the session on —
+# the target, the reference peer, the validator's own clients and the peers the
+# validator embeds all speak it. session_layer (the flights, the handshake's
+# refusals, tampering, the proofs, S-12, renew) runs only here. The nonce
+# handshake's probes do not run here: on a session there is no hello request and
+# no nonce. Go-only today; rust/py inherit the pass when they land --session.
+RC6=0
+if [ "$TYPE" = "go" ]; then
+    echo
+    echo "==> PASS 6/6 — every surface over the encrypted session (core post-0.8.3.25 S-1/S-2/S-12)"
+    SS_PORT=$((POLL_PORT + 3))
+    SS_REF_ADDR=$(go run ./cmd/peer-manager start --name "vcssref-${STAMP}" --type go --debug --session \
+        "${HASH_ARGS_PEER[@]}" \
+        | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
+    SS_ADDR=$(go run ./cmd/peer-manager start --name "vcss-${STAMP}" --type go --debug --session \
+        --signaling-node --validate --publish-root \
+        --http-poll-addr "127.0.0.1:${SS_PORT}" \
+        --serve-closure-root \
+        --files "docs:${FILES_DIR}/docs:local/files/docs/" \
+        --publish-descriptors \
+        "${PI_ARGS_PEER[@]}" \
+        "${HASH_ARGS_PEER[@]}" \
+        --keepalive 2000,1000,2 \
+        | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
+    echo "    $SS_ADDR (reference $SS_REF_ADDR)"
+    set +e
+    go run ./cmd/validate-peer -session \
+        -addr "$SS_ADDR" \
+        -reference-peer "$SS_REF_ADDR" \
+        -poll-url "http://127.0.0.1:${SS_PORT}" \
+        "${PI_ARGS_VALIDATE[@]}" \
+        "${HASH_ARGS_VALIDATE[@]}" \
+        -keepalive-envelope-ms 6000 \
+        -exclude "$T4_UNSATISFIABLE,$PASS3_ONLY,$PASS4_ONLY" \
+        ${EXTRA:-}
+    RC6=$?
+    set -e
+    if [ "${KEEP:-0}" != "1" ]; then
+        go run ./cmd/peer-manager stop "vcss-${STAMP}" >/dev/null 2>&1 || true
+        go run ./cmd/peer-manager stop "vcssref-${STAMP}" >/dev/null 2>&1 || true
+    fi
+else
+    SKIP6=1
+    echo
+    echo "==> PASS 6/6 — the encrypted session SKIPPED for type=$TYPE (--session is Go-only until the cohort builds S-1)"
+fi
+
+# A pass that did not run is reported as NOT RUN, never as "exit 0". Until
+# 2026-10-07 a skipped pass printed "exit 0" here — its RC defaults to 0 — so
+# a rust run with passes 5 and 6 skipped summarised as "all nine passes exit
+# 0", and was quoted that way. A control must not print a pass when it is
+# switched off. The exit code is unchanged: a Go-only surface is not a
+# sibling's failure. The claim is what changes.
+outcome() { if [ "${1:-0}" = "1" ]; then echo "NOT RUN"; else echo "exit $2"; fi; }
 echo
-echo "PASS 0 exit $RC0 (conformance corpora, static) · PASS 0b exit $RC0B (conformance register, static) · PASS 1 exit $RC1 (all surfaces, closure scope) · PASS 1b exit $RC1B (core profile, same target) · PASS 2 exit $RC2 (serving_mode, namespace scope) · PASS 3 exit $RC3 (registry_issuer, registry posture) · PASS 4 exit $RC4 (relay_store_bounds, §8.1 armed) · PASS 5 exit $RC5 (serving_cap_scope, cap-token scope)"
-echo "Zero failures AND zero skips is the bar for passes 1, 2, 3, 4 and 5 — read each COVERAGE"
+echo "PASS 0 $(outcome "${SKIP0:-0}" "$RC0") (conformance corpora, static) · PASS 0b $(outcome "${SKIP0B:-0}" "$RC0B") (conformance register, static) · PASS 1 exit $RC1 (all surfaces, closure scope) · PASS 1b exit $RC1B (core profile, same target) · PASS 2 exit $RC2 (serving_mode, namespace scope) · PASS 3 exit $RC3 (registry_issuer, registry posture) · PASS 4 exit $RC4 (relay_store_bounds, §8.1 armed) · PASS 5 $(outcome "${SKIP5:-0}" "$RC5") (serving_cap_scope, cap-token scope) · PASS 6 $(outcome "${SKIP6:-0}" "$RC6") (every surface, encrypted session)"
+NOT_RUN=$(( ${SKIP0:-0} + ${SKIP0B:-0} + ${SKIP5:-0} + ${SKIP6:-0} ))
+if [ "$NOT_RUN" -gt 0 ]; then
+    echo "⚠ $NOT_RUN of the nine passes did NOT RUN against this $TYPE peer. Quote this run as"
+    echo "  \"$((9 - NOT_RUN)) of nine passes ran and exited 0\", never as \"all nine passes exit 0\"."
+fi
+echo "Zero failures AND zero skips is the bar for passes 1, 2, 3, 4, 5 and 6 — read each COVERAGE"
 echo "block for anything that did not run, and close it rather than allowlisting it."
 echo
 echo "PASS 1b is the one pass that legitimately reports skips (~100), and the distinction"
@@ -676,5 +746,5 @@ echo "matters: they are PROFILE-KEYED skips — the extension surface that sits 
 echo "v7.72 §9.0 core tier by definition, exempted in HasFailures via isProfileKeyedSkip,"
 echo "NOT by an -allow-skip allowlist. A skip there that is not profile-keyed still fails"
 echo "the pass. Read 1b's exit code, not its skip count."
-[ "$RC0" -eq 0 ] && [ "$RC0B" -eq 0 ] && [ "$RC1" -eq 0 ] && [ "$RC1B" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "$RC3" -eq 0 ] && [ "$RC4" -eq 0 ] && [ "$RC5" -eq 0 ] || exit 1
+[ "$RC0" -eq 0 ] && [ "$RC0B" -eq 0 ] && [ "$RC1" -eq 0 ] && [ "$RC1B" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "$RC3" -eq 0 ] && [ "$RC4" -eq 0 ] && [ "$RC5" -eq 0 ] && [ "$RC6" -eq 0 ] || exit 1
 exit 0

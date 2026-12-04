@@ -1,0 +1,231 @@
+package validate
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"go.entitychurch.org/entity-core-go/core/capability"
+	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/protocol"
+	"go.entitychurch.org/entity-core-go/core/types"
+)
+
+// SessionMode makes every PeerClient run the encrypted session (core
+// post-0.8.3.25 S-1) and the session-proof connect exchange (S-2) — the
+// validator's side of a peer started with --session. validate-peer -session
+// sets it. A plaintext peer cannot be validated in this mode, nor a session
+// peer without it.
+var SessionMode bool
+
+// performSessionHandshake is PerformHandshake on a session: the responder's
+// hello arrives first, carrying its proof over the session's h; the client
+// checks it (§4.7 as amended by S-2), then sends authenticate with its own
+// proof. The validator dials by address, so this is an explicit discovery
+// dial: it authenticates whatever key answers, and that key is the peer
+// under test.
+func (c *PeerClient) performSessionHandshake(ctx context.Context) []CheckResult {
+	const cat = "connectivity"
+	var checks []CheckResult
+	frame, err := c.readFrame(ctx)
+	if err != nil {
+		return append(checks, fail(cat, "session_hello_recv", "S-2", "no first frame after the session handshake: "+err.Error()))
+	}
+	var env entity.Envelope
+	if err := ecf.Decode(frame, &env); err != nil {
+		return append(checks, fail(cat, "session_hello_decode", "S-2", "first frame does not decode: "+err.Error()))
+	}
+	binding := c.sessionConn.Binding()
+	sh, err := protocol.VerifySessionHello(env, "", binding[:], nil)
+	if err != nil {
+		return append(checks, fail(cat, "session_hello_verified", "S-2", err.Error()))
+	}
+	checks = append(checks, pass(cat, "session_hello_verified", "S-2", "the responder's hello and its proof over h verify; identity "+string(sh.PeerID)))
+	c.remotePeerID = sh.PeerID
+	c.sessionHello = &sh.Hello
+	active, _, ok := protocol.NegotiateActiveHashFormat(protocol.DefaultAdvertisedHashFormats(), sh.Hello.HashFormats)
+	if !ok {
+		return append(checks, fail(cat, "negotiate_active_hash_format", "V7 §4.5", "no common content_hash_format with the responder"))
+	}
+	c.activeHashFormat = active
+	auth, err := protocol.CreateSessionAuthenticate(c.keypair, sh.PeerID, binding[:],
+		protocol.DefaultAdvertisedHashFormats(), protocol.DefaultAdvertisedKeyTypes(), nil, nil)
+	if err != nil {
+		return append(checks, fail(cat, "authenticate_create", "S-2", "build session authenticate: "+err.Error()))
+	}
+	if err := c.writeEnvelope(ctx, auth); err != nil {
+		return append(checks, fail(cat, "authenticate_send", "S-2", "send session authenticate: "+err.Error()))
+	}
+	return c.finishHandshake(ctx, checks)
+}
+
+// sendAs sends env, an EXECUTE authored by kp, the way a session-mode peer
+// requires (S-12: a session carries only frames its authenticated peer
+// authored). In SessionMode it opens a session as kp, authenticates, sends
+// env on it and closes; otherwise it sends on client's own connection, as
+// the plaintext protocol allows. The receipt is the response envelope.
+func sendAs(client *PeerClient, kp crypto.Keypair, env entity.Envelope) (entity.Envelope, error) {
+	if !SessionMode {
+		resp, _, err := client.SendRawEnvelope(env)
+		return resp, err
+	}
+	pc, err := NewPeerClientWithKeypair(client.Addr(), kp)
+	if err != nil {
+		return entity.Envelope{}, err
+	}
+	defer pc.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := pc.Connect(ctx); err != nil {
+		return entity.Envelope{}, fmt.Errorf("session as the author: %w", err)
+	}
+	for _, ch := range pc.PerformHandshake(ctx) {
+		if ch.Severity == Fail {
+			return entity.Envelope{}, fmt.Errorf("session as the author: %s", ch.Message)
+		}
+	}
+	resp, _, err := pc.SendRawEnvelope(env)
+	return resp, err
+}
+
+// authorKeys maps an identity hash to the keypair a probe signed with, so a
+// session-mode client can route that author's EXECUTE onto its own session.
+var (
+	authorKeysMu sync.Mutex
+	authorKeys   = map[hash.Hash]crypto.Keypair{}
+)
+
+func rememberAuthorKey(identity hash.Hash, kp crypto.Keypair) {
+	authorKeysMu.Lock()
+	authorKeys[identity] = kp
+	authorKeysMu.Unlock()
+}
+
+func authorKey(identity hash.Hash) (crypto.Keypair, bool) {
+	authorKeysMu.Lock()
+	defer authorKeysMu.Unlock()
+	kp, ok := authorKeys[identity]
+	return kp, ok
+}
+
+// sessionAuthenticateAs is authenticateAs on a session: kp runs the session
+// handshake, checks the responder's hello, sends its session authenticate,
+// and reports the response's status and code. ok=false means the exchange
+// could not be driven to an answer (warn carries why).
+func sessionAuthenticateAs(ctx context.Context, addr string, kp crypto.Keypair) (uint, string, bool) {
+	pc, err := NewPeerClientWithKeypair(addr, kp)
+	if err != nil {
+		return 0, "could not create probe client: " + err.Error(), false
+	}
+	defer pc.Close()
+	if err := pc.Connect(ctx); err != nil {
+		return 0, "session connect failed: " + err.Error(), false
+	}
+	frame, err := pc.readFrame(ctx)
+	if err != nil {
+		return 0, "no session hello: " + err.Error(), false
+	}
+	var hello entity.Envelope
+	if err := ecf.Decode(frame, &hello); err != nil {
+		return 0, "session hello does not decode: " + err.Error(), false
+	}
+	b := pc.sessionConn.Binding()
+	sh, err := protocol.VerifySessionHello(hello, "", b[:], nil)
+	if err != nil {
+		return 0, err.Error(), false
+	}
+	auth, err := protocol.CreateSessionAuthenticate(kp, sh.PeerID, b[:], protocol.DefaultAdvertisedHashFormats(), protocol.DefaultAdvertisedKeyTypes(), nil, nil)
+	if err != nil {
+		return 0, err.Error(), false
+	}
+	if err := pc.writeEnvelope(ctx, auth); err != nil {
+		return 0, "send authenticate: " + err.Error(), false
+	}
+	respBytes, err := pc.readFrame(ctx)
+	if err != nil {
+		// A refused authenticate is answered, then the session closes; a
+		// read error here means no answer arrived at all.
+		return 0, "no authenticate response: " + err.Error(), false
+	}
+	var resp entity.Envelope
+	if err := ecf.Decode(respBytes, &resp); err != nil {
+		return 0, "authenticate response does not decode: " + err.Error(), false
+	}
+	status, code, _, err := extractStatusAndCode(resp)
+	if err != nil {
+		return 0, err.Error(), false
+	}
+	return status, code, true
+}
+
+// EnableSessionDefaults stamps S-5's audience and issued_at onto every
+// authored EXECUTE the validator builds, by hand or through a helper — what a
+// session peer requires of every signed request. validate-peer -session calls
+// it.
+func EnableSessionDefaults() {
+	SessionMode = true
+	types.ExecuteDefaults = func(d *types.ExecuteData) {
+		if d.Author.IsZero() {
+			return
+		}
+		if d.Audience == "" {
+			if pid, ok := capability.ExtractPeerStrict(d.URI); ok {
+				d.Audience = string(pid)
+			}
+		}
+		if d.IssuedAt == 0 {
+			d.IssuedAt = uint64(time.Now().UnixMilli())
+		}
+	}
+}
+
+// sentRoots are the EXECUTE roots this process has sent, so a resend can be
+// told from a first send.
+var sentRoots sync.Map
+
+// freshenIfResent returns env re-minted under a new request_id and issued_at
+// when its root was sent before and its author's key is known (the client's
+// own, or one a probe signed with); ok=false sends env as it is.
+func (c *PeerClient) freshenIfResent(env entity.Envelope, ed types.ExecuteData) (entity.Envelope, bool) {
+	if _, seen := sentRoots.LoadOrStore(env.Root.ContentHash, true); !seen {
+		return env, false
+	}
+	kp, idEnt := c.keypair, c.identityEntity
+	if ed.Author != idEnt.ContentHash {
+		k, ok := authorKey(ed.Author)
+		if !ok {
+			return env, false
+		}
+		id, err := k.IdentityEntity()
+		if err != nil {
+			return env, false
+		}
+		kp, idEnt = k, id
+	}
+	ed.RequestID = protocol.NewRequestID()
+	ed.IssuedAt = uint64(time.Now().UnixMilli())
+	root, err := ed.ToEntity()
+	if err != nil {
+		return env, false
+	}
+	sig, err := signEntity(root.ContentHash, kp, idEnt)
+	if err != nil {
+		return env, false
+	}
+	inc := make(map[hash.Hash]entity.Entity, len(env.Included))
+	for h, e := range env.Included {
+		if e.Type == types.TypeSignature {
+			if sd, err := types.SignatureDataFromEntity(e); err == nil && sd.Target == env.Root.ContentHash {
+				continue
+			}
+		}
+		inc[h] = e
+	}
+	inc[sig.ContentHash] = sig
+	sentRoots.Store(root.ContentHash, true)
+	return entity.NewEnvelope(root, inc), true
+}

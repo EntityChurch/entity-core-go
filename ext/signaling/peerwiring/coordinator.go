@@ -177,6 +177,7 @@ func (c *Coordinator) Establish(ctx context.Context, peerID crypto.PeerID) (*pee
 	// precisely why the rev-2 "rendezvous-driven vs profile-driven" test
 	// misfired here.
 	conn.MarkEstablishedViaRendezvousKey()
+	conn.ExpectPeer(peerID)
 	if err := conn.PerformConnect(ctx); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("punch: handshake over punched path to %s: %w", peerID, err)

@@ -129,7 +129,7 @@ func TestFindMatchingGrant_0_8_3_21(t *testing.T) {
 		return types.ExecuteData{URI: "/" + peerSeg + "/x", Operation: "read"}
 	}
 	allow := func(e types.ExecuteData, c types.CapabilityTokenData) bool {
-		_, ok := findMatchingGrant(e, c, "system/tree", localID, localID, false)
+		_, ok := findMatchingGrant(e, c, "system/tree", localID, localID, false, nil)
 		return ok
 	}
 

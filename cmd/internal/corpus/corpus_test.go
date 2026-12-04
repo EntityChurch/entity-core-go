@@ -1,6 +1,7 @@
 package corpus
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,6 +143,39 @@ func TestAbsentSpecRepoIsDistinct(t *testing.T) {
 		t.Fatal("absent corpus returned no error")
 	} else if !strings.Contains(err.Error(), ErrAbsent.Error()) {
 		t.Errorf("absent corpus did not report ErrAbsent: %v", err)
+	}
+}
+
+// TestMissingFileInPresentCheckoutFails: a corpus file renamed upstream must
+// fail the gate, not skip it. Until 2026-10-07 any unreadable path read as
+// ErrAbsent, and the ECF corpus skipped on every run after its -v1 rename.
+func TestMissingFileInPresentCheckoutFails(t *testing.T) {
+	dir := t.TempDir()
+	c := Corpus{Name: "renamed", Copies: []Copy{{"a", dir + "/old-v1.diag", dir + "/old-v1.cbor"}}}
+	_, err := c.Check()
+	if err == nil {
+		t.Fatal("a missing corpus file in a present checkout returned no error")
+	}
+	if errors.Is(err, ErrAbsent) {
+		t.Fatalf("a missing corpus file in a present checkout read as an absent repo (a skip): %v", err)
+	}
+}
+
+// TestRegisteredCorporaResolveWhenTheSpecRepoIsPresent: every registered path
+// exists whenever the checkout does. Skips only when the checkout is absent.
+func TestRegisteredCorporaResolveWhenTheSpecRepoIsPresent(t *testing.T) {
+	if _, err := os.Stat(filepath.Join("..", "..", "..", "..", "entity-core-protocol")); err != nil {
+		t.Skip("../entity-core-protocol not checked out")
+	}
+	for _, c := range All() {
+		for _, cp := range c.Copies {
+			for _, f := range []string{cp.Diag, cp.Cbor} {
+				// Registered paths are relative to the repo root; tests run in this package dir.
+				if _, err := os.Stat(filepath.Join("..", "..", "..", f)); err != nil {
+					t.Errorf("%s: registered path %s does not exist in the present spec checkout", c.Name, f)
+				}
+			}
+		}
 	}
 }
 

@@ -373,6 +373,7 @@ func startLivenessCounterpart() (*livenessCounterpart, error) {
 		// the establish/dispatch path stays indistinguishable from a
 		// production peer's.
 		peer.WithHandler("system/inbox", inbox.NewHandler()),
+		peer.WithSession(SessionMode),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("construct counterpart peer: %w", err)
