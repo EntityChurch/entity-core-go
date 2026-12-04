@@ -208,3 +208,30 @@ func TestCallerHandlerGrantCannotAuthorizeTheServicingPeersDelivery(t *testing.T
 		t.Fatal("the minted deliver_token does not name the servicing peer as grantee — the far side will refuse it exactly as it refused the handler grant")
 	}
 }
+
+// CONTINUATION §3.6a scope [MUST]: the token names exactly one path and one
+// operation. A `*` in deliver_to's path or operation would mint a pattern — a
+// standing grant over the inbox namespace — so the mint declines it (B-9, py
+// ROUTING-2026-11-07-b §4). Control: the same spec with a literal path mints.
+func TestMintDeliverTokenRefusesAPatternedDeliverySpec(t *testing.T) {
+	var captured capturedDispatch
+	d, _, _ := newDeliveryDispatcher(t, &captured)
+	targetKP, err := crypto.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Registry.Register("system/inbox", inboxStub{})
+	base := "entity://" + string(d.LocalPeerID) + "/system/inbox/"
+	if _, _, _, err := d.mintDeliverToken(targetKP.PeerID(), &types.DeliverySpec{URI: base + "result-1", Operation: "receive"}, entity.Entity{}, nil); err != nil {
+		t.Fatalf("control: a literal deliver_to did not mint: %v", err)
+	}
+	for _, spec := range []types.DeliverySpec{
+		{URI: base + "*", Operation: "receive"},
+		{URI: base + "result-*", Operation: "receive"},
+		{URI: base + "result-1", Operation: "*"},
+	} {
+		if _, _, _, err := d.mintDeliverToken(targetKP.PeerID(), &spec, entity.Entity{}, nil); err == nil {
+			t.Errorf("minted a deliver_token for %s %s, a pattern where §3.6a requires one path and one operation", spec.URI, spec.Operation)
+		}
+	}
+}

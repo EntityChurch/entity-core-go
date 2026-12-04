@@ -17,7 +17,7 @@ import (
 //
 // Returns nil on success or an error naming the failing predicate
 // (invalid_signature, not_live, authority_revoked, k_of_n_failed,
-// wrong_signer, missing_dual_sig, chain_to_quorum_not_found, chain_link_invalid).
+// wrong_signer, missing_dual_sig, chain_to_quorum_not_found, controller_confinement).
 //
 // Operational invariant per §3.6 / §2.2: identity attestations are NEVER
 // routed through V7's verify_capability_chain. This routine is the SOLE
@@ -30,36 +30,70 @@ func IdentityVerifyCert(
 	attHash hash.Hash,
 	att types.AttestationData,
 ) error {
-	return identityVerifyCert(cs, li, ix, q, attHash, att, map[hash.Hash]error{})
+	return newVerification().cert(cs, li, ix, q, attHash, att)
 }
 
-// identityVerifyCert is IdentityVerifyCert with one top-level call's
-// verdicts on the links of step 5. §3.6 verifies every link of the chain
-// with identity_verify_cert in full, and each of those walks its own chain
-// and verifies every link of it again: read literally, an N-attestation
-// chain costs 2^N walks (measured at go: 35 s at 18, so a 32-attestation
-// chain — the one §9.1's max_depth accepts — did not finish). One
-// verification sees one state, so a link's verdict cannot change within
-// it; done holds each completed verdict, and the chain costs N walks.
-// Only completed verdicts are held, so a call that re-enters itself
-// behaves as before.
-func identityVerifyCert(
+// verification is one top-level identity_verify_cert (repair set §7.7). One
+// verification reads one state, so a statement's verdict cannot change
+// within it: done keeps each completed verdict for the length of the
+// verification and nothing past it (rule 3). active holds the statements
+// whose verification is in progress; one reached again there does not
+// verify (rule 4) — its authority would rest on itself.
+type verification struct {
+	done   map[hash.Hash]error
+	active map[hash.Hash]bool
+	links  map[hash.Hash]error
+}
+
+func newVerification() *verification {
+	return &verification{done: map[hash.Hash]error{}, active: map[hash.Hash]bool{}, links: map[hash.Hash]error{}}
+}
+
+// link is identity_verify_link for one statement, kept for the length of
+// the verification (repair set §7.7 rule 3, §7.15): every walk that reaches
+// a statement asks it once.
+func (v *verification) link(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, ref attestation.AttestationRef) error {
+	if err, ok := v.links[ref.Hash]; ok {
+		return err
+	}
+	err := identityVerifyLink(cs, li, ix, q, ref.Hash, ref.Data)
+	v.links[ref.Hash] = err
+	return err
+}
+
+// orNew is v, or a fresh verification when the caller is not inside one.
+func (v *verification) orNew() *verification {
+	if v == nil {
+		return newVerification()
+	}
+	return v
+}
+
+// errReentered is rule 4's verdict at the inner call. It is never kept in
+// done: the outer verification that is in progress finishes on its own.
+const errReentered = errString("verification_reentered")
+
+func (v *verification) cert(
 	cs store.ContentStore,
 	li store.LocationIndex,
 	ix *attestation.Index,
 	q *quorum.Handler,
 	attHash hash.Hash,
 	att types.AttestationData,
-	done map[hash.Hash]error,
 ) error {
-	if err, ok := done[attHash]; ok {
+	if err, ok := v.done[attHash]; ok {
 		return err
+	}
+	if v.active[attHash] {
+		return errReentered
 	}
 	if verifyCertTap != nil {
 		verifyCertTap(attHash)
 	}
-	err := identityVerifyCertSteps(cs, li, ix, q, attHash, att, done)
-	done[attHash] = err
+	v.active[attHash] = true
+	err := v.steps(cs, li, ix, q, attHash, att)
+	delete(v.active, attHash)
+	v.done[attHash] = err
 	return err
 }
 
@@ -67,14 +101,102 @@ func identityVerifyCert(
 // rather than read from done. nil outside tests.
 var verifyCertTap func(hash.Hash)
 
-func identityVerifyCertSteps(
+// steps is identity_verify_cert: identity_verify_link, then step 5 once.
+func (v *verification) steps(
 	cs store.ContentStore,
 	li store.LocationIndex,
 	ix *attestation.Index,
 	q *quorum.Handler,
 	attHash hash.Hash,
 	att types.AttestationData,
-	done map[hash.Hash]error,
+) error {
+	if err := identityVerifyLink(cs, li, ix, q, attHash, att); err != nil {
+		return err
+	}
+
+	// Step 5: chain walk back to quorum (for non-top-level certs), through
+	// verified links only (repair set §7.15 rule 1): find_authorizing
+	// returns a parent only where identity_verify_link passes for it and it
+	// is not ended, so the walk is existential over verified links and a
+	// cert verifies when some chain of them reaches a quorum link. No link
+	// is walked again (§7.7 rules 1 and 2). Until cut H the walk returned the
+	// first chain over admissible, live links and then checked that chain's
+	// links, so a cert with a good road was refused whenever a road with a
+	// revoked link sorted first (chain_link_invalid, now folded here).
+	if !quorum.IsQuorumID(cs, li, att.Attesting) {
+		if _, ok := identityChain(v, cs, li, ix, q, attHash, att); !ok {
+			return fmt.Errorf("chain_to_quorum_not_found")
+		}
+	}
+
+	return nil
+}
+
+// identityChain is step 5's walk: att, then each link back to the one whose
+// attesting is a quorum.
+func identityChain(v *verification, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, attHash hash.Hash, att types.AttestationData) ([]attestation.AttestationRef, bool) {
+	return attestation.WalkAttestingChain(attHash, att, IdentityIsQuorumLink(cs, li), identityFindAuthorizing(v, cs, li, ix, q), 0)
+}
+
+// IdentityRecognizesAgentCert is ROLE §4.7's recognize-on-attestation (repair
+// set §7.14 item 5): identity_verify_cert passes for the agent cert by a chain
+// whose quorum link is this reader's trusts_quorum, or the quorum of a
+// contacts entry this reader holds for that link's handle (§9.4). It follows
+// a handoff's key, a recovery's key and a sub-controller, as the verifier
+// does. Until cut H ROLE walked its own lookup for a controller identity-cert
+// whose attested was the signer, which missed all three, so two peers could
+// recognize different agents of one identity.
+//
+// The walk is the verifier's step 5 with the terminate narrowed to the
+// quorums that recognize (§7.15 rule 3): it asks whether a chain of verified
+// links ends at one, never which chain the walk returned first, so a key
+// certified under several quorums is recognized through any of them.
+// Returns the statement on the chain that answers to the quorum.
+func IdentityRecognizesAgentCert(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, certHash hash.Hash, cert types.AttestationData) (hash.Hash, bool) {
+	if ix == nil || q == nil || identityVerifyLink(cs, li, ix, q, certHash, cert) != nil {
+		return hash.Hash{}, false
+	}
+	anchor, _ := agentAnchor(cs, li)
+	recognizes := func(link attestation.AttestationRef) bool {
+		qid := link.Data.Attesting
+		if !quorum.IsQuorumID(cs, li, qid) {
+			return false
+		}
+		if !anchor.IsZero() && qid == anchor {
+			return true
+		}
+		entry, ok := li.Get(contactsQuorumPublishPath(link.Data.Attested))
+		if !ok || entryDead(cs, q, entry) {
+			return false
+		}
+		pub, ok := cachedPublish(cs, entry)
+		return ok && pub.Attesting == qid
+	}
+	start := attestation.AttestationRef{Hash: certHash, Data: cert}
+	if quorum.IsQuorumID(cs, li, cert.Attesting) {
+		return certHash, recognizes(start)
+	}
+	find := identityFindAuthorizing(newVerification(), cs, li, ix, q)
+	chain, ok := attestation.WalkAttestingChain(certHash, cert, recognizes, find, 0)
+	if !ok || len(chain) == 0 {
+		return hash.Hash{}, false
+	}
+	return chain[len(chain)-1].Hash, true
+}
+
+// identityVerifyLink is repair set §7.7's identity_verify_link:
+// identity_verify_cert without step 5 — structure, liveness, authority
+// revocation, the topology's signature, and §9.2 (step 4a). It is defined by
+// what it omits, so a step added here reaches every link of a walked chain
+// and the top-level statement alike. Step 3 is not optional per link: a link
+// its anchor revoked fails the chain.
+func identityVerifyLink(
+	cs store.ContentStore,
+	li store.LocationIndex,
+	ix *attestation.Index,
+	q *quorum.Handler,
+	attHash hash.Hash,
+	att types.AttestationData,
 ) error {
 	// Step 1: identity-specific structural validation.
 	if err := identityStructure(att); err != nil {
@@ -110,7 +232,7 @@ func identityVerifyCertSteps(
 		if !attestation.IsAttestationLiveWith(cs, li, ix, revRef.Hash, revRef.Data, 0, pol) {
 			continue
 		}
-		if IdentityIsAuthorizedRevoker(cs, li, ix, revRef.Data.Attesting, attHash, att) {
+		if IdentityIsAuthorizedRevoker(cs, li, ix, q, revRef.Data.Attesting, attHash, att) {
 			return fmt.Errorf("authority_revoked")
 		}
 	}
@@ -131,23 +253,9 @@ func identityVerifyCertSteps(
 		return err
 	}
 
-	// Step 5: chain walk back to quorum (for non-top-level certs), through
-	// links identity would accept — never one this reader has seen
-	// recovered or retired (companion DRAFT 16 item 57).
-	if !quorum.IsQuorumID(cs, li, att.Attesting) {
-		terminate := IdentityIsQuorumLink(cs, li)
-		find := identityFindAuthorizing(cs, li, ix, q)
-		chain, ok := attestation.WalkAttestingChain(attHash, att, terminate, find, 0)
-		if !ok {
-			return fmt.Errorf("chain_to_quorum_not_found")
-		}
-		// Validate each link in the chain (excluding self).
-		for i := 1; i < len(chain); i++ {
-			link := chain[i]
-			if err := identityVerifyCert(cs, li, ix, q, link.Hash, link.Data, done); err != nil {
-				return fmt.Errorf("chain_link_invalid: %w", err)
-			}
-		}
+	// Step 4a: §9.2 is part of the verdict (repair set §7.7 rule 2).
+	if confinementRefuses(cs, li, ix, attHash, att) {
+		return fmt.Errorf("controller_confinement: an entitled signer is a controller confined to internal/ (§9.2)")
 	}
 
 	return nil

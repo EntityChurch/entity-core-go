@@ -87,7 +87,7 @@ func (h *Handler) handleDefine(ctx context.Context, req *handler.Request) (*hand
 		ExpiresAt: hypotheticalExp,
 	}
 	if !attenuatedUnderGranter(hctx, hypothetical, callerCapData) {
-		return handler.NewErrorResponse(403, "definer_authority_insufficient",
+		return handler.NewErrorResponse(403, "scope_exceeds_authority",
 			"caller capability does not cover proposed grants for "+
 				defInfo.RoleName+" (RL2 at definition-write time)")
 	}
@@ -231,9 +231,9 @@ func (h *Handler) handleAssign(ctx context.Context, req *handler.Request) (*hand
 		ExpiresAt: issuedExp,
 	}
 	if !attenuatedUnderGranter(hctx, hypothetical, callerCapData) {
-		return handler.NewErrorResponse(403, "assigner_authority_insufficient",
+		return handler.NewErrorResponse(403, "scope_exceeds_authority",
 			"caller capability does not cover role-derived grants for "+body.Role+
-				" (RL2: derived grants are not an attenuation of the caller's authority)")
+				" (RL2: derived grants are not an attenuation of the caller's authority; core §6.2 rule 1, POST-0.8.3.31-A DRAFT 3 E7)")
 	}
 
 	assignment := types.RoleAssignmentData{

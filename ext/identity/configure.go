@@ -260,15 +260,25 @@ func runConfigure(
 	// signatures orphan in the content store on every restart. Caps are
 	// issued BEFORE peer-config so a phase-4 failure leaves no peer-config
 	// persisted.
-	seen := make(map[hash.Hash]struct{}, len(live))
-	caps := make([]hash.Hash, 0, len(live))
-	for _, c := range live {
-		controllerKey := c.Data.Attested
+	// Each cap is indexed under the record's link (repair set §7.9 rule 1),
+	// and its entry keeps the caller's chain retained past this record.
+	var keep func(effect string) error
+	if caller != nil {
+		keep = func(effect string) error { return caller.hctx.KeepCapability(caller.hctx.CallerCapability, effect) }
+	}
+	seen := make(map[hash.Hash]struct{}, len(live.heads))
+	caps := make([]hash.Hash, 0, len(live.heads))
+	for _, c := range live.heads {
+		controllerKey := c.ref.Data.Attested
 		if _, dup := seen[controllerKey]; dup {
 			continue
 		}
 		seen[controllerKey] = struct{}{}
-		capHash, err := issueLocalPeerToControllerCap(w, kp, localIdentity, controllerKey, params.ControllerGrants, expiresAt)
+		capHash, err := grantController(w, cs, li, localIdentity, controllerKey, params.ControllerGrants,
+			controllerCapExpiry(expiresAt, live, controllerKey), mintedUnder, keep,
+			func(cap types.CapabilityTokenData) (hash.Hash, error) {
+				return issueLocalPeerToControllerCap(w, kp, localIdentity, cap)
+			})
 		if err != nil {
 			return zeroResult(), &configureErr{code: 500, kind: "internal_error", msg: err.Error()}
 		}
@@ -302,51 +312,23 @@ func runConfigure(
 	}, nil
 }
 
-// enumerateLiveControllerCerts returns the live, verified top-level
-// identity-cert (function=controller) attestations under the given quorum.
-// Per v3.3 SI-13 the predicate uses IdentityConfersFunction so
-// handoff/recovery attestations that inherit the controller function from
-// their target_cert are included; retirements terminate. A candidate is kept
-// only if identity's admissible holds for it and it is live under that
-// admissible (companion DRAFT 12 items 35–36): one unsigned controller cert
-// under the trusted quorum is not a controller, and denies nothing.
+// enumerateLiveControllerCerts is §6.0a phase 2 under quorumID: the holders
+// of controller (repair set §7.12), each a top-level controller cert, a
+// recovery of one, or a handoff descending from either, verified, live and
+// not ended. A candidate is kept only if identity's admissible holds for it
+// and it is live under that admissible (companion DRAFT 12 items 35–36): one
+// unsigned controller cert under the trusted quorum is not a controller, and
+// denies nothing. A retired or recovered statement is not live (§5.1, §4.5,
+// companion DRAFT 16 item 57). Until cut G it read Q's own statements only,
+// so a handoff's new key was never a controller here.
 func enumerateLiveControllerCerts(
 	cs store.ContentStore,
 	li store.LocationIndex,
 	ix *attestation.Index,
 	q *quorum.Handler,
 	quorumID hash.Hash,
-) []attestation.AttestationRef {
-	candidates := attestation.FindAttestationsBy(cs, ix, quorumID, func(_ hash.Hash, a types.AttestationData) bool {
-		return IdentityConfersFunction(cs, a, types.FunctionController)
-	})
-	pol := identityPolicy(cs, li, q)
-	var live []attestation.AttestationRef
-	for _, c := range candidates {
-		// identity's admissible for a controller cert: structure, then the
-		// topology signature (K-of-N over the quorum for a top-level one).
-		if identityStructure(c.Data) != nil || identityTopologySignature(cs, li, q, c.Hash, c.Data) != nil {
-			continue
-		}
-		// A recovery counts only where item 55 binds it: its old_handle is
-		// its target's attested, and its target is found. Its attesting is
-		// quorumID — this peer's trusts_quorum — by the enumeration itself.
-		if _, r := lifecycleBindings(cs, c.Data); r != nil {
-			continue
-		}
-		// A retired cert is not a live controller (§5.1, §4.5). Until
-		// 2026-11-04 go revoked the retired controller's cap in
-		// process_attestation and the next configure minted it again. A
-		// recovered one is treated the same (companion DRAFT 16 item 57):
-		// the recovery itself is enumerated and mints to its new key.
-		if endedUnder(cs, li, ix, q, c.Hash, quorumID) {
-			continue
-		}
-		if attestation.IsAttestationLiveWith(cs, li, ix, c.Hash, c.Data, 0, pol) {
-			live = append(live, c)
-		}
-	}
-	return live
+) roads {
+	return controllerHolders(cs, li, ix, q, quorumID)
 }
 
 // validateBindingStructure runs PI-2 phase-1 binding checks: non-zero
@@ -404,13 +386,15 @@ func validateBindingStructure(cs store.ContentStore, b types.IdentityBindingData
 }
 
 // validateBindingControllerLive runs PI-2 phase-2 post-enumeration check:
-// the binding's agent_cert must chain (via attesting) to a controller in
-// the live set. Prevents bindings to retired controllers.
+// the binding's agent_cert must chain (via attesting) to a controller on a
+// live road. Prevents bindings to retired controllers. A link counts: a
+// handoff leaves the certs its old key signed verifying through the cert it
+// rotated (§4.3).
 func validateBindingControllerLive(
 	cs store.ContentStore,
 	ix *attestation.Index,
 	b types.IdentityBindingData,
-	live []attestation.AttestationRef,
+	live roads,
 ) error {
 	agentRef, err := loadAttestationRef(cs, b.AgentCert)
 	if err != nil {
@@ -418,10 +402,7 @@ func validateBindingControllerLive(
 		return &configureErr{code: 404, kind: "binding_cert_not_found",
 			msg: "agent_cert: " + err.Error()}
 	}
-	liveSet := make(map[hash.Hash]struct{}, len(live))
-	for _, c := range live {
-		liveSet[c.Hash] = struct{}{}
-	}
+	liveSet := live.counted
 	// Direct attesting may already point at a live controller (3-key default).
 	if _, ok := liveSet[agentRef.Data.Attesting]; ok {
 		return nil
@@ -462,39 +443,19 @@ func findCertInLiveSetByChain(cs store.ContentStore, ix *attestation.Index, peer
 	return false
 }
 
-// issueLocalPeerToControllerCap issues a single-sig V7 capability token from
-// the local agent's keypair authorizing `controllerKey` to act on the
-// configured grant scope per §6.1 step 6 / §11.6. Caps are persisted at
-// localPeerToControllerCapPath(controllerKey).
+// issueLocalPeerToControllerCap signs cap — a controller cap from
+// controllerCapData — with the local agent's keypair and binds it at its
+// controller's slot, localPeerToControllerCapPath(cap.Grantee) (§6.1 step 6,
+// §11.6). grantController decides what cap to issue and indexes it.
 func issueLocalPeerToControllerCap(
 	w configureWriter,
 	kp crypto.Keypair,
 	localIdentity entity.Entity,
-	controllerKey hash.Hash,
-	grants []types.GrantEntry,
-	expiresAt *uint64,
+	cap types.CapabilityTokenData,
 ) (hash.Hash, error) {
+	controllerKey := cap.Grantee
 	if controllerKey.IsZero() {
 		return hash.Hash{}, fmt.Errorf("controllerKey must be non-zero")
-	}
-	// CreatedAt fixed at zero so the cap is content-deterministic across
-	// re-issues. The local-peer→controller cap has no TTL and is never
-	// consulted for time-based validation, so a wall-clock CreatedAt only
-	// served to mint a fresh content hash on every configure/re-apply —
-	// which on the bundle re-apply path (ApplyIdentityBundle) leaked a cap
-	// entity + invariant-pointer signature + a new signature path every
-	// restart. Zero matches the self-issued handler-grant convention in
-	// core/peer createHandlerGrants, making re-apply an idempotent no-op
-	// (same inputs → same hashes → same Puts at the same paths).
-	cap := types.CapabilityTokenData{
-		Grants:    grants,
-		Granter:   types.SingleSigGranter(localIdentity.ContentHash),
-		Grantee:   controllerKey,
-		CreatedAt: 0,
-		// No later than peer_config's (IDENTITY repair set §7.6 rule 2); nil
-		// when the record has none. Still content-deterministic: a re-mint
-		// from the same record is the same cap.
-		ExpiresAt: expiresAt,
 	}
 	if err := cap.ValidateStructure(); err != nil {
 		return hash.Hash{}, err
@@ -543,6 +504,51 @@ func issueLocalPeerToControllerCap(
 		return hash.Hash{}, err
 	}
 	return capEnt.ContentHash, nil
+}
+
+// controllerCapExpiry is repair set §7.10: a controller cap ends no later
+// than its record (record) and no later than the roads it was issued for
+// (§7.10 amended: the earliest expires_at from the head back to its root, so
+// a handoff's cap is bounded by the cert it rotated too). One cap stands for
+// every head conferring controller on key (phase 4's de-duplication), so the
+// latest of their bounds holds, and a road with none imposes none. nil is no
+// bound.
+func controllerCapExpiry(record *uint64, live roads, key hash.Hash) *uint64 {
+	var cert *uint64
+	for _, c := range live.heads {
+		if c.ref.Data.Attested != key {
+			continue
+		}
+		b := roadExpiry(c.road)
+		if b == nil {
+			return record
+		}
+		if cert == nil || *b > *cert {
+			cert = b
+		}
+	}
+	if cert == nil || (record != nil && *record <= *cert) {
+		return record
+	}
+	v := *cert
+	return &v
+}
+
+// controllerCapData is the local peer→controller cap a record mints for
+// controllerKey (repair set §7.6 rule 2): granter the local peer, no parent
+// and no minted_under, expires_at no later than peer_config's (nil when the
+// record has none). created_at is the mint time (§7.9 rule 4; core §6.2's
+// cross-cutting timestamp convention). Until cut E it was fixed at 0, so a
+// re-mint from the same terms was the same cap, and a cap once revoked could
+// never be minted again: the controller was locked out (G-09d-1).
+func controllerCapData(localIdentity entity.Entity, controllerKey hash.Hash, grants []types.GrantEntry, expiresAt *uint64, createdAt uint64) types.CapabilityTokenData {
+	return types.CapabilityTokenData{
+		Grants:    grants,
+		Granter:   types.SingleSigGranter(localIdentity.ContentHash),
+		Grantee:   controllerKey,
+		CreatedAt: createdAt,
+		ExpiresAt: expiresAt,
+	}
 }
 
 // configureErr is a typed error for configure flow steps. The handler

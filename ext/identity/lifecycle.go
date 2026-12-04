@@ -181,19 +181,26 @@ func namedHandle(cs store.ContentStore, li store.LocationIndex, target attestati
 	return target.Data.Attesting
 }
 
-// ownQuorumCertified is item 58's named lookup: quorum holds a live cert,
-// verified as its own, whose attested is handle and which confers controller
-// or identifier — Q's attestations whose attested is the handle, never a
-// walk. It reads default liveness, never whether the cert has been
-// recovered: deciding whether a recovery applies asks this, and must not ask
-// itself.
-func ownQuorumCertified(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, quorumID, handle hash.Hash) bool {
-	certs := attestation.FindAttestationsBy(cs, ix, quorumID, func(_ hash.Hash, a types.AttestationData) bool {
-		return a.Attested == handle && (IdentityConfersFunction(cs, a, types.FunctionController) ||
-			IdentityConfersFunction(cs, a, types.FunctionIdentifier))
-	})
-	for _, c := range certs {
-		if attestation.VerifiedAs(cs, li, ix, c, quorumID) && attestation.IsAttestationLive(cs, li, ix, c.Hash, c.Data, 0) {
+// ownQuorumCertified is item 58's named lookup: handle is the attested of a
+// statement on one of quorum's rotation roads for controller or identifier
+// (repair set §7.12 rule 2; §8.4 item 58's handoff half) — so a handoff's
+// new key is a handle Q certified. Two readings differ from §7.12's holders,
+// and both are routed: it counts without asking whether a statement is
+// ended, because deciding whether a recovery applies asks this, and
+// identity_is_ended would ask it again (the landed anchor reads admissible
+// and live only); and a link counts as well as a head, because a handed-off
+// key is still a handle Q certified, and without it an entry seeded by that
+// key's thief would refuse Q's own recovery at Q's agents.
+func ownQuorumCertified(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, quorumID, handle hash.Hash) bool {
+	return ownQuorumCertifiedRead(nowRead(), cs, li, ix, q, quorumID, handle)
+}
+
+// ownQuorumCertifiedRead is ownQuorumCertified for reader rd: the resolver's
+// read (ctxOnly) carries its ctx and as_of into the certified walk.
+func ownQuorumCertifiedRead(rd holderRead, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, quorumID, handle hash.Hash) bool {
+	r := holderRead{ctx: rd.ctx, asOf: rd.asOf, ended: false, ctxOnly: rd.ctxOnly}
+	for _, fn := range []string{types.FunctionController, types.FunctionIdentifier} {
+		if functionHolders(r, cs, li, ix, q, quorumID, fn).onRoad(cs, handle) {
 			return true
 		}
 	}
@@ -207,9 +214,13 @@ func ownQuorumCertified(cs store.ContentStore, li store.LocationIndex, ix *attes
 // h's key is stolen, so an entry the thief seeded would otherwise refuse Q's
 // recovery and admit its own at the identity's own agents. go consulted the
 // entry first until DRAFT 16.
-func ownAnchor(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, named hash.Hash) (hash.Hash, bool) {
+func ownAnchor(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, named hash.Hash) (hash.Hash, bool) {
+	return ownAnchorRead(nowRead(), cs, li, ix, q, named)
+}
+
+func ownAnchorRead(rd holderRead, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, named hash.Hash) (hash.Hash, bool) {
 	anchor, ok := agentAnchor(cs, li)
-	if !ok || named.IsZero() || !ownQuorumCertified(cs, li, ix, anchor, named) {
+	if !ok || named.IsZero() || !ownQuorumCertifiedRead(rd, cs, li, ix, q, anchor, named) {
 		return hash.Hash{}, false
 	}
 	return anchor, true
@@ -218,8 +229,8 @@ func ownAnchor(cs store.ContentStore, li store.LocationIndex, ix *attestation.In
 // readerAnchorFor is the quorum removalAnswersToAnchor would accept for
 // named at this reader: item 58's own anchor, else the contacts entry's
 // quorum, else trusts_quorum.
-func readerAnchorFor(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, named hash.Hash) (hash.Hash, bool) {
-	if anchor, ok := ownAnchor(cs, li, ix, named); ok {
+func readerAnchorFor(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, named hash.Hash) (hash.Hash, bool) {
+	if anchor, ok := ownAnchor(cs, li, ix, q, named); ok {
 		return anchor, true
 	}
 	if entry, ok := li.Get(contactsQuorumPublishPath(named)); ok {
@@ -244,8 +255,12 @@ func readerAnchorFor(cs store.ContentStore, li store.LocationIndex, ix *attestat
 //
 // K-of-N over R's current set is the event's own verification, which the
 // caller has already run.
-func removalAnswersToAnchor(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, named, r hash.Hash) *lifecycleRefusal {
-	if anchor, ok := ownAnchor(cs, li, ix, named); ok {
+func removalAnswersToAnchor(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, named, r hash.Hash) *lifecycleRefusal {
+	return removalAnswersToAnchorRead(nowRead(), cs, li, ix, q, named, r)
+}
+
+func removalAnswersToAnchorRead(rd holderRead, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, named, r hash.Hash) *lifecycleRefusal {
+	if anchor, ok := ownAnchorRead(rd, cs, li, ix, q, named); ok {
 		if anchor == r {
 			return nil
 		}
@@ -281,14 +296,14 @@ func removalAnswersToAnchor(cs store.ContentStore, li store.LocationIndex, ix *a
 //
 // A cert issued below a sub-controller has no entry at a contact, so its
 // retirement does not reach contacts — a stated cost, not a guarantee.
-func lifecycleApplies(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, evHash hash.Hash, a types.AttestationData) *lifecycleRefusal {
+func lifecycleApplies(v *verification, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, evHash hash.Hash, a types.AttestationData) *lifecycleRefusal {
 	target, r := lifecycleBindings(cs, a)
 	if r != nil || target.Hash.IsZero() {
 		return r
 	}
 	switch a.Kind() {
 	case types.KindIdentityRotationHandoff:
-		if targetEnded(cs, li, ix, q, target.Hash) {
+		if targetEnded(v, cs, li, ix, q, target.Hash) {
 			return notVerified("handoff of a target that has been recovered or retired")
 		}
 		return nil
@@ -296,7 +311,7 @@ func lifecycleApplies(cs store.ContentStore, li store.LocationIndex, ix *attesta
 		var props types.IdentityRotationRecoveryProperties
 		_ = types.DecodeProperties(a.Properties, &props)
 		if props.OldHandle != nil && !props.OldHandle.IsZero() {
-			if anchor, ok := ownAnchor(cs, li, ix, *props.OldHandle); ok {
+			if anchor, ok := ownAnchor(cs, li, ix, q, *props.OldHandle); ok {
 				if anchor == a.Attesting {
 					return nil
 				}
@@ -310,7 +325,7 @@ func lifecycleApplies(cs store.ContentStore, li store.LocationIndex, ix *attesta
 			}
 		}
 	case types.KindIdentityRetirement:
-		return removalAnswersToAnchor(cs, li, ix, namedHandle(cs, li, target), a.Attesting)
+		return removalAnswersToAnchor(cs, li, ix, q, namedHandle(cs, li, target), a.Attesting)
 	}
 	if anchor, ok := agentAnchor(cs, li); ok && anchor == a.Attesting {
 		return nil
@@ -320,8 +335,8 @@ func lifecycleApplies(cs store.ContentStore, li store.LocationIndex, ix *attesta
 
 // targetEnded: an identity-rotation-recovery or identity-retirement of
 // target verifies here and this reader applies it.
-func targetEnded(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, target hash.Hash) bool {
-	return endedBy(cs, li, ix, q, target, types.KindIdentityRotationRecovery, types.KindIdentityRetirement)
+func targetEnded(v *verification, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, target hash.Hash) bool {
+	return endedBy(v, cs, li, ix, q, target, types.KindIdentityRotationRecovery, types.KindIdentityRetirement)
 }
 
 // endedUnder: an identity-retirement or identity-rotation-recovery of target
@@ -334,7 +349,8 @@ func targetEnded(cs store.ContentStore, li store.LocationIndex, ix *attestation.
 // the target's properties, not its liveness. The enumeration is under the
 // quorum being configured, so that quorum is the anchor (item 55) — a first
 // configure has no peer-config yet to read trusts_quorum from.
-func endedUnder(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, target, quorumID hash.Hash) bool {
+func endedUnder(v *verification, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, target, quorumID hash.Hash) bool {
+	v = v.orNew()
 	for _, kind := range []string{types.KindIdentityRetirement, types.KindIdentityRotationRecovery} {
 		for _, h := range ix.FindByKind(kind) {
 			ref, err := loadAttestationRef(cs, h)
@@ -345,7 +361,7 @@ func endedUnder(cs store.ContentStore, li store.LocationIndex, ix *attestation.I
 			if r != nil || t.Hash != target {
 				continue
 			}
-			if IdentityVerifyCert(cs, li, ix, q, ref.Hash, ref.Data) == nil {
+			if v.cert(cs, li, ix, q, ref.Hash, ref.Data) == nil {
 				return true
 			}
 		}
@@ -354,19 +370,23 @@ func endedUnder(cs store.ContentStore, li store.LocationIndex, ix *attestation.I
 }
 
 // identityFindAuthorizing is identity's find_authorizing: the substrate's,
-// under identity's admissible, less every attestation this reader has seen
-// recovered or retired (item 57). Every rotation that descends from an ended
+// under identity's admissible, keeping a candidate only where
+// identity_verify_link passes for it (repair set §7.15 rule 1) and it is not
+// recovered or retired at this reader (item 57). A refused candidate is never
+// a link, so whether a cert verifies does not depend on the order chains
+// are tried in. Every rotation that descends from an ended
 // cert loses its chain with it — a handoff's chain walks through its
 // target's attested — so the order in which a handoff and the recovery
 // arrive changes nothing. The filter is here, not in admissible: admissible
 // also decides supersession, and a retired successor must not revive what it
 // superseded.
-func identityFindAuthorizing(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler) attestation.FindAuthorizingFn {
+func identityFindAuthorizing(v *verification, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler) attestation.FindAuthorizingFn {
+	v = v.orNew()
 	find := attestation.DefaultFindAuthorizingWith(cs, li, ix, 0, identityPolicy(cs, li, q))
 	return func(peer hash.Hash) []attestation.AttestationRef {
 		var out []attestation.AttestationRef
 		for _, ref := range find(peer) {
-			if !targetEnded(cs, li, ix, q, ref.Hash) {
+			if v.link(cs, li, ix, q, ref) == nil && !targetEnded(v, cs, li, ix, q, ref.Hash) {
 				out = append(out, ref)
 			}
 		}
@@ -374,7 +394,8 @@ func identityFindAuthorizing(cs store.ContentStore, li store.LocationIndex, ix *
 	}
 }
 
-func endedBy(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, target hash.Hash, kinds ...string) bool {
+func endedBy(v *verification, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, target hash.Hash, kinds ...string) bool {
+	v = v.orNew()
 	for _, kind := range kinds {
 		for _, h := range ix.FindByKind(kind) {
 			ref, err := loadAttestationRef(cs, h)
@@ -387,12 +408,30 @@ func endedBy(cs store.ContentStore, li store.LocationIndex, ix *attestation.Inde
 			if types.DecodeProperties(ref.Data.Properties, &common) != nil || common.TargetCert != target {
 				continue
 			}
-			if IdentityVerifyCert(cs, li, ix, q, ref.Hash, ref.Data) != nil {
+			if v.cert(cs, li, ix, q, ref.Hash, ref.Data) != nil {
 				continue
 			}
-			if lifecycleApplies(cs, li, ix, q, ref.Hash, ref.Data) == nil {
+			if lifecycleApplies(v, cs, li, ix, q, ref.Hash, ref.Data) == nil {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// revokedUnderRead is §3.6 step 3 for the resolver's read: a revocation of
+// ref verified as its revoker's statement and live at rd.asOf, both under
+// rd.ctx, by an authorized revoker judged through the same read. A
+// revocation by ref's own issuer is liveness's, which the read already asks.
+func revokedUnderRead(rd holderRead, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, ref attestation.AttestationRef) bool {
+	for _, rh := range attestation.FindRevocationsFor(ix, ref.Hash) {
+		rev, err := loadAttestationRef(cs, rh)
+		if err != nil || !attestation.VerifiedAsAt(rd.ctx, cs, li, ix, rev, rev.Data.Attesting, rd.asOf) ||
+			!attestation.IsAttestationLiveCtx(rd.ctx, cs, li, ix, rev.Hash, rev.Data, rd.asOf, attestation.Policy{}) {
+			continue
+		}
+		if removalAnswersToAnchorRead(rd, cs, li, ix, q, namedHandle(cs, li, ref), rev.Data.Attesting) == nil {
+			return true
 		}
 	}
 	return false

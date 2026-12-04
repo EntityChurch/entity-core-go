@@ -11,7 +11,6 @@ import (
 // Controller-event handler IDs per PI-5 (Rev 3) §6.3 dispatch table.
 // Each (kind, function) handler registers under one of these IDs.
 const (
-	HandlerIDIssueLocalCap           = "maybe_issue_local_cap"
 	HandlerIDIssueLocalControllerCap = "maybe_issue_local_controller_cap"
 	HandlerIDUpdateIdentifierHandle  = "maybe_update_identifier_handle"
 	HandlerIDDualSigHandoff          = "handle_dual_sig_handoff"

@@ -2790,6 +2790,10 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 	// set or continues one that verifies, what :publish names, QUORUM's
 	// codes, and the frame of IDENTITY's composed create_quorum.
 	addQuorumD14Rows(r, ctx, a, suffix)
+	// IDENTITY repair set §7.12 (cut G G-5): the identity-resolved resolver
+	// after a handoff answers its new key. QUORUM's rows, where the
+	// resolver's consumers are.
+	addQuorumHandoffRows(r, ctx, a, suffix)
 	// Companion DRAFT 15 §4: a statement that does not verify is 400, a
 	// move checks the path it leaves, configure's absent quorum, and a
 	// lifecycle event answers to the reader's own anchor. Rewrites
@@ -2813,9 +2817,38 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 	// Recognition counts only signed certs. Rewrites peer-config and the
 	// initial-grant policy.
 	addRoleRecognitionSigned(r, ctx, a, suffix)
+	// Repair set §7.14 item 5 (cut H): recognition is identity_verify_cert.
+	// Rewrites peer-config and the initial-grant policy.
+	addRoleCutHRows(r, ctx, a, suffix)
 	// Proposal POST-0.8.3.31-A §5 X-10′: an identity chain of 32
 	// attestations is accepted and one of 33 is refused.
 	addPost083131ADepthRow(r, ctx, a, suffix)
+	// IDENTITY repair set §7.7 (cut D D-1): the chain is walked once, every
+	// link passes step 3, and two certs authorizing each other both verify.
+	// Rewrites peer-config (the revoked-middle row trusts its own quorum).
+	addIdentityVerifyOnceRows(r, ctx, a, suffix)
+	// IDENTITY repair set §7.9 (cut E E-2): a controller cap is ended by
+	// what it was minted under, whichever record is bound — the five arms;
+	// and §7.7 step 4a at a link (E-1). Rewrites peer-config; each row ends
+	// on a live record.
+	addIdentityGrantedCapsRows(r, ctx, a, suffix)
+	// IDENTITY repair set §7.10 and §7.11 (cut F F-5): a controller cap is
+	// minted only for the anchor's controller, ends no later than its cert,
+	// and is ended by a recovery; then step 4a's placement off-tier.
+	// Rewrites peer-config; each row ends on a live record.
+	addIdentityCapLifetimeRows(r, ctx, a, suffix)
+	// IDENTITY repair set §7.12 (cut G G-5): a handoff moves the controller
+	// cap on every road, configure mints for its new key, and the three
+	// controls. Rewrites peer-config; each row ends on a live record.
+	addIdentityHandoffRows(r, ctx, a, suffix)
+	// Repair set §7.14 (cut H): nothing revives, Q's recoveries are roots,
+	// and a synced revocation ends the cap. Rewrites peer-config; each row
+	// ends on a live record.
+	addIdentityCutHRows(r, ctx, a, suffix)
+	// Repair set §7.15 (cut H-6): a walk counts only what the verifier
+	// accepts, and no verdict depends on which chain is tried first.
+	// Rewrites peer-config; each row ends on a live record.
+	addIdentityCutH6Rows(r, ctx, a, suffix)
 	// QUORUM §4.2's walk: an unsigned update changes nothing, and a statement
 	// about the quorum's own update does not recurse. Then proposal
 	// POST-0.8.3.31-A §5 E9: the walk reads only quorum-updates. Last: a peer

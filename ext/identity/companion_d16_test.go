@@ -116,8 +116,8 @@ func TestCompanionD16_ARecoveredTargetHoldsNothing(t *testing.T) {
 	ctx := context.Background()
 	resolve := makeIdentityResolvedResolver(s.att, s.q)
 	enumerated := func(h, attested hash.Hash) bool {
-		for _, e := range enumerateLiveControllerCerts(s.cs, s.li, s.att.Index(), s.q, v.q) {
-			if e.Hash == h && e.Data.Attested == attested {
+		for _, e := range enumerateLiveControllerCerts(s.cs, s.li, s.att.Index(), s.q, v.q).heads {
+			if e.ref.Hash == h && e.ref.Data.Attested == attested {
 				return true
 			}
 		}
@@ -135,11 +135,14 @@ func TestCompanionD16_ARecoveredTargetHoldsNothing(t *testing.T) {
 			t.Fatalf("control: before the recovery, %s does not verify: %v", name, err)
 		}
 	}
-	if !enumerated(v.cert, c.id.ContentHash) {
-		t.Fatal("control: before the recovery, Q's cert of C is not enumerated")
+	// Repair set §7.12: the handoff moved the function, so before the
+	// recovery h′ holds it and Q's cert of C is a link. Until cut G this
+	// control read C as the controller here.
+	if !enumerated(ho, hPrime.id.ContentHash) || enumerated(v.cert, c.id.ContentHash) {
+		t.Fatal("control: before the recovery, the handoff C → h′ is not the holder of controller")
 	}
-	if k, err := resolve(ctx, v.q, s.cs, s.li, 0); err != nil || k != c.id.ContentHash {
-		t.Fatalf("control: before the recovery the resolver → %v, %v; want C", k, err)
+	if k, err := resolve(ctx, v.q, s.cs, s.li, 0); err != nil || k != hPrime.id.ContentHash {
+		t.Fatalf("control: before the recovery the resolver → %v, %v; want h′", k, err)
 	}
 
 	rh, ra := s.lifecycle(types.KindIdentityRotationRecovery, v.q, cNew.id.ContentHash, v.cert, &old, v.a)
@@ -148,8 +151,8 @@ func TestCompanionD16_ARecoveredTargetHoldsNothing(t *testing.T) {
 	}
 
 	// (a) and the control that the recovery keeps the function.
-	if enumerated(v.cert, c.id.ContentHash) {
-		t.Error("(a) Q's recovered cert of C is still enumerated live: configure mints C's key a cap")
+	if enumerated(v.cert, c.id.ContentHash) || enumerated(ho, hPrime.id.ContentHash) {
+		t.Error("(a) Q's recovered cert of C, or the handoff descending from it, is still enumerated live: configure mints its key a cap")
 	}
 	if !enumerated(rh, cNew.id.ContentHash) || !IdentityConfersFunction(s.cs, ra, types.FunctionController) {
 		t.Error("(a) control: the recovery is not enumerated as a controller: configure mints C′ no cap")
@@ -277,13 +280,13 @@ func TestCompanionD16_HandleBearingIsFunctionAndPath(t *testing.T) {
 	if err := s.verifies(th); err != nil {
 		t.Fatalf("fixture: Q's retirement of the internal controller does not verify: %v", err)
 	}
-	if r := lifecycleApplies(s.cs, s.li, s.att.Index(), s.q, th, ta); r != nil {
+	if r := lifecycleApplies(nil, s.cs, s.li, s.att.Index(), s.q, th, ta); r != nil {
 		t.Errorf("Q's retirement of the internal controller was not applied at a contact holding the identifier's entry: %v", r)
 	}
 	b := s.k(0x76)
 	qq := s.quorumOf(b)
 	xh, xa := s.lifecycle(types.KindIdentityRetirement, qq, ck.id.ContentHash, ctrl, nil, b)
-	if lifecycleApplies(s.cs, s.li, s.att.Index(), s.q, xh, xa) == nil {
+	if lifecycleApplies(nil, s.cs, s.li, s.att.Index(), s.q, xh, xa) == nil {
 		t.Error("control: Q′'s retirement of the internal controller was applied")
 	}
 	rh, ra := s.lifecycle(types.KindIdentityRotationRecovery, q, s.k(0x77).id.ContentHash, ctrl, nil, a)

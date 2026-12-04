@@ -55,6 +55,7 @@ _Moved verbatim from `AGENTS.md` during the 2026-09 memory split; content unchan
 ## A state-independent MUST gets driven in only one state cohort-wide
 
 - **PROMOTED 2026-10-06 (c) — second bite, different shape, and this time it was BEHAVIOR at all three seats.** The rule generalizes past connection state: **a MUST that holds for EVERY element of a structure — every state, every chain link, every position — gets driven only at the cheap element, and the defect lives at the others.** §5.1 `is_revoked` must honour a revocation at any link; the only revocation row (`capability.revoked_cap_denied_on_use`) revoked a `request`-minted token, which is a ROOT — the one position a root-only `is_revoked` gets right. go, rust and py all checked only the root's marker while `revoke` writes at the revoked token's own hash; revoking a delegated token was a no-op at every seat, and the row stayed green for its whole life. Enforcement: the K-23 rows (`security.revocation_{intermediate,leaf}_link_denied`, `revocation_marker_delete_refused`, `cmd/internal/validate/security_revocation.go`) drive the intermediate and the leaf, and `TestIsRevokedChecksEveryLink_K23` drives root, intermediate and leaf. **For any new "for every X" row: enumerate the positions, drive at least one that is not the cheapest, and plant the cheap-only implementation — it must turn the row red** (the plant here is the pre-S-7 `IsRevoked`, which went red at go and fails at rust/py live).
+- **Instance, 2026-11-09 (cut D, rust's G-R09a-2): the cheap element was a literal.** `continuations.deliver_token_names_one_handler_path_operation` drove §3.6a's scope MUST with a literal `deliver_to` only, and passed at rust `bc1a4f9` where a `*` in `deliver_to` was admitted at install and minted a standing grant. The pattern arms existed only in-process at go. `deliver_to_naming_a_pattern_is_refused_at_install` (`3868897`) drives a `*` in the path and as the operation beside a literal control; red at rust `bc1a4f9` and at go with both refusals planted out, while the literal row stays green. **For a scope MUST, a pattern is a position: drive it on the wire, not only in-process.**
 
 - **A wire probe reaches a STATE-INDEPENDENT `[MUST]` only in the cheap-to-reach state, so an "in any state" clause is driven in exactly ONE state cohort-wide and no cross-impl run catches a regression on the arm nobody dials into — a probe DIALS IN, and reaching the expensive state (established, mid-handshake) is written as SETUP rather than as a state under test (candidate, py earned it 2026-09-02).** §4.7 row 10 (an unknown connect op → `400 invalid_request`) is "in any state," but every seat's `connect_unknown_operation` probe sends the unknown op on a FRESH connection, so the established arm went untested in all three harnesses; py's established boundary was actually wrong there (it answered `409` for the connection's STATE when the defect was the operation's NAME), and no cohort run could have said so because the cohort never drove that arm. go was already correct (`execute.go`: the unknown-op switch runs AHEAD of the state branch), so **this bit go's COVERAGE, not its behavior** — hence candidate, not ratified here. Enforcement: for a state-independent MUST, drive it in the EXPENSIVE state too and carry an in-probe control that the expensive-state branch still discriminates (here `connect_unknown_operation_established` sends `frobnicate` on an established connection → `400`, with a control that a `hello` in the same state → `409 connection_already_established`; if the control does not hold the branch is degenerate and the check WARNs rather than PASSes). Same family as carry-the-teeth: the arm you do not exercise is the arm that ships wrong. Teeth: `core/protocol.TestFold0902_UnknownConnectOperationIsInvalidRequestInAnyState` (mutation-verified — moving the unknown-op switch below the state branch reddens step 1). A related applicability control landed the same session: `connect_ping_before_hello`'s "peer must serve ping" caveat is now ASSERTED (`pingServedOnceEstablished`) instead of prose, so a peer that does not serve ping SKIPs the row rather than the `409` quietly failing a peer that conformantly answers `400`.
 - **Instance 2026-10-18 (an order test): the authored row was the WELL-FORMED one.** §4.7 orders a connect operation `501` → `409` → step 4 for *every* member set. go's `TestConnectOperationMembersAtStep4` had one authored row, and it wrote a correct `audience`, the one input S-5's pre-branch audience gate lets through. So the test was green while go answered `400` ahead of `501`/`409` to keystone's `author`+`expires_at`-with-no-`audience` (G-K32-1). **For an order row, the input that discriminates is the one an EARLIER, WRONGLY-PLACED check would refuse. Drive the input that check refuses, not the one it passes.** Enforcement: the test's G-K32-1 rows, and `session_amend_d7_once_on_connect`'s authored arm; both go red against the pre-fix `execute.go`.
@@ -472,6 +473,20 @@ while the 73 other `tree_operations` rows stayed green. That includes `put_remov
 teeth", trace where the refusal you planted against actually fires (the peer log names it), and plant there.** This
 is the plant-side mirror of line 108's fixture-side rule.
 
+**Two of our own rows passed against the defect they name (2026-11-09, cut E).** Both were found by running the new
+rows against go's own pre-fix build (a worktree at the last commit before cut E, started by that worktree's
+`peer-manager`, measured by the current validator):
+
+- **The lockout row passed at the seat with the lockout.** Each P was minted with its own `expires_at`, so K1 and its
+  re-mint differed in it, and `created_at: 0` could not show. The fixture varied a term the defect depends on.
+- **`cr76MintCallerAt(nil)` never minted a P without `expires_at`.** `mintSelfChain` stamps `now + 5 min` on a link
+  given none unless `noExpiry` is set. The cut D r76 cascade row named *"P carries no expires_at"* and drove the
+  expiring case for a whole round. A helper's silent default filled the very field the row's name said was absent.
+
+**The rule (an instance of this entry's, not a new one):** run every new row against the pre-fix build before calling
+it done, and when a row should go red there and does not, read the fixture's actual values (here the PASS line now
+prints both caps' `created_at` and `expires_at`) before reading the peer.
+
 ## A control after an irreversible step is not the control on a fresh fixture (2026-11-02, candidate)
 
 Companion DRAFT 12's row *"a retired set cannot roll the chain back"* builds U1 → U2 → U3, has S2 revoke U2 (S3
@@ -484,7 +499,7 @@ steps left behind. Routed to arch as go `ROUTING-2026-11-02-f-entity-system-arch
 A second bite in another shape promotes this. The enforcement point would be a validator lint that a control
 named in a declaration runs on a fixture its row did not mutate.
 
-## Two links minted from one grant in the same millisecond are one token (2026-11-03, candidate)
+## Two links minted from one grant in the same millisecond are one token (ratified 2026-11-09, second bite)
 
 `buildAttenuatedChildCap(client, grant)` stamps `created_at` from the clock, so two calls in the same millisecond
 return the **same** content hash. The C DRAFT 10 retention row minted L and "an unrelated link" back to back. Its
@@ -495,6 +510,30 @@ code was right. The D8 rows mint their second link after several round trips, so
   or a parent), and asserts `a.ContentHash != b.ContentHash` before relying on it. The C10 row now does both
   (`coreRetentionLinks`).
 - **The tell:** an arm that is supposed to differ from the previous one answers exactly like it.
+
+**Second bite, in another shape (2026-11-09, cut E): in the peer, not the harness.** IDENTITY repair set §7.9 made a
+controller cap's `created_at` its mint time. Two caller-requested configures with the same `controller_grants` and
+`expires_at`, under two different links, inside one millisecond, then mint **byte-identical** caps. The cap carries no
+link, so that is one cap under two links, and revoking either link ends it for both records: an over-revocation the
+rule forbids. `TestGrantedCaps_NoOverRevocation` failed in some runs and passed in others until `grantController` took a
+later `created_at` for a cap already indexed under another link. Routed to arch as an addition to rule 4 (go
+`ROUTING-2026-11-09-h-entity-system-architecture-entity-core-keystone-cut-e-is-built-at-go-rule-4-misses-a-cap-another-link-already-holds-and-the-index-must-keep-its-links` §2.1).
+
+- **The discipline:** a clock-stamped, content-addressed token is unique per millisecond only. Anything that must be a
+  distinct grant (two links, one cap per authority) is made distinct by construction and asserted distinct.
+- **Enforcement:** harness side, `coreRetentionLinks` asserts `a ≠ b`, and the r79 rows' `twoRecords` requires
+  `K1 ≠ K1′`. Peer side, `grantController`'s cross-link bump, gated by `TestGrantedCaps_NoOverRevocation`. In
+  `AGENTS.md`'s invariants as *one grant, one link*.
+- **The tell is the same:** an intermittent failure whose two arms are supposed to differ and sometimes do not.
+
+**And the corollary for the wire rows (2026-11-09, cut E close): a defect that needs two requests in one millisecond
+is not one a wire row can gate.** rust measured two of the r79 rows (`…_is_granted_a_new_one`,
+`…_leaves_an_earlier_records_cap`) green at its **unfixed** parent: two wire configures never shared a millisecond at
+rust's speed, while in-process 26 of 40 pairs did. py hit the same edge with a frozen clock. The rows still
+discriminate at go, where they were measured red. **For a timing-keyed edge the gate is the in-process row at each
+seat** (go `TestGrantedCaps_*`, rust `r79_same_terms_configures_in_one_millisecond_mint_distinct_caps`, py
+`TestR79Lockout`), and a wire row's PASS at another seat is not evidence that the edge is closed there. Report:
+`docs/validation/reports/2026-11-09-d-rust-py-and-go-full-gate-at-21695f2-cut-e-holds-at-all-three-seats.md`.
 
 ## A bare-run FAIL is posture only once you have classified it (2026-11-03)
 
@@ -598,3 +637,91 @@ answering in that window tore a string read (fixed `b66e7eb`: registration moved
 **Before re-running a pass whose peer timed out, `grep -n '^panic' ~/.entity/logs/<peer>.log`.** A re-run that
 goes green is luck in the window, not a fix. Rule of the startup path: **nothing that can write to the tree starts
 before every tree hook is wired.**
+
+## State the harness leaves behind is written as the operator, never as a caller (2026-11-09, second instance)
+
+**What happened.** rust reported that `capability.request_ttl_zero_and_overflow` failed on any pass after the first
+against one peer, and bisected it to the `attestation` category. The writer was go's harness: `ensureHarnessEntry`
+(K-34's control) gave the harness an exact-match policy entry by `capability:configure`. Since S-15, a configure
+at a caller's request is stamped with the caller's link, so the entry carried the harness's connection-token
+expiry. That entry outlives the row and is the ceiling of every later `capability:request` from the harness. At
+rust the token is 24 h; at go it has no expiry, so **go's own runs could never show it.** Fixed `9084e60`: bound by
+raw `tree:put`. The first instance was `policy_dual_form`'s `default` entry (rust `-07-a` §4.2, fixed for `-07-d`),
+the same S-15 stamp in a different row.
+
+- **Durable state a row leaves for later rows is the operator's act.** Write it by raw `tree:put`, or remove it at
+  the end of the row. Never write it through an operation that records the caller, because the record then ages
+  with a connection the next pass does not have.
+- **A cross-seat red that never reproduces at go may be go's harness meeting a value only that seat has** — here, a
+  finite connection-token lifetime. Before calling the seat wrong, ask what differs in its posture.
+- **Candidate for a check, not yet one:** a hygiene test that no row's `SendExecute(... "configure" ...)` targets
+  the harness's own identity pattern or `default` without restoring it. Two instances qualify it as a discipline;
+  it is not claimed until that check exists.
+
+## The gate compiles the validator at every pass: do not edit `cmd/` while it runs (2026-11-09)
+
+`validate-complete.sh` runs `go run ./cmd/validate-peer` once per pass, so each pass builds from the working tree as
+it is at that moment. A file added under `cmd/` mid-run that did not compile turned pass 7 into a build error, and
+the gate exited 1 with passes 1–6 green. **It was not a defect in the code under test.**
+
+- **While the gate runs, edit only `docs/`.** Anything under `core/`, `ext/` or `cmd/` changes what a later pass
+  measures, so the run no longer describes one tree.
+- **An aborted pass leaves its peers running.** They hold `POLL_PORT`, and the next run's pre-flight refuses with exit
+  2. They are this session's (`peer-manager list` shows the session id): stop them by name with `peer-manager stop`.
+- **Report the run at a commit, with a clean tree.** A gate number is true of one tree; the report names it.
+
+## A memo of completed verdicts does not bound a recursion (2026-11-09, cut D)
+
+go's §3.6 kept each *completed* link verdict for one top-level call, which made the 2^N chain linear. It did not
+stop a statement from re-entering its own verification: two certs that authorize each other's `attesting` made
+the outer call walk again from depth 0 each time. `max_depth` bounds one walk, not the recursion between walks.
+**A single remote `create_attestation` crashed a peer built at `1fddad2` with a stack overflow.**
+
+- **Every recursive verifier needs an in-progress set, not just a done set.** A statement reached while it is
+  being verified fails there (repair set §7.7 rule 4).
+- **A depth bound inside a call that is itself re-entered is not a bound.** Ask what bounds the recursion between
+  the bounded walks.
+- **Enforcement:** `TestIdentityVerifyCert_AMutualPairVerifies` and the wire row
+  `convergence.identity_r77_two_certs_authorizing_each_others_attesting_both_verify`. One instance so far, so this
+  is an anti-pattern entry, not a discipline.
+
+## A not-found is never a pass, and a sabotage run has three ways to lie (2026-11-10, cut G / G-K-09a-1)
+
+- **An extension row skips on the profile the peer CLAIMS, never on a 404 or 501 from its own setup** (core §9.0
+  *Oracle-side contract*; arch `ROUTING-2026-11-10-a-…` §7). A not-found read as "not hosted" passes a full peer whose
+  extension is broken, and a core peer missing a MUST. Six rows did that until `f0f0740`. Two of them were over the
+  core's own `register` and `configure`, so they passed a core peer that was missing a core MUST at every profile.
+  keystone's list had none of the six: they were found by sweeping its class. **Enforcement:** `extensionCarveOut`
+  (`profile.go`) is the one way to write the skip. `TestNoRowPassesOnANotFound` refuses a 404/501 branch that returns
+  `PassCheck`, comments between included, and fails closed on a scan of under 50 files. A row may still key on the
+  peer's *declaration* (`runSignatureKeepRows` reads the manifest binding, and fails closed on an unreadable one).
+- **Sabotage that restores from git destroys uncommitted work.** A mutation loop ended in `git checkout <file>` and
+  reverted that file's uncommitted cut-G edits along with the mutation. The suite happened to compile, so nothing said
+  so; `git status` did. **Restore a planted mutation from a copy taken before it (`cp f /tmp/f.keep`), or commit first.**
+- **A mutation that does not compile prints no `--- FAIL` line**, so a filter on FAIL lines reads it as "no teeth".
+  The still-holds mutation first read that way. Filter on `FAIL|build failed|^ok`, or check the run's exit.
+- **A gate's regex can be switched off by a comment.** `TestNoRowPassesOnANotFound` first matched only an immediately
+  following `return`. The `c10` fix added comment lines inside the branch, and a re-planted pass went green. Its
+  self-test now includes that shape.
+- **`-count=1` again** (§ above, 2026-10-06 (d)): a full run after a refactor reported the liveness hygiene scan green
+  from cache. Uncached, it was red: three call sites had become one walk.
+
+## A MAY hook can hold a row on its own, and a lifecycle row needs the reader's anchor (cut H, 2026-11-10)
+
+Two shapes from cut H's wire rows. Each was caught by running the new rows against a go peer
+built from the pre-fix commit with the new oracle: restore `ext/` and
+`cmd/entity-peer/main.go` from the old commit in a worktree, and leave `cmd/internal/validate` new.
+
+- **A go-only MAY hook masks the effect.**
+  `identity_r82_a_revocation_arriving_by_sync_ends_the_controller_cap` passed against pre-fix go,
+  which had no revocation arm. go's §12.3 `IdentityBindingChecker` refused K_C on its own, because
+  C's cert binding was no longer live. The row is right for the cohort, but at go it does not
+  discriminate. The road row (a revocation after a handoff) does: the hook matches
+  `identity-cert` only and cannot see N. **When a row judges a cap by presenting it, ask what else
+  at the seat refuses a presentation, and drive one case that layer cannot see.**
+- **A recovery or retirement in a rig whose reader holds no anchor is refused at create** (item 55:
+  a lifecycle event answers to the reader's anchor for its handle). QUORUM's rig (`newQD11`)
+  configures nothing, so I's recovery was a `400` fixture failure, not a peer defect. Put a lifecycle
+  row on `r80Rig` (the reader trusts Q), or seed the entry first.
+- **A row that is a coin on a tie-break says so in its comment** and names the row that always
+  discriminates (`qr82Resolver`: a revived holder loses or wins the lowest-`content_hash` tie).

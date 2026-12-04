@@ -777,6 +777,7 @@ func main() {
 		Store:          p.Store(),
 		Locations:      p.LocationIndex(),
 		AttestationIdx: attH.Index(),
+		Quorum:         quorumH,
 	}
 	if debugLog != nil {
 		policyDeps.DebugLog = func(format string, args ...any) { debugLog.Printf(format, args...) }

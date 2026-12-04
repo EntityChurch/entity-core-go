@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/ecf"
@@ -284,6 +285,12 @@ func boundDeliverToByInstaller(hctx *handler.HandlerContext, deliverTo *types.De
 	refuse := func(msg string) *handler.Response {
 		resp, _ := handler.NewErrorResponse(403, "scope_exceeds_authority", msg)
 		return resp
+	}
+	// §3.6a scope [MUST]: the token names one path and one operation, so a
+	// deliver_to carrying a `*` asks for a pattern no installer can be
+	// bounded to; refused at install as well as at the mint (B-9).
+	if strings.Contains(deliverTo.URI, "*") || strings.Contains(deliverTo.Operation, "*") {
+		return refuse("deliver_to " + deliverTo.URI + " " + deliverTo.Operation + " names a pattern; its deliver_token must name one path and one operation (EXTENSION-CONTINUATION §3.6a)")
 	}
 	if hctx.DeliverTokenGrant == nil {
 		return refuse("deliver_to cannot be bounded by the installer's capability here: no deliver_token scope is wired")

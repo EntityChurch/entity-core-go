@@ -17,7 +17,7 @@ import (
 // never-releasing peer fails.
 const rowKeepReleasedAtItsEnd = "signature_keep_released_at_its_end_event"
 
-const keepReleaseRef = "companion DRAFT 8 items 6, 20 with core C DRAFT 8 item 3c — a COMPUTE install presenting a delegated link L, carried once with nothing stored beforehand; keep of L's granter signature → 200 (the installation retains L); then §3.4 uninstall; keep of the same signature → 404 target_not_held (the retention ended with the installation). A peer that does not host system/compute passes as not declared. Since post-0.8.3.31-A DRAFT 1 §2.4 a remote caller's keep is answered held only at a path P where the target is bound, so every keep of L's granter signature here, naming a path the caller may read, is 404 target_not_held: the row drives the retained-only arm, and the release is not observable at a remote keep"
+const keepReleaseRef = "companion DRAFT 8 items 6, 20 with core C DRAFT 8 item 3c — a COMPUTE install presenting a delegated link L, carried once with nothing stored beforehand; keep of L's granter signature → 200 (the installation retains L); then §3.4 uninstall; keep of the same signature → 404 target_not_held (the retention ended with the installation). A peer claiming --profile core skips (V7 §9.0); under --profile full a not-found install is a FAIL. Since post-0.8.3.31-A DRAFT 1 §2.4 a remote caller's keep is answered held only at a path P where the target is bound, so every keep of L's granter signature here, naming a path the caller may read, is 404 target_not_held: the row drives the retained-only arm, and the release is not observable at a remote keep"
 
 // Companion DRAFT 9 item 6 and §4 "a retention ends at its event", its two
 // further arms. The event is that the authority is no longer bound, however
@@ -28,9 +28,9 @@ const rowKeepReleasedWhenUnbound = "signature_keep_released_when_its_binding_is_
 
 const rowKeepReleasedWhenReplaced = "signature_keep_released_when_its_authority_is_replaced"
 
-const keepReleaseUnboundRef = "V7 §6.2 as amended by post-0.8.3.30 C DRAFT 8 item 3c, with companion DRAFT 9 items 6, 20 — its row a retention ends at its event: a COMPUTE install presenting a delegated link L that nothing else holds; keep of L's granter signature → 200; the installation's binding at its subgraph_path removed by a plain tree:put; keep of the same signature → 404 target_not_held (the binding, not the operation, ends the retention). A peer that does not host system/compute passes as not declared. Since post-0.8.3.31-A DRAFT 1 §2.4 a remote caller's keep is answered held only at a path P where the target is bound, so every keep of L's granter signature here, naming a path the caller may read, is 404 target_not_held: the row drives the retained-only arm, and the release is not observable at a remote keep"
+const keepReleaseUnboundRef = "V7 §6.2 as amended by post-0.8.3.30 C DRAFT 8 item 3c, with companion DRAFT 9 items 6, 20 — its row a retention ends at its event: a COMPUTE install presenting a delegated link L that nothing else holds; keep of L's granter signature → 200; the installation's binding at its subgraph_path removed by a plain tree:put; keep of the same signature → 404 target_not_held (the binding, not the operation, ends the retention). A peer claiming --profile core skips (V7 §9.0); under --profile full a not-found install is a FAIL. Since post-0.8.3.31-A DRAFT 1 §2.4 a remote caller's keep is answered held only at a path P where the target is bound, so every keep of L's granter signature here, naming a path the caller may read, is 404 target_not_held: the row drives the retained-only arm, and the release is not observable at a remote keep"
 
-const keepReleaseReplacedRef = "V7 §6.2 as amended by post-0.8.3.30 C DRAFT 8 item 3c, with companion DRAFT 9 items 6, 20 — its row a retention ends at its event: a COMPUTE install presenting a delegated link L; keep of L's granter signature → 200; a re-install at the same path whose chain contains L (a link delegated from L) → keep 200; a re-install at the same path whose chain does not contain L → keep 404 target_not_held (a replacement ends the replaced authority's retention). A peer that does not host system/compute passes as not declared. Since post-0.8.3.31-A DRAFT 1 §2.4 a remote caller's keep is answered held only at a path P where the target is bound, so every keep of L's granter signature here, naming a path the caller may read, is 404 target_not_held: the row drives the retained-only arm, and the release is not observable at a remote keep"
+const keepReleaseReplacedRef = "V7 §6.2 as amended by post-0.8.3.30 C DRAFT 8 item 3c, with companion DRAFT 9 items 6, 20 — its row a retention ends at its event: a COMPUTE install presenting a delegated link L; keep of L's granter signature → 200; a re-install at the same path whose chain contains L (a link delegated from L) → keep 200; a re-install at the same path whose chain does not contain L → keep 404 target_not_held (a replacement ends the replaced authority's retention). A peer claiming --profile core skips (V7 §9.0); under --profile full a not-found install is a FAIL. Since post-0.8.3.31-A DRAFT 1 §2.4 a remote caller's keep is answered held only at a path P where the target is bound, so every keep of L's granter signature here, naming a path the caller may read, is 404 target_not_held: the row drives the retained-only arm, and the release is not observable at a remote keep"
 
 // Companion DRAFT 10 item 6 and §4 "a retention ends at its event", its
 // rebinding arm: a retention is decided per target, so a rebinding that
@@ -40,7 +40,7 @@ const keepReleaseReplacedRef = "V7 §6.2 as amended by post-0.8.3.30 C DRAFT 8 i
 // entity's hash releases L here; the replacement arm is its control.
 const rowKeepHeldWhenRebound = "signature_keep_held_when_its_authority_is_rebound"
 
-const keepHeldReboundRef = "V7 §6.2 as amended by post-0.8.3.30 C DRAFT 8 item 3c, with companion DRAFT 10 item 6 — its row a rebinding that keeps its chain: a COMPUTE install presenting a delegated link L; keep of L's granter signature → 200; the installation rebound at its subgraph_path by a plain tree:put as a frozen subgraph, its grant and expression unchanged; keep of the same signature → 200 (a target stays held while an authority the extension still binds relies on it). A peer that does not host system/compute passes as not declared. Since post-0.8.3.31-A DRAFT 1 §2.4 a remote caller's keep is answered held only at a path P where the target is bound, so every keep of L's granter signature here, naming a path the caller may read, is 404 target_not_held: the row drives the retained-only arm, and the release is not observable at a remote keep"
+const keepHeldReboundRef = "V7 §6.2 as amended by post-0.8.3.30 C DRAFT 8 item 3c, with companion DRAFT 10 item 6 — its row a rebinding that keeps its chain: a COMPUTE install presenting a delegated link L; keep of L's granter signature → 200; the installation rebound at its subgraph_path by a plain tree:put as a frozen subgraph, its grant and expression unchanged; keep of the same signature → 200 (a target stays held while an authority the extension still binds relies on it). A peer claiming --profile core skips (V7 §9.0); under --profile full a not-found install is a FAIL. Since post-0.8.3.31-A DRAFT 1 §2.4 a remote caller's keep is answered held only at a path P where the target is bound, so every keep of L's granter signature here, naming a path the caller may read, is 404 target_not_held: the row drives the retained-only arm, and the release is not observable at a remote keep"
 
 // retainedNotHeld is the keep these rows send since post-0.8.3.31-A DRAFT 1
 // §2.4 (X-2): a remote caller's keep is answered held only when the target is
@@ -126,6 +126,9 @@ func releaseFixture(ctx context.Context, client *PeerClient, tag string) (base, 
 // probeKeepReleasedWhenUnbound: the installation's binding removed by a plain
 // tree:put, not by uninstall, ends its retention.
 func probeKeepReleasedWhenUnbound(ctx context.Context, client *PeerClient) CheckOutcome {
+	if o, ok := extensionCarveOut(client, "EXTENSION-COMPUTE (system/compute install)"); ok {
+		return o
+	}
 	_, exprPath, _, link, linkSig, fail := releaseFixture(ctx, client, "d9-unbound")
 	if fail != nil {
 		return *fail
@@ -135,7 +138,7 @@ func probeKeepReleasedWhenUnbound(ctx context.Context, client *PeerClient) Check
 		return FailCheck("install: " + err.Error())
 	}
 	if st == 404 || st == 501 {
-		return PassCheck(fmt.Sprintf("the target hosts no compute install (%d/%q); the row is required only of a peer that hosts COMPUTE (%s)", st, code, keepReleaseUnboundRef))
+		return FailCheck(fmt.Sprintf("install answered %d/%q: a peer that does not host COMPUTE is skipped under --profile core (V7 §9.0), and under --profile full a not-found is a broken extension, not an absent one (keepReleaseUnboundRef)", st, code))
 	}
 	if st != 200 {
 		return FailCheck(fmt.Sprintf("install under the delegated link answered %d/%q, want 200 — the release below is unattributable", st, code))
@@ -155,6 +158,9 @@ func probeKeepReleasedWhenUnbound(ctx context.Context, client *PeerClient) Check
 // probeKeepReleasedWhenReplaced: a re-install at the same path whose chain
 // holds L keeps L; one whose chain drops L releases it.
 func probeKeepReleasedWhenReplaced(ctx context.Context, client *PeerClient) CheckOutcome {
+	if o, ok := extensionCarveOut(client, "EXTENSION-COMPUTE (system/compute install)"); ok {
+		return o
+	}
 	_, exprPath, grant, link, linkSig, fail := releaseFixture(ctx, client, "d9-replaced")
 	if fail != nil {
 		return *fail
@@ -164,7 +170,7 @@ func probeKeepReleasedWhenReplaced(ctx context.Context, client *PeerClient) Chec
 		return FailCheck("install: " + err.Error())
 	}
 	if st == 404 || st == 501 {
-		return PassCheck(fmt.Sprintf("the target hosts no compute install (%d/%q); the row is required only of a peer that hosts COMPUTE (%s)", st, code, keepReleaseReplacedRef))
+		return FailCheck(fmt.Sprintf("install answered %d/%q: a peer that does not host COMPUTE is skipped under --profile core (V7 §9.0), and under --profile full a not-found is a broken extension, not an absent one (keepReleaseReplacedRef)", st, code))
 	}
 	if st != 200 {
 		return FailCheck(fmt.Sprintf("install under L answered %d/%q, want 200 — the release below is unattributable", st, code))
@@ -221,6 +227,9 @@ func probeKeepReleasedWhenReplaced(ctx context.Context, client *PeerClient) Chec
 // keeps L and nothing else holds it: L is bound at no path. Before the
 // uninstall keep finds L held; after it, L is held by nothing.
 func probeKeepReleasedAtItsEnd(ctx context.Context, client *PeerClient) CheckOutcome {
+	if o, ok := extensionCarveOut(client, "EXTENSION-COMPUTE (system/compute install)"); ok {
+		return o
+	}
 	remote := string(client.RemotePeerID())
 	base := fmt.Sprintf("test/d8-release/%d", time.Now().UnixNano())
 	exprPath := base + "/expr"
@@ -253,7 +262,7 @@ func probeKeepReleasedAtItsEnd(ctx context.Context, client *PeerClient) CheckOut
 		return FailCheck("decode the install answer: " + err.Error())
 	}
 	if st == 404 || st == 501 {
-		return PassCheck(fmt.Sprintf("the target hosts no compute install (%d/%q); the row is required only of a peer that hosts COMPUTE (%s)", st, code, keepReleaseRef))
+		return FailCheck(fmt.Sprintf("install answered %d/%q: a peer that does not host COMPUTE is skipped under --profile core (V7 §9.0), and under --profile full a not-found is a broken extension, not an absent one (keepReleaseRef)", st, code))
 	}
 	if st != 200 {
 		return FailCheck(fmt.Sprintf("install under the delegated link answered %d/%q, want 200 — the release below is unattributable", st, code))
@@ -290,6 +299,9 @@ func probeKeepReleasedAtItsEnd(ctx context.Context, client *PeerClient) CheckOut
 // probeKeepHeldWhenRebound: the installation rebound with only its state
 // changed (frozen) keeps L.
 func probeKeepHeldWhenRebound(ctx context.Context, client *PeerClient) CheckOutcome {
+	if o, ok := extensionCarveOut(client, "EXTENSION-COMPUTE (system/compute install)"); ok {
+		return o
+	}
 	_, exprPath, _, link, linkSig, fail := releaseFixture(ctx, client, "d10-rebound")
 	if fail != nil {
 		return *fail
@@ -299,7 +311,7 @@ func probeKeepHeldWhenRebound(ctx context.Context, client *PeerClient) CheckOutc
 		return FailCheck("install: " + err.Error())
 	}
 	if st == 404 || st == 501 {
-		return PassCheck(fmt.Sprintf("the target hosts no compute install (%d/%q); the row is required only of a peer that hosts COMPUTE (%s)", st, code, keepHeldReboundRef))
+		return FailCheck(fmt.Sprintf("install answered %d/%q: a peer that does not host COMPUTE is skipped under --profile core (V7 §9.0), and under --profile full a not-found is a broken extension, not an absent one (keepHeldReboundRef)", st, code))
 	}
 	if st != 200 {
 		return FailCheck(fmt.Sprintf("install under L answered %d/%q, want 200 — the row below is unattributable", st, code))

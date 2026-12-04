@@ -172,12 +172,13 @@ func IdentityIsAuthorizedRevoker(
 	cs store.ContentStore,
 	li store.LocationIndex,
 	ix *attestation.Index,
+	q *quorum.Handler,
 	revoker hash.Hash,
 	targetCertHash hash.Hash,
 	targetCert types.AttestationData,
 ) bool {
 	target := attestation.AttestationRef{Hash: targetCertHash, Data: targetCert}
-	return removalAnswersToAnchor(cs, li, ix, namedHandle(cs, li, target), revoker) == nil
+	return removalAnswersToAnchor(cs, li, ix, q, namedHandle(cs, li, target), revoker) == nil
 }
 
 type errString string

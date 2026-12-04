@@ -25,8 +25,8 @@ func TestCompanionD12_ConfigureIgnoresAnUnverifiedController(t *testing.T) {
 	f.put(makeIdentityCert(qID, junk.ContentHash, types.FunctionController, types.ModePublic))
 
 	live := enumerateLiveControllerCerts(f.cs, f.li, f.att.Index(), f.q, qID)
-	if len(live) != 1 || live[0].Hash != goodCert {
-		t.Fatalf("phase 2 kept %d controller(s); want the genuine one only", len(live))
+	if len(live.heads) != 1 || live.heads[0].ref.Hash != goodCert {
+		t.Fatalf("phase 2 kept %d controller(s); want the genuine one only", len(live.heads))
 	}
 
 	kp, local := f.key(0xf4)

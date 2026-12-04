@@ -51,6 +51,21 @@ type Index struct {
 	// verifiers judge a statement by a party that is not a system/peer
 	// (RegisterAttestingVerifier); none claims it → not verified.
 	verifiers []namedVerifier
+
+	// entitled is the owning Handler's EntitledSigners, so a reader holding
+	// only the index asks the same question an operation asks of the
+	// handler. Set once by NewHandler; nil for a bare NewIndex.
+	entitled func(att types.AttestationData, binds func(hash.Hash) bool) []hash.Hash
+}
+
+// EntitledSigners is the owning Handler's EntitledSigners. An index no
+// handler owns has no resolvers installed, and answers the attesting party
+// alone, as a handler with none installed does.
+func (ix *Index) EntitledSigners(att types.AttestationData, binds func(hash.Hash) bool) []hash.Hash {
+	if ix.entitled == nil {
+		return []hash.Hash{att.Attesting}
+	}
+	return ix.entitled(att, binds)
 }
 
 type indexedEntry struct {

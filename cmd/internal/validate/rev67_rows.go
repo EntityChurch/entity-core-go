@@ -111,10 +111,24 @@ func bound(ctx context.Context, client *PeerClient, path string) (bool, error) {
 // written it, the harness re-handshakes, so its connection capability is the
 // one every later handshake mints under that entry — the reconnect-stability
 // rows compare exactly that.
+//
+// The entry is the operator's act, so it is bound by raw tree:put, never by
+// capability:configure. A configure at a caller's request is stamped with the
+// caller's link (core §6.2 rules 2 and 3, S-15): expires_at no later than the
+// harness's connection token. The entry outlives the row and is the ceiling
+// of every later capability:request from the harness, so a stamp turned
+// request_ttl_zero_and_overflow's no-ceiling arm into a bounded mint at any
+// seat whose connection token expires — rust's 24 h — on any pass after the
+// first, and was invisible at go, whose connection token carries no expiry
+// (rust ROUTING-2026-11-07-c §4, R-07c-2). An entry already bound that
+// carries a caller's link is rewritten for the same reason.
 func ensureHarnessEntry(ctx context.Context, client *PeerClient) error {
 	pattern := hex.EncodeToString(client.identityEntity.ContentHash.Bytes())
-	if ok, err := bound(ctx, client, "system/capability/policy/"+pattern); err == nil && ok {
-		return nil
+	path := "system/capability/policy/" + pattern
+	if prior, err := treeGetEntityIfBound(ctx, client, path); err == nil && prior != nil {
+		if pe, derr := types.CapabilityPolicyEntryDataFromEntity(*prior); derr == nil && pe.ExpiresAt == nil && pe.MintedUnder == nil {
+			return nil
+		}
 	}
 	grants := append([]types.GrantEntry(nil), client.Grants()...)
 	// One entry per conformance handler, by name: a handshake mint keeps only
@@ -130,17 +144,12 @@ func ensureHarnessEntry(ctx context.Context, client *PeerClient) error {
 	}
 	entry := types.CapabilityPolicyEntryData{PeerPattern: pattern, Grants: grants,
 		Notes: "validate-peer harness: its grants and the conformance handlers"}
-	params, err := entry.ToEntity()
+	ent, err := entry.ToEntity()
 	if err != nil {
 		return err
 	}
-	env, _, err := client.SendExecute(ctx, fmt.Sprintf("entity://%s/system/capability", client.remotePeerID), "configure", params,
-		&types.ResourceTarget{Targets: []string{"system/capability/policy/" + pattern}})
-	if err != nil {
-		return err
-	}
-	if st := rdStatus(env); st != 200 {
-		return fmt.Errorf("configure of an exact-match policy entry for the harness answered %d", st)
+	if _, err := client.TreePut(ctx, path, ent); err != nil {
+		return fmt.Errorf("bind an exact-match policy entry for the harness: %w", err)
 	}
 	return client.Reconnect(ctx)
 }

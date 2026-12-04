@@ -140,3 +140,21 @@ var coreTypeFloor = map[string]bool{
 func inCoreTypeFloor(name string) bool {
 	return coreTypeFloor[name]
 }
+
+// extensionCarveOut is core §9.0's oracle-side contract for one check: a
+// check that routes through an extension's handler is skipped under
+// --profile core, with a diagnostic naming the extension. The trigger is
+// the profile the peer claims (§9.0 *Profile-claim signaling*; here, the
+// operator's --profile), never a 404 or 501 from the check's own setup: a
+// not-found read as "not hosted" also passes a full peer whose extension is
+// broken. Under --profile full the check runs, and a not-found is a FAIL.
+// The message carries isProfileKeyedSkip's marker, so pass 1b allowlists it
+// (TestExtensionCarveOutIsProfileKeyed).
+// Until 2026-11-10 six core-category rows had no core outcome at all
+// (keystone G-K-09a-1), and four more passed on a 404 at any peer.
+func extensionCarveOut(client *PeerClient, extension string) (CheckOutcome, bool) {
+	if client.Profile() != ProfileCore {
+		return CheckOutcome{}, false
+	}
+	return SkipCheck("V7 v7.72 §9.0 carve-out: the check routes through " + extension + ", an extension's handler; skipped under --profile core (the claimed profile, never a not-found)"), true
+}

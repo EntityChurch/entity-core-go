@@ -66,7 +66,7 @@ func TestResolveGrants_GatingNeverEscalates(t *testing.T) {
 		// (IdentityRequired decides). The recognized-chain path itself is
 		// covered end-to-end by the convergence fixture's setup; what is
 		// untested and pinned HERE is that no mode returns more than the role.
-		return PolicyResolverDeps{Store: cs, Locations: li, NowMillis: func() uint64 { return 1000 }}
+		return PolicyResolverDeps{Store: cs, Locations: li}
 	}
 
 	// A connecting peer that is NOT in any exclusion subtree.

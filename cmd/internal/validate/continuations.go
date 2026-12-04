@@ -591,6 +591,8 @@ func runContinuations(ctx context.Context, client *PeerClient) []CheckResult {
 	// servicing peer, read from the dispatched EXECUTE's included.
 	r.Declare("deliver_token_names_one_handler_path_operation",
 		"CONTINUATION §3.6a — the result deliver_token carried in the dispatched EXECUTE's included grants exactly one handler (handler_of(deliver_to.uri)), one path (deliver_to.uri) and one operation (deliver_to.operation)")
+	r.Declare("deliver_to_naming_a_pattern_is_refused_at_install",
+		"CONTINUATION §3.6a — a deliver_to with a `*` in its path or as its operation asks for a deliver_token over a pattern; install refuses it 403 scope_exceeds_authority and binds nothing")
 
 	// --- Pre-step: Ensure the client's capability entity is stored on the remote
 	// peer's content store. Continuations reference it via dispatch_capability
@@ -2273,6 +2275,7 @@ func runContinuations(ctx context.Context, client *PeerClient) []CheckResult {
 
 	// B-9: the deliver_token P sends the servicing peer (§3.6a scope MUST).
 	runContinuationDeliverTokenScope(ctx, client, r)
+	runContinuationDeliverToPatternRefused(ctx, client, r)
 
 	return r.Results()
 }

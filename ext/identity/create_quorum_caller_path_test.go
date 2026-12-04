@@ -127,3 +127,89 @@ func TestQuorumCreateWithNoAuthorizerRefuses(t *testing.T) {
 		t.Fatal("quorum.Create with a nil authorizer bound the quorum")
 	}
 }
+
+// Repair set §7.8: create_quorum writes no peer_config, whatever the caller
+// holds. The trust anchor has one writer, configure. On a fresh peer the
+// quorum is bound and system/identity/peer-config stays unbound, even for a
+// caller whose capability covers that path; on a peer with a record, the
+// record is unchanged. (At afd9968 go seeded trusts_quorum here under the
+// caller's access; the seed outlived the caller, which §7.6 closed for
+// configure.)
+func TestCreateQuorumWritesNoPeerConfig(t *testing.T) {
+	kp, _ := crypto.Generate()
+	identity, _ := kp.IdentityEntity()
+	caller, _ := crypto.Generate()
+	callerID, _ := caller.IdentityEntity()
+	cs := store.NewMemoryContentStore()
+	cs.Put(identity)
+	li := store.NewNamespacedIndex(store.NewMemoryLocationIndex(), string(kp.PeerID()))
+	att := attestation.NewHandler()
+	att.SetupStore(cs, li, kp.PeerID())
+	q := quorum.NewHandler()
+	q.SetupStore(cs, li, kp.PeerID())
+	q.SetupAttestation(att)
+	h := NewHandler()
+	h.SetupAuthority(kp, identity)
+	h.SetupStore(cs, li, kp.PeerID())
+	if err := h.SetupSubstrate(att, q); err != nil {
+		t.Fatal(err)
+	}
+	bound := capability.ServeBound(h.Manifest().MaxScope, types.CapabilityTokenData{})
+	// Everything a caller could hold that bears on the record: create_quorum
+	// and configure over all of system/identity, and system/quorum create.
+	callerCap, err := types.CapabilityTokenData{
+		Grants: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{handlerPattern}},
+			Operations: types.CapabilityScope{Include: []string{"create_quorum", "configure"}},
+			Resources:  types.CapabilityScope{Include: []string{"system/quorum/*", "system/identity/*"}},
+		}, {
+			Handlers:   types.CapabilityScope{Include: []string{"system/quorum"}},
+			Operations: types.CapabilityScope{Include: []string{"create"}},
+			Resources:  types.CapabilityScope{Include: []string{"system/quorum/*"}},
+		}},
+		Granter: types.SingleSigGranter(identity.ContentHash),
+		Grantee: callerID.ContentHash,
+	}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(signer byte) hash.Hash {
+		t.Helper()
+		var raw [33]byte
+		raw[1] = signer
+		s, _ := hash.FromBytes(raw[:])
+		qd := types.QuorumData{Signers: []hash.Hash{s}, Threshold: 1}
+		params, _ := types.IdentityCreateQuorumRequestData{QuorumData: qd}.ToEntity()
+		resp, err := h.Handle(context.Background(), &handler.Request{Operation: "create_quorum", Params: params,
+			Context: &handler.HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: kp.PeerID(),
+				AuthorHash: callerID.ContentHash, CallerCapability: callerCap,
+				HandlerPattern: handlerPattern, ServeBound: bound.Grants}})
+		if err != nil || resp.Status != 200 {
+			t.Fatalf("create_quorum: %v %v", resp, err)
+		}
+		r, err := types.IdentityCreateQuorumResultDataFromEntity(resp.Result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.QuorumID
+	}
+	q1 := create(1)
+	if _, bound := li.Get(quorum.QuorumPath(q1)); !bound {
+		t.Fatal("create_quorum bound no quorum")
+	}
+	if _, ok := li.Get(identityPeerConfigPath); ok {
+		t.Fatal("create_quorum on a fresh peer bound system/identity/peer-config; the trust anchor has one writer, configure (repair set §7.8)")
+	}
+	rec, err := types.IdentityPeerConfigData{TrustsQuorum: q1}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs.Put(rec)
+	if err := li.Set(identityPeerConfigPath, rec.ContentHash); err != nil {
+		t.Fatal(err)
+	}
+	create(2)
+	if now, _ := li.Get(identityPeerConfigPath); now != rec.ContentHash {
+		t.Fatal("create_quorum on a peer with a peer-config changed the record (repair set §7.8)")
+	}
+}

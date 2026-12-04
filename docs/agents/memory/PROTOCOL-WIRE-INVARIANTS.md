@@ -416,6 +416,27 @@ loop; py's is the `_EFFECTS_CAPS` pass. **Gates:** `TestMergeOrder_ARetirementRe
 (red X-first with the effects moved into `applyArrival`), `TestMergeOrder_CapEffectsDoNotDependOnBindOrder`,
 `TestArrivalCapEffects_*`.
 
+**Fifth bite — the local-create road ran no phase 2 (2026-11-09, cut F; RATIFIED: every §6.3 phase runs on every road
+§6 names).** §6 lists the roads `process_attestation` converges: sync, local `create_attestation`, local
+`supersede_attestation`, L0. §6.3's pseudo-code mentions the local create only in phase 1's failure arm, and go read
+that as "phase 1 only": `handleCreateAttestation`, `handleSupersedeAttestation` and `handleRevokeAttestation` ended at
+`localCreateVerified`. A controller cert of the anchor created at the agent minted no cap until the next `configure`.
+Under §7.10 that is a lockout, because a renewal created locally leaves the controller holding a cap that ends at the
+first cert's expiry. **This is the third road to skip a phase:** the local create skipped phase 1 (item 52,
+2026-11-04), the arrival skipped the cap effects (G-A2, above), and now the local create skipped phase 2. **How it
+was found:** F-1's in-process renewal test used the arrival road and passed. The wire row's renewal control used a
+local create, which is how a harness stages a cert, and failed. **An in-process test of one road does not speak for
+another.** When a rule adds an effect, drive it once per road. **Gates:** `TestArrivalCapEffects_*` (arrival),
+`TestCapLifetime_ALocalCreateRunsTheCapEffects` (local create), `identity_r80_a_controller_cap_ends_no_later_than_its_cert`
+(renewal by local create, over the wire). Supersede and L0 have no row of their own yet. Fix:
+`localCreateProcessed` (`ext/identity/ops.go`). py ran the effects all along. rust's `create_attestation` reads as
+phase 1 only at `30a2b9d`, not driven (go `-09-k` §4). Text ask: A-G-09l-1.
+
+**And a wire row cannot wait out an expiry.** Core §5.5 admits a cap until F ≥ end + S, with S up to 300 s (go: 30 s).
+Measured: K presented 0.5 s after its `expires_at` was admitted 200. So a row about *what bounds* `expires_at`
+asserts the field, plus a control that a later bound is honoured. The refusal at `expires_at` belongs to §5.5's own
+rows, or to an in-process test with a pinned clock (`capability.SetFreshnessClock`).
+
 ## A revocation is never unbound on arrival — and one ahead of its chain loses its carried signature (2026-11-05)
 
 **The ruling** (identity repair set §7.4): unbinding is fail-closed for a statement that grants and fail-open for one

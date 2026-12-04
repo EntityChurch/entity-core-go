@@ -39,6 +39,8 @@ const (
 	rowCR76NoLink         = "identity_r76_the_controller_cap_carries_no_parent_and_no_minted_under"
 	rowCR76Expiry         = "identity_r76_the_controller_cap_expires_no_later_than_the_caller"
 	rowCR76BoundOrder     = "identity_r76_beyond_authority_naming_a_missing_quorum_is_404"
+	rowCR76Cascade        = "identity_r76_revoking_the_callers_token_revokes_the_controller_caps_minted_from_its_record"
+	rowCR78NoSeed         = "identity_r78_create_quorum_writes_no_peer_config"
 )
 
 func addIdentityCallerRecordRows(r *CheckRunner, ctx context.Context, a *PeerClient, suffix string) {
@@ -47,11 +49,16 @@ func addIdentityCallerRecordRows(r *CheckRunner, ctx context.Context, a *PeerCli
 	r.Declare(rowCR76Expiry, "EXTENSION-IDENTITY §6.0a with PROPOSAL-THE-IDENTITY-ATTESTATION-QUORUM-REPAIR-SET-AND-THE-UNSPECIFIED-ARRIVAL-PATH §7.6 rules 1 and 2 and ENTITY-CORE-PROTOCOL §6.2 (Mints at a caller's request) — a configure presented under P whose expires_at is earlier than the handshake token's mints a controller cap whose expires_at is set and no later than P's")
 	r.Declare(rowCR76RevokedArrival, "EXTENSION-IDENTITY §6.3 with PROPOSAL-THE-IDENTITY-ATTESTATION-QUORUM-REPAIR-SET-AND-THE-UNSPECIFIED-ARRIVAL-PATH §7.6 rule 3 and ENTITY-CORE-PROTOCOL §5.1 — a configure at a caller's request under P, then P revoked (system/capability:revoke), then a controller cert from the trusted quorum, signed, arriving by system/tree:merge: the cert is accepted and no local peer→controller cap is minted for it. Control: the same flow on a fresh quorum with P′ not revoked → the cap is minted, with no parent, no minted_under and expires_at no later than P′'s")
 
+	r.Declare(rowCR76Cascade, "EXTENSION-IDENTITY §6.4 with PROPOSAL-THE-IDENTITY-ATTESTATION-QUORUM-REPAIR-SET-AND-THE-UNSPECIFIED-ARRIVAL-PATH §7.6 item 4 (ruled 2026-11-09) — a configure at a caller's request under P mints C's controller cap, and C's presentation is admitted; P is then revoked (system/capability:revoke), and C presenting the same cap is refused 403: revoking peer_config's minted_under revokes the caps minted from it. P carries no expires_at where the handshake token has none, which is the case time cannot bound. Ends on a live configure under a fresh P′")
+	r.Declare(rowCR78NoSeed, "EXTENSION-IDENTITY §6 with PROPOSAL-THE-IDENTITY-ATTESTATION-QUORUM-REPAIR-SET-AND-THE-UNSPECIFIED-ARRIVAL-PATH §7.8 (ruled 2026-11-09) — create_quorum writes no peer_config: on a peer with a record it is unchanged, and with the record removed create_quorum binds the quorum and leaves system/identity/peer-config unbound. The record is put back as it was")
+
 	base := "validate/r76/" + suffix
 	r.Run(rowCR76BoundOrder, func() CheckOutcome { return cr76BoundOrder(ctx, a, base+"/order") })
 	r.Run(rowCR76NoLink, func() CheckOutcome { return cr76NoLink(ctx, a, base+"/nolink") })
 	r.Run(rowCR76Expiry, func() CheckOutcome { return cr76Expiry(ctx, a, base+"/expiry") })
 	r.Run(rowCR76RevokedArrival, func() CheckOutcome { return cr76RevokedArrival(ctx, a, base+"/revoked") })
+	r.Run(rowCR76Cascade, func() CheckOutcome { return cr76Cascade(ctx, a, base+"/cascade") })
+	r.Run(rowCR78NoSeed, func() CheckOutcome { return cr78NoSeed(ctx, a, base+"/noseed") })
 }
 
 // cr76Caller is P: the presented link and the expiry it carries.
@@ -76,6 +83,16 @@ func cr76MintCaller(a *PeerClient, base string) (cr76Caller, error) {
 			exp = *conn - 30*1000
 		}
 	}
+	return cr76MintCallerAt(a, base, &exp)
+}
+
+// cr76MintCallerAt mints P over configure of peer-config and tree:get under
+// base, expiring at exp (nil: no expires_at; exp in the result is then 0).
+// nil sets noExpiry: mintSelfChain otherwise stamps now+5 min on a link
+// passed none, and until cut E it did here, so the cascade row that names
+// "P carries no expires_at" drove a five-minute P on a handshake token with
+// no expiry, and time — not the cascade — could have bounded the cap.
+func cr76MintCallerAt(a *PeerClient, base string, exp *uint64) (cr76Caller, error) {
 	chain, err := mintSelfChain(a, []chainCap{{
 		grant: types.GrantEntry{
 			Handlers:   types.CapabilityScope{Include: []string{"system/identity"}},
@@ -83,12 +100,17 @@ func cr76MintCaller(a *PeerClient, base string) (cr76Caller, error) {
 			Operations: types.CapabilityScope{Include: []string{"configure"}},
 		},
 		extra:     []types.GrantEntry{treeGetGrant("/*/" + base + "/*")},
-		expiresAt: &exp,
+		expiresAt: exp,
+		noExpiry:  exp == nil,
 	}})
 	if err != nil {
 		return cr76Caller{}, fmt.Errorf("mint the caller's link P: %w", err)
 	}
-	return cr76Caller{chain: chain, leaf: chain.links[len(chain.links)-1], exp: exp}, nil
+	c := cr76Caller{chain: chain, leaf: chain.links[len(chain.links)-1]}
+	if exp != nil {
+		c.exp = *exp
+	}
+	return c, nil
 }
 
 // cr76ControllerGrants are within P: tree:get under base, in the local frame.
@@ -430,4 +452,173 @@ func cr76RevokedArrival(ctx context.Context, a *PeerClient, base string) CheckOu
 		return FailCheck("control: the controller cap minted at the arrival: " + f + " (repair set §7.6 rule 2: no later than peer_config's, which is no later than the caller's)")
 	}
 	return PassCheck("P revoked → the arriving cert is accepted and no cap is minted; control: P′ live → the cap is minted, with no parent, no minted_under, and expires_at no later than P′'s")
+}
+
+// cr76Present is C presenting its controller cap for a tree:get the cap
+// grants, at target. It returns the response's status and code.
+func cr76Present(ctx context.Context, a *PeerClient, id cr76Quorum, target string) (uint, string, error) {
+	capEnt, _, err := cr76ReadCap(ctx, a, id.c.identity.ContentHash)
+	if err != nil {
+		return 0, "", err
+	}
+	sigEnt, _, err := a.TreeGet(ctx, types.InvariantSignaturePath(string(a.RemotePeerID()), capEnt.ContentHash))
+	if err != nil {
+		return 0, "", fmt.Errorf("the controller cap's signature is not at the local peer's invariant pointer: %w", err)
+	}
+	cc, err := connectAsKeypair(ctx, a.Addr(), id.c.kp)
+	if err != nil {
+		return 0, "", fmt.Errorf("connect as the controller: %w", err)
+	}
+	defer cc.Close()
+	params, resource, err := tree.CreateGetRequest(target, "entity")
+	if err != nil {
+		return 0, "", err
+	}
+	env, _, err := cc.SendExecuteWithCap(ctx, fmt.Sprintf("entity://%s/system/tree", a.RemotePeerID()), "get", params, resource, capEnt, sigEnt, nil)
+	if err != nil {
+		return 0, "", fmt.Errorf("tree:get as the controller: %w", err)
+	}
+	st, code, _, _ := extractStatusAndCode(env)
+	return st, code, nil
+}
+
+func cr76Cascade(ctx context.Context, a *PeerClient, base string) CheckOutcome {
+	// No expires_at on P where the handshake token has none: then nothing
+	// but revocation can end the cap. Under a token that expires, P carries
+	// the token's, and the row still measures the cascade.
+	conn, err := a.ConnectionCapExpiresAt()
+	if err != nil {
+		return fixtureFail(err)
+	}
+	p, err := cr76MintCallerAt(a, base, conn)
+	if err != nil {
+		return fixtureFail(err)
+	}
+	qd := newQD11(ctx, a, base)
+	id, err := cr76NewQuorum(ctx, a, qd, "q")
+	if err != nil {
+		return fixtureFail(err)
+	}
+	if _, err := mintAndSignControllerCert(ctx, a, identitysdk.NewClient(a), id.q, id.c.identity.ContentHash, one(id.m)); err != nil {
+		return fixtureFail(err)
+	}
+	st, code, cfg, err := cr76Configure(a, p, types.IdentityConfigureRequestData{TrustsQuorum: id.q, ControllerGrants: cr76ControllerGrants(base)})
+	if err != nil {
+		return fixtureFail(err)
+	}
+	if st != 200 || len(cfg.LocalPeerToControllerCaps) != 1 {
+		return FailCheck(fmt.Sprintf("control: a configure under P trusting Q, with Q's controller cert for C live, answered %d %q with %d caps; want 200 and one cap, so the cascade is not measured", st, code, len(cfg.LocalPeerToControllerCaps)))
+	}
+	target := base + "/" + qd.tag("target")
+	if _, err := a.TreePut(ctx, target, id.m.identity); err != nil {
+		return fixtureFail(fmt.Errorf("stage the target: %w", err))
+	}
+	if st, code, err := cr76Present(ctx, a, id, target); err != nil {
+		return fixtureFail(err)
+	} else if st != 200 {
+		return FailCheck(fmt.Sprintf("control: C presenting its controller cap before P is revoked answered %d %q; want 200, so a refusal after the revocation would not be attributable to it", st, code))
+	}
+	if ok, why := revokeAtPeer(a, p.leaf, p.chain.included); !ok {
+		return fixtureFail(fmt.Errorf("revoke P: %s", why))
+	}
+	// A seat may cascade after the revoke answers.
+	var after uint
+	var afterCode string
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		if after, afterCode, err = cr76Present(ctx, a, id, target); err != nil || after != 200 || time.Now().After(deadline) {
+			break
+		}
+	}
+	// Leave a live record: a fresh P′ configures the same quorum.
+	if p2, perr := cr76MintCaller(a, base); perr == nil {
+		_, _, _, _ = cr76Configure(a, p2, types.IdentityConfigureRequestData{TrustsQuorum: id.q, ControllerGrants: cr76ControllerGrants(base)})
+	}
+	if err != nil {
+		return fixtureFail(err)
+	}
+	if after == 200 {
+		return FailCheck("a configure at a caller's request minted C's controller cap; the caller's token P was then revoked, and C presenting the same cap is still admitted (200) — revoking peer_config's minted_under must revoke the controller caps minted from that record (repair set §7.6 item 4, IDENTITY §6.4's cascade)")
+	}
+	if after != 403 {
+		return FailCheck(fmt.Sprintf("C presenting its controller cap after P's revocation answered %d %q; want 403", after, afterCode))
+	}
+	expiry := "no expires_at"
+	if conn != nil {
+		expiry = "the handshake token's expires_at"
+	}
+	return PassCheck(fmt.Sprintf("P (%s) configures and C's cap is admitted; P revoked → C's cap refused 403 %q", expiry, afterCode))
+}
+
+func cr78NoSeed(ctx context.Context, a *PeerClient, base string) CheckOutcome {
+	path := identity.PeerConfigPath
+	read := func() (hash.Hash, bool, error) {
+		absent, err := mintFrameAbsent(ctx, a, path)
+		if err != nil || absent {
+			return hash.Hash{}, false, err
+		}
+		got, _, err := a.TreeGet(ctx, path)
+		if err != nil {
+			return hash.Hash{}, false, err
+		}
+		ent, err := entity.NewEntity(got.Type, got.Data)
+		return ent.ContentHash, err == nil, err
+	}
+	before, had, err := read()
+	if err != nil {
+		return fixtureFail(fmt.Errorf("read peer_config: %w", err))
+	}
+	var beforeEnt entity.Entity
+	if had {
+		if beforeEnt, _, err = a.TreeGet(ctx, path); err != nil {
+			return fixtureFail(err)
+		}
+	}
+	qd := newQD11(ctx, a, base)
+	// Arm 1, with a record bound (when the peer has one): unchanged.
+	if had {
+		if _, err := cr76NewQuorum(ctx, a, qd, "with-record"); err != nil {
+			return fixtureFail(err)
+		}
+		now, has, err := read()
+		if err != nil {
+			return fixtureFail(err)
+		}
+		if !has || now != before {
+			return FailCheck("create_quorum on a peer with a peer_config changed the record (repair set §7.8: the trust anchor has one writer, configure)")
+		}
+		if st, err := a.TreeRemove(ctx, path); err != nil || st != 200 {
+			return fixtureFail(fmt.Errorf("remove peer_config to drive the fresh arm: %d %v", st, err))
+		}
+	}
+	restore := func() error {
+		if !had {
+			return nil
+		}
+		if _, err := a.TreePut(ctx, path, beforeEnt); err != nil {
+			return fmt.Errorf("put peer_config back: %w", err)
+		}
+		if now, has, err := read(); err != nil || !has || now != before {
+			return fmt.Errorf("peer_config is not what it was before the row (%v)", err)
+		}
+		return nil
+	}
+	// Arm 2, no record: create_quorum binds the quorum and leaves it unbound.
+	_, cerr := cr76NewQuorum(ctx, a, qd, "fresh")
+	_, has, rerr := read()
+	if err := restore(); err != nil {
+		return FailCheck("the record could not be put back, and later rows read it: " + err.Error())
+	}
+	if cerr != nil {
+		return fixtureFail(cerr)
+	}
+	if rerr != nil {
+		return fixtureFail(rerr)
+	}
+	if has {
+		return FailCheck("create_quorum on a peer with no peer_config bound system/identity/peer-config — the seed is removed; the trust anchor has one writer, configure (repair set §7.8)")
+	}
+	if had {
+		return PassCheck("create_quorum with a record → unchanged; with none → peer-config stays unbound; record put back")
+	}
+	return PassCheck("create_quorum with no record → peer-config stays unbound (the peer had none, so the with-a-record arm did not run)")
 }

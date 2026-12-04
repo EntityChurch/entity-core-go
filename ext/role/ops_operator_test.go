@@ -319,7 +319,7 @@ func TestOperatorAsCaller_RL2NegativeNarrowOpCap(t *testing.T) {
 	if resp.Status != 403 {
 		t.Fatalf("status = %d, want 403 (RL2 fail-closed under narrow Op cap)", resp.Status)
 	}
-	if !errResultHasCode(t, resp, "assigner_authority_insufficient") {
+	if !errResultHasCode(t, resp, "scope_exceeds_authority") {
 		t.Fatalf("error code mismatch: %s", dumpResult(t, resp))
 	}
 }

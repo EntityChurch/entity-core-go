@@ -111,7 +111,10 @@ func probeKeepCoreRegisterEnds(ctx context.Context, client *PeerClient) CheckOut
 		return FailCheck("register under L: " + err.Error())
 	}
 	if st == 404 || st == 501 {
-		return PassCheck(fmt.Sprintf("the target hosts no system/handler register (%d/%q); the row is required only of a peer that does (%s)", st, code, keepCoreRegisterRef))
+		// register is core (§9.1: behavioral presence of register on the
+		// handlers handler), so a not-found is non-conformant at every
+		// profile. This passed until 2026-11-10.
+		return FailCheck(fmt.Sprintf("register answered %d/%q: system/handler register is a §9.1 MUST at every profile, so a not-found is a defect, not an absent surface (%s)", st, code, keepCoreRegisterRef))
 	}
 	if st != 200 {
 		return FailCheck(fmt.Sprintf("register under the delegated link L answered %d/%q, want 200 — the row needs a connection grant that registers at %s", st, code, target))
@@ -185,7 +188,10 @@ func probeKeepCoreConfigureEnds(ctx context.Context, client *PeerClient) CheckOu
 		return FailCheck("configure under L: " + err.Error())
 	}
 	if st == 404 || st == 501 {
-		return PassCheck(fmt.Sprintf("the target hosts no system/capability configure (%d/%q); the row is required only of a peer that does (%s)", st, code, keepCoreConfigureRef))
+		// configure is core (§11: the capability handler's delegate, revoke
+		// and configure are core operations), so a not-found is
+		// non-conformant at every profile. This passed until 2026-11-10.
+		return FailCheck(fmt.Sprintf("configure answered %d/%q: system/capability configure is a core operation at every profile, so a not-found is a defect, not an absent surface (%s)", st, code, keepCoreConfigureRef))
 	}
 	if st != 200 {
 		return FailCheck(fmt.Sprintf("configure under the delegated link L answered %d/%q, want 200 — the row needs a connection grant that configures at %s", st, code, target))

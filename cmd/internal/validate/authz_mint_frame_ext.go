@@ -17,26 +17,47 @@ import (
 
 // The three extension variants proposal POST-0.8.3.31-A §5 names for
 // AUTHZ-MINT-FOREIGN-GRANTER-SUBSET-1 beside `configure` and `register`:
-// ROLE assign, IDENTITY `configure`, and CONTINUATION install's `deliver_to`.
+// ROLE assign, IDENTITY `configure`, and CONTINUATION install's `deliver_to`;
+// and ROLE define, whose RL2 refusal EXTENSION-ROLE 2.6 §9.6 gives the same
+// code (cut E, E-3).
 // Each reuses the request row's rig — X→C presented by C over C's own
 // session — and each has a positive control, so a refusal is attributable to
 // the frame and not to anything else in the request.
 
-// runAuthzMintFrameExt runs the three variants. rig is nil when the request row
-// could not build it; every row then FAILs, never SKIPs.
-func runAuthzMintFrameExt(ctx context.Context, rig func() *mintFrameRig, r *CheckRunner) {
+// runAuthzMintFrameExt runs the three variants. Each routes through an
+// extension's handler, so under --profile core it skips (core §9.0,
+// extensionCarveOut); otherwise rig is nil when the request row could not
+// build it, and every row then FAILs, never SKIPs.
+func runAuthzMintFrameExt(ctx context.Context, admin *PeerClient, rig func() *mintFrameRig, r *CheckRunner) {
 	r.Declare("authz_mint_foreign_granter_subset_role_assign", "V7 §5.5a/§6.2 (proposal POST-0.8.3.31-A §1, X-12; AUTHZ-MINT-FOREIGN-GRANTER-SUBSET-1): ROLE assign — a role grant outside the presented capability, read in its granter's frame, is 403 and nothing is assigned")
+	r.Declare("authz_mint_foreign_granter_subset_role_define", "EXTENSION-ROLE 2.6 §9.6 (V7 §5.5a surface 4; cut E E-3): ROLE define — role grants outside the presented capability, read in their granter's frame, is 403 scope_exceeds_authority and no definition is written")
 	r.Declare("authz_mint_foreign_granter_subset_identity_configure", "V7 §5.5a/§6.2 (proposal POST-0.8.3.31-A §1, X-12; AUTHZ-MINT-FOREIGN-GRANTER-SUBSET-1): IDENTITY configure — controller_grants outside the presented capability, read in its granter's frame, is 403 and peer_config is not written")
 	r.Declare("authz_mint_foreign_granter_subset_continuation_deliver_to", "V7 §5.5a/§6.2 (proposal POST-0.8.3.31-A §1, X-12; AUTHZ-MINT-FOREIGN-GRANTER-SUBSET-1): CONTINUATION install — a deliver_to outside the presented capability, read in its granter's frame, is 403 and nothing is installed")
 
 	r.Run("authz_mint_foreign_granter_subset_role_assign", func() CheckOutcome {
+		if o, ok := extensionCarveOut(admin, "EXTENSION-ROLE (system/role)"); ok {
+			return o
+		}
 		rg := rig()
 		if rg == nil {
 			return FailCheck("the rig was not built (see the request row)")
 		}
 		return mintFrameRoleAssign(ctx, rg)
 	})
+	r.Run("authz_mint_foreign_granter_subset_role_define", func() CheckOutcome {
+		if o, ok := extensionCarveOut(admin, "EXTENSION-ROLE (system/role)"); ok {
+			return o
+		}
+		rg := rig()
+		if rg == nil {
+			return FailCheck("the rig was not built (see the request row)")
+		}
+		return mintFrameRoleDefine(ctx, rg)
+	})
 	r.Run("authz_mint_foreign_granter_subset_identity_configure", func() CheckOutcome {
+		if o, ok := extensionCarveOut(admin, "EXTENSION-IDENTITY (system/identity)"); ok {
+			return o
+		}
 		rg := rig()
 		if rg == nil {
 			return FailCheck("the rig was not built (see the request row)")
@@ -44,6 +65,9 @@ func runAuthzMintFrameExt(ctx context.Context, rig func() *mintFrameRig, r *Chec
 		return mintFrameIdentityConfigure(ctx, rg)
 	})
 	r.Run("authz_mint_foreign_granter_subset_continuation_deliver_to", func() CheckOutcome {
+		if o, ok := extensionCarveOut(admin, "EXTENSION-CONTINUATION (system/continuation)"); ok {
+			return o
+		}
 		rg := rig()
 		if rg == nil {
 			return FailCheck("the rig was not built (see the request row)")
@@ -63,8 +87,10 @@ func mintFrameStatus(env entity.Envelope, err error) (uint, string, error) {
 // ROLE assign (EXTENSION-ROLE §4.3 step 5, E7). The role's grants are P's —
 // what P will sign — and read in P's frame; the caller's capability reads in
 // X's. The control role grants /{X}/data/*, inside L; the refused role grants
-// data/* (= /{P}/data/*). EXTENSION-ROLE names this refusal 403
-// assigner_authority_insufficient (RL2), so that is the code asked for.
+// data/* (= /{P}/data/*). The refusal is a mint at a caller's request, so it
+// is core §6.2 rule 1's 403 scope_exceeds_authority (POST-0.8.3.31-A DRAFT 3
+// E7, ruled 2026-11-09); until cut D EXTENSION-ROLE's RL2 code
+// assigner_authority_insufficient was asked for.
 func mintFrameRoleAssign(ctx context.Context, rig *mintFrameRig) CheckOutcome {
 	ch, err := rig.chain(mintFrameTreePut([]string{"data/*"}, nil), nil)
 	if err != nil {
@@ -102,9 +128,9 @@ func mintFrameRoleAssign(ctx context.Context, rig *mintFrameRig) CheckOutcome {
 	if err != nil {
 		return FailCheck("send: " + err.Error())
 	}
-	if st != 403 || code != "assigner_authority_insufficient" {
+	if st != 403 || code != "scope_exceeds_authority" {
 		_, _, _ = sdk.Unassign(ctx, roleCtx, assignee.ContentHash, "refused")
-		return FailCheck(fmt.Sprintf("a role granting data/* (= /%s/data/*) assigned under X's leaf data/* (= /%s/data/*) answered %d %q, want 403 assigner_authority_insufficient (EXTENSION-ROLE §4.3 step 5, RL2)", rig.P, rig.X, st, code))
+		return FailCheck(fmt.Sprintf("a role granting data/* (= /%s/data/*) assigned under X's leaf data/* (= /%s/data/*) answered %d %q, want 403 scope_exceeds_authority (EXTENSION-ROLE §4.3 step 5; core §6.2 rule 1, DRAFT 3 E7)", rig.P, rig.X, st, code))
 	}
 	for _, p := range []string{role.AssignmentPath(roleCtx, assignee.ContentHash, "refused"), role.DerivedTokenLinkPath(roleCtx, assignee.ContentHash, "refused")} {
 		if absent, aerr := mintFrameAbsent(ctx, rig.admin, p); aerr != nil {
@@ -113,7 +139,45 @@ func mintFrameRoleAssign(ctx context.Context, rig *mintFrameRig) CheckOutcome {
 			return FailCheck("the refused assign wrote " + p)
 		}
 	}
-	return PassCheck("role /{X}/data/* → 200; role data/* under a foreign leaf's data/* → 403 assigner_authority_insufficient, no assignment and no derived token written")
+	return PassCheck("role /{X}/data/* → 200; role data/* under a foreign leaf's data/* → 403 scope_exceeds_authority, no assignment and no derived token written")
+}
+
+// ROLE define (EXTENSION-ROLE 2.6 §9.6): RL2 at definition-write time. The
+// role's grants read in P's frame, the caller's capability in X's — the same
+// two resources as the assign arm, sent over X→C's chain rather than by the
+// admin. Until cut E go answered 403 definer_authority_insufficient here, and
+// only assign's code was driven.
+func mintFrameRoleDefine(ctx context.Context, rig *mintFrameRig) CheckOutcome {
+	ch, err := rig.chain(mintFrameTreePut([]string{"data/*"}, nil), nil)
+	if err != nil {
+		return FailCheck("build the chain: " + err.Error())
+	}
+	roleCtx := fmt.Sprintf("validate/mint-frame-define/%d", time.Now().UnixNano())
+	define := func(name, res string) (uint, string, error) {
+		params, err := types.RoleDefineRequestData{Grants: []types.GrantEntry{mintFrameTreePut([]string{res}, nil)}}.ToEntity()
+		if err != nil {
+			return 0, "", err
+		}
+		path := role.RoleDefinitionPath(roleCtx, name)
+		return mintFrameStatus(rig.send(ch, "system/role", "define", params, &types.ResourceTarget{Targets: []string{path}}))
+	}
+	st, code, err := define("control", "/"+rig.X+"/data/*")
+	if err != nil || st != 200 {
+		return FailCheck(fmt.Sprintf("positive control: a define granting /%s/data/* (inside the presented capability) answered %d %q (%v), so a refusal below is not attributable to the frame", rig.X, st, code, err))
+	}
+	st, code, err = define("refused", "data/*")
+	if err != nil {
+		return FailCheck("send: " + err.Error())
+	}
+	if st != 403 || code != "scope_exceeds_authority" {
+		return FailCheck(fmt.Sprintf("a define granting data/* (= /%s/data/*) under X's leaf data/* (= /%s/data/*) answered %d %q, want 403 scope_exceeds_authority (EXTENSION-ROLE 2.6 §9.6)", rig.P, rig.X, st, code))
+	}
+	if absent, aerr := mintFrameAbsent(ctx, rig.admin, role.RoleDefinitionPath(roleCtx, "refused")); aerr != nil {
+		return FailCheck(aerr.Error())
+	} else if !absent {
+		return FailCheck("the refused define wrote " + role.RoleDefinitionPath(roleCtx, "refused"))
+	}
+	return PassCheck("define /{X}/data/* → 200; define data/* under a foreign leaf's data/* → 403 scope_exceeds_authority, no definition written")
 }
 
 // IDENTITY configure (§6.0a phase 3). Phase 1 refuses a quorum that does not
@@ -123,7 +187,7 @@ func mintFrameRoleAssign(ctx context.Context, rig *mintFrameRig) CheckOutcome {
 //
 // A caller-requested configure overwrites P's peer_config, and other rows on
 // the same peer read it. So the refused arm runs first, against the record as
-// it stood; the control runs second; and the record is put back as it was —
+// it stood after the rig's create_quorum; the control runs second; and the record is put back as it was —
 // removed if there was none. A record that cannot be put back is a FAIL.
 func mintFrameIdentityConfigure(ctx context.Context, rig *mintFrameRig) CheckOutcome {
 	ch, err := rig.chain(mintFrameTreePut([]string{"data/*"}, nil), nil)
@@ -178,6 +242,16 @@ func mintFrameIdentityConfigure(ctx context.Context, rig *mintFrameRig) CheckOut
 	if err != nil || st != 200 {
 		return FailCheck(fmt.Sprintf("the rig could not create a quorum at P (%d %v); without one phase 1 answers 404 quorum_not_found before the bound runs", st, err))
 	}
+	// What the refused configure must leave untouched is the record as it
+	// stands after the rig's own create_quorum, not before it (py
+	// A-PY-07b-4): a seat that still seeds peer_config there (repair set §7.8
+	// removes the seed; cut D) would otherwise read as the configure's write.
+	// The restore still puts back the record from before the row.
+	staged, hasStaged, err := read()
+	if err != nil {
+		rerr := restore()
+		return FailCheck(fmt.Sprintf("read peer_config after the rig's create_quorum: %v; restore: %v", err, rerr))
+	}
 	configure := func(res string) (uint, string, error) {
 		params, err := types.IdentityConfigureRequestData{TrustsQuorum: q.QuorumID, ControllerGrants: []types.GrantEntry{mintFrameTreePut([]string{res}, nil)}}.ToEntity()
 		if err != nil {
@@ -198,7 +272,7 @@ func mintFrameIdentityConfigure(ctx context.Context, rig *mintFrameRig) CheckOut
 	if err != nil {
 		return FailCheck("read peer_config after the refusal: " + err.Error())
 	}
-	if has != had || now.ContentHash != before.ContentHash {
+	if has != hasStaged || now.ContentHash != staged.ContentHash {
 		rerr := restore()
 		return FailCheck(fmt.Sprintf("the refused configure rewrote peer_config; restore: %v", rerr))
 	}

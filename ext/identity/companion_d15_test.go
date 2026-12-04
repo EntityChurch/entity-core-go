@@ -66,7 +66,7 @@ func (s *contactSeat) applies(h hash.Hash, a types.AttestationData) error {
 	if err := IdentityVerifyCert(s.cs, s.li, s.att.Index(), s.q, h, a); err != nil {
 		return err
 	}
-	if r := lifecycleApplies(s.cs, s.li, s.att.Index(), s.q, h, a); r != nil {
+	if r := lifecycleApplies(nil, s.cs, s.li, s.att.Index(), s.q, h, a); r != nil {
 		return r
 	}
 	return nil
@@ -328,7 +328,7 @@ func TestCompanionD15_ALifecycleEventAnswersToTheReadersAnchor(t *testing.T) {
 				if err := IdentityVerifyCert(s.cs, s.li, s.att.Index(), s.q, hh, ha); err != nil {
 					t.Fatalf("fixture: Q′'s %s does not verify: %v", kind, err)
 				}
-				if r := lifecycleApplies(s.cs, s.li, s.att.Index(), s.q, hh, ha); r == nil || r.code != "attestation_not_verified" {
+				if r := lifecycleApplies(nil, s.cs, s.li, s.att.Index(), s.q, hh, ha); r == nil || r.code != "attestation_not_verified" {
 					t.Fatalf("Q′'s %s of a cert under Q was applied at the %s (%v)", kind, reader, r)
 				}
 				hh, ha = s.lifecycle(kind, v.q, s.k(0x73).id.ContentHash, v.cert, oh, v.a)
@@ -358,17 +358,17 @@ func TestCompanionD15_AChainsRootIsNotAnAuthority(t *testing.T) {
 	if err := IdentityVerifyCert(s.cs, s.li, s.att.Index(), s.q, hh, ha); err != nil {
 		t.Fatalf("fixture: Q′'s retirement does not verify: %v", err)
 	}
-	if lifecycleApplies(s.cs, s.li, s.att.Index(), s.q, hh, ha) == nil {
+	if lifecycleApplies(nil, s.cs, s.li, s.att.Index(), s.q, hh, ha) == nil {
 		t.Fatal("Q′'s retirement of the victim's agent cert was applied once a chain from it ends at Q′")
 	}
 	wrong := s.k(0x84).id.ContentHash
 	rh, ra := s.lifecycle(types.KindIdentityRotationRecovery, v.q, s.k(0x85).id.ContentHash, v.cert, &wrong, v.a)
-	if r := lifecycleApplies(s.cs, s.li, s.att.Index(), s.q, rh, ra); r == nil || r.status != 400 {
+	if r := lifecycleApplies(nil, s.cs, s.li, s.att.Index(), s.q, rh, ra); r == nil || r.status != 400 {
 		t.Fatalf("a recovery whose old_handle is not target_cert's attested → %v, want 400", r)
 	}
 	missing := makeFakeHash(0x86)
 	rh, ra = s.lifecycle(types.KindIdentityRotationRecovery, v.q, s.k(0x87).id.ContentHash, missing, nil, v.a)
-	if r := lifecycleApplies(s.cs, s.li, s.att.Index(), s.q, rh, ra); r == nil || r.status != 404 || r.code != "attestation_not_found" {
+	if r := lifecycleApplies(nil, s.cs, s.li, s.att.Index(), s.q, rh, ra); r == nil || r.status != 404 || r.code != "attestation_not_found" {
 		t.Fatalf("a recovery whose target is not found → %v, want 404 attestation_not_found", r)
 	}
 }
@@ -525,8 +525,8 @@ func TestCompanionD15_ARetiredControllerIsNotEnumerated(t *testing.T) {
 	s := newContactSeat(t)
 	v := s.victim(0xd0)
 	live := func() bool {
-		for _, c := range enumerateLiveControllerCerts(s.cs, s.li, s.att.Index(), s.q, v.q) {
-			if c.Hash == v.cert {
+		for _, c := range enumerateLiveControllerCerts(s.cs, s.li, s.att.Index(), s.q, v.q).heads {
+			if c.ref.Hash == v.cert {
 				return true
 			}
 		}

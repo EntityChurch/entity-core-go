@@ -25,6 +25,9 @@ import (
 // expressed as path-unbind, not cascade-halt, per
 // PROPOSAL-CASCADE-SEMANTICS §4.2.
 func (h *Handler) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult {
+	if h.onRevocationMarker(evt) {
+		return nil
+	}
 	if evt.ChangeType == store.ChangeDeleted {
 		return nil
 	}
@@ -50,6 +53,7 @@ func (h *Handler) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult 
 	}
 	if isPublish {
 		h.seedArrivingPublish(evt)
+		h.runRevocationSweep()
 		return nil
 	}
 	if h.judgeArrival(evt) {
@@ -58,6 +62,7 @@ func (h *Handler) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult 
 		h.mu.RUnlock()
 		li.Remove(barePath)
 	}
+	h.runRevocationSweep()
 	return nil
 }
 
@@ -165,6 +170,9 @@ func (h *Handler) convergeArrivals(events []store.TreeChangeEvent) {
 			h.runArrivalCapEffects(ent.ContentHash, a)
 		}
 	}
+	// A revocation bound by an earlier write can first count at this one
+	// (repair set §7.14 item 3: the obligation is on the outcome).
+	h.runRevocationSweep()
 }
 
 func equalVerdicts(a, b []bool) bool {
@@ -311,11 +319,8 @@ func (h *Handler) refuseArrival(evt store.TreeChangeEvent, ent entity.Entity, a 
 	// A lifecycle event answers to this reader's own anchor (companion
 	// DRAFT 15 item 55; §9.4 for a contact's recovery, items 46, 49, 50), or
 	// it is unbound.
-	if lifecycleApplies(cs, li, att.Index(), q, ent.ContentHash, a) != nil {
-		return true
-	}
-	// §9.2: no confined controller's signature under public/.
-	return confinementRefuses(cs, li, att, evt.Path, a)
+	// §9.2 is step 4a of the verdict above (repair set §7.7).
+	return lifecycleApplies(nil, cs, li, att.Index(), q, ent.ContentHash, a) != nil
 }
 
 // applyArrival runs an accepted statement's effects that another verdict

@@ -141,7 +141,9 @@ func (h *Handler) KeepEntitledCarried(keep func(target, signer hash.Hash) (bool,
 // content store, location index, and local peer ID are wired post-
 // construction via SetupStore.
 func NewHandler() *Handler {
-	return &Handler{ix: NewIndex()}
+	h := &Handler{ix: NewIndex()}
+	h.ix.entitled = h.EntitledSigners
+	return h
 }
 
 // Name returns the handler name used by the dispatcher and manifest.

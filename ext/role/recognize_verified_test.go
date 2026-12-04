@@ -62,15 +62,15 @@ func TestRecognizeIdentityCertCountsOnlyVerifiedCerts(t *testing.T) {
 
 	ctrl := put(cert(qe.ContentHash, x.ContentHash, types.FunctionController))
 	agent := put(cert(x.ContentHash, p.ContentHash, types.FunctionAgent))
-	if ok, _ := RecognizeIdentityCert(cs, li, att.Index(), p.ContentHash, 0); ok {
+	if ok, _ := RecognizeIdentityCert(cs, li, att.Index(), qh, p.ContentHash); ok {
 		t.Fatal("two unsigned certs recognized P")
 	}
 	sign(mk, mID, ctrl)
-	if ok, _ := RecognizeIdentityCert(cs, li, att.Index(), p.ContentHash, 0); ok {
+	if ok, _ := RecognizeIdentityCert(cs, li, att.Index(), qh, p.ContentHash); ok {
 		t.Fatal("control: an unsigned agent cert under a signed controller recognized P")
 	}
 	sign(xk, x, agent)
-	if ok, _ := RecognizeIdentityCert(cs, li, att.Index(), p.ContentHash, 0); !ok {
+	if ok, _ := RecognizeIdentityCert(cs, li, att.Index(), qh, p.ContentHash); !ok {
 		t.Fatal("control: both certs signed, P not recognized")
 	}
 }

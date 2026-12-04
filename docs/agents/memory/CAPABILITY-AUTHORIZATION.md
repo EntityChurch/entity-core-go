@@ -161,6 +161,18 @@ the responder side). Teeth: `TestSessionHelloKeepsTheDerivedIdentityWhenTheDecoy
 after, with a no-decoy control. **Our earlier unit and wire rows both planted a decoy that signed nothing, so neither
 could see this** — a decoy row must give the decoy every property except the one the rule turns on.
 
+**The sixth half — the readers of a question, not the callers of a function (repair set §7.12, cut G, 2026-11-10).**
+§7.12 rule 2 listed five readers of *"who holds F under Q now"*. go built one walk (`functionHolders`) and moved the five
+onto it. py then found a sixth that no seat had listed: ROLE §4.7's recognition walk, which is the same at all three
+seats. **A scan found a seventh at go:** v3.8 §12.3's grantee binding (`CheckGranteeBinding`). Both match
+`identity-cert` only, so neither can see a handoff. **ROLE's walk hid its controller test in a predicate passed by
+name** (`controllerCertPredicate`). A scan keyed on the function that looks up attestations misses it, and so would a
+grep for the lookup. **Gate:** `TestNoHolderLookupOutsideTheWalk` (`cmd/internal/hygiene`): `FindAttestationsBy`
+lives in the walk; any other function that looks up attestations and names `FunctionController` (directly, or
+through a same-file function it references) is the walk or a listed site with its reason. It fails if the walk's own
+lookup is not found. Mutation-checked on three plants. **When a ruling defines a set once, sweep for every reader of
+the question, including the ones it does not list, and give each unlisted one an entry or a routed ask.**
+
 ## An ordered refusal list leaks whatever it checks before authorization (post-0.8.3.30 D, 2026-10-26)
 
 **The shape.** A spec lists an operation's refusals in order, and a check that reads the peer's state comes before
@@ -286,3 +298,101 @@ anyone can add one.
   what exposed it. Pass the index, or call `attestation.VerifiedAs` with it.
 - **§5.1's MUST was not built either:** a retired controller cert was still enumerated live, so configure minted its
   cap again. Enumeration now excludes a cert with a verified retirement by the quorum being configured.
+
+## A grant is found through what the peer granted, never through where it is bound (repair set §7.9, cut E, 2026-11-09)
+
+**The defect, at all three seats.** Configure binds each controller's cap at its slot,
+`peer-to-controller/{controller}`, and a later mint binds over it. Binding over a cap revokes nothing, because markers
+are the only revocation authority. Both cascades found caps by walking the slots, so each reached only the last cap
+per controller. A replaced record's cap was never marked, and that fails open (py's measured escape). go additionally
+recomputed "the current record's cap" and compared hashes. With `created_at: 0` that found the current record's caps
+only, and it made a revoked cap impossible to mint again.
+
+**What go built (`ext/identity/granted_caps.go`):**
+
+- **The index:** `system/identity/granted-controller-caps/{link_hex | own}/{cap_hex}` binds the cap. The cap names
+  its grantee and the path names its link. §6.4 reads it by grantee, and §7.6 item 4 by link, to a fixed point,
+  because a marker the cascade writes can end a link (self-rooted: K2 is minted under K1).
+- **An index entry keeps its link's chain retained**, released when the entry is marked. Replacing `peer_config`
+  ends the replaced record's retention, and a link that no longer resolves reads as revoked (`CheckParentLink`). An
+  index that lets the link go therefore over-revokes, and `TestGrantedCaps_NoOverRevocation` asserts the retention.
+  Asked of arch as rule 1's missing sentence (go `-09-h` §2.2).
+- **Reuse, not a fixed `created_at`, makes re-apply idempotent.** An unmarked cap indexed under the **same** link
+  with the same terms is the grant. A new mint takes the current time, and a later one if it would reproduce a marked
+  cap or one under another link (*one grant, one link*).
+
+**The general shape:** a slot is where something is bound, not a record of what was issued. A cascade that ends
+authority must start from what the peer issued (core §6.2 CAP-4 already obliges a peer to name it), not from the tree
+locations that happen to hold the latest one. **Look for it wherever a mint binds over a previous mint at a fixed
+path.**
+
+## An existential walk answers "is there a chain" — put the question in its terminate, never ask it of the result (repair set §7.14, cut H, 2026-11-10)
+
+`attestation.WalkAttestingChain` is depth-first and existential: it returns the **first** chain
+that reaches its terminate predicate. A caller that walks to *any* quorum and then asks a question
+of `chain[len-1]` (*is this the trusted quorum?*) is asking it of one arbitrary chain. Cut H's first
+ROLE recognition (`IdentityRecognizesAgentCert`, first form) did exactly that. Every unit row
+passed, because each fixture certified the controller under one quorum. On the wire,
+`role_stage2_recognize_on_attest_*` went red in pass 7b: its controller is the validator's own key,
+which earlier rows certify under many quorums, so the walk ended at whichever was tried first.
+
+- **The rule:** when the answer depends on *where* a chain ends, that condition **is** the
+  terminate predicate, and every condition on a link is a filter on `findAuthorizing`. Then the
+  walk finds a chain satisfying it whenever one exists.
+- **The fixture that hides it** is a key certified once. Drive a key certified under several
+  quorums, the wanted one not first. Gate: `TestCutH_ROLERecognizesAKeyCertifiedUnderSeveralQuorums`
+  (red three of three against the first form).
+- **Second bite, closed (repair set §7.15, cut H-6, 2026-11-10):** identity_verify_cert's own step 5
+  walked to any quorum and verified each link *after* the walk, so a first chain failing step 3 or
+  4a refused a cert another chain would verify. Ruled existential over **verified** links:
+  `identityFindAuthorizing` now keeps a candidate only where `identity_verify_link` passes, and the
+  post-walk loop is gone. Two shapes of one rule, so it is ratified for this repo:
+  **a condition on a link is a filter on `findAuthorizing`, never a check on the chain the walk
+  returned.** Gates: the ROLE row above, and `TestCutH6_ACertWithAGoodRoadVerifiesWhicheverRoadIsTriedFirst`
+  plus wire `identity_r83_a_cert_verifies_when_the_road_tried_first_is_revoked` (red against the
+  first-chain build, in exactly the one order). A fixture that never revokes the road that sorts first hides it, so
+  the wire rows read the two certs' `content_hash` order and name the order each drives.
+
+## A walk asks the verifier, never a list of the verifier's checks (repair set §7.15, cut H-6, 2026-11-10)
+
+§7.7 ruled that a *link* is checked by what `identity_verify_link` omits, so a step added to the
+verifier reaches every link. The holders walk (§7.12 rule 1) was left out: it listed what it kept
+(admissible, live, not ended), so §3.6 step 3 and step 4a never reached it. The anchor's revocation
+of a handoff left the new key holding controller, while every cert that key signed failed as
+revoked. **Wherever a predicate re-states some of the verifier's checks, ask what it omits, and
+whether that omission is deliberate.** The one deliberate omission is `identity_anchor_for`'s
+certified check (`holderRead.ended == false`): step 3 asks it, so it cannot ask step 3.
+
+- **The resolver cannot call `identity_verify_link`.** It runs inside a quorum resolution whose
+  recursion bound rides `ctx` (DRAFT 11 item 29), and the verifier takes no `ctx`. Its K-of-N
+  checks would start an unbounded resolution. The resolver's read (`holderRead.ctxOnly`) runs step
+  3 (`revokedUnderRead`) and step 4a (`confinementRefusesRead`) under its `ctx` and `as_of`
+  instead, threading the read through the certified check (`*Read` variants in `lifecycle.go`).
+  **When you add a step to `identity_verify_link`, add its `ctx` form to the resolver's read, or
+  say why it does not apply there.** Routed to the spec's authors as a reading. Gate: wire
+  `identity_resolved_the_anchors_revocation_of_the_handoff_resolves_the_rotated_key`.
+- **Fixture trap, hit while writing the step 4a row:** a key Q certifies as a top-level *internal*
+  controller is in §9.2's set **and** holds controller through its own root, so "a handoff to it
+  moves nothing" cannot be observed. Use a **sub-controller's** key (Q → M internal, M → S): it is
+  confined and holds nothing on its own. Gate: `TestCutH6_AHandoffToAConfinedKeyMovesNothing`.
+
+## A walk that stops at "attesting is a quorum" also stops at the statement that ended the key (repair set, after cut H, 2026-11-10) — CANDIDATE
+
+**Symptom:** after Q retires controller C, an agent cert signed by C's key still verifies, and ROLE
+recognizes its agent. Every seat's gate was green, because no row had a retired key sign anything
+afterwards.
+
+**Mechanism:** step 5's walk (`identityFindAuthorizing`) filters candidates by *verified* and *not
+ended*, then terminates on *attesting is a quorum*. Q's retirement of C targets C's key, verifies as
+Q's K-of-N statement, and nothing ends it, so it is kept, and its `attesting` is Q. The walk returns
+`[agent cert, retirement]`: the statement that ended the key becomes the key's authority.
+
+**The rule (proposed, not yet ruled):** every link of the walk must confer a function on its
+`attested`: a cert, or a handoff or recovery that inherits one. A retirement confers none
+(`IdentityConfersFunction` already says so). The proposed wire row is
+`role_recognition_refuses_an_agent_a_retired_controller_signs`. It failed at two of the three seats
+before the fix, and it passes with the one-predicate change.
+
+**The general shape:** a filter that lists the statements to *exclude* (ended, refused) is open to
+every kind it did not think of. Ask what a link must *be*, not only what it must not be. This is the
+first time this has bitten us, so it is a candidate. If it bites again in another shape, ratify it.

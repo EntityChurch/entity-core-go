@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"fmt"
+	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
@@ -152,6 +153,12 @@ func (d *Dispatcher) DeliverTokenGrant(deliverTo *types.DeliverySpec) (types.Gra
 	if parsed.Path == "" {
 		return types.GrantEntry{}, fmt.Errorf("deliver_token: delivery URI names no path")
 	}
+	// §3.6a scope [MUST]: exactly one path and one operation. A `*` in either
+	// makes the grant a pattern — a standing grant over the inbox namespace,
+	// not one delivery (py ROUTING-2026-11-07-b §4, B-9).
+	if DeliverToNamesAPattern(deliverTo) {
+		return types.GrantEntry{}, fmt.Errorf("deliver_token: delivery spec %s %s names a pattern, not one path and one operation (CONTINUATION §3.6a)", deliverTo.URI, deliverTo.Operation)
+	}
 
 	// The handler dimension is checked against the RESOLVED handler pattern
 	// at the receiving side, not against the request path. We are that
@@ -221,4 +228,11 @@ func deliverTokenExtras(ad *AsyncDelivery, ents ...entity.Entity) {
 	for _, e := range ents {
 		ad.Extras[e.ContentHash] = e
 	}
+}
+
+// DeliverToNamesAPattern reports whether a delivery spec's path or operation
+// carries a `*`, so the deliver_token minted for it would name a pattern
+// where CONTINUATION §3.6a requires one path and one operation.
+func DeliverToNamesAPattern(deliverTo *types.DeliverySpec) bool {
+	return strings.Contains(deliverTo.URI, "*") || strings.Contains(deliverTo.Operation, "*")
 }

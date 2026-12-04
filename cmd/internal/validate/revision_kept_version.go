@@ -354,6 +354,9 @@ func addTrackedRootKeyRows(ctx context.Context, client *PeerClient, r *CheckRunn
 	x := string(client.LocalPeerID())
 
 	r.Run("tree_root_key_absolute", func() CheckOutcome {
+		if o, ok := extensionCarveOut(client, "EXTENSION-TREE §3.4.1 tracked roots"); ok {
+			return o
+		}
 		n := rand.Intn(1000000)
 		p := fmt.Sprintf("system/validate/rootkey-%d/", n)
 		d := fmt.Sprintf("validate-rootkey-%d/", n)
@@ -406,6 +409,9 @@ func addTrackedRootKeyRows(ctx context.Context, client *PeerClient, r *CheckRunn
 	})
 
 	r.Run("tree_prefix_slash_tracking_config", func() CheckOutcome {
+		if o, ok := extensionCarveOut(client, "EXTENSION-TREE §3.4.1a tracking configs"); ok {
+			return o
+		}
 		n := rand.Intn(1000000)
 		cp := fmt.Sprintf("system/tree/tracking-config/validate-slash-%d", n)
 		prefix := fmt.Sprintf("system/validate/slash-tc-%d", n)

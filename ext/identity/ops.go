@@ -131,7 +131,7 @@ func (h *Handler) handleCreateAttestation(ctx context.Context, req *handler.Requ
 	if err != nil {
 		return handler.NewErrorResponse(400, "invalid_request", err.Error())
 	}
-	if resp := localCreateVerified(hctx, att, q, path, attHash, a); resp != nil {
+	if resp := h.localCreateProcessed(hctx, att, q, path, attHash, a); resp != nil {
 		return resp, nil
 	}
 	return handler.NewResponse(200, types.TypeIdentityCreateAttestationResult,
@@ -241,7 +241,7 @@ func (h *Handler) handleSupersedeAttestation(ctx context.Context, req *handler.R
 	if err != nil {
 		return handler.NewErrorResponse(400, "invalid_request", err.Error())
 	}
-	if resp := localCreateVerified(hctx, att, q, path, attHash, newAtt); resp != nil {
+	if resp := h.localCreateProcessed(hctx, att, q, path, attHash, newAtt); resp != nil {
 		return resp, nil
 	}
 	return handler.NewResponse(200, types.TypeIdentitySupersedeAttestationResult,
@@ -276,7 +276,7 @@ func (h *Handler) handleRevokeAttestation(ctx context.Context, req *handler.Requ
 	// (companion DRAFT 16 item 56), never the root of the target's chain:
 	// a root is not an authority (item 55), and a revocation authored by one
 	// would not count here.
-	quorumID, ok := readerAnchorFor(hctx.Store, hctx.LocationIndex, att.Index(), namedHandle(hctx.Store, hctx.LocationIndex, target))
+	quorumID, ok := readerAnchorFor(hctx.Store, hctx.LocationIndex, att.Index(), q, namedHandle(hctx.Store, hctx.LocationIndex, target))
 	if !ok {
 		return handler.NewErrorResponse(400, "invalid_request",
 			"this peer holds no anchor for the target's identity")
@@ -317,7 +317,7 @@ func (h *Handler) handleRevokeAttestation(ctx context.Context, req *handler.Requ
 	if err != nil {
 		return handler.NewErrorResponse(400, "invalid_request", err.Error())
 	}
-	if resp := localCreateVerified(hctx, att, q, path, revHash, revAtt); resp != nil {
+	if resp := h.localCreateProcessed(hctx, att, q, path, revHash, revAtt); resp != nil {
 		// The revocation does not verify, so it revokes nothing: no cascade.
 		return resp, nil
 	}
@@ -337,59 +337,34 @@ func (h *Handler) handleRevokeAttestation(ctx context.Context, req *handler.Requ
 	// behavior; peers that have not yet observed the revocation will
 	// cascade locally when the revocation arrives via sync.
 	if target.Data.Kind() == types.KindIdentityCert {
-		cascadeCapCleanupOnRevoke(hctx, target.Data.Attested)
+		h.cascadeCapCleanupOnRevoke(hctx, target)
 	}
 
 	return handler.NewResponse(200, types.TypeIdentityRevokeAttestationResult,
 		types.IdentityRevokeAttestationResultData{RevocationHash: revHash})
 }
 
-// cascadeCapCleanupOnRevoke unbinds local peer→controller caps whose
-// grantee matches `revokedAttested`, plus their sibling signature
-// entities. PI-13 (Rev 3). Partial failure emits a recovery_signal
-// controller-event so the controller can complete the cleanup
-// (tree:put({cap_path}, null) to clear stragglers).
-func cascadeCapCleanupOnRevoke(hctx *handler.HandlerContext, revokedAttested hash.Hash) {
-	if revokedAttested.IsZero() {
+// cascadeCapCleanupOnRevoke is §6.4's cascade: every controller cap this peer
+// granted to the revoked cert's key is marked, whichever slot binds it or
+// none (repair set §7.9 rule 2, read from the index). For a controller cert
+// under this peer's anchor it reaches the keys of the handoffs descending
+// from the cert as well, and spares a key that still holds controller by
+// another holder statement (§7.11 rule 2 amended). Until cut E it walked the
+// slots, so two configures that each minted for the controller left the
+// first cap unmarked; it also unbound the cap's invariant-pointer signature,
+// which §6.4 (v3.11) says a cascade never does. A cap it fails to mark still
+// authorizes, so the controller is told (PI-5 recovery_signal).
+func (h *Handler) cascadeCapCleanupOnRevoke(hctx *handler.HandlerContext, target attestation.AttestationRef) {
+	revokedAttested := target.Data.Attested
+	if anchor, ok := agentAnchor(hctx.Store, hctx.LocationIndex); ok && target.Data.Attesting == anchor &&
+		IdentityConfersFunction(hctx.Store, target.Data, types.FunctionController) {
+		if f := h.endHolders(hctx, h.endedKeys(hctx, target), "revoke_attestation-cascade"); f != nil {
+			_, _, _ = emitControllerEvent(hctx, types.EventSubkindRecoverySignal, HandlerIDRevokeCapCleanup,
+				revokedAttested, types.KindRevocation, "cap_cleanup_partial", f.errDetail+"; controller intervention needed")
+		}
 		return
 	}
-	entries := hctx.LocationIndex.List(localPeerToControllerCapPrefix + "/")
-	var unboundFailures int
-	for _, entry := range entries {
-		// Skip sibling signature entries; they're handled per-cap below.
-		if endsWithSignatureSuffix(entry.Path) {
-			continue
-		}
-		capEnt, ok := hctx.Store.Get(entry.Hash)
-		if !ok {
-			continue
-		}
-		capData, err := types.CapabilityTokenDataFromEntity(capEnt)
-		if err != nil {
-			continue
-		}
-		if capData.Grantee != revokedAttested {
-			continue
-		}
-		// Unbind the cap entity and its V7 invariant-pointer signature
-		// binding (keyed by cap hash; a different subtree, removed
-		// explicitly so revocation leaves no resolvable signature for the
-		// revoked cap). Also sweep the legacy sibling-signature path
-		// ({cap_path}/signature) for backward compatibility with caps
-		// minted before EXTENSION-IDENTITY v3.6 removed that convention —
-		// no-op on caps issued post-v3.6.
-		// Core rev 3 S-7: the marker is the revocation; the unbind below is
-		// index housekeeping.
-		if _, err := hctx.RevokeCapability(entry.Hash, "revoke_attestation-cascade"); err != nil {
-			unboundFailures++
-		}
-		if _, ok, _ := hctx.TreeRemove(entry.Path, "revoke_attestation-cascade-cap"); !ok {
-			unboundFailures++
-		}
-		hctx.TreeRemove(entry.Path+"/signature", "revoke_attestation-cascade-sig-legacy")
-		hctx.TreeRemove(types.InvariantSignaturePath(hctx.LocalPeerID.String(), entry.Hash), "revoke_attestation-cascade-invariant-sig")
-	}
-	if unboundFailures > 0 {
+	if failed := cascadeGrantee(hctx, revokedAttested, "revoke_attestation-cascade"); failed > 0 {
 		_, _, _ = emitControllerEvent(
 			hctx,
 			types.EventSubkindRecoverySignal,
@@ -397,8 +372,7 @@ func cascadeCapCleanupOnRevoke(hctx *handler.HandlerContext, revokedAttested has
 			revokedAttested,
 			types.KindRevocation,
 			"cap_cleanup_partial",
-			fmt.Sprintf("%d cap entries failed to unbind under prefix %s; controller intervention needed",
-				unboundFailures, localPeerToControllerCapPrefix),
+			fmt.Sprintf("%d controller caps for %s were not marked; controller intervention needed", failed, revokedAttested),
 		)
 	}
 }
@@ -606,12 +580,8 @@ func (h *Handler) handleProcessAttestation(ctx context.Context, req *handler.Req
 	if err := IdentityVerifyCert(hctx.Store, hctx.LocationIndex, att.Index(), q, entHash, a); err != nil {
 		return handler.NewErrorResponse(400, "attestation_not_verified", err.Error())
 	}
-	if r := lifecycleApplies(hctx.Store, hctx.LocationIndex, att.Index(), q, entHash, a); r != nil {
+	if r := lifecycleApplies(nil, hctx.Store, hctx.LocationIndex, att.Index(), q, entHash, a); r != nil {
 		return handler.NewErrorResponse(r.status, r.code, r.msg)
-	}
-	if confinementRefuses(hctx.Store, hctx.LocationIndex, att, path, a) {
-		return handler.NewErrorResponse(400, "attestation_not_verified",
-			"controller_confinement: an entitled signer is a controller confined to internal/ (§9.2)")
 	}
 
 	// Phase 2 — dispatch side-effects per (kind, function). Each handler
@@ -658,8 +628,9 @@ func (h *Handler) applyProcessAttestationSideEffects(
 		followHandle(hctx.Store, hctx.LocationIndex, attHash, a)
 	}
 	// The local capability effects, shared with the arrival road
-	// (applyCapEffects). A revocation needs none: liveness flips on the next
-	// query (FindRevocationsFor + IsAttestationLive).
+	// (applyCapEffects), a revocation's among them (repair set §7.14 item 3):
+	// liveness flips on the next query, but dispatch re-checks no liveness,
+	// so until cut H a revocation's cap stayed presentable.
 	return h.applyCapEffects(hctx, attHash, a)
 }
 
@@ -817,18 +788,30 @@ func derivePathError(err error) *handler.Response {
 // answer is 400 attestation_not_verified (companion DRAFT 15 item 52), or
 // 404 for an absent lifecycle target. go never ran phase 1 here before
 // DRAFT 15: a create answered 200 whatever its signatures.
+//
+// Then phases 2 and 3, as an invoked process_attestation runs them: §6 names
+// a local create among the roads process_attestation converges, and a local
+// create is its own fixed point. Until cut F go ran phase 1 alone here, so a
+// controller cert of the anchor created locally minted no cap until the next
+// configure, and a renewal locked its controller out at the first cert's
+// expiry (repair set §7.10). A revocation's effects are its caller's cascade.
+func (h *Handler) localCreateProcessed(hctx *handler.HandlerContext, att *attestation.Handler, q *quorum.Handler, path string, attHash hash.Hash, a types.AttestationData) *handler.Response {
+	if resp := localCreateVerified(hctx, att, q, path, attHash, a); resp != nil {
+		return resp
+	}
+	for _, f := range h.applyProcessAttestationSideEffects(hctx, attHash, a) {
+		_, _, _ = emitControllerEvent(hctx, f.subkind, f.handlerID, attHash, a.Kind(), f.errCode, f.errDetail)
+	}
+	return nil
+}
+
 func localCreateVerified(hctx *handler.HandlerContext, att *attestation.Handler, q *quorum.Handler, path string, h hash.Hash, a types.AttestationData) *handler.Response {
 	if err := IdentityVerifyCert(hctx.Store, hctx.LocationIndex, att.Index(), q, h, a); err != nil {
 		resp, _ := handler.NewErrorResponse(400, "attestation_not_verified", err.Error())
 		return resp
 	}
-	if r := lifecycleApplies(hctx.Store, hctx.LocationIndex, att.Index(), q, h, a); r != nil {
+	if r := lifecycleApplies(nil, hctx.Store, hctx.LocationIndex, att.Index(), q, h, a); r != nil {
 		resp, _ := handler.NewErrorResponse(r.status, r.code, r.msg)
-		return resp
-	}
-	if confinementRefuses(hctx.Store, hctx.LocationIndex, att, path, a) {
-		resp, _ := handler.NewErrorResponse(400, "attestation_not_verified",
-			"controller_confinement: an entitled signer is a controller confined to internal/ (§9.2)")
 		return resp
 	}
 	return nil

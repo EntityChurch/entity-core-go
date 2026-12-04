@@ -1,13 +1,14 @@
 package role
 
 import (
-	"context"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/attestation"
+	"go.entitychurch.org/entity-core-go/ext/identity"
+	"go.entitychurch.org/entity-core-go/ext/quorum"
 )
 
 // EXTENSION-ROLE §4.7 / RA-6 — initial-grant policy and the AUTHENTICATE-
@@ -33,10 +34,10 @@ import (
 //     core/peer/builder.go's WithGrantResolver option.
 //
 //   - RecognizeIdentityCert: the recognize-on-attestation predicate.
-//     Walks the local attestation index for a live agent-cert targeting
-//     the connecting peer's identity hash, then verifies the agent cert's
-//     attesting chain terminates at a controller cert signed by a quorum
-//     listed in `system/identity/peer-config.trusts_quorum`.
+//     Finds the agent-certs targeting the connecting peer's identity hash
+//     and asks identity whether one is recognized: identity_verify_cert,
+//     with the chain's quorum link this peer's trusts_quorum or a contacts
+//     entry's quorum (IDENTITY repair set §7.14 item 5).
 //
 // The resolver does NOT synthesize role:assign / mint role-derived caps
 // in the role-derived storage path. The connection cap returned at
@@ -98,117 +99,40 @@ func ReadRoleDefinition(cs store.ContentStore, li store.LocationIndex, context, 
 	return roleDef, h, true
 }
 
-// RecognizeIdentityCert walks the local attestation graph looking for a
-// LIVE agent-cert (function=agent, kind=identity-cert) whose `attested`
-// equals the connecting peer's identity-entity hash. If found, walks the
-// agent-cert's `attesting` chain looking for a live controller-cert
-// (function=controller) signed by a quorum listed in the local peer's
-// peer-config.trusts_quorum.
+// RecognizeIdentityCert is ROLE §4.7's recognize-on-attestation: an agent
+// cert (function=agent) whose `attested` is the connecting peer's identity
+// hash is recognized when identity recognizes it
+// (identity.IdentityRecognizesAgentCert — identity_verify_cert, and the
+// chain's quorum link is trusts_quorum or a contacts entry's quorum; IDENTITY
+// repair set §7.14 item 5). The verifier is the one procedure: it follows a
+// handoff's key, a recovery's key and a sub-controller.
 //
-// Returns (recognized=true, controllerCertHash) when the chain
-// terminates at a recognized controller. Returns (false, zero-hash)
-// otherwise.
+// Until cut H ROLE walked its own lookup: a live controller identity-cert
+// whose attested was the agent cert's signer, recursing on its attesting.
+// After a graceful roll the new key's agents were not recognized, while the
+// identity's own verifier accepted them. Before that the walk counted certs
+// it never verified, so two unsigned certs recognized any connecting peer
+// and bypassed identity_required (companion DRAFT 3 item 15, DRAFT 11 item
+// 30: presence in the index validates nothing).
 //
-// Every cert on the path counts only if it verifies as its attesting
-// party's statement (ROLE §4.7: an agent cert "signed by an identity the
-// local peer recognizes"; companion DRAFT 3 item 15): the controller cert
-// K-of-N by the trusted quorum, a sub-controller's or agent's cert by its
-// controller. This used to say the check was "the substrate's job at
-// controller-cert ingestion". Nothing validates at ingestion (companion
-// DRAFT 11 item 30: presence in the index validates nothing), so two
-// unsigned certs recognized any connecting peer and bypassed
-// identity_required.
-//
-// `asOfMillis` is the time-bound for liveness checks (typically
-// nowMillis()); attestations expired at that time don't count as live.
+// Returns (recognized=true, the chain statement that answers to the quorum)
+// or (false, zero-hash).
 func RecognizeIdentityCert(
 	cs store.ContentStore,
 	li store.LocationIndex,
 	idx *attestation.Index,
+	q *quorum.Handler,
 	connectingPeerHash hash.Hash,
-	asOfMillis uint64,
 ) (bool, hash.Hash) {
-	// Read peer-config.trusts_quorum — the recognition root. Without a
-	// configured trusts_quorum, the deployment hasn't installed identity
-	// (Stage-1); recognize-on-attestation degenerates to "no recognition
-	// possible" and the resolver falls back per policy.
-	trustedQuorum, ok := readTrustedQuorum(cs, li)
-	if !ok {
+	if idx == nil || q == nil {
 		return false, hash.Hash{}
 	}
-
-	// Step 1 — find live agent-certs targeting the connecting peer.
-	agentCerts := attestation.FindAttestationsTargeting(cs, idx, connectingPeerHash, agentCertPredicate)
-	for _, ac := range agentCerts {
-		if !verifiedAndLive(cs, li, idx, ac, asOfMillis) {
-			continue
-		}
-		// Step 2 — does this agent-cert's `attesting` resolve to a live
-		// controller-cert under our trusted quorum?
-		if recognized, ctrlHash := walkToTrustedController(cs, li, idx, ac.Data.Attesting, trustedQuorum, asOfMillis, attestation.DefaultMaxChainDepth); recognized {
-			return true, ctrlHash
+	for _, ac := range attestation.FindAttestationsTargeting(cs, idx, connectingPeerHash, agentCertPredicate) {
+		if top, ok := identity.IdentityRecognizesAgentCert(cs, li, idx, q, ac.Hash, ac.Data); ok {
+			return true, top
 		}
 	}
 	return false, hash.Hash{}
-}
-
-// walkToTrustedController takes a peer-identity hash (the `attesting`
-// from an agent-cert, which points to the controller's `system/peer`
-// entity hash, NOT a cert hash) and looks for a LIVE controller-cert
-// targeting that identity whose own `attesting` equals trustedQuorum.
-// Recurses via sub-controller chains (controller A signed by sub-quorum
-// signed by trustedQuorum).
-//
-// Returns (true, controllerCertHash) on match. Bounded by maxDepth.
-func walkToTrustedController(
-	cs store.ContentStore,
-	li store.LocationIndex,
-	idx *attestation.Index,
-	candidatePeerHash hash.Hash,
-	trustedQuorum hash.Hash,
-	asOfMillis uint64,
-	maxDepth int,
-) (bool, hash.Hash) {
-	if maxDepth <= 0 || candidatePeerHash.IsZero() {
-		return false, hash.Hash{}
-	}
-	// Find controller-certs targeting this peer.
-	controllerCerts := attestation.FindAttestationsTargeting(cs, idx, candidatePeerHash, controllerCertPredicate)
-	for _, cert := range controllerCerts {
-		if !verifiedAndLive(cs, li, idx, cert, asOfMillis) {
-			continue
-		}
-		// Direct: the controller cert is the trusted quorum's statement,
-		// verified K-of-N above; the field comparison only selects it.
-		if cert.Data.Attesting == trustedQuorum {
-			return true, cert.Hash
-		}
-		// Sub-controller: this controller-cert is signed by ANOTHER
-		// peer (a parent controller). Recurse — does the parent chain
-		// terminate at the trusted quorum?
-		if recognized, hit := walkToTrustedController(cs, li, idx, cert.Data.Attesting, trustedQuorum, asOfMillis, maxDepth-1); recognized {
-			return true, hit
-		}
-	}
-	return false, hash.Hash{}
-}
-
-// verifiedAndLive: ref is verified as its attesting party's statement (by
-// that party's kind, item 26's default) and live at asOfMillis.
-func verifiedAndLive(cs store.ContentStore, li store.LocationIndex, idx *attestation.Index, ref attestation.AttestationRef, asOfMillis uint64) bool {
-	return attestation.VerifiedAsAt(context.Background(), cs, li, idx, ref, ref.Data.Attesting, asOfMillis) &&
-		attestation.IsAttestationLive(cs, li, idx, ref.Hash, ref.Data, asOfMillis)
-}
-
-// controllerCertPredicate matches identity-cert attestations with
-// function=controller. Used as the predicate for FindAttestationsTargeting
-// when walking up from an agent-cert toward a trusted controller.
-func controllerCertPredicate(_ hash.Hash, att types.AttestationData) bool {
-	var props types.IdentityCertProperties
-	if err := types.DecodeProperties(att.Properties, &props); err != nil {
-		return false
-	}
-	return props.Kind == types.KindIdentityCert && props.Function == types.FunctionController
 }
 
 // agentCertPredicate matches identity-cert attestations with
@@ -221,28 +145,6 @@ func agentCertPredicate(_ hash.Hash, att types.AttestationData) bool {
 	return props.Kind == types.KindIdentityCert && props.Function == types.FunctionAgent
 }
 
-// readTrustedQuorum reads peer-config.trusts_quorum from the local tree.
-// Returns ok=false if peer-config isn't bound (Stage-1 / unconfigured peer).
-func readTrustedQuorum(cs store.ContentStore, li store.LocationIndex) (hash.Hash, bool) {
-	const peerConfigPath = "system/identity/peer-config"
-	h, ok := li.Get(peerConfigPath)
-	if !ok {
-		return hash.Hash{}, false
-	}
-	ent, ok := cs.Get(h)
-	if !ok {
-		return hash.Hash{}, false
-	}
-	cfg, err := types.IdentityPeerConfigDataFromEntity(ent)
-	if err != nil {
-		return hash.Hash{}, false
-	}
-	if cfg.TrustsQuorum.IsZero() {
-		return hash.Hash{}, false
-	}
-	return cfg.TrustsQuorum, true
-}
-
 // PolicyResolverDeps bundles the dependencies the AUTHENTICATE-time
 // resolver needs. Constructed at peer startup; the resolver closure
 // captures it.
@@ -250,7 +152,7 @@ type PolicyResolverDeps struct {
 	Store          store.ContentStore
 	Locations      store.LocationIndex
 	AttestationIdx *attestation.Index
-	NowMillis      func() uint64                    // injected for testability
+	Quorum         *quorum.Handler                  // identity's verifier needs it (§7.14 item 5)
 	DebugLog       func(format string, args ...any) // optional debug trace
 }
 
@@ -292,7 +194,7 @@ func (d PolicyResolverDeps) ResolveGrants(connectingPeerID crypto.PeerID, connec
 	case types.InitialGrantModeAllow:
 		return d.grantsForDefaultRole(policy)
 	case types.InitialGrantModeRecognizeOnAttest:
-		if d.AttestationIdx == nil {
+		if d.AttestationIdx == nil || d.Quorum == nil {
 			// Identity substrate not installed on this peer; recognition
 			// not possible. Fall back per identity_required.
 			if policy.IdentityRequired {
@@ -300,7 +202,7 @@ func (d PolicyResolverDeps) ResolveGrants(connectingPeerID crypto.PeerID, connec
 			}
 			return d.grantsForDefaultRole(policy)
 		}
-		recognized, ctrlHash := RecognizeIdentityCert(d.Store, d.Locations, d.AttestationIdx, connectingPeerHash, d.now())
+		recognized, ctrlHash := RecognizeIdentityCert(d.Store, d.Locations, d.AttestationIdx, d.Quorum, connectingPeerHash)
 		if d.DebugLog != nil {
 			d.DebugLog("role/policy: peer=%s recognized=%v controller=%s default_role=%q",
 				connectingPeerID, recognized, ctrlHash, policy.DefaultRole)
@@ -336,13 +238,6 @@ func (d PolicyResolverDeps) grantsForDefaultRole(policy types.RoleInitialGrantPo
 	// substitution is a refinement that lands when a role definition
 	// uses templates AND the deployment opts into recognize-on-attestation.
 	return roleDef.Grants
-}
-
-func (d PolicyResolverDeps) now() uint64 {
-	if d.NowMillis != nil {
-		return d.NowMillis()
-	}
-	return nowMillis()
 }
 
 // publicKeyFromPeerIDForLookup is a placeholder — the connect handler

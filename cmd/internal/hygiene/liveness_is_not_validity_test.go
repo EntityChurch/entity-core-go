@@ -99,9 +99,11 @@ func TestNoLivenessFilterCountsAnUnverifiedStatement(t *testing.T) {
 			t.Fatalf("walk %s: %v", top, err)
 		}
 	}
-	// Fail closed on its own inputs: 8 call sites when written.
-	if sites < 6 {
-		t.Fatalf("found only %d liveness call sites outside ext/attestation (8 when written) — the scan is not seeing the tree", sites)
+	// Fail closed on its own inputs: 8 call sites when written, 5 since cut G
+	// (2026-11-10), when identity's phase 2, its resolver and its anchor
+	// check became one walk (ext/identity/holders.go functionHolders).
+	if sites < 5 {
+		t.Fatalf("found only %d liveness call sites outside ext/attestation (5 since cut G) — the scan is not seeing the tree", sites)
 	}
 	for _, b := range bad {
 		t.Errorf("%s: keeps what is live without verifying it — liveness does not check a statement's own signature, so this counts a statement nobody signed. Verify it (attestation.VerifiedAsAt with the reader's ctx), or name where it is verified in a \"liveness-only:\" comment", b)

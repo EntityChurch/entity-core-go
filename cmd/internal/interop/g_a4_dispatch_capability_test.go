@@ -410,7 +410,8 @@ func TestGA4_RevokedDispatchCapabilityStopsDispatching(t *testing.T) {
 // installer steering this peer's authority into a path it holds none on.
 //
 // The installer below holds receive on system/inbox/mine/* only. The control
-// delivers there and lands; the arm names system/inbox/victim.
+// delivers there and lands; one arm names system/inbox/victim, another the
+// pattern system/inbox/mine/* itself.
 func TestGA5_DeliverToBeyondTheInstallerIsRefused(t *testing.T) {
 	mine := types.GrantEntry{
 		Handlers:   types.CapabilityScope{Include: []string{"system/inbox"}},
@@ -421,7 +422,13 @@ func TestGA5_DeliverToBeyondTheInstallerIsRefused(t *testing.T) {
 		name    string
 		inbox   string
 		control bool
-	}{{"control_own_inbox", "system/inbox/mine/results", true}, {"foreign_inbox", "system/inbox/victim", false}} {
+	}{
+		{"control_own_inbox", "system/inbox/mine/results", true},
+		{"foreign_inbox", "system/inbox/victim", false},
+		// §3.6a scope [MUST]: one path. A `*` inside the installer's own grant
+		// would mint a pattern-wide token (B-9, py ROUTING-2026-11-07-b §4).
+		{"patterned_inbox", "system/inbox/mine/*", false},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newGA4Env(t, true, mine)
 			local := string(e.client.RemotePeerID())

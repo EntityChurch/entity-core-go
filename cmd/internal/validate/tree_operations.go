@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"strings"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -47,6 +48,8 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("path_root_listing", "V7 §1.4")
 	r.Declare("path_peer_id_valid", "V7 §1.4")
 	r.Declare("path_put_relative", "V7 §1.4")
+	r.Declare("path_classify_by_leading_slash", "V7 §1.4 (arch ROUTING-2026-11-09-a §2.7, backlog X-13): a path is absolute iff it begins with \"/\" — a caller holding /{local}/* puts at {X}/data/…, X a peer id, and the binding lands at /{local}/{X}/data/…; /{X}/data/… stays unbound")
+	r.Declare("path_classify_by_leading_slash_denied", "V7 §1.4 (core 0.8.3.32, proposal POST-0.8.3.31-B §3, second arm; cut E E-4): the same put at {X}/data/… by a caller whose grant covers /{X}/data/* and not /{local}/* is 403 capability_denied — the grant a guessing reader would think covers it does not; neither /{local}/{X}/data/… nor /{X}/data/… is bound")
 	r.Declare("path_listing_no_leak", "V7 §1.4")
 	r.Declare("path_reject_dot_relative", "V7 §1.4 R1")
 	r.Declare("path_reject_dotdot_relative", "V7 §1.4 R1")
@@ -306,6 +309,114 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 			return FailCheck(fmt.Sprintf("peer ID %q fails path validation: %v", peerID, err))
 		}
 		return PassCheck(fmt.Sprintf("peer ID is valid Base58 (%d chars)", len(peerID)))
+	})
+
+	// Arch ROUTING-2026-11-09-a §2.7 (X-13; cut D D-5): classification is
+	// syntactic. A path without a leading "/" is qualified to /{local}/…,
+	// and nothing decodes its first segment to decide — a first segment that
+	// is a peer id included. The caller holds tree put over /{local}/* and
+	// nothing else, so a peer that checks the qualified path and stores at
+	// the guessed one (/{X}/…, the reader's view of X's namespace) shows as
+	// a binding at /{X}/data/….
+	r.Run("path_classify_by_leading_slash", func() CheckOutcome {
+		local := client.RemotePeerID().String()
+		xkp, err := crypto.Generate()
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		x := xkp.PeerID().String()
+		rel := fmt.Sprintf("%s/data/validate-path-classify/%d/a", x, rand.Int63())
+		qualified, guessed := "/"+local+"/"+rel, "/"+rel
+		testData, _ := ecf.Encode(map[string]string{"label": "path-classify"})
+		ent, _ := entity.NewEntity("system/validate/path-test", cbor.RawMessage(testData))
+		capEnt, capSig, err := client.CreateDispatchCapabilityWithGrants([]types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Operations: types.CapabilityScope{Include: []string{"put"}},
+			Resources:  types.CapabilityScope{Include: []string{"/" + local + "/*"}},
+		}})
+		if err != nil {
+			return FailCheck("mint the /{local}/* capability: " + err.Error())
+		}
+		params, resource, err := tree.CreatePutRequest(rel, &ent)
+		if err != nil {
+			return FailCheck("build the put: " + err.Error())
+		}
+		env, _, err := client.SendExecuteWithCap(ctx, fmt.Sprintf("entity://%s/system/tree", local), "put", params, resource, capEnt, capSig, nil)
+		if err != nil {
+			return FailCheck("send: " + err.Error())
+		}
+		st, code, _, _ := extractStatusAndCode(env)
+		defer func() {
+			_, _ = client.TreeRemove(ctx, qualified)
+			_, _ = client.TreeRemove(ctx, guessed)
+		}()
+		guessedAbsent, gerr := mintFrameAbsent(ctx, client, guessed)
+		if gerr != nil {
+			return FailCheck("read " + guessed + ": " + gerr.Error())
+		}
+		if !guessedAbsent {
+			return FailCheck(fmt.Sprintf("a put at %s under a capability over /%s/* bound %s — the first segment was read as a peer id; a path is absolute only if it begins with \"/\" (V7 §1.4; arch X-13)", rel, local, guessed))
+		}
+		if st != 200 {
+			return FailCheck(fmt.Sprintf("a put at %s under a capability over /%s/* answered %d %q, want 200 bound at %s", rel, local, st, code, qualified))
+		}
+		got, _, err := client.TreeGet(ctx, qualified)
+		if err != nil || got.ContentHash != ent.ContentHash {
+			return FailCheck(fmt.Sprintf("the put at %s answered 200 and %s does not bind it (%v)", rel, qualified, err))
+		}
+		return PassCheck(fmt.Sprintf("{X}/data/… under /{local}/* → 200, bound at /{local}/{X}/data/…; /{X}/data/… unbound (X = %s…)", x[:8]))
+	})
+
+	// POST-0.8.3.31-B §3's second arm, the first arm's control from the other
+	// side: the grant covers /{X}/data/* — where a reader that decodes the
+	// first segment would store the write — and not /{local}/*, where the
+	// rule puts it. The write is checked at /{local}/{X}/data/… and refused.
+	// A peer that checks at the guessed address answers 200, and binds there.
+	r.Run("path_classify_by_leading_slash_denied", func() CheckOutcome {
+		local := client.RemotePeerID().String()
+		xkp, err := crypto.Generate()
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		x := xkp.PeerID().String()
+		rel := fmt.Sprintf("%s/data/validate-path-classify-denied/%d/a", x, rand.Int63())
+		qualified, guessed := "/"+local+"/"+rel, "/"+rel
+		testData, _ := ecf.Encode(map[string]string{"label": "path-classify-denied"})
+		ent, _ := entity.NewEntity("system/validate/path-test", cbor.RawMessage(testData))
+		capEnt, capSig, err := client.CreateDispatchCapabilityWithGrants([]types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Operations: types.CapabilityScope{Include: []string{"put"}},
+			Resources:  types.CapabilityScope{Include: []string{"/" + x + "/data/*"}},
+		}})
+		if err != nil {
+			return FailCheck("mint the /{X}/data/* capability: " + err.Error())
+		}
+		params, resource, err := tree.CreatePutRequest(rel, &ent)
+		if err != nil {
+			return FailCheck("build the put: " + err.Error())
+		}
+		env, _, err := client.SendExecuteWithCap(ctx, fmt.Sprintf("entity://%s/system/tree", local), "put", params, resource, capEnt, capSig, nil)
+		if err != nil {
+			return FailCheck("send: " + err.Error())
+		}
+		st, code, _, _ := extractStatusAndCode(env)
+		defer func() {
+			_, _ = client.TreeRemove(ctx, qualified)
+			_, _ = client.TreeRemove(ctx, guessed)
+		}()
+		for _, p := range []string{qualified, guessed} {
+			absent, aerr := mintFrameAbsent(ctx, client, p)
+			if aerr != nil {
+				return FailCheck("read " + p + ": " + aerr.Error())
+			}
+			if !absent {
+				return FailCheck(fmt.Sprintf("a put at %s under a capability over /%s/data/* only bound %s (answered %d %q); the path is /%s/%s, which the grant does not cover (V7 §1.4; POST-0.8.3.31-B §3)", rel, x[:8]+"…", p, st, code, local[:8]+"…", rel))
+			}
+		}
+		if st != 403 || code != "capability_denied" {
+			return FailCheck(fmt.Sprintf("a put at %s under a capability over /{X}/data/* only answered %d %q, want 403 capability_denied (POST-0.8.3.31-B §3)", rel, st, code))
+		}
+		return PassCheck(fmt.Sprintf("{X}/data/… under /{X}/data/* only → 403 capability_denied; neither /{local}/{X}/data/… nor /{X}/data/… bound (X = %s…)", x[:8]))
 	})
 
 	r.Run("path_put_relative", func() CheckOutcome {

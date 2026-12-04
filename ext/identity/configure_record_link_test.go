@@ -257,3 +257,108 @@ func TestADeadRecordMintsNothing(t *testing.T) {
 		t.Fatal("a record the peer wrote itself minted nothing at arrival")
 	}
 }
+
+// TestRevokingTheRecordsLinkRevokesItsControllerCaps: repair set §7.6 item 4,
+// ruled 2026-11-09. A caller with no expires_at configures, so the record and
+// the controller cap minted from it carry none. Revoking the caller's token
+// then revokes that cap (a marker at its revocation path, §6.4's cascade):
+// time cannot bound it, so revocation does. Controls: a marker for some other
+// token revokes nothing; a cap the record did not mint is left alone; a
+// record the peer wrote as its own act has no link and is never cascaded.
+func TestRevokingTheRecordsLinkRevokesItsControllerCaps(t *testing.T) {
+	marker := func(f *recordFixture, token hash.Hash) {
+		path := capability.RevocationPathFor(token)
+		f.li.Set(path, token)
+		f.h.OnTreeChange(store.TreeChangeEvent{Path: "/" + string(f.kp.PeerID()) + "/" + path, Hash: token, ChangeType: store.ChangeCreated})
+	}
+	revoked := func(f *recordFixture, capHash hash.Hash) bool {
+		_, ok := f.li.Get(capability.RevocationPathFor(capHash))
+		return ok
+	}
+	capAt := func(f *recordFixture, controller hash.Hash) hash.Hash {
+		h, ok := f.li.Get(localPeerToControllerCapPath(controller))
+		if !ok {
+			t.Fatal("no controller cap is bound")
+		}
+		return h
+	}
+
+	f := newRecordFixture(t)
+	cc := f.callerCap(nil)
+	if st, code := f.configure(cc, types.IdentityConfigureRequestData{TrustsQuorum: f.qID, ControllerGrants: []types.GrantEntry{grantOn("system/type/*")}}); st != 200 {
+		t.Fatalf("configure: %d %q", st, code)
+	}
+	if pc := f.peerConfig(); pc.ExpiresAt != nil {
+		t.Fatalf("a caller with no expires_at gave peer_config one: %d", *pc.ExpiresAt)
+	}
+	ctl := f.controllerArrives(cc)
+	capHash := capAt(f, ctl)
+	if d, _ := f.controllerCap(ctl); d.ExpiresAt != nil {
+		t.Fatalf("the controller cap from a record with no expires_at carries one: %d", *d.ExpiresAt)
+	}
+	// A cap under the same prefix that this record did not mint.
+	other, _ := crypto.Generate()
+	otherID, _ := other.IdentityEntity()
+	foreign, _ := types.CapabilityTokenData{
+		Grants:  []types.GrantEntry{grantOn("system/other/*")},
+		Granter: types.SingleSigGranter(f.local.ContentHash),
+		Grantee: otherID.ContentHash,
+	}.ToEntity()
+	f.cs.Put(foreign)
+	f.li.Set(localPeerToControllerCapPath(otherID.ContentHash), foreign.ContentHash)
+
+	unrelated, _ := types.CapabilityTokenData{Grants: []types.GrantEntry{grantOn("system/x/*")}, Granter: types.SingleSigGranter(f.local.ContentHash), Grantee: f.callerID.ContentHash, CreatedAt: 7}.ToEntity()
+	marker(f, unrelated.ContentHash)
+	if revoked(f, capHash) {
+		t.Fatal("a marker for another token revoked the record's controller cap")
+	}
+	marker(f, cc.ContentHash)
+	if !revoked(f, capHash) {
+		t.Fatal("the caller's token is revoked and the controller cap minted from its record is not (repair set §7.6 item 4)")
+	}
+	if capability.CheckParentLink(capHash, f.cs, f.li) == nil {
+		t.Fatal("the cascaded controller cap still checks as a valid link")
+	}
+	if revoked(f, foreign.ContentHash) {
+		t.Fatal("the cascade revoked a cap the record did not mint")
+	}
+
+	// The peer's own act: no link, so a marker cascades nothing.
+	g := newRecordFixture(t)
+	w := &startupWriter{cs: g.cs, li: g.li}
+	if _, err := runConfigure(context.Background(), g.cs, g.li, w, g.att, g.q, g.kp, g.local,
+		types.IdentityConfigureRequestData{TrustsQuorum: g.qID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	own := capAt(g, g.controllerArrives(entity.Entity{}))
+	marker(g, g.callerCap(nil).ContentHash)
+	if revoked(g, own) {
+		t.Fatal("a record the peer wrote itself was cascaded")
+	}
+}
+
+// TestARecordBornDeadIsCapabilityExpired: repair set §7.6, ruled 2026-11-09.
+// A caller-requested configure whose record would expire on arrival answers
+// 403 capability_expired (core §6.2 rule 2) and writes nothing; a record
+// already bound is unchanged.
+func TestARecordBornDeadIsCapabilityExpired(t *testing.T) {
+	f := newRecordFixture(t)
+	past := capability.FreshnessNow() - 3_600_000
+	req := types.IdentityConfigureRequestData{TrustsQuorum: f.qID, ControllerGrants: []types.GrantEntry{grantOn("system/type/*")}}
+	if st, code := f.configure(f.callerCap(&past), req); st != 403 || code != "capability_expired" {
+		t.Fatalf("configure under an expired caller capability: %d %q, want 403 capability_expired", st, code)
+	}
+	if _, ok := f.li.Get(identityPeerConfigPath); ok {
+		t.Fatal("a configure born dead wrote peer_config")
+	}
+	if st, code := f.configure(f.callerCap(nil), req); st != 200 {
+		t.Fatalf("control: %d %q", st, code)
+	}
+	before, _ := f.li.Get(identityPeerConfigPath)
+	if st, code := f.configure(f.callerCap(&past), req); st != 403 || code != "capability_expired" {
+		t.Fatalf("born dead over a bound record: %d %q, want 403 capability_expired", st, code)
+	}
+	if now, _ := f.li.Get(identityPeerConfigPath); now != before {
+		t.Fatal("a configure born dead changed the bound peer_config")
+	}
+}

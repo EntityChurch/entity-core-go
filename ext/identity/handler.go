@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"sync"
+	"sync/atomic"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -40,6 +41,10 @@ const quorumHandlerPattern = "system/quorum"
 // and require operational authority via the local peer→controller cap.
 type Handler struct {
 	mu sync.RWMutex
+
+	// cascading and cascadeAgain serialize the §7.6 item 4 cascade
+	// (cascadePeerConfigLink): its own markers re-enter it.
+	cascading, cascadeAgain atomic.Bool
 	// arrivals holds the identity events each in-flight multi-binding
 	// write delivered, judged when that write finishes (deferArrival).
 	arrivalsMu sync.Mutex

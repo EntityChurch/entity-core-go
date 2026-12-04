@@ -51,9 +51,10 @@ func mintFrameDispatch() []types.GrantEntry {
 		{Handlers: types.CapabilityScope{Include: []string{"system/capability"}}, Resources: types.CapabilityScope{Include: []string{"/*/*"}}, Operations: types.CapabilityScope{Include: []string{"request", "configure"}}},
 		{Handlers: types.CapabilityScope{Include: []string{"system/handler"}}, Resources: types.CapabilityScope{Include: []string{"/*/*"}}, Operations: types.CapabilityScope{Include: []string{"register", "unregister"}}},
 		// The extension mints (§5's ROLE assign, IDENTITY configure and
-		// CONTINUATION install variants): dispatch authority only. None names
-		// system/tree or system/inbox, so none can cover the bound under test.
-		{Handlers: types.CapabilityScope{Include: []string{"system/role", "system/identity", "system/continuation"}}, Resources: types.CapabilityScope{Include: []string{"/*/*"}}, Operations: types.CapabilityScope{Include: []string{"assign", "configure", "install"}}},
+		// CONTINUATION install variants, and ROLE define, cut E E-3):
+		// dispatch authority only. None names system/tree or system/inbox,
+		// so none can cover the bound under test.
+		{Handlers: types.CapabilityScope{Include: []string{"system/role", "system/identity", "system/continuation"}}, Resources: types.CapabilityScope{Include: []string{"/*/*"}}, Operations: types.CapabilityScope{Include: []string{"assign", "define", "configure", "install"}}},
 	}
 }
 
@@ -419,5 +420,5 @@ func runAuthzMintFrame(ctx context.Context, admin *PeerClient, r *CheckRunner) {
 		return PassCheck("inside → 200; data/* under a foreign leaf's data/* → 403 scope_exceeds_authority, no handler and no grant written")
 	})
 
-	runAuthzMintFrameExt(ctx, func() *mintFrameRig { return rig }, r)
+	runAuthzMintFrameExt(ctx, admin, func() *mintFrameRig { return rig }, r)
 }

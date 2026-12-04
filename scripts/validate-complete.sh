@@ -838,12 +838,14 @@ if [ "$RC6" -eq 99 ]; then RC6=0; SKIP6=1; fi
 #   --http-addr on each, and     cross_peer_http_subscription (five checks
 #   -http-peers to the validator skip without it).
 # Scored in PASS 7b, not here: role_stage2_recognize_on_attest_* (three) and
-# quorum_revocation_counts_role_recognition and
-# role_recognition_counts_only_signed_certs need
+# quorum_revocation_counts_role_recognition, and the three
+# role_recognition_* rows (counts_only_signed_certs, and cut H's
+# follows_a_handoff_through_the_verifier and
+# refuses_a_chain_ending_at_an_untrusted_quorum) need
 # a peer that does not grant unknown peers open access, and every other
 # multi-peer category relies on that grant. Here they could only skip, so
 # pass 7 could exit 0 for no target (py P-19-J); 7b arms their posture.
-ROLE_GATED="convergence.role_stage2_recognize_on_attest_positive,convergence.role_stage2_recognize_on_attest_bare_keypair,convergence.role_stage2_recognize_on_attest_unrelated_controller,convergence.quorum_revocation_counts_role_recognition,convergence.role_recognition_counts_only_signed_certs"
+ROLE_GATED="convergence.role_stage2_recognize_on_attest_positive,convergence.role_stage2_recognize_on_attest_bare_keypair,convergence.role_stage2_recognize_on_attest_unrelated_controller,convergence.quorum_revocation_counts_role_recognition,convergence.role_recognition_counts_only_signed_certs,convergence.role_recognition_follows_a_handoff_through_the_verifier,convergence.role_recognition_refuses_a_chain_ending_at_an_untrusted_quorum"
 MP_HA=$((POLL_PORT + 4)); MP_HB=$((POLL_PORT + 5)); MP_HC=$((POLL_PORT + 6))
 echo
 echo "==> PASS 7/7 — multi-peer: $TYPE as A, go as B and C"
@@ -879,11 +881,11 @@ if [ "${KEEP:-0}" != "1" ]; then
     for m in a b c; do go run ./cmd/peer-manager stop "vcmp${m}-${STAMP}" >/dev/null 2>&1 || true; done
 fi
 
-# PASS 7b — the five role rows pass 7 excludes, under the posture that can
+# PASS 7b — the seven role rows pass 7 excludes, under the posture that can
 # observe them: --admin-identity seeds a grant for that one identity only and
 # turns open access off, so the validator (run as the same identity) stages
 # its setup while K, M and N connect as strangers and are gated (handoff
-# 2026-08-14-d §2). -only scores exactly those five; a selector that matches
+# 2026-08-14-d §2). -only scores exactly those seven; a selector that matches
 # no check is an error. A missing admin identity fails the pass, never skips it.
 ADMIN_ID=framework-admin
 RC7B=0

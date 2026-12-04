@@ -87,8 +87,8 @@ func TestSEC1_AssignRL2_MultiGrantPartialCoverage(t *testing.T) {
 	if resp.Status != 403 {
 		t.Fatalf("status = %d, want 403 — RL2 must reject when ANY grant entry exceeds caller's authority. Multi-grant partial coverage is a privilege-escalation path; chain validation can't catch this later because the issued cap chains through the handler grant, not the caller.", resp.Status)
 	}
-	if !errResultHasCode(t, resp, "assigner_authority_insufficient") {
-		t.Fatalf("error code = %s; want assigner_authority_insufficient", dumpResult(t, resp))
+	if !errResultHasCode(t, resp, "scope_exceeds_authority") {
+		t.Fatalf("error code = %s; want scope_exceeds_authority", dumpResult(t, resp))
 	}
 
 	// Post-state must be clean: no assignment entity bound, no cap minted.

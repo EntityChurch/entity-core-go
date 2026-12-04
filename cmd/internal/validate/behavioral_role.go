@@ -884,7 +884,7 @@ func runBehavioralRole(ctx context.Context, client *PeerClient) []CheckResult {
 	// --- TV-RD-15 --------------------------------------------------------
 	// RL2 enforcement (security-critical, GUIDE §8 + §13.5): a caller
 	// with a NARROWER cap cannot define a role whose grants exceed the
-	// cap's authority. The handler returns 403 assigner_authority_insufficient
+	// cap's authority. The handler returns 403 (the code is not asked here)
 	// and the role definition is NOT persisted.
 	//
 	// Setup:
@@ -894,7 +894,7 @@ func runBehavioralRole(ctx context.Context, client *PeerClient) []CheckResult {
 	//      :define on ONE specific path.)
 	//   2. Try to define a role with grants that exceed the narrow cap
 	//      (e.g., grants targeting system/tree:put on shared/{ctx}/*).
-	//   3. Expect 403 assigner_authority_insufficient.
+	//   3. Expect 403.
 	//
 	// This is the load-bearing security invariant: without RL2, anyone
 	// who can call :define could mint role-derived caps with arbitrary
@@ -940,7 +940,7 @@ func runBehavioralRole(ctx context.Context, client *PeerClient) []CheckResult {
 			return FailCheck("RL2 BYPASSED — narrow cap was allowed to mint a broader role definition. SECURITY REGRESSION: §8 IA10 fail-closed not enforced over the wire.")
 		}
 		if status != 403 {
-			return FailCheck(fmt.Sprintf("expected 403 assigner_authority_insufficient (RL2 fail-closed); got %d", status))
+			return FailCheck(fmt.Sprintf("expected 403 (RL2 fail-closed); got %d", status))
 		}
 
 		// Verify the role definition was NOT persisted.

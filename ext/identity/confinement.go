@@ -1,7 +1,7 @@
 package identity
 
 import (
-	"strings"
+	"context"
 
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -24,6 +24,12 @@ import (
 // and is never in it. A reader holding no internal cert — a contact — has an
 // empty set: §9.2 acts where the cert is held.
 func confinedKeys(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index) map[hash.Hash]bool {
+	return confinedKeysCtx(context.Background(), cs, li, ix)
+}
+
+// confinedKeysCtx is confinedKeys with the anchor's K-of-N under ctx, for the
+// resolver's read (DRAFT 11 item 29).
+func confinedKeysCtx(ctx context.Context, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index) map[hash.Hash]bool {
 	anchor, ok := agentAnchor(cs, li)
 	if !ok || ix == nil {
 		return nil
@@ -50,7 +56,7 @@ func confinedKeys(cs store.ContentStore, li store.LocationIndex, ix *attestation
 			if set[c.Data.Attested] {
 				continue
 			}
-			top := c.Data.Attesting == anchor && attestation.VerifiedAs(cs, li, ix, c, anchor)
+			top := c.Data.Attesting == anchor && attestation.VerifiedAsAt(ctx, cs, li, ix, c, anchor, 0)
 			sub := set[c.Data.Attesting] && attestation.VerifySpecificSigner(cs, li, c.Hash, c.Data.Attesting)
 			if top || sub {
 				set[c.Data.Attested] = true
@@ -61,25 +67,70 @@ func confinedKeys(cs store.ContentStore, li store.LocationIndex, ix *attestation
 	return set
 }
 
-// confinementRefuses is §9.2's MUST (repair set §7.1): an attestation under
-// system/identity/public/ whose entitled signers include a confined key is
-// refused. The entitled signers are the counted ones, never every signature
-// that sits beside it. A revocation is exempt here: it is never refused on
-// arrival (§7.4) and counts only when it verifies.
-func confinementRefuses(cs store.ContentStore, li store.LocationIndex, att *attestation.Handler, path string, a types.AttestationData) bool {
-	_, bare := store.SplitNamespace(path)
-	bare = strings.TrimPrefix(bare, "/")
-	if !strings.HasPrefix(bare, "system/identity/public/") || a.Kind() == types.KindRevocation || att == nil {
+// confinementRefuses is §3.6 step 4a, §9.2's MUST as part of the verdict
+// (repair set §7.7, ruled after cut D on py A-PY-09a-2): a statement under
+// system/identity/public/ whose entitled signers include a confined key does
+// not verify. The entitled signers are the counted ones, never every
+// signature that sits beside it. A revocation is exempt: it is never refused
+// on arrival (§7.4) and counts only when it verifies.
+//
+// It is a step of identityVerifyLink, so every link of a walked chain is
+// asked it: a refused statement that still authorized the cert below it
+// would carry a confined key's authority onto public/ one hop removed. Until
+// cut E go asked it of the top-level statement only, beside the verifier at
+// each operation and at arrival.
+func confinementRefuses(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, attHash hash.Hash, a types.AttestationData) bool {
+	return confinementRefusesRead(nowRead(), cs, li, ix, attHash, a)
+}
+
+// confinementRefusesRead is step 4a for reader rd, its K-of-N under rd.ctx.
+func confinementRefusesRead(rd holderRead, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, attHash hash.Hash, a types.AttestationData) bool {
+	if a.Kind() == types.KindRevocation || ix == nil || !underPublic(cs, li, attHash, a) {
 		return false
 	}
-	set := confinedKeys(cs, li, att.Index())
+	set := confinedKeysCtx(rd.ctx, cs, li, ix)
 	if len(set) == 0 {
 		return false
 	}
-	for _, s := range att.EntitledSigners(a, nil) {
+	for _, s := range ix.EntitledSigners(a, nil) {
 		if set[s] {
 			return true
 		}
 	}
 	return false
+}
+
+// underPublic is whether a statement's tier is system/identity/public/: the
+// tree first, where the statement itself is bound, then its tier's cert —
+// a lifecycle event's tier is its target's (§5.3 same_tier_path), and a cert
+// bound nowhere is placed by its mode (boundPublic).
+func underPublic(cs store.ContentStore, li store.LocationIndex, attHash hash.Hash, a types.AttestationData) bool {
+	if at, ok := li.Get(publicCertPath(attHash)); ok && at == attHash {
+		return true
+	}
+	if at, ok := li.Get(internalCertPath(attHash)); ok && at == attHash {
+		return false
+	}
+	tierHash := attHash
+	if a.Kind() != types.KindIdentityCert {
+		var common struct {
+			TargetCert hash.Hash `cbor:"target_cert"`
+		}
+		if types.DecodeProperties(a.Properties, &common) != nil || common.TargetCert.IsZero() {
+			return false
+		}
+		ref, err := loadAttestationRef(cs, common.TargetCert)
+		if err != nil {
+			return false
+		}
+		tierHash, a = ref.Hash, ref.Data
+		if a.Kind() != types.KindIdentityCert {
+			return false
+		}
+	}
+	var props types.IdentityCertProperties
+	if types.DecodeProperties(a.Properties, &props) != nil {
+		return false
+	}
+	return boundPublic(li, tierHash, props.Mode)
 }
