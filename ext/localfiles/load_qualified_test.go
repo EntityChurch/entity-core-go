@@ -43,7 +43,7 @@ func TestLoadRehydratesFromPeerQualifiedPath(t *testing.T) {
 	}
 
 	h2.mu.Lock()
-	root := h2.findRootMapping("local/files/downloads/probe.txt")
+	root := h2.findRootMapping("local/files/downloads/probe.txt", "")
 	h2.mu.Unlock()
 	if root == nil {
 		t.Fatal("Load did not restore the root from a peer-qualified config path (row 10 — every mount dies after restart)")

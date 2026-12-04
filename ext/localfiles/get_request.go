@@ -47,12 +47,12 @@ func (h *Handler) handleGetRequest(_ context.Context, req *handler.Request) (*ha
 	}
 
 	h.mu.Lock()
-	root := h.findRootMapping(treePath)
+	root := h.findRootMapping(treePath, string(hctx.LocalPeerID))
 	h.mu.Unlock()
 	if root == nil {
 		return handler.NewErrorResponse(404, "no_root_mapping", "no root mapping for path: "+treePath)
 	}
-	fsPath, relativePath, err := resolveFSPath(root, treePath)
+	fsPath, relativePath, err := resolveFSPath(root, string(hctx.LocalPeerID), treePath)
 	if err != nil {
 		return handler.NewErrorResponse(403, "path_traversal_rejected", err.Error())
 	}

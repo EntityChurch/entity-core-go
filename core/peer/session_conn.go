@@ -338,8 +338,7 @@ const drainDeadline = 30 * time.Second
 
 // ErrNotAdmitted is the outcome of a request outstanding when the other end's
 // CLOSE arrived (§4.0 Close step 3): it was not admitted, and may be resent on
-// another session — as a new request under a new request_id, unless it
-// carries once (carried-request DRAFT 3 §4.2a, F108).
+// another session — as a new request under a new request_id (§4.2a, F108).
 var ErrNotAdmitted = errors.New("session closed by the other end: the request was not admitted and may be resent as a new request")
 
 // BeginDrain starts §4.0's two-phase close on a session connection: it stops
@@ -410,14 +409,12 @@ func (c *Connection) scheduleReplacement() {
 // buildSessionClosingResponse is the 503 session_closing a draining peer
 // answers a new EXECUTE with, before it is signed (sessionClosing).
 //
-// The text is carried-request DRAFT 3 §4.2a (F108): a resend is a new request
-// under a new request_id, unless it carries once. A response names the bytes
-// it answers, not which arrival of them, so a kept copy of this 503 written
-// onto a resend of the same bytes would verify; a new request_id gives the
-// resend a hash no kept answer names. A once resend keeps its request_id and
-// expires_at, and the record answers 409 if the first was admitted.
+// The text is §4.2a (F108): a resend is a new request under a new
+// request_id. A response names the bytes it answers, not which arrival of
+// them, so a kept copy of this 503 written onto a resend of the same bytes
+// would verify; a new request_id gives the resend a hash no kept answer names.
 func buildSessionClosingResponse(requestID string) (entity.Envelope, error) {
-	errEnt, err := types.ErrorData{Code: "session_closing", Message: "this session is closing; the request was not admitted — resend it as a new request, under a new request_id, or unchanged if it carries once (§4.0; carried-request §4.2a)"}.ToEntity()
+	errEnt, err := types.ErrorData{Code: "session_closing", Message: "this session is closing; the request was not admitted — resend it as a new request, under a new request_id (§4.0, §4.2a)"}.ToEntity()
 	if err != nil {
 		return entity.Envelope{}, err
 	}

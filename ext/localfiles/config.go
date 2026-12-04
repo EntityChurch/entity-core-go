@@ -36,11 +36,8 @@ func (h *Handler) AddRoot(name string, cfg RootConfigData, cs store.ContentStore
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	// Check for overlapping prefixes.
-	for _, existing := range h.roots {
-		if strings.HasPrefix(prefix, existing.Prefix) || strings.HasPrefix(existing.Prefix, prefix) {
-			return fmt.Errorf("prefix %q overlaps with existing root %q (prefix %q)", prefix, existing.Name, existing.Prefix)
-		}
+	if err := h.checkOverlapLocked(prefix); err != nil {
+		return err
 	}
 
 	h.roots[name] = &RootMapping{
@@ -69,23 +66,89 @@ func (h *Handler) AddRoot(name string, cfg RootConfigData, cs store.ContentStore
 	return nil
 }
 
-// findRootMapping returns the root mapping with the longest matching prefix.
-func (h *Handler) findRootMapping(treePath string) *RootMapping {
+// checkOverlapLocked refuses prefix when it overlaps a registered root's,
+// both read in one form (overlapForm), so an overlap cannot hide behind one
+// prefix registered relative and the other absolute (G-28h-1, the class of
+// arch A-28i-3). The caller holds h.mu.
+func (h *Handler) checkOverlapLocked(prefix string) error {
+	p := overlapForm(h.localNS, prefix)
+	for _, existing := range h.roots {
+		e := overlapForm(h.localNS, existing.Prefix)
+		if strings.HasPrefix(p, e) || strings.HasPrefix(e, p) {
+			return fmt.Errorf("prefix %q overlaps with existing root %q (prefix %q)", prefix, existing.Name, existing.Prefix)
+		}
+	}
+	return nil
+}
+
+// overlapForm is the form two prefixes are compared in for overlap. With the
+// local peer known it is the canonical absolute form findRootMapping matches
+// in. A root can be registered before the peer is known (main registers after
+// StartReverseWrite, Load may run before it), and then the form is
+// peer-relative: a leading "/{peer}/" is dropped. Two absolute prefixes naming
+// different peers then compare as overlapping and are refused, which fails
+// closed on a mount no local peer serves.
+func overlapForm(local, prefix string) string {
+	if local != "" {
+		return absoluteUnder(local, prefix)
+	}
+	if rest, ok := strings.CutPrefix(prefix, "/"); ok {
+		if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+			return rest[slash+1:]
+		}
+	}
+	return prefix
+}
+
+// absoluteUnder is p in canonical absolute form, /{local}/rest (invariant 4):
+// a relative path names the local peer's tree. It qualifies and nothing more;
+// with no local peer known it returns p unchanged.
+func absoluteUnder(local, p string) string {
+	if local == "" || strings.HasPrefix(p, "/") {
+		return p
+	}
+	return store.QualifyPath(local, p)
+}
+
+// below is treePath's path under root's prefix, both sides read in canonical
+// absolute form under local, and whether it is under it at all. The prefix
+// ends in "/", so the match is on components (LOCAL-FILES §8.1). A prefix is
+// stored as it was registered, relative or absolute, and a handler
+// sub-dispatch passes a relative target while a top-level dispatch passes an
+// absolute one: compared verbatim, a mount was reachable from one road and
+// 404 no_root_mapping from the other (workbench §2.2, arch A-28i-3).
+func (root *RootMapping) below(local, treePath string) (string, bool) {
+	prefix := absoluteUnder(local, root.Prefix)
+	p := absoluteUnder(local, treePath)
+	if !strings.HasPrefix(p, prefix) {
+		return "", false
+	}
+	return p[len(prefix):], true
+}
+
+// findRootMapping returns the root mapping with the longest matching prefix,
+// matched in canonical absolute form under local (below).
+func (h *Handler) findRootMapping(treePath, local string) *RootMapping {
 	var best *RootMapping
+	bestLen := -1
 	for _, root := range h.roots {
-		if strings.HasPrefix(treePath, root.Prefix) {
-			if best == nil || len(root.Prefix) > len(best.Prefix) {
-				best = root
+		if _, ok := root.below(local, treePath); ok {
+			if n := len(absoluteUnder(local, root.Prefix)); n > bestLen {
+				best, bestLen = root, n
 			}
 		}
 	}
 	return best
 }
 
-// resolveFSPath resolves a tree path to a filesystem path within the given root.
+// resolveFSPath resolves a tree path to a filesystem path within the given
+// root, reading both in canonical absolute form under local (below).
 // Returns (fsPath, relativePath, error). Returns error on path traversal.
-func resolveFSPath(root *RootMapping, treePath string) (string, string, error) {
-	relativePath := strings.TrimPrefix(treePath, root.Prefix)
+func resolveFSPath(root *RootMapping, local, treePath string) (string, string, error) {
+	relativePath, ok := root.below(local, treePath)
+	if !ok {
+		return "", "", fmt.Errorf("path %q is not under root %q (prefix %q)", treePath, root.Name, root.Prefix)
+	}
 	fsPath := filepath.Join(root.FSRoot, relativePath)
 	if err := enforceContainment(root, fsPath, treePath); err != nil {
 		return "", "", err

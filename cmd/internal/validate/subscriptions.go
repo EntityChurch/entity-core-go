@@ -129,6 +129,7 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare(rowDT2SubscriberOwn, "EXTENSION-SUBSCRIPTION §1.2 + §4.7, ENTITY-CORE-PROTOCOL §5.5a — deliver-token DRAFT 2, the first amendment, row 1: the subscriber's own leaf names the inbox peer-relative, which in its granter's frame is the subscriber's inbox: accepted at subscribe, refused on arrival at the target's same-named inbox, a lost marker bound")
 	r.Declare(rowDT2LeafFrame, "EXTENSION-SUBSCRIPTION §1.2 + §4.7, ENTITY-CORE-PROTOCOL §5.5a — deliver-token DRAFT 2, the first amendment, row 3: a root the target grants over /{subscriber}/system/inbox/*, a leaf naming bare system/inbox/* (the same set in the subscriber's frame), deliver_to the target's own inbox: accepted at subscribe, refused on arrival, a lost marker bound")
 	r.Declare(rowDT2SB1Reached, "EXTENSION-SUBSCRIPTION §3.1 step 2a + §1.1 — SB1 past provenance: a deliver_token the target minted for another principal (a leaf of its root to X, granted to the target) is refused when the validator, a granter nowhere in its chain, presents it: 403 embedded_cap_unauthorized. The control, X presenting the same token, is accepted; if it is not the row SKIPs")
+	r.Declare(rowSubDeliveryLiveness, "EXTENSION-SUBSCRIPTION §4.7, §5.4 with PROPOSAL-A-BINDING-ADMITS-ONLY-WHAT-ITS-CALLER-SUPPLIED-OR-COULD-ALREADY-READ DRAFT 3 Amendment 1 §13.1, Amendment 2 §14.1 — the stored subscriber capability is checked live at each delivery: a subscription under C1 (delegated by the validator to itself) with a deliver token from C1's parent is delivered one edit (control), then C1 is revoked at the target, and the next edit is not delivered and the lost marker naming the subscription carries capability_revoked")
 
 	// EXTENSION-SUBSCRIPTION v3.14 include_payload diagnostic checks.
 	// These pinpoint feature presence/absence as Rust + Python land
@@ -1258,6 +1259,7 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 	})
 
 	runDT2Arrival(ctx, client, r)
+	runSubDeliveryLiveness(ctx, client, r)
 
 	return r.Results()
 }

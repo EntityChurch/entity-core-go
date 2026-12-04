@@ -114,10 +114,13 @@ STAMP="c$$"
 # The tree this run measures. peer-manager builds entity-peer from the working
 # tree at every start, so a Go file changed mid-run — an edit, a stash, a
 # checkout — puts a different binary under a later pass. The run then measured
-# more than one tree, and its exit 0 would claim one. Docs may change freely.
+# more than one tree, and its exit 0 would claim one. Docs may change freely,
+# committed or not: the signature is HEAD's Go blobs, never the commit id, so a
+# docs-only commit no longer refuses a run (it did until 2026-11-28, and the
+# sentence above said otherwise).
 tree_sig() {
     {
-        git rev-parse HEAD
+        git ls-tree -r HEAD | grep -E $'\t(.*\\.(go|mod|sum)|go\\.work)$'
         git diff HEAD --binary -- '*.go' '*.mod' '*.sum' go.work
         git ls-files -o --exclude-standard -- '*.go' | LC_ALL=C sort | xargs -r sha256sum
     } 2>&1 | sha256sum | cut -c1-16
@@ -127,6 +130,14 @@ tree_sig() {
 if ! git rev-parse --verify -q HEAD >/dev/null; then
     echo "validate-complete: cannot read the git tree here, so it cannot tell whether the tree" >&2
     echo "  changed under the run; refusing to measure. Run it from the entity-core-go checkout." >&2
+    exit 2
+fi
+# Count, never grep -q: under pipefail an early-exiting grep SIGPIPEs ls-tree
+# and the pipeline reads as no match (it refused every run that way once).
+GO_BLOBS="$(git ls-tree -r HEAD | grep -cE $'\t(.*\\.(go|mod|sum)|go\\.work)$' || true)"
+if [ "${GO_BLOBS:-0}" -eq 0 ]; then
+    echo "validate-complete: HEAD lists no Go source, so the tree signature would hash nothing" >&2
+    echo "  and agree with itself; refusing to measure." >&2
     exit 2
 fi
 TREE_AT_START="$(tree_sig)"
@@ -234,10 +245,6 @@ printf 'entity-core-go validate-complete fixture\n' > "$FILES_DIR/docs/fixture.t
 # exactly the kind this repo has withdrawn before. The gate closed on UNBUILT,
 # not on impl identity, so building the surface is what opens it.
 PI_ARGS_PEER=()
-# Carried-request DRAFT 2 §6: the target offers once, with a short longest
-# lifetime so its restart quiet period (that lifetime + 3S, core -39-B B2) ends early in PASS
-# 1. go only; peer-manager does not forward it to rust or python.
-ONCE_ARGS_PEER=(--once-max-ms 5000)
 # EXTENSION-INBOX §3.2a: go builds carried admission, so its inbox_carried_admission
 # control must execute there. NOT APPLICABLE is a FAIL for go, and a harness
 # that breaks the control cannot report a clean go run. rust and python
@@ -492,7 +499,6 @@ TARGET_ADDR=$(go run ./cmd/peer-manager start --name "$TARGET" --type "$TYPE" --
     "${PI_ARGS_PEER[@]}" \
     "${TARGET_HASH_ARGS[@]}" \
     "${CH_PEER[@]}" \
-    "${ONCE_ARGS_PEER[@]}" \
     $(ws_peer_args "$POLL_PORT") \
     --keepalive 2000,1000,2 \
     | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
@@ -840,8 +846,7 @@ binding_pass() {
         --publish-descriptors \
         "${PI_ARGS_PEER[@]}" \
         "${HASH_ARGS_PEER[@]}" \
-        "${ONCE_ARGS_PEER[@]}" \
-        $(ws_peer_args "$port") \
+            $(ws_peer_args "$port") \
         --keepalive 2000,1000,2 \
         | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
     echo "    $addr (reference $ref)"

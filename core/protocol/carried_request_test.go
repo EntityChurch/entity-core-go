@@ -108,19 +108,17 @@ func TestRequestExpiryBoundary(t *testing.T) {
 
 // TestRefusalOrderF110 drives carried-request DRAFT 3 §9's three order rows
 // at the dispatcher (§3's order, F110): the deadline after the signature and
-// before the chain; once_unsupported in the once step, after check_permission.
+// before the chain.
 // The fixture's capability is not one, so a request that reaches the chain is
 // refused 403 there.
 //
 // Mutations (both run by hand 2026-10-15): judge the deadline after the chain
-// → the broken-chain expired row reads 403 capability_denied; put 501
-// once_unsupported back with the structural refusals → the once row reads
-// 501. Judging it before the signature makes the forged row read 403.
+// → the broken-chain expired row reads 403 capability_denied. Judging it
+// before the signature makes the forged row read 403.
 func TestRefusalOrderF110(t *testing.T) {
 	localKP, _ := crypto.Generate()
 	callerKP, _ := crypto.Generate()
 	forgerKP, _ := crypto.Generate()
-	// d.Once is nil: this peer does not offer once.
 	h := &grant813OKHandler{}
 	d := newF12Dispatcher(t, localKP)
 	d.Registry.Register("app/ord", h)
@@ -132,29 +130,26 @@ func TestRefusalOrderF110(t *testing.T) {
 	now := capability.FreshnessNow()
 	ahead := now + 5_000
 	past := now - 2*capability.MaxSkewMs
-	yes := true
 	capEnts := narrowCapFromLocal(t, localKP, callerID)
 
 	for _, r := range []struct {
 		name     string
 		signer   crypto.Keypair
 		exp      *uint64
-		once     *bool
 		noCapSig bool // the cap's signature withheld: the chain step refuses it
 		wantSt   uint
 		wantCode string
 	}{
-		{"expired, bad signature → 401", forgerKP, &past, nil, false, 401, "authentication_failed"},
-		{"expired, signed, outside its capability's scope → 403 request_expired", callerKP, &past, nil, false, 403, "request_expired"},
-		{"expired, signed, its chain broken → 403 request_expired (the deadline precedes the chain)", callerKP, &past, nil, true, 403, "request_expired"},
-		{"not expired, signed, its chain broken → 403 capability_denied (the fixture's chain does fail)", callerKP, &ahead, nil, true, 403, "capability_denied"},
-		{"once, outside its capability, at a peer without once → 403, never 501", callerKP, &ahead, &yes, false, 403, ""},
+		{"expired, bad signature → 401", forgerKP, &past, false, 401, "authentication_failed"},
+		{"expired, signed, outside its capability's scope → 403 request_expired", callerKP, &past, false, 403, "request_expired"},
+		{"expired, signed, its chain broken → 403 request_expired (the deadline precedes the chain)", callerKP, &past, true, 403, "request_expired"},
+		{"not expired, signed, its chain broken → 403 capability_denied (the fixture's chain does fail)", callerKP, &ahead, true, 403, "capability_denied"},
 	} {
 		t.Run(r.name, func(t *testing.T) {
 			ed := types.ExecuteData{
 				RequestID: "ord-1", URI: uri, Operation: "get",
 				Author: callerID.ContentHash, Capability: capEnts[0].ContentHash,
-				Audience: string(localKP.PeerID()), ExpiresAt: r.exp, Once: r.once,
+				Audience: string(localKP.PeerID()), ExpiresAt: r.exp,
 			}
 			env := signExecuteAs(t, r.signer, callerID, ed)
 			for i, e := range capEnts {
@@ -171,7 +166,7 @@ func TestRefusalOrderF110(t *testing.T) {
 			cs.RemoteIdentityHash = callerID.ContentHash
 			cs.RemotePeerID = callerKP.PeerID()
 			st, code := dispatchStatusCode(t, d, env, cs)
-			if st != r.wantSt || (r.wantCode != "" && code != r.wantCode) || code == "once_unsupported" || (r.wantCode == "" && code == "request_expired") {
+			if st != r.wantSt || (r.wantCode != "" && code != r.wantCode) || (r.wantCode == "" && code == "request_expired") {
 				t.Fatalf("got (%d, %q), want (%d, %q)", st, code, r.wantSt, r.wantCode)
 			}
 			if h.ran {

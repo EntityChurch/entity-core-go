@@ -47,23 +47,19 @@ func carriedStatusCode(t *testing.T, d *Dispatcher, env entity.Envelope) (uint, 
 	return rd.Status, errData.Code
 }
 
-// TestUnprotectedRoadsJudgeTheRequestsOwnDeadlineAndOnce drives the two roads
-// a request reaches its audience on without its author's own secure session —
+// TestUnprotectedRoadsJudgeTheRequestsOwnDeadline drives the two roads a
+// request reaches its audience on without its author's own secure session —
 // a POST, which is on no session, and carried admission from an inbox — and
-// the three steps core §4.2a and §4.2b owe every unprotected request: a
-// deadline is required (400 invalid_request), judged (403 request_expired),
-// and a once request is recorded across roads (409 duplicate_request_id).
-// Until 2026-11-16 a connection with no session binding skipped the first
-// (G-16b-1), and carried admission's nil connState skipped all three
-// (G-16b-2), so a once request delivered directly and then deposited ran
-// twice.
+// the two steps core §4.2a owes every unprotected request: a deadline is
+// required (400 invalid_request) and judged (403 request_expired). Until
+// 2026-11-16 a connection with no session binding skipped the first
+// (G-16b-1), and carried admission's nil connState skipped both (G-16b-2).
 //
 // Mutations: restore RequestStructureRefusal's SessionBinding == nil
-// exemption → the POST row is served 200; drop `|| carried` from any one of
-// the structure, deadline and once gates in handleExecute → its carried row
-// fails (no deadline served, expired served, a once lifetime past
-// once_max_ms served, the deposit runs a second time).
-func TestUnprotectedRoadsJudgeTheRequestsOwnDeadlineAndOnce(t *testing.T) {
+// exemption → the POST row is served 200; drop `|| carried` from either the
+// structure or the deadline gate in handleExecute → its carried row fails
+// (no deadline served, expired served).
+func TestUnprotectedRoadsJudgeTheRequestsOwnDeadline(t *testing.T) {
 	localKP, _ := crypto.Generate()
 	callerKP, _ := crypto.Generate()
 	h := &countingHandler{}
@@ -72,20 +68,18 @@ func TestUnprotectedRoadsJudgeTheRequestsOwnDeadlineAndOnce(t *testing.T) {
 	if err := SeedHandlersFromRegistry(d.Store, d.LocationIndex, d.Registry); err != nil {
 		t.Fatal(err)
 	}
-	d.Once = onceOver(NewOnceRecord(60_000, DefaultOncePerAuthor, DefaultOnceTotal, 0))
 	callerID, _ := callerKP.IdentityEntity()
 	local := string(localKP.PeerID())
 	caps := capFromLocal(t, localKP, callerID, "app/ord")
 	now := capability.FreshnessNow()
 	ahead := now + 5_000
 	past := now - 2*capability.MaxSkewMs
-	yes := true
 
-	build := func(rid string, exp *uint64, once *bool) entity.Envelope {
+	build := func(rid string, exp *uint64) entity.Envelope {
 		ed := types.ExecuteData{
 			RequestID: rid, URI: entity.PathToURI("/" + local + "/app/ord"), Operation: "get",
 			Author: callerID.ContentHash, Capability: caps[0].ContentHash,
-			Audience: local, ExpiresAt: exp, Once: once,
+			Audience: local, ExpiresAt: exp,
 		}
 		env := signExecuteAs(t, callerKP, callerID, ed)
 		for _, e := range caps {
@@ -111,7 +105,7 @@ func TestUnprotectedRoadsJudgeTheRequestsOwnDeadlineAndOnce(t *testing.T) {
 
 	t.Run("POST, no expires_at", func(t *testing.T) {
 		before := h.runs
-		if st, code := dispatchStatusCode(t, d, build("post-1", nil, nil), post()); st != 400 || code != "invalid_request" {
+		if st, code := dispatchStatusCode(t, d, build("post-1", nil), post()); st != 400 || code != "invalid_request" {
 			t.Fatalf("got (%d, %q), want 400 invalid_request: a POST is on no session (core §4.2a)", st, code)
 		}
 		if h.runs != before {
@@ -119,7 +113,7 @@ func TestUnprotectedRoadsJudgeTheRequestsOwnDeadlineAndOnce(t *testing.T) {
 		}
 	})
 	t.Run("POST, expires_at ahead", func(t *testing.T) {
-		if st, code := dispatchStatusCode(t, d, build("post-2", &ahead, nil), post()); st != 200 {
+		if st, code := dispatchStatusCode(t, d, build("post-2", &ahead), post()); st != 200 {
 			t.Fatalf("got (%d, %q), want 200", st, code)
 		}
 	})
@@ -128,18 +122,18 @@ func TestUnprotectedRoadsJudgeTheRequestsOwnDeadlineAndOnce(t *testing.T) {
 	t.Run("library pre-session, no expires_at", func(t *testing.T) {
 		cs := post()
 		cs.PreSession = true
-		if st, code := dispatchStatusCode(t, d, build("pre-1", nil, nil), cs); st != 200 {
+		if st, code := dispatchStatusCode(t, d, build("pre-1", nil), cs); st != 200 {
 			t.Fatalf("got (%d, %q), want 200", st, code)
 		}
 	})
 	t.Run("own secure session, no expires_at", func(t *testing.T) {
-		if st, code := dispatchStatusCode(t, d, build("sess-1", nil, nil), session()); st != 200 {
+		if st, code := dispatchStatusCode(t, d, build("sess-1", nil), session()); st != 200 {
 			t.Fatalf("got (%d, %q), want 200: the channel protects it", st, code)
 		}
 	})
 	t.Run("carried, no expires_at", func(t *testing.T) {
 		before := h.runs
-		if st, code := carriedStatusCode(t, d, build("car-1", nil, nil)); st != 400 || code != "invalid_request" {
+		if st, code := carriedStatusCode(t, d, build("car-1", nil)); st != 400 || code != "invalid_request" {
 			t.Fatalf("got (%d, %q), want 400 invalid_request", st, code)
 		}
 		if h.runs != before {
@@ -148,7 +142,7 @@ func TestUnprotectedRoadsJudgeTheRequestsOwnDeadlineAndOnce(t *testing.T) {
 	})
 	t.Run("carried, its own expires_at passed", func(t *testing.T) {
 		before := h.runs
-		env := build("car-2", &past, nil)
+		env := build("car-2", &past)
 		if st, code := carriedStatusCode(t, d, env); st != 403 || code != "request_expired" {
 			t.Fatalf("got (%d, %q), want 403 request_expired", st, code)
 		}
@@ -157,41 +151,6 @@ func TestUnprotectedRoadsJudgeTheRequestsOwnDeadlineAndOnce(t *testing.T) {
 		}
 		if h.runs != before {
 			t.Fatal("the handler ran for an expired carried request")
-		}
-	})
-	// The once structural row only it decides: the structure step already
-	// refuses a carried request with no expires_at at all.
-	t.Run("carried, once past once_max_ms", func(t *testing.T) {
-		beyond := now + 120_000 // the fixture declares once_max_ms 60_000
-		if st, code := carriedStatusCode(t, d, build("car-3", &beyond, &yes)); st != 400 || code != "invalid_request" {
-			t.Fatalf("got (%d, %q), want 400 invalid_request (§4.2b)", st, code)
-		}
-	})
-	t.Run("once, direct then deposited", func(t *testing.T) {
-		env := build("once-1", &ahead, &yes)
-		before := h.runs
-		if st, code := dispatchStatusCode(t, d, env, session()); st != 200 {
-			t.Fatalf("direct: got (%d, %q), want 200", st, code)
-		}
-		st, err := d.AdmitCarried(context.Background(), env)
-		if err != nil || st != 409 {
-			t.Fatalf("deposited: AdmitCarried (%d, %v), want 409 duplicate_request_id", st, err)
-		}
-		if h.runs != before+1 {
-			t.Fatalf("the handler ran %d times, want once", h.runs-before)
-		}
-	})
-	t.Run("once, deposited then direct", func(t *testing.T) {
-		env := build("once-2", &ahead, &yes)
-		before := h.runs
-		if st, err := d.AdmitCarried(context.Background(), env); err != nil || st != 200 {
-			t.Fatalf("deposited: AdmitCarried (%d, %v), want 200", st, err)
-		}
-		if st, code := dispatchStatusCode(t, d, env, session()); st != 409 || code != "duplicate_request_id" {
-			t.Fatalf("direct: got (%d, %q), want 409 duplicate_request_id", st, code)
-		}
-		if h.runs != before+1 {
-			t.Fatalf("the handler ran %d times, want once", h.runs-before)
 		}
 	})
 }

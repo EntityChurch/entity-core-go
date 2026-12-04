@@ -423,12 +423,16 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 	}
 
 	// Path comes from the effective resource target (§5.2, 0.8.2.20), never
-	// resource.Targets[0] (the F68 bypass). tree:put requires a concrete write
-	// path, so an empty effective set — absent, or a lone target the caller
-	// excluded — is the absent case: §3.3 path_required.
-	path := hctx.ExtractResourcePath()
-	if path == "" {
-		return handler.NewErrorResponse(400, "path_required", "resource target path is required")
+	// resource.Targets[0] (the F68 bypass). tree:put writes at a path derived
+	// from the resource, so §3.3 makes it resource-requiring and its
+	// cardinality rule applies: an empty effective set — absent, or a lone
+	// target the caller excluded — is path_required, more than one is
+	// ambiguous_resource, a single pattern is malformed_resource. Until
+	// K-27a-2's core rows drove it, put took effective[0] and answered 200 to
+	// the last two (core_effective_put_*).
+	path, refusal := hctx.ResourceSubject("put")
+	if refusal != nil {
+		return refusal, nil
 	}
 	// V7 §1.4 + v7.72 §9.5a CORE-TREE-PATH-FLEX-1: reject paths with
 	// control characters (NUL, C0 range, DEL). Caller paths come in any

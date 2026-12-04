@@ -188,7 +188,6 @@ func cmdStart(args []string) {
 	keyType := fs.String("key-type", "ed25519", "peer keypair algorithm: ed25519 (default) | ed448 (v7.67 §3). Applies when minting a new identity for this peer. Honored by all three: Go --key-type, Python --key-type, Rust `key_type` on `peer init` (cmd/entity-peer/src/main.rs, PeerAction::Init) — and peer-manager HAS been forwarding it to rust init all along (see startRustPeer below). This note read \"forwarded to Rust once its CLI lands\" until 2026-08-12 (e), which was the SECOND claim in this file to contradict the forwarding code sitting a few hundred lines beneath it. A false negative about a sibling reads as their gap and is ours."+siblingSurfaceVerifiedAt())
 	hashType := fs.String("hash-type", "sha256", "content_hash_format / home format the peer authors content + substrate under: sha256 (default, 0x00) | sha384 (0x01). V7 v7.70 §1.2. Honored by all three: Go --hash-type, Rust `hash_type` (cmd/entity-peer/src/main.rs, on both `peer start` and `peer issue-binding`), Python --hash-type. NOTE: sha384 is accepted by all three CLIs. The two spec pins that blocked it are GONE as of 2026-08-10 (verified in spec text 2026-08-11): EXTENSION-NETWORK §6.5.3.1 has no 33-byte pin left, and EXTENSION-SIGNALING §6.3 carries an explicit \"Corrected 2026-08-10\" dropping the fixed-33 requirement on inner_content_hash — it is authored content and follows the signing peer's home format. §3.1's 33-byte rendezvous_key is deliberate and NOT the defect: it is pinned to the SHA-256 floor because a rendezvous key is a reproduced lookup token, not authored content. GO NOW RUNS SHA-384 END TO END, MEASURED 2026-08-12 (e): `HASH_TYPE=sha384 ./scripts/validate-complete.sh` → 1571 · 0F · 0S · 0W / 633 / 55 / 19, exit 0 on all four passes. This sentence read \"UNMEASURED SINCE THAT CORRECTION — re-measure before relying on it\" for two days, and the honest part of that warning was warranted: the first run found 1 F plus two more defects hidden behind it, all of them §4.5a item 1a identity-format violations in our own code. Fixed; see WORK-STATUS G-9. See docs/validation/spec-issues/2026-08-10-the-33-byte-hash-*."+siblingSurfaceVerifiedAt())
 	inboxRelayRegistry := fs.String("inbox-relay-registry", "", "EXTENSION-RELAY §3.5 REGISTRY-served inbox-relay decl chain (Go-only initially): comma-separated peer-names of registries to consult (in order). The names are translated to peer-ids from state. Forwarded as --inbox-relay-registry to entity-peer.")
-	onceMaxMs := fs.Uint64("once-max-ms", 0, "go-only for now: the peer offers once (carried-request DRAFT 2 §6) for requests whose expires_at is at most this many ms ahead; forwarded as go's --once-max-ms. 0 (default) does not offer it. rust and python have not built once; the flag is ignored for them.")
 	acceptTLS13 := fs.Bool("accept-tls13", true, "go and rust: the peer's listener answers a tls13 ClientHello (channel DRAFT 3 §4.2; go's -accept-tls13 and rust's --accept-tls13, on by default). false starts a peer that closes tls13 with no byte. python has not built tls13 (SA-PY-97); the flag is ignored for it, since it serves no tls13 either way.")
 	acceptPlain := fs.Bool("accept-plain", false, "go, python and rust: the peer's listener also answers plain, the session with no confidentiality (channel DRAFT 3 §4.4; each seat's --accept-plain). ecs is served either way. Dial it with validate-peer -channel plain.")
 	validate := fs.Bool("validate", false, "GUIDE-CONFORMANCE §7a: enable system/validate/echo + system/validate/dispatch-outbound test handlers (unblocks concurrency.t1_2_concurrent_reentry). MUST NOT be on in production. Honored by all three: Go -validate, Rust `validate` (cmd/entity-peer/src/main.rs), Python --validate (entity-cli argparse; handlers in packages/entity-handlers/src/entity_handlers/conformance.py). This was the one 'honored by all three' claim in this file carrying NO pin at all — unfalsifiable rather than merely stale."+siblingSurfaceVerifiedAt())
@@ -246,7 +245,6 @@ func cmdStart(args []string) {
 		validate:            *validate,
 		acceptPlain:         *acceptPlain,
 		acceptTLS13:         *acceptTLS13,
-		onceMaxMs:           *onceMaxMs,
 		signalingNode:       *signalingNode,
 		publishRoot:         *publishRoot,
 		publishDescriptors:  *publishDescriptors,
@@ -395,7 +393,6 @@ type chunkEFlags struct {
 	validate           bool
 	acceptPlain        bool
 	acceptTLS13        bool
-	onceMaxMs          uint64
 	signalingNode      bool
 	publishRoot        bool
 	publishDescriptors bool
@@ -580,9 +577,6 @@ func startGoPeer(name, addr string, debug, openAccess bool, files, history, stor
 	}
 	if !poll.acceptTLS13 {
 		cmdArgs = append(cmdArgs, "-accept-tls13=false")
-	}
-	if poll.onceMaxMs > 0 {
-		cmdArgs = append(cmdArgs, fmt.Sprintf("-once-max-ms=%d", poll.onceMaxMs))
 	}
 	if poll.serveCapScope != "" {
 		cmdArgs = append(cmdArgs, "-serve-cap-scope", poll.serveCapScope)

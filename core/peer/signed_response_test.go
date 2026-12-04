@@ -103,11 +103,11 @@ func TestKeptSessionClosingIsDiscardedOnResend(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, rd, _ := responseStatus(t, kept)
-	if !bytes.Contains(rd, []byte("new request_id")) || !bytes.Contains(rd, []byte("once")) {
-		t.Fatalf("the 503's text does not tell its author to resend under a new request_id unless once: %q", rd)
+	if !bytes.Contains(rd, []byte("new request_id")) {
+		t.Fatalf("the 503's text does not tell its author to resend under a new request_id: %q", rd)
 	}
 
-	// A resend without once: a new request_id. The kept 503 is an orphan.
+	// A resend: a new request_id. The kept 503 is an orphan.
 	resend, _ := types.ExecuteData{RequestID: "f108-2", URI: uri, Operation: "get", Params: cbor.RawMessage{0xf6}}.ToEntity()
 	ch, _ := c.registerPending("f108-2", entity.NewEnvelope(resend, nil))
 	c.deliverResponse("test", kept)
@@ -118,18 +118,17 @@ func TestKeptSessionClosingIsDiscardedOnResend(t *testing.T) {
 	}
 	c.pending.Delete("f108-2")
 
-	// A once resend: the same request_id, new bytes (re-signed). The kept
-	// 503 names the first presentation's envelope, so it is discarded.
-	yes := true
+	// The same request_id, new bytes: the kept 503 names the first
+	// presentation's envelope, so it is discarded.
 	exp := uint64(time.Now().UnixMilli() + 30_000)
-	onceResend, _ := types.ExecuteData{RequestID: "f108-1", URI: uri, Operation: "get", Params: cbor.RawMessage{0xf6}, Once: &yes, ExpiresAt: &exp}.ToEntity()
-	ch, _ = c.registerPending("f108-1", entity.NewEnvelope(onceResend, nil))
+	again, _ := types.ExecuteData{RequestID: "f108-1", URI: uri, Operation: "get", Params: cbor.RawMessage{0xf6}, ExpiresAt: &exp}.ToEntity()
+	ch, _ = c.registerPending("f108-1", entity.NewEnvelope(again, nil))
 	defer c.pending.Delete("f108-1")
 	before := client.DiscardedResponses()
 	c.deliverResponse("test", kept)
 	select {
 	case r := <-ch:
-		t.Fatalf("a kept 503 ended a once resend's wait: %+v", r)
+		t.Fatalf("a kept 503 ended the wait of other bytes under its request_id: %+v", r)
 	case <-time.After(50 * time.Millisecond):
 	}
 	if got := client.DiscardedResponses() - before; got != 1 {

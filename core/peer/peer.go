@@ -68,7 +68,8 @@ type Peer struct {
 
 	listenAddr string
 	listener   net.Listener
-	floorWS    string // the floor WebSocket URL this peer serves and publishes (B §3); "" until ListenReady binds it
+	wsListen   []net.Listener // ListenWebSocketReady's, in bind order, while bound (WebSocketAddrs)
+	floorWS    string         // the floor WebSocket URL this peer serves and publishes (B §3); "" until ListenReady binds it
 
 	remote remoteState // connection pool for remote peers
 
@@ -432,13 +433,6 @@ func New(opts ...Option) (*Peer, error) {
 	p.session = cfg.session
 	p.acceptPlain = cfg.acceptPlain
 	p.acceptTLS13 = cfg.acceptTLS13
-	if cfg.onceMaxMs > 0 {
-		dispatcher.Once = protocol.NewOnceRecord(cfg.onceMaxMs, protocol.DefaultOncePerAuthor, protocol.DefaultOnceTotal,
-			capability.Skew())
-		m := cfg.onceMaxMs
-		ch.OnceMaxMs = &m
-	}
-
 	// S-6: connect:renew counts against §4.10(h)'s handshake rate — the same
 	// counter the transport accept path admits a handshake through.
 	ch.SetRenewAdmit(func(src string) bool { return p.handshakes.admitSource(sourceKeyOf(src)) })
@@ -664,6 +658,20 @@ func (p *Peer) Addr() net.Addr {
 	return p.listener.Addr()
 }
 
+// WebSocketAddrs returns the bound address of every listener
+// ListenWebSocketReady holds, in bind order, or nil if it holds none. Addr
+// is the TCP listener's only: a peer may hold both, and a ws listener bound
+// to port 0 is learnable here and nowhere else (workbench W-27f-1).
+func (p *Peer) WebSocketAddrs() []net.Addr {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []net.Addr
+	for _, ln := range p.wsListen {
+		out = append(out, ln.Addr())
+	}
+	return out
+}
+
 // Connect dials a remote peer. An address that names its channel
 // (SplitChannelAddress) is dialed over that binding and no other.
 func (p *Peer) Connect(ctx context.Context, addr string) (*Connection, error) {
@@ -734,7 +742,8 @@ func (p *Peer) ServeConn(conn net.Conn) *Connection {
 // flow TCP uses. The wire codec is byte-identical to TCP — one
 // length-prefixed ECF envelope per binary WS message per §6.5.2c L864.
 //
-// If ready is non-nil, it is closed once the HTTP listener is bound.
+// If ready is non-nil, it is closed once the HTTP listener is bound, and
+// WebSocketAddrs then reports its address until it returns.
 // Returns when ctx is cancelled or the listener exits.
 //
 // AcceptOptions sets InsecureSkipVerify=true so browser dev tooling and
@@ -753,6 +762,19 @@ func (p *Peer) ListenWebSocketReady(ctx context.Context, addr, urlPath string, r
 	if err != nil {
 		return fmt.Errorf("websocket listen: %w", err)
 	}
+	p.mu.Lock()
+	p.wsListen = append(p.wsListen, ln)
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		for i, l := range p.wsListen {
+			if l == ln {
+				p.wsListen = append(p.wsListen[:i:i], p.wsListen[i+1:]...)
+				break
+			}
+		}
+	}()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc(urlPath, p.webSocketHandler(func() string { return "ws://" + ln.Addr().String() + urlPath }, urlPath))

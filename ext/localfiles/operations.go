@@ -29,13 +29,13 @@ func (h *Handler) handleRead(ctx context.Context, req *handler.Request) (*handle
 	}
 
 	h.mu.Lock()
-	root := h.findRootMapping(treePath)
+	root := h.findRootMapping(treePath, string(hctx.LocalPeerID))
 	h.mu.Unlock()
 	if root == nil {
 		return handler.NewErrorResponse(404, "no_root_mapping", "no root mapping for path: "+treePath)
 	}
 
-	fsPath, relativePath, err := resolveFSPath(root, treePath)
+	fsPath, relativePath, err := resolveFSPath(root, string(hctx.LocalPeerID), treePath)
 	if err != nil {
 		return handler.NewErrorResponse(403, "path_traversal_rejected", err.Error())
 	}
@@ -146,7 +146,7 @@ func (h *Handler) handleWrite(ctx context.Context, req *handler.Request) (*handl
 	}
 
 	h.mu.Lock()
-	root := h.findRootMapping(treePath)
+	root := h.findRootMapping(treePath, string(hctx.LocalPeerID))
 	h.mu.Unlock()
 	if root == nil {
 		return handler.NewErrorResponse(404, "no_root_mapping", "no root mapping for path: "+treePath)
@@ -155,7 +155,7 @@ func (h *Handler) handleWrite(ctx context.Context, req *handler.Request) (*handl
 		return handler.NewErrorResponse(403, "read_only_root", "root mapping is read-only")
 	}
 
-	fsPath, relativePath, err := resolveFSPath(root, treePath)
+	fsPath, relativePath, err := resolveFSPath(root, string(hctx.LocalPeerID), treePath)
 	if err != nil {
 		return handler.NewErrorResponse(403, "path_traversal_rejected", err.Error())
 	}
@@ -311,13 +311,13 @@ func (h *Handler) handleList(ctx context.Context, req *handler.Request) (*handle
 	}
 
 	h.mu.Lock()
-	root := h.findRootMapping(treePath)
+	root := h.findRootMapping(treePath, string(hctx.LocalPeerID))
 	h.mu.Unlock()
 	if root == nil {
 		return handler.NewErrorResponse(404, "no_root_mapping", "no root mapping for path: "+treePath)
 	}
 
-	fsPath, relativePath, err := resolveFSPath(root, treePath)
+	fsPath, relativePath, err := resolveFSPath(root, string(hctx.LocalPeerID), treePath)
 	if err != nil {
 		return handler.NewErrorResponse(403, "path_traversal_rejected", err.Error())
 	}
@@ -384,7 +384,7 @@ func (h *Handler) handleDelete(ctx context.Context, req *handler.Request) (*hand
 	}
 
 	h.mu.Lock()
-	root := h.findRootMapping(treePath)
+	root := h.findRootMapping(treePath, string(hctx.LocalPeerID))
 	h.mu.Unlock()
 	if root == nil {
 		return handler.NewErrorResponse(404, "no_root_mapping", "no root mapping for path: "+treePath)
@@ -393,7 +393,7 @@ func (h *Handler) handleDelete(ctx context.Context, req *handler.Request) (*hand
 		return handler.NewErrorResponse(403, "read_only_root", "root mapping is read-only")
 	}
 
-	fsPath, relativePath, err := resolveFSPath(root, treePath)
+	fsPath, relativePath, err := resolveFSPath(root, string(hctx.LocalPeerID), treePath)
 	if err != nil {
 		return handler.NewErrorResponse(403, "path_traversal_rejected", err.Error())
 	}

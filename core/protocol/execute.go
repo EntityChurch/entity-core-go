@@ -120,17 +120,13 @@ func (d *Dispatcher) handleSessionConnect(ctx context.Context, handlerPath strin
 	// bind a request to an author — author, capability, audience, expires_at
 	// (§4.2a's partition; amendment PROPOSAL-POST-0.8.3.28 D-6 and D-13) —
 	// served, an authored renew carried on another peer's session was
-	// answered as that session's own. once is judged here too (D-7): with no
-	// author, §4.2b item 1 refuses every once: true. None of these is judged
+	// answered as that session's own. None of these is judged
 	// before this point on a connect operation (handleExecute skips S-5's
 	// audience gate and the carried-request structure step for it), so the
 	// 501 and the 409 above answer whatever these members hold (G-K32-1).
 	if !execData.Author.IsZero() || !execData.Capability.IsZero() || execData.Audience != "" || execData.ExpiresAt != nil {
 		return d.makeErrorResponse(execData.RequestID, 400, "invalid_request",
 			"a connect operation carries no author, capability, audience or expires_at: it is the session's own (§4.2a, §4.7 step 4; D-6, D-13)")
-	}
-	if st, code, msg := OnceStructuralRefusal(execData, d.Once, capability.FreshnessNow()); st != 0 {
-		return d.makeErrorResponse(execData.RequestID, st, code, msg)
 	}
 	// §4.7 step 4, §4.5a item 1b: authenticate crosses before a format is
 	// negotiated, so it is authored under the floor. A format this peer does
@@ -246,17 +242,6 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 			return d.makeErrorResponse(execData.RequestID, st, code, msg)
 		}
 	}
-	// §6's structural refusals for once (DRAFT 3): beside §3's, on every
-	// wire request. Its 501, 409 and 503 are the once step, last before the
-	// handler (onceStep, below).
-	// On a session a connect operation's once is judged at §4.7 step 4
-	// instead (handleSessionConnect; D-7).
-	if (connState != nil || carried) && !sessionConnect {
-		if st, code, msg := OnceStructuralRefusal(execData, d.Once, capability.FreshnessNow()); st != 0 {
-			return d.makeErrorResponse(execData.RequestID, st, code, msg)
-		}
-	}
-
 	if connState != nil && connState.SessionBinding != nil {
 		// Core post-0.8.3.25 B C-14 (ruled): an unauthored non-connect
 		// EXECUTE fails §5.2's signature step — there is no author to verify —
@@ -458,9 +443,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// Resource admission (§6.5, §5.4), before handler resolution and scope:
 	// an inadmissible path is a fault in the caller's own bytes, the same for
 	// every caller, so it is 400 invalid_path ahead of 404 and every 403
-	// (amendment PROPOSAL-POST-0.8.3.28 F128). It ran after the once step
-	// until 2026-10-17, so a once request with a bad target was recorded and
-	// then refused. Every path the caller writes in resource is admitted —
+	// (amendment PROPOSAL-POST-0.8.3.28 F128). Every path the caller writes in resource is admitted —
 	// exclude as well as targets (D-14): an exclude that canonicalizes to
 	// NEVER_MATCH would otherwise empty the set and draw path_required, the
 	// remedy for a resource never supplied.
@@ -736,22 +719,6 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	hctx.GoAsync = d.submitAsync
 	hctx.AdmitCarried = d.AdmitCarried
 	hctx.DeliverTokenGrant = d.DeliverTokenGrant
-
-	// The once step (carried-request DRAFT 3 §3, §6 items 2–3, F110), last
-	// before the handler: every refusal that could stop the handler has
-	// already run, so a record is never written for a request then refused.
-	// A peer that does not offer once refuses it 501 once_unsupported here,
-	// after check_permission like every 501 (0.8.3.26 §3.3), never executed
-	// as if the field were absent. A peer that offers it admits the request
-	// now, record in place before the handler runs; a second with the same
-	// (author, request_id) on any session, before expires_at + S, is 409
-	// duplicate_request_id. OnceStructuralRefusal already refused a once
-	// request without expires_at or author.
-	if execData.Once != nil && *execData.Once && (connState != nil || carried) {
-		if st, code, msg := d.onceStep(execData); st != 0 {
-			return d.makeErrorResponse(execData.RequestID, st, code, msg)
-		}
-	}
 
 	req := &handler.Request{
 		Path:      handlerPath,

@@ -64,7 +64,7 @@ func (h *Handler) reverseWriteLoop(ctx context.Context, events <-chan store.Tree
 			}
 
 			h.mu.Lock()
-			root := h.findRootMapping(barePath)
+			root := h.findRootMapping(barePath, h.localNS)
 			h.mu.Unlock()
 			if root == nil {
 				continue
@@ -169,7 +169,7 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 		return
 	}
 
-	fsPath, _, err := resolveFSPath(root, treePath)
+	fsPath, _, err := resolveFSPath(root, h.localNS, treePath)
 	if err != nil {
 		h.logf("localfiles: reverse write resolve error for %s: %v", treePath, err)
 		return
@@ -246,7 +246,7 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 
 // reverseDelete removes a file from the filesystem (§5.4).
 func (h *Handler) reverseDelete(root *RootMapping, treePath string) {
-	fsPath, _, err := resolveFSPath(root, treePath)
+	fsPath, _, err := resolveFSPath(root, h.localNS, treePath)
 	if err != nil {
 		h.logf("localfiles: reverse delete resolve error for %s: %v", treePath, err)
 		return

@@ -9146,6 +9146,69 @@
    },
    "source": "EXTENSION-NETWORK.md"
   },
+  "system/once/offer": {
+   "def": {
+    "Name": "system/once/offer",
+    "Extends": "",
+    "Fields": {
+     "max_ms": {
+      "TypeRef": "primitive/uint",
+      "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "record_bound": {
+      "TypeRef": "primitive/uint",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     }
+    },
+    "Layout": null,
+    "TypeParams": null,
+    "TypeArgs": null
+   },
+   "source": "EXTENSION-ONCE.md"
+  },
+  "system/once/request": {
+   "def": {
+    "Name": "system/once/request",
+    "Extends": "",
+    "Fields": {
+     "request": {
+      "TypeRef": "system/hash",
+      "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     }
+    },
+    "Layout": null,
+    "TypeParams": null,
+    "TypeArgs": null
+   },
+   "source": "EXTENSION-ONCE.md"
+  },
   "system/peer": {
    "def": {
     "Name": "system/peer",
@@ -9673,19 +9736,6 @@
       "ByteSize": null,
       "Constraints": null
      },
-     "once_max_ms": {
-      "TypeRef": "primitive/uint",
-      "Optional": true,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
      "peer_id": {
       "TypeRef": "system/peer-id",
       "Optional": false,
@@ -9803,19 +9853,6 @@
        "ByteSize": null,
        "Constraints": null
       },
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
-     "once_max_ms": {
-      "TypeRef": "primitive/uint",
-      "Optional": true,
-      "ArrayOf": null,
       "MapOf": null,
       "UnionOf": null,
       "TypeParam": "",
@@ -10146,19 +10183,6 @@
      },
      "expires_at": {
       "TypeRef": "primitive/uint",
-      "Optional": true,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
-     "once": {
-      "TypeRef": "primitive/bool",
       "Optional": true,
       "ArrayOf": null,
       "MapOf": null,
@@ -19250,6 +19274,12 @@
    "type_blocks": 16,
    "registrations": 0,
    "values": 2,
+   "unreadable": 0
+  },
+  "EXTENSION-ONCE.md": {
+   "type_blocks": 2,
+   "registrations": 0,
+   "values": 1,
    "unreadable": 0
   },
   "EXTENSION-QUERY.md": {

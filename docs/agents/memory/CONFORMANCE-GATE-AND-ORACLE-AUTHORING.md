@@ -314,8 +314,8 @@ voided the first attempt (`tree_sig` would have refused it).
 
 ## A row that waits must set its own deadlines (2026-10-15)
 
-- `session_once_at_most_once` waits out a peer's `once` quiet period (declared `once_max_ms` + `skew_ms`, up to 35 s
-  in the gate). Its first try failed with *"write: i/o timeout"* at 20 s: the raw probe session still carried the
+- `session_once_at_most_once` (removed with `once` at 0.8.3.40; the lesson stands) waited out a peer's `once` quiet
+  period (declared `once_max_ms` + `skew_ms`, up to 35 s in the gate). Its first try failed with *"write: i/o timeout"* at 20 s: the raw probe session still carried the
   deadline its dial set. **A probe exchange sets its own read and write deadline** (`sendCarried`). The symptom reads
   like a peer that stopped answering.
 - **Bound a wait by what the peer declared, never by a guess.** The row reads both numbers from the target's hello,
@@ -979,3 +979,40 @@ inside the other spelling's prefix lock. Every unit row passed. **The full surfa
 once, and showed it as one `i/o timeout`** at `auto_version.rev_reqexcl_prefix_frame`. Key state about a path by the
 canonical path, never by the spelling that produced it. A fix that adds work inside a sync hook runs it off the
 writer's goroutine, or proves no lock is held.
+
+## A row that waits a spec-derived duration breaks when the spec moves a term off the wire (2026-11-28)
+
+`session_layer.session_once_at_most_once` waited `once_max_ms + 3S + 2 s`, both terms read from the hello. `-39-B`
+DRAFT 3 made the peer's period `(1 + ρ)(L + 3S)` with **L the largest `once_max_ms` ever declared** and ρ the peer's
+own clock gain, neither on the wire. Building the kernel half alone would have reddened go's own gate (at the gate's
+5000 ms and S, about 107 s against a 97 s budget), and nothing in the unit suite could see it. It was caught by
+reading the row before running the gate. **When a spec change moves a quantity a row computes from wire values,
+grep the validator for that quantity in the same commit.** The row now waits a budget (twice the hello's period) and
+its FAIL names the ceiling. Candidate, bit once.
+
+- **A capability the validator mints for itself is read in ITS frame, the validator's, so a relative resource names
+  the validator's own namespace, not the target's (earned 2026-11-28, A-28i-2).** A subscriber capability C1 with
+  `Resources: prefix*` was refused `403 capability_denied` ("insufficient capability for handler scope") at a go peer
+  that was right to refuse it (core §5.5a). The row said *not driven*, never PASS, because its subscribe step fails
+  closed. **Name the target absolutely (`/{target}/…`) in any grant whose granter is the validator.** The dt2 control
+  row already did, and that is why it worked. Candidate, bit once.
+- **A row that revokes the validator's own connection grant ends the validator's session, so it cannot test what
+  happens after a revoke.** Delegate a sibling capability, present it, and revoke that. When the subject is the
+  subscriber capability, mint the deliver token from the parent, never from the sibling. Otherwise a peer that judges
+  only the deliver token passes for the wrong reason. Shape: `subscription_delivery_stops_when_the_subscriber_capability_is_revoked`.
+- **A description citing a removed section reads PARTIAL in pass 0b** (earned 2026-11-28). "§4.2b removed" is a
+  citation of §4.2b, and after the fold it resolves nowhere. Say what the text now says, at the section that now says
+  it.
+
+## Three gate runs started together collide on the reference peer's binary (2026-11-28)
+
+- **Seen:** three `validate-complete.sh` runs (go, rust, python) launched in the same second. Rust's exited 1 before
+  any check: `Error starting Go peer: fork/exec ~/.entity/bin/<hash>/entity-peer: text file busy`. Every run builds
+  the Go reference peer to the same content-keyed path, and one exec'd it while another was still writing it.
+- **It is not a result.** The log ends after pass 0b with no pass 1. Classify by that line, re-run, and never report
+  the exit as the seat's.
+- **Stagger the starts** (three minutes was enough: the build is the first thing a run does). The 2026-11-28-a
+  report ran two seats at once and did not hit it; three did.
+- **And, the third time:** the mutation-undo rule above was broken again this session. `git checkout <file>` after a
+  sed mutation restored HEAD and took the uncommitted fix with it; it came back only because a copy had been taken
+  first. The copy is the undo. Git is not.

@@ -59,12 +59,8 @@ func declareSessionCarried(r *CheckRunner) {
 	r.Declare("session_response_signed_names_its_request", carriedRef+" §3a, §9: every response is signed by its responder, verifying under the identity key of the peer the request was sent to, and carries request = the content hash of the EXECUTE it answers — on every binding")
 	r.Declare("session_refusal_signed_names_its_request", carriedRef+" §3a, §9: a refusal is a response, signed and naming its request like any other (here 403 request_expired)")
 	r.Declare("session_carried_response_signed_names_its_request", carriedRef+" §3a: the response to a carried request is signed by the session's peer, its audience, and names the carried request, so its author can verify it after the carrier forwards it")
-	r.Declare("session_once_without_expires_at_400", carriedRef+" §6 item 1, §9: once with no expires_at → 400 invalid_request")
-	r.Declare("session_once_at_most_once", carriedRef+" §6 items 2–3, §9: at a peer whose hello declares once_max_ms the first once request executes and the same (author, request_id) again — on the same session and on another — is 409 duplicate_request_id; at a peer that does not declare it, once is refused 501 once_unsupported and never executed")
-	r.Declare("session_once_past_longest_lifetime_400", carriedRef+" §6 item 4: a once request whose expires_at is further ahead than the declared once_max_ms → 400 invalid_request (a peer that does not offer once answers 501 at the once step instead, since nothing earlier refuses this request)")
 	r.Declare("session_order_expired_bad_signature_401", carriedRef3+" §3 order, §9 (F110): an expired request whose signature does not verify → 401 — a request both forged and expired is a forgery first")
 	r.Declare("session_order_expired_outside_capability_403_request_expired", carriedRef3+" §3 order, §9 (F110): an expired, validly signed request outside its capability → 403 request_expired — the deadline comes after the signature and before the chain")
-	r.Declare("session_order_once_outside_capability_403_not_501", carriedRef3+" §3 order, §9 (F110): a once request outside its capability → 401/403 from the capability, never 501 once_unsupported (nor 409/503) — the once step is last, after check_permission")
 	r.Declare("session_preadmission_refusal_names_only_an_established_envelope", carriedRef6+" §3a, §9 (F114, F117–F119): an integer-operation root, every hash bound → a 400 signed by the responder naming the envelope; a root failing its hash, a mis-keyed entry (hash_mismatch), no type, a non-text type, no content_hash (invalid_request), a reserved format on the content_hash or on an included key (unsupported_content_hash_format), a non-canonical envelope (non_canonical_ecf) → each a signed 400 naming nothing")
 	r.Declare("session_wrapper_closed_extra_keys_name_nothing", carriedRef7+" §3.1, §9 (F121): an honest request with a text or an integer key added to the envelope map, a key added to the root's entity map or to an included entity's map, or written {root, included: {}} → each a signed 400 invalid_request naming nothing; a responder whose decode drops the extra key names the honest request")
 	r.Declare("session_broken_copy_refusal_names_the_copy", carriedRef6+" §9 (F120): a copy of R with its author's signature altered, or the signature over its capability removed, written ahead of R → the copy is refused and its refusal names the copy, and R's 200 names R; a caller matching on the root's hash, which the copy shares, cannot tell them apart")
@@ -360,109 +356,7 @@ func runSessionCarried(r *CheckRunner, addr string) {
 		}
 		return expectSigned(b.rs, b.hello.Identity, env, 200)
 	})
-	yes := true
-	onceReq := func(p *carriedParty, rid string, exp uint64) (entity.Envelope, error) {
-		return p.requestWith(p.token, p.included, func(d *types.ExecuteData) {
-			d.Once, d.ExpiresAt = &yes, &exp
-			if rid != "" {
-				d.RequestID = rid
-			}
-		})
-	}
-	r.Run("session_once_without_expires_at_400", func() CheckOutcome {
-		if out, ok := fixture(); !ok {
-			return out
-		}
-		env, err := b.requestWith(b.token, b.included, func(d *types.ExecuteData) { d.Once = &yes })
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		return expect(b.rs, env, 400, "invalid_request")
-	})
-	r.Run("session_once_at_most_once", func() CheckOutcome {
-		if out, ok := fixture(); !ok {
-			return out
-		}
-		decl := b.hello.Hello.OnceMaxMs
-		exp := capability.FreshnessNow() + 3_000
-		if decl != nil && *decl < 3_000 {
-			exp = capability.FreshnessNow() + *decl/2
-		}
-		first, err := onceReq(b, "", exp)
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		if decl == nil {
-			return expect(b.rs, first, 501, "once_unsupported")
-		}
-		// §4.2b item 5: a peer whose record does not survive a restart
-		// refuses once for its declared once_max_ms plus 3S after it starts
-		// (core -39-B B2; L + S before it). Both are in its hello, so that
-		// is the longest this row waits, and no longer.
-		var skew uint64
-		if b.hello.Hello.SkewMs != nil {
-			skew = *b.hello.Hello.SkewMs
-		}
-		deadline := time.Now().Add(time.Duration(*decl+3*skew)*time.Millisecond + 2*time.Second)
-		for {
-			st, code, err := sendCarried(b.rs, first)
-			if err != nil {
-				return FailCheck(err.Error())
-			}
-			if st == 200 {
-				break
-			}
-			if st != 503 || code != "once_record_full" || time.Now().After(deadline) {
-				return FailCheck(fmt.Sprintf("the first once request answered %d/%q (declared once_max_ms %d, skew_ms %d)", st, code, *decl, skew))
-			}
-			time.Sleep(time.Second)
-			exp = capability.FreshnessNow() + 3_000
-			if *decl < 3_000 {
-				exp = capability.FreshnessNow() + *decl/2
-			}
-			if first, err = onceReq(b, "", exp); err != nil {
-				return FailCheck(err.Error())
-			}
-		}
-		fd, _ := types.ExecuteDataFromEntity(first.Root)
-		if st, code, err := sendCarried(b.rs, first); err != nil || st != 409 || code != "duplicate_request_id" {
-			return FailCheck(fmt.Sprintf("the same once request again, same session: %d/%q %v, want 409 duplicate_request_id", st, code, err))
-		}
-		// The same (author, request_id) re-signed — new bytes, same key —
-		// from the author's own second session.
-		b2, err := newCarriedPartyAs(addr, b.kp)
-		if err != nil {
-			return FailCheck("a second session as the same author: " + err.Error())
-		}
-		defer b2.rs.close()
-		again, err := onceReq(b2, fd.RequestID, *fd.ExpiresAt)
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		if st, code, err := sendCarried(b2.rs, again); err != nil || st != 409 || code != "duplicate_request_id" {
-			return FailCheck(fmt.Sprintf("the same (author, request_id) on another session: %d/%q %v, want 409 duplicate_request_id", st, code, err))
-		}
-		return PassCheck("200, then 409 duplicate_request_id on the same session and on another")
-	})
-	r.Run("session_once_past_longest_lifetime_400", func() CheckOutcome {
-		if out, ok := fixture(); !ok {
-			return out
-		}
-		decl := b.hello.Hello.OnceMaxMs
-		if decl == nil {
-			env, err := onceReq(b, "", capability.FreshnessNow()+3_000)
-			if err != nil {
-				return FailCheck(err.Error())
-			}
-			return expect(b.rs, env, 501, "once_unsupported")
-		}
-		env, err := onceReq(b, "", capability.FreshnessNow()+*decl+60_000)
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		return expect(b.rs, env, 400, "invalid_request")
-	})
-	// F110: the three order rows. The carrier's grant is "outside its
+	// F110: the order rows. The carrier's grant is "outside its
 	// capability" for the author: it was issued to someone else, so the
 	// chain step refuses it (session_carried_request_never_lent_the_carriers_authority).
 	r.Run("session_order_expired_bad_signature_401", func() CheckOutcome {
@@ -487,27 +381,6 @@ func runSessionCarried(r *CheckRunner, addr string) {
 			return FailCheck(err.Error())
 		}
 		return expect(b.rs, env, 403, "request_expired")
-	})
-	r.Run("session_order_once_outside_capability_403_not_501", func() CheckOutcome {
-		if out, ok := fixture(); !ok {
-			return out
-		}
-		exp := capability.FreshnessNow() + 3_000
-		if d := b.hello.Hello.OnceMaxMs; d != nil && *d < 3_000 {
-			exp = capability.FreshnessNow() + *d/2
-		}
-		env, err := a.requestWith(b.token, b.included, func(d *types.ExecuteData) { d.Once, d.ExpiresAt = &yes, &exp })
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		st, code, err := sendCarried(b.rs, env)
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		if (st != 401 && st != 403) || code == "request_expired" {
-			return FailCheck(fmt.Sprintf("a once request outside its capability answered %d/%q, want a 401/403 from the capability: the once step (501, 409, 503) comes last", st, code))
-		}
-		return PassCheck(fmt.Sprintf("refused %d %s by the capability, before the once step", st, code))
 	})
 	// refusalOf sends one raw §1.6 frame and reads the answer to it.
 	refusalOf := func(frame []byte) (entity.Envelope, uint, string, types.ExecuteResponseData, error) {

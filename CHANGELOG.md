@@ -54,7 +54,7 @@ fleet version. The fleet shares a cut **date**, never a number.)
 
 Development lands on `dev`; `master` carries the last release.
 
-### Security — one live handshake token per remote, and `once` across a restart
+### Security — one live handshake token per remote
 
 - **Concurrent handshakes from one identity no longer leave more than one token
   live.** A fresh handshake token revokes every earlier one recorded for that
@@ -64,19 +64,67 @@ Development lands on `dev`; `master` carries the last release.
   one step per remote identity, from reading the session record to writing it, on
   the responder and the dialer side. A mint whose token, signature or session
   record cannot be written now fails, and nothing is delivered.
-- **After a start, `once` is refused for `once_max_ms` plus three times the
-  declared skew, measured on a clock that does not step.** It was `once_max_ms`
-  plus the skew, judged against the wall clock, which a backward clock step after
-  a crash could cut short and re-admit a `once` request. `--once-max-ms` should be
-  lowered across a restart only after the old value plus three times the skew has
-  passed with the peer down.
+
+### Fixed — `tree:put` refuses a request that names more than one path, or a pattern
+
+- **`system/tree:put` answers `400 ambiguous_resource` when its resource names
+  more than one effective target, and `400 malformed_resource` when it names a
+  pattern.** It wrote at the first target, and bound a pattern such as `a/*` as a
+  literal key, both with `200`. A write names one concrete path; nothing is bound
+  when it does not.
+
+### Fixed — a local-files mount is reached by relative and absolute paths alike
+
+- **A `local/files` root is matched in canonical absolute form,** `/{peer_id}/…`,
+  on path components. A mount registered with a relative prefix answered
+  `404 no_root_mapping` to an absolute target naming the same path, and one
+  registered absolute was not reached by a relative one, nor by a tree change
+  written back to disk.
+
+### Fixed — two local-files mounts over one subtree are refused however each is spelled
+
+- **Registering a `local/files` root whose prefix overlaps an existing one is
+  refused when one prefix is relative and the other absolute,** as it already
+  was when both were spelled alike. The overlap is compared in the same
+  canonical form the mounts are matched in, at registration and on restart.
+
+### Changed — a subscription survives a liveness check that could not be read
+
+- **When the store cannot be read to check a subscriber's capability, that one
+  notification is withheld and marked lost with `storage_error`, and the
+  subscription stays armed.** It used to end the subscription. A capability that
+  is revoked, expired or no longer recorded still ends it, as before. Nothing is
+  delivered either way; the next notification after the store recovers is.
+
+### Added — the address of a WebSocket listener
+
+- **`Peer.WebSocketAddrs` reports the bound address of every listener
+  `ListenWebSocketReady` holds**, including the port a `:0` bind chose. A peer
+  whose only listener was a WebSocket reported no address anywhere: `Peer.Addr`
+  is the TCP listener's, and still is.
 
 ### Changed — validation
 
+- Three `revision` rows drive a merge under `keep-both`, `source-wins` and
+  `manual` in which no path changed on both sides: each one-sided edit and
+  addition must be at its own path after the merge, with no conflict and no
+  kept copy. A strategy decides only a path both sides changed.
+- Twelve `tree_operations.core_*` rows drive four core rules through
+  `system/tree:put` and `:get`, so `--profile core` scores them: non-canonical
+  ECF and three not-ECF values in a written entity, a control character in the
+  path (refused, and the session still answers), and the effective-target rules,
+  including the two `put` refusals above.
 - `resource_bounds.r1_payload_over_limit` sends the oversize frame inside a
   session and requires `413 payload_too_large`. A close no longer passes.
 - The redial rows accept either a reused token or, from a peer that mints fresh,
   a fresh one with the replaced token revoked.
+- `subscriptions.subscription_delivery_stops_when_the_subscriber_capability_is_revoked`:
+  a subscription delivers one edit, the subscriber's capability is revoked, and
+  the next edit must not be delivered; the subscription's lost marker carries
+  `capability_revoked`.
+- `session_layer.session_once_is_an_unknown_member`: an EXECUTE carrying
+  `once: true` executes, and executes again, as any request with a member the
+  protocol does not define. A connect `renew` carrying it is served.
 - New rows: `security.handshake_tokens_from_concurrent_authenticates_leave_one_live`,
   `security.handshake_tokens_from_sequential_authenticates_leave_one_live`,
   `connectivity.shared_credential_live_after_every_category`.
@@ -119,8 +167,8 @@ Development lands on `dev`; `master` carries the last release.
   the entity test, then every hash's format, then the bindings. Within hash
   format, a malformed hash wins over an unsupported one. A frame failing two
   causes now gets the same code on every run.
-- **A connect operation carries no `author`, `capability`, `audience`,
-  `expires_at` or `once: true`.** Each is `400 invalid_request`, judged after the
+- **A connect operation carries no `author`, `capability`, `audience` or
+  `expires_at`.** Each is `400 invalid_request`, judged after the
   operation's `501` and `409`. The peer's own `Execute` sends a connect operation
   bare.
 - **Before a session is established**, an `authenticate` is recognised by its
@@ -478,13 +526,11 @@ Development lands on `dev`; `master` carries the last release.
 
 - **A peer-relative `deliver_to` is accepted as local.** It was refused.
 - **A token minted with no grants is sent as `grants: []`**, never `null`.
-- **A carried request admitted from an inbox is judged on its own deadline and
-  `once`** (`EXTENSION-INBOX` §3.2a step 5). The wrapper's deadline was enforced, but
-  the carried request's own `expires_at` — which may be earlier — was not, a carried
-  request with no `expires_at` was not refused, and `once` was not consulted, so a
-  `once` request delivered directly and also deposited in an inbox ran twice. Each is
-  now refused as on a direct request — `400 invalid_request`, `403 request_expired`, or
-  `409 duplicate_request_id` — and is not executed.
+- **A carried request admitted from an inbox is judged on its own deadline**
+  (`EXTENSION-INBOX` §3.2a step 5). The wrapper's deadline was enforced, but the
+  carried request's own `expires_at` — which may be earlier — was not, and a carried
+  request with no `expires_at` was not refused. Each is now refused as on a direct
+  request — `400 invalid_request` or `403 request_expired` — and is not executed.
 - **A carried request refused before it runs has its refusal delivered** to its
   `deliver_to`, once, as a `system/inbox/delivery` carrying the refusal's status and
   error (`EXTENSION-INBOX` 5.13 §3.2a step 5). It was dropped, so the author could not
@@ -518,7 +564,7 @@ Development lands on `dev`; `master` carries the last release.
 - **`validate-peer`: four categories for requests that reach a peer without its
   author's own secure session**, and for subscription delivery.
   `inbox_carried_admission` deposits carried requests in an inbox and checks that one
-  without its own `expires_at`, one past it, and a `once` request presented twice are not
+  without its own `expires_at` and one past it are not
   executed; a positive control decides whether the peer builds carried admission, and
   where it does not the rows report NOT APPLICABLE as a warning. `post_unprotected`
   checks that no live HTTP session can be started, and where one can, that a request

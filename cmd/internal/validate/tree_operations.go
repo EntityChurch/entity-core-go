@@ -1867,6 +1867,11 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 	// never drove. See tree_put_error_codes.go.
 	results = append(results, runTreePutErrorCodes(ctx, client)...)
 
+	// K-27a-2: P-6, non-canonical ECF at a write, PATH-TOTAL and
+	// CORE-RESOURCE-EFFECTIVE-1 through core put/get, so the core profile
+	// gates them (tree_core_rules.go).
+	results = append(results, runTreeCoreRules(ctx, client)...)
+
 	// V7 v7.72 §9.0 / §9.5a / §3720 carve-out: EXTENSION-TREE §9 ops
 	// (snapshot, diff, extract, merge, roundtrip, tracked/tracking) are
 	// out-of-scope under --profile core. A true core peer correctly

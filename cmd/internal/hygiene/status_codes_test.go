@@ -79,7 +79,6 @@ var definedStatusCodes = map[string][]string{
 		"recv_timeout",         // §6.12
 		"connection_broken",    // §6.12
 		"blob_pending_sync",    // EXTENSION-CONTENT
-		"once_record_full",     // carried-request DRAFT 2 §6 items 4–5 (proposed; not yet folded)
 	},
 }
 
@@ -108,7 +107,7 @@ var (
 // reachable pairs by hand (2026-10-08). The count per file is pinned: a new
 // site fails until it is traced and the count moved.
 var variableStatusSites = map[string]int{
-	"core/protocol/execute.go":            6, // loadValidatedGrant → 403 permission_denied only; RequestStructureRefusal → 400 invalid_request; OnceStructuralRefusal (twice: every request, and a connect operation at §4.7 step 4) → 400 invalid_request; stepRefusal (RequestDeadlineRefusal) → 403 request_expired; onceStep → 501 once_unsupported, 409 duplicate_request_id, 503 once_record_full
+	"core/protocol/execute.go":            3, // loadValidatedGrant → 403 permission_denied only; RequestStructureRefusal → 400 invalid_request; stepRefusal (RequestDeadlineRefusal) → 403 request_expired
 	"core/protocol/local.go":              1, // same
 	"ext/compute/engine.go":               1, // auditError: 400/403/404/500 only
 	"ext/identity/configure.go":           1, // configureErr: 400/403/404/500 only

@@ -354,10 +354,8 @@ func (h *Handler) addRootInMemory(name string, cfg RootConfigData) error {
 	// Idempotent: overwrite an existing same-named root rather than failing
 	// the overlap check against itself.
 	if _, exists := h.roots[name]; !exists {
-		for _, existing := range h.roots {
-			if strings.HasPrefix(prefix, existing.Prefix) || strings.HasPrefix(existing.Prefix, prefix) {
-				return fmt.Errorf("prefix %q overlaps with existing root %q (prefix %q)", prefix, existing.Name, existing.Prefix)
-			}
+		if err := h.checkOverlapLocked(prefix); err != nil {
+			return err
 		}
 	}
 

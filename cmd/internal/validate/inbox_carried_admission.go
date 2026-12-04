@@ -18,17 +18,15 @@ import (
 
 // The carried-admission rows drive EXTENSION-INBOX §3.2a step 5: a carried
 // request deposited in an inbox is verified as the core verifies a carried
-// request, its own expires_at and once included (core §4.2a, §4.2b). go
-// skipped all three of the structure, deadline and once steps until
-// 2026-11-16 (G-16b-2).
+// request, its own expires_at included (core §4.2a). go skipped both the
+// structure and the deadline steps until 2026-11-16 (G-16b-2).
 //
 // Every refusal here comes before the carried request's handler runs, and
 // INBOX 5.13 §3.2a step 5 makes it a response: delivered once, by the
 // request's deliver_to, as a system/inbox/delivery carrying its status and
 // error. So a refusal row holds the peer to both: the carried tree:put did not
 // run (its path stays unbound), and exactly one delivery with the refusal's
-// status and code reached the row's own results inbox. The deposited-then-
-// direct once row reads its 409 on the author's own session instead.
+// status and code reached the row's own results inbox.
 //
 // Carried admission is optional. A positive control decides whether these
 // rows apply: a valid carried tree:put is deposited first, and only if its
@@ -49,17 +47,13 @@ const (
 	rowCarriedControl     = "inbox_carried_control_a_valid_carried_put_executes"
 	rowCarriedNoDeadline  = "inbox_carried_no_inner_expires_at_is_not_executed"
 	rowCarriedInnerPassed = "inbox_carried_inner_expires_at_passed_is_not_executed"
-	rowCarriedOnceDepDir  = "inbox_carried_once_deposited_then_direct_is_409"
-	rowCarriedOnceDirDep  = "inbox_carried_once_direct_then_deposited_is_not_executed"
 )
 
 func runInboxCarriedAdmission(ctx context.Context, client *PeerClient) []CheckResult {
 	r := NewCheckRunner(catInboxCarried)
-	r.Declare(rowCarriedControl, "EXTENSION-INBOX §3.2a step 5 with ENTITY-CORE-PROTOCOL §4.2a, §4.2b — a live carried tree:put, its own expires_at ahead, deposited by receive → the put executes. The control: it decides whether the rows below apply")
-	r.Declare(rowCarriedNoDeadline, "EXTENSION-INBOX §3.2a step 5 with ENTITY-CORE-PROTOCOL §4.2a, §4.2b — a live wrapper whose carried EXECUTE has no expires_at (§2.4: it carries its own; §4.2a: an unprotected request without one is 400) → not executed, and 400 invalid_request delivered once to its deliver_to (INBOX 5.13)")
-	r.Declare(rowCarriedInnerPassed, "EXTENSION-INBOX §3.2a step 5 with ENTITY-CORE-PROTOCOL §4.2a, §4.2b — a live wrapper whose carried EXECUTE's own expires_at has passed → not executed, and 403 request_expired delivered once to its deliver_to (INBOX 5.13)")
-	r.Declare(rowCarriedOnceDepDir, "EXTENSION-INBOX §3.2a step 5 with ENTITY-CORE-PROTOCOL §4.2a, §4.2b — a once request deposited carried and executed, then sent by its author directly → 409 duplicate_request_id, and not executed")
-	r.Declare(rowCarriedOnceDirDep, "EXTENSION-INBOX §3.2a step 5 with ENTITY-CORE-PROTOCOL §4.2a, §4.2b — a once request sent directly and executed, its binding then removed, then deposited carried → not executed (the binding stays removed), and 409 duplicate_request_id delivered once to its deliver_to (INBOX 5.13)")
+	r.Declare(rowCarriedControl, "EXTENSION-INBOX §3.2a step 5 with ENTITY-CORE-PROTOCOL §4.2a — a live carried tree:put, its own expires_at ahead, deposited by receive → the put executes. The control: it decides whether the rows below apply")
+	r.Declare(rowCarriedNoDeadline, "EXTENSION-INBOX §3.2a step 5 with ENTITY-CORE-PROTOCOL §4.2a — a live wrapper whose carried EXECUTE has no expires_at (§2.4: it carries its own; §4.2a: an unprotected request without one is 400) → not executed, and 400 invalid_request delivered once to its deliver_to (INBOX 5.13)")
+	r.Declare(rowCarriedInnerPassed, "EXTENSION-INBOX §3.2a step 5 with ENTITY-CORE-PROTOCOL §4.2a — a live wrapper whose carried EXECUTE's own expires_at has passed → not executed, and 403 request_expired delivered once to its deliver_to (INBOX 5.13)")
 
 	a, setupErr := newCarriedParty(client.Addr())
 	if setupErr == nil {
@@ -94,7 +88,7 @@ func runInboxCarriedAdmission(ctx context.Context, client *PeerClient) []CheckRe
 			return out
 		}
 		path := carriedPath(a, "control")
-		st, code, err := a.deposit(a.putRequest(path, carriedInbox("control"), ahead(), nil))
+		st, code, err := a.deposit(a.putRequest(path, carriedInbox("control"), ahead()))
 		if err != nil {
 			f := false
 			applicable, controlEvidence = &f, "deposit: "+err.Error()
@@ -125,7 +119,7 @@ func runInboxCarriedAdmission(ctx context.Context, client *PeerClient) []CheckRe
 			return out
 		}
 		path, inbox := carriedPath(a, "no-deadline"), carriedInbox("no-deadline")
-		return a.depositRefused(path, inbox, 400, "invalid_request", a.putRequest(path, inbox, nil, nil))
+		return a.depositRefused(path, inbox, 400, "invalid_request", a.putRequest(path, inbox, nil))
 	})
 
 	r.Run(rowCarriedInnerPassed, func() CheckOutcome {
@@ -137,133 +131,7 @@ func runInboxCarriedAdmission(ctx context.Context, client *PeerClient) []CheckRe
 		}
 		past := capability.FreshnessNow() - 2*capability.MaxSkewMs
 		path, inbox := carriedPath(a, "inner-passed"), carriedInbox("inner-passed")
-		return a.depositRefused(path, inbox, 403, "request_expired", a.putRequest(path, inbox, &past, nil))
-	})
-
-	// onceExpiry is a once lifetime the peer accepts: inside its declared
-	// once_max_ms (§4.2b item 4).
-	onceExpiry := func() (uint64, *uint64) {
-		decl := a.hello.Hello.OnceMaxMs
-		life := uint64(3_000)
-		if decl != nil && *decl < 2*life {
-			life = *decl / 2
-		}
-		return capability.FreshnessNow() + life, decl
-	}
-	// onceReady waits out §4.2b item 5's quiet period with a probe that has
-	// no effect beyond its own record: a once tree:get, bounded by what the
-	// hello declares.
-	onceReady := func() error {
-		var skew uint64
-		if a.hello.Hello.SkewMs != nil {
-			skew = *a.hello.Hello.SkewMs
-		}
-		decl := a.hello.Hello.OnceMaxMs
-		deadline := time.Now().Add(time.Duration(*decl+3*skew)*time.Millisecond + 2*time.Second)
-		for {
-			exp, _ := onceExpiry()
-			yes := true
-			env, err := a.requestWith(a.token, a.included, func(d *types.ExecuteData) { d.ExpiresAt, d.Once = &exp, &yes })
-			if err != nil {
-				return err
-			}
-			st, code, err := sendCarried(a.rs, env)
-			if err != nil {
-				return err
-			}
-			if st == 200 || st == 404 {
-				return nil
-			}
-			if st != 503 || code != "once_record_full" || time.Now().After(deadline) {
-				return fmt.Errorf("a once probe answered %d/%q (once_max_ms %d, skew_ms %d)", st, code, *decl, skew)
-			}
-			time.Sleep(time.Second)
-		}
-	}
-	onceFixture := func() (CheckOutcome, bool) {
-		if a.hello.Hello.OnceMaxMs == nil {
-			msg := "NOT APPLICABLE: the peer builds carried admission but its hello declares no once_max_ms, so it offers no once (§4.2b item 7)"
-			if RequireCarriedAdmission {
-				return FailCheck(msg + " — the gate starts it with --once-max-ms"), false
-			}
-			return WarnCheck(msg), false
-		}
-		if err := onceReady(); err != nil {
-			return FailCheck(err.Error()), false
-		}
-		return CheckOutcome{}, true
-	}
-
-	r.Run(rowCarriedOnceDepDir, func() CheckOutcome {
-		if out, ok := fixture(); !ok {
-			return out
-		}
-		if out, na := notApplicable(); na {
-			return out
-		}
-		if out, ok := onceFixture(); !ok {
-			return out
-		}
-		exp, _ := onceExpiry()
-		yes := true
-		path := carriedPath(a, "once-dep-dir")
-		req := a.putRequest(path, carriedInbox("once-dep-dir"), &exp, &yes)
-		if _, _, err := a.deposit(req); err != nil {
-			return FailCheck("deposit: " + err.Error())
-		}
-		if bound, err := a.boundWithin(path, 2*time.Second); err != nil || !bound {
-			return FailCheck(fmt.Sprintf("the deposited once put did not execute (bound=%v, %v); the control did, so the deposit's once request was refused", bound, err))
-		}
-		if st, err := a.remove(path); err != nil || st != 200 {
-			return FailCheck(fmt.Sprintf("removing the binding answered %d (%v)", st, err))
-		}
-		env, err := req()
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		st, code, err := sendCarried(a.rs, env)
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		bound, berr := a.boundWithin(path, 0)
-		if st != 409 || code != "duplicate_request_id" {
-			return FailCheck(fmt.Sprintf("the same once request sent directly after its deposit ran answered %d/%q, want 409 duplicate_request_id (bound=%v)", st, code, bound))
-		}
-		if berr != nil || bound {
-			return FailCheck(fmt.Sprintf("409, but the path is bound again (%v): the request ran twice", berr))
-		}
-		return PassCheck("deposited and executed, then 409 duplicate_request_id directly, and not executed again")
-	})
-
-	r.Run(rowCarriedOnceDirDep, func() CheckOutcome {
-		if out, ok := fixture(); !ok {
-			return out
-		}
-		if out, na := notApplicable(); na {
-			return out
-		}
-		if out, ok := onceFixture(); !ok {
-			return out
-		}
-		exp, _ := onceExpiry()
-		yes := true
-		path, inbox := carriedPath(a, "once-dir-dep"), carriedInbox("once-dir-dep")
-		req := a.putRequest(path, inbox, &exp, &yes)
-		env, err := req()
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		// It names deliver_to, so it is answered 202 and its result goes there.
-		if st, code, err := sendCarried(a.rs, env); err != nil || (st != 200 && st != 202) {
-			return FailCheck(fmt.Sprintf("the once put sent directly answered %d/%q (%v), want 200 or 202", st, code, err))
-		}
-		if bound, err := a.boundWithin(path, 2*time.Second); err != nil || !bound {
-			return FailCheck(fmt.Sprintf("the once put sent directly did not execute (bound=%v, %v)", bound, err))
-		}
-		if st, err := a.remove(path); err != nil || st != 200 {
-			return FailCheck(fmt.Sprintf("removing the binding answered %d (%v)", st, err))
-		}
-		return a.depositRefused(path, inbox, 409, "duplicate_request_id", req)
+		return a.depositRefused(path, inbox, 403, "request_expired", a.putRequest(path, inbox, &past))
 	})
 
 	return r.Results()
@@ -282,9 +150,8 @@ func carriedPath(a *carriedParty, row string) string {
 // putRequest returns a builder for one signed carried EXECUTE: a tree:put at
 // path, authored by a under its own grant, delivering its result to a's
 // inbox at the target (its own row's, under carriedResultsInbox). Calling it
-// again returns the same bytes, so a once
-// request can be presented twice.
-func (a *carriedParty) putRequest(path, inbox string, expiresAt *uint64, once *bool) func() (entity.Envelope, error) {
+// again returns the same bytes.
+func (a *carriedParty) putRequest(path, inbox string, expiresAt *uint64) func() (entity.Envelope, error) {
 	var built *entity.Envelope
 	return func() (entity.Envelope, error) {
 		if built != nil {
@@ -303,7 +170,7 @@ func (a *carriedParty) putRequest(path, inbox string, expiresAt *uint64, once *b
 			return entity.Envelope{}, err
 		}
 		env, err := a.execute("system/tree", "put", params, res, func(d *types.ExecuteData) {
-			d.ExpiresAt, d.Once = expiresAt, once
+			d.ExpiresAt = expiresAt
 			d.DeliverTo = &types.DeliverySpec{URI: "entity://" + string(a.peer) + "/" + inbox, Operation: "receive"}
 			d.DeliverToken = tok.ContentHash
 		})

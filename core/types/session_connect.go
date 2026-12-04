@@ -67,10 +67,6 @@ type SessionHelloData struct {
 	KeyTypes    []string `cbor:"key_types,omitempty"`
 	// SkewMs is the responder's declared S (§5.5, S-8), optional.
 	SkewMs *uint64 `cbor:"skew_ms,omitempty"`
-	// OnceMaxMs, present, declares that this peer offers once, and is the
-	// longest expires_at − now it accepts for a once request
-	// (carried-request DRAFT 2 §6 item 7). The session proof covers it (K-2).
-	OnceMaxMs *uint64 `cbor:"once_max_ms,omitempty"`
 }
 
 // ToEntity authors the hello at the floor.
@@ -94,10 +90,6 @@ type SessionAuthenticateData struct {
 	HashFormats []string             `cbor:"hash_formats,omitempty"`
 	KeyTypes    []string             `cbor:"key_types,omitempty"`
 	Grant       *CapabilityGrantData `cbor:"grant,omitempty"`
-	// OnceMaxMs is the initiator's once declaration (§6 item 7): the
-	// session is symmetric. go's initiator does not offer once, so it
-	// never sets it.
-	OnceMaxMs *uint64 `cbor:"once_max_ms,omitempty"`
 }
 
 // ToEntity authors the authenticate params at the floor.

@@ -912,7 +912,8 @@ func (e *Engine) deliveryLoop(ctx context.Context, shard chan pendingDelivery) {
 			// when each notification, and any include_payload body with it,
 			// leaves. One that is not ends the subscription, as unsubscribe
 			// would, and nothing further is delivered: a notification still
-			// queued for an ended subscription is dropped here too.
+			// queued for an ended subscription is dropped here too. A check
+			// that could not be read withholds only this notification.
 			e.mu.RLock()
 			activeSub, registered := e.subscriptions[pd.subscriptionID]
 			var subData types.SubscriptionData
@@ -932,6 +933,17 @@ func (e *Engine) deliveryLoop(ctx context.Context, shard chan pendingDelivery) {
 				// no new vocabulary, as §4.7 already requires a marker on a
 				// capability rejection.
 				code := livenessCode(err)
+				if code == "storage_error" {
+					// A check that could not run is no verdict (§13.1 ends
+					// on "not live", §14.1 binds "the code the failed check
+					// answers"): this notification is withheld and marked
+					// lost, and the subscription stays armed, as Load leaves
+					// a record it could not re-decide. Rust's reading, which
+					// go recommends to arch (rust R-28f-1, go R-28f-2).
+					e.logf("subscription %s: liveness of %s could not be read (%v); withholding this notification", pd.subscriptionID, subData.SubscriberCapability, err)
+					e.bindLostMarker(pd.req.ChainID, pd.subscriptionID, code, pd.req.DeliverURI, livenessStatus(code), code)
+					continue
+				}
 				e.logf("subscription %s: subscriber capability %s is not live (%v); ending it", pd.subscriptionID, subData.SubscriberCapability, err)
 				e.bindLostMarker(pd.req.ChainID, pd.subscriptionID, code, pd.req.DeliverURI, livenessStatus(code), code)
 				e.terminateSubscription(pd.subscriptionID, code)

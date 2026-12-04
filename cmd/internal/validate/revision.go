@@ -196,6 +196,12 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("keep_both_strategy_applied", "REVISION v2.8 §2.3 (R4)")
 	r.Declare("keep_both_additional_binding", "REVISION v2.8 §2.3 (R4)")
 	r.Declare("keep_both_original_entity", "REVISION v2.8 §2.3 (R4)")
+	// A strategy decides only a path both sides changed (§4.4.4): a path
+	// one side changed takes that side under every strategy (rust K-72,
+	// R-28h-1). Each strategy fails it differently, so each has its row.
+	r.Declare("merge_keep_both_leaves_a_one_sided_change_at_its_path", "REVISION v3.17 §4.4.4")
+	r.Declare("merge_source_wins_leaves_a_one_sided_change_at_its_path", "REVISION v3.17 §4.4.4")
+	r.Declare("merge_manual_leaves_a_one_sided_change_at_its_path", "REVISION v3.17 §4.4.4")
 
 	// --- Step 1: Handler manifest ---
 
@@ -1834,6 +1840,130 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		return FailCheck("keep-both path not found in listing")
 	})
+
+	// --- §4.4.4: a strategy decides only a path both sides changed ---
+	//
+	// Every other strategy-installing row edits one path on both sides, so a
+	// kernel that applies the strategy to every path it sees passes them all
+	// (rust K-72: under keep-both an edit on one side, merged with any change
+	// on the other, put the base back and moved the edit to a .keep-both-
+	// copy; source-wins dropped an edit; manual invented a conflict). Here no
+	// path is changed on both sides: the merging side edits "mine" and adds
+	// "added_mine", the incoming side edits "theirs" and adds "added_theirs".
+	// Under every strategy the merge is clean, each change is at its own path,
+	// and nothing is kept beside it.
+	oneSided := func(strategy string) CheckOutcome {
+		pfx := revisionTestPrefix("onesided-" + strategy)
+		cfgName := "onesided-all"
+		setCfg := func() error {
+			cfg := types.RevisionMergeConfigData{Pattern: "*", Strategy: strategy}
+			resp, err := client.RevisionExecute(ctx, "merge-config", types.RevisionMergeConfigParamsData{
+				Scope: "path", Name: cfgName, Action: "set", Config: &cfg,
+			})
+			if err != nil {
+				return err
+			}
+			if resp.Status != 200 {
+				return fmt.Errorf("merge-config set %s answered %d %s", strategy, resp.Status, revisionErrorCode(resp))
+			}
+			return nil
+		}
+		clearCfg := func() {
+			_, _ = client.RevisionExecute(ctx, "merge-config", types.RevisionMergeConfigParamsData{
+				Scope: "path", Name: cfgName, Action: "delete",
+			})
+		}
+		clearCfg()
+		defer clearCfg()
+
+		doc := func(content string) entity.Entity {
+			return mustCreateEntity("test/revision-doc", map[string]string{"content": content})
+		}
+		commit := func() (hash.Hash, error) {
+			resp, err := client.RevisionExecute(ctx, "commit", types.RevisionCommitParamsData{Prefix: pfx})
+			if err != nil {
+				return hash.Hash{}, err
+			}
+			var res types.RevisionCommitResultData
+			if _, err := decodeRevisionResult(resp, &res); err != nil || res.Version.IsZero() {
+				return hash.Hash{}, fmt.Errorf("commit answered %d with no version", resp.Status)
+			}
+			return res.Version, nil
+		}
+
+		client.TreePut(ctx, pfx+"mine", doc("base"))
+		client.TreePut(ctx, pfx+"theirs", doc("base"))
+		base, err := commit()
+		if err != nil {
+			return FailCheck("base commit: " + err.Error())
+		}
+		if err := setCfg(); err != nil {
+			return FailCheck(err.Error())
+		}
+
+		mineEdit, addedMine := doc("mine-edit"), doc("added-mine")
+		client.TreePut(ctx, pfx+"mine", mineEdit)
+		client.TreePut(ctx, pfx+"added_mine", addedMine)
+		local, err := commit()
+		if err != nil {
+			return FailCheck("merging side's commit: " + err.Error())
+		}
+		checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{Prefix: pfx, Version: base})
+		theirsEdit, addedTheirs := doc("theirs-edit"), doc("added-theirs")
+		client.TreePut(ctx, pfx+"theirs", theirsEdit)
+		client.TreePut(ctx, pfx+"added_theirs", addedTheirs)
+		remote, err := commit()
+		if err != nil {
+			return FailCheck("incoming side's commit: " + err.Error())
+		}
+		checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{Prefix: pfx, Version: local})
+
+		resp, err := client.RevisionExecute(ctx, "merge", types.RevisionMergeParamsData{Prefix: pfx, RemoteVersion: remote})
+		if err != nil {
+			return FailCheck("merge: " + err.Error())
+		}
+		if resp.Status != 200 {
+			return FailCheck(fmt.Sprintf("merge answered %d %s", resp.Status, revisionErrorCode(resp)))
+		}
+		var mr types.RevisionMergeResultData
+		if _, err := decodeRevisionResult(resp, &mr); err != nil {
+			return FailCheck("merge result: " + err.Error())
+		}
+		if mr.Status != "merged" || len(mr.Conflicts) != 0 {
+			return FailCheck(fmt.Sprintf("under %s, a merge in which no path changed on both sides answered status=%q conflicts=%v; §4.4.4 applies the strategy only to a path both sides changed, so it is clean", strategy, mr.Status, mr.Conflicts))
+		}
+		for _, want := range []struct {
+			path string
+			ent  entity.Entity
+			side string
+		}{
+			{"mine", mineEdit, "the merging side's edit"},
+			{"theirs", theirsEdit, "the incoming side's edit"},
+			{"added_mine", addedMine, "the merging side's add"},
+			{"added_theirs", addedTheirs, "the incoming side's add"},
+		} {
+			got, _, err := client.TreeGet(ctx, pfx+want.path)
+			if err != nil {
+				return FailCheck(fmt.Sprintf("under %s, %s at %q is gone after the merge: %v", strategy, want.side, want.path, err))
+			}
+			if got.ContentHash != want.ent.ContentHash {
+				return FailCheck(fmt.Sprintf("under %s, %q holds %s, not %s: a path only one side changed takes that side (§4.4.4)", strategy, want.path, got.ContentHash, want.side))
+			}
+		}
+		listing, _, err := client.TreeListing(ctx, pfx)
+		if err != nil {
+			return FailCheck("tree listing: " + err.Error())
+		}
+		for entryPath := range listing {
+			if strings.Contains(entryPath, ".keep-both-") {
+				return FailCheck(fmt.Sprintf("under %s, the merge kept a copy at %q of a path only one side changed", strategy, entryPath))
+			}
+		}
+		return PassCheck(fmt.Sprintf("under %s, each one-sided edit and add is at its own path, status merged, no conflict, no kept copy", strategy))
+	}
+	r.Run("merge_keep_both_leaves_a_one_sided_change_at_its_path", func() CheckOutcome { return oneSided("keep-both") })
+	r.Run("merge_source_wins_leaves_a_one_sided_change_at_its_path", func() CheckOutcome { return oneSided("source-wins") })
+	r.Run("merge_manual_leaves_a_one_sided_change_at_its_path", func() CheckOutcome { return oneSided("manual") })
 
 	// --- v3.3 §4.4.18 merge-config op conformance vectors ---
 	//

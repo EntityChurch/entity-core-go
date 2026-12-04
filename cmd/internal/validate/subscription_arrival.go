@@ -81,7 +81,14 @@ func dt2Run(ctx context.Context, client *PeerClient, tag, inbox string, token en
 // subID as its step (SUBSCRIPTION §4.7 fills step with the subscription id).
 // The chain id and reason segments vary by kernel, so it walks the subtree.
 func dt2LostFor(ctx context.Context, client *PeerClient, subID string) bool {
+	_, ok := dt2LostMarker(ctx, client, subID)
+	return ok
+}
+
+// dt2LostMarker is dt2LostFor's marker, when one names subID.
+func dt2LostMarker(ctx context.Context, client *PeerClient, subID string) (types.ChainErrorLostData, bool) {
 	const sink = "system/runtime/chain-errors/lost/"
+	var found types.ChainErrorLostData
 	var walk func(prefix string, depth int) bool
 	walk = func(prefix string, depth int) bool {
 		if depth == 0 {
@@ -90,7 +97,11 @@ func dt2LostFor(ctx context.Context, client *PeerClient, subID string) bool {
 				return false
 			}
 			var md types.ChainErrorLostData
-			return ecf.Decode(ent.Data, &md) == nil && md.StepIndex == subID
+			if ecf.Decode(ent.Data, &md) != nil || md.StepIndex != subID {
+				return false
+			}
+			found = md
+			return true
 		}
 		entries, _, err := client.TreeListing(ctx, prefix+"/")
 		if err != nil {
@@ -103,7 +114,8 @@ func dt2LostFor(ctx context.Context, client *PeerClient, subID string) bool {
 		}
 		return false
 	}
-	return walk(strings.TrimSuffix(sink, "/"), 4)
+	ok := walk(strings.TrimSuffix(sink, "/"), 4)
+	return found, ok
 }
 
 // dt2Holder opens a second principal's own connection to the target: a fresh

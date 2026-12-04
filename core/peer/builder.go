@@ -58,7 +58,6 @@ type config struct {
 	session                bool
 	acceptPlain            bool
 	acceptTLS13            bool
-	onceMaxMs              uint64
 }
 
 // handlerEntry preserves WithHandler insertion order so type registration
@@ -100,19 +99,6 @@ func WithAcceptPlain(on bool) Option {
 // byte. A dial speaks tls13 only to an address that names it.
 func WithAcceptTLS13(on bool) Option {
 	return func(c *config) { c.acceptTLS13 = on }
-}
-
-// WithOnce makes this peer offer at-most-once execution at the author's
-// request (carried-request DRAFT 2 §6), accepting once requests whose
-// expires_at is at most maxMs ahead, and declaring once_max_ms = maxMs in its
-// hello. The record is in memory: after a start, every once request is
-// refused 503 once_record_full for maxMs + 3S on a clock that does not step
-// (§4.2b item 5, core -39-B B2). The record keeps nothing, so a restart that
-// lowers maxMs waits only the new value: raise it freely, but lower it only
-// after the old value + 3S has passed with the peer down. 0, the default, does
-// not offer once: a once request is refused 501 once_unsupported.
-func WithOnce(maxMs uint64) Option {
-	return func(c *config) { c.onceMaxMs = maxMs }
 }
 
 // WithIdentity sets the peer's keypair.

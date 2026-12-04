@@ -132,6 +132,8 @@ func ensureImage(repoDir, image string) {
 	if sha != "" && !dirty {
 		if err := podmanTag(image, srcTag); err != nil {
 			fmt.Fprintf(os.Stderr, "peer-manager: note — could not tag %s (%v); provenance not recorded for this build.\n", srcTag, err)
+		} else {
+			dropSupersededSrcTags(image, sha)
 		}
 	}
 
@@ -216,6 +218,38 @@ func gitStamp(repoDir string) (sha string, dirty bool) {
 		return sha, false
 	}
 	return sha, strings.TrimSpace(string(st)) != ""
+}
+
+// dropSupersededSrcTags untags every `<image>:src-<C>` other than HEAD's, once
+// HEAD's is recorded (py P-28a-3: 98 superseded tags had piled up on one host).
+// Tags only: an image a running container uses keeps its layers, and a seat
+// that returns to an older commit rebuilds it, as it would on a fresh host.
+func dropSupersededSrcTags(image, sha string) {
+	out, err := exec.Command("podman", "image", "ls", "--filter", "reference="+image+":src-*",
+		"--format", "{{.Repository}}:{{.Tag}}").Output()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "peer-manager: note — could not list %s src tags (%v); none dropped.\n", image, err)
+		return
+	}
+	for _, ref := range supersededSrcTags(strings.Fields(string(out)), sha) {
+		if err := exec.Command("podman", "untag", ref).Run(); err != nil {
+			fmt.Fprintf(os.Stderr, "peer-manager: note — could not untag %s (%v).\n", ref, err)
+		}
+	}
+}
+
+// supersededSrcTags returns the refs among listed whose tag is `src-<C>` with
+// C ≠ sha. Pure, so the choice is testable without podman.
+func supersededSrcTags(listed []string, sha string) []string {
+	var drop []string
+	for _, ref := range listed {
+		i := strings.LastIndex(ref, ":src-")
+		if i < 0 || ref[i+len(":src-"):] == sha || sha == "" {
+			continue
+		}
+		drop = append(drop, ref)
+	}
+	return drop
 }
 
 func podmanImageExists(ref string) bool {

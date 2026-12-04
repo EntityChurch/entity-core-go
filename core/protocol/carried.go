@@ -13,12 +13,11 @@ import (
 
 // AdmitCarried is carried admission's dispatch (EXTENSION-INBOX v5.10 §3.2a
 // step 5): the carried EXECUTE runs as its author's request, verified by §5.2
-// verify_request from the address gate on, its own expires_at and once
-// included: it is unprotected (core §4.2a), so the structure step requires a
-// deadline, the deadline step judges it, and the once step records it. Until
-// 2026-11-16 a nil connState skipped all three, so an inner deadline earlier
-// than the wrapper's was not judged and a once request ran again when it was
-// also deposited (G-16b-2). Only session authorship is skipped — it does not
+// verify_request from the address gate on, its own expires_at included: it
+// is unprotected (core §4.2a), so the structure step requires a deadline and
+// the deadline step judges it. Until 2026-11-16 a nil connState skipped both,
+// so an inner deadline earlier than the wrapper's was not judged (G-16b-2).
+// Only session authorship is skipped — it does not
 // apply, because this admission replaces it. A carried
 // request never reaches the connect handler: connect is a session's own
 // exchange (§4.2a).

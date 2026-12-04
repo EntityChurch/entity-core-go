@@ -33,9 +33,7 @@ const deepChainLinks = 200
 
 func declareSessionFold27(r *CheckRunner) {
 	r.Declare("session_fold_deadline_before_chain_depth", "ENTITY-CORE-PROTOCOL §5.2 (0.8.3.27) order (F123): a request whose chain exceeds the depth bound answers 400 chain_depth_exceeded while live, and 403 request_expired once expired — the deadline comes before every chain refusal, whatever its status")
-	r.Declare("session_fold_once_on_renew_400", "ENTITY-CORE-PROTOCOL §5.2 (0.8.3.27), §3.2 (F124): once: true on a connect renew → 400 invalid_request; structure covers every EXECUTE")
-	r.Declare("session_fold_once_false_is_absent", "ENTITY-CORE-PROTOCOL §3.2 (0.8.3.27) (F124): once: false is the same request as no once — it executes, and the same envelope again executes again, at a peer that offers once and at one that does not")
-	r.Declare("session_fold_once_after_operation_existence", "ENTITY-CORE-PROTOCOL §5.2 (0.8.3.27), §4.2b item 3, §6.5: once: true on an operation the handler does not implement → 501 unsupported_operation with no record; the same (author, request_id) on an implemented operation then gets the once step's own answer (200 at a peer offering once, 501 once_unsupported at one that does not)")
+	r.Declare("session_once_is_an_unknown_member", "ENTITY-CORE-PROTOCOL §2.10, §3.2 (0.8.3.40: once leaves the core): once: true on an authored EXECUTE is an unknown member and ignored — the request executes, and the same envelope again executes again; never 501 once_unsupported, never 409 duplicate_request_id")
 	r.Declare("session_fold_response_never_answered", "ENTITY-CORE-PROTOCOL §3.3 (0.8.3.27), §4.11 (F125): a response frame that fails the receive boundary, and one that fails §3.3's tests, are discarded and nothing is written back — the next frame the peer sends answers the request that follows them")
 	r.Declare("session_fold_member_types_before_signature", "ENTITY-CORE-PROTOCOL §5.2 (0.8.3.27) order (F126): an EXECUTE whose deliver_to, audience or uri does not have its declared type, under a signature that does not verify → 400 invalid_request naming the envelope, never 401")
 	r.Declare("session_fold_unreferenced_miskeyed_entry_400", "ENTITY-CORE-PROTOCOL §1.8 (0.8.3.27), §5.2a (SA-PY-95: mechanism (b) withdrawn): an honest request carrying an extra included entry, referenced by nothing, whose key does not bind it → 400 hash_mismatch naming nothing")
@@ -98,7 +96,6 @@ func reshaped(env entity.Envelope, author entity.Entity, member string, v any) (
 func runSessionFold27(r *CheckRunner, addr string) {
 	ahead := capability.FreshnessNow() + protocol.DefaultRequestLifetimeMs
 	past := capability.FreshnessNow() - 2*capability.MaxSkewMs
-	yes, no := true, false
 	var a, b *carriedParty
 	var setupErr error
 	if a, setupErr = newCarriedParty(addr); setupErr == nil {
@@ -162,83 +159,20 @@ func runSessionFold27(r *CheckRunner, addr string) {
 		}
 		return PassCheck("live: 400 chain_depth_exceeded; expired: 403 request_expired — the deadline precedes the chain")
 	})
-	r.Run("session_fold_once_on_renew_400", func() CheckOutcome {
+	r.Run("session_once_is_an_unknown_member", func() CheckOutcome {
 		if out, ok := fixture(); !ok {
 			return out
 		}
-		p, err := buildAnyParams(map[string]interface{}{})
+		env, err := b.ownWith("once", true)
 		if err != nil {
 			return FailCheck(err.Error())
 		}
-		raw, err := ecf.Encode(p)
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		exp := capability.FreshnessNow() + 3_000
-		exec, err := types.ExecuteData{RequestID: protocol.NewRequestID(), URI: "system/protocol/connect",
-			Operation: "renew", Params: cbor.RawMessage(raw), Once: &yes, ExpiresAt: &exp}.ToEntity()
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		if err := want(b.rs, entity.NewEnvelope(exec, nil), 400, "invalid_request", "renew with once: true"); err != nil {
-			return FailCheck(err.Error())
-		}
-		return PassCheck("400 invalid_request")
-	})
-	r.Run("session_fold_once_false_is_absent", func() CheckOutcome {
-		if out, ok := fixture(); !ok {
-			return out
-		}
-		env, err := b.requestWith(b.token, b.included, func(d *types.ExecuteData) { d.Once, d.ExpiresAt = &no, &ahead })
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		for _, what := range []string{"once: false", "the same envelope again"} {
+		for _, what := range []string{"once: true", "the same envelope again"} {
 			if err := want(b.rs, env, 200, "", what); err != nil {
-				return FailCheck(err.Error() + " — once: false is no once (no 501, no 409)")
+				return FailCheck(err.Error() + " — once is not a core member since 0.8.3.40: a 501 once_unsupported or a 409 is the withdrawn §4.2b")
 			}
 		}
-		return PassCheck("200, then 200 again")
-	})
-	r.Run("session_fold_once_after_operation_existence", func() CheckOutcome {
-		if out, ok := fixture(); !ok {
-			return out
-		}
-		decl := b.hello.Hello.OnceMaxMs
-		if decl != nil {
-			// The quiet period after a start is waited out by that row.
-			if out, ok := r.Require("session_once_at_most_once"); !ok {
-				return out
-			}
-		}
-		exp := capability.FreshnessNow() + 3_000
-		if decl != nil && *decl < 3_000 {
-			exp = capability.FreshnessNow() + *decl/2
-		}
-		rid := protocol.NewRequestID()
-		unimpl, err := b.requestWith(b.token, b.included, func(d *types.ExecuteData) {
-			d.Once, d.ExpiresAt, d.RequestID, d.Operation = &yes, &exp, rid, "no-such-operation"
-		})
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		if err := want(b.rs, unimpl, 501, "unsupported_operation", "once on an unimplemented operation"); err != nil {
-			return FailCheck(err.Error() + " — operation-existence precedes the once step")
-		}
-		impl, err := b.requestWith(b.token, b.included, func(d *types.ExecuteData) { d.Once, d.ExpiresAt, d.RequestID = &yes, &exp, rid })
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		if decl == nil {
-			if err := want(b.rs, impl, 501, "once_unsupported", "the same (author, request_id) on get"); err != nil {
-				return FailCheck(err.Error())
-			}
-			return PassCheck("501 unsupported_operation, then 501 once_unsupported at a peer that does not offer once")
-		}
-		if err := want(b.rs, impl, 200, "", "the same (author, request_id) on get"); err != nil {
-			return FailCheck(err.Error() + " — a 409 here means the refused request was recorded")
-		}
-		return PassCheck("501 unsupported_operation and no record: the same (author, request_id) then executes")
+		return PassCheck("200, then 200 again: once: true is ignored")
 	})
 	r.Run("session_fold_response_never_answered", func() CheckOutcome {
 		if out, ok := fixture(); !ok {

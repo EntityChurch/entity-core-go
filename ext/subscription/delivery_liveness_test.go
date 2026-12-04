@@ -22,7 +22,8 @@ import (
 // that the stored capability is still live: not revoked, not expired, its
 // -K record held. When it is not, the subscription delivers nothing further
 // and ends. include_payload bodies ride the same check. A failed read of the
-// revocation or record state is not live.
+// revocation or record state is no verdict: it withholds that notification,
+// marked lost with storage_error, and ends nothing (rust R-28f-1, go R-28f-2).
 
 // liveRig subscribes under a capability with get (and include_payload when
 // asked), delivers one notification as the control, and returns the rig and
@@ -163,12 +164,37 @@ func (f failingIndex) GetErr(path string) (hash.Hash, bool, error) {
 	return store.GetChecked(f.LocationIndex, path)
 }
 
-func TestDeliveryLiveness_AFailedReadIsNotLive(t *testing.T) {
+// TestDeliveryLiveness_AFailedReadWithholdsAndEndsNothing: while the
+// revocation or record read fails, nothing is delivered and the subscription
+// stays registered and bound; once the store reads again, the next change is
+// delivered.
+//
+// Mutation: drop the storage_error arm at the liveAtDelivery call site → the
+// subscription ends and the delivery after the store recovers never arrives.
+func TestDeliveryLiveness_AFailedReadWithholdsAndEndsNothing(t *testing.T) {
 	for _, prefix := range []string{capability.RevocationsRoot + "/", capability.IssuedRoot + "/"} {
 		t.Run(prefix, func(t *testing.T) {
 			r, _ := liveRig(t, false)
-			r.engine.SetLocationIndex(failingIndex{LocationIndex: r.engine.locationIndex, prefix: prefix})
-			assertEnded(t, r)
+			healthy := r.engine.locationIndex
+			r.engine.SetLocationIndex(failingIndex{LocationIndex: healthy, prefix: prefix})
+			r.change("local/data/b")
+			if n := len(r.notifications(t)); n != 1 {
+				t.Fatalf("%d notifications in all while the read fails, want only the control's", n)
+			}
+			r.engine.mu.RLock()
+			n := len(r.engine.subscriptions)
+			r.engine.mu.RUnlock()
+			if n != 1 {
+				t.Fatalf("%d subscriptions registered after a failed read, want 1", n)
+			}
+			if n := len(healthy.List("system/subscription/")); n != 1 {
+				t.Fatalf("%d subscriptions bound after a failed read, want 1", n)
+			}
+			r.engine.SetLocationIndex(healthy)
+			r.change("local/data/c")
+			if n := len(r.notifications(t)); n != 2 {
+				t.Errorf("%d notifications in all once the store reads again, want 2", n)
+			}
 		})
 	}
 }
@@ -247,12 +273,18 @@ func TestDeliveryLiveness_AnExpiryEndBindsALostMarkerWithItsCode(t *testing.T) {
 	}
 }
 
-func TestDeliveryLiveness_AFailedReadEndBindsStorageError(t *testing.T) {
+func TestDeliveryLiveness_AWithheldNotificationBindsStorageError(t *testing.T) {
 	r, _ := liveRig(t, false)
 	id := onlySubscription(t, r)
 	r.engine.SetLocationIndex(failingIndex{LocationIndex: r.engine.locationIndex, prefix: capability.RevocationsRoot + "/"})
-	assertEnded(t, r)
-	if got := lostReasons(r, id); len(got) != 1 || got[0] != "storage_error" {
-		t.Errorf("lost markers %v, want one with reason storage_error", got)
+	r.change("local/data/b")
+	got := lostReasons(r, id)
+	if len(got) == 0 {
+		t.Fatalf("no lost marker for a withheld notification, want storage_error")
+	}
+	for _, g := range got {
+		if g != "storage_error" {
+			t.Errorf("lost markers %v, want every one with reason storage_error", got)
+		}
 	}
 }

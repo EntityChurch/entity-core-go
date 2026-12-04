@@ -81,7 +81,6 @@ func (h *ConnectHandler) SessionHelloEnvelope(channel string, binding []byte) (e
 		HashFormats: h.advertisedHashFormats,
 		KeyTypes:    h.advertisedKeyTypes,
 		SkewMs:      &skew,
-		OnceMaxMs:   h.OnceMaxMs,
 	}.ToEntity()
 	if err != nil {
 		return entity.Envelope{}, err

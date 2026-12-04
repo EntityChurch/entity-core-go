@@ -109,9 +109,6 @@ type ExecuteData struct {
 	// every other authored request — one whose author is not the session's
 	// peer, and any on a binding that is not secure.
 	ExpiresAt *uint64 `cbor:"expires_at,omitempty"`
-	// Once asks for at-most-once execution at the audience before
-	// expires_at (carried-request DRAFT 2 §6): executed once, or refused.
-	Once *bool `cbor:"once,omitempty"`
 
 	// DeliverTokenMalformed records that the extension member was present
 	// and did not decode as its extension's type. Core member types judges only §3.2's members (amendment

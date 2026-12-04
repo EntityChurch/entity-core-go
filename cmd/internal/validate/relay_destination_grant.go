@@ -69,7 +69,7 @@ func runRelayDestinationGrant(ctx context.Context, clients []*PeerClient) []Chec
 			return FailCheck(controlEvidence)
 		}
 		path := carriedPath(author, "relay-dest-granted")
-		st, code, err := author.deposit(author.putRequest(path, carriedInbox("relay-dest-granted"), ahead(), nil))
+		st, code, err := author.deposit(author.putRequest(path, carriedInbox("relay-dest-granted"), ahead()))
 		if err != nil {
 			controlEvidence = "deposit: " + err.Error()
 			return FailCheck(controlEvidence)
@@ -100,7 +100,7 @@ func runRelayDestinationGrant(ctx context.Context, clients []*PeerClient) []Chec
 		}
 		defer stranger.rs.close()
 		path := carriedPath(author, "relay-dest-ungranted")
-		st, code, err := depositAsRelay(stranger, author, author.putRequest(path, carriedInbox("relay-dest-ungranted"), ahead(), nil))
+		st, code, err := depositAsRelay(stranger, author, author.putRequest(path, carriedInbox("relay-dest-ungranted"), ahead()))
 		if err != nil {
 			return FailCheck("deposit: " + err.Error())
 		}

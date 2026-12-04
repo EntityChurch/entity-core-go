@@ -49,7 +49,7 @@ func declareSessionAmend28(r *CheckRunner) {
 	r.Declare("session_amend_d4_cause_major", "ENTITY-CORE-PROTOCOL §4.11 (0.8.3.29 D-4): receive-boundary causes are cause-major — an entry failing the entity test and a mis-keyed entry, the first sorting first and then last, are each 400 invalid_request on every run (controls: each alone, invalid_request and hash_mismatch)")
 	r.Declare("session_amend_d5_any_author_signature_suffices", "ENTITY-CORE-PROTOCOL §5.2 (0.8.3.29 D-5): any signature over the root by the author that verifies suffices, and other signatures over the root are ignored — an extra one forged by the author, forged by another signer, or valid by another signer, sorting first and last, is 200 on every run (control: the honest request, 200)")
 	r.Declare("session_amend_d6_connect_operation_is_bare", "ENTITY-CORE-PROTOCOL §4.7 step 4, §4.2a (0.8.3.29 D-6): renew carrying author, author with its signature, or capability → 400 invalid_request (control: bare renew, 200)")
-	r.Declare("session_amend_d7_once_on_connect", "ENTITY-CORE-PROTOCOL §4.7 step 4, §4.2b item 1 (0.8.3.29 D-7): once: true on an unimplemented connect operation → 501 unsupported_operation (control: 501 without once); on a second authenticate → 409; on renew → 400 invalid_request; the first two with author and expires_at added → still 501 and 409, the members judged after them (G-K32-1)")
+	r.Declare("session_amend_d7_once_on_connect", "ENTITY-CORE-PROTOCOL §4.7 step 4, §2.10 (0.8.3.29 D-7; 0.8.3.40 once leaves the core): once: true on a connect EXECUTE is an unknown member — on an unimplemented connect operation → 501 unsupported_operation (control: 501 without once); on a second authenticate → 409; on renew → served 200, not refused; the first two with author and expires_at added → still 501 and 409, the members judged after them (G-K32-1)")
 	r.Declare("session_amend_d8_refusal_reads_no_request_id", "ENTITY-CORE-PROTOCOL §3.3, §4.11 (0.8.3.29 D-8): a refusal that read no request_id carries request_id present and the empty string — an EXECUTE with no request_id, and one whose request_id is not text, each with a mis-keyed entry → 400 hash_mismatch, request_id \"\" (control: the same frame with a request_id, 400 hash_mismatch)")
 	r.Declare("session_amend_d9_extension_member_not_core_typed", "ENTITY-CORE-PROTOCOL §2.10, §5.2 (0.8.3.29 D-9): core member types judges only §3.2's members — a mistyped deliver_token, or a member no extension defines, under a signature that does not verify → 401, never a member-types 400 (control: the forged request with neither, 401)")
 	r.Declare("session_amend_d10_absent_resource_checked_on_its_prefix", "ENTITY-CORE-PROTOCOL §6.3 item 2 (0.8.3.29 D-10): a get with no resource is checked on its prefix, the root — it answers what targets: [\"\"] answers: under a child narrowed to one subtree both are 403 capability_denied, never a 200 listing; under the session grant both are 200, the same listing (CORE-RESOURCE-TWO-EMPTIES-1 arm (a) unchanged)")
@@ -661,8 +661,11 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 		if err != nil {
 			return FailCheck(err.Error())
 		}
-		if err := expectAnswer(a.rs, renew, 400, "invalid_request", "once: true on renew"); err != nil {
-			return FailCheck(err.Error())
+		// 0.8.3.40: once is no longer a core member. On a connect EXECUTE it
+		// is unknown and ignored (§2.10), so renew is served; until then
+		// step 4 refused it 400 (D-7).
+		if err := expectAnswer(a.rs, renew, 200, "", "once: true on renew"); err != nil {
+			return FailCheck(err.Error() + " — since 0.8.3.40 once is an unknown member, ignored; a 400 is the withdrawn D-7 refusal")
 		}
 		// G-K32-1: the same two with author and expires_at added, as keystone
 		// sends them. Step 4 judges them, and it follows 501 and 409.
@@ -692,7 +695,7 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 		if err := expectAnswer(a.rs, second, 409, "", "once: true, author and expires_at on a second authenticate"); err != nil {
 			return FailCheck(err.Error() + " — the established-state 409 precedes step 4")
 		}
-		return PassCheck("once: true — unimplemented connect operation 501, second authenticate 409, renew 400; with author and expires_at added, still 501 and 409")
+		return PassCheck("once: true — unimplemented connect operation 501, second authenticate 409, renew served 200 (once ignored); with author and expires_at added, still 501 and 409")
 	})
 
 	r.Run("session_amend_d8_refusal_reads_no_request_id", func() CheckOutcome {

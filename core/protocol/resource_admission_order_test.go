@@ -12,19 +12,15 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// TestResourceAdmissionPrecedesResolutionScopeAndOnce is §6.5's order as the
+// TestResourceAdmissionPrecedesResolutionAndScope is §6.5's order as the
 // amendment's F128 row restates it (PROPOSAL-POST-0.8.3.28 Part C): resource
 // admission (400 invalid_path) comes before handler resolution (404) and
 // scope (403), because an inadmissible target is a fault in the caller's own
-// bytes, the same for every caller — and so before the once step, which is
-// last. Until 2026-10-17 go
-// admitted resources after the once step: a once request with a bad target
-// was recorded, then refused, and its honest retry drew 409.
+// bytes, the same for every caller.
 //
-// Mutation: move the resource-admission block back below onceStep → the
-// once rows read 409 on the retry, and the out-of-scope and no-handler rows
-// read 403 and 404.
-func TestResourceAdmissionPrecedesResolutionScopeAndOnce(t *testing.T) {
+// Mutation: move the resource-admission block below scope → the
+// out-of-scope and no-handler rows read 403 and 404.
+func TestResourceAdmissionPrecedesResolutionAndScope(t *testing.T) {
 	localKP, _ := crypto.Generate()
 	callerKP, _ := crypto.Generate()
 	h := &grant813OKHandler{}
@@ -33,22 +29,20 @@ func TestResourceAdmissionPrecedesResolutionScopeAndOnce(t *testing.T) {
 	if err := SeedHandlersFromRegistry(d.Store, d.LocationIndex, d.Registry); err != nil {
 		t.Fatal(err)
 	}
-	d.Once = onceOver(NewOnceRecord(60_000, DefaultOncePerAuthor, DefaultOnceTotal, 0)) // quiet period long over
 	callerID, _ := callerKP.IdentityEntity()
 	local := string(localKP.PeerID())
 	now := capability.FreshnessNow()
 	exp := now + 5_000
-	yes := true
 	wide := capFromLocal(t, localKP, callerID, "app/ord")
 	narrow := narrowCapFromLocal(t, localKP, callerID)
 	bad := &types.ResourceTarget{Targets: []string{"/" + local + "/a//b"}}
 	good := &types.ResourceTarget{Targets: []string{"/" + local + "/a/b"}}
 
-	send := func(path string, caps []entity.Entity, res *types.ResourceTarget, once *bool, rid string) (uint, string) {
+	send := func(path string, caps []entity.Entity, res *types.ResourceTarget, rid string) (uint, string) {
 		ed := types.ExecuteData{
 			RequestID: rid, URI: entity.PathToURI("/" + local + "/" + path), Operation: "get",
 			Author: callerID.ContentHash, Capability: caps[0].ContentHash, Resource: res,
-			Audience: local, ExpiresAt: &exp, Once: once,
+			Audience: local, ExpiresAt: &exp,
 		}
 		env := signExecuteAs(t, callerKP, callerID, ed)
 		for _, e := range caps {
@@ -64,19 +58,19 @@ func TestResourceAdmissionPrecedesResolutionScopeAndOnce(t *testing.T) {
 		return dispatchStatusCode(t, d, env, cs)
 	}
 
-	if st, code := send("app/ord", wide, bad, &yes, "once-1"); st != 400 || code != "invalid_path" {
-		t.Fatalf("once, a bad target: got (%d, %q), want 400 invalid_path", st, code)
+	if st, code := send("app/ord", wide, bad, "bad-1"); st != 400 || code != "invalid_path" {
+		t.Fatalf("a bad target: got (%d, %q), want 400 invalid_path", st, code)
 	}
 	if h.ran {
 		t.Fatal("the handler ran for a refused request")
 	}
-	if st, code := send("app/ord", wide, good, &yes, "once-1"); st != 200 {
-		t.Fatalf("the same (author, request_id), a good target: got (%d, %q), want 200 — the refused request was recorded", st, code)
+	if st, code := send("app/ord", wide, good, "good-1"); st != 200 {
+		t.Fatalf("a good target: got (%d, %q), want 200", st, code)
 	}
-	if st, code := send("app/ord", narrow, bad, nil, "scope-1"); st != 400 || code != "invalid_path" {
+	if st, code := send("app/ord", narrow, bad, "scope-1"); st != 400 || code != "invalid_path" {
 		t.Fatalf("outside its scope, a bad target: got (%d, %q), want 400 invalid_path before 403", st, code)
 	}
-	if st, code := send("app/none", wide, bad, nil, "none-1"); st != 400 || code != "invalid_path" {
+	if st, code := send("app/none", wide, bad, "none-1"); st != 400 || code != "invalid_path" {
 		t.Fatalf("no handler, a bad target: got (%d, %q), want 400 invalid_path before 404", st, code)
 	}
 }
@@ -163,7 +157,6 @@ func TestConnectOperationMembersAtStep4(t *testing.T) {
 	callerKP, _ := crypto.Generate()
 	d := newF12Dispatcher(t, localKP)
 	callerID, _ := callerKP.IdentityEntity()
-	yes := true
 	exp := capability.FreshnessNow() + 5_000
 	cs := NewConnectionState()
 	cs.Completed = true
@@ -180,14 +173,13 @@ func TestConnectOperationMembersAtStep4(t *testing.T) {
 		wantCode string
 	}{
 		{"renew carrying an author → 400", types.ExecuteData{Operation: "renew", Author: callerID.ContentHash, Audience: string(localKP.PeerID()), ExpiresAt: &exp}, 400, "invalid_request"},
-		{"once on an unimplemented connect operation → 501 first", types.ExecuteData{Operation: "frobnicate", Once: &yes, ExpiresAt: &exp}, 501, "unsupported_operation"},
-		{"once on a second authenticate → 409 first", types.ExecuteData{Operation: "authenticate", Once: &yes, ExpiresAt: &exp}, 409, "connection_already_established"},
-		{"once on renew → 400", types.ExecuteData{Operation: "renew", Once: &yes, ExpiresAt: &exp}, 400, "invalid_request"},
+		{"expires_at on an unimplemented connect operation → 501 first", types.ExecuteData{Operation: "frobnicate", ExpiresAt: &exp}, 501, "unsupported_operation"},
+		{"expires_at on a second authenticate → 409 first", types.ExecuteData{Operation: "authenticate", ExpiresAt: &exp}, 409, "connection_already_established"},
 		// G-K32-1 (keystone -18-a §3): authored forms, as keystone sends them
 		// — author and expires_at, no audience. S-5's audience gate and the
 		// structure step ran ahead of the connect branch and answered 400.
-		{"author, expires_at, once on an unimplemented connect operation → 501 first", types.ExecuteData{Operation: "frobnicate", Author: callerID.ContentHash, Once: &yes, ExpiresAt: &exp}, 501, "unsupported_operation"},
-		{"author, expires_at, once on a second authenticate → 409 first", types.ExecuteData{Operation: "authenticate", Author: callerID.ContentHash, Once: &yes, ExpiresAt: &exp}, 409, "connection_already_established"},
+		{"author, expires_at on an unimplemented connect operation → 501 first", types.ExecuteData{Operation: "frobnicate", Author: callerID.ContentHash, ExpiresAt: &exp}, 501, "unsupported_operation"},
+		{"author, expires_at on a second authenticate → 409 first", types.ExecuteData{Operation: "authenticate", Author: callerID.ContentHash, ExpiresAt: &exp}, 409, "connection_already_established"},
 		{"author naming another audience on a second authenticate → 409 first", types.ExecuteData{Operation: "authenticate", Author: callerID.ContentHash, Audience: "not-this-peer"}, 409, "connection_already_established"},
 		// D-13: the four authoring members, each alone, unsigned.
 		{"renew carrying audience alone → 400", types.ExecuteData{Operation: "renew", Audience: string(localKP.PeerID())}, 400, "invalid_request"},

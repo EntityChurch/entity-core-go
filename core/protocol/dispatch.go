@@ -73,11 +73,6 @@ type Dispatcher struct {
 	// See chainerror_collect.go.
 	lastChainErrorSweep atomic.Int64
 
-	// Once is the at-most-once record (carried-request DRAFT 2 §6) when this
-	// peer offers once, nil when it does not — then a once request is
-	// refused 501 once_unsupported. Set it before serving.
-	Once *OnceRecord
-
 	// dispatchHooks fire at request-entry + request-exit around every
 	// handler-body invocation (`invoke` in handleExecute and makeLocalExecute).
 	// Per GUIDE-INSPECTABILITY v1.1 §2.1 #3. Registered at peer construction
