@@ -41,6 +41,9 @@ import (
 //   - 502 remote_fetch_failed  — outbound fetch to the remote errored
 //   - 502 incomplete_fetch     — the remote returned none of the trie
 //     entities still missing; no reference is written, nothing is merged
+//   - 502 entity_too_large     — the remote listed an entity the trie needs
+//     in too_large: it alone exceeds this connection's frame budget, so
+//     asking again on this connection cannot succeed
 //   - 200 status "remote_empty" — remote has no head at the prefix (a result, v3.13)
 //   - 500 internal_error       — handler context lacks Execute hook
 
@@ -533,6 +536,21 @@ func (h *Handler) transferTrie(ctx context.Context, hctx *handler.HandlerContext
 		if _, resp := ingest(feEnv.Included); resp != nil {
 			return resp
 		}
+		// A deferred hash is asked for again by the next round, which asks
+		// for whatever the trie still lacks. A too_large one alone exceeds
+		// this connection's frame budget (frame-budget proposal DRAFT 2 D-5):
+		// asking again cannot succeed, so stop and say so, never
+		// incomplete_fetch for a chain to retry forever.
+		if feEnv.Root.Type == types.TypeRevisionFetchEntitiesResult {
+			if fr, derr := types.RevisionFetchEntitiesResultDataFromEntity(feEnv.Root); derr == nil {
+				if h, ok := firstAsked(fr.TooLarge, missing); ok {
+					resp, _ := handler.NewErrorResponse(502, tooLargeCode,
+						fmt.Sprintf("round %d: entity %s is too large to fetch over this connection from %s",
+							round, h, p.remote))
+					return resp
+				}
+			}
+		}
 		// Progress is counted over what was ASKED for: entities the remote
 		// adds unasked do not keep the rounds going.
 		progressed := false
@@ -551,6 +569,23 @@ func (h *Handler) transferTrie(ctx context.Context, hctx *handler.HandlerContext
 			return resp
 		}
 	}
+}
+
+// tooLargeCode is pull's answer when the remote lists a hash it was asked for
+// in too_large: 502 entity_too_large (frame-budget proposal DRAFT 3 D-5), the
+// same code ext/content's EnsureClosure returns.
+const tooLargeCode = "entity_too_large"
+
+// firstAsked returns the first hash of listed that was asked for.
+func firstAsked(listed, asked []hash.Hash) (hash.Hash, bool) {
+	for _, l := range listed {
+		for _, a := range asked {
+			if l == a {
+				return l, true
+			}
+		}
+	}
+	return hash.Hash{}, false
 }
 
 // carriedHash reports whether an envelope's included carries h, by the hash this peer

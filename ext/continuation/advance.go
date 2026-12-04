@@ -222,7 +222,7 @@ func (h *Handler) routeToOnError(ctx context.Context, hctx *handler.HandlerConte
 		// inbox.receive (and similar receivers) can extract a write path.
 		errResp, dispatchErr = h.dispatchParams(ctx, hctx, types.ContinuationData{
 			Target:             cont.OnError.URI,
-			Operation:          cont.OnError.Operation,
+			Operation:          cont.OnError.EffectiveOperation(),
 			Resource:           &types.ResourceTarget{Targets: []string{cont.OnError.URI}},
 			DispatchCapability: cont.DispatchCapability,
 		}, delivery, delivery.Data, chainID)

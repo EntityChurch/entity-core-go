@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"context"
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"testing"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
@@ -265,5 +266,41 @@ func TestDeliverTokenGrant_APeerRelativeDeliverToIsLocal(t *testing.T) {
 	other, _ := crypto.Generate()
 	if _, err := d.DeliverTokenGrant(&types.DeliverySpec{URI: "/" + string(other.PeerID()) + "/system/inbox/r1", Operation: "receive"}); err == nil {
 		t.Fatal("an absolute path naming another peer's inbox was granted")
+	}
+}
+
+// A delivery spec that names no operation invokes "receive" (core §3.11,
+// NATIVE §10.7: optional, defaults to receive), so its deliver_token grants
+// receive, exactly as one that names it. Until arch -27-a §3.2 ruled the
+// field optional at every seat, go refused the token ("names no operation").
+// An absent operation is also written absent, never as "".
+func TestDeliverTokenGrant_ADeliverySpecWithNoOperationReceives(t *testing.T) {
+	var captured capturedDispatch
+	d, _, _ := newDeliveryDispatcher(t, &captured)
+	d.Registry.Register("system/inbox", inboxStub{})
+	uri := "entity://" + string(d.LocalPeerID) + "/system/inbox/r1"
+
+	want, err := d.DeliverTokenGrant(&types.DeliverySpec{URI: uri, Operation: "receive"})
+	if err != nil {
+		t.Fatalf("control, operation named: %v", err)
+	}
+	got, err := d.DeliverTokenGrant(&types.DeliverySpec{URI: uri})
+	if err != nil {
+		t.Fatalf("a delivery spec with no operation was refused: %v", err)
+	}
+	if len(got.Operations.Include) != 1 || got.Operations.Include[0] != "receive" ||
+		got.Resources.Include[0] != want.Resources.Include[0] || got.Handlers.Include[0] != want.Handlers.Include[0] {
+		t.Fatalf("grant = %+v, want %+v", got, want)
+	}
+	raw, err := ecf.Encode(types.DeliverySpec{URI: uri})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := ecf.Decode(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := m["operation"]; present {
+		t.Fatalf("an absent operation is written: %v", m)
 	}
 }

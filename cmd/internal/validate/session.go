@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/types"
 
 	"github.com/fxamacker/cbor/v2"
@@ -50,7 +49,7 @@ func runSession(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("session_chain_leaf_to_root", "EXTENSION-NETWORK §6.6 (chain leaf→root, length ≥ 1)")
 	r.Declare("session_no_self_session", "EXTENSION-NETWORK §6.6 (no self-session)")
 	r.Declare("session_minted_matches_handshake", "EXTENSION-NETWORK §6.6 (minted_capability = handshake cap)")
-	r.Declare("session_persists_across_redial", "EXTENSION-NETWORK §6.6 (R3a idempotency across reconnect)")
+	r.Declare("session_persists_across_redial", "EXTENSION-NETWORK §6.6 with ENTITY-CORE-PROTOCOL §4.2 (the reuse MAY; -P, 0.8.3.38) — after a same-identity redial, minted_capability names the token the redial was delivered; it is the same token at a granter that reuses, and otherwise the one it replaced is 403 capability_revoked (arch -27-j K-27a-4)")
 
 	allChecks := []string{
 		"session_entity_landed",
@@ -295,10 +294,8 @@ func runSession(ctx context.Context, client *PeerClient) []CheckResult {
 			return SkipCheck("minted_capability absent (OPTIONAL §6.6) — R3a idempotency anchor not recorded; nothing to verify across redial")
 		}
 		originalHash := sessionEntity.MintedCapability.Hash
+		first := holdToken(client)
 		// Redial with a fresh client (new TCP connection, same identity).
-		// Same grants ⇒ §6.6 R3a mint-fresh-overwrite leaves the cap hash
-		// stable. A regression would surface here as a fresh hash
-		// (CreatedAt-bearing token re-minted) or a missing entity.
 		fresh, err := NewPeerClientWithKeypair(client.Addr(), client.keypair)
 		if err != nil {
 			return FailCheck("create redial client: " + err.Error())
@@ -313,25 +310,31 @@ func runSession(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck("redial handshake failed: " + ch.Message)
 			}
 		}
+		// Whatever the session entity says, the shared client must leave
+		// with a live token: judgeRedial adopts a fresh one.
+		verdict := judgeRedial(ctx, client, fresh, first, "redial")
 		ent, _, err := fresh.TreeGet(ctx, sessionPath)
 		if err != nil {
 			return FailCheck("redial session read: " + err.Error())
 		}
-		var second entity.Entity = ent
-		data, decErr := types.SessionDataFromEntity(second)
+		data, decErr := types.SessionDataFromEntity(ent)
 		if decErr != nil {
 			return FailCheck("redial session decode: " + decErr.Error())
 		}
 		if data.MintedCapability == nil {
 			return FailCheck("minted_capability absent after redial — session entity was cleared")
 		}
-		if data.MintedCapability.Hash != originalHash {
-			return FailCheck(fmt.Sprintf(
-				"minted_capability.hash changed across redial: was %s, now %s — R3a idempotency broken (CreatedAt churn?)",
-				originalHash, data.MintedCapability.Hash,
-			))
+		if verdict.Severity() != Pass {
+			return verdict
 		}
-		return PassCheck("minted_capability.hash stable across redial (R3a idempotency holds end-to-end)")
+		// §6.6: the slot names the token the granter delivered last.
+		if want := fresh.CapEntity().ContentHash; data.MintedCapability.Hash != want {
+			return FailCheck(fmt.Sprintf("after the redial minted_capability.hash is %s, but the token the redial was delivered is %s; the slot names the one live handshake token (§6.6, -39-B B1)", data.MintedCapability.Hash, want))
+		}
+		if data.MintedCapability.Hash == originalHash {
+			return PassCheck("minted_capability.hash stable across redial: this granter reuses (§4.2's MAY), and the slot names the token both sessions hold")
+		}
+		return PassCheck("minted_capability.hash moved to the redial's token, and the token it replaced is 403 capability_revoked (§4.2, -P)")
 	})
 
 	return r.Results()

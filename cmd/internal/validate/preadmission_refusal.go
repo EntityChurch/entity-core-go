@@ -68,9 +68,9 @@ func runPreadmissionRefusal(ctx context.Context, newClient func() (*PeerClient, 
 		"ENTITY-CORE-PROTOCOL §4.9(c) / §4.11 (0.8.2.25) arm (f) — arch §5, 'the one arm nothing else implies and it has never been driven anywhere': a framing refusal (arm a) injected on a MULTIPLEXED connection that is carrying an admitted in-flight request MUST NOT destroy that request — it still gets its response. A bare close on the bad frame destroys unrelated admitted work; this arm is what makes the difference between close and coded-frame-continue observable. The bad frame's empty-request_id coded response is dropped (a sacrificial waiter keeps bgWaiters>=2) so the in-flight request keeps its own id-matched routing; the survival of the in-flight 200 is the witness.")
 
 	r.Declare("preadmission_stray_break_invalid_request_correlated",
-		"PROPOSAL-POST-0.8.3.24 X-9 (C-18) / ENTITY-CBOR-ENCODING §9.2 + RFC 8949 §3 / ENTITY-CORE-PROTOCOL §4.11 — a frame whose `included` value is a break (0xff) outside any indefinite-length item is NOT well-formed: 400 invalid_request (not non_canonical_ecf), and since the frame's complete EXECUTE root precedes the malformation the request_id is available, so the coded refusal MUST carry it (§4.11 'correlated by request_id where the id is available'). An uncorrelated refusal leaves the sender waiting to its deadline.")
+		"PROPOSAL-POST-0.8.3.24 X-9 (C-18) / ENTITY-CBOR-ENCODING §9.2 + RFC 8949 §3 / ENTITY-CORE-PROTOCOL §4.11 — a frame whose `included` value is a break (0xff) outside any indefinite-length item is NOT well-formed: 400 invalid_request (not non_canonical_ecf), and since the frame's complete EXECUTE root precedes the malformation the request_id is available; since 0.8.3.27 the refusal MAY carry it (§4.11: 'a request_id the peer read MAY ride in it as information, and no caller matches on it alone'), and an id that rides is the one the peer read (arch -27-j K-27a-5).")
 	r.Declare("preadmission_ai31_major0_invalid_request_correlated",
-		"PROPOSAL-POST-0.8.3.24 X-9 (C-18) / ENTITY-CBOR-ENCODING §9.2 + RFC 8949 §3 / ENTITY-CORE-PROTOCOL §4.11 — additional-information 31 on major type 0 (0x1f) as the `included` value is NOT well-formed: 400 invalid_request, correlated by the request_id of the complete EXECUTE root that precedes it.")
+		"PROPOSAL-POST-0.8.3.24 X-9 (C-18) / ENTITY-CBOR-ENCODING §9.2 + RFC 8949 §3 / ENTITY-CORE-PROTOCOL §4.11 — additional-information 31 on major type 0 (0x1f) as the `included` value is NOT well-formed: 400 invalid_request; it MAY carry the request_id of the complete EXECUTE root that precedes it, and an id that rides is that one (§4.11 since 0.8.3.27; arch -27-j K-27a-5).")
 
 	names := []string{
 		"preadmission_stray_break_invalid_request_correlated",
@@ -367,7 +367,7 @@ func runPreadmissionRefusal(ctx context.Context, newClient func() (*PeerClient, 
 	// C-18 (X-9). The frame is the envelope map {root, included} written by hand:
 	// a complete, well-formed EXECUTE root first, then `included` whose value is
 	// the malformation. Only the malformation is wrong, and the request_id is in
-	// bytes the receiver has already read whole, so it is available (§4.11). The
+	// bytes the receiver has already read whole, so it may ride (§4.11). The
 	// code is §9.2's well-formedness line; non_canonical_ecf is the misclassified
 	// answer (go's own pre-63aff76 order), and any other refusal is wrong too.
 	notWellFormed := func(label string, bad []byte) CheckOutcome {
@@ -407,10 +407,18 @@ func runPreadmissionRefusal(ctx context.Context, newClient func() (*PeerClient, 
 		if st != 400 || code != "invalid_request" {
 			return FailCheck(fmt.Sprintf("%s: got %d %q; want 400 invalid_request — RFC 8949 §3 makes it not well-formed, and §9.2 sends not-well-formed to invalid_request (non_canonical_ecf is for well-formed bytes that are not ECF)", label, st, code))
 		}
-		if data.RequestID != reqID {
-			return FailCheck(fmt.Sprintf("%s: refused 400 invalid_request but UNCORRELATED (request_id %q, want %q) — the complete EXECUTE root precedes the malformation, so the id is available and §4.11 requires the refusal to carry it", label, data.RequestID, reqID))
+		// §4.11 since 0.8.3.27: "a request_id the peer read MAY ride in it as
+		// information, and no caller matches on it alone". So an id is not
+		// required; one that rides must be the id the peer read (arch -27-j
+		// K-27a-5). The row ids keep their names so they stay comparable
+		// across seats.
+		switch data.RequestID {
+		case reqID:
+			return PassCheck(fmt.Sprintf("%s: 400 invalid_request, carrying the request_id it read (%q; §4.11's MAY)", label, reqID))
+		case "":
+			return PassCheck(fmt.Sprintf("%s: 400 invalid_request, carrying no request_id (§4.11 makes the id a MAY)", label))
 		}
-		return PassCheck(fmt.Sprintf("%s: 400 invalid_request, correlated (request_id %q)", label, reqID))
+		return FailCheck(fmt.Sprintf("%s: refused 400 invalid_request carrying request_id %q, which is not the id of the frame it refuses (%q); §4.11 lets a refusal carry the id the peer read, never another", label, data.RequestID, reqID))
 	}
 	r.Run("preadmission_stray_break_invalid_request_correlated", func() CheckOutcome {
 		return notWellFormed("stray break (0xff)", []byte{0xff})

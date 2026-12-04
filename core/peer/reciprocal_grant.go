@@ -52,6 +52,9 @@ func (p *Peer) handshakeGrantFor(remotePeerID crypto.PeerID, remoteIdentity hash
 	if err != nil {
 		return entity.Envelope{}, entity.Entity{}, err
 	}
+	// Core -39-B B1 (§4.2): the slot both halves write is held from this read
+	// to the write that names the new token (protocol.LockSessionSlot).
+	defer protocol.LockSessionSlot(string(p.keypair.PeerID()), remoteIdentity)()
 	now := capability.FreshnessNow()
 	capEnt, sigEnt, prev, reuse := protocol.ReusableHandshakeToken(p.store, p.locationIndex, p.keypair.PeerID(), localIdentity, remoteIdentity, grants, lifetime, format, now)
 	if reuse {

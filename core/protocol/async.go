@@ -48,7 +48,7 @@ func (d *Dispatcher) deliverToInbox(ctx context.Context, execData types.ExecuteD
 	}
 
 	// Default operation to "receive" if empty.
-	op := execData.DeliverTo.Operation
+	op := execData.DeliverTo.EffectiveOperation()
 	if op == "" {
 		op = "receive"
 	}

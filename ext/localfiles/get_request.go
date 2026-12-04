@@ -98,12 +98,18 @@ func (h *Handler) handleGetRequest(_ context.Context, req *handler.Request) (*ha
 		}
 	}
 
-	limit := getRequestFrameLimit(hctx)
-	found := make([]hash.Hash, 0, len(params.Hashes))
-	missing := make([]hash.Hash, 0)
+	// The frame-budget proposal (DRAFT 2), as ext/content's get:
+	// handler.BudgetSplit defers what does not fit and marks a chunk alone
+	// over the budget missing and too_large. Every requested chunk is in
+	// the blob (checked above), so nothing here is missing for any other
+	// reason.
+	split := handler.NewBudgetSplit(handler.FrameBudget(hctx), len(params.Hashes))
 	included := make(map[hash.Hash]entity.Entity, len(params.Hashes))
-	var running uint64
-	for i, c := range params.Hashes {
+	for _, c := range params.Hashes {
+		if split.Overflowed() {
+			split.Defer(c)
+			continue
+		}
 		chunk, ok := hctx.Store.Get(c)
 		if !ok {
 			// The record says the disk holds this blob, and go persists every
@@ -121,15 +127,13 @@ func (h *Handler) handleGetRequest(_ context.Context, req *handler.Request) (*ha
 		if err != nil {
 			return nil, err
 		}
-		if running+uint64(len(raw)) > limit {
-			missing = append(missing, params.Hashes[i:]...)
-			break
+		if split.Offer(c, uint64(len(raw))) {
+			included[c] = chunk
 		}
-		running += uint64(len(raw))
-		included[c] = chunk
-		found = append(found, c)
 	}
-	result, err := types.ContentGetResponseData{Found: found, Missing: missing}.ToEntity()
+	result, err := types.ContentGetResponseData{
+		Found: split.Found, Missing: split.Missing, Deferred: split.Deferred, TooLarge: split.TooLarge,
+	}.ToEntity()
 	if err != nil {
 		return nil, err
 	}
@@ -205,22 +209,4 @@ func namedChunking(cs store.ContentStore, bh hash.Hash) (uint64, uint64) {
 		}
 	}
 	return types.ChunkingFastCDC, types.DefaultChunkSize
-}
-
-// getRequestFrameLimit is the response budget for included chunks, in the
-// shape of ext/content's get: the connection's frame budget less a margin for
-// the envelope (CONTENT §4.2: include what fits in request order, the rest is
-// missing).
-func getRequestFrameLimit(hctx *handler.HandlerContext) uint64 {
-	const defaultBudget, margin uint64 = 16 * 1024 * 1024, 64 * 1024
-	budget := defaultBudget
-	if hctx.ConnectionState != nil {
-		if c, ok := hctx.ConnectionState.(interface{ EffectiveFrameBudget() uint64 }); ok {
-			budget = c.EffectiveFrameBudget()
-		}
-	}
-	if budget <= margin {
-		return 1
-	}
-	return budget - margin
 }

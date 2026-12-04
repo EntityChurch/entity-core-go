@@ -66,7 +66,14 @@ func runContent(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("descriptor_presence_rule", "CONTENT §2.4 presence rule MUST")
 	r.Declare("descriptor_integrity_check", "CONTENT §5.3 integrity check MUST")
 
-	r.Declare("frame-limit-respected", "CONTENT v3.6 Amendment 1 §6.2 MUST — frame-budget response chunking")
+	// The frame-budget proposal (PROPOSAL-A-RESPONSE-THAT-STOPS-AT-THE-FRAME-
+	// BUDGET-DEFERS-THE-REST-AND-MISSING-STAYS-TERMINAL DRAFT 2 §6). DEFER-CONTENT
+	// replaces frame-limit-respected's "the rest in missing". DEFER-PROGRESS and
+	// DEFER-TOO-LARGE need an entity alone over the budget, which no frame can
+	// carry to a peer at the default 16 MiB; they are driven in-process until a
+	// peer's budget can be configured for a check set.
+	r.Declare("defer-content", "CONTENT §6.2 / frame-budget proposal DRAFT 2 D-1, D-4 MUST — what does not fit is deferred, and re-asking for it completes the set")
+	r.Declare("defer-terminal", "CONTENT §6.2 / frame-budget proposal DRAFT 2 D-1 MUST — a hash the responder does not hold is missing, never deferred, at every budget")
 
 	// --- Step 1: Handler manifest + advertised ops ---
 
@@ -245,12 +252,14 @@ func runContent(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck("descriptor presence rule: rejected when both media_type and type_ref absent (§2.4 MUST)")
 	})
 
-	r.Run("frame-limit-respected", func() CheckOutcome {
-		// CONTENT v3.6 Amendment 1 §6.2 MUST: when the ideal response
+	r.Run("defer-content", func() CheckOutcome {
+		// Frame-budget proposal DRAFT 2 D-1: when the ideal response
 		// would exceed the connection's configured frame budget, the
-		// implementation MUST include as many entities as fit (in
-		// request order) and move the remainder to `missing`. The
-		// caller retries with the missing hashes.
+		// responder includes what fits (in request order) and lists each
+		// remaining servable hash in `deferred`, never `missing`; the
+		// caller asks again for `deferred` (D-4) and the set completes.
+		// Two hashes no peer holds ride the same request, one first and
+		// one last (past the overflow): defer-terminal judges them.
 		//
 		// Strategy: ingest a large chunk (1 MiB) into the peer many
 		// times by writing distinct large blobs through local/files,
@@ -326,67 +335,110 @@ func runContent(ctx context.Context, client *PeerClient) []CheckResult {
 			return SkipCheck(fmt.Sprintf("only %d chunks accumulated — bump fileCount/fileSize to exceed 16 MiB budget", len(allChunks)))
 		}
 
-		// One mega-request for ALL chunks at once. ~20 chunks × ~1
-		// MiB = ~20 MiB > 16 MiB budget. Conformant peer returns
-		// partial-found + non-empty missing.
-		getReq, err := types.ContentGetRequestData{Hashes: allChunks}.ToEntity()
+		// One mega-request for ALL chunks at once (~48 MiB behind a
+		// 16 MiB budget), bracketed by two hashes the peer cannot hold.
+		absentFirst, _ := hash.FromBytes(append([]byte{hash.AlgorithmSHA256}, makeDigest(0xD1)...))
+		absentLast, _ := hash.FromBytes(append([]byte{hash.AlgorithmSHA256}, makeDigest(0xD2)...))
+		request := append(append([]hash.Hash{absentFirst}, allChunks...), absentLast)
+		getResp, err := contentGetOnce(ctx, client, contentURI, request)
 		if err != nil {
-			return FailCheck("encode get request: " + err.Error())
+			return FailCheck("mega-get: " + err.Error())
 		}
-		env, _, err := client.SendExecute(ctx, contentURI, "get", getReq, &types.ResourceTarget{Targets: []string{"system/content"}})
-		if err != nil {
-			return FailCheck("send mega-get: " + err.Error())
+		r.Store("defer_content_resp", getResp)
+		r.Store("defer_content_absent", []hash.Hash{absentFirst, absentLast})
+
+		held := make(map[hash.Hash]bool, len(allChunks))
+		for _, c := range allChunks {
+			held[c] = true
 		}
-		megaResp, err := types.ExecuteResponseDataFromEntity(env.Root)
-		if err != nil {
-			return FailCheck("decode response: " + err.Error())
+		seen := make(map[hash.Hash]int, len(request))
+		for _, l := range [][]hash.Hash{getResp.Found, getResp.Missing, getResp.Deferred} {
+			for _, h := range l {
+				seen[h]++
+			}
 		}
-		if megaResp.Status != 200 {
-			return FailCheck(fmt.Sprintf("mega-get returned status %d (expected 200)", megaResp.Status))
+		for _, h := range request {
+			if seen[h] != 1 {
+				return FailCheck(fmt.Sprintf("D-1: requested hash %s appears in %d of found/missing/deferred, want exactly 1", h, seen[h]))
+			}
 		}
-		var megaResultEnt entity.Entity
-		if err := ecf.Decode(megaResp.Result, &megaResultEnt); err != nil {
-			return FailCheck("decode result entity: " + err.Error())
+		for _, h := range getResp.Missing {
+			if held[h] {
+				return FailCheck(fmt.Sprintf("D-1: held chunk %s is in `missing`; what did not fit belongs in `deferred` (found=%d missing=%d deferred=%d of %d)",
+					h, len(getResp.Found), len(getResp.Missing), len(getResp.Deferred), len(allChunks)))
+			}
 		}
-		var getResp types.ContentGetResponseData
-		if err := ecf.Decode(megaResultEnt.Data, &getResp); err != nil {
-			return FailCheck("decode ContentGetResponseData: " + err.Error())
+		if len(getResp.Deferred) == 0 {
+			return FailCheck(fmt.Sprintf("D-1: no `deferred` when the request exceeds the budget (found=%d of %d chunks): the peer sent everything in one response, or none", len(getResp.Found), len(allChunks)))
 		}
-		if len(getResp.Missing) == 0 {
-			return FailCheck(fmt.Sprintf("Amendment 1 §6.2: no `missing` returned when request would exceed budget (found=%d total=%d chunks) — peer returned full response in one envelope, violating frame-budget MUST", len(getResp.Found), len(allChunks)))
-		}
-		if len(getResp.Found)+len(getResp.Missing) != len(allChunks) {
-			return FailCheck(fmt.Sprintf("Amendment 1 §6.2: found(%d) + missing(%d) ≠ requested(%d); response set is incomplete", len(getResp.Found), len(getResp.Missing), len(allChunks)))
+		if len(getResp.Found) == 0 {
+			return FailCheck("D-2: the response included none of the held chunks: no progress")
 		}
 
-		// Retry the `missing` set — should now fit (the budget was
-		// only the partial-set boundary; the retry is a fresh budget).
-		retryReq, err := types.ContentGetRequestData{Hashes: getResp.Missing}.ToEntity()
-		if err != nil {
-			return FailCheck("encode retry request: " + err.Error())
+		// D-4: re-ask for `deferred` until the set is whole. Each round must
+		// make progress, so the loop is bounded by the chunk count. Only held
+		// chunks count: an absent hash wrongly deferred is defer-terminal's.
+		got := 0
+		for _, h := range getResp.Found {
+			if held[h] {
+				got++
+			}
 		}
-		envR, _, err := client.SendExecute(ctx, contentURI, "get", retryReq, &types.ResourceTarget{Targets: []string{"system/content"}})
-		if err != nil {
-			return FailCheck("send retry get: " + err.Error())
+		pending := getResp.Deferred
+		for round := 1; len(pending) > 0; round++ {
+			if round > len(allChunks) {
+				return FailCheck("D-4: re-asking for `deferred` did not finish")
+			}
+			rr, err := contentGetOnce(ctx, client, contentURI, pending)
+			if err != nil {
+				return FailCheck(fmt.Sprintf("re-ask round %d: %v", round, err))
+			}
+			if len(rr.Found) == 0 {
+				return FailCheck(fmt.Sprintf("D-2: re-ask round %d for %d deferred chunks returned none", round, len(pending)))
+			}
+			for _, h := range rr.Missing {
+				if held[h] {
+					return FailCheck(fmt.Sprintf("D-1: re-ask round %d put held chunk %s in `missing`", round, h))
+				}
+			}
+			for _, h := range rr.Found {
+				if held[h] {
+					got++
+				}
+			}
+			pending = rr.Deferred
 		}
-		respDataR, err := types.ExecuteResponseDataFromEntity(envR.Root)
-		if err != nil {
-			return FailCheck("decode retry response: " + err.Error())
+		if got != len(allChunks) {
+			return FailCheck(fmt.Sprintf("D-4: re-asking completed %d of %d chunks", got, len(allChunks)))
 		}
-		var resultEntR entity.Entity
-		if err := ecf.Decode(respDataR.Result, &resultEntR); err != nil {
-			return FailCheck("decode retry result entity: " + err.Error())
-		}
-		var retryResp types.ContentGetResponseData
-		if err := ecf.Decode(resultEntR.Data, &retryResp); err != nil {
-			return FailCheck("decode retry ContentGetResponseData: " + err.Error())
-		}
-		if len(retryResp.Found) == 0 {
-			return FailCheck("Amendment 1 §6.2: retry of the `missing` set returned zero `found` — caller cannot make progress")
-		}
+		return PassCheck(fmt.Sprintf("D-1/D-4: first response found=%d deferred=%d of %d held chunks, none in missing; re-asking for deferred completed the set",
+			len(getResp.Found), len(getResp.Deferred), len(allChunks)))
+	})
 
-		return PassCheck(fmt.Sprintf("Amendment 1 §6.2: mega-request frame-chunked correctly (first response: found=%d missing=%d of %d chunks; retry made progress: found=%d)",
-			len(getResp.Found), len(getResp.Missing), len(allChunks), len(retryResp.Found)))
+	r.Run("defer-terminal", func() CheckOutcome {
+		resp, ok := r.Load("defer_content_resp").(types.ContentGetResponseData)
+		absent, _ := r.Load("defer_content_absent").([]hash.Hash)
+		if !ok || len(absent) != 2 {
+			return FailCheck("defer-content sent no mega-get to judge (see its outcome)")
+		}
+		in := func(l []hash.Hash, h hash.Hash) bool {
+			for _, x := range l {
+				if x == h {
+					return true
+				}
+			}
+			return false
+		}
+		for i, h := range absent {
+			where := [2]string{"first", "last, past the overflow"}[i]
+			if in(resp.Deferred, h) || in(resp.Found, h) || !in(resp.Missing, h) {
+				return FailCheck(fmt.Sprintf("D-1: a hash the peer does not hold (requested %s) must be in `missing`, never `deferred`", where))
+			}
+			if in(resp.TooLarge, h) {
+				return FailCheck(fmt.Sprintf("D-5: a hash the peer does not hold (requested %s) is not `too_large`", where))
+			}
+		}
+		return PassCheck("D-1: two hashes the peer does not hold, one requested first and one past the budget, are both in `missing`")
 	})
 
 	r.Run("descriptor_integrity_check", func() CheckOutcome {
@@ -407,6 +459,35 @@ func runContent(ctx context.Context, client *PeerClient) []CheckResult {
 }
 
 // --- Helpers ---
+
+// contentGetOnce sends one system/content:get for hashes and decodes its
+// content-response.
+func contentGetOnce(ctx context.Context, client *PeerClient, contentURI string, hashes []hash.Hash) (types.ContentGetResponseData, error) {
+	req, err := types.ContentGetRequestData{Hashes: hashes}.ToEntity()
+	if err != nil {
+		return types.ContentGetResponseData{}, fmt.Errorf("encode get request: %w", err)
+	}
+	env, _, err := client.SendExecute(ctx, contentURI, "get", req, &types.ResourceTarget{Targets: []string{"system/content"}})
+	if err != nil {
+		return types.ContentGetResponseData{}, err
+	}
+	er, err := types.ExecuteResponseDataFromEntity(env.Root)
+	if err != nil {
+		return types.ContentGetResponseData{}, fmt.Errorf("decode response: %w", err)
+	}
+	if er.Status != 200 {
+		return types.ContentGetResponseData{}, fmt.Errorf("status %d (expected 200)", er.Status)
+	}
+	var res entity.Entity
+	if err := ecf.Decode(er.Result, &res); err != nil {
+		return types.ContentGetResponseData{}, fmt.Errorf("decode result entity: %w", err)
+	}
+	var out types.ContentGetResponseData
+	if err := ecf.Decode(res.Data, &out); err != nil {
+		return types.ContentGetResponseData{}, fmt.Errorf("decode content-response: %w", err)
+	}
+	return out, nil
+}
 
 func makeDigest(filler byte) []byte {
 	out := make([]byte, 32)

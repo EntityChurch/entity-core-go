@@ -48,7 +48,7 @@ func runTransportFamily(ctx context.Context, run transportFamilyRunner) []CheckR
 	r := NewCheckRunner(catTransportFamily)
 
 	r.Declare("g1_mixed_transport_coexist", "EXTENSION-NETWORK §6.5 (Amendment 8; ex-proposal G1)")
-	r.Declare("r3a_cap_hash_stable_across_reconnect", "EXTENSION-NETWORK §6.6 (Amendment 8 R3a idempotency)")
+	r.Declare("r3a_cap_hash_stable_across_reconnect", "ENTITY-CORE-PROTOCOL §4.2 (the reuse MAY; -P, 0.8.3.38) with EXTENSION-NETWORK §6.6 — a reconnect under the same identity is handed back the same token at a granter that reuses, and otherwise the token it replaced is 403 capability_revoked (arch -27-j K-27a-4)")
 	r.Declare("q1_priority_field_round_trips", "EXTENSION-NETWORK §6.5 (Amendment 8 Q1 priority)")
 	r.Declare("q5_priority_selection_ordering", "EXTENSION-NETWORK §10 (Amendment 8 Q5 selection ordering)")
 	r.Declare("r3_profile_enum_membership", "EXTENSION-NETWORK §6.5.1 (ratified freshness/cap_flow enums; RULING-CYCLE-CLOSEOUT-0.3 R3)")
@@ -372,36 +372,22 @@ func runTransportFamily(ctx context.Context, run transportFamilyRunner) []CheckR
 		))
 	})
 
-	// R3a: Reconnect against the same target with the same identity
-	// MUST yield the same capability-token entity content hash. Pre-
-	// R3a behavior stamped CreatedAt: now() every handshake, so each
-	// reconnect produced a fresh token.
+	// R3a across a reconnect with the same identity: a stable token is the
+	// reuse MAY, and a fresh one revokes what it replaced (judgeRedial).
 	r.Run("r3a_cap_hash_stable_across_reconnect", func() CheckOutcome {
 		if run.reconnect == nil {
 			return SkipCheck("transport_family runner missing reconnect factory")
 		}
-		firstHash := run.primary.CapEntity().ContentHash
-		if firstHash.IsZero() {
+		first := holdToken(run.primary)
+		if first.cap.ContentHash.IsZero() {
 			return FailCheck("primary client has no cap entity after handshake")
 		}
-
 		second, err := run.reconnect()
 		if err != nil {
 			return FailCheck("reconnect: " + err.Error())
 		}
 		defer second.Close()
-
-		secondHash := second.CapEntity().ContentHash
-		if secondHash.IsZero() {
-			return FailCheck("reconnect client has no cap entity after handshake")
-		}
-
-		if firstHash != secondHash {
-			return FailCheck(fmt.Sprintf(
-				"R3a violated: reconnect minted a fresh token — first=%s second=%s (pre-R3a behavior: CreatedAt: now() per handshake)",
-				firstHash, secondHash))
-		}
-		return PassCheck(fmt.Sprintf("R3a: cap token entity hash stable across reconnect (%s)", firstHash))
+		return judgeRedial(ctx, run.primary, second, first, "reconnect")
 	})
 
 	// R3 (RULING-CYCLE-CLOSEOUT-0.3): EXTENSION-NETWORK §6.5.1 ratifies the

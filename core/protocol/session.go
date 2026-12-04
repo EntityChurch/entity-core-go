@@ -2,6 +2,8 @@ package protocol
 
 import (
 	"fmt"
+	"hash/fnv"
+	"sync"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
@@ -10,6 +12,27 @@ import (
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
+
+// slotLocks serialize every read-modify-write of one per-remote session
+// entity, striped so the set stays bounded however many remotes a peer meets.
+var slotLocks [256]sync.Mutex
+
+// LockSessionSlot holds the per-remote session slot (localPeerID,
+// remoteIdentityHash) until the returned func is called. Core -39-B B1
+// (§4.2): a handshake mint reads the slot, records the fresh token, revokes
+// what the slot named and makes the slot name the new one, all under this
+// lock, so every recorded unexpired, unrevoked handshake token for the remote
+// is the slot's token whenever the lock is free. Without it, concurrent
+// authenticates each read the same prior and leave every mint but one live
+// and named nowhere. WriteHeldSession takes it itself; a caller of
+// WriteMintedSession holds it across its whole mint.
+func LockSessionSlot(localPeerID string, remoteIdentityHash hash.Hash) func() {
+	f := fnv.New32a()
+	_, _ = f.Write([]byte(types.SessionPath(localPeerID, remoteIdentityHash)))
+	mu := &slotLocks[f.Sum32()%uint32(len(slotLocks))]
+	mu.Lock()
+	return mu.Unlock
+}
 
 // sessionCapBlock returns a freshly-walked SessionCapability for the given
 // cap entity. Chain is leaf→root, length ≥ 1 (§9.1 R6-d).
@@ -65,6 +88,9 @@ func WriteHeldSession(
 	if remoteIdentityHash.IsZero() {
 		return hash.Hash{}, fmt.Errorf("v7.64 WriteHeldSession: remoteIdentityHash is zero (path key required); caller must derive via ResolveRemoteIdentityHash or thread the remote public_key")
 	}
+	// Read-modify-write of the slot a handshake mint holds: under its lock,
+	// or a concurrent mint's minted_capability is lost (-39-B B1).
+	defer LockSessionSlot(localPeerID, remoteIdentityHash)()
 	held, err := sessionCapBlock(capEntity, cs)
 	if err != nil {
 		return hash.Hash{}, fmt.Errorf("held-session chain walk: %w", err)
@@ -91,6 +117,8 @@ func WriteHeldSession(
 // WriteMintedSession persists the granter-side cap into the per-peer
 // session entity (§9.1 R6-a minted_capability — R3a anchor). Read-
 // modify-write: any existing held_capability is preserved.
+//
+// The caller holds LockSessionSlot across its whole mint (-39-B B1).
 //
 // Called by the connect handler after minting a cap for a connecting
 // peer. Lookup of this field on the next handshake gives idempotent

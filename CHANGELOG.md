@@ -54,6 +54,33 @@ fleet version. The fleet shares a cut **date**, never a number.)
 
 Development lands on `dev`; `master` carries the last release.
 
+### Security — one live handshake token per remote, and `once` across a restart
+
+- **Concurrent handshakes from one identity no longer leave more than one token
+  live.** A fresh handshake token revokes every earlier one recorded for that
+  identity, but two `authenticate`s (or `renew`s) running at once could each read
+  the same earlier token and leave both new tokens live. A withdrawal that revoked
+  the token the session record named then missed the other one. The mint is now
+  one step per remote identity, from reading the session record to writing it, on
+  the responder and the dialer side. A mint whose token, signature or session
+  record cannot be written now fails, and nothing is delivered.
+- **After a start, `once` is refused for `once_max_ms` plus three times the
+  declared skew, measured on a clock that does not step.** It was `once_max_ms`
+  plus the skew, judged against the wall clock, which a backward clock step after
+  a crash could cut short and re-admit a `once` request. `--once-max-ms` should be
+  lowered across a restart only after the old value plus three times the skew has
+  passed with the peer down.
+
+### Changed — validation
+
+- `resource_bounds.r1_payload_over_limit` sends the oversize frame inside a
+  session and requires `413 payload_too_large`. A close no longer passes.
+- The redial rows accept either a reused token or, from a peer that mints fresh,
+  a fresh one with the replaced token revoked.
+- New rows: `security.handshake_tokens_from_concurrent_authenticates_leave_one_live`,
+  `security.handshake_tokens_from_sequential_authenticates_leave_one_live`,
+  `connectivity.shared_credential_live_after_every_category`.
+
 ### Changed — `ENTITY-CORE-PROTOCOL` 0.8.3.33 (a wire break with peers at 0.8.3.31 and earlier)
 
 #### Requests and the receive boundary

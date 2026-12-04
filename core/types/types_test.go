@@ -610,7 +610,7 @@ func TestReflectedTypesMatchSpec(t *testing.T) {
 		field  string
 		expect FieldSpec
 	}{
-		{"system/peer", "peer_id", FieldSpec{TypeRef: "system/peer-id"}},
+		{"system/peer", "key_type", FieldSpec{TypeRef: "primitive/string"}},
 		{"system/peer", "public_key", FieldSpec{TypeRef: "primitive/bytes"}},
 		{"system/signature", "target", FieldSpec{TypeRef: "system/hash"}},
 		{"system/bounds", "ttl", FieldSpec{TypeRef: "primitive/uint", Optional: true}},
@@ -715,5 +715,19 @@ func TestFloorPinnedTypeMatchesTypesPackage(t *testing.T) {
 	}
 	if _, err := entity.NewEntityFormat(hash.AlgorithmSHA384, TypePeer, cbor.RawMessage(data)); err == nil {
 		t.Fatalf("entity.NewEntityFormat accepted TypePeer (%q) under SHA-384 — entity's floor-pinned literal no longer matches this package's constant", TypePeer)
+	}
+}
+
+// NATIVE §10.1: "peer_id is NOT a field on this type [MUST]". go published
+// one through an override until arch -27-a §3.2 ruled it.
+func TestSystemPeerPublishesNoPeerID(t *testing.T) {
+	r := NewTypeRegistry()
+	RegisterCoreTypes(r)
+	def, ok := r.Get(TypePeer)
+	if !ok {
+		t.Fatal("system/peer not registered")
+	}
+	if _, has := def.Fields["peer_id"]; has {
+		t.Fatalf("system/peer publishes peer_id: %v", def.Fields)
 	}
 }

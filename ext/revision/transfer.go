@@ -195,28 +195,43 @@ func (h *Handler) handleFetchEntities(ctx context.Context, req *handler.Request)
 		}
 	}
 
-	var found []hash.Hash
-	var missing []hash.Hash
+	// The response respects the connection's frame budget (the frame-budget
+	// proposal DRAFT 2 D-1): what does not fit is deferred, an entity alone
+	// over the budget is missing and too_large (D-5), and a hash outside the
+	// admitted trie or not held is missing at every budget.
+	split := handler.NewBudgetSplit(handler.FrameBudget(hctx), len(params.Hashes))
 	included := make(map[hash.Hash]entity.Entity)
 
 	for _, reqHash := range params.Hashes {
 		if !validHashes[reqHash] {
 			// Not in trie — skip (security: don't proxy arbitrary content store access).
-			missing = append(missing, reqHash)
+			split.NotServed(reqHash)
 			continue
 		}
 		ent, ok := hctx.Store.Get(reqHash)
-		if ok {
-			found = append(found, reqHash)
+		if !ok {
+			split.NotServed(reqHash)
+			continue
+		}
+		if split.Overflowed() {
+			split.Defer(reqHash)
+			continue
+		}
+		raw, err := ecf.Encode(ent)
+		if err != nil {
+			resp, _ := handler.NewErrorResponse(500, "internal_error", "encode entity: "+err.Error())
+			return resp, nil
+		}
+		if split.Offer(reqHash, uint64(len(raw))) {
 			included[reqHash] = ent
-		} else {
-			missing = append(missing, reqHash)
 		}
 	}
 
 	result := types.RevisionFetchEntitiesResultData{
-		Found:   found,
-		Missing: missing,
+		Found:    split.Found,
+		Missing:  split.Missing,
+		Deferred: split.Deferred,
+		TooLarge: split.TooLarge,
 	}
 	resultEntity, _ := result.ToEntity()
 

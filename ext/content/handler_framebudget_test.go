@@ -18,12 +18,13 @@ type fakeConnState struct{ budget uint64 }
 
 func (f fakeConnState) EffectiveFrameBudget() uint64 { return f.budget }
 
-// TestHandleGet_FrameBudgetChunksResponse_AndRemainderMovesToMissing
+// TestHandleGet_FrameBudgetChunksResponse_AndRemainderIsDeferred
 // drives the F8 receiver-side MUST directly through the content
 // handler. Seed enough 1 MiB chunks to overflow a tight 4 MiB budget;
 // confirm `found` is a strict subset and the remainder lands in
-// `missing` while the budget is honored.
-func TestHandleGet_FrameBudgetChunksResponse_AndRemainderMovesToMissing(t *testing.T) {
+// `deferred`, never `missing` (the frame-budget proposal DRAFT 2 D-1:
+// every chunk is held), while the budget is honored.
+func TestHandleGet_FrameBudgetChunksResponse_AndRemainderIsDeferred(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	kp, _ := crypto.Generate()
 	li := store.NewNamespacedIndex(store.NewMemoryLocationIndex(), string(kp.PeerID()))
@@ -96,10 +97,19 @@ func TestHandleGet_FrameBudgetChunksResponse_AndRemainderMovesToMissing(t *testi
 		t.Fatalf("F8 NOT enforced: found=%d equals requested=%d (no `missing`); response would exceed budget by ~%d MiB",
 			len(respData.Found), len(chunkHashes), (len(chunkHashes) - len(respData.Found)))
 	}
-	if len(respData.Missing) == 0 {
-		t.Fatalf("missing empty when budget would overflow — F8 not triggering")
+	if len(respData.Deferred) == 0 {
+		t.Fatalf("deferred empty when budget would overflow — F8 not triggering")
 	}
-	if len(respData.Found)+len(respData.Missing) != len(chunkHashes) {
-		t.Fatalf("found(%d) + missing(%d) ≠ requested(%d)", len(respData.Found), len(respData.Missing), len(chunkHashes))
+	if len(respData.Missing) != 0 || len(respData.TooLarge) != 0 {
+		t.Fatalf("a held chunk left out at the budget is deferred, never missing: missing=%d too_large=%d",
+			len(respData.Missing), len(respData.TooLarge))
+	}
+	if len(respData.Found)+len(respData.Deferred) != len(chunkHashes) {
+		t.Fatalf("found(%d) + deferred(%d) ≠ requested(%d)", len(respData.Found), len(respData.Deferred), len(chunkHashes))
+	}
+	for i, h := range respData.Deferred {
+		if h != chunkHashes[len(respData.Found)+i] {
+			t.Fatalf("deferred[%d] is not the request's next hash: the split must follow request order", i)
+		}
 	}
 }

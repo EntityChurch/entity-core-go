@@ -434,7 +434,7 @@ func New(opts ...Option) (*Peer, error) {
 	p.acceptTLS13 = cfg.acceptTLS13
 	if cfg.onceMaxMs > 0 {
 		dispatcher.Once = protocol.NewOnceRecord(cfg.onceMaxMs, protocol.DefaultOncePerAuthor, protocol.DefaultOnceTotal,
-			capability.FreshnessNow(), capability.Skew())
+			capability.Skew())
 		m := cfg.onceMaxMs
 		ch.OnceMaxMs = &m
 	}

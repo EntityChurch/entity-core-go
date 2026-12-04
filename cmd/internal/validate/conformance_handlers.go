@@ -638,6 +638,14 @@ func (c *PeerClient) SendDispatchOutboundProbeAmbient(ctx context.Context) (oute
 // RELAYED (outer 403) and WRAPPED (outer 200 + inner status) — the caller
 // classifies.
 func (c *PeerClient) sendDispatchOutboundPresented(ctx context.Context, op string, capEnt entity.Entity, granters, sigs []entity.Entity) (outerStatus int, outerCode string, innerStatus int, err error) {
+	return c.sendDispatchOutboundChain(ctx, op, capEnt, granters, sigs, nil)
+}
+
+// sendDispatchOutboundChain is sendDispatchOutboundPresented with the
+// credential's parent links in reentry_ancestors (§7a.1), leaf's parent
+// first. With none, the key is omitted, so a seat that has not built the
+// carrier sees exactly the request it always did.
+func (c *PeerClient) sendDispatchOutboundChain(ctx context.Context, op string, capEnt entity.Entity, granters, sigs, ancestors []entity.Entity) (outerStatus int, outerCode string, innerStatus int, err error) {
 	capRaw, err := ecf.Encode(capEnt)
 	if err != nil {
 		return 0, "", 0, fmt.Errorf("encode reentry_capability: %w", err)
@@ -663,14 +671,26 @@ func (c *PeerClient) sendDispatchOutboundPresented(ctx context.Context, op strin
 		return 0, "", 0, fmt.Errorf("encode echo params shape: %w", err)
 	}
 	validatorURI := fmt.Sprintf("entity://%s/%s", c.identityPeerIDString(), conformance.PatternEcho)
-	paramsRaw, err := ecf.Encode(map[string]interface{}{
+	params := map[string]interface{}{
 		"target":                 validatorURI,
 		"operation":              op,
 		"value":                  cbor.RawMessage(valueRaw),
 		"reentry_capability":     cbor.RawMessage(capRaw),
 		"reentry_granters":       granterRaws,
 		"reentry_cap_signatures": sigRaws,
-	})
+	}
+	if len(ancestors) > 0 {
+		ancRaws := make([]cbor.RawMessage, len(ancestors))
+		for i, a := range ancestors {
+			raw, e := ecf.Encode(a)
+			if e != nil {
+				return 0, "", 0, fmt.Errorf("encode reentry_ancestors[%d]: %w", i, e)
+			}
+			ancRaws[i] = cbor.RawMessage(raw)
+		}
+		params["reentry_ancestors"] = ancRaws
+	}
+	paramsRaw, err := ecf.Encode(params)
 	if err != nil {
 		return 0, "", 0, fmt.Errorf("encode dispatch-outbound params: %w", err)
 	}
@@ -910,6 +930,7 @@ func (c *PeerClient) SendDispatchOutboundE3MultiSig(ctx context.Context, echoSt 
 // with its one grant made unreadable (which must relax nothing).
 type v4aOutcome struct {
 	ctlOuterStatus int
+	ctlOuterCode   string
 	ctlInnerStatus int
 	hitsAfterCtl   int32 // expect 1
 	outerStatus    int
@@ -978,6 +999,122 @@ func (c *PeerClient) SendDispatchOutboundClockArm(ctx context.Context, echoSt *r
 		return out, fmt.Errorf("mint the arm's credential: %w", err)
 	}
 	os2, oc2, is2, err := c.sendDispatchOutboundPresented(ctx, "echo", aCap, []entity.Entity{aGranter}, []entity.Entity{aSig})
+	if err != nil {
+		return out, fmt.Errorf("arm (op=echo): %w", err)
+	}
+	out.outerStatus, out.outerCode, out.innerStatus, out.hitsAfter = os2, oc2, is2, echoSt.Hits()
+	return out, nil
+}
+
+// twoLinkChain is a target-minted credential of two links: the root, by the
+// validator (the target) to a fresh delegate K, and the leaf, by K to the
+// peer under test, with its parent the root.
+type twoLinkChain struct {
+	leaf      entity.Entity
+	granters  []entity.Entity // K, then the validator
+	sigs      []entity.Entity // the leaf's by K, then the root's by the validator
+	ancestors []entity.Entity // the root
+}
+
+// mintTwoLinkReentryCap mints a twoLinkChain over echo. The root is valid for
+// two hours from now and carries maxDelegationTTLMs as max_delegation_ttl
+// when it is non-zero; the leaf is dated created_at = leafCreated and
+// expires_at = leafExpires. Every other byte is the same between rows, so the
+// leaf's two dates (and the root's cap) are each row's only variable.
+func (c *PeerClient) mintTwoLinkReentryCap(leafCreated, leafExpires, maxDelegationTTLMs uint64) (twoLinkChain, error) {
+	var out twoLinkChain
+	if c.identityEntity.ContentHash.IsZero() || c.remotePeerIdentityHash.IsZero() {
+		return out, fmt.Errorf("validator or target identity not initialized (handshake incomplete?)")
+	}
+	k, err := crypto.Generate()
+	if err != nil {
+		return out, fmt.Errorf("generate the delegate: %w", err)
+	}
+	kID, err := k.IdentityEntity()
+	if err != nil {
+		return out, fmt.Errorf("delegate identity: %w", err)
+	}
+	resourcePath := fmt.Sprintf("/%s/%s", c.identityPeerIDString(), conformance.PatternEcho)
+	grants := []types.GrantEntry{{
+		Handlers:   types.CapabilityScope{Include: []string{conformance.PatternEcho}},
+		Operations: types.CapabilityScope{Include: []string{"echo"}},
+		Resources:  types.CapabilityScope{Include: []string{resourcePath}},
+	}}
+	now := uint64(time.Now().UnixMilli())
+	rootExpires := now + uint64((2 * time.Hour).Milliseconds())
+	root := types.CapabilityTokenData{
+		Grants:    grants,
+		Granter:   types.SingleSigGranter(c.identityEntity.ContentHash),
+		Grantee:   kID.ContentHash,
+		CreatedAt: now,
+		ExpiresAt: &rootExpires,
+	}
+	if maxDelegationTTLMs > 0 {
+		root.DelegationCaveats = &types.DelegationCaveats{MaxDelegationTTL: &maxDelegationTTLMs}
+	}
+	rootEnt, err := root.ToEntity()
+	if err != nil {
+		return out, fmt.Errorf("build the root: %w", err)
+	}
+	leaf := types.CapabilityTokenData{
+		Grants:    grants,
+		Granter:   types.SingleSigGranter(kID.ContentHash),
+		Grantee:   c.remotePeerIdentityHash,
+		Parent:    &rootEnt.ContentHash,
+		CreatedAt: leafCreated,
+		ExpiresAt: &leafExpires,
+	}
+	leafEnt, err := leaf.ToEntity()
+	if err != nil {
+		return out, fmt.Errorf("build the leaf: %w", err)
+	}
+	sign := func(kp crypto.Keypair, signer entity.Entity, target entity.Entity) (entity.Entity, error) {
+		return types.SignatureData{
+			Target:    target.ContentHash,
+			Signer:    signer.ContentHash,
+			Signature: kp.Sign(target.ContentHash.Bytes()),
+		}.ToEntity()
+	}
+	leafSig, err := sign(k, kID, leafEnt)
+	if err != nil {
+		return out, fmt.Errorf("sign the leaf: %w", err)
+	}
+	rootSig, err := sign(c.keypair, c.identityEntity, rootEnt)
+	if err != nil {
+		return out, fmt.Errorf("sign the root: %w", err)
+	}
+	return twoLinkChain{
+		leaf:      leafEnt,
+		granters:  []entity.Entity{kID, c.identityEntity},
+		sigs:      []entity.Entity{leafSig, rootSig},
+		ancestors: []entity.Entity{rootEnt},
+	}, nil
+}
+
+// SendDispatchOutboundChainArm drives a -A row over a two-link chain carried
+// in reentry_ancestors (Amendment 1): the control is the chain with an
+// ordinary leaf (created now, five minutes of life, under the root's cap),
+// and the arm differs only in the leaf's two dates, or the root's cap.
+func (c *PeerClient) SendDispatchOutboundChainArm(ctx context.Context, echoSt *reentryEchoState, armCreated, armExpires, maxDelegationTTLMs uint64) (v4aOutcome, error) {
+	var out v4aOutcome
+	if echoSt == nil {
+		return out, fmt.Errorf("reentry echo not armed (call ArmReentryEcho before this probe)")
+	}
+	now := uint64(time.Now().UnixMilli())
+	ctl, err := c.mintTwoLinkReentryCap(now, now+uint64((5*time.Minute).Milliseconds()), maxDelegationTTLMs)
+	if err != nil {
+		return out, fmt.Errorf("mint the control chain: %w", err)
+	}
+	os1, oc1, is1, err := c.sendDispatchOutboundChain(ctx, "echo", ctl.leaf, ctl.granters, ctl.sigs, ctl.ancestors)
+	if err != nil {
+		return out, fmt.Errorf("control (op=echo): %w", err)
+	}
+	out.ctlOuterStatus, out.ctlOuterCode, out.ctlInnerStatus, out.hitsAfterCtl = os1, oc1, is1, echoSt.Hits()
+	arm, err := c.mintTwoLinkReentryCap(armCreated, armExpires, maxDelegationTTLMs)
+	if err != nil {
+		return out, fmt.Errorf("mint the arm's chain: %w", err)
+	}
+	os2, oc2, is2, err := c.sendDispatchOutboundChain(ctx, "echo", arm.leaf, arm.granters, arm.sigs, arm.ancestors)
 	if err != nil {
 		return out, fmt.Errorf("arm (op=echo): %w", err)
 	}

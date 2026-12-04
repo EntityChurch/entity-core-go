@@ -265,3 +265,99 @@ func TestDispatchOutboundRefusesAPresentedCapabilityThatDoesNotBind(t *testing.T
 		})
 	}
 }
+
+// reentry_ancestors (§7a.1): the credential's parent links, in-band. With the
+// triple, each ancestor is sent on in the included chain under the hash it
+// carried (the leaf's parent names it); without the triple, it is
+// 400 invalid_params; an ancestor that is not a capability is refused.
+//
+// Mutation witness: dropping the ancestors from the chain reddens "sent on";
+// dropping the presented-arm guard reddens "without the triple".
+func TestDispatchOutboundReentryAncestors(t *testing.T) {
+	mk := func(typ string, v interface{}) entity.Entity {
+		raw, err := ecf.Encode(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := entity.NewEntityFormat(hash.AlgorithmSHA256, typ, cbor.RawMessage(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	enc := func(e entity.Entity) cbor.RawMessage {
+		raw, err := ecf.Encode(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	root := mk("system/capability/token", map[string]interface{}{"grants": []interface{}{"root"}})
+	leaf := mk("system/capability/token", map[string]interface{}{"grants": []interface{}{"echo"}, "parent": root.ContentHash})
+	granter := mk("system/peer", map[string]interface{}{"public_key": []byte{1, 2, 3}})
+	sig := mk("system/signature", map[string]interface{}{"target": leaf.ContentHash})
+	notACap := mk("system/peer", map[string]interface{}{"public_key": []byte{4, 5, 6}})
+	valueRaw, err := ecf.Encode(map[string]interface{}{"value": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := func(triple bool, ancestors ...entity.Entity) entity.Entity {
+		m := map[string]interface{}{
+			"target":    "entity://peer/system/validate/echo",
+			"operation": "echo",
+			"value":     cbor.RawMessage(valueRaw),
+		}
+		if triple {
+			m["reentry_capability"] = enc(leaf)
+			m["reentry_granters"] = []cbor.RawMessage{enc(granter), enc(granter)}
+			m["reentry_cap_signatures"] = []cbor.RawMessage{enc(sig)}
+		}
+		var anc []cbor.RawMessage
+		for _, a := range ancestors {
+			anc = append(anc, enc(a))
+		}
+		if anc != nil {
+			m["reentry_ancestors"] = anc
+		}
+		return mustDispatchParams(t, m)
+	}
+	run := func(p entity.Entity) (*handler.Response, bool, handler.ExecuteOpts) {
+		var called bool
+		var got handler.ExecuteOpts
+		resp, err := NewDispatchOutboundHandler().Handle(context.Background(), &handler.Request{
+			Operation: "dispatch", Params: p, Context: capturingExecute(&called, &got),
+		})
+		if err != nil {
+			t.Fatalf("handle: %v", err)
+		}
+		return resp, called, got
+	}
+
+	t.Run("sent on", func(t *testing.T) {
+		resp, called, got := run(params(true, root))
+		if !called {
+			t.Fatalf("a presented chain with its ancestor did not reach Execute (status %d)", resp.Status)
+		}
+		var sent bool
+		for _, e := range got.IncludedChain {
+			if e.ContentHash == root.ContentHash {
+				sent = true
+			}
+		}
+		if !sent {
+			t.Fatal("the ancestor was not sent on in the included chain under the hash it carried")
+		}
+	})
+	t.Run("without the triple", func(t *testing.T) {
+		resp, called, _ := run(params(false, root))
+		if called || resp.Status != 400 {
+			t.Fatalf("status %d, reached Execute %v: want 400 invalid_params and no sub-dispatch", resp.Status, called)
+		}
+	})
+	t.Run("not a capability", func(t *testing.T) {
+		resp, called, _ := run(params(true, notACap))
+		if called || resp.Status != 400 {
+			t.Fatalf("status %d, reached Execute %v: want 400 and no sub-dispatch", resp.Status, called)
+		}
+	})
+}

@@ -147,9 +147,6 @@ func (d *Dispatcher) DeliverTokenGrant(deliverTo *types.DeliverySpec) (types.Gra
 	if deliverTo == nil || deliverTo.URI == "" {
 		return types.GrantEntry{}, fmt.Errorf("deliver_token: no delivery spec")
 	}
-	if deliverTo.Operation == "" {
-		return types.GrantEntry{}, fmt.Errorf("deliver_token: delivery spec names no operation")
-	}
 	// delivery-spec.uri is a system/tree/path (core §3.11), and §1.4 lets a
 	// path in a protocol message be fully qualified or peer-relative — a
 	// relative one is scoped to the local peer. Qualify it before the
@@ -173,7 +170,7 @@ func (d *Dispatcher) DeliverTokenGrant(deliverTo *types.DeliverySpec) (types.Gra
 	// makes the grant a pattern — a standing grant over the inbox namespace,
 	// not one delivery (py ROUTING-2026-11-07-b §4, B-9).
 	if DeliverToNamesAPattern(deliverTo) {
-		return types.GrantEntry{}, fmt.Errorf("deliver_token: delivery spec %s %s names a pattern, not one path and one operation (CONTINUATION §3.6a)", deliverTo.URI, deliverTo.Operation)
+		return types.GrantEntry{}, fmt.Errorf("deliver_token: delivery spec %s %s names a pattern, not one path and one operation (CONTINUATION §3.6a)", deliverTo.URI, deliverTo.EffectiveOperation())
 	}
 
 	// The handler dimension is checked against the RESOLVED handler pattern
@@ -197,7 +194,7 @@ func (d *Dispatcher) DeliverTokenGrant(deliverTo *types.DeliverySpec) (types.Gra
 	return types.GrantEntry{
 		Handlers:   types.CapabilityScope{Include: []string{handlerPattern}},
 		Resources:  types.CapabilityScope{Include: []string{entity.NormalizePath(absURI)}},
-		Operations: types.CapabilityScope{Include: []string{deliverTo.Operation}},
+		Operations: types.CapabilityScope{Include: []string{deliverTo.EffectiveOperation()}},
 	}, nil
 }
 
@@ -263,7 +260,7 @@ func deliverTokenExtras(ad *AsyncDelivery, ents ...entity.Entity) {
 // carries a `*`, so the deliver_token minted for it would name a pattern
 // where CONTINUATION §3.6a requires one path and one operation.
 func DeliverToNamesAPattern(deliverTo *types.DeliverySpec) bool {
-	return strings.Contains(deliverTo.URI, "*") || strings.Contains(deliverTo.Operation, "*")
+	return strings.Contains(deliverTo.URI, "*") || strings.Contains(deliverTo.EffectiveOperation(), "*")
 }
 
 // issuanceBind is the bind an issuance record written by the dispatcher

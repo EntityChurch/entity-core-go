@@ -178,7 +178,18 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 				}
 				return FailCheck("remote type definition not available")
 			}
-			outcome := compareTypeDefsOutcome(localDef, remoteDef.(types.TypeDefinition))
+			// The reference is the spec's own block where the spec has one
+			// (arch -26-i R2), and go's descriptor only where it has none;
+			// the row says which.
+			ref, against := censusReference(localDef, localReg)
+			outcome := compareTypeDefsOutcome(ref, flattenRemote(remoteDef.(types.TypeDefinition), localReg))
+			outcome.message = "against " + against + ": " + outcome.message
+			if q, ruled := specRuledTypes[localDef.Name]; ruled && outcome.severity != Pass {
+				return FailCheck("ruled (arch -27-a §3.2): " + q + " — " + outcome.message)
+			}
+			if q, open := specOpenTypes[localDef.Name]; open && outcome.severity != Pass {
+				return WarnCheck("held, the spec's reading is open: " + q + " — " + outcome.message)
+			}
 			// Provisional family (R1 or v7.72 §9.5 non-floor): retain cross-
 			// impl-agreement coverage but downgrade FAIL→WARN so the
 			// proposal-stage / extension-type shape isn't presented as core

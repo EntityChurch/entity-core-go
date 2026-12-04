@@ -53,8 +53,7 @@ type rawSession struct {
 // connection. A peer that bounds handshakes begun per second (§4.10(h))
 // closes a session past the bound with no byte, and the rows before this one
 // can spend a second's budget from this host; so a handshake that read no
-// byte at all is tried once more after the window (as
-// connectPastHandshakeRate does). Any refusal that sent a byte is the first
+// byte at all is tried once more after the window. Any refusal that sent a byte is the first
 // attempt's answer.
 func dialRawSession(addr string) (*rawSession, error) {
 	rs, silent, err := dialRawSessionOnce(addr)

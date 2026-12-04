@@ -194,10 +194,11 @@ func requireResource(hctx *handler.HandlerContext, op string) (*handler.Response
 // configured frame budget. Entities (and the §4.3 inline-include chunk
 // closure that travels atomically with a blob) are added to `included`
 // while running ECF size stays within budget; once the next add would
-// overflow, that hash and every remaining requested hash move to
-// `missing` so the caller can retry. Implementations failing this MUST
-// are non-conformant under the `system/content/frame-limit-respected`
-// validate-peer behavioral check.
+// overflow, that hash and every later held one go to `deferred` for the
+// caller to ask again, an entity alone over the budget is `missing` and
+// `too_large`, and a hash not held stays `missing` (the frame-budget
+// proposal DRAFT 2). validate-peer's `defer-content` and `defer-terminal`
+// check it over the wire.
 func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler.Response, error) {
 	hctx := req.Context
 	if hctx == nil || hctx.Store == nil {
@@ -220,26 +221,14 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 		return handler.NewErrorResponse(400, "invalid_params", "hashes list is required")
 	}
 
-	budget := frameBudget(hctx)
-
-	// Pre-allocate non-nil so CBOR encodes empty arrays rather than null
-	// (per V7 §3.3 array-shape contract; receivers expect []hash.Hash).
-	found := make([]hash.Hash, 0, len(getReq.Hashes))
-	missing := make([]hash.Hash, 0)
+	// The frame-budget proposal (DRAFT 2): what does not fit is deferred,
+	// never missing; an entity alone over the budget is missing and
+	// too_large and the response goes on; a hash not served stays missing
+	// at every budget. handler.BudgetSplit holds the rule.
+	split := handler.NewBudgetSplit(frameBudget(hctx), len(getReq.Hashes))
 	included := make(map[hash.Hash]entity.Entity)
 
-	// Track running ECF size of the included entities. Safety margin
-	// reserves space for: response envelope structure + ExecuteResponseData
-	// wrapper + ContentGetResponseData found/missing arrays + CBOR
-	// framing overhead.
-	const safetyMargin uint64 = 64 * 1024
-	if budget <= safetyMargin {
-		budget = safetyMargin + 1
-	}
-	limit := budget - safetyMargin
-	var running uint64
-
-	for i, hreq := range getReq.Hashes {
+	for _, hreq := range getReq.Hashes {
 		ent, ok, refused := getAdmitted(hctx, namespace, hreq)
 		// A leaf the caller is refused never reaches the substitute chain:
 		// a source elsewhere holding H would hand the caller what its own
@@ -258,38 +247,48 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 				ok = true
 			}
 		}
+		// Whether a hash is served is decided before the budget is: past
+		// the overflow a hash the chain cannot find is still missing
+		// (DEFER-TERMINAL), and one it found is deferred.
 		if !ok {
-			missing = append(missing, hreq)
+			split.NotServed(hreq)
+			continue
+		}
+		if split.Overflowed() {
+			split.Defer(hreq)
 			continue
 		}
 
 		// Compute the atomic add-group: the entity plus, for blobs at
 		// or below §4.3 inline-include threshold, the chunk closure.
-		// §4.3 inline-include is MUST when it fits; either both fit
-		// or both go to `missing` so the boundary contract holds.
+		// §4.3 inline-include is MUST when it fits; the group is offered
+		// whole, so a closure is never truncated (no partial prefix to
+		// order). If the group alone exceeds the budget but the entity
+		// does not, the entity goes alone and the caller fetches its chunks.
 		group, groupSize, gerr := buildIncludeGroup(hctx, namespace, hreq, ent, included)
 		if gerr != nil {
 			return nil, gerr
 		}
-		if running+groupSize > limit {
-			// Frame budget would overflow — this hash and all
-			// remaining go to missing. Per §6.2: "include as many as
-			// fit (in request order) and move the remainder to
-			// missing."
-			missing = append(missing, getReq.Hashes[i:]...)
-			break
+		if len(group) > 1 && groupSize > split.Limit() {
+			raw, err := ecf.Encode(ent)
+			if err != nil {
+				return nil, err
+			}
+			group, groupSize = map[hash.Hash]entity.Entity{hreq: ent}, uint64(len(raw))
 		}
-		for k, v := range group {
-			included[k] = v
+		if split.Offer(hreq, groupSize) {
+			for k, v := range group {
+				included[k] = v
+			}
 		}
-		running += groupSize
-		found = append(found, hreq)
 	}
 
 	// Per CONTENT v3.6 §6.2: Found and Missing are spec-literal arrays;
 	// fetched entities ride in the outer envelope Included map (3-of-3
 	// convergent across Go/Rust/Python post Python's refactor).
-	respData := types.ContentGetResponseData{Found: found, Missing: missing}
+	respData := types.ContentGetResponseData{
+		Found: split.Found, Missing: split.Missing, Deferred: split.Deferred, TooLarge: split.TooLarge,
+	}
 	resultEntity, err := respData.ToEntity()
 	if err != nil {
 		return nil, err
@@ -449,17 +448,7 @@ func buildIncludeGroup(hctx *handler.HandlerContext, namespace string, h hash.Ha
 // The structural interface match avoids importing core/protocol from
 // the content extension (would create a dependency cycle).
 func frameBudget(hctx *handler.HandlerContext) uint64 {
-	const defaultBudget uint64 = 16 * 1024 * 1024
-	if hctx == nil || hctx.ConnectionState == nil {
-		return defaultBudget
-	}
-	type carrier interface {
-		EffectiveFrameBudget() uint64
-	}
-	if c, ok := hctx.ConnectionState.(carrier); ok {
-		return c.EffectiveFrameBudget()
-	}
-	return defaultBudget
+	return handler.FrameBudget(hctx)
 }
 
 // handleIngest stores entities from an envelope or standalone entity into

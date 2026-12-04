@@ -159,7 +159,7 @@ func runInboxCarriedAdmission(ctx context.Context, client *PeerClient) []CheckRe
 			skew = *a.hello.Hello.SkewMs
 		}
 		decl := a.hello.Hello.OnceMaxMs
-		deadline := time.Now().Add(time.Duration(*decl+skew)*time.Millisecond + 2*time.Second)
+		deadline := time.Now().Add(time.Duration(*decl+3*skew)*time.Millisecond + 2*time.Second)
 		for {
 			exp, _ := onceExpiry()
 			yes := true

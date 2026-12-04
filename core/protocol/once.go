@@ -3,6 +3,7 @@ package protocol
 import (
 	"fmt"
 	"sync"
+	"time"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -29,29 +30,44 @@ type onceKey struct {
 
 // OnceRecord is the record a peer that offers once keeps: (author,
 // request_id) until each request's expires_at + S. It is in memory and does
-// not survive a restart, so it takes §6 item 5's other road: it refuses every
-// once request until the longest lifetime it accepts, plus S, has passed since
-// it was created. Its lifetime is fixed for the process, so the lifetime
-// before a restart is this one whenever the configuration did not change.
+// not survive a restart, so it takes §4.2b item 5's other road: it refuses
+// every once request until the largest once_max_ms it has declared, plus 3S,
+// has passed since it was created (core -39-B B2), measured on the process's
+// monotonic clock, which does not step. Its once_max_ms is fixed for the
+// process, so the largest declared before a restart is this one whenever the
+// configuration did not change.
+//
+// Why 3S and a clock that does not step: a lost record stands until its
+// expires_at + S on the wall clock, and that clock may be S fast when the
+// request was admitted and S slow after the restart. A quiet period of
+// L + S judged against a wall reading has no margin for any backward step.
 type OnceRecord struct {
-	mu         sync.Mutex
-	maxMs      uint64
-	perAuthor  int
-	total      int
-	quietUntil uint64
-	entries    map[onceKey]uint64 // the record's deadline: expires_at + S
-	byAuthor   map[hash.Hash]int
+	mu        sync.Mutex
+	maxMs     uint64
+	perAuthor int
+	total     int
+	quietMs   uint64
+	// elapsed is ms since the record was created, on a clock that does not
+	// step. Tests replace it.
+	elapsed  func() uint64
+	entries  map[onceKey]uint64 // the record's deadline: expires_at + S
+	byAuthor map[hash.Hash]int
 }
 
 // NewOnceRecord is a record whose longest accepted lifetime is maxMs, created
-// at now under skew s.
-func NewOnceRecord(maxMs uint64, perAuthor, total int, now, s uint64) *OnceRecord {
+// now under skew s. Its quiet period, maxMs + 3s, starts now.
+func NewOnceRecord(maxMs uint64, perAuthor, total int, s uint64) *OnceRecord {
+	started := time.Now() // carries Go's monotonic reading; Since uses it
 	return &OnceRecord{
 		maxMs: maxMs, perAuthor: perAuthor, total: total,
-		quietUntil: now + maxMs + s,
-		entries:    map[onceKey]uint64{}, byAuthor: map[hash.Hash]int{},
+		quietMs:  maxMs + 3*s,
+		elapsed:  func() uint64 { return uint64(time.Since(started).Milliseconds()) },
+		entries:  map[onceKey]uint64{}, byAuthor: map[hash.Hash]int{},
 	}
 }
+
+// QuietMs is the quiet period after a start: once_max_ms + 3S (-39-B B2).
+func (o *OnceRecord) QuietMs() uint64 { return o.quietMs }
 
 // MaxMs is the longest expires_at − now this record accepts: the value a hello
 // declares as once_max_ms (§6 item 7).
@@ -63,8 +79,8 @@ func (o *OnceRecord) MaxMs() uint64 { return o.maxMs }
 func (o *OnceRecord) Admit(author hash.Hash, requestID string, expiresAt, now, s uint64) (uint, string, string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if now < o.quietUntil {
-		return 503, "once_record_full", fmt.Sprintf("once is refused until %d: the record does not survive a restart, and a request admitted before one may still be live (§6 item 5)", o.quietUntil)
+	if el := o.elapsed(); el < o.quietMs {
+		return 503, "once_record_full", fmt.Sprintf("once is refused for another %d ms: the record does not survive a restart, and a request admitted before one may still be live until once_max_ms + 3S have passed since this peer started (§4.2b item 5, -39-B B2)", o.quietMs-el)
 	}
 	k := onceKey{author, requestID}
 	if dl, ok := o.entries[k]; ok {

@@ -177,6 +177,8 @@ func runSecurity(ctx context.Context, client *PeerClient) []CheckResult {
 	results = append(results, runS15Rows(ctx, client)...)
 	// Core -P: a handshake token a fresh mint replaces is revoked.
 	results = append(results, runPReplacedTokenRows(ctx, client)...)
+	// Core -39-B B1: one live handshake token, however sessions interleave.
+	results = append(results, runB1LiveTokenRows(ctx, client)...)
 
 	return results
 }

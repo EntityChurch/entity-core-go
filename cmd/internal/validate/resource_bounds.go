@@ -28,7 +28,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"time"
 
@@ -85,22 +84,21 @@ const (
 )
 
 // runResourceBounds is the entry point invoked by the suite. addr is the
-// raw target (host:port) for the §4.10(a) raw-frame probe (which bypasses
-// PeerClient framing to construct an oversize length prefix); newClient
-// is the suite's identity-aware constructor for the §4.10(b) handshake
-// path + the keeps-serving reconnect.
+// raw target (host:port) for r3's connection flood; newClient is the suite's
+// identity-aware constructor for r1's and r2's sessions and the
+// keeps-serving reconnect.
 func runResourceBounds(ctx context.Context, addr string, newClient func() (*PeerClient, error), declaredMaxPayload int, declaredMaxChainDepth int) []CheckResult {
 	r := NewCheckRunner(catResourceBounds)
 
 	r.Declare("r1_payload_over_limit",
-		"V7 §4.10(a) (v7.75 §9.1 floor MUST) — oversize inbound → 413 payload_too_large + keeps serving")
+		"ENTITY-CORE-PROTOCOL §4.10(a) (since 0.8.2.25; §9.0 resource_bounds: MUST) — on a session, a frame one byte over the declared maximum is refused with the signed 413 payload_too_large before it is buffered, and the peer keeps serving; a close or a timeout FAILs")
 	r.Declare("r2_chain_depth_over_limit",
 		"V7 §4.10(b) (v7.75 §9.1 floor MUST) — cap chain over max depth → 400 chain_depth_exceeded + keeps serving")
 	r.Declare("r3_connection_flood",
 		"V7 §4.10(c) SHOULD (v7.75) — admission bound; clean refusal or external-delegation Warn")
 
 	r.Run("r1_payload_over_limit", func() CheckOutcome {
-		return runR1Payload(ctx, addr, newClient, declaredMaxPayload)
+		return runR1Payload(ctx, newClient, declaredMaxPayload)
 	})
 	r.Run("r2_chain_depth_over_limit", func() CheckOutcome {
 		return runR2ChainDepth(ctx, newClient, declaredMaxChainDepth)
@@ -124,80 +122,57 @@ func runResourceBounds(ctx context.Context, addr string, newClient func() (*Peer
 	return r.Results()
 }
 
-// runR1Payload tests §4.10(a): the peer rejects an inbound frame whose
-// length prefix exceeds its declared max payload size — BEFORE buffering
-// the body — with a 413 coded frame and/or a clean connection close, and
-// continues serving subsequent requests on a fresh connection.
+// runR1Payload tests §4.10(a): the peer refuses an inbound frame whose
+// length exceeds its declared maximum before buffering it, with the signed
+// 413 payload_too_large (since 0.8.2.25; §9.0's resource_bounds bullet:
+// "413 payload_too_large + keeps-serving (MUST)"), and keeps serving.
 //
-// We exercise the length-prefix check directly: dial a raw TCP socket and
-// write only the 4-byte big-endian prefix saying "declaredMaxPayload + N".
-// A conformant peer reads the prefix, sees over-limit, and rejects. We
-// never send the body, so the peer can't fully buffer it (this is the
-// MUST the spec is gating). Two acceptable terminal shapes:
-//
-//   - the peer writes back a 413 EXECUTE_RESPONSE frame and closes
-//   - the peer closes the connection immediately (also spec-allowed per the
-//     handoff: "coded frame OR close")
-//
-// Keeps-serving is verified by re-handshaking through newClient on a fresh
-// connection and round-tripping a TreeGet that every peer publishes.
-func runR1Payload(ctx context.Context, addr string, newClient func() (*PeerClient, error), declaredMaxPayload int) CheckOutcome {
-	if addr == "" {
-		return SkipCheck("r1 needs a raw -addr (single-peer mode required)")
+// The frame rides inside a session. Since 0.8.3.26 frames are carried in the
+// channel's DATA messages (§1.6, §4.0), so bytes written to a raw socket
+// before any channel exchange are the binding's exchange, not a frame: every
+// conformant peer closes on them with no byte (§4.10 (e)–(h)), and this row
+// once took that close as its PASS, measuring nothing about (a) (arch -27-j
+// K-27a-10). Now it opens a session, sends only the length prefix as a frame
+// in it, and requires the coded refusal; a close or a timeout FAILs. The
+// prefix is the declared maximum plus one: M counts the CBOR payload, the
+// number the receiver reads at the prefix (-38-C Am. 1). Until a peer can
+// declare M (-38-C), the declared maximum is the validator's flag, default
+// §1.6's 16 MiB.
+func runR1Payload(ctx context.Context, newClient func() (*PeerClient, error), declaredMaxPayload int) CheckOutcome {
+	if newClient == nil {
+		return SkipCheck("r1 needs the suite's newClient constructor (single-peer mode required)")
 	}
 	if declaredMaxPayload <= 0 {
 		return FailCheck(fmt.Sprintf("declared max_payload %d invalid — must be positive (default %d)", declaredMaxPayload, defaultDeclaredMaxPayload))
 	}
 
-	dialer := net.Dialer{Timeout: 5 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return FailCheck(fmt.Sprintf("raw dial %s: %v", addr, err))
+	// Settle past §4.10(h)'s handshake window first. This row runs right
+	// after concurrency's connection churn, and a dial inside that window
+	// is refused by the handshake rate, so the oversize handling is never
+	// measured.
+	if err := settleHandshakeRate(ctx); err != nil {
+		return FailCheck("settle before the oversize session: " + err.Error())
 	}
-	defer conn.Close()
-
-	// Write only the 4-byte big-endian length prefix. The peer reads the
-	// prefix and checks it BEFORE allocating/reading the body — so it can
-	// reject without ever buffering N bytes of payload. This is the spec's
-	// "before fully buffering" MUST.
-	overSize := uint32(declaredMaxPayload + 1024)
+	over, err := newClient()
+	if err != nil {
+		return FailCheck(fmt.Sprintf("new client: %v", err))
+	}
+	defer over.Close()
+	if _, ok := runConnectivity(unscored(ctx, "oversize session"), over); !ok {
+		return FailCheck("handshake failed before the oversize frame")
+	}
+	overSize := uint32(declaredMaxPayload) + 1
 	var prefix [4]byte
 	binary.BigEndian.PutUint32(prefix[:], overSize)
-	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if _, err := conn.Write(prefix[:]); err != nil {
-		return FailCheck(fmt.Sprintf("write oversize length prefix: %v", err))
+	raw, err := over.SendRawBytesSingleAwait(ctx, prefix[:])
+	if err != nil {
+		return FailCheck(fmt.Sprintf("a frame of %d bytes, one over the declared maximum, got no coded response: %v. §4.10(a) refuses it 413 payload_too_large, and a silent close is the non-conformance 0.8.2.25 removed", overSize, err))
 	}
-
-	// Read back whatever the peer chooses to emit: a 413 frame, or an
-	// immediate close. Bound read so a hung peer doesn't stall the suite.
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	respFrame, readErr := tryReadOneFrame(conn)
-
-	var observed string
-	switch {
-	case readErr != nil && errors.Is(readErr, io.EOF):
-		observed = "connection closed without a response frame (spec-allowed: 'coded frame OR close')"
-	case readErr != nil:
-		// Other read errors (timeout, RST) also count as "closed" if no
-		// frame came; the spec allows close-without-frame. Treat as
-		// observed-close with the underlying error in the diagnostic.
-		observed = fmt.Sprintf("connection terminated without a 413 frame: %v (spec-allowed: 'coded frame OR close')", readErr)
-	default:
-		// We got bytes back. Try to decode as an envelope and verify it's
-		// a 413 EXECUTE_RESPONSE carrying a payload_too_large error.
-		status, code, decodeErr := decodeErrorResponse(respFrame)
-		if decodeErr != nil {
-			return FailCheck(fmt.Sprintf("oversize prefix → peer sent %d bytes but they don't decode as an EXECUTE_RESPONSE: %v", len(respFrame), decodeErr))
-		}
-		if status != 413 {
-			return FailCheck(fmt.Sprintf("oversize prefix → expected 413 payload_too_large, got status=%d code=%q (V7 §4.10(a) MUST: 413 payload_too_large)", status, code))
-		}
-		if code != "payload_too_large" {
-			return FailCheck(fmt.Sprintf("oversize prefix → status 413 but code=%q (expected 'payload_too_large' per V7 §4.10(a))", code))
-		}
-		observed = "413 payload_too_large frame returned (spec-preferred: coded frame + close)"
+	if st, code := decodeRawStatusCode(raw); st != 413 || code != "payload_too_large" {
+		return FailCheck(fmt.Sprintf("a frame of %d bytes, one over the declared maximum: got status=%d code=%q; want 413 payload_too_large (§4.10(a))", overSize, st, code))
 	}
-	_ = conn.Close()
+	observed := "413 payload_too_large inside the session"
+	_ = over.Close()
 
 	// Keeps-serving: fresh client, fresh handshake, one canonical request.
 	if newClient == nil {
@@ -210,8 +185,11 @@ func runR1Payload(ctx context.Context, addr string, newClient func() (*PeerClien
 		return FailCheck(fmt.Sprintf("oversize handled: %s; but newClient after oversize: %v (peer may have fallen over)", observed, err))
 	}
 	defer cli.Close()
-	if err := connectPastHandshakeRate(keepCtx, cli); err != nil {
-		return FailCheck(fmt.Sprintf("oversize handled: %s; but reconnect failed: %v (peer accept loop down?)", observed, err))
+	// One dial, past the window the oversize connection opened:
+	// runConnectivity's tcp_connect dials, so a Connect before it would be a
+	// second handshake inside one window.
+	if err := settleHandshakeRate(keepCtx); err != nil {
+		return FailCheck(fmt.Sprintf("oversize handled: %s; but settle before the reconnect: %v", observed, err))
 	}
 	if _, ok := runConnectivity(unscored(keepCtx, "nested reconnect"), cli); !ok {
 		return FailCheck(fmt.Sprintf("oversize handled: %s; but post-oversize handshake failed (peer degraded under §4.10(a))", observed))
@@ -220,7 +198,7 @@ func runR1Payload(ctx context.Context, addr string, newClient func() (*PeerClien
 		return FailCheck(fmt.Sprintf("oversize handled: %s; but post-oversize tree.get failed: %v (peer is up but not serving)", observed, err))
 	}
 
-	return PassCheck(fmt.Sprintf("declared_max_payload=%d → wrote %d-byte length prefix; %s; reconnect + tree.get succeeded (keeps serving)", declaredMaxPayload, overSize, observed))
+	return PassCheck(fmt.Sprintf("declared_max_payload=%d → a %d-byte frame; %s; reconnect + tree.get succeeded (keeps serving)", declaredMaxPayload, overSize, observed))
 }
 
 // runR2ChainDepth tests §4.10(b): the peer rejects an envelope whose
@@ -246,8 +224,9 @@ func runR2ChainDepth(ctx context.Context, newClient func() (*PeerClient, error),
 		return FailCheck(fmt.Sprintf("new client: %v", err))
 	}
 	defer cli.Close()
-	if err := connectPastHandshakeRate(ctx, cli); err != nil {
-		return FailCheck(fmt.Sprintf("connect: %v", err))
+	// One dial past the window (runConnectivity's tcp_connect dials).
+	if err := settleHandshakeRate(ctx); err != nil {
+		return FailCheck("settle before the chain-depth probe: " + err.Error())
 	}
 	if _, ok := runConnectivity(unscored(ctx, "nested reconnect"), cli); !ok {
 		return FailCheck("handshake failed before chain-depth probe")
@@ -444,8 +423,10 @@ func r3KeepServingProbe(ctx context.Context, newClient func() (*PeerClient, erro
 		return false, fmt.Sprintf("newClient: %v", err)
 	}
 	defer cli.Close()
-	if err := cli.Connect(ctx); err != nil {
-		return false, fmt.Sprintf("reconnect: %v", err)
+	// One dial past the window (runConnectivity's tcp_connect dials): a
+	// Connect before it was a second handshake inside one window.
+	if err := settleHandshakeRate(ctx); err != nil {
+		return false, "settle before the reconnect: " + err.Error()
 	}
 	if _, ok := runConnectivity(unscored(ctx, "nested reconnect"), cli); !ok {
 		return false, "post-flood handshake failed"
@@ -457,47 +438,6 @@ func r3KeepServingProbe(ctx context.Context, newClient func() (*PeerClient, erro
 }
 
 // --- Helpers ---
-
-// tryReadOneFrame reads a length-prefixed frame using the same encoding the
-// wire package uses (4-byte big-endian length + body). Bounded by the
-// caller's read deadline. We don't import wire.ReadFrame because we want to
-// detect "no response, just close" distinctly from a malformed frame.
-func tryReadOneFrame(r net.Conn) ([]byte, error) {
-	var lenBuf [4]byte
-	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
-		return nil, err
-	}
-	length := binary.BigEndian.Uint32(lenBuf[:])
-	if length == 0 || length > 64*1024 {
-		// Error responses are tiny; an outsized prefix on an error frame
-		// would itself be suspect. Defensive bound.
-		return nil, fmt.Errorf("unexpected response frame length %d (error frame should be <64 KiB)", length)
-	}
-	body := make([]byte, length)
-	if _, err := io.ReadFull(r, body); err != nil {
-		return nil, fmt.Errorf("read response body: %w", err)
-	}
-	return body, nil
-}
-
-// decodeErrorResponse decodes a wire frame into an EXECUTE_RESPONSE and
-// extracts (status, code) from its included ErrorData. Returns (0, "", err)
-// when the frame doesn't look like an EXECUTE_RESPONSE carrying an error.
-func decodeErrorResponse(frame []byte) (uint, string, error) {
-	var env entity.Envelope
-	if err := ecf.Decode(frame, &env); err != nil {
-		return 0, "", fmt.Errorf("decode envelope: %w", err)
-	}
-	if env.Root.Type != types.TypeExecuteResponse {
-		return 0, "", fmt.Errorf("root type %q != %q", env.Root.Type, types.TypeExecuteResponse)
-	}
-	respData, err := types.ExecuteResponseDataFromEntity(env.Root)
-	if err != nil {
-		return 0, "", fmt.Errorf("decode execute_response: %w", err)
-	}
-	code, _ := extractErrorCode(respData.Result)
-	return respData.Status, code, nil
-}
 
 // extractErrorCode pulls the `code` out of an ExecuteResponseData.Result.
 // Handles cross-impl ErrorData schema variation (Go/Rust use the typed
@@ -538,24 +478,17 @@ func extractErrorCode(result []byte) (string, error) {
 	return "", nil
 }
 
-// connectPastHandshakeRate connects cli, and once more after the peer's
-// one-second handshake window when the first attempt fails. A peer that
-// bounds handshakes begun per second (§4.10(h)) closes a session past the
-// bound with no byte, which reads exactly like a peer that is down; the rows
-// before this one can fill a second's budget from this host. A second failure
-// is reported as the first was.
-func connectPastHandshakeRate(ctx context.Context, cli *PeerClient) error {
-	err := cli.Connect(ctx)
-	if err == nil {
-		return nil
-	}
+// settleHandshakeRate waits out §4.10(h)'s handshake window, so the next dial
+// is not charged to connections an earlier row opened. A peer that bounds
+// handshakes begun per second closes a session past the bound with no byte,
+// which reads exactly like a peer that is down; or, on a raw oversize dial,
+// exactly like the oversize close. Settle, then dial once: a retry after a
+// failed dial cannot help a row that dials twice.
+func settleHandshakeRate(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
-		return err
+		return ctx.Err()
 	case <-time.After(handshakeRateWindow):
+		return nil
 	}
-	if err2 := cli.Connect(ctx); err2 != nil {
-		return fmt.Errorf("%v; again after the handshake-rate window: %v", err, err2)
-	}
-	return nil
 }

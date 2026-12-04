@@ -235,7 +235,7 @@ printf 'entity-core-go validate-complete fixture\n' > "$FILES_DIR/docs/fixture.t
 # not on impl identity, so building the surface is what opens it.
 PI_ARGS_PEER=()
 # Carried-request DRAFT 2 §6: the target offers once, with a short longest
-# lifetime so its restart quiet period (that lifetime + S) ends early in PASS
+# lifetime so its restart quiet period (that lifetime + 3S, core -39-B B2) ends early in PASS
 # 1. go only; peer-manager does not forward it to rust or python.
 ONCE_ARGS_PEER=(--once-max-ms 5000)
 # EXTENSION-INBOX §3.2a: go builds carried admission, so its inbox_carried_admission

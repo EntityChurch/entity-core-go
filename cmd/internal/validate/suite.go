@@ -225,6 +225,11 @@ func (s *ValidationSuite) Run(ctx context.Context) (*Report, error) {
 	// Profile guard (V7 v7.72 §9.0): under --profile core, categories outside
 	// the core-profile set skip with a diagnostic. Distinct from the budget
 	// guard so the report names *why* a category was skipped.
+	// revokedBy names each category after which the shared client's own
+	// handshake token was refused 403 capability_revoked (keystone -27-a
+	// K-27a-3): a category that revokes it fails every category after it
+	// for a reason none of them tests.
+	var revokedBy []string
 	runCat := func(cat string, runFn func() []CheckResult) {
 		if s.Profile() == ProfileCore && !inCoreProfile(cat) {
 			// §10.2 carve-out: origination isn't in §9.0's category set,
@@ -254,6 +259,7 @@ func (s *ValidationSuite) Run(ctx context.Context) (*Report, error) {
 			return
 		}
 		report.AddAll(runFn())
+		revokedBy = append(revokedBy, sharedCredentialRevoked(ctx, client, cat)...)
 	}
 
 	// Category 1: Connectivity + connect handshake.
@@ -718,6 +724,7 @@ func (s *ValidationSuite) Run(ctx context.Context) (*Report, error) {
 	// tests, not here, to keep validate-peer wall-clock tight.
 	runCat(catEncryption, func() []CheckResult { return runEncryption(ctx, client) })
 
+	report.Add(sharedCredentialVerdict(revokedBy))
 	return report, nil
 }
 

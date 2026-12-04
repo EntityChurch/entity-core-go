@@ -41,6 +41,9 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 	r.Declare("dispatch_outbound_narrow_grant_refuses_out_of_scope", "GUIDE-CONFORMANCE §7a.1 ⛔ + §7a.1a + ENTITY-CORE-PROTOCOL §6.8 (0.8.2.19 E1/F67) — the F63 compose-vs-bypass discriminator: a valid target-minted credential presented to dispatch-outbound (narrow grant = echo only) MUST NOT authorize an OUT-OF-SCOPE sub-dispatch. The credential relaxes Dimension 4 (WHERE); the handler grant still gates operations (WHAT). Paired with an in-scope positive control on the SAME credential so the refusal is attributable to the narrow grant, not a bad credential")
 	r.Declare(rowV4aPeers, "ENTITY-CORE-PROTOCOL §1.4 / §6.8 as amended by core PROPOSAL-POST-0.8.3.33-I DRAFT 1 (I1, §6) — a credential the target minted for this peer whose one grant has an unreadable `peers` value is SENT: the sender judges provenance only (chain, single-sig root = target, grantee = this peer), and what the credential covers, readable or not, is the target's to decide on arrival. Before -I this row (keystone V4a, 0.8.3.24) asserted a refusal at the sender. Control: the same credential readable reaches the target.")
 	r.Declare(rowSenderNotBefore, "ENTITY-CORE-PROTOCOL §1.4 as amended by core PROPOSAL-POST-0.8.3.37-A DRAFT 1 (A2, row A-a) — a credential the target minted for this peer whose not_before is an hour ahead is SENT: a chain check that reads the sender's clock is the target's, on arrival. Control: the same credential with no not_before reaches the target.")
+	r.Declare(rowSenderForwardLink, "ENTITY-CORE-PROTOCOL §1.4 / §5.7 as amended by core PROPOSAL-POST-0.8.3.37-A DRAFT 1, as amended (A2, row A-b) — a two-link credential the target minted, carried in reentry_ancestors, whose delegated link is dated an hour ahead with E - C under the root's max_delegation_ttl and E - (now + S) over it, is SENT: the created_at bound and the TTL clamp read the sender's clock and are the target's. Control: the same chain with the link dated now reaches the target.")
+	r.Declare(rowSenderOutlivesParent, "ENTITY-CORE-PROTOCOL §5.5 as kept at the sender by core PROPOSAL-POST-0.8.3.37-A DRAFT 1 (A1, row A-c, control) — a two-link credential whose delegated link expires after its parent is REFUSED at the sender: the bytes fix the answer. Control: the same chain with the link inside its parent reaches the target.")
+	r.Declare(rowSenderOverDelegationTTL, "ENTITY-CORE-PROTOCOL §5.7 as kept at the sender by core PROPOSAL-POST-0.8.3.37-A DRAFT 1, as amended (A2, row A-d, control) — a two-link credential whose delegated link's own E - C exceeds the root's max_delegation_ttl is REFUSED at the sender, at every reading of §5.7. Control: the same chain with E - C under the cap reaches the target.")
 	r.Declare(rowSenderExpired, "ENTITY-CORE-PROTOCOL §1.4 as amended by core PROPOSAL-POST-0.8.3.33-I (0.8.3.37; its §8 acceptance half, expired) — a credential the target minted for this peer whose expires_at has passed is SENT: the sender MUST NOT refuse on expiry. Control: the same credential unexpired reaches the target.")
 	r.Declare(rowSenderNotCovering, "ENTITY-CORE-PROTOCOL §1.4 as amended by core PROPOSAL-POST-0.8.3.33-I (0.8.3.37; its §8 acceptance half, not covering) — a credential the target minted for this peer that grants an operation other than the one sent is SENT: what it covers is the target's to decide. Control: the same credential granting the operation reaches the target.")
 	r.Declare(rowV4aConstraints, "ENTITY-CORE-PROTOCOL §1.4 / §6.8 as amended by core PROPOSAL-POST-0.8.3.33-I DRAFT 1 (I1, §6) — the same with `constraints: 7` on the credential's grant (keystone V2e/V-4): sent, the target's to judge")
@@ -354,6 +357,53 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 			return sentArm("that grants another operation", []string{"not-echo"}, nil)
 		})
 
+		// -A A-b, A-c, A-d over a two-link chain (Amendment 1): the root is
+		// the validator's, the delegated link a fresh delegate's, the chain
+		// carried in reentry_ancestors. Each arm differs from its control only
+		// in the link's dates. Arrival at the echo is the measure.
+		chainArm := func(label string, wantSent bool, created, expires, capMs uint64) CheckOutcome {
+			if !target.HasConformanceHandlers(ctx) {
+				return SkipCheck("target peer not run with --validate (system/validate/dispatch-outbound absent; §7a.4 falls back to code-attestation floor)")
+			}
+			st := target.ArmReentryEcho()
+			defer target.DisarmReentryEcho()
+			o, err := target.SendDispatchOutboundChainArm(ctx, st, created, expires, capMs)
+			if err != nil {
+				return FailCheck(err.Error())
+			}
+			if o.ctlOuterStatus != 200 || o.ctlInnerStatus != 200 || o.hitsAfterCtl != 1 {
+				if o.ctlOuterStatus == 400 && o.ctlOuterCode == "invalid_params" {
+					return FailCheck(fmt.Sprintf("the target refused the two-link control 400 invalid_params: its dispatch-outbound does not accept reentry_ancestors (GUIDE-CONFORMANCE §7a.1), so %s cannot be driven", label))
+				}
+				return FailCheck(fmt.Sprintf("positive control failed: the two-link chain with an ordinary link gave outer=%d %q inner=%d hits=%d, want 200/200/1 — without it the arm below is not attributable to %s", o.ctlOuterStatus, o.ctlOuterCode, o.ctlInnerStatus, o.hitsAfterCtl, label))
+			}
+			sent := o.hitsAfter == o.hitsAfterCtl+1
+			switch {
+			case wantSent && sent:
+				return PassCheck(fmt.Sprintf("a two-link credential the target minted, %s, was sent (hits %d→%d, outer=%d inner=%d): the target decides it on arrival", label, o.hitsAfterCtl, o.hitsAfter, o.outerStatus, o.innerStatus))
+			case wantSent:
+				return FailCheck(fmt.Sprintf("the sender refused a two-link credential the target minted for it, %s (outer=%d %q inner=%d, hits %d→%d). A check that reads the sender's clock is the target's (§1.4, -A A2)", label, o.outerStatus, o.outerCode, o.innerStatus, o.hitsAfterCtl, o.hitsAfter))
+			case sent:
+				return FailCheck(fmt.Sprintf("the sender SENT a two-link credential %s (hits %d→%d, outer=%d inner=%d): the bytes fix the answer, and the sender keeps that check (-A A1)", label, o.hitsAfterCtl, o.hitsAfter, o.outerStatus, o.innerStatus))
+			default:
+				return PassCheck(fmt.Sprintf("a two-link credential %s was refused at the sender (outer=%d %q inner=%d, hits stayed %d), while the control reached the target", label, o.outerStatus, o.outerCode, o.innerStatus, o.hitsAfter))
+			}
+		}
+		const minute = uint64(time.Minute / time.Millisecond)
+		r.Run(rowSenderForwardLink, func() CheckOutcome {
+			now := uint64(time.Now().UnixMilli())
+			c := now + 60*minute
+			return chainArm("whose link is dated an hour ahead (E - C 5 min under a 10 min cap)", true, c, c+5*minute, 10*minute)
+		})
+		r.Run(rowSenderOutlivesParent, func() CheckOutcome {
+			now := uint64(time.Now().UnixMilli())
+			return chainArm("whose link expires an hour after its parent", false, now, now+180*minute, 0)
+		})
+		r.Run(rowSenderOverDelegationTTL, func() CheckOutcome {
+			now := uint64(time.Now().UnixMilli())
+			return chainArm("whose link's E - C is 60 min over a 10 min cap", false, now, now+60*minute, 10*minute)
+		})
+
 		// reference is connected to keep the gate's input shape
 		// (`-reference-peer required`) consistent with the full-profile
 		// suite below. The §7a.2a probe is intrinsically validator-as-B
@@ -392,6 +442,10 @@ const (
 	rowSenderNotBefore   = "dispatch_outbound_target_minted_not_yet_valid_is_sent"
 	rowSenderExpired     = "dispatch_outbound_target_minted_expired_is_sent"
 	rowSenderNotCovering = "dispatch_outbound_target_minted_not_covering_is_sent"
+
+	rowSenderForwardLink       = "dispatch_outbound_target_minted_forward_dated_link_is_sent"
+	rowSenderOutlivesParent    = "dispatch_outbound_target_minted_link_outliving_parent_is_refused"
+	rowSenderOverDelegationTTL = "dispatch_outbound_target_minted_link_over_delegation_ttl_is_refused"
 )
 
 func runOrigination(ctx context.Context, target *PeerClient, referenceAddr string, identityName string) []CheckResult {

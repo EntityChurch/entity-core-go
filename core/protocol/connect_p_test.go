@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -183,4 +184,46 @@ func mustIdentityHash(t *testing.T, kp crypto.Keypair) hash.Hash {
 		t.Fatal(err)
 	}
 	return id.ContentHash
+}
+
+// TestB1_ConcurrentAuthenticatesLeaveOneLiveToken is core -39-B row B1-a, at
+// go: one identity runs authenticate on many sessions at once. Each mint is
+// recorded before its response leaves and a pair MAY hold several sessions,
+// so a revoke keyed on what was delivered misses a token another session
+// recorded a moment earlier. After every response, at most one delivered
+// token may be live (§4.2: one live handshake token per remote identity).
+// Fresh rig, so no session starts with a token to reuse: every handshake
+// that reads the slot before another writes it mints.
+func TestB1_ConcurrentAuthenticatesLeaveOneLiveToken(t *testing.T) {
+	for round := 0; round < 20; round++ {
+		r := newPRig(t)
+		const sessions = 16
+		toks := make(chan entity.Entity, sessions)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := 0; i < sessions; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				toks <- r.handshake()
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(toks)
+		live := map[hash.Hash]bool{}
+		for tok := range toks {
+			if !r.revoked(tok) {
+				live[tok.ContentHash] = true
+			}
+		}
+		if len(live) != 1 {
+			t.Fatalf("round %d: %d live handshake tokens for one remote identity after %d concurrent authenticates; want exactly 1 (-39-B B1)", round, len(live), sessions)
+		}
+		slot, ok := ReadMintedCapability(r.cs, r.li, string(r.d.LocalPeerID), mustIdentityHash(t, r.remoteKP))
+		if !ok || !live[slot.ContentHash] {
+			t.Fatalf("round %d: the slot does not name the one live token, so CAP-4's withdrawal would miss it", round)
+		}
+	}
 }

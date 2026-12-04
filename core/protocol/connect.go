@@ -1031,6 +1031,11 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 	// (§9.1 R6-e mint-fresh-overwrite). The session entity in the tree is
 	// the authoritative idempotency anchor (in-memory mintedCaps deleted
 	// in the pre-§9 R6 land; this is the §9.3 schema landing on top).
+	//
+	// Core -39-B B1 (§4.2): the slot is held from this read to the write
+	// that names the new token, so a concurrent authenticate or renew for
+	// this remote reads what this one records, and reuses it or revokes it.
+	defer LockSessionSlot(string(h.localPeerID), remoteIdentityContentHash)()
 	// S-8: validity is judged on F, so the mint stamps by F.
 	now := capability.FreshnessNow()
 	var capEntity, capSigEntity entity.Entity
@@ -1173,45 +1178,54 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 		// the same cap hash. WriteMintedSession is read-modify-write so
 		// any held_capability already at this path (from a prior dialer-
 		// side write where we were the dialer) is preserved.
-		if req.Context != nil && req.Context.Store != nil && req.Context.LocationIndex != nil {
-			if _, putErr := req.Context.Store.Put(capEntity); putErr == nil {
-				_, _ = req.Context.Store.Put(capSigEntity)
-				sigPath := types.InvariantSignaturePath(string(h.localPeerID), capEntity.ContentHash)
-				_ = req.Context.LocationIndex.Set(sigPath, capSigEntity.ContentHash)
-				expiresAt := uint64(0)
-				if capToken.ExpiresAt != nil {
-					expiresAt = *capToken.ExpiresAt
-				}
-				_, _ = WriteMintedSession(
-					req.Context.Store,
-					req.Context.LocationIndex,
-					string(h.localPeerID),
-					string(claimedPeerID),
-					publicKey,
-					remoteIdentityContentHash,
-					capEntity,
-					now,
-					expiresAt,
-				)
-				// Amendment 12 §A1/§A3: responder-side connected liveness write,
-				// symmetric with the dialer's write at connection.go. Both ends
-				// of a completed handshake (§6.2) publish a status entity for
-				// the peer, so either end's subscriber sees a baseline before a
-				// transport-error/keepalive-miss demotes it. Soft-fail
-				// (observability-only, must not fail the handshake).
-				_, _ = WritePeerStatus(
-					req.Context.Store,
-					req.Context.LocationIndex,
-					string(h.localPeerID),
-					remoteIdentityContentHash,
-					types.PeerStatusData{
-						PeerID:      string(claimedPeerID),
-						Status:      types.PeerStatusConnected,
-						ConnectedAt: now,
-					},
-				)
-			}
+		//
+		// -39-B B1: the slot must name what was just recorded, or the next
+		// mint cannot find it to revoke and CAP-4's withdrawal misses it. A
+		// write that fails fails the mint, and nothing is delivered.
+		if _, err := req.Context.Store.Put(capEntity); err != nil {
+			return nil, fmt.Errorf("%w: authenticate: store the minted token: %v", ecerrors.ErrStorage, err)
 		}
+		if _, err := req.Context.Store.Put(capSigEntity); err != nil {
+			return nil, fmt.Errorf("%w: authenticate: store the token's signature: %v", ecerrors.ErrStorage, err)
+		}
+		sigPath := types.InvariantSignaturePath(string(h.localPeerID), capEntity.ContentHash)
+		if err := req.Context.LocationIndex.Set(sigPath, capSigEntity.ContentHash); err != nil {
+			return nil, fmt.Errorf("%w: authenticate: bind the token's signature: %v", ecerrors.ErrStorage, err)
+		}
+		expiresAt := uint64(0)
+		if capToken.ExpiresAt != nil {
+			expiresAt = *capToken.ExpiresAt
+		}
+		if _, err := WriteMintedSession(
+			req.Context.Store,
+			req.Context.LocationIndex,
+			string(h.localPeerID),
+			string(claimedPeerID),
+			publicKey,
+			remoteIdentityContentHash,
+			capEntity,
+			now,
+			expiresAt,
+		); err != nil {
+			return nil, fmt.Errorf("%w: authenticate: record the token in the session slot: %v", ecerrors.ErrStorage, err)
+		}
+		// Amendment 12 §A1/§A3: responder-side connected liveness write,
+		// symmetric with the dialer's write at connection.go. Both ends
+		// of a completed handshake (§6.2) publish a status entity for
+		// the peer, so either end's subscriber sees a baseline before a
+		// transport-error/keepalive-miss demotes it. Soft-fail
+		// (observability-only, must not fail the handshake).
+		_, _ = WritePeerStatus(
+			req.Context.Store,
+			req.Context.LocationIndex,
+			string(h.localPeerID),
+			remoteIdentityContentHash,
+			types.PeerStatusData{
+				PeerID:      string(claimedPeerID),
+				Status:      types.PeerStatusConnected,
+				ConnectedAt: now,
+			},
+		)
 	}
 
 	// Build capability grant result.

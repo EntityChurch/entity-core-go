@@ -311,7 +311,7 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 				ad = &AsyncDelivery{DeliverTo: execOpts.DeliverTo, DeliverToken: dtCap}
 				deliverTokenExtras(ad, dtCap, dtSig, dtIdent)
 				d.debugf("deliver_token: minted for %s scoped to %s:%s",
-					targetURI.PeerID, execOpts.DeliverTo.URI, execOpts.DeliverTo.Operation)
+					targetURI.PeerID, execOpts.DeliverTo.URI, execOpts.DeliverTo.EffectiveOperation())
 			}
 			if execOpts.Capability.Type != "" || len(execOpts.IncludedChain) > 0 {
 				if ad == nil {

@@ -181,6 +181,10 @@ type ExecuteResponseData struct {
 	// §4.11's uncorrelated refusal and on a response from a peer built to
 	// the landed §3.3, which has no such field.
 	Request hash.Hash `cbor:"request,omitzero"`
+	// BudgetConsumed is core §3.3's optional field: a peer MAY report what
+	// the request consumed. The type carries it whether or not go emits it
+	// (arch -27-a §3.2); go never sets it today.
+	BudgetConsumed *uint64 `cbor:"budget_consumed,omitempty"`
 }
 
 // ToEntity creates a system/protocol/execute/response entity.

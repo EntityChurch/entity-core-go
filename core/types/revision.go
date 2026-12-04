@@ -958,9 +958,14 @@ func RevisionFetchResultDataFromEntity(e entity.Entity) (RevisionFetchResultData
 }
 
 // RevisionFetchEntitiesResultData is the data payload for system/revision/fetch-entities-result.
+//
+// Deferred and TooLarge are the frame-budget proposal's D-1 and D-5 (DRAFT 2;
+// see ContentGetResponseData), optional and omitted when empty.
 type RevisionFetchEntitiesResultData struct {
-	Found   []hash.Hash `cbor:"found"`
-	Missing []hash.Hash `cbor:"missing,omitempty"`
+	Found    []hash.Hash `cbor:"found"`
+	Missing  []hash.Hash `cbor:"missing,omitempty"`
+	Deferred []hash.Hash `cbor:"deferred,omitempty"`
+	TooLarge []hash.Hash `cbor:"too_large,omitempty"`
 }
 
 func (d RevisionFetchEntitiesResultData) ToEntity() (entity.Entity, error) {

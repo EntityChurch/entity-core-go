@@ -301,8 +301,8 @@ func boundDeliverToByInstaller(hctx *handler.HandlerContext, deliverTo *types.De
 	// §3.6a scope [MUST]: the token names one path and one operation, so a
 	// deliver_to carrying a `*` asks for a pattern no installer can be
 	// bounded to; refused at install as well as at the mint (B-9).
-	if strings.Contains(deliverTo.URI, "*") || strings.Contains(deliverTo.Operation, "*") {
-		return refuse("deliver_to " + deliverTo.URI + " " + deliverTo.Operation + " names a pattern; its deliver_token must name one path and one operation (EXTENSION-CONTINUATION §3.6a)")
+	if strings.Contains(deliverTo.URI, "*") || strings.Contains(deliverTo.EffectiveOperation(), "*") {
+		return refuse("deliver_to " + deliverTo.URI + " " + deliverTo.EffectiveOperation() + " names a pattern; its deliver_token must name one path and one operation (EXTENSION-CONTINUATION §3.6a)")
 	}
 	if hctx.DeliverTokenGrant == nil {
 		return refuse("deliver_to cannot be bounded by the installer's capability here: no deliver_token scope is wired")
@@ -316,7 +316,7 @@ func boundDeliverToByInstaller(hctx *handler.HandlerContext, deliverTo *types.De
 		return refuse("the installer's capability does not resolve to a granter: " + err.Error())
 	}
 	if err := capability.WithinCaller([]types.GrantEntry{grant}, hctx.CallerCapability, frame, hctx.LocalPeerID); err != nil {
-		return refuse("deliver_to " + deliverTo.URI + " " + deliverTo.Operation + " is beyond the installer's capability (EXTENSION-CONTINUATION §3.6a): " + err.Error())
+		return refuse("deliver_to " + deliverTo.URI + " " + deliverTo.EffectiveOperation() + " is beyond the installer's capability (EXTENSION-CONTINUATION §3.6a): " + err.Error())
 	}
 	return nil
 }

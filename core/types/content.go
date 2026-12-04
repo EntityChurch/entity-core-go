@@ -131,9 +131,19 @@ func (d ContentGetRequestData) ToEntity() (entity.Entity, error) {
 // Migration from v3.5: Found/Missing were uint64 counters in Go's
 // implementation; v3.6 §6.2 (F4 audit branch) pins arrays of hashes
 // matching Rust + Python. Per v3.6 aggregation §3.3.
+//
+// Deferred and TooLarge are PROPOSAL-A-RESPONSE-THAT-STOPS-AT-THE-FRAME-
+// BUDGET-DEFERS-THE-REST-AND-MISSING-STAYS-TERMINAL DRAFT 2 D-1 and D-5:
+// Deferred lists requested hashes the responder serves and left out at the
+// frame budget (ask again); TooLarge is the subset of Missing that alone
+// exceeds the connection's budget (do not ask again on this connection).
+// Both are optional and omitted when empty, so a responder that sends
+// neither decodes unchanged and an empty one encodes byte-identically.
 type ContentGetResponseData struct {
-	Found   []hash.Hash `cbor:"found"`
-	Missing []hash.Hash `cbor:"missing"`
+	Found    []hash.Hash `cbor:"found"`
+	Missing  []hash.Hash `cbor:"missing"`
+	Deferred []hash.Hash `cbor:"deferred,omitempty"`
+	TooLarge []hash.Hash `cbor:"too_large,omitempty"`
 }
 
 // ToEntity creates a system/content/content-response entity.

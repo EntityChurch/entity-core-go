@@ -504,3 +504,23 @@ peer's `system/inbox/y`, the spelling matches, and the delivery lands in an inbo
 another spelling is not missed. Gate: `TestDeliverTokenProvenance_ALeafInItsGrantersFrameCannotReachAnInboxTheRootDoesNotCover`.
 **It was found by writing down the claim "a frame mismatch only narrows" for another seat, and then trying to prove
 it.** Write out a residual's reasoning before you send it.
+
+## A revoke keyed on the record still misses a token when the mint is not one step (core -39-B B1, 2026-11-27) — CANDIDATE
+
+**What bit:** -P revokes the token the per-remote slot names when a fresh one is recorded, and go wrote the slot before
+delivery, so the revoke was already keyed on the record. It was still wrong: read the slot, mint, record, revoke,
+write the slot was a span with nothing holding it. Sixteen concurrent `authenticate`s for one identity each read the
+same prior, and **7 tokens stayed live**, with only the last one in the slot. Rust has the same shape (B1-a FAIL at
+`fb2257b`). py passes only because its span happens to contain no `await`.
+
+**The rule:** any rule of the form *"recording X ends every earlier X for this key"* is a read-modify-write of what
+the key names, and it is one step under a per-key lock. **Every writer of the record takes that lock**, including
+writers that only touch another field: `WriteHeldSession` rewrites the whole session entity and could put back a
+stale `minted_capability`. A soft-failed slot write is the same defect by another road: the token it fails to name
+is never found by the next mint or by a withdrawal. Make it a hard failure.
+
+**Where:** `protocol.LockSessionSlot` (`core/protocol/session.go`), held by `issueConnectionGrant` and
+`handshakeGrantFor`, and taken inside `WriteHeldSession`. **Gates:** `TestB1_ConcurrentAuthenticatesLeaveOneLiveToken`
+(fails without the lock), and the wire row `security.handshake_tokens_from_concurrent_authenticates_leave_one_live`.
+**Not yet earned twice at go**: the earlier lost update (`ext/publishedroot`, 2026-08-23) was goroutine reordering,
+not a record keyed per remote, so this stays a candidate.

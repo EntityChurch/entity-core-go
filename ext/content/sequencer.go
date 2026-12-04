@@ -245,7 +245,39 @@ func fetchOnce(ctx context.Context, dispatcher handler.Dispatcher, namespace str
 			return fmt.Errorf("stash included entity: %w", perr)
 		}
 	}
+	// A deferred hash needs nothing here: the caller re-asks by what the
+	// store still lacks. A too_large one is terminal on this connection
+	// (frame-budget proposal DRAFT 2 D-5), so stop and say why rather than
+	// report it not found.
+	if resp.Result.Type == types.TypeContentGetResponse {
+		if d, derr := types.ContentGetResponseDataFromEntity(resp.Result); derr == nil {
+			if h, ok := firstRequested(d.TooLarge, hashes); ok {
+				return statusError(502, TooLargeCode, "entity "+h.String()+" is too large to fetch over this connection")
+			}
+		}
+	}
 	return nil
+}
+
+// TooLargeCode is the code EnsureClosure and revision pull answer, with 502,
+// when the responder lists a requested hash in too_large: the entity alone
+// exceeds the connection's frame budget, and asking again on it cannot
+// succeed. The frame-budget proposal (DRAFT 3 D-5) names it: 502 because the
+// operation's own caller sent nothing wrong (not 413, which refuses the
+// caller's frame), and distinct from every code a caller retries. A responder
+// never answers it as a status; it lists the hash in too_large inside a 200.
+const TooLargeCode = "entity_too_large"
+
+// firstRequested returns the first hash of listed that was asked for.
+func firstRequested(listed, asked []hash.Hash) (hash.Hash, bool) {
+	for _, l := range listed {
+		for _, a := range asked {
+			if l == a {
+				return l, true
+			}
+		}
+	}
+	return hash.Hash{}, false
 }
 
 func missingFromStore(cs store.ContentStore, hashes []hash.Hash) []hash.Hash {

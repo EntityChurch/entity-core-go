@@ -104,8 +104,10 @@ func RegisterCoreTypes(r *TypeRegistry) {
 	r.RegisterManual(TypeDefinition{
 		Name: "system/delivery-spec",
 		Fields: map[string]FieldSpec{
-			"uri":       {TypeRef: "primitive/string"},
-			"operation": {TypeRef: "primitive/string"},
+			"uri": {TypeRef: "primitive/string"},
+			// Optional, defaulting to "receive" (core §3.11, NATIVE §10.7;
+			// DeliverySpec.EffectiveOperation).
+			"operation": {TypeRef: "primitive/string", Optional: true},
 		},
 	})
 
@@ -221,6 +223,15 @@ func RegisterCoreTypes(r *TypeRegistry) {
 	// EXTENSION-REGISTRY §6a.9 — peer-issued live-registration surface.
 	r.ReflectType(TypeRegistryRegisterRequest, reflect.TypeOf(RegistryRegisterRequestData{}))
 	r.ReflectType(TypeRegistryIssuerPolicy, reflect.TypeOf(IssuerPolicyData{}))
+	// max_ttl is required on a policy whose mode can reach approve (REGISTRY
+	// §6a.9), and every mode can (go -25-z A-25z-2 (c)). The Go field stays a
+	// pointer so an absent one decodes and set-issuer-policy refuses it 400;
+	// the published definition says required.
+	if def, ok := r.Get(TypeRegistryIssuerPolicy); ok {
+		fs := def.Fields["max_ttl"]
+		fs.Optional = false
+		r.OverrideField(TypeRegistryIssuerPolicy, "max_ttl", fs)
+	}
 	r.ReflectType(TypeRegistryRevokeRequest, reflect.TypeOf(RegistryRevokeRequestData{}))
 	r.ReflectType(TypeRegistryRenewRequest, reflect.TypeOf(RegistryRenewRequestData{}))
 
@@ -315,7 +326,15 @@ func RegisterCoreTypes(r *TypeRegistry) {
 	r.ReflectType(TypePeerInboxRelay, reflect.TypeOf(InboxRelayData{}))
 	r.OverrideField(TypeInboxRelayEntry, "relay", FieldSpec{TypeRef: "system/peer-id"})
 
-	r.ReflectType("system/protocol/error", reflect.TypeOf(ErrorData{}))
+	// The core block (§3.3): {code, message?}. ErrorData also carries fields
+	// an extension lets an INSTANCE of this open type carry (CONTINUATION
+	// §3.10's rejected_marker, TREE §3.8 R3's missing_hash/declared_by);
+	// they are not fields of the type, so the published definition is the
+	// spec's block, not the Go struct (arch -26-i R2).
+	r.RegisterManual(TypeDefinition{Name: TypeError, Fields: map[string]FieldSpec{
+		"code":    {TypeRef: "primitive/string"},
+		"message": {TypeRef: "primitive/string", Optional: true},
+	}})
 	r.ReflectType("system/protocol/execute/response", reflect.TypeOf(ExecuteResponseData{}))
 	r.ReflectType("system/capability/grant", reflect.TypeOf(CapabilityGrantData{}))
 	r.ReflectType("system/handler/operation-spec", reflect.TypeOf(HandlerOperationSpec{}))
@@ -499,6 +518,10 @@ func RegisterCoreTypes(r *TypeRegistry) {
 	r.ReflectType(TypeComputeScope, reflect.TypeOf(ComputeScopeData{}))
 	r.ReflectType(TypeComputeResult, reflect.TypeOf(ComputeResultData{}))
 	r.ReflectType(TypeComputeError, reflect.TypeOf(ComputeErrorData{}))
+	// COMPUTE §2.4: a materialized error's content is exactly {code}; message
+	// is diagnostic and optional. go always writes it in flight (see
+	// ComputeErrorData), which an optional field permits (arch -27-a §3.2).
+	r.OverrideField(TypeComputeError, "message", FieldSpec{TypeRef: "primitive/string", Optional: true})
 	r.ReflectType(TypeComputeSubgraph, reflect.TypeOf(ComputeSubgraphData{}))
 	r.ReflectType(TypeComputeInstallRequest, reflect.TypeOf(ComputeInstallRequestData{}))
 	r.ReflectType(TypeComputeInstallResult, reflect.TypeOf(ComputeInstallResultData{}))
@@ -675,9 +698,6 @@ func RegisterCoreTypes(r *TypeRegistry) {
 	// EXTENSION-TYPE v1.1 §5.2 — constraint dispatch envelope: constraint_type
 	// is a type-name path.
 	r.OverrideField(TypeConstraintValidateReq, "constraint_type", FieldSpec{TypeRef: TypeTypeName})
-
-	// peer/hello/authenticate: peer_id field
-	r.OverrideField("system/peer", "peer_id", FieldSpec{TypeRef: "system/peer-id"})
 
 	// F1 (NETWORK errata bdfb545 — §6.5.1 profile peer_id Hash→system/peer-id):
 	// transport-profile peer_id is the Base58 id-string (the {peer_id} path

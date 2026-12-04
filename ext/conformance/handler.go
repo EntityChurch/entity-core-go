@@ -109,6 +109,13 @@ type DispatchOutboundData struct {
 	ReentryCapability    cbor.RawMessage   `cbor:"reentry_capability"`
 	ReentryGranters      []cbor.RawMessage `cbor:"reentry_granters"`
 	ReentryCapSignatures []cbor.RawMessage `cbor:"reentry_cap_signatures"`
+	// ReentryAncestors carries the credential's parent links in-band
+	// (§7a.1): the leaf's parent first, then each link up to and including
+	// the root. Absent, the leaf is a root. With it, ReentryGranters holds
+	// every granter in the chain and ReentryCapSignatures one signature per
+	// link. It belongs to the presented arm: without the triple it is
+	// 400 invalid_params. The carrier for core POST-0.8.3.37-A's A-b and A-d.
+	ReentryAncestors []cbor.RawMessage `cbor:"reentry_ancestors"`
 }
 
 // DispatchOutboundResult is the §7a.1 result shape — the downstream
@@ -216,6 +223,11 @@ func (h *DispatchOutboundHandler) Handle(ctx context.Context, req *handler.Reque
 	nSigs := len(d.ReentryCapSignatures)
 	present := hasCap || nGranters > 0 || nSigs > 0
 	ambient := !present
+	if !present && len(d.ReentryAncestors) > 0 {
+		resp, _ := handler.NewErrorResponse(400, "invalid_params",
+			"dispatch-outbound: reentry_ancestors belongs to the presented arm and was supplied without reentry_capability, reentry_granters and reentry_cap_signatures (§7a.1)")
+		return resp, nil
+	}
 	if present && (!hasCap || nGranters == 0 || nSigs == 0) {
 		resp, _ := handler.NewErrorResponse(400, "invalid_params",
 			"dispatch-outbound: reentry_capability + at least one reentry_granters + at least one reentry_cap_signatures must be supplied together (§7a.1) or all omitted (ambient PD-2 probe)")
@@ -250,7 +262,28 @@ func (h *DispatchOutboundHandler) Handle(ctx context.Context, req *handler.Reque
 			return resp, nil
 		}
 
-		chain := make([]entity.Entity, 0, nGranters+nSigs)
+		chain := make([]entity.Entity, 0, nGranters+nSigs+len(d.ReentryAncestors))
+		// Each ancestor keeps the content_hash it carried, as the leaf does:
+		// the leaf's parent and the signatures name those hashes.
+		for i, raw := range d.ReentryAncestors {
+			var ancEnt entity.Entity
+			if err := ecf.Decode(raw, &ancEnt); err != nil {
+				resp, _ := handler.NewErrorResponse(400, "invalid_params",
+					fmt.Sprintf("decode reentry_ancestors[%d]: %v", i, err))
+				return resp, nil
+			}
+			if ancEnt.Type != types.TypeCapToken {
+				resp, _ := handler.NewErrorResponse(400, "invalid_params",
+					fmt.Sprintf("reentry_ancestors[%d] is a %q, not a %s", i, ancEnt.Type, types.TypeCapToken))
+				return resp, nil
+			}
+			if err := ancEnt.Validate(); err != nil {
+				resp, _ := handler.NewErrorResponse(400, "invalid_params",
+					fmt.Sprintf("verify reentry_ancestors[%d]: %v", i, err))
+				return resp, nil
+			}
+			chain = append(chain, ancEnt)
+		}
 		// Each granter is a `system/peer` identity, so it is rebuilt at the
 		// ECFv1-SHA-256 FLOOR rather than under the process-global authoring
 		// default: ENTITY-CORE-PROTOCOL §4.5a item 1a pins the identity entity

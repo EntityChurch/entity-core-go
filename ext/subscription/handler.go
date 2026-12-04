@@ -213,7 +213,7 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 		Pattern:              pattern,
 		Events:               events,
 		DeliverURI:           subReq.DeliverTo.URI,
-		DeliverOperation:     subReq.DeliverTo.Operation,
+		DeliverOperation:     subReq.DeliverTo.EffectiveOperation(),
 		SubscriberIdentity:   hctx.AuthorHash,
 		DeliverToken:         deliverTokenEntity.ContentHash,
 		CreatedAt:            now,

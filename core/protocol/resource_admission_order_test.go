@@ -33,7 +33,7 @@ func TestResourceAdmissionPrecedesResolutionScopeAndOnce(t *testing.T) {
 	if err := SeedHandlersFromRegistry(d.Store, d.LocationIndex, d.Registry); err != nil {
 		t.Fatal(err)
 	}
-	d.Once = NewOnceRecord(60_000, DefaultOncePerAuthor, DefaultOnceTotal, 0, 0) // quiet period long over
+	d.Once = onceOver(NewOnceRecord(60_000, DefaultOncePerAuthor, DefaultOnceTotal, 0)) // quiet period long over
 	callerID, _ := callerKP.IdentityEntity()
 	local := string(localKP.PeerID())
 	now := capability.FreshnessNow()

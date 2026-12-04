@@ -39,10 +39,25 @@ const (
 	TypeSubscriptionRedirect     = "system/subscription/redirect"
 )
 
-// DeliverySpec is the data for system/delivery-spec.
+// DeliverySpec is the data for system/delivery-spec. Operation is optional
+// and defaults to DefaultDeliveryOperation (core §3.11, NATIVE §10.7): a
+// reader asks EffectiveOperation, never Operation, and an absent operation is
+// written absent, never as "".
 type DeliverySpec struct {
 	URI       string `cbor:"uri"`
-	Operation string `cbor:"operation"`
+	Operation string `cbor:"operation,omitempty"`
+}
+
+// DefaultDeliveryOperation is the operation a delivery spec that names none
+// invokes (NATIVE §10.7).
+const DefaultDeliveryOperation = "receive"
+
+// EffectiveOperation is the operation d invokes: its own, or the default.
+func (d DeliverySpec) EffectiveOperation() string {
+	if d.Operation == "" {
+		return DefaultDeliveryOperation
+	}
+	return d.Operation
 }
 
 // InboxDeliveryData is the data payload for system/inbox/delivery.

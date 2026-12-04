@@ -395,14 +395,15 @@ func runSessionCarried(r *CheckRunner, addr string) {
 		if decl == nil {
 			return expect(b.rs, first, 501, "once_unsupported")
 		}
-		// §6 item 5: a peer whose record does not survive a restart refuses
-		// once for its declared lifetime plus S after it starts. Both are in
-		// its hello, so that is the longest this row waits, and no longer.
+		// §4.2b item 5: a peer whose record does not survive a restart
+		// refuses once for its declared once_max_ms plus 3S after it starts
+		// (core -39-B B2; L + S before it). Both are in its hello, so that
+		// is the longest this row waits, and no longer.
 		var skew uint64
 		if b.hello.Hello.SkewMs != nil {
 			skew = *b.hello.Hello.SkewMs
 		}
-		deadline := time.Now().Add(time.Duration(*decl+skew)*time.Millisecond + 2*time.Second)
+		deadline := time.Now().Add(time.Duration(*decl+3*skew)*time.Millisecond + 2*time.Second)
 		for {
 			st, code, err := sendCarried(b.rs, first)
 			if err != nil {
