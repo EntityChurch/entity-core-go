@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/fxamacker/cbor/v2"
 	"strings"
 	"time"
 
@@ -25,17 +26,16 @@ func (d *Dispatcher) DispatchEnvelope(ctx context.Context, env entity.Envelope, 
 	resp, err := d.dispatchEnvelope(ctx, env, connState)
 	var undecoded *undecodedRoot
 	if errors.As(err, &undecoded) && connState != nil {
-		// Carried-request DRAFT 4 §3a (F117): a root that does not decode as
-		// an EXECUTE is still an entity whose hash this peer can compute, so
-		// the refusal names it by that hash and carries the request_id that
-		// could be read; the caller's wait ends on the hash. Only a root with
-		// no computable hash is named by request_id alone (RefusedRootHash).
+		// Carried-request DRAFT 6 §3a (F114): a root that does not decode as
+		// an EXECUTE is still an entity, and dispatchEnvelope established
+		// every hash in its envelope before handleExecute ran, so the refusal
+		// names the envelope and the caller's wait ends on it.
 		resp, err = d.makeErrorResponse(undecoded.requestID, 400, "invalid_request",
 			"EXECUTE root does not decode: "+undecoded.cause.Error()+" (§4.11 pre-admission refusal; carried-request §3a)")
 		if err != nil {
 			return resp, err
 		}
-		return d.SignWireResponse(resp, RefusedRootHash(env.Root))
+		return d.SignWireResponse(resp, RequestName(env))
 	}
 	if err != nil || connState == nil {
 		return resp, err
@@ -45,7 +45,10 @@ func (d *Dispatcher) DispatchEnvelope(ctx context.Context, env entity.Envelope, 
 	// binding, so it verifies by its own bytes whatever carried it. The one
 	// point every reply path goes through; in-process callers (connState
 	// nil) get the response unsigned, since it never crosses a wire.
-	return d.SignWireResponse(resp, env.Root.ContentHash)
+	// DRAFT 6: the name is the envelope's. Every caller of DispatchEnvelope
+	// decoded through wire.DecodeFrame (canonical), and dispatchEnvelope's
+	// ValidateAll bound every hash, so the envelope is established here.
+	return d.SignWireResponse(resp, RequestName(env))
 }
 
 // SignWireResponse signs resp as this peer, naming request (zero: §4.11's
@@ -110,6 +113,19 @@ func (d *Dispatcher) handleSessionConnect(ctx context.Context, handlerPath strin
 	default:
 		return d.makeErrorResponse(execData.RequestID, 501, "unsupported_operation", "connect operation not implemented: "+execData.Operation)
 	}
+	// §4.7 step 4, after the operation (501) and the state (409): a connect
+	// operation is the session's own, so it carries no author and no
+	// capability (§4.2a's partition; amendment PROPOSAL-POST-0.8.3.28 D-6,
+	// leaning (c)) — served, an authored renew carried on another peer's
+	// session was answered as that session's own. once is judged here too
+	// (D-7, leaning (b)): with no author, §4.2b item 1 refuses every once: true.
+	if !execData.Author.IsZero() || !execData.Capability.IsZero() {
+		return d.makeErrorResponse(execData.RequestID, 400, "invalid_request",
+			"a connect operation carries no author and no capability: it is the session's own (§4.2a, §4.7 step 4)")
+	}
+	if st, code, msg := OnceStructuralRefusal(execData, d.Once, capability.FreshnessNow()); st != 0 {
+		return d.makeErrorResponse(execData.RequestID, st, code, msg)
+	}
 	return d.dispatchToHandler(ctx, handlerPath, execData, env, cs)
 }
 
@@ -117,6 +133,17 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	execData, err := types.ExecuteDataFromEntity(env.Root)
 	if err != nil {
 		return entity.Envelope{}, &undecodedRoot{requestID: readRequestID(env.Root), cause: err}
+	}
+	// Member types (§5.2's first step): params is declared core/entity (§3.2),
+	// so on the wire it is an entity — a text type, data, and a content_hash
+	// that binds them — or the request is refused here, named (amendment
+	// PROPOSAL-POST-0.8.3.28 D-2, leaning (b), with the binding: without it
+	// a params whose hash is false reaches the handler, and go's store then
+	// refuses it as 500 internal_error).
+	if connState != nil {
+		if perr := paramsIsEntity(execData.Params); perr != nil {
+			return entity.Envelope{}, &undecodedRoot{requestID: execData.RequestID, cause: perr}
+		}
 	}
 
 	// PD-1h / §1.4 dispatch routing + §9.1 (ruled 2026-08-31 → entity-core-
@@ -190,7 +217,9 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// §6's structural refusals for once (DRAFT 3): beside §3's, on every
 	// wire request. Its 501, 409 and 503 are the once step, last before the
 	// handler (onceStep, below).
-	if connState != nil {
+	// On a session a connect operation's once is judged at §4.7 step 4
+	// instead (handleSessionConnect; D-7).
+	if connState != nil && !(isConnect && connState.SessionBinding != nil) {
 		if st, code, msg := OnceStructuralRefusal(execData, d.Once, capability.FreshnessNow()); st != 0 {
 			return d.makeErrorResponse(execData.RequestID, st, code, msg)
 		}
@@ -396,6 +425,38 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// Signature ingestion (§6.5) runs after the record is admitted, below:
 	// core rev 7 R-1 makes it a charged durable write, or request-scoped.
 
+	// Resource admission (§6.5, §5.4), before handler resolution and scope:
+	// check_permission takes the canonicalized targets as input, so a target
+	// it cannot canonicalize is 400 invalid_path ahead of 404 and every 403
+	// (amendment PROPOSAL-POST-0.8.3.28 F128). It ran after the once step
+	// until 2026-10-17, so a once request with a bad target was recorded and
+	// then refused.
+	// Normalize resource targets: entity://local_peer/path → path.
+	// Cross-peer URIs (entity://other_peer/path) stay as-is.
+	normalizedResource := normalizeResourceTargets(execData.Resource, d.LocalPeerID)
+
+	// Validate resource target paths (R12 V1): reject reserved prefixes,
+	// empty segments, and malformed peer IDs. Canonicalize to absolute form
+	// first so validate_absolute_path can check the peer ID segment.
+	if normalizedResource != nil {
+		for _, target := range normalizedResource.Targets {
+			if strings.HasPrefix(target, "./") || strings.HasPrefix(target, "../") {
+				return d.makeErrorResponse(execData.RequestID, 400, "invalid_path",
+					"reserved path prefix: paths starting with ./ or ../ are not allowed")
+			}
+			if strings.Contains(target, "//") {
+				return d.makeErrorResponse(execData.RequestID, 400, "invalid_path",
+					"invalid path: contains empty segments (consecutive //)")
+			}
+			// Canonicalize to absolute and validate peer ID segment.
+			abs := capability.Canonicalize(target, d.LocalPeerID)
+			if err := store.ValidateAbsolutePath(abs); err != nil {
+				return d.makeErrorResponse(execData.RequestID, 400, "invalid_path",
+					"invalid resource path: "+err.Error())
+			}
+		}
+	}
+
 	// V7 §6.6: tree is the source of truth for handler dispatch. Walk the tree
 	// for the longest-prefix system/handler entity covering handlerPath, then
 	// look up either the expression (entity-native) or compiled code by pattern.
@@ -581,32 +642,6 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 		}
 		if paramsEntity.Type == "" {
 			return d.makeErrorResponse(execData.RequestID, 400, "invalid_params", "params entity missing type field (spec §3.4: params must be an entity)")
-		}
-	}
-
-	// Normalize resource targets: entity://local_peer/path → path.
-	// Cross-peer URIs (entity://other_peer/path) stay as-is.
-	normalizedResource := normalizeResourceTargets(execData.Resource, d.LocalPeerID)
-
-	// Validate resource target paths (R12 V1): reject reserved prefixes,
-	// empty segments, and malformed peer IDs. Canonicalize to absolute form
-	// first so validate_absolute_path can check the peer ID segment.
-	if normalizedResource != nil {
-		for _, target := range normalizedResource.Targets {
-			if strings.HasPrefix(target, "./") || strings.HasPrefix(target, "../") {
-				return d.makeErrorResponse(execData.RequestID, 400, "invalid_path",
-					"reserved path prefix: paths starting with ./ or ../ are not allowed")
-			}
-			if strings.Contains(target, "//") {
-				return d.makeErrorResponse(execData.RequestID, 400, "invalid_path",
-					"invalid path: contains empty segments (consecutive //)")
-			}
-			// Canonicalize to absolute and validate peer ID segment.
-			abs := capability.Canonicalize(target, d.LocalPeerID)
-			if err := store.ValidateAbsolutePath(abs); err != nil {
-				return d.makeErrorResponse(execData.RequestID, 400, "invalid_path",
-					"invalid resource path: "+err.Error())
-			}
 		}
 	}
 
@@ -924,6 +959,19 @@ type grantLoadError struct {
 	code    string // "missing" | "missing_entity" | "permission_denied"
 	status  uint
 	message string
+}
+
+// paramsIsEntity is D-2's member-types test on params: it decodes as an
+// entity and that entity is self-consistent.
+func paramsIsEntity(raw cbor.RawMessage) error {
+	var e entity.Entity
+	if err := decodeRawEntity(raw, &e); err != nil {
+		return fmt.Errorf("params is not an entity: %w", err)
+	}
+	if err := e.Validate(); err != nil {
+		return fmt.Errorf("params is not an entity: %w", err)
+	}
+	return nil
 }
 
 // grantAbsenceDeclared reports whether a grant-load failure is the one absence

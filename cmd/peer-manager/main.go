@@ -31,6 +31,8 @@ func main() {
 		cmdStop(args)
 	case "list":
 		cmdList()
+	case "prune":
+		cmdPrune(args)
 	case "addr":
 		if len(args) != 1 {
 			fmt.Fprintf(os.Stderr, "Usage: peer-manager addr <name>\n")
@@ -77,8 +79,15 @@ Commands:
   start [--name NAME] [--type go|rust|python] [--addr ADDR] [--debug] [--remote NAME]
       Start a managed peer process.
 
-  stop NAME | --all
-      Stop a running peer by name, or stop all peers.
+  stop NAME | --suffix SUFFIX | --all [--any-owner]
+      Stop a peer by name; every peer whose name ends in SUFFIX (a harness
+      run's teardown); or every peer this session owns. The owner is
+      ENTITY_PEER_OWNER, else the agent session (CLAUDE_CODE_SESSION_ID).
+      --any-owner stops every peer on the host.
+
+  prune
+      Drop entries whose peer is gone, and list peers running with no entry
+      (with the command that ends them — prune does not). Exit 1 if any.
 
   list
       Show running peers with status.

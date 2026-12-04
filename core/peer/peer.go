@@ -92,8 +92,6 @@ type Peer struct {
 	acceptPlain bool
 	// acceptTLS13 is WithAcceptTLS13: a listener answers a tls13 ClientHello.
 	acceptTLS13 bool
-	// requireSignedResponses is WithRequireSignedResponses.
-	requireSignedResponses bool
 	// discardedResponses counts responses discarded by §3a's caller test
 	// (carried-request DRAFT 2): the one sign that someone on the path, or a
 	// carrier, is forging or replaying answers.
@@ -414,7 +412,6 @@ func New(opts ...Option) (*Peer, error) {
 	p.session = cfg.session
 	p.acceptPlain = cfg.acceptPlain
 	p.acceptTLS13 = cfg.acceptTLS13
-	p.requireSignedResponses = cfg.requireSignedResponses
 	if cfg.onceMaxMs > 0 {
 		dispatcher.Once = protocol.NewOnceRecord(cfg.onceMaxMs, protocol.DefaultOncePerAuthor, protocol.DefaultOnceTotal,
 			capability.FreshnessNow(), capability.Skew())

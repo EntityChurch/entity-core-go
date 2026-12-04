@@ -36,10 +36,28 @@ type PeerEntry struct {
 	Owner string `json:"owner,omitempty"`
 }
 
-// currentOwner is the caller's session tag. Empty is a legitimate value and
-// means "unattributed": the caller cannot claim any peer, and `stop --all`
-// degrades to refusing rather than to killing everything.
-func currentOwner() string { return os.Getenv("ENTITY_PEER_OWNER") }
+// currentOwner is the caller's session tag: ENTITY_PEER_OWNER if set, else
+// the agent session the caller runs in. Empty is a legitimate value and means
+// "unattributed": the caller cannot claim any peer, and `stop --all` degrades
+// to refusing rather than to killing everything.
+//
+// The session fallback exists because nobody set ENTITY_PEER_OWNER. Every
+// entry on the host read owner `-` (2026-10-16), so the `stop --all` every
+// session is told to end with refused and stopped nothing, and ~40 peers from
+// two months of runs were still up. An agent session exports
+// CLAUDE_CODE_SESSION_ID to every command it runs, so its peers are its own
+// with no setup.
+func currentOwner() string { return ownerFrom(os.Getenv) }
+
+func ownerFrom(getenv func(string) string) string {
+	if o := getenv("ENTITY_PEER_OWNER"); o != "" {
+		return o
+	}
+	if id := getenv("CLAUDE_CODE_SESSION_ID"); id != "" {
+		return "session:" + id
+	}
+	return ""
+}
 
 // State is the peer-manager state file.
 type State struct {
@@ -85,7 +103,57 @@ func saveState(s *State) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0644)
+	// Write-then-rename, so a reader never sees a half-written file.
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".peer-manager.json.*")
+	if err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	os.Chmod(tmp.Name(), 0644)
+	return os.Rename(tmp.Name(), path)
+}
+
+// updateState is the only way the state file is written: under an exclusive
+// lock it re-reads the file, applies fn, and writes it back.
+//
+// WHY (2026-10-16): the file is shared by every session on the host, and
+// start used to load it, spend seconds launching a peer, then write back the
+// copy it loaded. A run that overlapped another erased the other run's
+// entries: those peers stayed up, held their ports, and no `stop` could find
+// them. Half of one gate run's peers were registered and half were not. A
+// caller that has slow work to do does it OUTSIDE the lock, then hands
+// updateState only the change.
+func updateState(fn func(*State) error) error {
+	dir := stateDir()
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	lf, err := os.OpenFile(filepath.Join(dir, "peer-manager.lock"), os.O_CREATE|os.O_RDWR, 0644)
+	if err != nil {
+		return err
+	}
+	defer lf.Close()
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+
+	s, err := loadState()
+	if err != nil {
+		return err
+	}
+	if err := fn(s); err != nil {
+		return err
+	}
+	return saveState(s)
 }
 
 // isAlive checks if a process is still running.

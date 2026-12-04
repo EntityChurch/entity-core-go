@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -21,19 +22,83 @@ func cmdStop(args []string) {
 		os.Exit(1)
 	}
 
-	if args[0] == "--all" {
+	before := make(map[string]bool, len(state.Peers))
+	for n := range state.Peers {
+		before[n] = true
+	}
+
+	switch args[0] {
+	case "--all":
 		anyOwner := len(args) > 1 && args[1] == "--any-owner"
 		if !stopAll(state, anyOwner) {
 			return // refused; nothing changed, so do not rewrite state
 		}
-	} else {
+	case "--suffix":
+		if len(args) != 2 || args[1] == "" {
+			fmt.Fprintf(os.Stderr, "Usage: peer-manager stop --suffix SUFFIX\n")
+			os.Exit(2)
+		}
+		stopSuffix(state, args[1])
+	default:
 		stopPeer(state, args[0])
 	}
 
-	if err := saveState(state); err != nil {
+	// Stopping is slow and runs on a snapshot; the file gets only the names
+	// this call removed, against whatever it holds now (updateState).
+	var removed []string
+	for n := range before {
+		if _, ok := state.Peers[n]; !ok {
+			removed = append(removed, n)
+		}
+	}
+	if err := updateState(func(s *State) error {
+		for _, n := range removed {
+			delete(s.Peers, n)
+		}
+		return nil
+	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Error saving state: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// stopSuffix stops every peer whose name ends in suffix, and every container
+// named for one whose entry is gone. It is a run's teardown: a harness names
+// each peer it starts <role>-<run stamp> and stops them all by the stamp, so
+// a peer added to the harness later is not one its cleanup forgot. Until
+// 2026-10-16 validate-complete.sh's EXIT trap listed names by hand and missed
+// six of the twelve it starts.
+func stopSuffix(state *State, suffix string) {
+	containers, err := listEntityContainers()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v — stopping registered peers only; an unregistered container ending in %q is not reached\n", err, suffix)
+	}
+	for _, name := range namesWithSuffix(state, suffix, containers) {
+		stopPeer(state, name)
+	}
+}
+
+// namesWithSuffix is stopSuffix's selection, pure so it is testable: the
+// registered names ending in suffix, plus the peer name of any entity-pm-
+// container ending in it that has no entry.
+func namesWithSuffix(state *State, suffix string, containers []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for name := range state.Peers {
+		if strings.HasSuffix(name, suffix) {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	for _, c := range containers {
+		name := strings.TrimPrefix(c, containerName(""))
+		if name != c && strings.HasSuffix(name, suffix) && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // stopAll stops the peers this session owns. Returns false if it refused,

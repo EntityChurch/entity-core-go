@@ -789,8 +789,13 @@ func (s *ValidationSuite) RunCategory(ctx context.Context, category string) (*Re
 		}
 	}
 
-	// Always need connectivity first.
-	connectivityChecks, connected := runConnectivity(ctx, client)
+	// Always need connectivity first. Outside the connectivity category it is
+	// a preflight: its rows reach the report only if the connect fails.
+	pctx := ctx
+	if category != catConnectivity {
+		pctx = unscored(ctx, "preflight, reported only if the connect fails")
+	}
+	connectivityChecks, connected := runConnectivity(pctx, client)
 
 	if category == catConnectivity {
 		report.AddAll(connectivityChecks)

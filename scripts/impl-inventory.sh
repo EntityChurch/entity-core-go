@@ -29,6 +29,8 @@
 #   ./scripts/impl-inventory.sh            # start peers, measure, report
 #   REUSE=1 ./scripts/impl-inventory.sh    # reuse managed peers named go/rust/python
 #                                          (every peer on ecs, its default)
+#   KEEP=1 ./scripts/impl-inventory.sh     # leave the peers it starts running,
+#                                          for a later REUSE=1
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -37,6 +39,13 @@ OUT="${OUT:-$(mktemp -d)}"
 echo "workdir: $OUT"
 
 if [ -z "${REUSE:-}" ]; then
+    # Peers this run starts, it stops (unless KEEP=1). It used to leave all
+    # three up with nothing saying so.
+    if [ "${KEEP:-0}" != "1" ]; then
+        trap 'for t in go rust python; do go run ./cmd/peer-manager stop "$t" >/dev/null 2>&1 || true; done' EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+    fi
     for t in go rust python; do
         go run ./cmd/peer-manager start --name "$t" --type "$t" \
             --validate --keepalive 1000,500,2 --debug >/dev/null 2>&1 || true

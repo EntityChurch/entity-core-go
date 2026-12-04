@@ -250,7 +250,8 @@ func runPreadmissionRefusal(ctx context.Context, newClient func() (*PeerClient, 
 		if err != nil {
 			return FailCheck("build other: " + err.Error())
 		}
-		// The mis-key targets a RESOLVED included entry (a granter identity / cap sig
+		// History until 0.8.3.27, which withdrew mechanism (b) (SA-PY-95) — the
+		// unreferenced row now exists. The mis-key targets a RESOLVED included entry (a granter identity / cap sig
 		// the server looks up by hash during chain verification), NOT an unreferenced
 		// one. This is deliberate: §1.8 item 1 names TWO conformant mechanisms —
 		// (a) bind the key (reject a mis-keyed entry map-wide at the receive boundary:
@@ -284,20 +285,20 @@ func runPreadmissionRefusal(ctx context.Context, newClient func() (*PeerClient, 
 		env.Included[target] = other // key stays `target`, value now hashes elsewhere
 		respEnv, _, err := c.SendRawEnvelope(env)
 		if err != nil {
-			// A bare close / silent drop: the forgery IS refused (fail-closed), but
-			// §4.11 / N4 owe a CODED frame here. A peer that has not adopted N4 still
-			// refuses the forgery; treat that as a pass with a note rather than
-			// scoring a secure peer as a defect (mirrors resolution_integrity).
-			return PassCheck("mis-keyed included REFUSED fail-closed (connection closed, no coded response) — the forgery is not resolved. N4 (0.8.2.24) makes the bare close non-conformant (a coded frame is owed); recorded: " + err.Error())
+			// §4.11 / N4: the refusal is a coded frame. A bare close refuses the
+			// forgery but is the separate non-conformance the arm names.
+			return FailCheck("mis-keyed included: no coded refusal (a bare close or silent drop; §4.11, N4): " + err.Error())
 		}
 		st, code, _, derr := extractStatusAndCode(respEnv)
 		if derr != nil {
 			return FailCheck("extract response: " + derr.Error())
 		}
-		if st == 200 {
-			return FailCheck(fmt.Sprintf("mis-keyed included ACCEPTED (status=200 code=%q): a RESOLVED included entry (granter identity / cap sig) whose key no longer binds to its content hash was honored — the §1.8 key binding is bypassed for an entity the authority decision resolves. The forgery would resolve as the substituted entity", code))
+		// 0.8.3.27 (SA-PY-95) withdrew §1.8's mechanism (b): every key is bound
+		// at the receive boundary, so the code is no longer mechanism-divergent.
+		if st != 400 || code != "hash_mismatch" {
+			return FailCheck(fmt.Sprintf("mis-keyed included on a RESOLVED entry answered %d/%q, want 400 hash_mismatch (§1.8, §5.2a, 0.8.3.27)", st, code))
 		}
-		return PassCheck(fmt.Sprintf("mis-keyed included (on a RESOLVED entry) REFUSED with a coded frame (status=%d code=%q), the clean control having returned 200 so the refusal is attributable to the key binding — §1.8 / §4.11 arm (d). The code slot is cross-impl-divergent (recorded, not discriminated on). §1.8 item 1 blesses two mechanisms — (a) bind the key, (b) discard it — so an UNREFERENCED mis-keyed entry is mechanism-determined (undetectable under (b), §5.2a: uniform verdict MUST NOT be required), NOT a discriminator; this arm targets a resolved entry both mechanisms must refuse", st, code))
+		return PassCheck("mis-keyed included (on a RESOLVED entry) refused 400 hash_mismatch with a coded frame, the clean control having returned 200 (§1.8, §4.11 arm (4a)); the unreferenced case is session_fold_unreferenced_miskeyed_entry_400")
 	})
 
 	// (f) multiplex: a framing refusal MUST NOT destroy an admitted in-flight

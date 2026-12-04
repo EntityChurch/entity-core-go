@@ -198,7 +198,7 @@ func runR1Payload(ctx context.Context, addr string, newClient func() (*PeerClien
 	if err := connectPastHandshakeRate(keepCtx, cli); err != nil {
 		return FailCheck(fmt.Sprintf("oversize handled: %s; but reconnect failed: %v (peer accept loop down?)", observed, err))
 	}
-	if _, ok := runConnectivity(keepCtx, cli); !ok {
+	if _, ok := runConnectivity(unscored(keepCtx, "nested reconnect"), cli); !ok {
 		return FailCheck(fmt.Sprintf("oversize handled: %s; but post-oversize handshake failed (peer degraded under §4.10(a))", observed))
 	}
 	if _, _, err := cli.TreeGet(keepCtx, "system/handler/system/tree"); err != nil {
@@ -234,7 +234,7 @@ func runR2ChainDepth(ctx context.Context, newClient func() (*PeerClient, error),
 	if err := connectPastHandshakeRate(ctx, cli); err != nil {
 		return FailCheck(fmt.Sprintf("connect: %v", err))
 	}
-	if _, ok := runConnectivity(ctx, cli); !ok {
+	if _, ok := runConnectivity(unscored(ctx, "nested reconnect"), cli); !ok {
 		return FailCheck("handshake failed before chain-depth probe")
 	}
 
@@ -432,7 +432,7 @@ func r3KeepServingProbe(ctx context.Context, newClient func() (*PeerClient, erro
 	if err := cli.Connect(ctx); err != nil {
 		return false, fmt.Sprintf("reconnect: %v", err)
 	}
-	if _, ok := runConnectivity(ctx, cli); !ok {
+	if _, ok := runConnectivity(unscored(ctx, "nested reconnect"), cli); !ok {
 		return false, "post-flood handshake failed"
 	}
 	if _, _, err := cli.TreeGet(ctx, "system/handler/system/tree"); err != nil {

@@ -1,6 +1,8 @@
 package validate
 
 import (
+	"github.com/fxamacker/cbor/v2"
+
 	"context"
 	"fmt"
 
@@ -20,7 +22,7 @@ import (
 // has not built rung 2 FAILs here — that is the §D convergence signal, not a
 // gate (route it into the per-peer report, don't block the cycle on it).
 func runKeepalivePingProbe(ctx context.Context, client *PeerClient) []CheckResult {
-	r := NewCheckRunner(catConnectivity)
+	r := newCheckRunnerCtx(ctx, catConnectivity)
 	r.Declare("keepalive_ping_pong", "EXTENSION-NETWORK §5.1/§12.1 (Amendment 12 rung 2)")
 
 	if client.Profile() == ProfileCore {
@@ -43,8 +45,19 @@ func runKeepalivePingProbe(ctx context.Context, client *PeerClient) []CheckResul
 		if err != nil {
 			return FailCheck("build ping params: " + err.Error())
 		}
+		// The bare connect ping (no author, no capability) is the one shape
+		// every peer sends and every reading of §4.2a serves; an authored one
+		// is what the amendment's D-6 leaves open (PROPOSAL-POST-0.8.3.28).
 		uri := fmt.Sprintf("entity://%s/system/protocol/connect", client.RemotePeerID())
-		respEnv, _, err := client.SendExecute(ctx, uri, "ping", ping, nil)
+		pingRaw, err := ecf.Encode(ping)
+		if err != nil {
+			return FailCheck("encode ping params: " + err.Error())
+		}
+		pingExec, err := types.ExecuteData{RequestID: client.NextRequestID(), URI: uri, Operation: "ping", Params: cbor.RawMessage(pingRaw)}.ToEntity()
+		if err != nil {
+			return FailCheck("build ping execute: " + err.Error())
+		}
+		respEnv, _, err := client.SendRawEnvelope(entity.NewEnvelope(pingExec, nil))
 		if err != nil {
 			return FailCheck("ping send/recv failed: " + err.Error())
 		}

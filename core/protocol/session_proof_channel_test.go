@@ -12,9 +12,8 @@ import (
 // TestSessionProofNamesItsChannel is K-1 (core channel proposal §3, DRAFT 2):
 // the proof signs the name of the binding its value came from. A responder's
 // hello proof names the session's binding; an initiator refuses one naming
-// another; one naming none is accepted while rust and py have not built K-1
-// (py CH-PY-1). Mutation: make proofChannelHolds return true → the mismatch
-// row passes the hello and this test fails.
+// another, or none (§3.8, 0.8.3.27). Mutation: make proofChannelHolds return
+// true → the mismatch row passes the hello and this test fails.
 func TestSessionProofNamesItsChannel(t *testing.T) {
 	kp, _ := crypto.Generate()
 	h, err := NewConnectHandler(kp, nil)
@@ -46,8 +45,8 @@ func TestSessionProofNamesItsChannel(t *testing.T) {
 	if _, pd, _ := findProof(bare.Included); pd.Channel != "" {
 		t.Fatalf("fixture: a proof built with no channel names %q", pd.Channel)
 	}
-	if _, err := VerifySessionHello(bare, kp.PeerID(), "ecs", binding); err != nil {
-		t.Fatalf("a proof naming no channel is accepted until the cohort builds K-1 (py CH-PY-1): %v", err)
+	if _, err := VerifySessionHello(bare, kp.PeerID(), "ecs", binding); err == nil {
+		t.Fatal("a proof naming no channel is accepted (K-1, §3.8: required since 0.8.3.27)")
 	}
 
 	// The field is in the signed bytes: the proof with a channel and the one
@@ -80,7 +79,7 @@ func TestSessionProofCoversItsDeclarations(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, pd, _ := findProof(hello.Included)
-	if pd.Declarations == nil || *pd.Declarations != hello.Root.ContentHash {
+	if pd.Declarations != hello.Root.ContentHash {
 		t.Fatalf("the responder's proof covers %v, want the hello's hash %s", pd.Declarations, hello.Root.ContentHash)
 	}
 	sh, err := sessionHelloData(hello.Root)
@@ -98,13 +97,13 @@ func TestSessionProofCoversItsDeclarations(t *testing.T) {
 	}
 }
 
-// TestSessionProofAbsenceFollowsTheBinding is the one trigger for K-1 and K-2
-// (carried-request DRAFT 3 §3a, F113; channel DRAFT 4 §4.4 rule 5): a proof
-// naming no channel, or no declarations, is refused over a binding that is
-// not secure from the first build, and accepted over a secure one until the
-// fold. Mutation: return true for absence in either predicate → a plain row
-// passes and this fails; return false → a secure row fails.
-func TestSessionProofAbsenceFollowsTheBinding(t *testing.T) {
+// TestSessionProofAbsenceIsRefusedOnEveryBinding is K-1 and K-2 after the
+// fold (core §3.8, §4.6 step 1, 0.8.3.27): a proof naming no channel, or no
+// declarations, is refused on every binding — the switch is flipped and there
+// is no off arm. A proof decoded from a map that omits both members is the
+// wire shape. Mutation: return true for absence in either predicate → a row
+// passes and this fails.
+func TestSessionProofAbsenceIsRefusedOnEveryBinding(t *testing.T) {
 	kp, _ := crypto.Generate()
 	h, err := NewConnectHandler(kp, nil)
 	if err != nil {
@@ -115,26 +114,27 @@ func TestSessionProofAbsenceFollowsTheBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifySessionHello(bare, kp.PeerID(), "plain", binding); err == nil {
-		t.Fatal("an initiator over plain accepted a proof naming no channel")
-	}
-	for _, ch := range []string{"ecs", "tls13"} {
-		if _, err := VerifySessionHello(bare, kp.PeerID(), ch, binding); err != nil {
-			t.Fatalf("over %s a proof naming no channel is heard until the fold: %v", ch, err)
+	for _, ch := range []string{"ecs", "tls13", "plain"} {
+		if _, err := VerifySessionHello(bare, kp.PeerID(), ch, binding); err == nil {
+			t.Errorf("an initiator over %s accepted a proof naming no channel", ch)
 		}
 	}
 
-	var noDecl types.SessionProofData // Declarations nil
+	raw, err := ecf.Encode(map[string]any{"role": types.SessionRoleResponder, "peer_id": string(kp.PeerID()), "binding": binding})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var absent types.SessionProofData
+	if err := ecf.Decode(raw, &absent); err != nil {
+		t.Fatal(err)
+	}
 	declared := entity.Entity{}
-	for _, r := range []struct {
-		channel string
-		want    bool
-	}{{"plain", false}, {"", false}, {"ecs", true}, {"tls13", true}} {
-		if got := proofDeclarationsHold(noDecl, declared, r.channel); got != r.want {
-			t.Errorf("no declarations over %q: holds=%v, want %v", r.channel, got, r.want)
+	for _, ch := range []string{"plain", "", "ecs", "tls13"} {
+		if proofDeclarationsHold(absent, declared) {
+			t.Errorf("no declarations over %q holds", ch)
 		}
-		if got := proofChannelHolds(noDecl, r.channel); got != r.want {
-			t.Errorf("no channel over %q: holds=%v, want %v", r.channel, got, r.want)
+		if proofChannelHolds(absent, ch) {
+			t.Errorf("no channel over %q holds", ch)
 		}
 	}
 }

@@ -54,7 +54,6 @@ type config struct {
 	session                bool
 	acceptPlain            bool
 	acceptTLS13            bool
-	requireSignedResponses bool
 	onceMaxMs              uint64
 }
 
@@ -107,16 +106,6 @@ func WithAcceptTLS13(on bool) Option {
 // not offer once: a once request is refused 501 once_unsupported.
 func WithOnce(maxMs uint64) Option {
 	return func(c *config) { c.onceMaxMs = maxMs }
-}
-
-// WithRequireSignedResponses makes this peer, as a caller, discard every
-// response that is not signed by its responder and does not name its request
-// (carried-request DRAFT 2 §3a), on every binding. Off (the default until §3a
-// folds), an unsigned response is still heard over a secure binding, from a
-// peer built to the landed text, and discarded over plain. A response that
-// carries a signature or `request` is held to both either way.
-func WithRequireSignedResponses(on bool) Option {
-	return func(c *config) { c.requireSignedResponses = on }
 }
 
 // WithIdentity sets the peer's keypair.

@@ -107,8 +107,8 @@ func VerifyIncludedKeyBinding(included map[hash.Hash]Entity) error {
 			return fmt.Errorf("included[%s]: %w", h, err)
 		}
 		if h != ent.ContentHash {
-			return fmt.Errorf("%w: included entry keyed %s but its content hashes to %s (map-key binding — a mis-keyed entity is an identity/capability forgery vector)",
-				ecerrors.ErrInvalidEntity, h, ent.ContentHash)
+			return fmt.Errorf("%w: %w: included entry keyed %s but its content hashes to %s (map-key binding — a mis-keyed entity is an identity/capability forgery vector)",
+				ecerrors.ErrHashMismatch, ecerrors.ErrInvalidEntity, h, ent.ContentHash)
 		}
 	}
 	return nil

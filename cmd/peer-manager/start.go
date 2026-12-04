@@ -363,8 +363,16 @@ func cmdStart(args []string) {
 		entry.Storage = "memory"
 	}
 
-	state.Peers[*name] = entry
-	if err := saveState(state); err != nil {
+	// Every type records its owner here; the container launch built its entry
+	// without one, so a rust or py peer was unclaimable by any `stop --all`.
+	entry.Owner = currentOwner()
+
+	// Register against the file as it is NOW, not the copy loaded before the
+	// launch: another session may have written it since (updateState).
+	if err := updateState(func(s *State) error {
+		s.Peers[*name] = entry
+		return nil
+	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Error saving state: %v\n", err)
 		os.Exit(1)
 	}
@@ -681,7 +689,6 @@ poll:
 		ReadyFile: readyFile,
 		LogFile:   logFile,
 		StartedAt: time.Now().UTC().Format(time.RFC3339),
-		Owner:     currentOwner(),
 	}
 }
 

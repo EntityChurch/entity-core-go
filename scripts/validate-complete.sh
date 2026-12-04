@@ -111,6 +111,25 @@ if [ -n "$_ENV_TYPE" ] && [ "$_ENV_TYPE" != "$TYPE" ]; then
     exit 2
 fi
 STAMP="c$$"
+# The tree this run measures. peer-manager builds entity-peer from the working
+# tree at every start, so a Go file changed mid-run — an edit, a stash, a
+# checkout — puts a different binary under a later pass. The run then measured
+# more than one tree, and its exit 0 would claim one. Docs may change freely.
+tree_sig() {
+    {
+        git rev-parse HEAD
+        git diff HEAD --binary -- '*.go' '*.mod' '*.sum' go.work
+        git ls-files -o --exclude-standard -- '*.go' | LC_ALL=C sort | xargs -r sha256sum
+    } 2>&1 | sha256sum | cut -c1-16
+}
+# Fail closed on its own input: without git, both signatures would hash the same
+# error and agree, and the check would pass while measuring nothing.
+if ! git rev-parse --verify -q HEAD >/dev/null; then
+    echo "validate-complete: cannot read the git tree here, so it cannot tell whether the tree" >&2
+    echo "  changed under the run; refusing to measure. Run it from the entity-core-go checkout." >&2
+    exit 2
+fi
+TREE_AT_START="$(tree_sig)"
 TARGET="vc-${STAMP}"
 REF="vcref-${STAMP}"
 FILES_DIR="$(mktemp -d)"
@@ -138,17 +157,22 @@ fi
 PLAIN_REFUSED_VALIDATE=()
 [ "${#CH_PEER[@]}" -eq 0 ] && PLAIN_REFUSED_VALIDATE=(-plain-refused)
 
+# Every peer this run starts is named <role>-${STAMP}, and teardown stops them
+# by the stamp. It listed names by hand until 2026-10-16 and missed six of the
+# twelve (vcns, vcreg, vcrsb, vccs, vctl, vctlref): a run interrupted inside
+# passes 2-5 or 8 left them up, holding the fixed ports the next run needs.
+# INT/TERM/HUP exit through the trap; a SIGKILL cannot, and
+# `peer-manager prune` lists what one leaves behind.
 cleanup() {
     if [ "${KEEP:-0}" != "1" ]; then
-        go run ./cmd/peer-manager stop "$TARGET" >/dev/null 2>&1 || true
-        go run ./cmd/peer-manager stop "$REF"    >/dev/null 2>&1 || true
-        go run ./cmd/peer-manager stop "vcss-${STAMP}"    >/dev/null 2>&1 || true
-        go run ./cmd/peer-manager stop "vcssref-${STAMP}" >/dev/null 2>&1 || true
-        for m in a b c; do go run ./cmd/peer-manager stop "vcmp${m}-${STAMP}" >/dev/null 2>&1 || true; done
+        go run ./cmd/peer-manager stop --suffix "-${STAMP}" >/dev/null 2>&1 || true
     fi
     rm -rf "$FILES_DIR" "$PI_DIR"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # A real file so the LOCAL-FILES round-trip has something to read, and a
 # writable root so write/delete and the frame-budget chunking check can run.
@@ -860,5 +884,12 @@ echo "matters: they are PROFILE-KEYED skips — the extension surface that sits 
 echo "v7.72 §9.0 core tier by definition, exempted in HasFailures via isProfileKeyedSkip,"
 echo "NOT by an -allow-skip allowlist. A skip there that is not profile-keyed still fails"
 echo "the pass. Read 1b's exit code, not its skip count."
+TREE_AT_END="$(tree_sig)"
+if [ "$TREE_AT_END" != "$TREE_AT_START" ]; then
+    echo "⛔ The Go tree changed while this gate ran (tree $TREE_AT_START at start, $TREE_AT_END at end)."
+    echo "  A later pass may have built a different entity-peer. This run is not a measurement of"
+    echo "  either tree: re-run it with the tree left alone (docs may change; Go, go.mod and HEAD may not)."
+    exit 1
+fi
 [ "$RC0" -eq 0 ] && [ "$RC0B" -eq 0 ] && [ "$RC1" -eq 0 ] && [ "$RC1B" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "$RC3" -eq 0 ] && [ "$RC4" -eq 0 ] && [ "$RC5" -eq 0 ] && [ "$RC6" -eq 0 ] && [ "$RC7" -eq 0 ] && [ "$RC8" -eq 0 ] || exit 1
 exit 0

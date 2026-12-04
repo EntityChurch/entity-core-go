@@ -13,6 +13,8 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
+	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/core/wire"
 )
@@ -178,4 +180,118 @@ func TestServe_PreAdmission_WrongRootTypeIsInvalidRequestAndKeepsConnection(t *t
 		"entity://"+string(server.PeerID())+"/test/echo", "echo", echoIn, nil); err != nil {
 		t.Fatalf("Execute after a wrong-root-type refusal failed — the connection did not survive (bare close is the pre-0.8.2.25 non-conformance): %v", err)
 	}
+}
+
+// TestPreAdmissionCodesAndNames is carried-request DRAFT 6 §9's F114–F119 row
+// at go's reader, with the landed codes (keystone's code finding): every shape
+// is answered with a signed refusal, and only the one whose envelope passed
+// the receive boundary — an integer operation, every hash bound — names it.
+// Everything else names nothing, since each can be made from an honest
+// request by anyone on the path. Mutations: name the root in signRefusal's
+// callers (DRAFT 4) → every "no name" row fails; drop the ErrInvalidEntity
+// arm in buildDecodeRefusalResponse → the no-type and no-content_hash rows
+// answer hash_mismatch; drop undecodableRefusal's format arm → the reserved
+// format answers invalid_request.
+func TestPreAdmissionCodesAndNames(t *testing.T) {
+	tap, written, drain := sentResponses()
+	server := newMultiplexTestPeer(t, 0, tap)
+	client := newMultiplexTestPeer(t, 0)
+	conn := connectClient(t, client, server)
+	defer conn.Close()
+	drain()
+
+	uri := "entity://" + string(server.PeerID()) + "/test/echo"
+	body := func(op any) []byte {
+		b, err := ecf.Encode(map[string]any{"request_id": "pa-1", "uri": uri, "operation": op})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	good, err := entity.NewEntity(types.TypeExecute, body("echo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	intOp, err := entity.NewEntity(types.TypeExecute, body(5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	beside, _ := entity.NewEntity("test/beside", []byte{0xa0})
+	other, _ := entity.NewEntity("test/other", []byte{0x80})
+	broken := good.ContentHash
+	broken.Digest[0] ^= 0xff
+	// 0x02 is Reserved in §1.2, 64-byte digest: correctly sized.
+	reserved := append([]byte{0x02}, make([]byte, 64)...)
+	ent := func(m map[string]any) map[string]any { return m }
+
+	named := entity.NewEnvelope(intOp, nil)
+	named.Include(beside)
+	for _, r := range []struct {
+		name     string
+		frame    any
+		wantCode string
+		named    bool
+	}{
+		{"an integer operation, every hash bound", named, "invalid_request", true},
+		{"a root failing its hash", map[string]any{"root": ent(map[string]any{"type": good.Type, "data": good.Data, "content_hash": broken})}, "hash_mismatch", false},
+		{"a mis-keyed included entry", entity.Envelope{Root: good, Included: map[hash.Hash]entity.Entity{beside.ContentHash: other}}, "hash_mismatch", false},
+		{"a root with no type", map[string]any{"root": ent(map[string]any{"data": good.Data, "content_hash": good.ContentHash})}, "invalid_request", false},
+		{"a root whose type is not text", map[string]any{"root": ent(map[string]any{"type": 5, "data": good.Data, "content_hash": good.ContentHash})}, "invalid_request", false},
+		{"a root with no content_hash", map[string]any{"root": ent(map[string]any{"type": good.Type, "data": good.Data})}, "invalid_request", false},
+		{"a content_hash under a format this peer does not run", map[string]any{"root": ent(map[string]any{"type": good.Type, "data": good.Data, "content_hash": reserved})}, "unsupported_content_hash_format", false},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			var b []byte
+			var err error
+			if env, ok := r.frame.(entity.Envelope); ok {
+				b, err = ecf.Encode(env)
+			} else {
+				b, err = ecf.Encode(r.frame)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.writeMu.Lock()
+			err = wire.WriteFrame(conn.conn, b)
+			conn.writeMu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rd, code := written(t)
+			if rd.Status != 400 || code != r.wantCode {
+				t.Fatalf("answered %d %q (%s), want 400 %q", rd.Status, code, rd.Result, r.wantCode)
+			}
+			if r.named {
+				env := r.frame.(entity.Envelope)
+				if rd.Request != protocol.RequestName(env) {
+					t.Fatalf("names %s, want the envelope's name %s", rd.Request, protocol.RequestName(env))
+				}
+			} else if !rd.Request.IsZero() {
+				t.Fatalf("names %s: an envelope this peer could not establish names nothing (DRAFT 6 §3a)", rd.Request)
+			}
+		})
+	}
+
+	// A non-canonical envelope: the wrapper's keys out of ECF order.
+	t.Run("an envelope that is not canonical", func(t *testing.T) {
+		rootBytes, err := ecf.Encode(good)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// {"included": {}, "root": ...}: "included" (8) sorts after "root" (4).
+		b := append([]byte{0xa2, 0x68}, "included"...)
+		b = append(b, 0xa0, 0x64)
+		b = append(b, "root"...)
+		b = append(b, rootBytes...)
+		conn.writeMu.Lock()
+		err = wire.WriteFrame(conn.conn, b)
+		conn.writeMu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rd, code := written(t)
+		if rd.Status != 400 || code != "non_canonical_ecf" || !rd.Request.IsZero() {
+			t.Fatalf("answered %d %q naming %s, want 400 non_canonical_ecf naming nothing", rd.Status, code, rd.Request)
+		}
+	})
 }

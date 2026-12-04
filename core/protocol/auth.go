@@ -127,32 +127,43 @@ func authenticateRequest(env entity.Envelope) (types.ExecuteData, error) {
 		return types.ExecuteData{}, fmt.Errorf("%w: invalid author identity: %v", ecerrors.ErrAuthenticationFailed, err)
 	}
 
-	// 2. Find signature via target-matching.
-	sigEntity, ok := env.FindSignatureFor(env.Root.ContentHash)
-	if !ok {
-		return types.ExecuteData{}, fmt.Errorf("%w: no signature found for execute", ecerrors.ErrAuthenticationFailed)
-	}
-	sigData, err := types.SignatureDataFromEntity(sigEntity)
-	if err != nil {
-		return types.ExecuteData{}, fmt.Errorf("%w: invalid signature: %v", ecerrors.ErrAuthenticationFailed, err)
-	}
-
-	// Verify signer matches author.
-	if sigData.Signer != execData.Author {
-		return types.ExecuteData{}, fmt.Errorf("%w: signer %s != author %s", ecerrors.ErrAuthenticationFailed, sigData.Signer, execData.Author)
-	}
-
-	// 3. Verify author signature over execute's content_hash bytes,
-	// dispatching on author's declared key_type (v7.67 §3 crypto-agility).
+	// 2–3. The author's signature over the root (§5.2 step 2). Every
+	// signature whose target is the root and whose signer is the author is
+	// tried, and one that verifies suffices; the rest are ignored
+	// (amendment PROPOSAL-POST-0.8.3.28 D-5, leaning (a)). Taking the first
+	// match in map order let anyone on a binding that is not secure add a
+	// second signature over the root and refuse an honest request about half
+	// the time.
 	ktByte, ktOK := authorData.KeyTypeByte()
 	if !ktOK {
 		return types.ExecuteData{}, fmt.Errorf("%w: author key_type %q not supported", ecerrors.ErrAuthenticationFailed, authorData.KeyType)
 	}
-	if !crypto.Verify(ktByte, authorData.PublicKey, env.Root.ContentHash.Bytes(), sigData.Signature) {
+	sawOverRoot, sawByAuthor := false, false
+	for _, e := range env.Included {
+		if e.Type != types.TypeSignature {
+			continue
+		}
+		sigData, err := types.SignatureDataFromEntity(e)
+		if err != nil || sigData.Target != env.Root.ContentHash {
+			continue
+		}
+		sawOverRoot = true
+		if sigData.Signer != execData.Author {
+			continue
+		}
+		sawByAuthor = true
+		if crypto.Verify(ktByte, authorData.PublicKey, env.Root.ContentHash.Bytes(), sigData.Signature) {
+			return execData, nil
+		}
+	}
+	switch {
+	case !sawOverRoot:
+		return types.ExecuteData{}, fmt.Errorf("%w: no signature found for execute", ecerrors.ErrAuthenticationFailed)
+	case !sawByAuthor:
+		return types.ExecuteData{}, fmt.Errorf("%w: no signature over the execute is by its author %s", ecerrors.ErrAuthenticationFailed, execData.Author)
+	default:
 		return types.ExecuteData{}, fmt.Errorf("%w: signature verification failed", ecerrors.ErrAuthenticationFailed)
 	}
-
-	return execData, nil
 }
 
 // VerifyRequest verifies the integrity and authenticity of an EXECUTE envelope.

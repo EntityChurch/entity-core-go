@@ -634,7 +634,7 @@ func runT22(ctx context.Context, newClient func() (*PeerClient, error)) CheckOut
 			cli.Close()
 			return FailCheck(fmt.Sprintf("cycle %d: connect (peer may have stopped accepting — per-connection resource leak?): %v", i, err))
 		}
-		if _, ok := runConnectivity(ctx, cli); !ok {
+		if _, ok := runConnectivity(unscored(ctx, "nested in a churn cycle"), cli); !ok {
 			cli.Close()
 			return FailCheck(fmt.Sprintf("cycle %d: handshake failed (peer may have degraded under churn)", i))
 		}

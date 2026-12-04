@@ -45,7 +45,7 @@ func TestForgedResponseIsDiscardedAndCounted(t *testing.T) {
 	stranger, _ := crypto.Generate()
 	sid, _ := stranger.IdentityEntity()
 	root, _ := types.ExecuteResponseData{RequestID: "forge-1", Status: 200, Result: cbor.RawMessage{0xf6}}.ToEntity()
-	forged, err := protocol.SignResponse(stranger, sid.ContentHash, entity.NewEnvelope(root, nil), sent.ContentHash)
+	forged, err := protocol.SignResponse(stranger, sid.ContentHash, entity.NewEnvelope(root, nil), protocol.RequestName(sentEnv))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestForgedResponseIsDiscardedAndCounted(t *testing.T) {
 		t.Fatalf("discarded responses counted %d, want 1", got)
 	}
 
-	real, err := server.Dispatcher().SignWireResponse(entity.NewEnvelope(root, nil), sent.ContentHash)
+	real, err := server.Dispatcher().SignWireResponse(entity.NewEnvelope(root, nil), protocol.RequestName(sentEnv))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestKeptSessionClosingIsDiscardedOnResend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kept, err := server.Dispatcher().SignWireResponse(closing, first.ContentHash)
+	kept, err := server.Dispatcher().SignWireResponse(closing, protocol.RequestName(entity.NewEnvelope(first, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestKeptSessionClosingIsDiscardedOnResend(t *testing.T) {
 	c.pending.Delete("f108-2")
 
 	// A once resend: the same request_id, new bytes (re-signed). The kept
-	// 503 names the first presentation's hash, so it is discarded.
+	// 503 names the first presentation's envelope, so it is discarded.
 	yes := true
 	exp := uint64(time.Now().UnixMilli() + 30_000)
 	onceResend, _ := types.ExecuteData{RequestID: "f108-1", URI: uri, Operation: "get", Params: cbor.RawMessage{0xf6}, Once: &yes, ExpiresAt: &exp}.ToEntity()
@@ -137,12 +137,13 @@ func TestKeptSessionClosingIsDiscardedOnResend(t *testing.T) {
 	}
 }
 
-// TestIDOnlyRefusalMatchesOnSession is carried-request DRAFT 3 §3a's F114
-// match at the caller: a refusal with request_id and no request ends the
-// wait only on a session, only signed by the session's peer, and only as a
-// refusal. Mutation: make idOnlyRefusalMatches return false → the first arm
-// waits out; drop its status test → the 200 arm ends the wait.
-func TestIDOnlyRefusalMatchesOnSession(t *testing.T) {
+// TestNoNameEndsNothing is carried-request DRAFT 6 §3a at the caller: a
+// response with no request — signed by the session's peer or not, refusal or
+// not — ends no wait; nothing matches by request_id alone. DRAFT 3's id-only
+// match is withdrawn (F120: it was the same defect, wider). Mutation: accept
+// a signed response whose request is zero in VerifyResponse → the first arm
+// ends the wait.
+func TestNoNameEndsNothing(t *testing.T) {
 	server := startPeer(t, WithSession(true), WithAcceptPlain(true))
 	client := startPeer(t, WithSession(true), WithRemotePeer(server.PeerID(), PlainAddressScheme+server.Addr().String()))
 	getReq, getRes, _ := tree.CreateGetRequest("system/type/system/peer", "entity")
@@ -151,50 +152,116 @@ func TestIDOnlyRefusalMatchesOnSession(t *testing.T) {
 		t.Fatalf("establish over plain: %v", err)
 	}
 	c := client.Connections()[0]
-	stranger, _ := crypto.Generate()
-	sid, _ := stranger.IdentityEntity()
-
-	idOnly := func(rid string, status uint, bySession bool) entity.Envelope {
-		root, _ := types.ExecuteResponseData{RequestID: rid, Status: status, Result: cbor.RawMessage{0xf6}}.ToEntity()
-		var env entity.Envelope
-		var err error
-		if bySession {
-			env, err = server.Dispatcher().SignWireResponse(entity.NewEnvelope(root, nil), hash.Hash{})
-		} else {
-			env, err = protocol.SignResponse(stranger, sid.ContentHash, entity.NewEnvelope(root, nil), hash.Hash{})
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		return env
-	}
-	for _, r := range []struct {
-		name      string
-		status    uint
-		bySession bool
-		ends      bool
-	}{
-		{"a 400 signed by the session's peer ends the wait", 400, true, true},
-		{"a 200 naming no request is no refusal: discarded", 200, true, false},
-		{"a 400 signed by a stranger: discarded", 400, false, false},
-	} {
-		t.Run(r.name, func(t *testing.T) {
+	for _, status := range []uint{400, 401, 200} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			rid := protocol.NewRequestID()
 			sent, _ := types.ExecuteData{RequestID: rid, URI: uri, Operation: "get", Params: cbor.RawMessage{0xf6}}.ToEntity()
 			ch := c.registerPending(rid, entity.NewEnvelope(sent, nil))
 			defer c.pending.Delete(rid)
-			c.deliverResponse("test", idOnly(rid, r.status, r.bySession))
+			root, _ := types.ExecuteResponseData{RequestID: rid, Status: status, Result: cbor.RawMessage{0xf6}}.ToEntity()
+			noName, err := server.Dispatcher().SignWireResponse(entity.NewEnvelope(root, nil), hash.Hash{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := client.DiscardedResponses()
+			c.deliverResponse("test", noName)
 			select {
 			case res := <-ch:
-				if !r.ends {
-					t.Fatalf("ended the wait: %+v", res)
-				}
+				t.Fatalf("a signed %d naming no request ended the wait: %+v", status, res)
 			case <-time.After(50 * time.Millisecond):
-				if r.ends {
-					t.Fatal("did not end the wait")
-				}
+			}
+			if got := client.DiscardedResponses() - before; got != 1 {
+				t.Fatalf("discarded responses counted %d, want 1", got)
 			}
 		})
+	}
+}
+
+// TestBrokenCopysRefusalIsDiscarded is carried-request DRAFT 6 §9's F120 row
+// at the caller, against a real responder: the caller sends R, whose included
+// carries its author's signature; a party on the path writes a copy of R with
+// that signature altered (or a chain entry removed) ahead of it. The copy is
+// a different envelope, so the responder's signed refusal names the copy, the
+// caller discards it, and R's own answer is the one accepted. Plant: register
+// the call under R's ROOT hash (DRAFT 3-5's name) → the copy's refusal, named
+// the same way, ends the wait.
+func TestBrokenCopysRefusalIsDiscarded(t *testing.T) {
+	server := startPeer(t, WithSession(true), WithAcceptPlain(true))
+	client := startPeer(t, WithSession(true), WithRemotePeer(server.PeerID(), PlainAddressScheme+server.Addr().String()))
+	getReq, getRes, _ := tree.CreateGetRequest("system/type/system/peer", "entity")
+	uri := fmt.Sprintf("entity://%s/system/tree", server.PeerID())
+	if _, err := client.remoteExecute(context.Background(), uri, "get", getReq, getRes); err != nil {
+		t.Fatalf("establish over plain: %v", err)
+	}
+	c := client.Connections()[0]
+
+	author, _ := crypto.Generate()
+	aid, _ := author.IdentityEntity()
+	rid := protocol.NewRequestID()
+	exec, _ := types.ExecuteData{RequestID: rid, URI: uri, Operation: "get", Params: cbor.RawMessage{0xf6}, Author: aid.ContentHash}.ToEntity()
+	sig := func(kp crypto.Keypair) entity.Entity {
+		e, err := types.SignatureData{Target: exec.ContentHash, Signer: aid.ContentHash,
+			Algorithm: crypto.KeyTypeString(kp.KeyType), Signature: kp.Sign(exec.ContentHash.Bytes())}.ToEntity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	chain, _ := entity.NewEntity("test/chain-signature", cbor.RawMessage{0xa0})
+	r := entity.NewEnvelope(exec, nil)
+	r.Include(aid)
+	r.Include(sig(author))
+	r.Include(chain)
+	forger, _ := crypto.Generate()
+	altered := entity.NewEnvelope(exec, nil)
+	altered.Include(aid)
+	altered.Include(sig(forger))
+	altered.Include(chain)
+	stripped := entity.NewEnvelope(exec, nil)
+	stripped.Include(aid)
+	stripped.Include(sig(author))
+
+	refusal, _ := types.ExecuteResponseData{RequestID: rid, Status: 401, Result: cbor.RawMessage{0xf6}}.ToEntity()
+	answer, _ := types.ExecuteResponseData{RequestID: rid, Status: 200, Result: cbor.RawMessage{0xf6}}.ToEntity()
+	for _, copy := range []struct {
+		name string
+		env  entity.Envelope
+	}{{"the author's signature altered", altered}, {"a chain signature removed", stripped}} {
+		t.Run(copy.name, func(t *testing.T) {
+			ch := c.registerPending(rid, r)
+			defer c.pending.Delete(rid)
+			// The responder names what it received: the copy.
+			copysRefusal, err := server.Dispatcher().SignWireResponse(entity.NewEnvelope(refusal, nil), protocol.RequestName(copy.env))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.deliverResponse("test", copysRefusal)
+			select {
+			case res := <-ch:
+				t.Fatalf("the copy's refusal ended R's wait: %+v", res)
+			case <-time.After(50 * time.Millisecond):
+			}
+			real, err := server.Dispatcher().SignWireResponse(entity.NewEnvelope(answer, nil), protocol.RequestName(r))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.deliverResponse("test", real)
+			select {
+			case res := <-ch:
+				if res.err != nil {
+					t.Fatalf("R's own answer: %v", res.err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("R's own answer did not end the wait")
+			}
+		})
+	}
+	// The plant: DRAFT 3-5 named the root, which the copy shares.
+	if protocol.RequestName(altered) == protocol.RequestName(r) || protocol.RequestName(stripped) == protocol.RequestName(r) {
+		t.Fatal("a copy and R share a name")
+	}
+	if altered.Root.ContentHash != r.Root.ContentHash {
+		t.Fatal("the plant needs the copy to share R's root")
 	}
 }
 

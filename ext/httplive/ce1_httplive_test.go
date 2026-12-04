@@ -34,11 +34,21 @@ func TestHTTPLive_CE1_NonConnectExecuteBeforeEstablishedIs401(t *testing.T) {
 
 	// First frame of the session: a non-connect EXECUTE, no hello — so the
 	// server-side ConnectionState is fresh (Completed == false).
+	// params is the empty-params entity (§3.2): this row is about
+	// establishment, and a params that is no entity is refused before it.
+	empty, err := entity.NewEntity("primitive/any", cbor.RawMessage{0xa0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	params, err := ecf.Encode(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
 	execEnt, err := types.ExecuteData{
 		RequestID: "ce1-httplive",
 		URI:       "system/tree",
 		Operation: "get",
-		Params:    cbor.RawMessage(nil),
+		Params:    params,
 	}.ToEntity()
 	if err != nil {
 		t.Fatal(err)

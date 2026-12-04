@@ -41,7 +41,7 @@ func TestVerifyResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifyResponse(signed, rid, sent, true); err != nil {
+	if err := VerifyResponse(signed, rid, sent); err != nil {
 		t.Fatalf("a response signed by its responder, naming the request sent: %v", err)
 	}
 	if rd, _ := types.ExecuteResponseDataFromEntity(signed.Root); rd.Request != sent {
@@ -49,19 +49,19 @@ func TestVerifyResponse(t *testing.T) {
 	}
 
 	t.Run("another request", func(t *testing.T) {
-		if err := VerifyResponse(signed, rid, other, true); !errors.Is(err, ErrResponseRequest) {
+		if err := VerifyResponse(signed, rid, other); !errors.Is(err, ErrResponseRequest) {
 			t.Fatalf("got %v, want ErrResponseRequest", err)
 		}
 	})
 	t.Run("signed by another key", func(t *testing.T) {
 		forged, _ := SignResponse(stranger, sid.ContentHash, responseFixture(t, 200), sent)
-		if err := VerifyResponse(forged, rid, sent, false); !errors.Is(err, ErrResponseSignature) {
+		if err := VerifyResponse(forged, rid, sent); !errors.Is(err, ErrResponseSignature) {
 			t.Fatalf("got %v, want ErrResponseSignature", err)
 		}
 	})
 	t.Run("signer field names the responder, key is another", func(t *testing.T) {
 		forged, _ := SignResponse(stranger, rid.ContentHash, responseFixture(t, 200), sent)
-		if err := VerifyResponse(forged, rid, sent, false); !errors.Is(err, ErrResponseSignature) {
+		if err := VerifyResponse(forged, rid, sent); !errors.Is(err, ErrResponseSignature) {
 			t.Fatalf("got %v, want ErrResponseSignature", err)
 		}
 	})
@@ -70,7 +70,7 @@ func TestVerifyResponse(t *testing.T) {
 		rd.Status = 403
 		root, _ := rd.ToEntity()
 		altered := entity.NewEnvelope(root, signed.Included)
-		if err := VerifyResponse(altered, rid, sent, false); !errors.Is(err, ErrResponseSignature) {
+		if err := VerifyResponse(altered, rid, sent); !errors.Is(err, ErrResponseSignature) {
 			t.Fatalf("got %v, want ErrResponseSignature", err)
 		}
 	})
@@ -85,29 +85,24 @@ func TestVerifyResponse(t *testing.T) {
 				Signature: kp.Sign(signed.Root.ContentHash.Bytes())}.ToEntity()
 			env.Include(bogus)
 		}
-		if err := VerifyResponse(env, rid, sent, true); err != nil {
+		if err := VerifyResponse(env, rid, sent); err != nil {
 			t.Fatalf("the responder's own signature is present and valid: %v", err)
 		}
 	})
 	t.Run("request but no signature", func(t *testing.T) {
 		rd, _ := types.ExecuteResponseDataFromEntity(signed.Root)
 		root, _ := rd.ToEntity()
-		if err := VerifyResponse(entity.NewEnvelope(root, nil), rid, sent, false); !errors.Is(err, ErrResponseSignature) {
+		if err := VerifyResponse(entity.NewEnvelope(root, nil), rid, sent); !errors.Is(err, ErrResponseSignature) {
 			t.Fatalf("got %v, want ErrResponseSignature", err)
 		}
 	})
-	t.Run("unsigned, required", func(t *testing.T) {
-		if err := VerifyResponse(responseFixture(t, 200), rid, sent, true); !errors.Is(err, ErrResponseUnsigned) {
+	t.Run("unsigned, on every binding", func(t *testing.T) {
+		if err := VerifyResponse(responseFixture(t, 200), rid, sent); !errors.Is(err, ErrResponseUnsigned) {
 			t.Fatalf("got %v, want ErrResponseUnsigned", err)
 		}
 	})
-	t.Run("unsigned, not required", func(t *testing.T) {
-		if err := VerifyResponse(responseFixture(t, 200), rid, sent, false); err != nil {
-			t.Fatalf("a landed-text response over a secure binding: %v", err)
-		}
-	})
 	t.Run("signed, responder unknown", func(t *testing.T) {
-		if err := VerifyResponse(signed, entity.Entity{}, sent, false); !errors.Is(err, ErrResponseSignature) {
+		if err := VerifyResponse(signed, entity.Entity{}, sent); !errors.Is(err, ErrResponseSignature) {
 			t.Fatalf("got %v, want ErrResponseSignature", err)
 		}
 	})
@@ -132,7 +127,7 @@ func TestDispatchEnvelopeSignsWireResponses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifyResponse(resp, lid, env.Root.ContentHash, true); err != nil {
+	if err := VerifyResponse(resp, lid, RequestName(env)); err != nil {
 		t.Fatalf("wire response: %v", err)
 	}
 	local, err := d.DispatchEnvelope(t.Context(), env, nil)
@@ -144,19 +139,17 @@ func TestDispatchEnvelopeSignsWireResponses(t *testing.T) {
 	}
 }
 
-// TestRefusalNamesAHashableRootByItsHash is carried-request DRAFT 4 §3a's
-// F117 at the responder: a root that does not decode as an EXECUTE (an
-// integer operation) is an entity this peer can hash, so its refusal names
-// that hash; only a root with no computable hash names none. Mutations:
-// SignWireResponse(resp, hash.Hash{}) in DispatchEnvelope's undecoded arm
-// (F114's reading 1) → the dispatch row fails; read root.ContentHash in
-// RefusedRootHash rather than recomputing → "a carried hash that does not
-// bind" fails.
-func TestRefusalNamesAHashableRootByItsHash(t *testing.T) {
+// TestRefusalNamesTheEnvelope is carried-request DRAFT 6 §3a's F114 at the
+// responder: a root that does not decode as an EXECUTE (an integer operation)
+// is an entity, and its envelope passed every hash, so its refusal names the
+// envelope. Mutation: SignWireResponse(resp, hash.Hash{}) in DispatchEnvelope's
+// undecoded arm → this fails; name env.Root.ContentHash there (DRAFT 4) → this
+// fails too.
+func TestRefusalNamesTheEnvelope(t *testing.T) {
 	localKP, _ := crypto.Generate()
 	d := newF12Dispatcher(t, localKP)
 	lid, _ := localKP.IdentityEntity()
-	body, err := ecf.Encode(map[string]any{"request_id": "f117-1", "uri": entity.PathToURI("/" + string(localKP.PeerID()) + "/system/tree"), "operation": 5})
+	body, err := ecf.Encode(map[string]any{"request_id": "f114-1", "uri": entity.PathToURI("/" + string(localKP.PeerID()) + "/system/tree"), "operation": 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,32 +157,23 @@ func TestRefusalNamesAHashableRootByItsHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := d.DispatchEnvelope(t.Context(), entity.NewEnvelope(root, nil), NewConnectionState())
+	beside, err := entity.NewEntity("test/beside", cbor.RawMessage{0xa0})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifyResponse(resp, lid, root.ContentHash, true); err != nil {
-		t.Fatalf("an integer-operation root's refusal does not name its hash: %v", err)
+	env := entity.NewEnvelope(root, nil)
+	env.Include(beside)
+	resp, err := d.DispatchEnvelope(t.Context(), env, NewConnectionState())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if rd, _ := types.ExecuteResponseDataFromEntity(resp.Root); rd.Status != 400 || rd.RequestID != "f117-1" {
-		t.Fatalf("answered %d with request_id %q, want 400 carrying f117-1", rd.Status, rd.RequestID)
+	if err := VerifyResponse(resp, lid, RequestName(env)); err != nil {
+		t.Fatalf("an integer-operation root's refusal does not name its envelope: %v", err)
 	}
-
-	forged := root
-	forged.ContentHash.Digest[0] ^= 0xff
-	for _, r := range []struct {
-		name string
-		root entity.Entity
-		want hash.Hash
-	}{
-		{"a root that hashes", root, root.ContentHash},
-		{"a carried hash that does not bind: the recomputed one", forged, root.ContentHash},
-		{"no type: no hash", entity.Entity{Data: root.Data, ContentHash: root.ContentHash}, hash.Hash{}},
-		{"no data: no hash", entity.Entity{Type: types.TypeExecute, ContentHash: root.ContentHash}, hash.Hash{}},
-		{"nothing read", entity.Entity{}, hash.Hash{}},
-	} {
-		if got := RefusedRootHash(r.root); got != r.want {
-			t.Errorf("%s: got %s, want %s", r.name, got, r.want)
-		}
+	if err := VerifyResponse(resp, lid, root.ContentHash); !errors.Is(err, ErrResponseRequest) {
+		t.Fatalf("the refusal names the root, not the envelope (DRAFT 4's name, F120): %v", err)
+	}
+	if rd, _ := types.ExecuteResponseDataFromEntity(resp.Root); rd.Status != 400 || rd.RequestID != "f114-1" {
+		t.Fatalf("answered %d with request_id %q, want 400 carrying f114-1", rd.Status, rd.RequestID)
 	}
 }

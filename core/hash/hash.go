@@ -193,6 +193,19 @@ func FromBytes(b []byte) (Hash, error) {
 		return Hash{}, fmt.Errorf("%w: empty hash bytes", ErrInvalidHash)
 	}
 	alg := b[0]
+	if alg >= 0x80 {
+		// A multi-byte format-code varint. None is allocated, but the
+		// varint is read before it is judged: one that is not minimal (its
+		// final byte 0x00), longer than nine bytes, or truncated does not
+		// decode, so it is malformed — 400 invalid_request — not a code this
+		// peer does not run (core §7.3 "One encoding", 0.8.3.26). Until
+		// 2026-10-16 the lead byte was read as a one-byte code, so 0x80 0x00
+		// was answered unsupported_content_hash_format (keystone K-29 §6).
+		if err := checkVarint(b); err != nil {
+			return Hash{}, err
+		}
+		return Hash{}, fmt.Errorf("%w: multi-byte format code (lead byte 0x%02x)", ErrUnknownAlgorithm, alg)
+	}
 	n := DigestLen(alg)
 	if n == 0 {
 		return Hash{}, fmt.Errorf("%w: algorithm byte 0x%02x", ErrUnknownAlgorithm, alg)
@@ -299,8 +312,8 @@ func decodeVarintFormatCode(b []byte) (byte, int, error) {
 	}
 	// Multi-byte LEB128. Currently we only support u8-range values
 	// (0x00–0xFE; 0xFF reserved). Two-byte form: [low7|0x80, high].
-	if len(b) < 2 {
-		return 0, 0, fmt.Errorf("%w: truncated varint", ErrInvalidHash)
+	if err := checkVarint(b); err != nil {
+		return 0, 0, err
 	}
 	if b[1] >= 0x80 {
 		return 0, 0, fmt.Errorf("%w: format-code varint exceeds u8 range",
@@ -369,4 +382,23 @@ func (h *Hash) UnmarshalCBOR(data []byte) error {
 	}
 	*h = parsed
 	return nil
+}
+
+// checkVarint refuses a leading LEB128 varint that does not decode under core
+// §7.3's one encoding: truncated, longer than nine bytes, or not minimal (more
+// than one byte with a final byte of 0x00). Each is ErrInvalidHash.
+func checkVarint(b []byte) error {
+	for i, c := range b {
+		if i >= 9 {
+			return fmt.Errorf("%w: format-code varint longer than nine bytes", ErrInvalidHash)
+		}
+		if c&0x80 != 0 {
+			continue
+		}
+		if i > 0 && c == 0x00 {
+			return fmt.Errorf("%w: format-code varint is not minimal (core §7.3)", ErrInvalidHash)
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: truncated varint", ErrInvalidHash)
 }

@@ -40,9 +40,10 @@ const v7SpecPathRel = "../../../../entity-core-protocol/specs/ENTITY-CORE-PROTOC
 // coreProfileRuledAheadOfSpec names the categories the map carries on a
 // ruling that §9.0's text does not yet say, each with the ruling. The test
 // fails the day §9.0 names one, so an entry here cannot outlive its fold.
-var coreProfileRuledAheadOfSpec = map[string]string{
-	catSessionLayer: "core post-0.8.3.25 B C-11, ruled 2026-10-13",
-}
+//
+// Empty since 2026-10-16: session_layer (core post-0.8.3.25 B C-11, ruled
+// 2026-10-13) folded into §9.0.
+var coreProfileRuledAheadOfSpec = map[string]string{}
 
 // TestCoreProfileCategoriesMatchSpec extracts the core-profile category
 // set from V7 §9.0 prose and asserts it equals `coreProfileCategories`.

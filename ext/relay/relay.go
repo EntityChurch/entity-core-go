@@ -653,11 +653,11 @@ func (h *Handler) handleForward(ctx context.Context, req *handler.Request) (*han
 	if isTerminal {
 		// §3.1.1 terminal (v1.6): when the destination declares an inbox for
 		// relayed requests, author an inbox:receive there carrying the inner
-		// envelope. Without a declared inbox, deliver the inner raw — the
-		// pre-session exchange, which works only while the link to the
-		// destination is not a session (a session refuses a frame its peer
-		// did not author, 401 not_session_author). go keeps it for siblings
-		// that have not built the session.
+		// envelope. Without a declared inbox, deliver the inner raw: since
+		// 0.8.3.27 a session verifies a carried request on its own (RELAY
+		// 1.7; §4.7's retirement note for not_session_author), so the raw
+		// delivery works over a session too. RELAY Part II (draft) makes the
+		// raw forward the only path; until it folds both stay (A-81).
 		var err error
 		cd, isCarried := dispatcher.(CarriedDeliverer)
 		if decl, ok := h.currentResolver().Resolve(rd.Destination); ok && decl.Inbox != "" && isCarried {

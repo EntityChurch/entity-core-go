@@ -47,7 +47,7 @@ func BenchmarkSignedResponse(b *testing.B) {
 	}
 	b.Run("verify", func(b *testing.B) {
 		for b.Loop() {
-			if err := VerifyResponse(resp, lid, env.Root.ContentHash, true); err != nil {
+			if err := VerifyResponse(resp, lid, RequestName(env)); err != nil {
 				b.Fatal(err)
 			}
 		}

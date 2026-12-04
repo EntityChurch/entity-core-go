@@ -12,32 +12,14 @@ import (
 
 // Carried-request proposal DRAFT 2 §3a: every EXECUTE_RESPONSE is signed by
 // its responder, with a system/signature over the response's content hash in
-// `included`, and carries `request`, the content hash of the EXECUTE it
-// answers. A response then verifies by its own bytes whatever carried it, on
+// `included`, and carries `request`, the name of the envelope it answers
+// (DRAFT 6: RequestName). A response then verifies by its own bytes whatever carried it, on
 // every binding: over a secure one it is depth of defense, over plain it is the
 // only integrity a response has.
 
-// RefusedRootHash is the name a refusal gives the root it refuses
-// (carried-request DRAFT 4 §3a, F117): the content hash recomputed over the
-// root received, under the format it arrived in, whatever the root is refused
-// for. Recomputed, never read off the root's content_hash: on the path this
-// exists for, the frame may be refused because that field does not bind.
-// Zero when no hash can be computed — no type, no data, or a format this peer
-// cannot compute — which is the request_id-only arm.
-func RefusedRootHash(root entity.Entity) hash.Hash {
-	if root.Type == "" || len(root.Data) == 0 {
-		return hash.Hash{}
-	}
-	h, err := hash.ComputeFormat(root.ContentHash.Algorithm, root.Type, root.Data)
-	if err != nil {
-		return hash.Hash{}
-	}
-	return h
-}
-
 // SignResponse returns resp with `request` set to request (left absent when
-// request is zero: §4.11's uncorrelated refusal answers a frame that could not
-// be decoded) and signed by kp as identity. A root that is not an
+// request is zero: a refusal of a frame this peer could not establish, which
+// names nothing and ends nothing, DRAFT 6 §3a) and signed by kp as identity. A root that is not an
 // EXECUTE_RESPONSE is returned unchanged.
 func SignResponse(kp crypto.Keypair, identity hash.Hash, resp entity.Envelope, request hash.Hash) (entity.Envelope, error) {
 	if resp.Root.Type != types.TypeExecuteResponse {
@@ -76,38 +58,32 @@ var (
 	// ErrResponseSignature: no signature over the response by the responder
 	// verifies.
 	ErrResponseSignature = errors.New("response signature does not verify under the responder's key (§3a)")
-	// ErrResponseRequest: `request` is absent, or names another request.
+	// ErrResponseRequest: `request` is absent, or names another envelope.
+	// A signed response with no `request` is a refusal of a frame its
+	// responder could not establish: information only, never matched — not
+	// by request_id either (DRAFT 6 §3a; DRAFT 3's id-only match is
+	// withdrawn).
 	ErrResponseRequest = errors.New("response does not name the request it answers (§3a)")
-	// ErrResponseIDOnly: validly signed, with no `request` — a refusal of a
-	// frame whose root's hash could not be computed (carried-request DRAFT 4
-	// §3a, F114 as F117 narrowed it).
-	// It is ErrResponseRequest too: matching it by request_id alone is the
-	// caller's decision, on a session only (core/peer).
-	ErrResponseIDOnly = fmt.Errorf("%w: signed, naming no request (an id-only refusal)", ErrResponseRequest)
 )
 
 // VerifyResponse is §3a's caller test: resp is accepted only when a signature
-// over it by responder (its system/peer entity) verifies under that key, and its `request` is
-// the content hash of the request the caller sent. A response that fails is
+// over it by responder (its system/peer entity) verifies under that key, and
+// its `request` is request — the RequestName of the envelope the caller sent
+// (DRAFT 6). Matching on the root's hash instead is F120: a broken copy of the
+// envelope, written ahead of it, earns a refusal the caller would accept. A response that fails is
 // discarded and the request stays outstanding — a forged response must not be
 // able to end a wait it could not answer.
 //
-// requireSigned decides the one transitional case, a response carrying
-// neither field: an implementation built to the landed text signs nothing, so
-// until §3a folds a caller on a secure binding still hears it (the channel
-// protects it there), and a caller on plain does not (nothing does).
-// A response that carries either field is held to both, always.
-func VerifyResponse(resp entity.Envelope, responder entity.Entity, request hash.Hash, requireSigned bool) error {
+// A response carrying neither field is refused like any other that fails, on
+// every binding (§3.3, 0.8.3.27): there is no unsigned response.
+func VerifyResponse(resp entity.Envelope, responder entity.Entity, request hash.Hash) error {
 	rd, err := types.ExecuteResponseDataFromEntity(resp.Root)
 	if err != nil {
 		return fmt.Errorf("verify response: decode: %w", err)
 	}
 	sigs := responseSignatures(resp)
 	if len(sigs) == 0 && rd.Request.IsZero() {
-		if requireSigned {
-			return ErrResponseUnsigned
-		}
-		return nil
+		return ErrResponseUnsigned
 	}
 	pd, err := types.PeerDataFromEntity(responder)
 	if err != nil {
@@ -128,10 +104,7 @@ func VerifyResponse(resp entity.Envelope, responder entity.Entity, request hash.
 	if !verified {
 		return ErrResponseSignature
 	}
-	if rd.Request.IsZero() {
-		return ErrResponseIDOnly
-	}
-	if rd.Request != request {
+	if rd.Request.IsZero() || rd.Request != request {
 		return ErrResponseRequest
 	}
 	return nil

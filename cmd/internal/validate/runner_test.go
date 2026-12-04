@@ -1,6 +1,9 @@
 package validate
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -431,5 +434,37 @@ func TestCheckRunner_GateFailBlocksNotSkips(t *testing.T) {
 		if c.Name == "behavioral_root" && c.Severity != Fail {
 			t.Errorf("behavioral_root: want FAIL (gate failed, not skipped), got %s", c.Severity)
 		}
+	}
+}
+
+// TestUnscoredRunsSayTheyAreUnscored is G-F-4 (keystone K-29 §7): a run whose
+// results no report holds — the -category preflight, a connectivity run nested
+// in another check — streams each line labelled so, and a scored run does not.
+// Mutation: drop unscoredMarker from Run → the first half fails.
+func TestUnscoredRunsSayTheyAreUnscored(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "progress"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := progressOut
+	progressOut = f
+	defer func() { progressOut = saved }()
+	stream := func() string {
+		b, _ := os.ReadFile(f.Name())
+		return string(b)
+	}
+
+	r := newCheckRunnerCtx(unscored(context.Background(), "preflight"), "test")
+	r.Declare("x", "ref")
+	r.Run("x", func() CheckOutcome { return FailCheck("no") })
+	if out := stream(); !strings.Contains(out, "FAIL test.x") || !strings.Contains(out, "[not scored: preflight]") {
+		t.Fatalf("an unscored FAIL streamed without its label:\n%s", out)
+	}
+	before := len(stream())
+	s := newCheckRunnerCtx(context.Background(), "test")
+	s.Declare("y", "ref")
+	s.Run("y", func() CheckOutcome { return PassCheck("ok") })
+	if out := stream()[before:]; strings.Contains(out, "not scored") {
+		t.Fatalf("a scored run is labelled unscored:\n%s", out)
 	}
 }

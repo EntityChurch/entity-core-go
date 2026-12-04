@@ -17,15 +17,18 @@ import (
 // Each builder may be called only inside the wrapper that signs it. A new
 // call site that sends a builder's result raw fails here.
 //
-// Mutation: replace c.signRefusal(root)(buildPayloadTooLargeResponse()) with the
+// Mutation: replace c.signRefusal(hash.Hash{})(buildPayloadTooLargeResponse()) with the
 // bare builder → this fails naming connection.go.
 func TestEveryReaderRefusalIsSigned(t *testing.T) {
+	// What a refusal may name (carried-request DRAFT 6 §3a): nothing, or the
+	// envelope's name once the frame passed the receive boundary.
+	const refusalName = `(hash\.Hash\{\}|protocol\.RequestName\(env\))`
 	builders := map[string]*regexp.Regexp{
 		// builder → the line its call must sit on
-		"buildInvalidRequestResponse(":  regexp.MustCompile(`c\.signRefusal\([^()]*(\{\})?\)\(buildInvalidRequestResponse\(`),
-		"buildPayloadTooLargeResponse(": regexp.MustCompile(`c\.signRefusal\([^()]*(\{\})?\)\(buildPayloadTooLargeResponse\(`),
-		"buildDecodeRefusalResponse(":   regexp.MustCompile(`c\.signRefusal\(root\)\(buildDecodeRefusalResponse\(`), // inside decodeRefusal
-		"buildSessionClosingResponse(":  regexp.MustCompile(`resp, err := buildSessionClosingResponse\(`),           // inside sessionClosing
+		"buildInvalidRequestResponse(":  regexp.MustCompile(`c\.signRefusal\(` + refusalName + `\)\(buildInvalidRequestResponse\(`),
+		"buildPayloadTooLargeResponse(": regexp.MustCompile(`c\.signRefusal\(` + refusalName + `\)\(buildPayloadTooLargeResponse\(`),
+		"buildDecodeRefusalResponse(":   regexp.MustCompile(`c\.signRefusal\(hash\.Hash\{\}\)\(buildDecodeRefusalResponse\(`), // inside decodeRefusal
+		"buildSessionClosingResponse(":  regexp.MustCompile(`resp, err := buildSessionClosingResponse\(`),                     // inside sessionClosing
 	}
 	files, err := os.ReadDir(".")
 	if err != nil {

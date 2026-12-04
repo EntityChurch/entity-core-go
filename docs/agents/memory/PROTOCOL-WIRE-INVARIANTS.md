@@ -179,13 +179,43 @@ A clause one has and the other lacks is a finding before any symptom is.
     its wrapper, and it fails closed if a builder is renamed.
 - **A dispatch error is not a reply.** Until 2026-10-15, an EXECUTE whose root did not decode as one returned an
   error from `handleExecute`. The reader logged it and sent nothing, so the caller waited out its deadline. This is
-  the decode-gated shape above (`if Decode() == nil` with no else), on the reply side. It is now a signed id-only
-  `400` (F114). **When a dispatch path returns an error for a frame a peer sent, ask what the peer receives.** The
-  gate is the oracle row `session_undecoded_root_refused_with_request_id`.
+  the decode-gated shape above (`if Decode() == nil` with no else), on the reply side. It is now a signed `400`
+  naming the envelope (F114, DRAFT 6). **When a dispatch path returns an error for a frame a peer sent, ask what the
+  peer receives.** The gate is the oracle row `session_preadmission_refusal_names_only_an_established_envelope`.
 - **`Dispatcher.LocalIdentityHash` is wired only by `cmd/entity-peer`.** A peer built from the library (every
   `core/peer` test) leaves it zero, so anything keyed on it behaves differently in tests and in the binary. Signing
   derives the identity from the keypair when it is zero. Do not wire it in the library to "fix" this: it also switches
   on handler-grant verification (`execute.go`, the `LocalIdentityHash.IsZero()` guard), a separate behaviour change.
-- **A refusal of a root that decoded names it by the hash recomputed over the bytes received**, not by nothing. With
-  no `request`, the caller held it to §3a, discarded it and timed out: the DR3 tag-refusal tests caught that. Only a
-  frame with no recomputable root goes out uncorrelated (§4.11).
+- **Superseded by the entry below (DRAFT 6):** a refusal no longer names the root. It names the envelope, and only
+  when the frame passed the receive boundary.
+
+## `request` names the envelope, and only an envelope the receive boundary passed (2026-10-16)
+
+- **The name is `protocol.RequestName`** (carried-request DRAFT 6 §3a): SHA-256 over the ECF array
+  `[root.content_hash, included keys…]`, keys in ECF §1.3 order, a `system/hash` under `0x00`. **One function for the
+  caller and the peer.** The root's hash does not cover `included`, where the signatures that decide an answer live,
+  so naming the root let a broken copy's refusal end the real request's wait (F120).
+- **It recomputes nothing, so it proves nothing on its own.** A responder may name an envelope only once
+  `wire.DecodeFrame` (canonical over the whole frame) and `Envelope.ValidateAll` (every hash, every key binding) have
+  passed it. **Every pre-boundary refusal passes the zero hash**, and `signRefusal(hash.Hash{})` is the shape
+  `TestEveryReaderRefusalIsSigned` admits.
+- **Every receive path must run the whole boundary, not only the session's.** `ext/httplive` decoded with
+  `ecf.Decode` alone and would have named a non-canonical envelope (fixed 2026-10-16). When adding an attachment,
+  decode through `wire.DecodeFrame`.
+- **The hashes cover `{type, data}` and the key set, nothing else** (F121). An extra key in the envelope map, or
+  beside `type`/`data`/`content_hash` in an entity map, is canonical and earned the honest name at go until DRAFT 7.
+  **When a construction claims "the hashes fix X", list every byte of X the hashes do not cover.**
+- **The wire wrapper is closed (DRAFT 7, built `8dab8b9`).** `wire.DecodeFrame` → `closedWrapper`, after canonicity
+  and before the struct decode: envelope keys `root` + `included` only when it has entries, and entity keys
+  `type`/`data`/`content_hash`, matched on encoded bytes. Otherwise `invalid_request` with no name. Inside `data` stays
+  open. **An empty `included` is written as absent by every sender.** Go's `omitempty` does it, and py's `to_dict`
+  did not (go `-16-c` §4). A request with no author (`renew`, `ping`, an unauthored read) is the usual empty case.
+  Gates: `TestDecodeFrameClosedWrapper`, row `session_wrapper_closed_extra_keys_name_nothing`.
+- **Read a varint before you judge the code it carries.** `hash.FromBytes` took a lead byte `0x80` as a one-byte
+  code, so the non-minimal `0x80 0x00` was answered `unsupported_content_hash_format`. Core §7.3 makes it malformed:
+  `invalid_request`. Gate: `TestFromBytesMultiByteFormatCode`.
+- **A caller never matches on `request_id` alone**, refusal or not. The id-only arm (DRAFT 3–4) is deleted.
+- **Gates:** `TestRequestNameKnownAnswer` (the vector, pinned, rebuilt from the envelope's own bytes),
+  `TestRequestNameSeparatesEnvelopes`, `TestBrokenCopysRefusalIsDiscarded`, `TestNoNameEndsNothing`,
+  `TestPreAdmissionCodesAndNames`; oracle rows `session_preadmission_refusal_names_only_an_established_envelope`
+  and `session_broken_copy_refusal_names_the_copy`.

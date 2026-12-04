@@ -1,6 +1,7 @@
 package validate
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"time"
@@ -44,6 +45,7 @@ type CheckRunner struct {
 	results    map[string]CheckResult
 	data       map[string]any
 	gates      []string
+	unscored   string // why no report holds this runner's results; "" when one does
 }
 
 // CheckOutcome is returned by check functions to indicate the result.
@@ -59,6 +61,29 @@ type CheckOutcome struct {
 func (o CheckOutcome) Severity() Severity { return o.severity }
 
 // NewCheckRunner creates a runner for the given validation category.
+// unscoredKey carries, on a context, why the checks run under it are not
+// scored: a connectivity run that only gates something else.
+type unscoredKey struct{}
+
+// unscored marks the checks run under ctx as streamed and never scored, with
+// the reason. G-F-4: the -category preflight and the connectivity runs nested
+// in other checks streamed PASS/FAIL lines that no report carries, so a peer
+// without the NETWORK extension printed `FAIL connectivity.keepalive_ping_pong`
+// above a summary with no such row (keystone K-29 §7).
+func unscored(ctx context.Context, why string) context.Context {
+	return context.WithValue(ctx, unscoredKey{}, why)
+}
+
+// newCheckRunnerCtx is NewCheckRunner for a category whose runs may be
+// unscored: it labels each streamed line with the context's reason.
+func newCheckRunnerCtx(ctx context.Context, category string) *CheckRunner {
+	r := NewCheckRunner(category)
+	if why, ok := ctx.Value(unscoredKey{}).(string); ok {
+		r.unscored = why
+	}
+	return r
+}
+
 func NewCheckRunner(category string) *CheckRunner {
 	return &CheckRunner{
 		category:   category,
@@ -114,7 +139,7 @@ func (r *CheckRunner) Run(name string, fn func() CheckOutcome) {
 	// one against a handler that isn't there (S1).
 	if len(r.gates) > 0 {
 		if out, ok := r.Require(r.gates...); !ok {
-			fmt.Fprintf(progressOut, "%-4s %s.%s (gated)\n", out.severity, r.category, name)
+			fmt.Fprintf(progressOut, "%-4s %s.%s (gated)%s\n", out.severity, r.category, name, r.unscoredMarker())
 			r.results[name] = CheckResult{
 				Category:  r.category,
 				Name:      name,
@@ -150,7 +175,7 @@ func (r *CheckRunner) Run(name string, fn func() CheckOutcome) {
 	// reported to us; annotate the line rather than suppressing it, since a
 	// dropped line would hide a genuine failure whenever someone excludes a
 	// whole category.
-	marker := ""
+	marker := r.unscoredMarker()
 	if isExcludedSelector(r.category, name) {
 		marker = "  [excluded from scoring]"
 	}
@@ -274,4 +299,13 @@ func BlockCheck(dep string) CheckOutcome {
 func (o CheckOutcome) WithDetails(d any) CheckOutcome {
 	o.details = d
 	return o
+}
+
+// unscoredMarker is the label a streamed line carries when no report will
+// hold its result, so the line cannot be read as one the summary hides.
+func (r *CheckRunner) unscoredMarker() string {
+	if r.unscored == "" {
+		return ""
+	}
+	return "  [not scored: " + r.unscored + "]"
 }

@@ -8,7 +8,64 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/types"
+	"go.entitychurch.org/entity-core-go/core/wire"
 )
+
+// sentResponses taps the EXECUTE_RESPONSE frames a server writes. Under
+// carried-request DRAFT 6 §3a a refusal of a non-canonical envelope names no
+// request and ends no wait, so the caller that sent the frame never hears it:
+// the refusal is observed where it is written, and the caller's wait running
+// out is the other half of what the rule requires.
+//
+// next reads the first response written after the last drain.
+func sentResponses() (Option, func(t *testing.T) (types.ExecuteResponseData, string), func()) {
+	ch := make(chan []byte, 16)
+	opt := WithWireHook("dr3-sent", func(ev WireEvent) {
+		if ev.Direction == WireOutbound && ev.RootType == types.TypeExecuteResponse {
+			select {
+			case ch <- append([]byte(nil), ev.FrameBytes...):
+			default:
+			}
+		}
+	})
+	next := func(t *testing.T) (types.ExecuteResponseData, string) {
+		t.Helper()
+		select {
+		case b := <-ch:
+			env, err := wire.DecodeFrame(b)
+			if err != nil {
+				t.Fatalf("decode the written response: %v", err)
+			}
+			rd, err := types.ExecuteResponseDataFromEntity(env.Root)
+			if err != nil {
+				t.Fatalf("decode the written response: %v", err)
+			}
+			code := ""
+			var errEnt entity.Entity
+			if ecf.Decode(rd.Result, &errEnt) == nil {
+				if ed, err := types.ErrorDataFromEntity(errEnt); err == nil {
+					code = ed.Code
+				}
+			}
+			return rd, code
+		case <-time.After(3 * time.Second):
+			t.Fatal("the server wrote no response")
+		}
+		return types.ExecuteResponseData{}, ""
+	}
+	drain := func() {
+		// The handshake's responses are written before connectClient returns.
+		time.Sleep(50 * time.Millisecond)
+		for {
+			select {
+			case <-ch:
+			default:
+				return
+			}
+		}
+	}
+	return opt, next, drain
+}
 
 // TestDR3_TagInDataFieldRefused pins ENTITY-CBOR-ENCODING §6.3 / 0.8.2.26 DR-3
 // at the wire: a received frame carrying a CBOR tag (major type 6) in a
@@ -28,7 +85,8 @@ import (
 // every tagged row below is admitted (200) — the pre-fix state, measured before
 // this fix landed (both rows 200). The untagged controls are unaffected.
 func TestDR3_TagInDataFieldRefused(t *testing.T) {
-	server := newMultiplexTestPeer(t, 0)
+	tap, written, drain := sentResponses()
+	server := newMultiplexTestPeer(t, 0, tap)
 	client := newMultiplexTestPeer(t, 0)
 
 	// {"t": <v>, "marker": "x"} in canonical ECF key order ("t" before "marker").
@@ -49,31 +107,29 @@ func TestDR3_TagInDataFieldRefused(t *testing.T) {
 		t.Helper()
 		conn := connectClient(t, client, server)
 		defer conn.Close()
+		drain()
 		params, err := entity.NewEntity("test/echo-input", data)
 		if err != nil {
 			t.Fatalf("build params: %v", err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		respEnv, err := conn.Execute(ctx,
+		_, execErr := conn.Execute(ctx,
 			"entity://"+string(server.PeerID())+"/test/echo", "echo", params, nil)
-		if err != nil {
-			t.Fatalf("Execute transport error: %v", err)
-		}
-		respData, err := types.ExecuteResponseDataFromEntity(respEnv.Root)
-		if err != nil {
-			t.Fatalf("decode response: %v", err)
-		}
-		code := ""
-		if respData.Status != 200 {
-			var errEnt entity.Entity
-			if err := ecf.Decode(respData.Result, &errEnt); err == nil {
-				if errData, err := types.ErrorDataFromEntity(errEnt); err == nil {
-					code = errData.Code
-				}
+		rd, code := written(t)
+		// DRAFT 6 §3a: a refusal of a non-canonical envelope names nothing,
+		// so it ends nothing; any other answer names the envelope and does.
+		if rd.Status == 400 && code == "non_canonical_ecf" {
+			if !rd.Request.IsZero() {
+				t.Fatalf("the refusal of a non-canonical envelope names request %s (DRAFT 6 §3a: no name)", rd.Request)
 			}
+			if execErr == nil {
+				t.Fatal("a refusal naming no request ended the caller's wait")
+			}
+		} else if execErr != nil {
+			t.Fatalf("Execute: %v", execErr)
 		}
-		return respData.Status, code
+		return rd.Status, code
 	}
 
 	cases := []struct {
@@ -125,10 +181,12 @@ func TestDR3_TagInDataFieldRefused(t *testing.T) {
 // to `return` (the N4 close) and the second Execute below fails with a transport
 // error — the connection did not survive.
 func TestDR3_TagRefusalKeepsConnection(t *testing.T) {
-	server := newMultiplexTestPeer(t, 0)
+	tap, written, drain := sentResponses()
+	server := newMultiplexTestPeer(t, 0, tap)
 	client := newMultiplexTestPeer(t, 0)
 	conn := connectClient(t, client, server)
 	defer conn.Close()
+	drain()
 
 	echoURI := "entity://" + string(server.PeerID()) + "/test/echo"
 	marker := []byte{0xA1, 0x66, 0x6d, 0x61, 0x72, 0x6b, 0x65, 0x72, 0x61, 0x78} // {"marker":"x"}
@@ -139,7 +197,7 @@ func TestDR3_TagRefusalKeepsConnection(t *testing.T) {
 		if err != nil {
 			t.Fatalf("build params: %v", err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		respEnv, err := conn.Execute(ctx, echoURI, "echo", params, nil)
 		if err != nil {
@@ -161,13 +219,14 @@ func TestDR3_TagRefusalKeepsConnection(t *testing.T) {
 		return respData.Status, code, nil
 	}
 
-	// 1. A tagged frame is refused 400 non_canonical_ecf without a transport error.
-	status, code, err := send(tagged)
-	if err != nil {
-		t.Fatalf("tagged send: transport error (a close BEFORE the coded frame is non-conformant): %v", err)
+	// 1. A tagged frame is refused 400 non_canonical_ecf: the coded frame is
+	// written. It names no request (DRAFT 6 §3a), so the caller's wait runs
+	// out rather than ending on it.
+	if _, _, err := send(tagged); err == nil {
+		t.Fatal("tagged send: a refusal naming no request ended the caller's wait (DRAFT 6 §3a)")
 	}
-	if status != 400 || code != "non_canonical_ecf" {
-		t.Fatalf("tagged: want 400 non_canonical_ecf, got %d %q", status, code)
+	if rd, code := written(t); rd.Status != 400 || code != "non_canonical_ecf" || !rd.Request.IsZero() {
+		t.Fatalf("tagged: wrote %d %q naming %s, want 400 non_canonical_ecf naming nothing", rd.Status, code, rd.Request)
 	}
 
 	// 2. The SAME connection still serves a normal request — it was not closed.

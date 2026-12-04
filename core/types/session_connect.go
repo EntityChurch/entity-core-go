@@ -33,22 +33,18 @@ const (
 // keystone K-1: the signature does not rest on two bindings' values never
 // colliding).
 //
-// Channel is the channel proposal's §3 field. A peer emits it always. A proof
-// naming a binding other than the session's is refused; one that omits it is
-// accepted for now, because rust has not built it (py CH-PY-1: carry the
-// mismatch row before enforcing absence). omitempty here is that tolerance on
-// decode, not a license to omit it on encode.
-//
-// Declarations is K-2 (channel DRAFT 3): the content hash of the declaration
-// entity the proof travels with — the responder's hello, the initiator's
-// authenticate params — so no binding can alter them. Same two steps: always
-// emitted, a mismatch refused, absence tolerated until the cohort builds it.
+// Channel is K-1 and Declarations is K-2 (core §3.8, 0.8.3.27): both are
+// required. Channel names the binding the binding value came from; a proof
+// naming another, or none, is refused. Declarations is the content hash of the
+// declaration entity the proof travels with — the responder's hello, the
+// initiator's authenticate params — so no binding can alter them; a proof
+// naming other declarations, or none, is refused.
 type SessionProofData struct {
-	Role         string     `cbor:"role"`
-	PeerID       string     `cbor:"peer_id"`
-	Channel      string     `cbor:"channel,omitempty"`
-	Declarations *hash.Hash `cbor:"declarations,omitempty"`
-	Binding      []byte     `cbor:"binding"`
+	Role         string    `cbor:"role"`
+	PeerID       string    `cbor:"peer_id"`
+	Channel      string    `cbor:"channel"`
+	Declarations hash.Hash `cbor:"declarations"`
+	Binding      []byte    `cbor:"binding"`
 }
 
 // ToEntity authors the proof at the floor (§4.5a item 1a: connect frames are

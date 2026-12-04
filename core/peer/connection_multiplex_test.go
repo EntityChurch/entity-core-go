@@ -135,20 +135,20 @@ func (e *echoHandler) Manifest() types.HandlerManifestData {
 // newMultiplexTestPeer builds a peer with open-access grants + a slow + a
 // reentry handler + a large-echo handler, ready to drive WB-28-shape probes
 // and the RT-13b frame-write-atomicity attestation.
-func newMultiplexTestPeer(t *testing.T, slowDelay time.Duration) *Peer {
+func newMultiplexTestPeer(t *testing.T, slowDelay time.Duration, extra ...Option) *Peer {
 	t.Helper()
 	kp, err := crypto.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := New(
+	p, err := New(append([]Option{
 		WithIdentity(kp),
 		WithListenAddr("127.0.0.1:0"),
 		WithConnectionGrants(OpenAccessGrants()),
 		WithHandler("test/slow", &slowHandler{delay: slowDelay}),
 		WithHandler("test/reentry", &reentryHandler{}),
 		WithHandler("test/echo", &echoHandler{payloadBytes: 16 * 1024}),
-	)
+	}, extra...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

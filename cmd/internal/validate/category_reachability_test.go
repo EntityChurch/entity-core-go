@@ -181,7 +181,8 @@ func packageFuncs(files []*ast.File) map[string]*ast.FuncDecl {
 }
 
 // checkRunnerCategories returns the category constant identifiers this function
-// passes to NewCheckRunner or skipCategory.
+// passes to NewCheckRunner, newCheckRunnerCtx (the category is its second
+// argument) or skipCategory.
 func checkRunnerCategories(fn *ast.FuncDecl) []string {
 	var cats []string
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -190,10 +191,21 @@ func checkRunnerCategories(fn *ast.FuncDecl) []string {
 			return true
 		}
 		id, ok := call.Fun.(*ast.Ident)
-		if !ok || (id.Name != "NewCheckRunner" && id.Name != "skipCategory") {
+		if !ok {
 			return true
 		}
-		if arg, ok := call.Args[0].(*ast.Ident); ok && strings.HasPrefix(arg.Name, "cat") {
+		at := 0
+		switch id.Name {
+		case "NewCheckRunner", "skipCategory":
+		case "newCheckRunnerCtx":
+			at = 1
+		default:
+			return true
+		}
+		if len(call.Args) <= at {
+			return true
+		}
+		if arg, ok := call.Args[at].(*ast.Ident); ok && strings.HasPrefix(arg.Name, "cat") {
 			cats = append(cats, arg.Name)
 		}
 		return true

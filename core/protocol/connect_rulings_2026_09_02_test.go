@@ -6,8 +6,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/types"
-
-	"github.com/fxamacker/cbor/v2"
 )
 
 // Teeth for the three §4.6/§4.7 gaps entity-core-rust routed in
@@ -74,7 +72,7 @@ func TestFold0902_PreHandshakePingIsSequenceError(t *testing.T) {
 		RequestID: "connect-ping-prehello",
 		URI:       connectPath,
 		Operation: "ping",
-		Params:    cbor.RawMessage(nil),
+		Params:    emptyParamsRaw(t),
 	}.ToEntity()
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +115,7 @@ func TestFold0902_UnknownConnectOperationIsUnsupportedInAnyState(t *testing.T) {
 		RequestID: "connect-unknown-op-established",
 		URI:       connectPath,
 		Operation: "frobnicate",
-		Params:    cbor.RawMessage(nil),
+		Params:    emptyParamsRaw(t),
 	}.ToEntity()
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +152,7 @@ func TestCE1_NonConnectExecuteBeforeEstablishedIs401(t *testing.T) {
 		RequestID: "ce1-execute-before-established",
 		URI:       "system/tree",
 		Operation: "get",
-		Params:    cbor.RawMessage(nil),
+		Params:    emptyParamsRaw(t),
 	}.ToEntity()
 	if err != nil {
 		t.Fatal(err)

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -469,8 +470,8 @@ type responseResult struct {
 }
 
 // pendingCall is one request awaiting its response: where to deliver it, and
-// the content hash of the EXECUTE sent, which a response must name and sign
-// over (carried-request DRAFT 2 §3a).
+// the name of the envelope sent (protocol.RequestName), which a signed
+// response must carry as request (carried-request DRAFT 6 §3a).
 type pendingCall struct {
 	ch      chan responseResult
 	request hash.Hash
@@ -480,7 +481,7 @@ type pendingCall struct {
 // request_id, before it is sent.
 func (c *Connection) registerPending(requestID string, env entity.Envelope) chan responseResult {
 	ch := make(chan responseResult, 1)
-	c.pending.Store(requestID, &pendingCall{ch: ch, request: env.Root.ContentHash})
+	c.pending.Store(requestID, &pendingCall{ch: ch, request: protocol.RequestName(env)})
 	return ch
 }
 
@@ -503,7 +504,7 @@ func (c *Connection) deliverResponse(where string, env entity.Envelope) {
 	var result responseResult
 	if vErr := c.validateRecv("execute_response", env); vErr != nil {
 		result = responseResult{err: vErr}
-	} else if sErr := c.verifyResponse(env, call.request); sErr != nil && !c.idOnlyRefusalMatches(env, sErr) {
+	} else if sErr := c.verifyResponse(env, call.request); sErr != nil {
 		if c.peer != nil {
 			c.peer.discardedResponses.Add(1)
 		}
@@ -521,43 +522,30 @@ func (c *Connection) deliverResponse(where string, env entity.Envelope) {
 	}
 }
 
-// idOnlyRefusalMatches is carried-request DRAFT 3 §3a's id-only match (F114):
-// a refusal of a frame whose root did not decode carries request_id and no
-// request. On a session a caller matches it by request_id alone, only when it
-// is signed by the session's peer (VerifyResponse said so: ErrResponseIDOnly
-// is returned only after the signature verifies) and exactly one request the
-// caller has outstanding on that session carries that request_id — which the
-// pending map, keyed by request_id per connection, guarantees once the id is
-// found. It then means not admitted, so only a refusal status matches.
-// Off a session it is information only. A kept one cannot end a later wait:
-// a resend is a new request under a new request_id (§4.2a, F108).
-func (c *Connection) idOnlyRefusalMatches(env entity.Envelope, verifyErr error) bool {
-	if !errors.Is(verifyErr, protocol.ErrResponseIDOnly) || c.connState == nil || c.connState.SessionBinding == nil {
+// discardResponseFrame is §3.3's "a response is never answered" (0.8.3.27,
+// F125): a frame that decodes as CBOR, whose root is an EXECUTE_RESPONSE, and
+// that failed the receive boundary is discarded and counted, and nothing is
+// written back — a refusal of a response is a reply nobody waits for, and two
+// peers answering each other's bad responses would loop. A frame that is not
+// well-formed CBOR keeps §4.11's refusal. It reports whether it discarded.
+func (c *Connection) discardResponseFrame(env entity.Envelope, err error, where string) bool {
+	if env.Root.Type != types.TypeExecuteResponse || errors.Is(err, wire.ErrNotWellFormed) {
 		return false
 	}
-	rd, err := types.ExecuteResponseDataFromEntity(env.Root)
-	return err == nil && rd.Status >= 400
-}
-
-// requireSignedResponses is whether an unsigned response is discarded on this
-// connection (VerifyResponse's transitional case): on a session over a binding
-// that is not secure, where the signature is a response's only integrity, or
-// everywhere when the peer was built WithRequireSignedResponses.
-func (c *Connection) requireSignedResponses() bool {
-	if c.peer != nil && c.peer.requireSignedResponses {
-		return true
+	if c.peer != nil {
+		c.peer.discardedResponses.Add(1)
 	}
-	return c.connState != nil && c.connState.SessionBinding != nil && !c.connState.SessionSecure
+	c.debugf("[%s] %s: a response that fails the receive boundary is discarded, not answered: %v", c.conn.RemoteAddr(), where, err)
+	return true
 }
 
 // verifyResponse is §3a's caller test against the peer this connection
 // authenticated.
 func (c *Connection) verifyResponse(env entity.Envelope, request hash.Hash) error {
-	// An unknown identity verifies nothing: VerifyResponse then fails any
-	// response that is signed, and only an unsigned one on a binding that
-	// does not require a signature is heard.
+	// An unknown identity verifies nothing: VerifyResponse then fails every
+	// response.
 	id, _ := c.remoteIdentity()
-	return protocol.VerifyResponse(env, id, request, c.requireSignedResponses())
+	return protocol.VerifyResponse(env, id, request)
 }
 
 // remoteIdentity is the system/peer entity of the peer this connection
@@ -645,6 +633,9 @@ func (c *Connection) reader() {
 				// (tag at any position, non-minimal/indefinite/mis-ordered/duplicate/
 				// non-shortest). 400 non_canonical_ecf; keep reading (stream
 				// synchronized). Checked before the undecodable arm — distinct code.
+				if c.discardResponseFrame(env, err, "reader") {
+					continue
+				}
 				c.debugf("[%s] reader: pre-admission refusal of non-canonical frame: %v", c.conn.RemoteAddr(), err)
 				if respEnv, berr := c.decodeRefusal(env.Root, err); berr == nil {
 					_ = c.SendEnvelope(respEnv)
@@ -652,9 +643,11 @@ func (c *Connection) reader() {
 				continue
 			}
 			if errors.Is(err, ecerrors.ErrEnvelopeDecode) {
+				if c.discardResponseFrame(env, err, "reader") {
+					continue
+				}
 				c.debugf("[%s] reader: pre-admission refusal of un-decodable frame: %v", c.conn.RemoteAddr(), err)
-				if respEnv, berr := c.signRefusal(env.Root)(buildInvalidRequestResponse(bestEffortRequestID(env.Root),
-					"frame is not a decodable ECF envelope (§4.11 pre-admission refusal)")); berr == nil {
+				if respEnv, berr := c.undecodableRefusal(env.Root, err); berr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
 				continue
@@ -817,7 +810,7 @@ func (c *Connection) serve(ctx context.Context) {
 				// the prefix was read), so no request_id to correlate. Best-effort
 				// 413 coded frame, then close — the stream is misaligned (the body
 				// was never consumed) so keeping it would desync the next frame.
-				if respEnv, perr := c.signRefusal(entity.Entity{})(buildPayloadTooLargeResponse()); perr == nil {
+				if respEnv, perr := c.signRefusal(hash.Hash{})(buildPayloadTooLargeResponse()); perr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
 				return
@@ -827,8 +820,10 @@ func (c *Connection) serve(ctx context.Context) {
 				// not decode into an Envelope. 400 invalid_request, and KEEP the
 				// connection — §4.9(c) forbids destroying admitted in-flight
 				// requests on a multiplexed connection over one bad frame.
-				if respEnv, berr := c.signRefusal(env.Root)(buildInvalidRequestResponse(bestEffortRequestID(env.Root),
-					"frame is not a decodable ECF envelope (§4.11 pre-admission refusal)")); berr == nil {
+				if c.discardResponseFrame(env, err, "serve") {
+					continue
+				}
+				if respEnv, berr := c.undecodableRefusal(env.Root, err); berr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
 				continue
@@ -836,7 +831,7 @@ func (c *Connection) serve(ctx context.Context) {
 				// A truncated frame (io.ErrUnexpectedEOF): the framing population
 				// of §4.11 too, but the stream is now misaligned, so the close is
 				// forced (SA-PY-62). Best-effort 400 invalid_request, then close.
-				if respEnv, berr := c.signRefusal(entity.Entity{})(buildInvalidRequestResponse("",
+				if respEnv, berr := c.signRefusal(hash.Hash{})(buildInvalidRequestResponse("",
 					"truncated frame (§4.11 pre-admission refusal)")); berr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
@@ -850,6 +845,9 @@ func (c *Connection) serve(ctx context.Context) {
 				// synchronized on the next boundary; §4.9(c) forbids destroying
 				// admitted in-flight work over one bad frame). request_id is
 				// best-effort — a wrapper-level fault may leave the root unreadable.
+				if c.discardResponseFrame(env, err, "serve") {
+					continue
+				}
 				if respEnv, berr := c.decodeRefusal(env.Root, err); berr == nil {
 					_ = c.SendEnvelope(respEnv)
 				}
@@ -865,6 +863,9 @@ func (c *Connection) serve(ctx context.Context) {
 		c.debugf("[%s] <- envelope root_type=%s", c.conn.RemoteAddr(), env.Root.Type)
 		if err := c.validateRecv("incoming", env); err != nil {
 			c.debugf("[%s] %v", c.conn.RemoteAddr(), err)
+			if c.discardResponseFrame(env, err, "serve") {
+				continue
+			}
 			// N4 (0.8.2.24 §1): a decode-boundary refusal MUST put a coded frame
 			// on the wire before the close — correlated by request_id where the
 			// root still decodes (the mis-keyed-included forgery case: only an
@@ -982,7 +983,7 @@ func (c *Connection) serve(ctx context.Context) {
 		// whole so the stream is synchronized; keep the connection (§4.9(c)).
 		if env.Root.Type != types.TypeExecute {
 			c.debugf("[%s] pre-admission refusal: unexpected root type %q", c.conn.RemoteAddr(), env.Root.Type)
-			if respEnv, berr := c.signRefusal(env.Root)(buildInvalidRequestResponse(bestEffortRequestID(env.Root),
+			if respEnv, berr := c.signRefusal(protocol.RequestName(env))(buildInvalidRequestResponse(bestEffortRequestID(env.Root),
 				"root entity is neither EXECUTE nor EXECUTE_RESPONSE (§3.3 pre-admission refusal)")); berr == nil {
 				_ = c.SendEnvelope(respEnv)
 			}
@@ -1013,10 +1014,12 @@ func (c *Connection) serve(ctx context.Context) {
 			if c.closeSent.Load() {
 				continue
 			}
-			if ed, err := types.ExecuteDataFromEntity(env.Root); err == nil {
-				if resp, err := c.sessionClosing(ed.RequestID, env.Root.ContentHash); err == nil {
-					_ = c.SendEnvelope(resp)
-				}
+			// §5.2's order puts 503 session_closing before member types, so
+			// an EXECUTE whose members do not decode is answered too, with
+			// the request_id read best-effort (§4.11); it was dropped
+			// silently until 2026-10-17.
+			if resp, err := c.drainRefusal(env); err == nil {
+				_ = c.SendEnvelope(resp)
 			}
 			continue
 		}
@@ -1698,44 +1701,57 @@ func (c *Connection) Execute(ctx context.Context, uri, operation string, params 
 	// fast-path fallback when the tree read misses (legacy peers) — and
 	// ahead of both sits the connection-scoped originating authority, per
 	// the §9 Q2 precedence pin (see selectOutboundCapability).
-	effectiveCap, capSupporting, byReference := c.selectOutboundCapability()
-	if len(async) > 0 && async[0] != nil && async[0].CapabilityOverride != nil {
-		effectiveCap = *async[0].CapabilityOverride
-		capSupporting = nil
-		byReference = false
-	}
-	env, err := protocol.CreateAuthenticatedExecute(
-		c.peer.keypair,
-		c.peer.identity,
-		effectiveCap,
-		requestID,
-		uri,
-		operation,
-		params,
-		resource,
-		protocol.WithExpiry(async, c.requestExpiry())...,
-	)
-	if err != nil {
-		return entity.Envelope{}, fmt.Errorf("create execute: %w", err)
-	}
-
-	// Include entities from the authenticate response (granter identity, capability
-	// signatures, etc.) — required for capability chain verification on the server.
-	// Pass each unchanged; Include re-keys by recomputed content hash (§1.8), so
-	// the wire key h is never trusted as an address (forgery fix).
-	for _, ent := range c.session.Envelope.Included {
-		env.Include(ent)
-	}
-	// A connection-scoped grant's granter identity and signature are NOT in
-	// our handshake auth_included — the counterpart authored them — so they
-	// ride here or the far side cannot walk the chain it just authorized.
-	// Unless we are wielding by reference, in which case the counterpart
-	// resolves its own entities and we send none of them back.
-	if byReference {
-		wieldByReference(&env, effectiveCap.ContentHash, capSupporting)
+	// A connect operation is the session's own: it carries no author, no
+	// capability and no signature (§4.2a; amendment PROPOSAL-POST-0.8.3.28
+	// D-6, leaning (c), which a peer now refuses 400). It is sent bare, as
+	// the keepalive ping always was (sendConnectPing).
+	var env entity.Envelope
+	if isConnectURI(uri) {
+		var err error
+		if env, err = bareConnectExecute(requestID, uri, operation, params, resource); err != nil {
+			return entity.Envelope{}, fmt.Errorf("create execute: %w", err)
+		}
 	} else {
-		for _, ent := range capSupporting {
+		effectiveCap, capSupporting, byReference := c.selectOutboundCapability()
+		if len(async) > 0 && async[0] != nil && async[0].CapabilityOverride != nil {
+			effectiveCap = *async[0].CapabilityOverride
+			capSupporting = nil
+			byReference = false
+		}
+		var err error
+		env, err = protocol.CreateAuthenticatedExecute(
+			c.peer.keypair,
+			c.peer.identity,
+			effectiveCap,
+			requestID,
+			uri,
+			operation,
+			params,
+			resource,
+			protocol.WithExpiry(async, c.requestExpiry())...,
+		)
+		if err != nil {
+			return entity.Envelope{}, fmt.Errorf("create execute: %w", err)
+		}
+
+		// Include entities from the authenticate response (granter identity, capability
+		// signatures, etc.) — required for capability chain verification on the server.
+		// Pass each unchanged; Include re-keys by recomputed content hash (§1.8), so
+		// the wire key h is never trusted as an address (forgery fix).
+		for _, ent := range c.session.Envelope.Included {
 			env.Include(ent)
+		}
+		// A connection-scoped grant's granter identity and signature are NOT in
+		// our handshake auth_included — the counterpart authored them — so they
+		// ride here or the far side cannot walk the chain it just authorized.
+		// Unless we are wielding by reference, in which case the counterpart
+		// resolves its own entities and we send none of them back.
+		if byReference {
+			wieldByReference(&env, effectiveCap.ContentHash, capSupporting)
+		} else {
+			for _, ent := range capSupporting {
+				env.Include(ent)
+			}
 		}
 	}
 
@@ -1864,6 +1880,26 @@ func (c *Connection) sendConnectPing(ctx context.Context, uri string, sequence u
 	}
 }
 
+// isConnectURI reports whether uri's handler path is system/protocol/connect.
+func isConnectURI(uri string) bool {
+	p := entity.ExtractHandlerPath(uri)
+	return p == "system/protocol/connect" || strings.HasPrefix(p, "system/protocol/connect/")
+}
+
+// bareConnectExecute is a connect operation's EXECUTE: request_id, uri,
+// operation, params and resource, and nothing that names an author.
+func bareConnectExecute(requestID, uri, operation string, params entity.Entity, resource *types.ResourceTarget) (entity.Envelope, error) {
+	raw, err := ecf.Encode(params)
+	if err != nil {
+		return entity.Envelope{}, err
+	}
+	root, err := types.ExecuteData{RequestID: requestID, URI: uri, Operation: operation, Params: cbor.RawMessage(raw), Resource: resource}.ToEntity()
+	if err != nil {
+		return entity.Envelope{}, err
+	}
+	return entity.NewEnvelope(root, nil), nil
+}
+
 // ExecuteWithIncluded behaves like Execute but lets the caller attach
 // additional included entities to the outgoing EXECUTE envelope. Used by
 // the RELAY OutboundDispatcher to carry the inner envelope (§9 opacity:
@@ -1984,26 +2020,52 @@ func (c *Connection) ExecuteWithIncluded(
 // frame or a root we could not read); the frame is emitted either way. Whether
 // the peer closes afterwards remains its own choice (serve()'s deferred Close
 // does).
-// decodeRefusal is buildDecodeRefusalResponse for a refused root, signed by
-// this peer (carried-request DRAFT 2 §3a) and named as signRefusal names it.
+// decodeRefusal is buildDecodeRefusalResponse for a frame refused at the
+// receive boundary, signed by this peer (carried-request DRAFT 2 §3a). It
+// names no request: the frame did not pass the boundary, so this peer has not
+// established the envelope a name would identify (DRAFT 6 §3a). root is read
+// only for its request_id.
 func (c *Connection) decodeRefusal(root entity.Entity, cause error) (entity.Envelope, error) {
-	return c.signRefusal(root)(buildDecodeRefusalResponse(bestEffortRequestID(root), cause))
+	return c.signRefusal(hash.Hash{})(buildDecodeRefusalResponse(bestEffortRequestID(root), cause))
 }
 
-// signRefusal signs a pre-admission refusal of root (zero: nothing past the
-// length prefix was read). Carried-request DRAFT 4 §3a (F117): a root whose
-// hash this peer can compute is named by that hash, recomputed over the bytes
-// received, whatever it is refused for — when they arrived intact it is the
-// hash the author signed, and the caller's wait ends on it. A root with no
-// computable hash names no request; it is signed all the same, and a caller
-// matches it by request_id alone on a session, as a refusal only (F114).
-func (c *Connection) signRefusal(root entity.Entity) func(entity.Envelope, error) (entity.Envelope, error) {
+// undecodableRefusal answers a whole frame that did not decode into an
+// Envelope: 400 invalid_request (§4.11), except a hash under a format code
+// this peer does not run — a content_hash or an included key — which is §1.2's
+// ingest-dispatch refusal, 400 unsupported_content_hash_format, not structure
+// (§4.7; carried-request DRAFT 6 §9, keystone's code finding). It names no
+// request (DRAFT 6 §3a): the envelope was never established.
+func (c *Connection) undecodableRefusal(root entity.Entity, cause error) (entity.Envelope, error) {
+	if errors.Is(cause, ecerrors.ErrUnknownAlgorithm) || errors.Is(cause, ecerrors.ErrUnsupportedContentHashFormat) {
+		return c.decodeRefusal(root, cause)
+	}
+	return c.signRefusal(hash.Hash{})(buildInvalidRequestResponse(bestEffortRequestID(root),
+		"frame is not a decodable ECF envelope (§4.11 pre-admission refusal)"))
+}
+
+// signRefusal signs a pre-admission refusal naming request
+// (carried-request DRAFT 6 §3a): the envelope's name when the refused frame
+// passed the receive boundary whole — canonical, every hash bound — and zero
+// otherwise. A refusal of a frame that did not pass it names nothing and ends
+// nothing: each such frame can be made from an honest request by anyone on
+// the path, and would otherwise carry the honest request's name (F120). It
+// is signed all the same, and MAY carry the request_id it read, for the
+// caller's record; no caller matches a response by request_id alone.
+func (c *Connection) signRefusal(request hash.Hash) func(entity.Envelope, error) (entity.Envelope, error) {
 	return func(resp entity.Envelope, err error) (entity.Envelope, error) {
 		if err != nil || c.peer == nil || c.peer.dispatcher == nil {
 			return resp, err
 		}
-		return c.peer.dispatcher.SignWireResponse(resp, protocol.RefusedRootHash(root))
+		return c.peer.dispatcher.SignWireResponse(resp, request)
 	}
+}
+
+// drainRefusal is a draining peer's answer to any EXECUTE it reads before its
+// CLOSE: 503 session_closing, signed, naming the envelope, with the request_id
+// read best-effort — whether or not the EXECUTE's members decode (§5.2's
+// order puts the drain before member types).
+func (c *Connection) drainRefusal(env entity.Envelope) (entity.Envelope, error) {
+	return c.sessionClosing(bestEffortRequestID(env.Root), protocol.RequestName(env))
 }
 
 // sessionClosing is buildSessionClosingResponse signed by this peer and
@@ -2020,11 +2082,26 @@ func (c *Connection) sessionClosing(requestID string, request hash.Hash) (entity
 }
 
 func buildDecodeRefusalResponse(requestID string, cause error) (entity.Envelope, error) {
+	// The landed codes (carried-request DRAFT 6 §9 restates them): a
+	// format code this peer does not run is §1.2's ingest refusal; a hash
+	// that does not bind, root or included key, is hash_mismatch; a value
+	// that is not an entity — no type, no data, no content_hash (§6.3 put
+	// step 1's test) — is invalid_request, since nothing was hashed (§4.11).
+	// The order matters: a mis-keyed entry is both ErrHashMismatch and
+	// ErrInvalidEntity, and is a hash that does not bind.
 	code := "hash_mismatch"
 	msg := "envelope failed receive-boundary hash/key-binding validation (§1.8)"
-	if errors.Is(cause, ecerrors.ErrNonCanonicalECF) {
+	switch {
+	case errors.Is(cause, ecerrors.ErrNonCanonicalECF):
 		code = "non_canonical_ecf"
-		msg = "received frame carries a CBOR tag — re-encode in canonical ECF (ENTITY-CBOR-ENCODING §6.3)"
+		msg = "received frame is not canonical ECF — re-encode it (ENTITY-CBOR-ENCODING §5.2, §6.3)"
+	case errors.Is(cause, ecerrors.ErrUnknownAlgorithm), errors.Is(cause, ecerrors.ErrUnsupportedContentHashFormat):
+		code = "unsupported_content_hash_format"
+		msg = "a content_hash or included key names a format code this peer does not run (§1.2)"
+	case errors.Is(cause, ecerrors.ErrHashMismatch):
+	case errors.Is(cause, ecerrors.ErrInvalidEntity):
+		code = "invalid_request"
+		msg = "an entity in the envelope is not an entity: it has no type, no data, or no content_hash (§6.3 put step 1; §4.11)"
 	}
 	errData := types.ErrorData{
 		Code:    code,
@@ -2186,11 +2263,20 @@ func buildPayloadTooLargeResponse() (entity.Envelope, error) {
 
 // isSessionAuthenticate reports whether env is an EXECUTE of
 // system/protocol/connect:authenticate.
+//
+// It reads uri and operation alone (amendment PROPOSAL-POST-0.8.3.28 D-1,
+// leaning (a)): a frame whose uri or operation is not text is anything else
+// and ends the session, and an authenticate with any other member mistyped
+// is still an authenticate, refused 400 by member types.
 func isSessionAuthenticate(env entity.Envelope) bool {
 	if env.Root.Type != types.TypeExecute {
 		return false
 	}
-	ed, err := types.ExecuteDataFromEntity(env.Root)
+	var ed struct {
+		URI       string `cbor:"uri"`
+		Operation string `cbor:"operation"`
+	}
+	err := ecf.Decode(env.Root.Data, &ed)
 	return err == nil && ed.Operation == "authenticate" && entity.ExtractHandlerPath(ed.URI) == "system/protocol/connect"
 }
 

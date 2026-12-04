@@ -10,7 +10,9 @@ Blocks a command that runs git
   - after cd / pushd into one, or
   - from a working directory inside one.
 A shell variable where the sibling's name would be (../entity-core-$r) is
-treated as a sibling: the hook cannot know what it expands to.
+treated as a sibling: the hook cannot know what it expands to. So is git
+pointed at a bare variable (git -C $r, cd "$d" && git) in a command that names
+a sibling anywhere, e.g. in the list the variable loops over.
 
 Reading a sibling's files (cat ../entity-core-rust/.git/HEAD) is allowed;
 mentioning a sibling's name in a commit message or a filename is allowed.
@@ -32,6 +34,17 @@ PATTERNS = [
     re.compile(r"(?:^|[;&|(\s])(?:cd|pushd)\s+['\"]?\S*" + SIB_PATH + r".*" + GIT_WORD, re.S),
 ]
 
+# git pointed at a directory held in a shell variable (git -C $r, cd "$d" && git),
+# in a command that names a sibling anywhere — typically the loop list the
+# variable walks. The hook cannot expand the variable, so it fails closed.
+# The 2026-10-16 slip: `for r in entity-core-protocol …; do git -C $r fetch; done`.
+VAR_DIR = r"['\"]?\$\{?\w+\}?['\"]?(?=/|\s|$|[;&|)])"
+VAR_PATTERNS = [
+    re.compile(GIT_WORD + r"[^;&|]*?\s(?:-C\s*|--git-dir[=\s]\s*|--work-tree[=\s]\s*)" + VAR_DIR),
+    re.compile(r"(?:^|[;&|(\s])(?:cd|pushd)\s+" + VAR_DIR + r".*" + GIT_WORD, re.S),
+]
+SIB_ANYWHERE = re.compile(r"(?<![\w-])" + _name + r"(?![\w-])")
+
 MSG = ("Refused by scripts/hooks/deny-sibling-git.py: this command runs git inside {}, which "
        "AGENTS.md forbids (never run git in entity-core-py, entity-core-rust, entity-core-protocol "
        "or entity-system-architecture). Read files instead — e.g. `cat ../<repo>/.git/HEAD`, then "
@@ -50,6 +63,8 @@ def decide(payload):
         m = p.search(cmd)
         if m:
             return MSG.format("a sibling tree")
+    if SIB_ANYWHERE.search(cmd) and any(p.search(cmd) for p in VAR_PATTERNS):
+        return MSG.format("a directory held in a shell variable, in a command that names a sibling tree")
     cwd = payload.get("cwd") or ""
     parts = os.path.normpath(cwd).split(os.sep)
     hit = next((s for s in SIBLINGS if s in parts), None)

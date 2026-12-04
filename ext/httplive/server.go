@@ -36,8 +36,8 @@ import (
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
-	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/protocol"
+	"go.entitychurch.org/entity-core-go/core/wire"
 )
 
 // SessionHeader is the HTTP header connector + server use to correlate
@@ -156,8 +156,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer r.Body.Close()
 
-	var reqEnv entity.Envelope
-	if err := ecf.Decode(body, &reqEnv); err != nil {
+	// wire.DecodeFrame is the receive boundary every other attachment runs:
+	// well-formed, then canonical over the WHOLE envelope, then the decode.
+	// A response names only an envelope that passed it (carried-request
+	// DRAFT 6 §3a): ecf.Decode alone admitted a non-canonical wrapper, and
+	// DispatchEnvelope would have named it.
+	reqEnv, err := wire.DecodeFrame(body)
+	if err != nil {
 		http.Error(w, "decode envelope: "+err.Error(), http.StatusBadRequest)
 		return
 	}

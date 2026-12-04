@@ -59,7 +59,7 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 			return out
 		}
 		reference := r.Load("reference").(*PeerClient)
-		connChecks, connected := runConnectivity(ctx, reference)
+		connChecks, connected := runConnectivity(unscored(ctx, "the reference peer's readiness"), reference)
 		if !connected {
 			for _, c := range connChecks {
 				if c.Severity == Fail {
@@ -344,7 +344,7 @@ func runOrigination(ctx context.Context, target *PeerClient, referenceAddr strin
 		}
 		reference := r.Load("reference").(*PeerClient)
 
-		connChecks, connected := runConnectivity(ctx, reference)
+		connChecks, connected := runConnectivity(unscored(ctx, "the reference peer's readiness"), reference)
 		if !connected {
 			// Include failing connectivity checks in sub-results for diagnostics.
 			for _, c := range connChecks {

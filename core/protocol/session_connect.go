@@ -16,7 +16,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
-	"go.entitychurch.org/entity-core-go/core/session"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -27,31 +26,23 @@ import (
 // a list — every declaration crosses inside the session, under keys only the
 // two proven peers hold. There is no nonce: h is unique per session.
 
-// proofChannelHolds is K-1's check on a session proof's channel: a proof that
-// names a binding is refused unless it is the one the session runs over.
-// Absence follows the one trigger for §3a, K-1 and K-2 (carried-request DRAFT
-// 3 §3a, F113; channel DRAFT 4 §3, §4.4 rule 5): over a binding that is not
-// secure it is refused from the first build, since no peer runs one without
-// K-1; over a secure binding it is accepted until the fold, while rust and py
-// build K-1.
+// proofChannelHolds is K-1's check on a session proof's channel (§3.8, §4.6
+// step 1): the proof names the binding the session runs over. A proof that
+// names another, or none, is refused on every binding.
 func proofChannelHolds(pd types.SessionProofData, channel string) bool {
-	if pd.Channel == "" {
-		return session.Secure(channel)
-	}
-	return pd.Channel == channel
+	return pd.Channel != "" && pd.Channel == channel
 }
 
-// proofDeclarationsHold is K-2's check: a proof that names declarations must
-// name the declaration entity it arrived with, hashed as the proof's own hash
-// is (§4.5a, the floor) from its type and data — never the carried
-// content_hash. Absence is refused over a binding that is not secure and
-// accepted over a secure one until the fold, as for channel.
-func proofDeclarationsHold(pd types.SessionProofData, declared entity.Entity, channel string) bool {
-	if pd.Declarations == nil {
-		return session.Secure(channel)
+// proofDeclarationsHold is K-2's check: the proof names the declaration entity
+// it arrived with, hashed as the proof's own hash is (§4.5a, the floor) from
+// its type and data — never the carried content_hash. A proof that names none
+// is refused on every binding.
+func proofDeclarationsHold(pd types.SessionProofData, declared entity.Entity) bool {
+	if pd.Declarations.IsZero() {
+		return false
 	}
 	h, err := entity.NewEntityFormat(hash.AlgorithmSHA256, declared.Type, declared.Data)
-	return err == nil && h.ContentHash == *pd.Declarations
+	return err == nil && h.ContentHash == pd.Declarations
 }
 
 // ErrSessionHello is an initiator's refusal of the responder's first frame.
@@ -62,7 +53,7 @@ var ErrSessionHello = errors.New("session hello refused")
 // channel binding named channel (K-1), covering the declaration entity it is
 // sent with (K-2), and its signature.
 func sessionProof(kp crypto.Keypair, identity entity.Entity, role, channel string, declarations hash.Hash, binding []byte) (entity.Entity, entity.Entity, error) {
-	proof, err := types.SessionProofData{Role: role, PeerID: string(kp.PeerID()), Channel: channel, Declarations: &declarations, Binding: binding}.ToEntity()
+	proof, err := types.SessionProofData{Role: role, PeerID: string(kp.PeerID()), Channel: channel, Declarations: declarations, Binding: binding}.ToEntity()
 	if err != nil {
 		return entity.Entity{}, entity.Entity{}, err
 	}
@@ -206,10 +197,10 @@ func VerifySessionHello(env entity.Envelope, dialed crypto.PeerID, channel strin
 		return fail("the proof's role is %q or its binding is not this session's h", pd.Role)
 	}
 	if !proofChannelHolds(pd, channel) {
-		return fail("the proof names channel %q, and this session runs over %q; over a binding that is not secure it must name one (K-1)", pd.Channel, channel)
+		return fail("the proof names channel %q, and this session runs over %q (K-1)", pd.Channel, channel)
 	}
-	if !proofDeclarationsHold(pd, env.Root, channel) {
-		return fail("the proof names no declarations over %q, or not the hello it arrived with (K-2)", channel)
+	if !proofDeclarationsHold(pd, env.Root) {
+		return fail("the proof names no declarations, or not the hello it arrived with (K-2)")
 	}
 	if !proofSignedBy(env.Included, proof.ContentHash, peerEnt.ContentHash, kt, peerData.PublicKey) {
 		return fail("no signature by the responder's system/peer over its proof verifies")
@@ -295,6 +286,14 @@ func (h *ConnectHandler) handleSessionAuthenticate(req *handler.Request, cs *Con
 	if err := ecf.Decode(req.Params.Data, &ad); err != nil {
 		return handler.NewErrorResponse(400, "invalid_request", "authenticate params do not decode (§4.7 step 4, §3.8)")
 	}
+	// grant's type_ref is system/capability/grant, a bare record {token}
+	// (§3.8; NTS §2.8: a named type_ref is never wrapped). A grant written as
+	// an entity envelope names no token: it is a member without its declared
+	// type, refused here, never read as "no grant" (keystone G-K30-2).
+	if ad.Grant != nil && ad.Grant.Token.IsZero() {
+		return handler.NewErrorResponse(400, "invalid_request",
+			"authenticate.grant is not a system/capability/grant record {token} (§3.8, §4.7 step 4)")
+	}
 	claimed := crypto.PeerID(ad.PeerID)
 	if ad.PeerID == "" || !crypto.DecodesAsPeerID(claimed) {
 		return handler.NewErrorResponse(400, "invalid_request",
@@ -348,11 +347,11 @@ func (h *ConnectHandler) handleSessionAuthenticate(req *handler.Request, cs *Con
 	}
 	if !proofChannelHolds(pd, cs.SessionChannel) {
 		return handler.NewErrorResponse(401, "authentication_failed",
-			fmt.Sprintf("the session-proof names channel %q, and this session runs over %q; over a binding that is not secure it must name one (K-1, step 1)", pd.Channel, cs.SessionChannel))
+			fmt.Sprintf("the session-proof names channel %q, and this session runs over %q (K-1, step 1)", pd.Channel, cs.SessionChannel))
 	}
-	if !proofDeclarationsHold(pd, req.Params, cs.SessionChannel) {
+	if !proofDeclarationsHold(pd, req.Params) {
 		return handler.NewErrorResponse(401, "authentication_failed",
-			"the session-proof names no declarations over a binding that is not secure, or not the authenticate it arrived with (K-2, step 1)")
+			"the session-proof names no declarations, or not the authenticate it arrived with (K-2, step 1)")
 	}
 	// Step 2 — proof of possession: the signer is the identity built from
 	// {public_key, key_type}, and the signature over the proof verifies.

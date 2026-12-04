@@ -54,6 +54,38 @@ fleet version. The fleet shares a cut **date**, never a number.)
 
 Development lands on `dev`; `master` carries the last release.
 
+### Changed — `ENTITY-CORE-PROTOCOL` 0.8.3.27 (a wire break with peers at 0.8.3.26)
+
+- **Every response must be signed and name its request, on every binding.** A
+  response that is neither is discarded. The option that made this opt-in is
+  removed.
+- **A session proof must name its channel and its declarations.** One that names
+  neither is refused on every binding; both are required in the type registry.
+- **A response is never answered.** A frame that decodes as CBOR, whose root is a
+  response, and that fails the receive boundary is discarded and counted; nothing
+  is written back. A frame that is not well-formed CBOR is still refused.
+- **`authenticate.grant` is the record `{token}`.** One written as an entity
+  envelope is refused `400 invalid_request`; it was read as no grant.
+- **Resource admission comes before handler resolution and scope.** A request
+  whose resource target is not a valid path is `400 invalid_path`, ahead of `404`
+  and every `403`.
+- **Any signature by the author over the request suffices.** An extra signature
+  over the request, by anyone, no longer makes an honest request fail.
+- **The receive boundary judges one cause at a time across the whole envelope:**
+  the entity test, then every hash's format, then the bindings. A frame failing
+  two causes now gets the same code on every run.
+- **`params` is an entity.** A request whose `params` is not one, or whose
+  `content_hash` does not bind it, is `400 invalid_request`, before the signature.
+- **A connect operation carries no author and no capability.** One that does is
+  `400 invalid_request`, and the peer's own `Execute` now sends a connect
+  operation bare. `once` on a connect operation is judged after its `501`/`409`,
+  with the other members.
+- **Before a session is established**, an `authenticate` is recognised by its
+  `uri` and `operation`; one with another member mistyped is refused `400`, not
+  ended silently.
+
+The last five follow a proposed amendment of 0.8.3.28 that is not yet folded.
+
 ### Added
 
 - **Serve-bound ceiling for caller-serving handler accesses** (`ENTITY-CORE-PROTOCOL`

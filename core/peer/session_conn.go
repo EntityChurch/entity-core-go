@@ -294,7 +294,7 @@ func (c *Connection) sessionConnect(kp crypto.Keypair, addr net.Addr) (crypto.Pe
 	}
 	// §3a: the authenticate response is signed by the responder whose proof
 	// just verified, and names the authenticate it answers.
-	if err := protocol.VerifyResponse(resp, sh.Identity, auth.Root.ContentHash, c.requireSignedResponses()); err != nil {
+	if err := protocol.VerifyResponse(resp, sh.Identity, protocol.RequestName(auth)); err != nil {
 		return "", entity.Envelope{}, fmt.Errorf("authenticate response: %w", err)
 	}
 	rd, err := types.ExecuteResponseDataFromEntity(resp.Root)

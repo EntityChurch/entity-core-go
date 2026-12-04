@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"testing"
 
@@ -316,5 +317,35 @@ func TestEmptyMapHash(t *testing.T) {
 
 	if !bytes.Equal(h.EffectiveDigest(), expected[:]) {
 		t.Fatalf("empty map hash mismatch")
+	}
+}
+
+// TestFromBytesMultiByteFormatCode pins core §7.3's one encoding at a
+// content_hash (0.8.3.26; keystone K-29 §6): a format-code varint that does
+// not decode is malformed (ErrInvalidHash → 400 invalid_request), and one that
+// decodes to a code this peer does not run is ErrUnknownAlgorithm (400
+// unsupported_content_hash_format).
+func TestFromBytesMultiByteFormatCode(t *testing.T) {
+	digest := make([]byte, 32)
+	for _, c := range []struct {
+		name string
+		lead []byte
+		want error
+	}{
+		{"0x80 0x00, a two-byte zero (not minimal)", []byte{0x80, 0x00}, ErrInvalidHash},
+		{"0x81 0x80 0x00 (not minimal)", []byte{0x81, 0x80, 0x00}, ErrInvalidHash},
+		{"ten continuation bytes", []byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01}, ErrInvalidHash},
+		{"0x80 0x01, code 128, minimal and unallocated", []byte{0x80, 0x01}, ErrUnknownAlgorithm},
+	} {
+		_, err := FromBytes(append(append([]byte{}, c.lead...), digest...))
+		if !errors.Is(err, c.want) {
+			t.Errorf("%s: want %v, got %v", c.name, c.want, err)
+		}
+		if c.want == ErrInvalidHash && errors.Is(err, ErrUnknownAlgorithm) {
+			t.Errorf("%s: a varint that does not decode is not an unsupported code", c.name)
+		}
+	}
+	if _, err := FromBytes([]byte{0x80}); !errors.Is(err, ErrInvalidHash) {
+		t.Errorf("a truncated varint: want ErrInvalidHash, got %v", err)
 	}
 }

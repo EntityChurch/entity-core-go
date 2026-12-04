@@ -270,3 +270,50 @@ the next start, in any other tree or session, would exec. It is per-tree now.
   like a peer that stopped answering.
 - **Bound a wait by what the peer declared, never by a guess.** The row reads both numbers from the target's hello,
   so a peer that refuses forever fails at the declared bound, not at an arbitrary timeout.
+
+## A surprising answer is the fixture's until the fixture is shown to build what its name says (2026-10-16, candidate)
+
+Three times in one session a row's fixture built something other than its name, and each answer read as a finding:
+
+- `{0xa1}` as "a valid entity body" is a truncated map, so the frame was refused as undecodable, not mis-keyed;
+- "remove a chain signature" removed the first non-root signature, the renew response's own, and the copy got
+  `200`. With the signature over the capability removed, it was `403`;
+- "a reserved format" sent `0x02` at 33 bytes, but `0x02` is Reserved with a 64-byte digest. That is a mis-sized hash,
+  which §6.3 step 1 calls `invalid_request`.
+
+The second would have been routed as *"stripping a chain signature does not refuse"*. **Before reading a row's answer
+as the peer's, print what the fixture built and check it against the row's name** (Audit A1: trace the value). A
+candidate, not a discipline: three instances in one session, all of one shape (fixture prose ahead of fixture bytes).
+
+**A fourth, in a different shape (2026-10-16, DRAFT 7):** a fixture that was right when written became wrong when
+the spec moved. The non-canonical-order probe hand-wrote `included: {}` as filler. DRAFT 7 made an empty `included` a
+fault of its own, so the probe now carried two faults, and keystone's relay saw the frame and asked about it. The
+answer was unchanged only because canonicity is checked first. **When a ruling adds a refusal, grep the hand-built
+fixtures for the newly refused shape** (`0xa0` after `"included"`, here). Still a candidate: the gate is the grep, and
+no test runs it yet.
+
+
+## Peers leak when nothing can claim them — the registry is shared, so every write is locked (2026-10-16)
+
+The operator found ~40 peers on the host, some two months old, holding the gate's fixed ports. Four causes, all in our tooling, and each one hid the others:
+
+1. **`stop --all` stopped nothing.** It stops only peers whose owner matches `ENTITY_PEER_OWNER`, nobody set it, so every entry was unattributed and the teardown this repo tells every session to run refused. The owner now falls back to `CLAUDE_CODE_SESSION_ID`. Container peers (rust/py) never recorded an owner even when one was set; `start` now records it for every type.
+2. **The shared state file lost entries.** go, rust and py sessions all write `~/.entity/peer-manager.json`. `start` loaded it, spent seconds launching, then wrote back the copy it loaded, so two overlapping runs erased each other's entries — half of one gate run's peers were registered and half were not, and no `stop` could find the rest. Every write is now `updateState`: flock, re-read, apply the change, atomic rename. Gate: `TestUpdateStateLosesNoEntryUnderConcurrentWriters` (red with the flock removed).
+3. **The gate's EXIT trap listed names by hand** and missed six of twelve (`vcns`, `vcreg`, `vcrsb`, `vccs`, `vctl`, `vctlref`). Teardown is now `stop --suffix -${STAMP}`, which a new pass cannot be left out of. INT/TERM/HUP exit through the trap; SIGKILL (an agent tool timeout) cannot.
+4. **Nothing reported the residue.** `peer-manager prune` drops dead entries and lists unregistered peers with the command that ends them — and ends none, because ending a process nothing has a record of is the operator's call, not a seat's.
+
+Verified end to end: a full `validate-complete.sh go` run left zero entries, zero `entity-pm-` containers, zero peer processes.
+
+## While a gate is live, the tree is frozen (ratified 2026-10-17, second bite)
+
+`validate-complete.sh` starts peers through `peer-manager`, which builds `entity-peer` from the working tree at each
+start. **Anything that changes the tree while a gate runs can put a different binary under a later pass:** an edit to
+Go source, a `git stash`, a `git checkout`, a branch switch. The first bite was 2026-10-16, a deliberate one-file break
+to prove a test had teeth. That run was demoted to a cleanup check. The second was 2026-10-17, a `git stash` to test
+whether a hygiene failure predated the session, for about half a second. That run was discarded and re-run.
+
+**The rule:** while a gate is running, edit docs only. To ask *"did this fail before my change?"*, wait for the gate,
+or use a worktree (`git worktree add`), which leaves this tree alone. **Enforcement point:** `validate-complete.sh`
+fingerprints `HEAD`, the diff of `*.go`/`*.mod`/`*.sum`/`go.work`, and untracked `.go` files at the start and at the
+end (`tree_sig`). If they differ, it prints ⛔ and exits 1, whatever the passes said. It exits 2 if it cannot read git,
+so a missing input never reads as a match.

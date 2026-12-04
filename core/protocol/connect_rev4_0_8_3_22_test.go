@@ -135,7 +135,7 @@ func TestHalfOpenPingIsSequenceError(t *testing.T) {
 		RequestID: "connect-ping-halfopen",
 		URI:       connectPath,
 		Operation: "ping",
-		Params:    cbor.RawMessage(nil),
+		Params:    emptyParamsRaw(t),
 	}.ToEntity()
 	if err != nil {
 		t.Fatal(err)

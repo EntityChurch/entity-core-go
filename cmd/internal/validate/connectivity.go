@@ -15,7 +15,7 @@ func RunConnectivity(ctx context.Context, client *PeerClient) ([]CheckResult, bo
 // runConnectivity performs connection and handshake checks.
 // Returns the check results and whether the client is ready for further checks.
 func runConnectivity(ctx context.Context, client *PeerClient) ([]CheckResult, bool) {
-	r := NewCheckRunner(catConnectivity)
+	r := newCheckRunnerCtx(ctx, catConnectivity)
 
 	// --- Declare all checks ---
 

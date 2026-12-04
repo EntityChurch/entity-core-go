@@ -60,7 +60,7 @@ const totalHandlerSkipMarker = "§3.3 total-handler declared SKIP (0.8.2.8)"
 // 404 for both would otherwise false-pass. Either control failing degrades the
 // check to SKIP (unattributable), never a silent PASS.
 func runSection33CodeProbe(ctx context.Context, client *PeerClient) []CheckResult {
-	r := NewCheckRunner(catConnectivity)
+	r := newCheckRunnerCtx(ctx, catConnectivity)
 	r.Declare("unsupported_operation_on_registered_handler", catSection33Ref)
 	r.Declare("handler_not_found_on_unregistered_path", catSection33Ref)
 	r.Declare("undefined_op_unauthorized_is_403_not_501", catCQ30Ref)
@@ -120,7 +120,13 @@ func runSection33CodeProbe(ctx context.Context, client *PeerClient) []CheckResul
 	r.Run("handler_not_found_on_unregistered_path", func() CheckOutcome {
 		const noHandlerPath = "system/no-such-handler-conformance-3f9a"
 		noHandlerURI := fmt.Sprintf("entity://%s/%s", client.remotePeerID, noHandlerPath)
-		status, code, err := dispatch(noHandlerURI, bogusOp, entity.Entity{}, &types.ResourceTarget{Targets: []string{noHandlerPath}})
+		// The empty-params entity (§3.2): params is required and is an
+		// entity, and this row is about the path, not the params.
+		emptyParams, perr := buildAnyParams(map[string]interface{}{})
+		if perr != nil {
+			return FailCheck("build empty params: " + perr.Error())
+		}
+		status, code, err := dispatch(noHandlerURI, bogusOp, emptyParams, &types.ResourceTarget{Targets: []string{noHandlerPath}})
 		if err != nil {
 			return FailCheck("probe send/recv: " + err.Error())
 		}

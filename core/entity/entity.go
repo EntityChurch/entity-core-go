@@ -126,6 +126,13 @@ func (e Entity) Validate() error {
 	if len(e.Data) == 0 {
 		return fmt.Errorf("%w: data is empty", ecerrors.ErrInvalidEntity)
 	}
+	// §6.3 put step 1: an entity carries a content_hash. One that does not is
+	// not an entity (400 invalid_request), not a hash that fails to bind — a
+	// peer never computes a missing content_hash for its sender (carried-
+	// request DRAFT 5 §12b, F119).
+	if e.ContentHash.IsZero() {
+		return fmt.Errorf("%w: content_hash is absent", ecerrors.ErrInvalidEntity)
+	}
 	if err := hash.Validate(e.Type, e.Data, e.ContentHash); err != nil {
 		return fmt.Errorf("entity %q (hash %s): %w", e.Type, e.ContentHash, err)
 	}

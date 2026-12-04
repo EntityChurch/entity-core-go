@@ -223,7 +223,7 @@ func sessionAuthEnvelope(remote crypto.PeerID, ad types.SessionAuthenticateData,
 // sessionAuthEnvelopeDeclaring is sessionAuthEnvelope with the proof's
 // declarations chosen by the caller (K-2's mismatch row).
 func sessionAuthEnvelopeDeclaring(remote crypto.PeerID, params entity.Entity, declarations hash.Hash, role, proofPeer, channel string, binding []byte, signer crypto.Keypair) (entity.Envelope, error) {
-	proof, err := types.SessionProofData{Role: role, PeerID: proofPeer, Channel: channel, Declarations: &declarations, Binding: binding}.ToEntity()
+	proof, err := types.SessionProofData{Role: role, PeerID: proofPeer, Channel: channel, Declarations: declarations, Binding: binding}.ToEntity()
 	if err != nil {
 		return entity.Envelope{}, err
 	}
@@ -337,6 +337,7 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("session_refused_authenticate_ends_session", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2 (rev 4): a refused authenticate is answered, then the session closes; an EXECUTE pipelined behind it is never answered")
 	r.Declare("session_second_authenticate_409", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-2: a second authenticate on an established session → 409 connection_already_established")
 	declareSessionCarried(r)
+	declareSessionFold27(r)
 	r.Declare("session_unauthored_non_connect_401", "V7 §4.6/§4.7/§6.5 as amended by core post-0.8.3.25 B C-14 (ruled 2026-10-13): an EXECUTE with no author whose target is not system/protocol/connect → 401 authentication_failed — §5.2's signature step is what an absent author fails (was not_session_author under S-12 rev 4)")
 	r.Declare("session_renew_returns_current_grant", "V7 §4.6/§4.7 as amended by core post-0.8.3.25 — S-6 (K-8): connect:renew on an established session returns the current grant, needing neither author nor capability, and carries its token")
 	if Channel == session.ChannelPlain {
@@ -681,7 +682,7 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 			if err != nil {
 				return FailCheck("hash the hello: " + err.Error())
 			}
-			if pd.Declarations == nil || *pd.Declarations != want.ContentHash {
+			if pd.Declarations != want.ContentHash {
 				return FailCheck(fmt.Sprintf("the responder's proof covers declarations %v, want the hello's hash %s (K-2: no binding may alter the declarations)", pd.Declarations, want.ContentHash))
 			}
 			return PassCheck("the responder's proof covers the hello it is sent with")
@@ -819,6 +820,7 @@ func runSessionLayer(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck("409 connection_already_established")
 	})
 	runSessionCarried(r, addr)
+	runSessionFold27(r, addr)
 	r.Run("session_unauthored_non_connect_401", func() CheckOutcome {
 		rs, _, sh, err := establishedRaw(addr)
 		if err != nil {

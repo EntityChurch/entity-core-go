@@ -165,7 +165,7 @@ func TestRow10_UnknownConnectOperation_IsUnsupportedOperation(t *testing.T) {
 		RequestID: "connect-frobnicate",
 		URI:       connectPath,
 		Operation: "frobnicate", // not hello / authenticate / ping
-		Params:    cbor.RawMessage(nil),
+		Params:    emptyParamsRaw(t),
 	}.ToEntity()
 	if err != nil {
 		t.Fatal(err)

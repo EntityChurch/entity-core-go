@@ -25,7 +25,15 @@ func runTLS13Rows(r *CheckRunner, addr string) {
 		if _, err := rs.helloAndProof(); err != nil {
 			return FailCheck(err.Error())
 		}
-		if bytes.Contains(rs.tap.wire(), []byte(types.TypeHello)) || bytes.Contains(rs.tap.wire(), []byte(types.TypeSessionProof)) {
+		// The control (keystone G-K30-3): a tap that records nothing passes
+		// "nothing in the clear". The responder's ServerHello alone carries
+		// X25519MLKEM768's 1088-byte ML-KEM ciphertext, so a tap holding less
+		// did not see the handshake the hello rode on.
+		seen := rs.tap.wire()
+		if len(seen) < 1088 {
+			return FailCheck(fmt.Sprintf("the tap recorded %d bytes, fewer than the handshake's ML-KEM ciphertext alone: it cannot show what crossed in the clear", len(seen)))
+		}
+		if bytes.Contains(seen, []byte(types.TypeHello)) || bytes.Contains(seen, []byte(types.TypeSessionProof)) {
 			return FailCheck("the hello crossed the wire in the clear under tls13")
 		}
 		return PassCheck("the hello arrived first, nothing of it on the wire in the clear, and its proof verified over the exporter")
