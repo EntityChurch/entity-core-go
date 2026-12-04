@@ -347,7 +347,9 @@ func (e *Engine) HandleUnsubscribe(ctx context.Context, req *handler.Request) (*
 	}
 
 	// Remove from tree.
-	hctx.TreeRemove(subPath, "unsubscribe")
+	if _, _, _, err := hctx.TreeRemove(subPath, "unsubscribe"); err != nil {
+		return nil, err
+	}
 	// The subscription's authority ends, and its retention of the delivery
 	// token's chain with it (companion DRAFT 8 item 20): every generation,
 	// and the pre-generation effect a store written before DRAFT 9 holds.

@@ -201,6 +201,6 @@ func (h *Handler) pruneAdmitted(hctx *handler.HandlerContext, now, skew uint64) 
 		if err != nil || now < d.ExpiresAt+skew {
 			continue
 		}
-		_, _, _ = hctx.TreeRemove(le.Path, "receive")
+		_, _, _, _ = hctx.TreeRemove(le.Path, "receive") // best effort: the next prune retries a failed one
 	}
 }

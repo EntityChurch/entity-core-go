@@ -135,6 +135,15 @@ func TestCarriedRequestCrossesARelayOverSessions(t *testing.T) {
 		Operations: types.CapabilityScope{Include: []string{"receive"}},
 		Resources:  types.CapabilityScope{Include: []string{"system/inbox/result", "system/inbox/result/*"}},
 	})
+	// Each token is presented to the peer that signed it, so each holds its
+	// issuance record (core -K, §5.1) — signed here off-protocol, recorded
+	// as the minting peer would.
+	if err := capability.RecordIssuance(dp.Store(), dp.LocationIndex().Set, readCap); err != nil {
+		t.Fatal(err)
+	}
+	if err := capability.RecordIssuance(sp.Store(), sp.LocationIndex().Set, deliverTok); err != nil {
+		t.Fatal(err)
+	}
 	extras := map[hash.Hash]entity.Entity{}
 	for _, e := range append(readExtras, deliverExtras...) {
 		extras[e.ContentHash] = e

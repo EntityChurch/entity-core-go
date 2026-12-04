@@ -12,9 +12,9 @@ import (
 // unconditionally and hard-FAILed when the handler was absent — encoding "the
 // Go reference peer ships this handler" as the conformance contract. A
 // conformant peer with a different extension subset got spurious FAILs. The
-// durability category is the model: absence of an optional extension is
-// conformant, so it SKIPs (which the suite counts distinctly), and dependent
-// checks skip via CheckRunner.Require.
+// model: absence of an optional extension is conformant, so it SKIPs (which
+// the suite counts distinctly), and dependent checks skip via
+// CheckRunner.Require.
 
 // isHandlerAbsent reports whether a TreeGet error means the handler manifest is
 // simply not bound (the peer does not implement this optional extension) rather

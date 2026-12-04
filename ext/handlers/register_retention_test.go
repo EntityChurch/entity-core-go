@@ -54,7 +54,7 @@ func TestRegisterRetentionEndsAtItsEvent(t *testing.T) {
 	cs.Put(identity)
 	cs.Put(midID)
 	li := store.NewNamespacedIndex(store.NewMemoryLocationIndex(), string(kp.PeerID()))
-	held := func() bool { return store.Held(cs, li, l.ContentHash) }
+	held := func() bool { return noStoreErr(store.Held(cs, li, l.ContentHash)) }
 
 	call := func(op string, presented entity.Entity) {
 		t.Helper()
@@ -100,4 +100,13 @@ func TestRegisterRetentionEndsAtItsEvent(t *testing.T) {
 	if !held() {
 		t.Fatal("after a register whose chain contains L, L is not held")
 	}
+}
+
+// noStoreErr unwraps a (bool, error) store answer in a test; a store error
+// fails loudly (these tests run on stores that do not fail).
+func noStoreErr(b bool, err error) bool {
+	if err != nil {
+		panic(err)
+	}
+	return b
 }

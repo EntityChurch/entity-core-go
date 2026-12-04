@@ -163,7 +163,16 @@ func TestCompanionD9_SyncedCertIsNotReachableBeforeItVerifies(t *testing.T) {
 	if _, ok := li.Get(path); !ok {
 		t.Fatal("the cert verifies and must stay bound")
 	}
-	if store.Retained(cs, certEnt.ContentHash) {
+	if noStoreErr(store.Retained(cs, certEnt.ContentHash)) {
 		t.Fatal("the retention that held the cert until its binding did not end")
 	}
+}
+
+// noStoreErr unwraps a (bool, error) store answer in a test; a store error
+// fails loudly (these tests run on stores that do not fail).
+func noStoreErr(b bool, err error) bool {
+	if err != nil {
+		panic(err)
+	}
+	return b
 }

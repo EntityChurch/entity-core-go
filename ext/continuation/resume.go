@@ -77,7 +77,11 @@ func (h *Handler) handleResume(ctx context.Context, req *handler.Request) (*hand
 	}
 
 	// Delete suspended entity.
-	hctx.TreeRemove(path, "resume")
+	// A failed unbind refuses the resume before it dispatches: the suspended
+	// entity is still bound, and a second resume must not run it twice.
+	if _, _, _, err := hctx.TreeRemove(path, "resume"); err != nil {
+		return nil, err
+	}
 	hctx.Store.Remove(contentHash)
 
 	// Dispatch.
@@ -151,7 +155,9 @@ func (h *Handler) handleAbandon(ctx context.Context, req *handler.Request) (*han
 			fmt.Sprintf("entity at path is %s, not %s", ent.Type, types.TypeContinuationSuspended))
 	}
 
-	hctx.TreeRemove(path, "abandon")
+	if _, _, _, err := hctx.TreeRemove(path, "abandon"); err != nil {
+		return nil, err
+	}
 	hctx.Store.Remove(contentHash)
 
 	resultRaw, _ := ecf.Encode(map[string]interface{}{"abandoned": true, "path": path})

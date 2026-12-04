@@ -9,6 +9,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -78,7 +79,9 @@ func checkPathPerm(hctx *handler.HandlerContext, basePermission, path string) bo
 	}
 	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
 	if err != nil {
-		return true
+		// A capability is present and does not decode: refuse. This read
+		// `return true` until 2026-11-19, failing open.
+		return false
 	}
 	granterPeerID, gerr := capability.ResolveGranterPeerID(capData.Granter, hctx.Store, hctx.LocalPeerID)
 	if gerr != nil {
@@ -160,7 +163,11 @@ func (h *Handler) handleSnapshot(_ context.Context, req *handler.Request) (*hand
 		// Build trie from location index bindings per EXTENSION-TREE v3.3 §3.
 		// List returns qualified paths; trim the full qualified prefix to get relative keys.
 		qualifiedPrefix := store.QualifyPath(string(hctx.LocalPeerID), prefix)
-		entries := hctx.LocationIndex.List(prefix)
+		entries, err := store.ListChecked(hctx.LocationIndex, prefix)
+		if err != nil {
+			// A listing cut short by the store is 500 storage_error, never a shorter 200 (core -K DRAFT 2 §11.1).
+			return nil, ecerrors.Storage("tree snapshot: list "+prefix, err)
+		}
 		var bindings []Binding
 		for _, e := range entries {
 			rel := strings.TrimPrefix(e.Path, qualifiedPrefix)
@@ -176,7 +183,6 @@ func (h *Handler) handleSnapshot(_ context.Context, req *handler.Request) (*hand
 			bindings = append(bindings, Binding{Path: rel, Hash: e.Hash})
 		}
 
-		var err error
 		root, err = BuildTrie(hctx.Store, bindings)
 		if err != nil {
 			return handler.NewErrorResponse(500, "internal_error", "failed to build trie: "+err.Error())
@@ -557,7 +563,11 @@ func (h *Handler) handleExtract(_ context.Context, req *handler.Request) (*handl
 		// envelope is complete against the filtered root — so it never ships an
 		// entity the cap forbids.
 		qp := store.QualifyPath(string(hctx.LocalPeerID), prefix)
-		entries := hctx.LocationIndex.List(prefix)
+		entries, err := store.ListChecked(hctx.LocationIndex, prefix)
+		if err != nil {
+			// A listing cut short by the store is 500 storage_error, never a shorter 200 (core -K DRAFT 2 §11.1).
+			return nil, ecerrors.Storage("tree extract: list "+prefix, err)
+		}
 		for _, e := range entries {
 			rel := strings.TrimPrefix(e.Path, qp)
 			if rel == "" {
@@ -631,6 +641,42 @@ func (h *Handler) handleExtractSince(hctx *handler.HandlerContext, prefix string
 	if err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
 			"failed to resolve current trie root: "+err.Error())
+	}
+	// ENTITY-CORE-PROTOCOL §6.3, as in full and paths mode: a binding the
+	// caller capability does not grant `get` is omitted. The prefix check
+	// above passes a grant that excludes a sub-path inside the prefix, and the
+	// canonical root commits to every binding, so a caller whose grant does
+	// not reach all of them is served the closure of its filtered trie
+	// instead (re-rooting, EXTENSION-TREE §6.2). Before 2026-11-19 since-mode
+	// shipped the unfiltered closure: every excluded entity under the prefix.
+	if !hctx.CallerCapability.ContentHash.IsZero() {
+		qp := store.QualifyPath(string(hctx.LocalPeerID), prefix)
+		entries, lerr := store.ListChecked(hctx.LocationIndex, prefix)
+		if lerr != nil {
+			return nil, ecerrors.Storage("tree extract since: list "+prefix, lerr)
+		}
+		var kept []Binding
+		filtered := false
+		for _, e := range entries {
+			rel := strings.TrimPrefix(e.Path, qp)
+			if rel == "" {
+				continue
+			}
+			if !checkPathPerm(hctx, "get", e.Path) {
+				filtered = true
+				continue
+			}
+			kept = append(kept, Binding{Path: rel, Hash: e.Hash})
+		}
+		if filtered {
+			root, berr := BuildTrie(hctx.Store, kept)
+			if berr != nil {
+				return handler.NewErrorResponse(500, "internal_error", "failed to build trie: "+berr.Error())
+			}
+			// The filtered root is no version's Root, so the DAG scope check
+			// does not apply; `since` only narrows what is shipped.
+			currentRoot, hasCanonicalRoot = root, false
+		}
 	}
 	if currentRoot.IsZero() {
 		return handler.NewErrorResponse(404, "no_local_state",
@@ -717,7 +763,10 @@ func resolveCurrentTrieRoot(hctx *handler.HandlerContext, prefix string) (hash.H
 	// impls MAY do this OR reject with 400 not_supported; workbench
 	// chose materialize to keep the no-config use case working.
 	qp := store.QualifyPath(string(hctx.LocalPeerID), prefix)
-	entries := hctx.LocationIndex.List(prefix)
+	entries, err := store.ListChecked(hctx.LocationIndex, prefix)
+	if err != nil {
+		return hash.Hash{}, false, ecerrors.Storage("tree: list "+prefix, err)
+	}
 	var trieBindings []Binding
 	for _, e := range entries {
 		rel := strings.TrimPrefix(e.Path, qp)

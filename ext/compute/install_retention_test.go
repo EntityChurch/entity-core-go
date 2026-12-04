@@ -93,7 +93,7 @@ func TestInstallRetentionEndsAtItsEvent(t *testing.T) {
 				AuthorHash:     callerID.ContentHash, CallerCapability: presented,
 				Included: map[hash.Hash]entity.Entity{root.ContentHash: root}}
 		}
-		held = func() bool { return store.Held(cs, store.DurableIndex(li), l.ContentHash) }
+		held = func() bool { return noStoreErr(store.Held(cs, store.DurableIndex(li), l.ContentHash)) }
 		call = func(op string, presented entity.Entity) {
 			t.Helper()
 			target, params := exprPath, entity.Entity{}
@@ -113,7 +113,7 @@ func TestInstallRetentionEndsAtItsEvent(t *testing.T) {
 		}
 		remove = func() {
 			t.Helper()
-			if _, ok, _ := hctxFor(entity.Entity{}, subgraph).TreeRemove(subgraph, "tree-put"); !ok {
+			if _, ok, _, _ := hctxFor(entity.Entity{}, subgraph).TreeRemove(subgraph, "tree-put"); !ok {
 				t.Fatalf("no subgraph bound at %s to remove", subgraph)
 			}
 		}
@@ -167,4 +167,13 @@ func TestInstallRetentionEndsAtItsEvent(t *testing.T) {
 			t.Fatal("after the subgraph's binding was removed by a plain tree write, L is still held")
 		}
 	})
+}
+
+// noStoreErr unwraps a (bool, error) store answer in a test; a store error
+// fails loudly (these tests run on stores that do not fail).
+func noStoreErr(b bool, err error) bool {
+	if err != nil {
+		panic(err)
+	}
+	return b
 }

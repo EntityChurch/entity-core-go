@@ -88,7 +88,7 @@ func TestNamespacedIndex_TotalOverMalformedPaths(t *testing.T) {
 		if ns.Has(bad) {
 			t.Fatalf("Has(%q): a malformed path must be absent", bad)
 		}
-		if _, ok := ns.Remove(bad); ok {
+		if _, ok, _ := ns.Remove(bad); ok {
 			t.Fatalf("Remove(%q): a malformed path must be absent", bad)
 		}
 		if got := ns.List(bad); got != nil {
@@ -135,7 +135,7 @@ func TestNamespacedIndex_Remove(t *testing.T) {
 	h := makeHash(0x01)
 	ns.Set("data/file1", h)
 
-	removed, ok := ns.Remove("data/file1")
+	removed, ok, _ := ns.Remove("data/file1")
 	if !ok {
 		t.Fatal("expected remove to succeed")
 	}
@@ -346,7 +346,7 @@ func TestNamespacedIndex_RemoveNS(t *testing.T) {
 	h := makeHash(0x01)
 	ns.SetNS(testRemoteNS, "data/file1", h)
 
-	removed, ok := ns.RemoveNS(testRemoteNS, "data/file1")
+	removed, ok, _ := ns.RemoveNS(testRemoteNS, "data/file1")
 	if !ok {
 		t.Fatal("expected remove to succeed")
 	}
@@ -464,7 +464,7 @@ func TestNamespacedIndex_Canonicalize(t *testing.T) {
 	}
 
 	// Remove via qualified path.
-	removed, ok := ns.Remove(qualifiedPath)
+	removed, ok, _ := ns.Remove(qualifiedPath)
 	if !ok {
 		t.Fatal("Remove with qualified path should succeed")
 	}

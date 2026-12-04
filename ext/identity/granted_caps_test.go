@@ -142,7 +142,7 @@ func TestGrantedCaps_NoLockout(t *testing.T) {
 // reads it as live rather than as unresolvable.
 func TestGrantedCaps_NoOverRevocation(t *testing.T) {
 	f, cc1, cc2, _, k1, k1p := twoRecords(t)
-	if !store.Retained(f.cs, cc1.ContentHash) {
+	if !noStoreErr(store.Retained(f.cs, cc1.ContentHash)) {
 		t.Fatal("caller 1's record was replaced and its link is no longer retained: a collected link reads as revoked, and K1 would be marked for a revocation that never happened")
 	}
 	f.revokeToken(cc2.ContentHash)

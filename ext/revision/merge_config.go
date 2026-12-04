@@ -66,7 +66,9 @@ func (h *Handler) handleMergeConfig(_ context.Context, req *handler.Request) (*h
 
 	switch params.Action {
 	case "delete":
-		_, _, _ = hctx.TreeRemove(writePath, "merge-config")
+		if _, _, _, err := hctx.TreeRemove(writePath, "merge-config"); err != nil {
+			return nil, err
+		}
 		result := types.RevisionMergeConfigResultData{Path: writePath, Status: "deleted"}
 		return makeMergeConfigResponse(result)
 

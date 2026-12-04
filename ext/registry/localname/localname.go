@@ -303,8 +303,8 @@ func (h *Handler) Unbind(hctx *handler.HandlerContext, name string) error {
 	if err != nil {
 		return err
 	}
-	hctx.TreeRemove(types.LocalNamePointerPath(normalized), "local-name-unbind")
-	return nil
+	_, _, _, err = hctx.TreeRemove(types.LocalNamePointerPath(normalized), "local-name-unbind")
+	return err
 }
 
 // List returns one entry per live tree pointer under

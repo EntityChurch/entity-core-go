@@ -357,6 +357,7 @@ func TestHandlerToHandlerExecute(t *testing.T) {
 		execSigEntity.ContentHash:  execSigEntity,
 	})
 
+	recordLocalRoots(t, d, env)
 	respEnv, err := d.DispatchEnvelope(context.Background(), env, nil)
 	if err != nil {
 		t.Fatalf("dispatch failed: %v", err)

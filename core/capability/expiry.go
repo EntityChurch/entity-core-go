@@ -2,6 +2,7 @@ package capability
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"time"
 
@@ -134,4 +135,19 @@ func CapabilityValidity(c types.CapabilityTokenData, f, s uint64) Validity {
 // CapabilityValidNow is CapabilityValidity on this peer's clock and skew.
 func CapabilityValidNow(c types.CapabilityTokenData) Validity {
 	return CapabilityValidity(c, FreshnessNow(), Skew())
+}
+
+// AwaitClockPast blocks until F reads later than at, and fails when it has not
+// within maxWait of real time: a clock that does not advance cannot give a mint
+// a created_at later than a start instant (core -K DRAFT 3 §3.4), and a start
+// that proceeded anyway would be the K5 widening with nothing to show for it.
+func AwaitClockPast(at uint64, maxWait time.Duration) error {
+	deadline := time.Now().Add(maxWait)
+	for FreshnessNow() <= at {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the clock did not pass the start instant %d within %s: no root minted now would differ from one minted before the start (core -K §3.4)", at, maxWait)
+		}
+		runtime.Gosched()
+	}
+	return nil
 }

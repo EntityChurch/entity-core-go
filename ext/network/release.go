@@ -52,7 +52,8 @@ func (h *Handler) handleReleasePeer(ctx context.Context, req *handler.Request) (
 	var cleanedUp []string
 	for _, prefix := range []string{inboxPrefix(peerID), managedPrefix(peerID)} {
 		for _, entry := range hctx.LocationIndex.List(prefix) {
-			if _, ok, _ := hctx.TreeRemove(entry.Path, "release-peer"); ok {
+			// A failed unbind is not reported as cleaned up.
+			if _, ok, _, err := hctx.TreeRemove(entry.Path, "release-peer"); err == nil && ok {
 				cleanedUp = append(cleanedUp, entry.Path)
 			}
 		}

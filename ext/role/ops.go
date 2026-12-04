@@ -324,13 +324,17 @@ func (h *Handler) handleUnassign(ctx context.Context, req *handler.Request) (*ha
 	var revoked []hash.Hash
 	if info.Role != "" {
 		// Specific role: precise sweep via linkage entity.
-		hctx.TreeRemove(path, "unassign")
+		if _, _, _, err := hctx.TreeRemove(path, "unassign"); err != nil {
+			return nil, err
+		}
 		revoked = sweepRoleDerivedTokensForRole(hctx, info.Context, info.PeerHash, info.Role)
 	} else {
 		// All roles for peer in context.
 		prefix := roleRoot + "/" + info.Context + "/" + assignmentSeg + "/" + HashHex(info.PeerHash) + "/"
 		for _, e := range hctx.LocationIndex.List(prefix) {
-			hctx.TreeRemove(e.Path, "unassign")
+			if _, _, _, err := hctx.TreeRemove(e.Path, "unassign"); err != nil {
+				return nil, err
+			}
 		}
 		revoked = sweepRoleDerivedTokens(hctx, info.Context, info.PeerHash)
 	}
@@ -408,7 +412,9 @@ func (h *Handler) handleUnexclude(ctx context.Context, req *handler.Request) (*h
 		return handler.NewErrorResponse(400, "malformed_resource",
 			"expected system/role/{context}/excluded/{peer_id_hex}")
 	}
-	hctx.TreeRemove(path, "unexclude")
+	if _, _, _, err := hctx.TreeRemove(path, "unexclude"); err != nil {
+		return nil, err
+	}
 	return handler.NewResponse(200, types.TypeRoleUnexcludeResult,
 		types.RoleUnexcludeResultData{ExclusionPath: path})
 }

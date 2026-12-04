@@ -165,7 +165,11 @@ func (h *Handler) handleCherryPick(ctx context.Context, req *handler.Request) (*
 		collectCascadeWarning(cr, params.Prefix+relPath, &cascadeWarnings)
 	}
 	for _, relPath := range deletions {
-		_, _, cr = hctx.TreeRemove(params.Prefix+relPath, "cherry-pick")
+		var err error
+		_, _, cr, err = hctx.TreeRemove(params.Prefix+relPath, "cherry-pick")
+		if err != nil {
+			return nil, err
+		}
 		collectCascadeWarning(cr, params.Prefix+relPath, &cascadeWarnings)
 	}
 

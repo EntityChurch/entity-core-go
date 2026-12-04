@@ -34,7 +34,6 @@ func AllCategories() []string {
 		catCrossPeerTCPSub,
 		catCryptoAgility,
 		catDiscovery,
-		catDurability,
 		catEncoding,
 		catEncryption,
 		catEntityNative,

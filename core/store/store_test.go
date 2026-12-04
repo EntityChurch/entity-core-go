@@ -110,7 +110,7 @@ func TestLocationIndexCRUD(t *testing.T) {
 	}
 
 	// Remove.
-	removed, ok := idx.Remove("system/tree/foo")
+	removed, ok, _ := idx.Remove("system/tree/foo")
 	if !ok {
 		t.Fatal("should remove path")
 	}

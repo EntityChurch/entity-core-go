@@ -64,23 +64,21 @@ func TestExecuteResponseFieldsAreTheSpecs(t *testing.T) {
 		t.Skipf("core spec not found at %s (set ENTITY_CORE_V7_SPEC): %v", abs, err)
 	}
 	spec := specTypeFields(t, string(body), "system/protocol/execute/response")
-	// durability is EXTENSION-DURABILITY §5's additive field, not core's.
 	// request is carried-request DRAFT 2 §3a's: the field S-5 had and the
 	// 0.8.3.26 fold dropped, back under the same name and type, on every
 	// response. Named here until it folds; a peer built to the landed text
 	// ignores it (ADR-0002), and go's caller still hears a response without
 	// it over a secure binding (protocol.VerifyResponse).
-	allowed := map[string]bool{"durability": true, "request": true}
+	allowed := map[string]bool{"request": true}
 	for f := range spec {
 		allowed[f] = true
 	}
 
 	raw, err := ecf.Encode(ExecuteResponseData{
-		RequestID:  "r",
-		Status:     200,
-		Result:     cbor.RawMessage{0xf6},
-		Durability: &DurabilityResultData{},
-		Request:    hash.Hash{Digest: [64]byte{1}},
+		RequestID: "r",
+		Status:    200,
+		Result:    cbor.RawMessage{0xf6},
+		Request:   hash.Hash{Digest: [64]byte{1}},
 	})
 	if err != nil {
 		t.Fatal(err)

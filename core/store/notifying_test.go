@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
 )
 
@@ -131,7 +132,7 @@ func TestNotifyingDeletedEvent(t *testing.T) {
 	n.Set("system/tree/foo", h)
 	<-events // drain create
 
-	removed, ok := n.Remove("system/tree/foo")
+	removed, ok, _ := n.Remove("system/tree/foo")
 	if !ok {
 		t.Fatal("expected remove to succeed")
 	}
@@ -161,7 +162,7 @@ func TestNotifyingRemoveNonExistent(t *testing.T) {
 	done := make(chan struct{})
 	n := NewNotifyingLocationIndex(inner, events, done)
 
-	_, ok := n.Remove("nonexistent")
+	_, ok, _ := n.Remove("nonexistent")
 	if ok {
 		t.Fatal("expected remove to return false")
 	}
@@ -260,17 +261,14 @@ func TestNotifyingConcurrentAccess(t *testing.T) {
 	wg.Wait()
 }
 
-// TestNotifyingEmitErrorOnSaturation verifies the design after
-// the event-delivery-backpressure review: emit returns
-// ErrEventBufferFull when the channel is saturated, the binding still
-// commits (per V7 §2870), and the error propagates to the caller of Set.
-//
-// This replaces the older TestNotifyingEmitBackpressure that asserted
-// blocking semantics. Blocking-on-saturation was found to convert silent
-// data loss into deadlock — the same defect manifesting differently. The
-// correct shape per §2688 is errors-at-saturation-boundaries, propagated
-// to the caller.
-func TestNotifyingEmitErrorOnSaturation(t *testing.T) {
+// TestASaturatedEmitIsNotSetsErrorTheBindingLanded pins core -K K7/K8 at the
+// store: Set's error channel is the commit side only. When the async event
+// channel is saturated the binding HAS committed (V7 §2870), so Set returns
+// nil and the loss is reported out of band — on CascadeResult.EventDeliveryErr,
+// the DroppedEvents counter and the debug log. It used to return
+// ErrEventBufferFull through Set, and tree:put answered a write that landed
+// and stayed as a 500 refusal.
+func TestASaturatedEmitIsNotSetsErrorTheBindingLanded(t *testing.T) {
 	const bufferSize = 4 // intentionally tiny — easy to saturate
 
 	inner := NewMemoryLocationIndex()
@@ -282,7 +280,7 @@ func TestNotifyingEmitErrorOnSaturation(t *testing.T) {
 
 	h := hash.Hash{Algorithm: hash.AlgorithmSHA256}
 
-	// Phase 1: fill the buffer. Each Set succeeds while there's room.
+	// Phase 1: fill the buffer.
 	for i := 0; i < bufferSize; i++ {
 		hi := h
 		hi.Digest[0] = byte(i)
@@ -291,45 +289,77 @@ func TestNotifyingEmitErrorOnSaturation(t *testing.T) {
 		}
 	}
 
-	// Phase 2: writes past the buffer cap saturate. emit returns
-	// ErrEventBufferFull; Set propagates it. The binding STILL commits
-	// (per V7 §2870 atomicity-at-binding-level).
+	// Phase 2: writes past the buffer cap saturate. The binding commits and
+	// Set reports success; the lost event is on the cascade result.
 	hi := h
 	hi.Digest[0] = 99
-	err := n.Set("/p/saturated", hi)
-	if !errors.Is(err, ErrEventBufferFull) {
-		t.Fatalf("Set after buffer full: got err=%v, want ErrEventBufferFull", err)
+	if err := n.Set("/p/saturated", hi); err != nil {
+		t.Fatalf("Set after buffer full: got err=%v, want nil (the binding committed; a post-commit loss is not the write's error)", err)
+	}
+	hi.Digest[0] = 98
+	cr, err := n.SetWithContext("/p/saturated-ctx", hi, &MutationContext{})
+	if err != nil {
+		t.Fatalf("SetWithContext after buffer full: got err=%v, want nil", err)
+	}
+	if cr == nil || !errors.Is(cr.EventDeliveryErr, ErrEventBufferFull) {
+		t.Fatalf("CascadeResult = %+v, want EventDeliveryErr = ErrEventBufferFull", cr)
+	}
+	if !cr.BindingCommitted || !cr.IsComplete() || cr.HasHalt() {
+		t.Fatalf("a delivery loss must not read as a refused or halted write: %+v", cr)
 	}
 
-	// The binding committed — the index reflects the write even though the
-	// event was lost. Caller can decide whether to retry, abort, or accept
-	// the loss based on operational context.
-	if !inner.Has("/p/saturated") {
-		t.Fatal("binding should have committed despite emit error (V7 §2870)")
-	}
-	if got, _ := inner.Get("/p/saturated"); got != hi {
-		t.Fatal("inner index should reflect the new hash")
+	for _, p := range []string{"/p/saturated", "/p/saturated-ctx"} {
+		if !inner.Has(p) {
+			t.Fatalf("binding %s should have committed despite the emit loss (V7 §2870)", p)
+		}
 	}
 
-	// Saturation counter increments — operators observe this via Peer.Stats().
-	if got := n.DroppedEvents(); got == 0 {
-		t.Fatal("DroppedEvents should be > 0 after saturation")
+	if got := n.DroppedEvents(); got != 2 {
+		t.Fatalf("DroppedEvents = %d, want 2", got)
 	}
 
-	// Phase 3: drain a slot. Subsequent Set succeeds — the saturation is
-	// transient, the caller's retry pattern works once the consumer catches up.
-	<-events // drain one
+	// Phase 3: drain a slot. The next write's event is delivered.
+	<-events
 	hi.Digest[0] = 100
-	if err := n.Set("/p/after-drain", hi); err != nil {
+	cr, err = n.SetWithContext("/p/after-drain", hi, &MutationContext{})
+	if err != nil {
 		t.Fatalf("Set after draining: unexpected err: %v", err)
+	}
+	if cr != nil && cr.EventDeliveryErr != nil {
+		t.Fatalf("after draining: EventDeliveryErr = %v, want nil", cr.EventDeliveryErr)
 	}
 }
 
-// TestNotifyingEmitShutdownNotError verifies that emit returns
-// ErrShuttingDown (NOT ErrEventBufferFull) when done is closed mid-write.
-// Callers may use errors.Is(err, store.ErrShuttingDown) to distinguish
-// "lost event" from "shutting down."
-func TestNotifyingEmitShutdownNotError(t *testing.T) {
+// TestASaturatedEmitOnRemoveIsReportedOutOfBand is the same rule for an
+// unbind: the unbind committed, Remove reports success, the loss is on the
+// cascade result.
+func TestASaturatedEmitOnRemoveIsReportedOutOfBand(t *testing.T) {
+	inner := NewMemoryLocationIndex()
+	events := make(chan TreeChangeEvent) // unbuffered, never read: every emit saturates
+	done := make(chan struct{})
+	defer close(done)
+	n := NewNotifyingLocationIndex(inner, events, done)
+
+	h := hash.Hash{Algorithm: hash.AlgorithmSHA256}
+	if err := inner.Set("/p/x", h); err != nil {
+		t.Fatal(err)
+	}
+	_, ok, cr, err := n.RemoveWithContext("/p/x", &MutationContext{})
+	if err != nil || !ok {
+		t.Fatalf("RemoveWithContext = ok %v err %v, want ok and nil", ok, err)
+	}
+	if cr == nil || !errors.Is(cr.EventDeliveryErr, ErrEventBufferFull) {
+		t.Fatalf("CascadeResult = %+v, want EventDeliveryErr = ErrEventBufferFull", cr)
+	}
+	if inner.Has("/p/x") {
+		t.Fatal("the unbind should have committed")
+	}
+}
+
+// TestAnEmitDuringShutdownIsReportedOutOfBand: a write during shutdown
+// commits; the undelivered event is ErrShuttingDown on the cascade result,
+// never Set's error.
+func TestAnEmitDuringShutdownIsReportedOutOfBand(t *testing.T) {
 	inner := NewMemoryLocationIndex()
 	events := make(chan TreeChangeEvent, 4)
 	done := make(chan struct{})
@@ -340,64 +370,40 @@ func TestNotifyingEmitShutdownNotError(t *testing.T) {
 
 	h := hash.Hash{Algorithm: hash.AlgorithmSHA256}
 	h.Digest[0] = 0x01
-	err := n.Set("/p/during-shutdown", h)
-	if !errors.Is(err, ErrShuttingDown) {
-		t.Fatalf("Set during shutdown: got err=%v, want ErrShuttingDown", err)
+	cr, err := n.SetWithContext("/p/during-shutdown", h, &MutationContext{})
+	if err != nil {
+		t.Fatalf("Set during shutdown: got err=%v, want nil (the binding committed)", err)
 	}
-
-	// The binding committed in the inner index (the inner Set ran before emit).
+	if cr == nil || !errors.Is(cr.EventDeliveryErr, ErrShuttingDown) {
+		t.Fatalf("CascadeResult = %+v, want EventDeliveryErr = ErrShuttingDown", cr)
+	}
 	if !inner.Has("/p/during-shutdown") {
 		t.Fatal("binding should have committed before emit was attempted")
 	}
 }
 
-// TestNotifyingEmitDrainAndRetry exercises the caller's "retry after
-// saturation" pattern. When emit fails with ErrEventBufferFull, the caller
-// can wait briefly and retry; once the consumer catches up, subsequent
-// writes succeed.
-//
-// Note: retrying the SAME Set(path, hash) is a no-op (the binding already
-// committed; subsequent identical writes are suppressed via no-op detection
-// at line 117 of notifying.go). The retry pattern applies to writes for
-// DIFFERENT (path, hash) tuples — under sustained saturation, the caller
-// can rate-limit themselves until DroppedEvents stops growing.
-func TestNotifyingEmitDrainAndRetry(t *testing.T) {
-	const bufferSize = 2
-
-	inner := NewMemoryLocationIndex()
-	events := make(chan TreeChangeEvent, bufferSize)
+// TestASetWhoseCommitFailsReturnsTheStorageError: the other side of the
+// channel — the inner store refused the bind, so nothing landed, Set returns
+// the error, and no event fires.
+func TestASetWhoseCommitFailsReturnsTheStorageError(t *testing.T) {
+	db, err := NewSqliteStoreInMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan TreeChangeEvent, 4)
 	done := make(chan struct{})
 	defer close(done)
-
-	n := NewNotifyingLocationIndex(inner, events, done)
-
+	n := NewNotifyingLocationIndex(db.LocationIndex(), events, done)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
 	h := hash.Hash{Algorithm: hash.AlgorithmSHA256}
-
-	// Fill buffer.
-	for i := 0; i < bufferSize; i++ {
-		hi := h
-		hi.Digest[0] = byte(i)
-		if err := n.Set(fmt.Sprintf("/p/fill/%d", i), hi); err != nil {
-			t.Fatalf("Set during fill: %v", err)
-		}
+	_, err = n.SetWithContext("/p/x", h, &MutationContext{})
+	if !errors.Is(err, ecerrors.ErrStorage) {
+		t.Fatalf("Set on a closed store: got %v, want an ErrStorage", err)
 	}
-
-	// Next write saturates.
-	hi := h
-	hi.Digest[0] = byte(bufferSize)
-	if err := n.Set("/p/sat", hi); !errors.Is(err, ErrEventBufferFull) {
-		t.Fatalf("expected saturation: got %v", err)
-	}
-
-	// Drain ALL pending events.
-	for len(events) > 0 {
-		<-events
-	}
-
-	// Retry: a new write succeeds because buffer has room.
-	hi.Digest[0] = byte(bufferSize + 1)
-	if err := n.Set("/p/retry", hi); err != nil {
-		t.Fatalf("Set after drain: %v", err)
+	if len(events) != 0 {
+		t.Fatal("an event fired for a bind that did not land")
 	}
 }
 

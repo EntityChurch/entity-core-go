@@ -312,8 +312,12 @@ func (e *Engine) HandleUninstall(ctx context.Context, req *handler.Request) (*ha
 		return handler.NewErrorResponse(404, ErrNotFound, "No installed subgraph at path: "+subgraphPath)
 	}
 
+	// Unbind first: a store failure answers 500 storage_error with the
+	// installation still bound and still loaded (core -K K8).
+	if _, _, _, err := hctx.TreeRemove(qualifiedPath, "uninstall"); err != nil {
+		return nil, err
+	}
 	e.removeSubgraph(subgraphPath)
-	hctx.TreeRemove(qualifiedPath, "uninstall")
 	// The installation's authority ends here, and so does its retention of
 	// the chain (companion DRAFT 8 item 20): every generation at the path, and
 	// the pre-generation effect name a store written before DRAFT 9 holds.

@@ -106,8 +106,7 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 			remoteEnt, _, err := client.TreeGet(ctx, path)
 			if err != nil {
 				// Provisional family: absence is conformant (the surface is
-				// proposal-stage, scoped to an unratified extension — like
-				// durability). Under --profile core (v7.72 §9.5) the 97
+				// proposal-stage, scoped to an unratified extension). Under --profile core (v7.72 §9.5) the 97
 				// extension types are likewise matched-if-present, not-a-
 				// FAIL-if-absent. Surface as WARN, keep out of the floor.
 				// NOT-OWED vs OWED-BUT-DEFERRED are different states and
@@ -162,7 +161,7 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 			remoteDef := r.Load(prefix + "_remote_def")
 			if remoteDef == nil {
 				// Mirror the _fetch carve-out: if the type is provisional
-				// (R1 substitute/durability family) or non-§9.5-floor under
+				// (R1 substitute family) or non-§9.5-floor under
 				// --profile core, _fetch surfaced absence as WARN. _match
 				// must follow — Require() passes through on Warn deps, so
 				// without this branch we'd FAIL what _fetch already excused.

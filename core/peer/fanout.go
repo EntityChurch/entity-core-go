@@ -21,8 +21,10 @@ import (
 // Design principle (errors-at-saturation-boundaries, see the
 // event-delivery-backpressure review):
 // internal SDK fan-out is one layer of the event-delivery pipeline.
-// At the head (NotifyingLocationIndex.emit), saturation surfaces as an
-// error to the caller (Set returns ErrEventBufferFull). At intermediate
+// At the head (NotifyingLocationIndex.emit), saturation happens after the
+// binding committed, so it is reported out of band — on the write's
+// CascadeResult.EventDeliveryErr and the drop counter — never as Set's error,
+// which is the commit side only (core -K K7/K8). At intermediate
 // internal stages like this one, saturation is an internal drop tracked
 // via metrics — there's no external caller to error back to (the fan-out
 // goroutine is internal SDK plumbing). The trade-off: in exchange for

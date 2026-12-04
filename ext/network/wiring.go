@@ -150,6 +150,11 @@ func (h *Handler) mintDeliverToken(deliverURI string) (entity.Entity, entity.Ent
 	if _, err := p.Store().Put(sigEnt); err != nil {
 		return entity.Entity{}, entity.Entity{}, fmt.Errorf("store deliver token signature: %w", err)
 	}
+	// Core -K K3: a root this peer signs and would honor is recorded before
+	// it leaves in the subscribe.
+	if err := capability.RecordIssuance(p.Store(), p.LocationIndex().Set, tokenEnt); err != nil {
+		return entity.Entity{}, entity.Entity{}, fmt.Errorf("deliver token: %w", err)
+	}
 	return tokenEnt, sigEnt, nil
 }
 

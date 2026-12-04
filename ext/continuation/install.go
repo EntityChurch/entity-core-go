@@ -366,6 +366,11 @@ func verifyLocalDispatchAuthority(hctx *handler.HandlerContext, capEnt entity.En
 		resp, _ := handler.NewErrorResponse(403, "capability_revoked", "dispatch_capability revoked")
 		return resp
 	}
+	// Root trust's record half (core -K K2): rooted here, so recorded here —
+	// its own step after revocation (-K DRAFT 3 §3.3).
+	if err := capability.IssuedHere(capEnt, in, hctx.Store, hctx.LocationIndex); err != nil {
+		return reply("capability_denied", err)
+	}
 	return nil
 }
 

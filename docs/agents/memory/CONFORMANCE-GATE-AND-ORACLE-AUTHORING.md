@@ -784,3 +784,20 @@ the same mutation discipline the rows get, applied to the diagnosis. A four-line
 Also seen today, no new rule: a validator file edited while a gate ran (py's first run, void); and a row that
 counted "exactly one delivery" in an inbox its own direct send also delivered to (a race; count the refusals only,
 and wait for one).
+
+## 2026-11-19 — a row whose two codes coincide tells apart only the shape where they differ; plant every earlier shape (-K DRAFT 3)
+
+**Candidate, bit once.** `authz_out_of_scope_revoked_root_record_held_and_dropped` was written to catch DRAFT 2's pin
+(F278), and it does. Planting the *other* earlier shape, a record check left in the chain step without the pin, the
+row stayed green: scope's refusal and the record's refusal are both `403 capability_denied`, so on the wire that build
+is indistinguishable from DRAFT 3. The order is caught by a different row, the expired chain with the root's record
+dropped, where the two codes differ (`capability_expired` against `capability_denied`).
+
+**The rule:** when a change moves a check's position, list every earlier shape the code has had (here: DRAFT 1's order,
+DRAFT 2's pin) and plant **each**, not only the one the row was written for. Then state per row which shape it detects.
+A row that turns red on one plant has proved that much. Whether it reaches the other shapes is a separate question, and
+only planting each one answers it.
+
+**Also seen today:** a row cannot restart a peer it does not run, so -K's post-restart child is in-process only at go
+(`TestKHA…`, on a clock that advances 1 ms per 100,000 reads so the collision is certain rather than lucky). The wire arm
+is keystone's k-probe.

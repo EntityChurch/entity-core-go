@@ -69,8 +69,8 @@ func augmentTrieWithDeletionMarkers(cs store.ContentStore, target, addedRelative
 // recipient apply (merge with SourceEnvelope), cherry-pick, revert.
 func applyMergedBindingToTree(hctx *handler.HandlerContext, path string, h hash.Hash, op string) (*store.CascadeResult, error) {
 	if types.IsDeletionMarker(h) {
-		_, _, cr := hctx.TreeRemove(path, op)
-		return cr, nil
+		_, _, cr, err := hctx.TreeRemove(path, op)
+		return cr, err
 	}
 	return hctx.TreeSet(path, h, op)
 }

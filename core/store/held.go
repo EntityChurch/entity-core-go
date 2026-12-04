@@ -15,9 +15,11 @@ import (
 // held: when it is collected is the implementation's choice, and nothing reads
 // it. Two peers that ran the same requests answer the same.
 
-// HashBinder is a LocationIndex that can say whether any path binds h.
+// HashBinder is a LocationIndex that can say whether any path binds h. A
+// non-nil error is a store failure: the index could not say (core -K K8), and
+// the bool means nothing.
 type HashBinder interface {
-	BindsHash(h hash.Hash) bool
+	BindsHash(h hash.Hash) (bool, error)
 }
 
 // Retainer is a ContentStore that records the retentions a specification
@@ -38,8 +40,8 @@ type Retainer interface {
 	Retain(h hash.Hash, effect string) error
 	Release(effect string) error
 	ReleaseExcept(prefix, except string) error
-	RetainsUnder(prefix string) bool
-	Retains(h hash.Hash) bool
+	RetainsUnder(prefix string) (bool, error)
+	Retains(h hash.Hash) (bool, error)
 }
 
 // ErrNoRetention is Retain on a content store that cannot record one. A
@@ -47,21 +49,24 @@ type Retainer interface {
 // the effect that declares it fails rather than proceeding.
 var ErrNoRetention = errors.New("content store records no retention")
 
-// BindsHash reports whether any path in li binds h. An index that cannot say
-// is walked in full: slow, never wrong.
-func BindsHash(li LocationIndex, h hash.Hash) bool {
+// BindsHash reports whether any path in li binds h. An index that is not a
+// HashBinder is walked in full: slow, and only as sure as its List, which has
+// no error channel yet (workbench-go K-3). A non-nil error is a store
+// failure: an actor that cannot establish whether h is bound MUST NOT act on
+// either answer (core -K K8).
+func BindsHash(li LocationIndex, h hash.Hash) (bool, error) {
 	if li == nil {
-		return false
+		return false, nil
 	}
 	if b, ok := li.(HashBinder); ok {
 		return b.BindsHash(h)
 	}
 	for _, e := range li.List("") {
 		if e.Hash == h {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // Retain records h as retained by the declared effect named effect. An effect
@@ -116,34 +121,51 @@ func ReleaseExcept(cs ContentStore, prefix, except string) error {
 }
 
 // RetainsUnder reports whether any effect named with prefix retains anything.
-func RetainsUnder(cs ContentStore, prefix string) bool {
+// A non-nil error is a store failure: it could not say.
+func RetainsUnder(cs ContentStore, prefix string) (bool, error) {
 	r, ok := cs.(Retainer)
-	return ok && r.RetainsUnder(prefix)
+	if !ok {
+		return false, nil
+	}
+	return r.RetainsUnder(prefix)
 }
 
-// Retained reports whether h is retained by a declared effect.
-func Retained(cs ContentStore, h hash.Hash) bool {
+// Retained reports whether h is retained by a declared effect. A non-nil
+// error is a store failure: it could not say.
+func Retained(cs ContentStore, h hash.Hash) (bool, error) {
 	r, ok := cs.(Retainer)
-	return ok && r.Retains(h)
+	if !ok {
+		return false, nil
+	}
+	return r.Retains(h)
 }
 
 // Held reports whether h is held: bound at a path in li, or retained in cs.
 // Pass the durable store and index (DurableContent, DurableIndex): a request
-// overlay holds nothing.
-func Held(cs ContentStore, li LocationIndex, h hash.Hash) bool {
-	return BindsHash(li, h) || Retained(cs, h)
+// overlay holds nothing. A non-nil error is a store failure: neither "held"
+// nor "not held" is established, and a caller MUST NOT act on either (core
+// -K K8).
+func Held(cs ContentStore, li LocationIndex, h hash.Hash) (bool, error) {
+	bound, err := BindsHash(li, h)
+	if err != nil {
+		return false, err
+	}
+	if bound {
+		return true, nil
+	}
+	return Retained(cs, h)
 }
 
 // BindsHash: no map from hash to path, so the map is walked, as LenPrefix is.
-func (i *MemoryLocationIndex) BindsHash(h hash.Hash) bool {
+func (i *MemoryLocationIndex) BindsHash(h hash.Hash) (bool, error) {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
 	for _, bound := range i.paths {
 		if bound == h {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // Retain records h as retained by effect.
@@ -192,32 +214,32 @@ func (s *MemoryContentStore) ReleaseExcept(prefix, except string) error {
 }
 
 // RetainsUnder reports whether an effect named with prefix retains anything.
-func (s *MemoryContentStore) RetainsUnder(prefix string) bool {
+func (s *MemoryContentStore) RetainsUnder(prefix string) (bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, effects := range s.retained {
 		for effect := range effects {
 			if strings.HasPrefix(effect, prefix) {
-				return true
+				return true, nil
 			}
 		}
 	}
-	return false
+	return false, nil
 }
 
 // Retains reports whether any effect retains h.
-func (s *MemoryContentStore) Retains(h hash.Hash) bool {
+func (s *MemoryContentStore) Retains(h hash.Hash) (bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return len(s.retained[h]) > 0
+	return len(s.retained[h]) > 0, nil
 }
 
 // BindsHash forwards to the canonical index; a namespace qualifies paths and
 // never hashes.
-func (n *NamespacedIndex) BindsHash(h hash.Hash) bool { return BindsHash(n.inner, h) }
+func (n *NamespacedIndex) BindsHash(h hash.Hash) (bool, error) { return BindsHash(n.inner, h) }
 
 // BindsHash forwards to the wrapped index.
-func (n *NotifyingLocationIndex) BindsHash(h hash.Hash) bool { return BindsHash(n.inner, h) }
+func (n *NotifyingLocationIndex) BindsHash(h hash.Hash) (bool, error) { return BindsHash(n.inner, h) }
 
 // Retain forwards to the wrapped store.
 func (n *NotifyingContentStore) Retain(h hash.Hash, effect string) error {
@@ -233,9 +255,9 @@ func (n *NotifyingContentStore) ReleaseExcept(prefix, except string) error {
 }
 
 // RetainsUnder forwards to the wrapped store.
-func (n *NotifyingContentStore) RetainsUnder(prefix string) bool {
+func (n *NotifyingContentStore) RetainsUnder(prefix string) (bool, error) {
 	return RetainsUnder(n.inner, prefix)
 }
 
 // Retains forwards to the wrapped store.
-func (n *NotifyingContentStore) Retains(h hash.Hash) bool { return Retained(n.inner, h) }
+func (n *NotifyingContentStore) Retains(h hash.Hash) (bool, error) { return Retained(n.inner, h) }

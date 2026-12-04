@@ -17,8 +17,7 @@ import (
 // §3.2's system/protocol/execute declares. An extension's member rides in
 // ExecuteData too, and must then be held raw in executeDecode, or the core
 // judges it and answers one input with a code that depends on which
-// extensions a peer runs. Until 2026-10-18 deliver_token and
-// durability_request were typed there. It also checks the converse: every
+// extensions a peer runs. Until 2026-10-18 deliver_token was typed there. It also checks the converse: every
 // member §3.2 declares is one ExecuteData types.
 //
 // With the spec missing it SKIPs, naming the path, as the response test

@@ -113,6 +113,7 @@ func TestWB27_ChainCapDeniedBindsReceiverSideRejectedMarker(t *testing.T) {
 		execSigEntity.ContentHash:  execSigEntity,
 	})
 
+	recordLocalRoots(t, d, env)
 	respEnv, err := d.DispatchEnvelope(context.Background(), env, nil)
 	if err != nil {
 		t.Fatalf("dispatch: %v", err)
@@ -276,6 +277,7 @@ func TestWB27_OrdinaryEXECUTECapDeniedDoesNotBindRejectedMarker(t *testing.T) {
 		execSigEntity.ContentHash:  execSigEntity,
 	})
 
+	recordLocalRoots(t, d, env)
 	respEnv, err := d.DispatchEnvelope(context.Background(), env, nil)
 	if err != nil {
 		t.Fatalf("dispatch: %v", err)

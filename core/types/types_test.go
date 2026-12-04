@@ -440,11 +440,6 @@ func TestRegistryCoreTypes(t *testing.T) {
 	// PROPOSAL-DELETION-MARKERS A.8 added `system/deletion-marker` — count +1.
 	// EXTENSION-CONTINUATION v1.9 G1 added `system/continuation/transform-op`
 	// (§2.2, §7.3) — count +1.
-	// EXTENSION-DURABILITY v0.1 (exploratory extension; extracted from
-	// EXTENSION-INBOX v5.7/v5.8 §10) carries system/durability-
-	// request, system/durability-result, system/durability-advertisement —
-	// count +3. The types are registered unconditionally on the Go side as
-	// reference-implementation surface.
 	// EXTENSION-COMPUTE v3.14 (PROPOSAL-COMPUTE-STANDARD-IR-FLOOR) added six
 	// types: compute/index, compute/length, compute/numeric-cast (N.1/N.4
 	// inline expression types) and system/compute/{map,filter,fold}-args (N.2
@@ -515,12 +510,14 @@ func TestRegistryCoreTypes(t *testing.T) {
 	// Revisions 5, 7 and 8 added system/capability/withdrawal, revoke-result
 	// and multi-granter-group (220); revision 12 deletes all three → 217.
 	// C DRAFT 4 item 3c adds system/signature/keep-{request,result} → 219.
-	if len(defs) != 219 {
+	// EXTENSION-DURABILITY is archived and no longer implemented: its three
+	// types (system/durability-{request,result,advertisement}) are gone → 216.
+	if len(defs) != 216 {
 		names := make([]string, len(defs))
 		for i, d := range defs {
 			names[i] = d.Name
 		}
-		t.Fatalf("expected 219 core type definitions, got %d: %v", len(defs), names)
+		t.Fatalf("expected 216 core type definitions, got %d: %v", len(defs), names)
 	}
 
 	seen := make(map[string]bool)
@@ -561,7 +558,6 @@ func TestReflectedTypesMatchSpec(t *testing.T) {
 
 	// After full registration: 137 core (incl. system/deletion-marker per A.8,
 	// system/continuation/transform-op per EXTENSION-CONTINUATION v1.9 G1,
-	// durability-request/result/advertisement per EXTENSION-INBOX §10,
 	// compute/{index,length,numeric-cast} + system/compute/{map,filter,fold}-args
 	// per EXTENSION-COMPUTE v3.14, system/compute/scope-binding per
 	// EXTENSION-COMPUTE v3.19b §2.3, EXTENSION-TYPE v1.1's 24 new types, and
@@ -597,14 +593,15 @@ func TestReflectedTypesMatchSpec(t *testing.T) {
 	// EXTENSION-COMPUTE v3.24 §3.5 collection-primitive args
 	// system/compute/{range,group-by,concat,assoc}-args → 222 total;
 	// withdrawal, revoke-result and the held group (revisions 5, 7, 8) made
-	// 225; revision 12 deletes all three → 222; C DRAFT 4 item 3c keep-{request,result} → 224.
+	// 225; revision 12 deletes all three → 222; C DRAFT 4 item 3c keep-{request,result} → 224;
+	// the archived EXTENSION-DURABILITY's three types removed → 221.
 	all := r.All()
-	if len(all) != 224 {
+	if len(all) != 221 {
 		names := make([]string, len(all))
 		for i, d := range all {
 			names[i] = d.Name
 		}
-		t.Fatalf("expected 224 total type definitions, got %d: %v", len(all), names)
+		t.Fatalf("expected 221 total type definitions, got %d: %v", len(all), names)
 	}
 
 	// Verify specific types have correct fields.
@@ -636,19 +633,6 @@ func TestReflectedTypesMatchSpec(t *testing.T) {
 		{"system/protocol/execute", "deliver_to", FieldSpec{TypeRef: "system/delivery-spec", Optional: true}},
 		{"system/protocol/execute", "author", FieldSpec{TypeRef: "system/hash", Optional: true}},
 		{"system/tree/listing", "entries", FieldSpec{MapOf: &FieldSpec{TypeRef: "system/tree/listing-entry"}}},
-		// EXTENSION-DURABILITY (exploratory) — the field SHAPE is pinned for
-		// cross-impl determinism (§5 / §7); level/reason VALUES are
-		// illustrative, not asserted here.
-		{"system/durability-request", "level", FieldSpec{TypeRef: "primitive/string"}},
-		{"system/durability-request", "must_have", FieldSpec{TypeRef: "primitive/bool", Optional: true}},
-		{"system/durability-result", "requested", FieldSpec{TypeRef: "primitive/string"}},
-		{"system/durability-result", "applied", FieldSpec{TypeRef: "primitive/string"}},
-		{"system/durability-result", "committed", FieldSpec{TypeRef: "primitive/string", Optional: true}},
-		{"system/durability-result", "max_available", FieldSpec{TypeRef: "primitive/string", Optional: true}},
-		{"system/durability-result", "reason", FieldSpec{TypeRef: "primitive/string", Optional: true}},
-		{"system/durability-result", "handle", FieldSpec{TypeRef: "system/tree/path", Optional: true}},
-		{"system/protocol/execute", "durability_request", FieldSpec{TypeRef: "system/durability-request", Optional: true}},
-		{"system/protocol/execute/response", "durability", FieldSpec{TypeRef: "system/durability-result", Optional: true}},
 	}
 
 	for _, tt := range tests {

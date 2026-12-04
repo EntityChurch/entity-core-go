@@ -44,7 +44,7 @@ func TestDeletionRoundtrip_SinglePeer(t *testing.T) {
 	}
 
 	// Step 2: unbind data/foo → AV emits V2 with canonical marker at foo.
-	if _, ok := f.li.Remove("data/foo"); !ok {
+	if _, ok, _ := f.li.Remove("data/foo"); !ok {
 		t.Fatal("setup: removing data/foo from li should succeed")
 	}
 	headAfterDelete, ok := f.head("data/")
@@ -334,7 +334,7 @@ func TestDeletionRoundtrip_AlreadyUnboundIsNoOp(t *testing.T) {
 
 	// Try to "remove" a path that was never bound. Should be a no-op:
 	// no version advance, no marker emission.
-	if _, ok := f.li.Remove("data/nonexistent"); ok {
+	if _, ok, _ := f.li.Remove("data/nonexistent"); ok {
 		t.Fatal("setup: data/nonexistent shouldn't have been bound")
 	}
 

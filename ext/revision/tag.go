@@ -121,7 +121,9 @@ func (h *Handler) tagDelete(hctx *handler.HandlerContext, params types.RevisionT
 		return resp, nil
 	}
 
-	hctx.TreeRemove(tp, "delete-tag")
+	if _, _, _, err := hctx.TreeRemove(tp, "delete-tag"); err != nil {
+		return nil, err
+	}
 
 	result := types.RevisionTagResultData{
 		Status: "deleted",

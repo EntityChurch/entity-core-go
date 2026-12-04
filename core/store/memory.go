@@ -112,14 +112,15 @@ func (i *MemoryLocationIndex) Has(path string) bool {
 	return ok
 }
 
-func (i *MemoryLocationIndex) Remove(path string) (hash.Hash, bool) {
+// Remove never fails for the in-memory impl — a map delete cannot.
+func (i *MemoryLocationIndex) Remove(path string) (hash.Hash, bool, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	h, ok := i.paths[path]
 	if ok {
 		delete(i.paths, path)
 	}
-	return h, ok
+	return h, ok, nil
 }
 
 func (i *MemoryLocationIndex) CompareAndSwap(path string, expected, new hash.Hash) error {
@@ -148,6 +149,11 @@ func (i *MemoryLocationIndex) CompareAndRemove(path string, expected hash.Hash) 
 	}
 	delete(i.paths, path)
 	return nil
+}
+
+// ListErr is List: a map walk cannot fail (ListReader).
+func (i *MemoryLocationIndex) ListErr(prefix string) ([]LocationEntry, error) {
+	return i.List(prefix), nil
 }
 
 func (i *MemoryLocationIndex) List(prefix string) []LocationEntry {

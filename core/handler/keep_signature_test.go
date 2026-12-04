@@ -232,7 +232,7 @@ func TestKeepCapabilityKeepsEveryLinkAndItsGranterSignatures(t *testing.T) {
 	// The stored chain is a declared retention, so each link is held (C
 	// DRAFT 6) with nothing bound at any path.
 	for _, l := range []entity.Entity{root, leaf} {
-		if !store.Retained(cs, l.ContentHash) || !store.Held(cs, li, l.ContentHash) {
+		if !noStoreErr(store.Retained(cs, l.ContentHash)) || !noStoreErr(store.Held(cs, li, l.ContentHash)) {
 			t.Errorf("link %s is not retained, so keep would refuse its signatures", l.ContentHash)
 		}
 	}
@@ -260,7 +260,7 @@ func TestKeepCapabilityKeepsEveryLinkAndItsGranterSignatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, l := range []entity.Entity{root, leaf} {
-		if !store.Held(cs, li, l.ContentHash) {
+		if !noStoreErr(store.Held(cs, li, l.ContentHash)) {
 			t.Fatalf("one keeper ended: link %s is no longer held for the other", l.ContentHash)
 		}
 	}
@@ -268,11 +268,20 @@ func TestKeepCapabilityKeepsEveryLinkAndItsGranterSignatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, l := range []entity.Entity{root, leaf} {
-		if store.Held(cs, li, l.ContentHash) {
+		if noStoreErr(store.Held(cs, li, l.ContentHash)) {
 			t.Fatalf("every keeper ended: link %s is still held", l.ContentHash)
 		}
 	}
 	if _, err := hctx.KeepSignature(leafSig.Signature, leafSig.Signer); !errors.Is(err, ErrTargetNotHeld) {
 		t.Fatalf("keep over a released link = %v, want ErrTargetNotHeld", err)
 	}
+}
+
+// noStoreErr unwraps a (bool, error) store answer in a test; a store error
+// fails loudly (these tests run on stores that do not fail).
+func noStoreErr(b bool, err error) bool {
+	if err != nil {
+		panic(err)
+	}
+	return b
 }

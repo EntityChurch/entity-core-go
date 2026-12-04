@@ -23,7 +23,7 @@ import (
 // hctx.TreeSet, which propagates MutationContext to sync hooks).
 type configureWriter interface {
 	put(ent entity.Entity, path, op string) (hash.Hash, error)
-	remove(path, op string) (hash.Hash, bool)
+	remove(path, op string) (hash.Hash, bool, error)
 }
 
 type startupWriter struct {
@@ -42,7 +42,7 @@ func (w *startupWriter) put(ent entity.Entity, path, op string) (hash.Hash, erro
 	return h, nil
 }
 
-func (w *startupWriter) remove(path, op string) (hash.Hash, bool) {
+func (w *startupWriter) remove(path, op string) (hash.Hash, bool, error) {
 	return w.li.Remove(path)
 }
 
@@ -62,9 +62,9 @@ func (w *hctxWriter) put(ent entity.Entity, path, op string) (hash.Hash, error) 
 	return h, nil
 }
 
-func (w *hctxWriter) remove(path, op string) (hash.Hash, bool) {
-	h, ok, _ := w.hctx.TreeRemove(path, op)
-	return h, ok
+func (w *hctxWriter) remove(path, op string) (hash.Hash, bool, error) {
+	h, ok, _, err := w.hctx.TreeRemove(path, op)
+	return h, ok, err
 }
 
 // Startup is the L0 entry point for the first configure on a fresh peer

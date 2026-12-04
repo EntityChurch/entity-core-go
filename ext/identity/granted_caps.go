@@ -1,10 +1,12 @@
 package identity
 
 import (
+	"fmt"
 	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -218,7 +220,9 @@ func grantController(
 			continue
 		}
 		ent, ok := dcs.Get(g.hash)
-		if !ok || capMarked(dcs, dli, ent) {
+		// Core -K (§5.1): a cap this peer holds no issuance record of would be
+		// refused when presented, so it is not the grant; mint fresh.
+		if !ok || capMarked(dcs, dli, ent) || !capability.HoldsIssuanceRecord(dli, g.hash) {
 			continue
 		}
 		if _, err := w.put(ent, localPeerToControllerCapPath(controllerKey), "configure-controller-cap"); err != nil {
@@ -252,6 +256,13 @@ func grantController(
 	}
 	if !ok {
 		return capHash, nil
+	}
+	// Core -K K3 (IDENTITY §6.0a companion): the controller cap is a root this
+	// peer signed, recorded before the configure answer returns it.
+	if err := capability.IsRoot(capEnt); err == nil {
+		if _, err := w.put(capEnt, capability.IssuancePathFor(capHash), "issue"); err != nil {
+			return hash.Hash{}, fmt.Errorf("%w: controller cap issuance record: %v", ecerrors.ErrStorage, err)
+		}
 	}
 	path := grantedCapPath(link, capHash)
 	if link != nil && keep != nil {

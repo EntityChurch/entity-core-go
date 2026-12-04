@@ -581,7 +581,8 @@ func (h *Handler) handleRestoreSubscriptions(ctx context.Context, req *handler.R
 		// is dead (§7.2). Direct handler-authorized tree delete (the
 		// pseudocode's put(sub_path, null)); NOT a subscriber-gated
 		// unsubscribe (would 403 — the subscriber is the remote).
-		if _, ok, _ := hctx.TreeRemove(entry.Path, "restore-subscriptions"); ok {
+		// A failed unbind is not counted as dropped: it is still bound.
+		if _, ok, _, err := hctx.TreeRemove(entry.Path, "restore-subscriptions"); err == nil && ok {
 			dropped++
 		}
 	}

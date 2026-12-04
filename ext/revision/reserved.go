@@ -43,11 +43,11 @@ func isReservedPath(path string) bool {
 }
 
 // removeUnlessReserved is a revision operation's TreeRemove: a reserved path
-// is left as it is.
-func removeUnlessReserved(hctx *handler.HandlerContext, path, op string) *store.CascadeResult {
+// is left as it is. Its error is TreeRemove's store failure (ErrStorage).
+func removeUnlessReserved(hctx *handler.HandlerContext, path, op string) (*store.CascadeResult, error) {
 	if isReservedPath(path) {
-		return nil
+		return nil, nil
 	}
-	_, _, cr := hctx.TreeRemove(path, op)
-	return cr
+	_, _, cr, err := hctx.TreeRemove(path, op)
+	return cr, err
 }

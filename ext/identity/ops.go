@@ -472,9 +472,12 @@ func (h *Handler) handlePublishAttestation(ctx context.Context, req *handler.Req
 
 	// 3b. Unbind old path (skip when there is no old binding).
 	if oldPath != "" {
-		if _, ok, _ := hctx.TreeRemove(oldPath, "publish_attestation-old"); !ok {
+		// A store failure counts as a failed unbind, the same as not
+		// unbinding: the binding at new path has committed and stays (core -K
+		// K7 — a failure after the commit is never a refusal of the write).
+		if _, ok, _, err := hctx.TreeRemove(oldPath, "publish_attestation-old"); err != nil || !ok {
 			// Retry once.
-			if _, ok2, _ := hctx.TreeRemove(oldPath, "publish_attestation-old"); !ok2 {
+			if _, ok2, _, err2 := hctx.TreeRemove(oldPath, "publish_attestation-old"); err2 != nil || !ok2 {
 				// Final failure — orphaned binding. Emit recovery_signal so
 				// the controller can complete the move (tree:put(old, null))
 				// or a clearing event records resolution.

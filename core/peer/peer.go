@@ -161,6 +161,10 @@ type Peer struct {
 }
 
 // New creates a new Peer with the given options.
+// startClockWait bounds how long New waits for the clock to pass its start
+// instant (one millisecond on a working clock).
+const startClockWait = 2 * time.Second
+
 func New(opts ...Option) (*Peer, error) {
 	cfg := &config{}
 	for _, opt := range opts {
@@ -180,6 +184,17 @@ func New(opts ...Option) (*Peer, error) {
 	identity, err := kp.IdentityEntity()
 	if err != nil {
 		return nil, err
+	}
+
+	// Core -K DRAFT 3 §3.4 (K5, second branch): every root minted after a start
+	// differs from every root minted before it. Each mint stamps created_at from
+	// the clock, and every root the previous run minted was minted no later than
+	// its stop, so nothing is minted until the clock reads later than this start
+	// instant. Without it, a holder re-authenticated in the restart's first
+	// millisecond is issued the pre-restart root's exact bytes, and the new record
+	// re-admits it and every child delegated from it (keystone F280).
+	if err := capability.AwaitClockPast(capability.FreshnessNow(), startClockWait); err != nil {
+		return nil, fmt.Errorf("start: %w", err)
 	}
 
 	// Default store.
@@ -217,8 +232,8 @@ func New(opts ...Option) (*Peer, error) {
 	// Suppress emit during the seed phase. Construction does hundreds of
 	// seed writes (type entities, handler entities, handler grants) before
 	// any consumer of the events channel is wired. Emitting those would
-	// either fill the channel (with nobody draining) or return
-	// ErrEventBufferFull (failing the constructor under tight buffers).
+	// either fill the channel (with nobody draining) or drop them as
+	// ErrEventBufferFull losses under tight buffers.
 	// Neither is correct — seed writes are not application events. Cleared
 	// below before fanOut takes over.
 	notifyingLI.SetEmitSuppressed(true)
@@ -316,6 +331,12 @@ func New(opts ...Option) (*Peer, error) {
 		return nil, fmt.Errorf("create handler grants: %w", err)
 	}
 
+	// -K DRAFT 2 §3.2: a record whose root expired more than S ago decides
+	// nothing and SHOULD be dropped. At boot for what a persistent store
+	// carried over; ListenReady sweeps on an interval while the peer serves.
+	// A failure drops nothing and does not stop the boot.
+	_, _ = capability.SweepIssuanceRecords(cs, namespacedLI, capability.FreshnessNow())
+
 	// V7 v7.74 Phase 2 §6.9a: materialize the principal-level self-owner
 	// seed entry (and any operator-declared seed policy) at L0. Coexists
 	// with per-handler self-grants above per §6.9a.4. The owner identity
@@ -327,19 +348,6 @@ func New(opts ...Option) (*Peer, error) {
 	}
 	if err := createSeedPolicyEntries(ownerHash, cfg.seedPolicy, cs, namespacedLI); err != nil {
 		return nil, fmt.Errorf("create seed policy entries: %w", err)
-	}
-
-	// Advertise supported durability levels (EXTENSION-DURABILITY §3 — MAY,
-	// discovery only; absence does not change the §5 response contract).
-	// EXTENSION-DURABILITY is exploratory/optional; this seed runs
-	// unconditionally as part of the Go reference implementation.
-	// Seeded within the suppression window so it does not emit a startup
-	// event. Reflects the dispatcher's default policy; a custom policy is
-	// authoritative via the response verdict regardless.
-	if adEnt, err := protocol.DefaultDurabilityPolicy().Advertisement().ToEntity(); err == nil {
-		if h, err := cs.Put(adEnt); err == nil {
-			_ = namespacedLI.Set(types.DurabilityAdvertisementPath, h)
-		}
 	}
 
 	// Initialize context field registry (SYSTEM-COMPOSITION §1.5).
@@ -603,6 +611,7 @@ func (p *Peer) ListenReady(ctx context.Context, ready chan struct{}) error {
 		<-ctx.Done()
 		ln.Close()
 	}()
+	go p.sweepIssuanceRecords(ctx)
 
 	for {
 		conn, err := ln.Accept()
@@ -924,7 +933,8 @@ func (p *Peer) TreeEvents() <-chan store.TreeChangeEvent {
 type PeerStats struct {
 	// EventBufferDrops counts tree events dropped because the events
 	// channel (the head of the fan-out pipeline) was full when emit
-	// fired. A non-zero count means callers of Set saw ErrEventBufferFull.
+	// fired. Each drop happened after its binding committed; the write
+	// carried it on CascadeResult.EventDeliveryErr, never as its error.
 	EventBufferDrops uint64
 
 	// FanOutSinks reports per-sink drop counts (in registration order:
@@ -991,6 +1001,31 @@ func (p *Peer) isClosed() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.closed
+}
+
+// IssuanceSweepInterval is how often a serving peer drops the issuance
+// records of roots expired past S (-K DRAFT 2 §3.2). A record outliving it is
+// harmless: it decides nothing.
+var IssuanceSweepInterval = 10 * time.Minute
+
+func (p *Peer) sweepIssuanceRecords(ctx context.Context) {
+	t := time.NewTicker(IssuanceSweepInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if p.isClosed() {
+				return
+			}
+			if n, err := capability.SweepIssuanceRecords(p.store, p.locationIndex, capability.FreshnessNow()); err != nil {
+				p.debugf("issuance sweep: %v (nothing dropped past the failure)", err)
+			} else if n > 0 {
+				p.debugf("issuance sweep: dropped %d expired record(s)", n)
+			}
+		}
+	}
 }
 
 func (p *Peer) debugf(format string, args ...any) {
@@ -1144,7 +1179,18 @@ func createHandlerGrants(reg *handler.Registry, kp crypto.Keypair, identity enti
 			}
 			continue
 		}
-		if _, exists := li.Get(grantPath); exists {
+		if existing, exists := li.Get(grantPath); exists {
+			// Core -K K5: configured authority is issued again by each start,
+			// under its own record — a durable store may hold a grant from a
+			// start that wrote none.
+			if ge, ok := cs.Get(existing); ok {
+				if gd, err := types.CapabilityTokenDataFromEntity(ge); err == nil && gd.Parent == nil &&
+					gd.Grantee == identity.ContentHash {
+					if err := capability.RecordIssuance(cs, li.Set, ge); err != nil {
+						return fmt.Errorf("record handler grant for %s: %w", name, err)
+					}
+				}
+			}
 			continue
 		}
 
@@ -1187,6 +1233,12 @@ func createHandlerGrants(reg *handler.Registry, kp crypto.Keypair, identity enti
 
 		if err := li.Set(grantPath, capHash); err != nil {
 			return fmt.Errorf("bind handler grant for %s: %w", name, err)
+		}
+		// Core -K K3: a handler grant is a root this peer signs, and this peer
+		// presents it to itself (ext/network's selfExecute), so it is recorded
+		// like any other root it would honor if presented.
+		if err := capability.RecordIssuance(cs, li.Set, capEntity); err != nil {
+			return fmt.Errorf("record handler grant for %s: %w", name, err)
 		}
 		// v7.74 v0.4 §3.4: bind the signature at the invariant-pointer path
 		// system/signature/{grant_hash} (the same convention as every other

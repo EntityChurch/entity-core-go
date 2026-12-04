@@ -121,6 +121,12 @@ func (d *Dispatcher) mintDeliverToken(targetPeerID crypto.PeerID, deliverTo *typ
 		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("deliver_token: build cap signature entity: %w", err)
 	}
 
+	// Core -K K3: the token is presented back to this peer's inbox, so it is
+	// recorded before it leaves; a mint that cannot record delivers nothing.
+	if err := capability.RecordIssuance(d.Store, d.issuanceBind(), capEnt); err != nil {
+		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("deliver_token: %w", err)
+	}
+
 	return capEnt, sigEnt, localIdentity, nil
 }
 
@@ -257,4 +263,14 @@ func deliverTokenExtras(ad *AsyncDelivery, ents ...entity.Entity) {
 // where CONTINUATION §3.6a requires one path and one operation.
 func DeliverToNamesAPattern(deliverTo *types.DeliverySpec) bool {
 	return strings.Contains(deliverTo.URI, "*") || strings.Contains(deliverTo.Operation, "*")
+}
+
+// issuanceBind is the bind an issuance record written by the dispatcher
+// itself goes through (core -K K3): the peer's own tree, or nil when this
+// dispatcher has none, which RecordIssuance refuses.
+func (d *Dispatcher) issuanceBind() func(string, hash.Hash) error {
+	if d.LocationIndex == nil {
+		return nil
+	}
+	return d.LocationIndex.Set
 }

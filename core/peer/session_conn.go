@@ -330,6 +330,11 @@ func (c *Connection) sessionGrantFor(sh protocol.SessionHello) (*types.Capabilit
 	if !ok {
 		return nil, nil
 	}
+	// Core -K K3: recorded before it leaves, or no grant is sent.
+	if err := c.peer.recordIssuance(capEnt); err != nil {
+		c.debugf("session: no grant for %s: %v", sh.PeerID, err)
+		return nil, nil
+	}
 	c.peer.authoredGrants.record(capEnt.ContentHash, env.Included)
 	return &types.CapabilityGrantData{Token: capEnt.ContentHash}, env.Included
 }

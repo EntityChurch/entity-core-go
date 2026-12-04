@@ -10,6 +10,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -117,20 +118,11 @@ const StatusRedirect uint = 303
 
 // StatusAccepted — the request is accepted and completion is asynchronous,
 // observed elsewhere. Used by EXTENSION-INBOX §7.1 (inbox-ack semantics —
-// normative in V7 v7.46) and by EXTENSION-DURABILITY §5 (the "committed,
-// completes asynchronously" verdict — within that extension's surface only).
+// normative in V7 v7.46).
 const StatusAccepted uint = 202
 
-// StatusPreconditionFailed — a required durability precondition could not
-// be met; the operation was NOT performed (refused at acceptance, safe to
-// retry elsewhere — no double-execution). Used by EXTENSION-DURABILITY §5 /
-// §8 only — V7 v7.46 does NOT reserve 412 at the core level.
-const StatusPreconditionFailed uint = 412
-
-// StatusConflict — a durable request's (author, request_id) matches a
-// previously preserved entry (duplicate). 409 is in V7 §3.3's reserved set
-// (duplicate_request_id / path_exists); EXTENSION-DURABILITY §5 / §8 pins
-// it as the duplicate-(author, request_id) outcome for the durability MUST.
+// StatusConflict — 409 is in V7 §3.3's reserved set (duplicate_request_id /
+// path_exists).
 const StatusConflict uint = 409
 
 // Response is the output from a handler.
@@ -666,22 +658,32 @@ func (hctx *HandlerContext) KeepCarriedSignature(target, signer hash.Hash) (bool
 
 // TreeRemove removes a path from the location index with execution context.
 // All handler removals from the tree MUST use this method.
-func (hctx *HandlerContext) TreeRemove(path string, operation string) (hash.Hash, bool, *store.CascadeResult) {
+//
+// A non-nil error is a store failure: the unbind did not happen, or the store
+// could not establish whether anything was bound. It is never an answer of
+// absence — (zero, false, nil, nil) is "nothing was bound". A caller that
+// answers on the wire returns it (it wraps ecerrors.ErrStorage, so the
+// dispatcher answers 500 storage_error; core -K K8).
+func (hctx *HandlerContext) TreeRemove(path string, operation string) (hash.Hash, bool, *store.CascadeResult, error) {
 	ctx := hctx.mutationContext(path, operation)
 	var (
-		h  hash.Hash
-		ok bool
-		cr *store.CascadeResult
+		h   hash.Hash
+		ok  bool
+		cr  *store.CascadeResult
+		err error
 	)
 	if cw, ok2 := hctx.LocationIndex.(store.ContextualWriter); ok2 {
-		h, ok, cr = cw.RemoveWithContext(path, ctx)
+		h, ok, cr, err = cw.RemoveWithContext(path, ctx)
 	} else {
-		h, ok = hctx.LocationIndex.Remove(path)
+		h, ok, err = hctx.LocationIndex.Remove(path)
+	}
+	if err != nil {
+		return hash.Hash{}, false, nil, ecerrors.Storage("tree remove "+path, err)
 	}
 	if ok {
 		hctx.forgetCapBinding(h)
 	}
-	return h, ok, cr
+	return h, ok, cr, nil
 }
 
 func (hctx *HandlerContext) RevokeCapability(token hash.Hash, reason string) (types.CapabilityRevocationData, error) {
@@ -741,6 +743,13 @@ func (hctx *HandlerContext) resolveEntity(h hash.Hash) (entity.Entity, bool) {
 // bound entity is a system/capability/token. Non-cap binds are ignored.
 func (hctx *HandlerContext) recordCapBinding(path string, h hash.Hash) {
 	if hctx.CapabilityIndex == nil || hctx.Store == nil {
+		return
+	}
+	// An issuance record (core -K, §5.1) binds the token, but it is the
+	// issuer's evidence, not the token's storage path: indexing it would let
+	// revoke's index housekeeping unbind it, and a revoked root would then
+	// answer capability_denied (no record) ahead of capability_revoked.
+	if capability.IsIssuancePath(path) {
 		return
 	}
 	ent, ok := hctx.Store.Get(h)

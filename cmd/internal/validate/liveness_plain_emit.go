@@ -171,6 +171,9 @@ func runPlainEmitRow(ctx context.Context, r *CheckRunner, client *PeerClient) {
 		if err != nil {
 			return FailCheck("create delivery token: " + err.Error())
 		}
+		if err := dc.RecordAt(pc.peer.Store(), pc.peer.LocationIndex()); err != nil {
+			return FailCheck("record delivery token: " + err.Error())
+		}
 		if _, _, _, err := client.SubscribeChained(ctx, "system/validate/"+tag+"/*", deliverURI, "receive",
 			dc, []string{"created"}, nil); err != nil {
 			return FailCheck("subscribe: " + err.Error())

@@ -1464,6 +1464,15 @@ func (c *Connection) sendReciprocalGrant(addr net.Addr, remotePeerID crypto.Peer
 		c.debugf("[%s] §6.5 reciprocal grant not minted: %v", addr, err)
 		return
 	}
+	// Core -K K3: recorded before it leaves, or it is not sent — this peer
+	// would refuse it when presented.
+	if capEnt, ok := reciprocalCapEntity(grantEnv); !ok {
+		c.debugf("[%s] §6.5 reciprocal grant not sent: the frame names no token", addr)
+		return
+	} else if err := c.peer.recordIssuance(capEnt); err != nil {
+		c.debugf("[%s] §6.5 reciprocal grant not sent: %v", addr, err)
+		return
+	}
 	if err := c.SendEnvelope(grantEnv); err != nil {
 		c.debugf("[%s] §6.5 reciprocal grant not sent (best-effort): %v", addr, err)
 		return

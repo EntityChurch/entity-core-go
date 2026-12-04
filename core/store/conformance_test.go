@@ -284,7 +284,7 @@ func testLIHas(t *testing.T, li LocationIndex) {
 func testLIRemove(t *testing.T, li LocationIndex) {
 	h := mkHash(0x02)
 	li.Set("/peer/r", h)
-	got, ok := li.Remove("/peer/r")
+	got, ok, _ := li.Remove("/peer/r")
 	if !ok {
 		t.Fatal("remove: should return true")
 	}
@@ -294,7 +294,7 @@ func testLIRemove(t *testing.T, li LocationIndex) {
 	if li.Has("/peer/r") {
 		t.Fatal("remove: should be gone")
 	}
-	if _, ok := li.Remove("/peer/r"); ok {
+	if _, ok, _ := li.Remove("/peer/r"); ok {
 		t.Fatal("remove: second call should return false")
 	}
 }

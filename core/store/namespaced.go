@@ -108,10 +108,10 @@ func (n *NamespacedIndex) Has(path string) bool {
 	return n.inner.Has(abs)
 }
 
-func (n *NamespacedIndex) Remove(path string) (hash.Hash, bool) {
+func (n *NamespacedIndex) Remove(path string) (hash.Hash, bool, error) {
 	abs, ok := n.canonicalizeChecked(path)
 	if !ok {
-		return hash.Hash{}, false
+		return hash.Hash{}, false, nil
 	}
 	return n.inner.Remove(abs)
 }
@@ -119,16 +119,16 @@ func (n *NamespacedIndex) Remove(path string) (hash.Hash, bool) {
 // RemoveWithContext canonicalizes the path and delegates to the inner
 // LocationIndex's RemoveWithContext if it implements ContextualWriter,
 // otherwise falls back to plain Remove.
-func (n *NamespacedIndex) RemoveWithContext(path string, ctx *MutationContext) (hash.Hash, bool, *CascadeResult) {
+func (n *NamespacedIndex) RemoveWithContext(path string, ctx *MutationContext) (hash.Hash, bool, *CascadeResult, error) {
 	abs, ok := n.canonicalizeChecked(path)
 	if !ok {
-		return hash.Hash{}, false, nil
+		return hash.Hash{}, false, nil, nil
 	}
 	if cw, ok := n.inner.(ContextualWriter); ok {
 		return cw.RemoveWithContext(abs, ctx)
 	}
-	h, ok := n.inner.Remove(abs)
-	return h, ok, nil
+	h, ok, err := n.inner.Remove(abs)
+	return h, ok, nil, err
 }
 
 // List honors the LocationIndex interface contract (store.go:184): empty
@@ -157,6 +157,18 @@ func (n *NamespacedIndex) List(prefix string) []LocationEntry {
 		return nil
 	}
 	return n.inner.List(abs)
+}
+
+// ListErr is List through the inner index's error channel (ListReader).
+func (n *NamespacedIndex) ListErr(prefix string) ([]LocationEntry, error) {
+	if prefix == "" || prefix == "/" {
+		return ListChecked(n.inner, "")
+	}
+	abs, ok := n.canonicalizeChecked(prefix)
+	if !ok {
+		return nil, nil
+	}
+	return ListChecked(n.inner, abs)
 }
 
 // LenPrefix follows the same contract: empty or bare-root prefix counts
@@ -207,7 +219,7 @@ func (n *NamespacedIndex) HasNS(ns, path string) bool {
 }
 
 // RemoveNS removes a path from an explicit namespace.
-func (n *NamespacedIndex) RemoveNS(ns, path string) (hash.Hash, bool) {
+func (n *NamespacedIndex) RemoveNS(ns, path string) (hash.Hash, bool, error) {
 	return n.inner.Remove("/" + ns + "/" + path)
 }
 

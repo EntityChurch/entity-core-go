@@ -348,6 +348,13 @@ func issueRoleDerivedCap(
 	if _, err := hctx.TreeSet(capPath, capEnt.ContentHash, "role-derived-cap"); err != nil {
 		return issuedCap{}, fmt.Errorf("bind role-derived cap %s: %w", capPath, err)
 	}
+	// Core -K K3 (ROLE companion): a role-derived ROOT is recorded at mint,
+	// before it leaves; a delegated one is a child and is not.
+	if tok.Parent == nil {
+		if err := hctx.RecordIssuance(capEnt); err != nil {
+			return issuedCap{}, fmt.Errorf("role-derived cap: %w", err)
+		}
+	}
 	sigInvariantPath := kept.Path
 
 	return issuedCap{
@@ -454,7 +461,9 @@ func sweepRoleDerivedTokensForRole(hctx *handler.HandlerContext, context string,
 	revoked := []hash.Hash{}
 	revokeRoleDerived(hctx, link.TokenHash, "unassign-revoke")
 	capPath := RoleDerivedTokenPath(context, peerHash, link.TokenHash)
-	if _, removed, _ := hctx.TreeRemove(capPath, "unassign-revoke"); removed {
+	// The marker above is the revocation; the unbind is housekeeping, and a
+	// failed one is not reported as removed.
+	if _, removed, _, err := hctx.TreeRemove(capPath, "unassign-revoke"); err == nil && removed {
 		revoked = append(revoked, link.TokenHash)
 	}
 	hctx.TreeRemove(roleDerivedCapSigInvariantPath(hctx, link.TokenHash), "unassign-revoke-invariant-sig")

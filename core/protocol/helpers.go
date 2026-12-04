@@ -60,11 +60,6 @@ type AsyncDelivery struct {
 	// silent escalation" / EXTENSION-CONTINUATION §4.2 case 3. The cap's
 	// full chain MUST also be in Extras. Nil = connection default.
 	CapabilityOverride *entity.Entity
-	// DurabilityRequest, when non-nil, sets the optional request-side
-	// durability marker on the EXECUTE (EXTENSION-DURABILITY §2 —
-	// exploratory extension). Independent of DeliverTo/DeliverToken — it may
-	// be set with or without async delivery.
-	DurabilityRequest *types.DurabilityRequestData
 	// ExpiresAt, when non-nil, is the author's signed deadline
 	// (carried-request DRAFT 2 §3): required on a request the receiving
 	// channel cannot protect — a carried one, or any over a binding that is
@@ -134,7 +129,6 @@ func CreateAuthenticatedExecute(
 		execData.DeliverTo = async[0].DeliverTo
 		execData.DeliverToken = async[0].DeliverToken.ContentHash
 		execData.Bounds = async[0].Bounds
-		execData.DurabilityRequest = async[0].DurabilityRequest
 		execData.ExpiresAt = async[0].ExpiresAt
 	}
 	execEntity, err := execData.ToEntity()

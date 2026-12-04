@@ -130,7 +130,9 @@ func (h *Handler) branchDelete(hctx *handler.HandlerContext, params types.Revisi
 		return resp, nil
 	}
 
-	hctx.TreeRemove(bp, "delete-branch")
+	if _, _, _, err := hctx.TreeRemove(bp, "delete-branch"); err != nil {
+		return nil, err
+	}
 
 	result := types.RevisionBranchResultData{
 		Status: "deleted",

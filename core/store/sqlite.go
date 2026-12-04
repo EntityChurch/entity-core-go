@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/entity"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // SchemaVersion is the on-disk schema version this binary supports. Written
@@ -485,7 +487,8 @@ func (s *SqliteContentStore) ReleaseExcept(prefix, except string) error {
 }
 
 // RetainsUnder reports whether any effect named with prefix retains anything.
-func (s *SqliteContentStore) RetainsUnder(prefix string) bool {
+// A failed query is an ErrStorage, never "no".
+func (s *SqliteContentStore) RetainsUnder(prefix string) (bool, error) {
 	var one int
 	lo, hi, ranged := effectRange(prefix)
 	var err error
@@ -494,7 +497,20 @@ func (s *SqliteContentStore) RetainsUnder(prefix string) bool {
 	} else {
 		err = s.readDB.QueryRow(`SELECT 1 FROM retentions WHERE substr(effect, 1, ?) = ? LIMIT 1`, len(prefix), prefix).Scan(&one)
 	}
-	return err == nil
+	return existsResult(err, "sqlite retains under "+prefix)
+}
+
+// existsResult reads a `SELECT 1 … LIMIT 1` probe: a row is true, no row is
+// false, and any other failure is an ErrStorage (core -K K8) — never "no".
+func existsResult(err error, op string) (bool, error) {
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	default:
+		return false, storageErr(op, err)
+	}
 }
 
 // effectRange is the half-open range of TEXT values that begin with prefix,
@@ -510,11 +526,12 @@ func effectRange(prefix string) (lo, hi string, ok bool) {
 	return prefix, string(b), true
 }
 
-// Retains reports whether any effect retains h.
-func (s *SqliteContentStore) Retains(h hash.Hash) bool {
+// Retains reports whether any effect retains h. A failed query is an
+// ErrStorage, never "no".
+func (s *SqliteContentStore) Retains(h hash.Hash) (bool, error) {
 	var one int
 	err := s.readDB.QueryRow(`SELECT 1 FROM retentions WHERE hash = ? LIMIT 1`, h.Bytes()).Scan(&one)
-	return err == nil
+	return existsResult(err, "sqlite retains")
 }
 
 // Remove deletes the entity at the given hash. Returns true if a row was deleted.
@@ -551,22 +568,25 @@ type SqliteLocationIndex struct {
 	readDB  *sql.DB
 }
 
-// BindsHash reports whether any path binds h (locations_by_hash).
-func (i *SqliteLocationIndex) BindsHash(h hash.Hash) bool {
+// BindsHash reports whether any path binds h (locations_by_hash). A failed
+// query is an ErrStorage, never "no".
+func (i *SqliteLocationIndex) BindsHash(h hash.Hash) (bool, error) {
 	var one int
 	err := i.readDB.QueryRow(`SELECT 1 FROM locations WHERE hash = ? LIMIT 1`, h.Bytes()).Scan(&one)
-	return err == nil
+	return existsResult(err, "sqlite binds hash")
 }
 
 // Set binds path to h. Idempotent at the SQL level (INSERT OR REPLACE).
-// Returns the underlying SQL error on failure (disk full, SQLITE_BUSY beyond
-// the configured busy_timeout, corruption, etc). Callers MUST propagate.
+// Returns the SQL failure (disk full, SQLITE_BUSY beyond the configured
+// busy_timeout, corruption, etc) wrapped in ErrStorage — ErrStorageFull for
+// SQLITE_FULL. A non-nil error means the binding did not land. Callers MUST
+// propagate.
 func (i *SqliteLocationIndex) Set(path string, h hash.Hash) error {
 	if _, err := i.writeDB.Exec(
 		`INSERT OR REPLACE INTO locations (path, hash) VALUES (?, ?)`,
 		path, h.Bytes(),
 	); err != nil {
-		return fmt.Errorf("sqlite location set %q: %w", path, err)
+		return storageErr(fmt.Sprintf("sqlite location set %q", path), err)
 	}
 	return nil
 }
@@ -576,24 +596,50 @@ func (i *SqliteLocationIndex) Get(path string) (hash.Hash, bool) {
 	return getOn(i.readDB, path)
 }
 
-// getOn is the shared Get implementation, parameterized on the pool. Used
-// internally by Remove and CAS-failure paths against the write pool so the
-// follow-up lookup reflects the committed result of the just-attempted
-// write, not a (possibly older) snapshot from the read pool.
+// getOn is the shared Get implementation, parameterized on the pool. It
+// answers absence for a failed read — Get's contract has no error channel
+// (out of scope for core -K). Remove and the CAS-failure paths use lookupOn,
+// which does not.
 func getOn(db *sql.DB, path string) (hash.Hash, bool) {
+	h, ok, err := lookupOn(db, path)
+	if err != nil {
+		return hash.Hash{}, false
+	}
+	return h, ok
+}
+
+// lookupOn reads the binding at path, distinguishing absence (zero, false,
+// nil) from a store failure (zero, false, err wrapping ErrStorage). Used by
+// Remove and the CAS-failure paths against the write pool so the follow-up
+// lookup reflects the committed result of the just-attempted write, not a
+// (possibly older) snapshot from the read pool — and so a failed read is never
+// mistaken for "nothing bound" (core -K K8).
+func lookupOn(db *sql.DB, path string) (hash.Hash, bool, error) {
 	var b []byte
 	err := db.QueryRow(`SELECT hash FROM locations WHERE path = ?`, path).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
-		return hash.Hash{}, false
+		return hash.Hash{}, false, nil
 	}
 	if err != nil {
-		return hash.Hash{}, false
+		return hash.Hash{}, false, storageErr("sqlite location read "+path, err)
 	}
 	h, err := hash.FromBytes(b)
 	if err != nil {
-		return hash.Hash{}, false
+		return hash.Hash{}, false, storageErr("sqlite location read "+path+": stored hash", err)
 	}
-	return h, true
+	return h, true, nil
+}
+
+// storageErr wraps a SQL failure as §3.3's storage error (core -K K8):
+// ecerrors.ErrStorageFull when SQLite reports SQLITE_FULL (the primary result
+// code, so every extended FULL code counts), ecerrors.ErrStorage otherwise.
+// The underlying error stays reachable through errors.As.
+func storageErr(op string, err error) error {
+	var se *sqlite.Error
+	if errors.As(err, &se) && se.Code()&0xff == sqlite3.SQLITE_FULL {
+		return fmt.Errorf("%w: %s: %w", ecerrors.ErrStorageFull, op, err)
+	}
+	return fmt.Errorf("%w: %s: %w", ecerrors.ErrStorage, op, err)
 }
 
 // LenPrefix returns the count of bindings under prefix via SQL COUNT.
@@ -641,22 +687,30 @@ func (i *SqliteLocationIndex) Has(path string) bool {
 }
 
 // Remove unbinds path. Returns the prior hash and whether a row was removed.
-func (i *SqliteLocationIndex) Remove(path string) (hash.Hash, bool) {
+// A failed read or delete is an error wrapping ErrStorage, never (zero,
+// false): a store failure is not an answer of absence (core -K K8).
+func (i *SqliteLocationIndex) Remove(path string) (hash.Hash, bool, error) {
 	// The prior-hash lookup goes through the write pool so a write that just
 	// landed via this connection is visible to the follow-up read.
-	prior, ok := getOn(i.writeDB, path)
+	prior, ok, err := lookupOn(i.writeDB, path)
+	if err != nil {
+		return hash.Hash{}, false, err
+	}
 	if !ok {
-		return hash.Hash{}, false
+		return hash.Hash{}, false, nil
 	}
 	res, err := i.writeDB.Exec(`DELETE FROM locations WHERE path = ?`, path)
 	if err != nil {
-		return hash.Hash{}, false
+		return hash.Hash{}, false, storageErr("sqlite location remove "+path, err)
 	}
 	n, err := res.RowsAffected()
-	if err != nil || n == 0 {
-		return hash.Hash{}, false
+	if err != nil {
+		return hash.Hash{}, false, storageErr("sqlite location remove "+path, err)
 	}
-	return prior, true
+	if n == 0 {
+		return hash.Hash{}, false, nil
+	}
+	return prior, true, nil
 }
 
 // CompareAndSwap atomically updates the binding at path from expected to new.
@@ -671,18 +725,23 @@ func (i *SqliteLocationIndex) CompareAndSwap(path string, expected, new hash.Has
 		new.Bytes(), path, expected.Bytes(),
 	)
 	if err != nil {
-		return fmt.Errorf("sqlite cas swap: %w", err)
+		return storageErr("sqlite cas swap", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("sqlite cas swap: %w", err)
+		return storageErr("sqlite cas swap", err)
 	}
 	if n == 1 {
 		return nil
 	}
 	// Mismatch or absent — distinguish via lookup on the write pool to see
 	// the committed state at the moment the UPDATE ran.
-	current, ok := getOn(i.writeDB, path)
+	// A failed re-read is a store failure, never NotFound: the caller would
+	// answer it as a CAS mismatch (409) or absence (core -K K8).
+	current, ok, err := lookupOn(i.writeDB, path)
+	if err != nil {
+		return err
+	}
 	if !ok {
 		return &CasError{NotFound: true}
 	}
@@ -696,16 +755,21 @@ func (i *SqliteLocationIndex) CompareAndRemove(path string, expected hash.Hash) 
 		path, expected.Bytes(),
 	)
 	if err != nil {
-		return fmt.Errorf("sqlite cas remove: %w", err)
+		return storageErr("sqlite cas remove", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("sqlite cas remove: %w", err)
+		return storageErr("sqlite cas remove", err)
 	}
 	if n == 1 {
 		return nil
 	}
-	current, ok := getOn(i.writeDB, path)
+	// A failed re-read is a store failure, never NotFound: the caller would
+	// answer it as a CAS mismatch (409) or absence (core -K K8).
+	current, ok, err := lookupOn(i.writeDB, path)
+	if err != nil {
+		return err
+	}
 	if !ok {
 		return &CasError{NotFound: true}
 	}
@@ -719,6 +783,16 @@ func (i *SqliteLocationIndex) CompareAndRemove(path string, expected hash.Hash) 
 // the prefix. If the prefix is all 0xFF bytes (no upper bound representable),
 // scan to the end of the table.
 func (i *SqliteLocationIndex) List(prefix string) []LocationEntry {
+	entries, _ := i.ListErr(prefix)
+	return entries
+}
+
+// ListErr is List with its failures said (ListReader): a query that does not
+// run, a row that does not scan or decode, and an iteration that stops early
+// (rows.Err — workbench-go K-3: before this a listing cut short by the store
+// answered as if it were complete). On error the entries read so far are
+// returned beside it, and they are not the listing.
+func (i *SqliteLocationIndex) ListErr(prefix string) ([]LocationEntry, error) {
 	var rows *sql.Rows
 	var err error
 
@@ -740,7 +814,7 @@ func (i *SqliteLocationIndex) List(prefix string) []LocationEntry {
 		}
 	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("%w: list %q: %v", ecerrors.ErrStorage, prefix, err)
 	}
 	defer rows.Close()
 
@@ -749,15 +823,18 @@ func (i *SqliteLocationIndex) List(prefix string) []LocationEntry {
 		var path string
 		var b []byte
 		if err := rows.Scan(&path, &b); err != nil {
-			continue
+			return entries, fmt.Errorf("%w: list %q: scan: %v", ecerrors.ErrStorage, prefix, err)
 		}
 		h, err := hash.FromBytes(b)
 		if err != nil {
-			continue
+			return entries, fmt.Errorf("%w: list %q: binding at %q holds no hash: %v", ecerrors.ErrStorage, prefix, path, err)
 		}
 		entries = append(entries, LocationEntry{Path: path, Hash: h})
 	}
-	return entries
+	if err := rows.Err(); err != nil {
+		return entries, fmt.Errorf("%w: list %q: %v", ecerrors.ErrStorage, prefix, err)
+	}
+	return entries, nil
 }
 
 // nextPrefixBound returns the lexicographically smallest string strictly

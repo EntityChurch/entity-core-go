@@ -145,17 +145,6 @@ func RegisterCoreTypes(r *TypeRegistry) {
 	r.ReflectType("system/type", reflect.TypeOf(TypeDefinition{}))
 
 	// Phase 4: Leaf structs (no nested struct dependencies beyond hash.Hash).
-	// Durability types first — referenced as pointer fields by ExecuteData
-	// (durability_request) and ExecuteResponseData (durability), so their Go
-	// type ↔ spec-name mapping must exist before those reflect
-	// (EXTENSION-DURABILITY §2 / §5 — exploratory extension).
-	r.ReflectType(TypeDurabilityRequest, reflect.TypeOf(DurabilityRequestData{}))
-	r.ReflectType(TypeDurabilityResult, reflect.TypeOf(DurabilityResultData{}))
-	// durability-result.handle is a tree path (see DurabilityResultData.Handle
-	// docstring + EXTENSION-DURABILITY §3). Bind to system/tree/path so the
-	// type-def matches Python's reflection (Python ae8228f).
-	r.OverrideField(TypeDurabilityResult, "handle", FieldSpec{TypeRef: "system/tree/path", Optional: true})
-	r.ReflectType(TypeDurabilityAdvertisement, reflect.TypeOf(DurabilityAdvertisementData{}))
 	r.ReflectType("system/peer", reflect.TypeOf(PeerData{}))
 	r.ReflectType(TypePeerSession, reflect.TypeOf(SessionData{}))
 	// system/peer/status — §3.13 operational liveness entity (EXTENSION-NETWORK

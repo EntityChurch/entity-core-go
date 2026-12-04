@@ -502,7 +502,6 @@ type PartialResultData struct {
 	BindingCommitted   bool                     `cbor:"binding_committed"`
 	ConsumersCompleted []string                 `cbor:"consumers_completed"`
 	ConsumersHalted    []PartialResultHaltEntry `cbor:"consumers_halted,omitempty"`
-	ConsumersErrored   []PartialResultHaltEntry `cbor:"consumers_errored,omitempty"`
 	ConsumersSkipped   []string                 `cbor:"consumers_skipped,omitempty"`
 	NestedCascadeIDs   []hash.Hash              `cbor:"nested_cascade_ids,omitempty"`
 	CascadeDepth       uint64                   `cbor:"cascade_depth"`

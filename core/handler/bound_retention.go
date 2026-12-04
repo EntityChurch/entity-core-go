@@ -136,7 +136,10 @@ func BoundAuthority(e entity.Entity) (string, bool) {
 func RetentionEndObserver(durable store.ContentStore) func(store.TreeChangeEvent) {
 	return func(evt store.TreeChangeEvent) {
 		prefix := store.BoundPrefix(evt.Path)
-		if !store.RetainsUnder(durable, prefix) {
+		// RetainsUnder is a shortcut. If the store cannot say, the release
+		// runs anyway: it is this committed change's own act, and its
+		// failure is the store's.
+		if retains, err := store.RetainsUnder(durable, prefix); err == nil && !retains {
 			return
 		}
 		_ = store.ReleaseExcept(durable, prefix, boundEffectOf(durable, evt.Path, evt.Hash))

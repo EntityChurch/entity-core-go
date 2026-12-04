@@ -37,7 +37,7 @@ func TestCommit_DeletionOnlyCommitBindsTheMarker(t *testing.T) {
 	}
 
 	v1 := commit()
-	if _, ok := hctx.LocationIndex.Remove("data/gone"); !ok {
+	if _, ok, _ := hctx.LocationIndex.Remove("data/gone"); !ok {
 		t.Fatal("setup: data/gone was not bound")
 	}
 	v2 := commit()

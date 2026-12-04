@@ -38,21 +38,20 @@ func withMember(t *testing.T, ed types.ExecuteData, key string, val any) entity.
 	return root
 }
 
-// TestAnExtensionMemberIsNotJudgedAtMemberTypes is the amendment's D-9
-// (PROPOSAL-POST-0.8.3.28 DRAFT 2; §2.10): core member types judges only
-// §3.2's members. A mistyped deliver_token or durability_request on a request
-// whose signature fails is 401 — the answer every peer gives, whichever
-// extensions it runs — and on a request the order admits, the extension
-// refuses it with its own code (deliver_token, with deliver_to: 400
-// missing_deliver_token). Until 2026-10-18 go typed both in the core decode
-// and answered 400 invalid_request ahead of the signature.
-//
-// Mutation: decode deliver_token / durability_request as typed fields in
-// ExecuteDataFromEntity again → the forged rows read 400, not 401.
-func TestAnExtensionMemberIsNotJudgedAtMemberTypes(t *testing.T) {
+// extMemberSender is a dispatcher with one compiled handler at app/ext and
+// a completed secure session for the caller. Its send dispatches one EXECUTE
+// signed by signer, with key set to val (key "" sets nothing), and answers
+// the status and error code.
+type extMemberSender struct {
+	h        *grant813OKHandler
+	callerKP crypto.Keypair
+	send     func(key string, val any, deliverTo *types.DeliverySpec, signer crypto.Keypair) (uint, string)
+}
+
+func newExtMemberSender(t *testing.T) extMemberSender {
+	t.Helper()
 	localKP, _ := crypto.Generate()
 	callerKP, _ := crypto.Generate()
-	forgerKP, _ := crypto.Generate()
 	h := &grant813OKHandler{}
 	d := newF12Dispatcher(t, localKP)
 	d.Registry.Register("app/ext", h)
@@ -78,7 +77,15 @@ func TestAnExtensionMemberIsNotJudgedAtMemberTypes(t *testing.T) {
 			Author: callerID.ContentHash, Capability: caps[0].ContentHash,
 			Audience: local, ExpiresAt: &exp, Params: params, DeliverTo: deliverTo,
 		}
-		root := withMember(t, ed, key, val)
+		var root entity.Entity
+		if key == "" {
+			var err error
+			if root, err = ed.ToEntity(); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			root = withMember(t, ed, key, val)
+		}
 		sig, _ := types.SignatureData{Target: root.ContentHash, Signer: callerID.ContentHash,
 			Signature: signer.Sign(root.ContentHash.Bytes())}.ToEntity()
 		env := entity.Envelope{Root: root, Included: map[hash.Hash]entity.Entity{
@@ -89,21 +96,62 @@ func TestAnExtensionMemberIsNotJudgedAtMemberTypes(t *testing.T) {
 		}
 		return dispatchStatusCode(t, d, env, cs)
 	}
+	return extMemberSender{h: h, callerKP: callerKP, send: send}
+}
 
-	for _, key := range []string{"deliver_token", "durability_request"} {
-		if st, code := send(key, uint64(5), nil, forgerKP); st != 401 {
-			t.Errorf("%s mistyped, signature fails: got (%d, %q), want 401 — never a core member-types 400", key, st, code)
-		}
+// TestAnExtensionMemberIsNotJudgedAtMemberTypes is the amendment's D-9
+// (PROPOSAL-POST-0.8.3.28 DRAFT 2; §2.10): core member types judges only
+// §3.2's members. A mistyped deliver_token on a request whose signature
+// fails is 401 — the answer every peer gives, whichever extensions it runs —
+// and on a request the order admits, the extension refuses it with its own
+// code (with deliver_to: 400 missing_deliver_token). Until 2026-10-18 go
+// typed it in the core decode and answered 400 invalid_request ahead of the
+// signature.
+//
+// Mutation: decode deliver_token as a typed field in ExecuteDataFromEntity
+// again → the forged row reads 400, not 401.
+func TestAnExtensionMemberIsNotJudgedAtMemberTypes(t *testing.T) {
+	x := newExtMemberSender(t)
+	forgerKP, _ := crypto.Generate()
+	if st, code := x.send("deliver_token", uint64(5), nil, forgerKP); st != 401 {
+		t.Errorf("deliver_token mistyped, signature fails: got (%d, %q), want 401 — never a core member-types 400", st, code)
 	}
-	if st, code := send("deliver_token", uint64(5), nil, callerKP); st != 200 {
+	if st, code := x.send("deliver_token", uint64(5), nil, x.callerKP); st != 200 {
 		t.Errorf("deliver_token mistyped with no deliver_to, admitted: got (%d, %q), want 200 — no extension reads it", st, code)
 	}
-	spec := &types.DeliverySpec{URI: entity.PathToURI("/" + string(callerKP.PeerID()) + "/system/inbox"), Operation: "deliver"}
-	if st, code := send("deliver_token", uint64(5), spec, callerKP); st != 400 || code != "missing_deliver_token" {
+	spec := &types.DeliverySpec{URI: entity.PathToURI("/" + string(x.callerKP.PeerID()) + "/system/inbox"), Operation: "deliver"}
+	if st, code := x.send("deliver_token", uint64(5), spec, x.callerKP); st != 400 || code != "missing_deliver_token" {
 		t.Errorf("deliver_token mistyped with deliver_to, admitted: got (%d, %q), want the extension's 400 missing_deliver_token", st, code)
 	}
-	if st, code := send("durability_request", uint64(5), nil, callerKP); st != 400 || code != "invalid_request" {
-		t.Errorf("durability_request mistyped, admitted: got (%d, %q), want the extension's 400 invalid_request", st, code)
+}
+
+// TestADurabilityRequestIsAnUnknownMemberAndIgnored: go no longer implements
+// the archived durability extension, so an EXECUTE's durability_request is a
+// member nothing reads, and an unknown member is ignored (ADR-0002
+// MUST-ignore). Well-formed or not, must_have or not, the request is
+// dispatched and answered exactly as the same request without it — never a
+// 400 for its shape, never a 412 for a level, never a refusal ahead of the
+// handler.
+//
+// Mutation: restore a typed decode of durability_request, or any refusal of
+// it in dispatch → a row below reads 400 / 412, or the handler does not run.
+func TestADurabilityRequestIsAnUnknownMemberAndIgnored(t *testing.T) {
+	x := newExtMemberSender(t)
+	wantSt, wantCode := x.send("", nil, nil, x.callerKP)
+	if wantSt != 200 || !x.h.ran {
+		t.Fatalf("baseline without durability_request: got (%d, %q, ran=%v), want 200 and the handler run", wantSt, wantCode, x.h.ran)
+	}
+	for name, val := range map[string]any{
+		"well-formed, must_have": map[string]any{"level": "replicated", "must_have": true},
+		"unknown level":          map[string]any{"level": "nonsense"},
+		"mistyped":               uint64(5),
+	} {
+		x.h.ran = false
+		st, code := x.send("durability_request", val, nil, x.callerKP)
+		if st != wantSt || code != wantCode || !x.h.ran {
+			t.Errorf("durability_request %s: got (%d, %q, ran=%v), want (%d, %q) and the handler run — an unknown member is ignored",
+				name, st, code, x.h.ran, wantSt, wantCode)
+		}
 	}
 }
 

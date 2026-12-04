@@ -99,10 +99,6 @@ type ExecuteData struct {
 	Capability   hash.Hash       `cbor:"capability,omitzero"`
 	DeliverTo    *DeliverySpec   `cbor:"deliver_to,omitempty"`
 	DeliverToken hash.Hash       `cbor:"deliver_token,omitzero"`
-	// DurabilityRequest is the optional request-side durability marker
-	// (EXTENSION-DURABILITY §2 — exploratory extension extracted from
-	// EXTENSION-INBOX §10). Independent of DeliverTo/DeliverToken.
-	DurabilityRequest *DurabilityRequestData `cbor:"durability_request,omitempty"`
 	// Core post-0.8.3.25 S-5: a signed request names its receiver — the peer
 	// it is for. Required on every EXECUTE that carries author where S-5 is
 	// enforced (a session).
@@ -117,23 +113,20 @@ type ExecuteData struct {
 	// expires_at (carried-request DRAFT 2 §6): executed once, or refused.
 	Once *bool `cbor:"once,omitempty"`
 
-	// DeliverTokenMalformed and DurabilityRequestMalformed record that the
-	// extension member was present and did not decode as its extension's
-	// type. Core member types judges only §3.2's members (amendment
+	// DeliverTokenMalformed records that the extension member was present
+	// and did not decode as its extension's type. Core member types judges only §3.2's members (amendment
 	// PROPOSAL-POST-0.8.3.28 D-9; §2.10): the extension refuses it where it
 	// reads it, with its own code, after §5.2's order has admitted the
 	// request. Never encoded.
-	DeliverTokenMalformed      bool `cbor:"-"`
-	DurabilityRequestMalformed bool `cbor:"-"`
+	DeliverTokenMalformed bool `cbor:"-"`
 }
 
-// executeDecode is ExecuteData with its extension members held raw, so a
+// executeDecode is ExecuteData with its extension member held raw, so a
 // mistyped one cannot fail the core decode. The outer fields shadow the
 // embedded ones of the same key.
 type executeDecode struct {
 	ExecuteData
-	DeliverToken      cbor.RawMessage `cbor:"deliver_token,omitempty"`
-	DurabilityRequest cbor.RawMessage `cbor:"durability_request,omitempty"`
+	DeliverToken cbor.RawMessage `cbor:"deliver_token,omitempty"`
 }
 
 // ExecuteDefaults, when set, fills fields of an EXECUTE before it is encoded
@@ -168,14 +161,6 @@ func ExecuteDataFromEntity(e entity.Entity) (ExecuteData, error) {
 			d.DeliverToken, d.DeliverTokenMalformed = hash.Hash{}, true
 		}
 	}
-	if len(w.DurabilityRequest) > 0 {
-		var dr *DurabilityRequestData
-		if err := ecf.Decode(w.DurabilityRequest, &dr); err != nil {
-			d.DurabilityRequestMalformed = true
-		} else {
-			d.DurabilityRequest = dr
-		}
-	}
 	return d, nil
 }
 
@@ -184,10 +169,6 @@ type ExecuteResponseData struct {
 	RequestID string          `cbor:"request_id"`
 	Status    uint            `cbor:"status"`
 	Result    cbor.RawMessage `cbor:"result"`
-	// Durability is the optional response durability verdict
-	// (EXTENSION-DURABILITY §5 — exploratory extension). Additive:
-	// durability-unaware consumers are unaffected.
-	Durability *DurabilityResultData `cbor:"durability,omitempty"`
 	// Request is the content hash of the EXECUTE this answers
 	// (carried-request DRAFT 2 §3a), signed with the response. Absent on
 	// §4.11's uncorrelated refusal and on a response from a peer built to

@@ -1,7 +1,11 @@
 package peer
 
 import (
+	"fmt"
 	"sync"
+
+	"go.entitychurch.org/entity-core-go/core/capability"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -104,4 +108,13 @@ func (s *authoredGrantSet) supply(capHash hash.Hash) (map[hash.Hash]entity.Entit
 		out[h] = ent
 	}
 	return out, true
+}
+
+// recordIssuance writes a root's issuance record (core -K K3, §5.1) in this
+// peer's own store, for a root the peer mints outside any handler request.
+func (p *Peer) recordIssuance(root entity.Entity) error {
+	if p == nil || p.store == nil || p.locationIndex == nil {
+		return fmt.Errorf("%w: issuance record: peer has no store", ecerrors.ErrStorage)
+	}
+	return capability.RecordIssuance(p.store, p.locationIndex.Set, root)
 }

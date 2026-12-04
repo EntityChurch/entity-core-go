@@ -916,7 +916,12 @@ func (h *Handler) handleRemainingExecutions(hctx *handler.HandlerContext, path s
 	current--
 	if current == 0 {
 		// Delete continuation.
-		if oldHash, ok, _ := hctx.TreeRemove(path, "advance"); ok {
+		// The execution has already run; a failed unbind is logged, not
+		// answered — it does not undo the execution, and the last execution
+		// ends the continuation's authority whether or not the binding went.
+		if oldHash, ok, _, err := hctx.TreeRemove(path, "advance"); err != nil {
+			debugLog("continuation: unbind %s on exhaustion failed: %v", path, err)
+		} else if ok {
 			hctx.Store.Remove(oldHash)
 		}
 		// Its last execution ends its authority (companion DRAFT 8 item 20):

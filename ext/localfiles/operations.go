@@ -400,7 +400,9 @@ func (h *Handler) handleDelete(ctx context.Context, req *handler.Request) (*hand
 	}
 
 	// Remove from tree.
-	hctx.TreeRemove(treePath, "delete")
+	if _, _, _, err := hctx.TreeRemove(treePath, "delete"); err != nil {
+		return nil, err
+	}
 
 	deletedData := DeletedData{Path: relativePath, Existed: existed}
 	deletedEntity, err := deletedData.ToEntity()

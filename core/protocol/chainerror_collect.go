@@ -133,7 +133,9 @@ func CollectExpiredMarkers(cs store.ContentStore, li store.LocationIndex, retent
 		if d.Timestamp == 0 || d.Timestamp > cutoff {
 			continue
 		}
-		if _, removed := li.Remove(entry.Path); removed {
+		// A failed unbind is not counted: the marker stays bound and the
+		// next sweep retries it (core -K K8 — not collected is the truth).
+		if _, removed, err := li.Remove(entry.Path); err == nil && removed {
 			collected++
 		}
 	}

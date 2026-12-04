@@ -11,6 +11,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -129,9 +130,9 @@ func (hctx *HandlerContext) KeepAtCallersRequest(sig, identity entity.Entity) (K
 			}
 			return nil
 		},
-		held: func(t hash.Hash) bool {
+		held: func(t hash.Hash) (bool, error) {
 			bound, ok := idx.Get(p)
-			return ok && bound == t
+			return ok && bound == t, nil
 		},
 	})
 }
@@ -180,7 +181,7 @@ func underSignatureSubtree(path string, localPeerID crypto.PeerID) bool {
 // context: it reads durable and idx, and bind writes the pointer. The checks,
 // their order and what is stored are KeepSignature's, which calls it.
 func Keep(durable store.ContentStore, idx store.LocationIndex, bind func(path string, h hash.Hash) error, sig, identity entity.Entity) (KeptSignature, error) {
-	return keep(durable, idx, bind, sig, identity, keepGate{held: func(t hash.Hash) bool { return store.Held(durable, idx, t) }})
+	return keep(durable, idx, bind, sig, identity, keepGate{held: func(t hash.Hash) (bool, error) { return store.Held(durable, idx, t) }})
 }
 
 // keepGate is what differs between the two roads into keep (DRAFT 1 §2.3).
@@ -190,7 +191,7 @@ func Keep(durable store.ContentStore, idx store.LocationIndex, bind func(path st
 type keepGate struct {
 	afterShape  func(sd types.SignatureData) error
 	afterVerify func() error
-	held        func(target hash.Hash) bool
+	held        func(target hash.Hash) (bool, error)
 }
 
 func keep(durable store.ContentStore, idx store.LocationIndex, bind func(path string, h hash.Hash) error, sig, identity entity.Entity, gate keepGate) (KeptSignature, error) {
@@ -222,7 +223,14 @@ func keep(durable store.ContentStore, idx store.LocationIndex, bind func(path st
 			return KeptSignature{}, err
 		}
 	}
-	if !gate.held(sd.Target) {
+	// A store that cannot say whether the target is held refuses with a
+	// storage error: keep acts on neither answer it could not establish
+	// (core -K K8; workbench-go K-4).
+	held, err := gate.held(sd.Target)
+	if err != nil {
+		return KeptSignature{}, ecerrors.Storage("keep signature: held", err)
+	}
+	if !held {
 		return KeptSignature{}, ErrTargetNotHeld
 	}
 	pid, err := crypto.PeerIDFromPublicKey(id.PublicKey, kt)

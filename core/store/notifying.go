@@ -8,33 +8,24 @@ import (
 	"go.entitychurch.org/entity-core-go/core/hash"
 )
 
-// ErrEventBufferFull is returned by Set/SetWithContext when the tree-event
-// channel is full and the binding cannot be emitted without dropping it.
+// ErrEventBufferFull is the async event-delivery loss when the tree-event
+// channel is full: the event is dropped rather than blocking the writer.
 //
-// Design principle (errors-at-saturation-boundaries, see the
-// event-delivery-backpressure review and
-// V7 §2688): saturation of an internal SDK channel is a transient I/O
-// failure of the event-delivery path. Per the same rule the storage
-// boundary follows (`tree.put → 500 on transient I/O`), the SDK surfaces
-// the saturation to the caller rather than dropping silently OR blocking
-// the writer goroutine indefinitely. The caller — handler, watcher,
-// continuation, background goroutine — has the operational context to
-// decide whether to retry with backoff, abort, log+continue, or
-// propagate as a 500 storage_error.
-//
-// IMPORTANT: when emit returns this error, the storage binding HAS
-// committed. The location index reflects the new state. Only the
-// downstream event delivery was lost. Per V7 §2870 ("tree.put is atomic
-// at the binding level only"), this is permitted state — downstream
-// consumers reconcile via state reads, gap-detection on previous_hash
-// chains, or operator intervention.
+// It happens AFTER the binding committed, so it is never returned by Set /
+// SetWithContext / Remove — that error channel is the commit side only, and a
+// caller that answered it as a refused write would refuse a write that landed
+// and stays (core -K K7/K8: the commit is the atomic act; a failure after it
+// is never a refusal of the write). It is reported out of band instead: on
+// CascadeResult.EventDeliveryErr, in the DroppedEvents counter, and in the
+// debug log. Per V7 §2870 ("tree.put is atomic at the binding level only"),
+// downstream consumers reconcile via state reads, gap-detection on
+// previous_hash chains, or operator intervention.
 var ErrEventBufferFull = errors.New("tree event buffer full: consumer not keeping up")
 
-// ErrShuttingDown is returned by emit when the peer is shutting down
-// (done channel closed). The binding has committed; the event is not
-// emitted because the consumer pipeline is being torn down. Callers
-// MAY ignore this; it's not an error condition operationally — just a
-// signal that the write happened during shutdown.
+// ErrShuttingDown is the async event-delivery loss when the peer is shutting
+// down (done channel closed): the binding has committed; the event is not
+// emitted because the consumer pipeline is being torn down. Reported the same
+// way as ErrEventBufferFull, never through Set's error.
 var ErrShuttingDown = errors.New("peer shutting down: event not emitted")
 
 // NotifyingLocationIndex wraps a LocationIndex and emits TreeChangeEvent on
@@ -139,14 +130,9 @@ func (n *NotifyingLocationIndex) SetDebugLog(l *log.Logger) {
 	n.debugLog = l
 }
 
-// DroppedEvents returns 0 unconditionally — emit no longer drops events on
-// a full channel; it applies backpressure to writers instead. Retained for
-// API compatibility with callers that polled this for diagnostics; the
-// counter is no longer meaningful and the method will be removed in a future
-// version.
-//
-// Deprecated: emit is backpressure, not drop. Watch channel-fill-ratio
-// metrics on the events sink instead.
+// DroppedEvents returns how many events emit has dropped on a full channel
+// since construction. Each drop happened after its binding committed; the
+// write that caused it carried the loss on CascadeResult.EventDeliveryErr.
 func (n *NotifyingLocationIndex) DroppedEvents() uint64 {
 	return n.droppedEvents.Load()
 }
@@ -208,8 +194,9 @@ func (n *NotifyingLocationIndex) Set(path string, h hash.Hash) error {
 // and returns the cascade result. The binding commits before any consumer runs
 // (per PROPOSAL-CASCADE-SEMANTICS §3.1). If CascadeDepth exceeds the system
 // refusal threshold, the binding does NOT commit and all consumers are skipped.
-// Returns a non-nil error if the underlying storage Set fails; on storage
-// error the cascade is not run and no event is emitted.
+// Returns a non-nil error if and only if the underlying storage Set fails: the
+// binding did not land, the cascade is not run and no event is emitted. A
+// failure after the commit (the async emit) is CascadeResult.EventDeliveryErr.
 func (n *NotifyingLocationIndex) SetWithContext(path string, h hash.Hash, ctx *MutationContext) (*CascadeResult, error) {
 	return n.setInternal(path, h, ctx)
 }
@@ -268,17 +255,28 @@ func (n *NotifyingLocationIndex) setInternal(path string, h hash.Hash, ctx *Muta
 	after()
 	cr := n.runCascade(evt, ctx)
 	// Emit AFTER sync hooks run (the cascade contract: hooks see the event
-	// before async consumers do). If emit returns ErrEventBufferFull, the
-	// binding has committed and sync hooks have run; only the async event
-	// delivery failed. Surface to caller — they decide whether this is
-	// fatal (500 storage_error) or recoverable (log + continue).
-	//
-	// ErrShuttingDown is normal-during-teardown; surfacing it lets the
-	// caller distinguish "lost event" from "shutting down" if they care.
-	if err := n.emit(evt); err != nil {
-		return cr, err
+	// before async consumers do). The binding has committed and the sync
+	// hooks have run, so a lost async event is out of band — never Set's
+	// error (core -K K7/K8).
+	return n.emitAfterCommit(evt, cr, ctx), nil
+}
+
+// emitAfterCommit emits evt for a change that has committed, and records a
+// delivery loss on the cascade result (creating one when no hook ran) rather
+// than returning it: the caller's error channel is the commit side only.
+func (n *NotifyingLocationIndex) emitAfterCommit(evt TreeChangeEvent, cr *CascadeResult, ctx *MutationContext) *CascadeResult {
+	err := n.emit(evt)
+	if err == nil {
+		return cr
 	}
-	return cr, nil
+	if cr == nil {
+		cr = &CascadeResult{BindingCommitted: true}
+		if ctx != nil && ctx.CascadeDepth != nil {
+			cr.CascadeDepth = *ctx.CascadeDepth
+		}
+	}
+	cr.EventDeliveryErr = err
+	return cr
 }
 
 func (n *NotifyingLocationIndex) Get(path string) (hash.Hash, bool) {
@@ -289,21 +287,26 @@ func (n *NotifyingLocationIndex) Has(path string) bool {
 	return n.inner.Has(path)
 }
 
-func (n *NotifyingLocationIndex) Remove(path string) (hash.Hash, bool) {
-	h, ok, _ := n.removeInternal(path, nil)
-	return h, ok
+func (n *NotifyingLocationIndex) Remove(path string) (hash.Hash, bool, error) {
+	h, ok, _, err := n.removeInternal(path, nil)
+	return h, ok, err
 }
 
 // RemoveWithContext removes a path, runs the sync-phase cascade, and returns
-// the cascade result alongside the removed hash.
-func (n *NotifyingLocationIndex) RemoveWithContext(path string, ctx *MutationContext) (hash.Hash, bool, *CascadeResult) {
+// the cascade result alongside the removed hash. A non-nil error is the inner
+// index's unbind failure: nothing was unbound, no event fires, no consumer
+// runs.
+func (n *NotifyingLocationIndex) RemoveWithContext(path string, ctx *MutationContext) (hash.Hash, bool, *CascadeResult, error) {
 	return n.removeInternal(path, ctx)
 }
 
-func (n *NotifyingLocationIndex) removeInternal(path string, ctx *MutationContext) (hash.Hash, bool, *CascadeResult) {
-	h, ok := n.inner.Remove(path)
+func (n *NotifyingLocationIndex) removeInternal(path string, ctx *MutationContext) (hash.Hash, bool, *CascadeResult, error) {
+	h, ok, err := n.inner.Remove(path)
+	if err != nil {
+		return hash.Hash{}, false, nil, err
+	}
 	if !ok {
-		return h, false, nil
+		return h, false, nil, nil
 	}
 
 	evt := TreeChangeEvent{
@@ -315,8 +318,7 @@ func (n *NotifyingLocationIndex) removeInternal(path string, ctx *MutationContex
 
 	n.observeCommit(evt)
 	cr := n.runCascade(evt, ctx)
-	n.emit(evt)
-	return h, true, cr
+	return h, true, n.emitAfterCommit(evt, cr, ctx), nil
 }
 
 // runCascade iterates named sync hooks in order. On the first non-200 return,
@@ -368,6 +370,10 @@ func (n *NotifyingLocationIndex) List(prefix string) []LocationEntry {
 	return n.inner.List(prefix)
 }
 
+func (n *NotifyingLocationIndex) ListErr(prefix string) ([]LocationEntry, error) {
+	return ListChecked(n.inner, prefix)
+}
+
 func (n *NotifyingLocationIndex) LenPrefix(prefix string) int {
 	return n.inner.LenPrefix(prefix)
 }
@@ -413,22 +419,15 @@ func (n *NotifyingLocationIndex) CompareAndRemove(path string, expected hash.Has
 
 // emit tries to send an event to the async channel. Returns:
 //   - nil on successful send.
-//   - ErrShuttingDown if the peer is shutting down (done closed) — the
-//     event is not delivered but this is not an error condition for the
-//     caller; it just signals the write happened during teardown.
-//   - ErrEventBufferFull if the channel is full and would block. The
-//     binding has already committed at the storage layer (per V7 §2870);
-//     only the event was not delivered. Caller decides whether to retry,
-//     surface as a 500 storage_error, log + continue, or treat as fatal.
+//   - ErrShuttingDown if the peer is shutting down (done closed).
+//   - ErrEventBufferFull if the channel is full and would block.
 //
-// Design rationale: see ErrEventBufferFull doc above. Briefly: silently
-// dropping the event corrupts the cascade contract (downstream consumers
-// believe they've seen every transition when they haven't); blocking the
-// caller until consumed gives one slow / un-drained sink the power to
-// halt the entire peer's write path. Both are wrong. Returning an error
-// pushes the decision to the caller, whose code has the context to make
-// it correctly. This mirrors §2688's contract for storage-layer
-// transient I/O failures.
+// Either error is a loss AFTER the commit (per V7 §2870 the binding has
+// already landed): emitAfterCommit records it on the CascadeResult, the
+// saturation counter and the debug log, and never returns it as the write's
+// error. Blocking the caller until consumed would give one slow sink the
+// power to halt the peer's write path; refusing the write would refuse a
+// write that landed (core -K K7/K8).
 func (n *NotifyingLocationIndex) emit(evt TreeChangeEvent) error {
 	// Suppression path: no-op for events fired during construction's seed
 	// phase or any explicit bulk-rebuild. Sync hooks have already run; the
@@ -455,7 +454,7 @@ func (n *NotifyingLocationIndex) emit(evt TreeChangeEvent) error {
 		// growth means the consumer pipeline is undersized for the workload.
 		count := n.droppedEvents.Add(1)
 		if n.debugLog != nil {
-			n.debugLog.Printf("tree event buffer full (saturation count: %d): path=%s — caller should retry or surface as storage_error", count, evt.Path)
+			n.debugLog.Printf("tree event buffer full (saturation count: %d): path=%s — event dropped after the binding committed", count, evt.Path)
 		}
 		return ErrEventBufferFull
 	}

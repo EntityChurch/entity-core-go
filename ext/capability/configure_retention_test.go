@@ -63,7 +63,7 @@ func TestConfigureRetentionEndsAtItsEvent(t *testing.T) {
 	nli := store.NewNotifyingLocationIndex(store.NewMemoryLocationIndex(), make(chan store.TreeChangeEvent, 64), nil)
 	nli.AddCommitObserver(handler.RetentionEndObserver(cs))
 	li := store.NewNamespacedIndex(nli, string(kp.PeerID()))
-	held := func() bool { return store.Held(cs, li, l.ContentHash) }
+	held := func() bool { return noStoreErr(store.Held(cs, li, l.ContentHash)) }
 	hctxFor := func(presented entity.Entity) *handler.HandlerContext {
 		return &handler.HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: kp.PeerID(),
 			AuthorHash: callerID.ContentHash, CallerCapability: presented,
@@ -86,7 +86,7 @@ func TestConfigureRetentionEndsAtItsEvent(t *testing.T) {
 	}
 	remove := func(pattern string) {
 		t.Helper()
-		if _, ok, _ := hctxFor(entity.Entity{}).TreeRemove(PolicyPathPrefix+"/"+pattern, "tree-put"); !ok {
+		if _, ok, _, _ := hctxFor(entity.Entity{}).TreeRemove(PolicyPathPrefix+"/"+pattern, "tree-put"); !ok {
 			t.Fatalf("no entry bound at %s to remove", pattern)
 		}
 	}
@@ -133,4 +133,13 @@ func TestConfigureRetentionEndsAtItsEvent(t *testing.T) {
 	if held() {
 		t.Fatal("after the canonical entry's removal, L is still held")
 	}
+}
+
+// noStoreErr unwraps a (bool, error) store answer in a test; a store error
+// fails loudly (these tests run on stores that do not fail).
+func noStoreErr(b bool, err error) bool {
+	if err != nil {
+		panic(err)
+	}
+	return b
 }

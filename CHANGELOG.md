@@ -218,6 +218,119 @@ Development lands on `dev`; `master` carries the last release.
   HTTP polling (`GET`) is unaffected, including when it is mounted on the same
   listener.
 
+### Changed — a token this peer issued is honored only while it holds its record of issuing it
+
+- **Losing state can no longer widen what this peer honors.** Every root
+  capability this peer signs and would honor is recorded in its own tree, at
+  `system/capability/issued/{hex(hash)}`, before the token leaves the peer.
+  When the token is presented, the peer refuses it `403 capability_denied` if
+  it holds no such record. Before this, a peer that kept its key and lost its
+  tree (an in-memory store restarted under a persistent name, for example)
+  accepted every token it had ever issued again, revoked ones included.
+- **After a restart with in-memory storage, every holder re-authenticates.**
+  Tokens issued before the restart, from the handshake, from
+  `system/capability` `request` or from an extension, are refused. A peer with
+  persistent storage keeps its records and its revocations in the same store.
+- **A failed record write fails the mint.** The operation answers
+  `500 storage_error` (or `507 storage_full`) and delivers no token.
+- **Revocation is unchanged**, and a record cannot undo it: a revoked token
+  stays refused whether or not its record is present. Removing a record is
+  not revocation; it makes this peer refuse the token.
+- **The record is checked after every other check on the presented token.**
+  A revoked token answers `403 capability_revoked`, an expired one
+  `403 capability_expired`, and one used outside its scope the scope refusal,
+  whether or not its record is present. Only a token that passes all of those
+  and has no record is refused `403 capability_denied` for it.
+- **A peer does not issue a token until its clock has passed the instant it
+  started.** A holder that re-authenticates in the first millisecond after a
+  restart could otherwise be issued a byte-identical copy of its pre-restart
+  token, which would also make every token delegated from that one valid
+  again. A peer whose clock does not advance within two seconds of starting
+  fails to start.
+- **Records of expired tokens are dropped.** Once a token has been expired
+  for longer than the peer's declared clock skew, its record decides nothing.
+  The peer drops such records at startup and every ten minutes while it
+  serves. A token with no expiry keeps its record.
+- **A root signed with this peer's key outside any of its operations needs a
+  record written for it.** That includes a token an embedding application
+  signs with the peer's key, or a multi-signature root the peer's key
+  co-signs. Write it with authority over `system/capability/issued/`, which
+  should be granted as you would grant administration.
+- Go API: `capability.RecordIssuance`, `capability.HoldsIssuanceRecord`,
+  `capability.IssuedHere`, `capability.IssuancePathFor`,
+  `capability.SweepIssuanceRecords`, `capability.AwaitClockPast` and
+  `HandlerContext.RecordIssuance` are added. `types.PartialResultData`'s
+  `ConsumersErrored` field is removed: it was never populated, and the `207`
+  partial-result envelope defines no such member.
+- **The record is written by the peer itself**, as part of the operation that
+  issues the token. It is not attributed to the issuing handler's grant or to
+  the caller's capability.
+
+### Fixed — reads that went past a caller's grant
+
+- **`tree:extract` with `since` filters each binding**, as full and `paths`
+  extracts already did. A grant that excludes a sub-path inside the prefix no
+  longer receives the excluded entities in a since-mode extract.
+- **A `tree:put` compare-and-swap conflict no longer prints the current hash.**
+  A caller that may write a path but not read it learned what was bound there.
+  `409 hash_mismatch` is unchanged; a caller that may read the path asks
+  `tree:get` for its hash.
+- **A caller capability that does not decode is refused** by the tree
+  handler's per-path checks. It used to be treated as allowing everything.
+
+### Changed — store failures are reported as store failures
+
+- **A delete whose unbind fails answers `500 storage_error`**, not
+  `404 not_found`. It used to report that the path was not bound while the
+  binding was still there.
+- **A store failure in any handler answers `500 storage_error`**, or
+  `507 storage_full` when the database is full, instead of
+  `500 handler_error`. A content-store failure on `tree:put` is no longer
+  reported as `not_found`.
+- **A write whose binding landed is never answered as a refusal.** If the
+  binding committed and only the asynchronous change event could not be
+  queued, the write now succeeds. The lost event is reported separately.
+- **A tree listing whose store read fails partway answers `500 storage_error`**,
+  not a `200` holding the entries read so far. The same holds for a snapshot
+  or extract over a prefix.
+- **A SQLite compare-and-swap whose read fails is a storage error**, not
+  "no binding".
+- **Content retention checks report their failures.** Keeping a signature is
+  refused with `storage_error` when the peer cannot establish that the
+  signed entity is held.
+- Go API, breaking: `LocationIndex.Remove` returns `(hash.Hash, bool, error)`;
+  `RemoveWithContext` and `HandlerContext.TreeRemove` gain an error; a
+  non-nil error from `LocationIndex.Set` now always means the binding did not
+  land, and `CascadeResult.EventDeliveryErr` carries a lost event;
+  `store.Held`, `BindsHash`, `Retained` and `RetainsUnder` return
+  `(bool, error)`. `store.ListChecked` and the `store.ListReader` interface
+  are added, and every index in `core/store` implements `ListErr`. `List`,
+  `Get`, `Has` and `LenPrefix` still report no error.
+
+### Removed — the durability extension
+
+- **The durability extension is no longer implemented.** It has been withdrawn
+  from the specifications; a write's answer reports what the write did, and
+  durability is not a protocol property.
+- **`durability_request` on an EXECUTE is now an unknown member and is
+  ignored.** The request is dispatched and answered exactly as it would be
+  without it. A malformed `durability_request` is no longer refused
+  `400 invalid_request`; a level that cannot be met is no longer refused
+  `412`; a repeated `(author, request_id)` is no longer answered `409` on the
+  extension's account; and an asynchronous `deliver_to` request is
+  acknowledged with the plain `202`.
+- **Responses no longer carry a `durability` field**, and the peer no longer
+  publishes a durability advertisement at `system/durability`.
+- **The `system/durability-request`, `system/durability-result` and
+  `system/durability-advertisement` types are no longer registered.**
+- **The validator's `durability` category is removed**, along with the
+  durability scenario in the multi-peer convergence run.
+- Go API: `types.DurabilityRequestData`, `DurabilityResultData`,
+  `DurabilityAdvertisementData` and their constants,
+  `ExecuteData.DurabilityRequest`, `ExecuteResponseData.Durability`,
+  `protocol.DurabilityPolicy`, `AsyncDelivery.DurabilityRequest` and
+  `handler.StatusPreconditionFailed` are removed.
+
 ### Fixed
 
 - **A peer-relative `deliver_to` is accepted as local.** It was refused.

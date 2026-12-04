@@ -192,7 +192,9 @@ func (h *Handler) handleConfigSet(hctx *handler.HandlerContext, params types.Rev
 
 	// Disable auto-version: remove tracking-config AFTER config write (§6.1 ordering).
 	if disablingAutoVersion {
-		hctx.TreeRemove(trackingPathStr, "config")
+		if _, _, _, err := hctx.TreeRemove(trackingPathStr, "config"); err != nil {
+			return nil, err
+		}
 		trackingAction = "deleted"
 	}
 
@@ -254,11 +256,15 @@ func (h *Handler) handleConfigDelete(hctx *handler.HandlerContext, params types.
 	trackingPathStr := ""
 
 	// Delete config binding first, then tracking-config if needed.
-	hctx.TreeRemove(configPathStr, "config")
+	if _, _, _, err := hctx.TreeRemove(configPathStr, "config"); err != nil {
+		return nil, err
+	}
 
 	if wasAutoVersion {
 		trackingPathStr = "system/tree/tracking-config/" + trackingConfigKey(prevCfg.Prefix)
-		hctx.TreeRemove(trackingPathStr, "config")
+		if _, _, _, err := hctx.TreeRemove(trackingPathStr, "config"); err != nil {
+			return nil, err
+		}
 		trackingAction = "deleted"
 	}
 

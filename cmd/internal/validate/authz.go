@@ -40,6 +40,7 @@ import (
 	"strings"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -85,6 +86,12 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 	// remains FAIL per v7.71's no-catch-all MUST.
 	r.Declare("authz_revoked_core_1",
 		"V7 §9.0 (AUTHZ-REVOKED-CORE-1) as amended by core post-0.8.3.25 rev 4 L-18 (§3.3/§5.2a): the ROLE §5.5 401 carve-out is deleted — revocation is 403 capability_revoked everywhere, and under S-7 every verifier checks every link's marker, so it always knows the reason: a revoked cap on use MUST surface 403 capability_revoked")
+	r.Declare("authz_revoked_record_dropped_still_revoked",
+		"V7 §3.3/§5.5 as amended by core post-0.8.3.33 -K §3.3 (DRAFT 2, kept by DRAFT 3): a root with a held revocation marker answers 403 capability_revoked whether or not its issuance record is held — revocation runs before the record step, so dropping a revoked root's record never turns its answer into capability_denied")
+	r.Declare("authz_out_of_scope_revoked_root_record_held_and_dropped",
+		"V7 §6.5 as amended by core post-0.8.3.33 -K DRAFT 3 §3.3, §8 (F278): scope runs before revocation and the issuance record, so a revoked root presented outside its scope answers scope's 403 capability_denied with its record held AND with it dropped — the same pair both times; the code never depends on record state the caller cannot observe")
+	r.Declare("authz_expired_chain_root_record_dropped",
+		"V7 §6.5 as amended by core post-0.8.3.33 -K DRAFT 3 §3.3, §8 (F277): the record is its own step after revocation, so an expired chain whose root's issuance record was dropped answers 403 capability_expired, never capability_denied; a live child of the same root answers 200 before the drop and 403 capability_denied after it (the record was dropped and is checked)")
 	r.Declare("authz_no_catchall_1",
 		"V7 v7.71 §A4-AUTHZ (AUTHZ-NO-CATCHALL-1): granter identity unresolvable during chain verify MUST surface 403 capability_denied (§5.5 `granter is null → DENY`) — explicit regression pin against the verification_failed catch-all")
 	r.Declare("authz_expired_1",
@@ -392,6 +399,28 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 			return *setup
 		}
 		return revokedOnUseOutcome("AUTHZ-REVOKED-CORE-1", status, code)
+	})
+
+	r.Run("authz_revoked_record_dropped_still_revoked", func() CheckOutcome {
+		status, code, setup := stageRevokedCapProbeOpts(ctx, client, capURI, treeURI, true)
+		if setup != nil {
+			return *setup
+		}
+		if status == 403 && code == "capability_revoked" {
+			return PassCheck("a revoked root whose issuance record was dropped answered 403 capability_revoked")
+		}
+		if status == 403 && code == "capability_denied" {
+			return FailCheck("a revoked root whose issuance record was dropped answered 403 capability_denied: the record check runs ahead of revocation; it is its own step after it (core -K DRAFT 3 §3.3)")
+		}
+		return FailCheck(fmt.Sprintf("a revoked root whose issuance record was dropped answered %d %q; want 403 capability_revoked (core -K §3.3)", status, code))
+	})
+
+	r.Run("authz_out_of_scope_revoked_root_record_held_and_dropped", func() CheckOutcome {
+		return probeOutOfScopeRevokedRoot(ctx, client, capURI, treeURI)
+	})
+
+	r.Run("authz_expired_chain_root_record_dropped", func() CheckOutcome {
+		return probeExpiredChainRootRecordDropped(ctx, client, capURI, treeURI)
 	})
 
 	r.Run("authz_no_catchall_1", func() CheckOutcome {
@@ -1054,6 +1083,15 @@ func runAuthz(ctx context.Context, client *PeerClient) []CheckResult {
 // authz_revoked_core_1 (core surface); the two callers only differ on
 // how they interpret the (status, code) pair per V7 v7.71 + v7.72 §9.0.
 func stageRevokedCapProbe(ctx context.Context, client *PeerClient, capURI, treeURI string) (uint, string, *CheckOutcome) {
+	return stageRevokedCapProbeOpts(ctx, client, capURI, treeURI, false)
+}
+
+// stageRevokedCapProbeOpts is stageRevokedCapProbe; with dropRecord the owner
+// unbinds the token's issuance record after the revoke and before the use
+// (core -K DRAFT 2 §3.3, §8: a marked root answers capability_revoked whether
+// or not its record is held). The drop goes through recordWriter(), the
+// client whose authority writes system/capability/issued/ (administration).
+func stageRevokedCapProbeOpts(ctx context.Context, client *PeerClient, capURI, treeURI string, dropRecord bool) (uint, string, *CheckOutcome) {
 	if len(client.Grants()) == 0 {
 		out := SkipCheck("no authenticated grants to attenuate from")
 		return 0, "", &out
@@ -1193,6 +1231,22 @@ func stageRevokedCapProbe(ctx context.Context, client *PeerClient, capURI, treeU
 		out := FailCheck(fmt.Sprintf("revoke setup returned status=%d", revRespData.Status))
 		return 0, "", &out
 	}
+	if dropRecord {
+		recPath := capability.IssuancePathFor(issued)
+		st, err := client.recordWriter().TreeRemove(ctx, recPath)
+		if err != nil {
+			out := FailCheck("drop the issuance record: " + err.Error())
+			return 0, "", &out
+		}
+		switch {
+		case st == 404:
+			out := FailCheck(fmt.Sprintf("no issuance record at %s to drop (404): the peer did not record the root `request` minted, and did not keep it through `revoke` (core -K K3; DRAFT 2 deletes revoke's optional unbind)", recPath))
+			return 0, "", &out
+		case st < 200 || st >= 300:
+			out := FailCheck(fmt.Sprintf("dropping the issuance record at %s under the owner's authority answered %d", recPath, st))
+			return 0, "", &out
+		}
+	}
 	return use()
 }
 
@@ -1294,4 +1348,257 @@ func revokedOnUseOutcome(row string, status uint, code string) CheckOutcome {
 		return FailCheck(fmt.Sprintf("%s FAIL: a revoked capability was ADMITTED (status %d)", row, status))
 	}
 	return FailCheck(fmt.Sprintf("%s FAIL: returned status=%d code=%q; core rev 4 L-18 pins 403 capability_revoked", row, status, code))
+}
+
+// requestedRoot is a root the target minted on `request`, with its signature.
+type requestedRoot struct {
+	cap, sig entity.Entity
+}
+
+// kProbeTarget is the one path a requestedRoot's grant names; kProbeOutside
+// is a path it does not.
+const (
+	kProbeTarget  = "system/type/system/peer"
+	kProbeOutside = "system/type/system/identity"
+)
+
+// requestNarrowRoot asks the target for a root granting system/tree get on
+// kProbeTarget alone, so a get anywhere else is outside its scope.
+func requestNarrowRoot(ctx context.Context, client *PeerClient, capURI string) (requestedRoot, *CheckOutcome) {
+	params, err := types.CapabilityRequestData{Grants: []types.GrantEntry{{
+		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+		Resources:  types.CapabilityScope{Include: []string{kProbeTarget}},
+		Operations: types.CapabilityScope{Include: []string{"get"}},
+	}}}.ToEntity()
+	if err != nil {
+		out := FailCheck("build cap-request params: " + err.Error())
+		return requestedRoot{}, &out
+	}
+	respEnv, _, err := client.SendExecute(ctx, capURI, "request", params, nil)
+	if err != nil {
+		out := FailCheck("send cap-request: " + err.Error())
+		return requestedRoot{}, &out
+	}
+	respData, err := types.ExecuteResponseDataFromEntity(respEnv.Root)
+	if err != nil {
+		out := FailCheck("decode cap-request response: " + err.Error())
+		return requestedRoot{}, &out
+	}
+	if respData.Status != 200 {
+		out := SkipCheck(fmt.Sprintf("cap-request setup returned %d; the row needs a root the target minted", respData.Status))
+		return requestedRoot{}, &out
+	}
+	var resultEnt entity.Entity
+	var grant types.CapabilityGrantData
+	if ecf.Decode(respData.Result, &resultEnt) != nil || ecf.Decode(resultEnt.Data, &grant) != nil {
+		out := FailCheck("decode the cap-request grant")
+		return requestedRoot{}, &out
+	}
+	root := requestedRoot{cap: respEnv.Included[grant.Token]}
+	for _, e := range respEnv.Included {
+		var sd types.SignatureData
+		if e.Type == types.TypeSignature && ecf.Decode(e.Data, &sd) == nil && sd.Target == grant.Token {
+			root.sig = e
+			break
+		}
+	}
+	if root.cap.Type == "" || root.sig.Type == "" {
+		out := SkipCheck("the issued token or its signature is not in the cap-request response's included")
+		return requestedRoot{}, &out
+	}
+	return root, nil
+}
+
+// useUnder sends a tree get of path under capEnt/capSig, carrying extras and
+// the target's identity entities from the handshake.
+func useUnder(ctx context.Context, client *PeerClient, treeURI, path string, capEnt, capSig entity.Entity, extras map[hash.Hash]entity.Entity) (uint, string, *CheckOutcome) {
+	params, _, err := buildSimpleGetParams()
+	if err != nil {
+		out := FailCheck("build probe params: " + err.Error())
+		return 0, "", &out
+	}
+	all := map[hash.Hash]entity.Entity{}
+	for h, e := range client.AuthenticateIncluded() {
+		all[h] = entity.Entity{Type: e.Type, Data: e.Data, ContentHash: h}
+	}
+	for h, e := range extras {
+		all[h] = e
+	}
+	env, _, err := client.SendExecuteWithCap(ctx, treeURI, "get", params,
+		&types.ResourceTarget{Targets: []string{path}}, capEnt, capSig, all)
+	if err != nil {
+		out := FailCheck("send: " + err.Error())
+		return 0, "", &out
+	}
+	st, code, _, err := extractStatusAndCode(env)
+	if err != nil {
+		out := FailCheck("extract response: " + err.Error())
+		return 0, "", &out
+	}
+	return st, code, nil
+}
+
+// revokeRoot revokes root, presenting it with its signature.
+func revokeRoot(ctx context.Context, client *PeerClient, capURI string, root requestedRoot) *CheckOutcome {
+	params, err := types.CapabilityRevokeRequestData{Token: root.cap.ContentHash, Reason: "-K DRAFT 3 §8 probe"}.ToEntity()
+	if err != nil {
+		out := FailCheck("build revoke-request: " + err.Error())
+		return &out
+	}
+	env, _, err := client.SendExecuteWithIncluded(ctx, capURI, "revoke", params, nil,
+		map[hash.Hash]entity.Entity{root.cap.ContentHash: root.cap, root.sig.ContentHash: root.sig})
+	if err != nil {
+		out := FailCheck("send revoke: " + err.Error())
+		return &out
+	}
+	st, code, _, err := extractStatusAndCode(env)
+	switch {
+	case err != nil:
+		out := FailCheck("decode revoke response: " + err.Error())
+		return &out
+	case st == 403:
+		out := SkipCheck("the validator's capability does not cover system/capability:revoke")
+		return &out
+	case st != 200:
+		out := FailCheck(fmt.Sprintf("revoke setup answered %d %q", st, code))
+		return &out
+	}
+	return nil
+}
+
+// dropRootRecord unbinds root's issuance record under the owner's authority.
+func dropRootRecord(ctx context.Context, client *PeerClient, root requestedRoot) *CheckOutcome {
+	recPath := capability.IssuancePathFor(root.cap.ContentHash)
+	st, err := client.recordWriter().TreeRemove(ctx, recPath)
+	switch {
+	case err != nil:
+		out := FailCheck("drop the issuance record: " + err.Error())
+		return &out
+	case st == 404:
+		out := FailCheck(fmt.Sprintf("no issuance record at %s to drop (404): the peer did not record the root `request` minted (core -K K3)", recPath))
+		return &out
+	case st < 200 || st >= 300:
+		out := FailCheck(fmt.Sprintf("dropping the issuance record at %s under the owner's authority answered %d", recPath, st))
+		return &out
+	}
+	return nil
+}
+
+// probeOutOfScopeRevokedRoot is -K DRAFT 3 §8's two-condition row (F278): a
+// revoked root presented outside its scope, record held, then dropped.
+func probeOutOfScopeRevokedRoot(ctx context.Context, client *PeerClient, capURI, treeURI string) CheckOutcome {
+	root, out := requestNarrowRoot(ctx, client, capURI)
+	if out != nil {
+		return *out
+	}
+	// Controls: in scope the root is admitted, outside it scope refuses.
+	if st, code, out := useUnder(ctx, client, treeURI, kProbeTarget, root.cap, root.sig, nil); out != nil {
+		return *out
+	} else if st < 200 || st >= 300 {
+		return FailCheck(fmt.Sprintf("positive control: the root's in-scope use answered %d %q before any revocation", st, code))
+	}
+	scopeSt, scopeCode, out := useUnder(ctx, client, treeURI, kProbeOutside, root.cap, root.sig, nil)
+	if out != nil {
+		return *out
+	}
+	if scopeSt != 403 || scopeCode != "capability_denied" {
+		return FailCheck(fmt.Sprintf("control: the live root's out-of-scope use answered %d %q, want scope's 403 capability_denied", scopeSt, scopeCode))
+	}
+	if out := revokeRoot(ctx, client, capURI, root); out != nil {
+		return *out
+	}
+	heldSt, heldCode, out := useUnder(ctx, client, treeURI, kProbeOutside, root.cap, root.sig, nil)
+	if out != nil {
+		return *out
+	}
+	if out := dropRootRecord(ctx, client, root); out != nil {
+		return *out
+	}
+	dropSt, dropCode, out := useUnder(ctx, client, treeURI, kProbeOutside, root.cap, root.sig, nil)
+	if out != nil {
+		return *out
+	}
+	if heldSt == scopeSt && heldCode == scopeCode && dropSt == scopeSt && dropCode == scopeCode {
+		return PassCheck(fmt.Sprintf("a revoked root outside its scope answered scope's %d %q with its record held and with it dropped", scopeSt, scopeCode))
+	}
+	return FailCheck(fmt.Sprintf("a revoked root outside its scope answered %d %q with its record held and %d %q with it dropped; want scope's %d %q both times — scope runs before revocation and the record (core -K DRAFT 3 §3.3)",
+		heldSt, heldCode, dropSt, dropCode, scopeSt, scopeCode))
+}
+
+// probeExpiredChainRootRecordDropped is -K DRAFT 3 §8's expiry row (F277),
+// reached at a black box: the target's root is live, so the expired link is a
+// child the validator delegates from it. Validity judges every link before
+// the record step, so the expired chain answers capability_expired after the
+// root's record is dropped; a live child of the same root shows the record
+// was dropped and is checked.
+func probeExpiredChainRootRecordDropped(ctx context.Context, client *PeerClient, capURI, treeURI string) CheckOutcome {
+	root, out := requestNarrowRoot(ctx, client, capURI)
+	if out != nil {
+		return *out
+	}
+	rd, err := types.CapabilityTokenDataFromEntity(root.cap)
+	if err != nil {
+		return FailCheck("decode the requested root: " + err.Error())
+	}
+	identity := client.IdentityEntity()
+	now := uint64(time.Now().UnixMilli())
+	// §PR-8: the child's granter is the validator, so it names the target's
+	// paths absolutely.
+	abs := "/" + string(client.RemotePeerID()) + "/"
+	child := func(expiresAt uint64, createdAt uint64) (entity.Entity, entity.Entity, error) {
+		if rd.ExpiresAt != nil && expiresAt > *rd.ExpiresAt {
+			expiresAt = *rd.ExpiresAt
+		}
+		parent := root.cap.ContentHash
+		return createCapabilityToken(types.CapabilityTokenData{
+			Grants: []types.GrantEntry{{
+				Handlers:   types.CapabilityScope{Include: []string{abs + "system/tree"}},
+				Resources:  types.CapabilityScope{Include: []string{abs + kProbeTarget}},
+				Operations: types.CapabilityScope{Include: []string{"get"}},
+			}},
+			Granter:   types.SingleSigGranter(identity.ContentHash),
+			Grantee:   identity.ContentHash,
+			Parent:    &parent,
+			CreatedAt: createdAt,
+			ExpiresAt: &expiresAt,
+		}, client.Keypair(), identity)
+	}
+	// Past every declared skew (S ≤ 300 s): valid until F ≥ expires_at + S.
+	expired, expiredSig, err := child(now-2*300_000, now-3_600_000)
+	if err != nil {
+		return FailCheck("build the expired child: " + err.Error())
+	}
+	live, liveSig, err := child(now+5*60_000, now)
+	if err != nil {
+		return FailCheck("build the live child: " + err.Error())
+	}
+	chain := map[hash.Hash]entity.Entity{root.cap.ContentHash: root.cap, root.sig.ContentHash: root.sig, identity.ContentHash: identity}
+	if st, code, out := useUnder(ctx, client, treeURI, kProbeTarget, live, liveSig, chain); out != nil {
+		return *out
+	} else if st < 200 || st >= 300 {
+		return FailCheck(fmt.Sprintf("positive control: a live child of the requested root answered %d %q before the drop", st, code))
+	}
+	if st, code, out := useUnder(ctx, client, treeURI, kProbeTarget, expired, expiredSig, chain); out != nil {
+		return *out
+	} else if st != 403 || code != "capability_expired" {
+		return FailCheck(fmt.Sprintf("control: the expired child answered %d %q with the root's record held, want 403 capability_expired", st, code))
+	}
+	if out := dropRootRecord(ctx, client, root); out != nil {
+		return *out
+	}
+	liveSt, liveCode, out := useUnder(ctx, client, treeURI, kProbeTarget, live, liveSig, chain)
+	if out != nil {
+		return *out
+	}
+	if liveSt != 403 || liveCode != "capability_denied" {
+		return FailCheck(fmt.Sprintf("control: after the root's record was dropped, its live child answered %d %q, want 403 capability_denied (core -K K2) — the row cannot tell the record step from no step", liveSt, liveCode))
+	}
+	st, code, out := useUnder(ctx, client, treeURI, kProbeTarget, expired, expiredSig, chain)
+	if out != nil {
+		return *out
+	}
+	if st == 403 && code == "capability_expired" {
+		return PassCheck("an expired chain whose root's record was dropped answered 403 capability_expired; its live sibling answered 403 capability_denied")
+	}
+	return FailCheck(fmt.Sprintf("an expired chain whose root's record was dropped answered %d %q; want 403 capability_expired — validity runs before the record step (core -K DRAFT 3 §3.3)", st, code))
 }

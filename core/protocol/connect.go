@@ -969,7 +969,11 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 				// never handed back: the next handshake mints fresh (rev 9 S-7 —
 				// a case-(a) revoke of one's own handshake token is the case).
 				notRevoked := !req.Context.LocationIndex.Has(capability.RevocationPathFor(mintedCap.ContentHash))
-				if grantsMatch && live && formatMatches && notRevoked {
+				// Core -K (§4.2): a token is handed back only while its
+				// issuance record is held — without one this peer would refuse
+				// it when presented, so the next handshake mints fresh.
+				recorded := capability.HoldsIssuanceRecord(req.Context.LocationIndex, mintedCap.ContentHash)
+				if grantsMatch && live && formatMatches && notRevoked && recorded {
 					sigPath := types.InvariantSignaturePath(string(h.localPeerID), mintedCap.ContentHash)
 					if sigHash, sigOK := req.Context.LocationIndex.Get(sigPath); sigOK {
 						// The entity at our own pointer is handed out only when it
@@ -1055,6 +1059,16 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 		capSigEntity, err = entity.NewEntityFormat(cs.ActiveHashFormat, types.TypeSignature, cbor.RawMessage(capSigRaw))
 		if err != nil {
 			return nil, err
+		}
+
+		// Core -K K3 (§4.2, §5.1): the token is recorded before the response
+		// leaves. With no record this peer would refuse it when presented, so
+		// a mint that cannot write one fails, and nothing is delivered.
+		if req.Context == nil || req.Context.Store == nil || req.Context.LocationIndex == nil {
+			return nil, fmt.Errorf("%w: authenticate: no store to record the minted token in (§5.1)", ecerrors.ErrStorage)
+		}
+		if err := capability.RecordIssuance(req.Context.Store, req.Context.LocationIndex.Set, capEntity); err != nil {
+			return nil, fmt.Errorf("authenticate: %w", err)
 		}
 
 		// §9.1 R6-e: persist cap + cap-signature + the session entity's

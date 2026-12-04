@@ -84,10 +84,20 @@ func (x *overlayIndex) Has(path string) bool {
 	return ok
 }
 
-func (x *overlayIndex) Remove(path string) (hash.Hash, bool) { return x.inner.Remove(path) }
+func (x *overlayIndex) Remove(path string) (hash.Hash, bool, error) { return x.inner.Remove(path) }
 
 func (x *overlayIndex) List(prefix string) []LocationEntry {
-	out := x.inner.List(prefix)
+	out, _ := x.ListErr(prefix)
+	return out
+}
+
+// ListErr is the overlay laid over the inner index's checked listing; an inner
+// failure is returned as-is, never covered by the overlay's own paths.
+func (x *overlayIndex) ListErr(prefix string) ([]LocationEntry, error) {
+	out, err := ListChecked(x.inner, prefix)
+	if err != nil {
+		return out, err
+	}
 	for i, e := range out {
 		if h, ok := x.o.paths[x.o.abs(e.Path)]; ok {
 			out[i].Hash = h
@@ -100,7 +110,7 @@ func (x *overlayIndex) List(prefix string) []LocationEntry {
 		}
 		out = append(out, LocationEntry{Path: p, Hash: h})
 	}
-	return out
+	return out, nil
 }
 
 func (x *overlayIndex) LenPrefix(prefix string) int {
@@ -130,12 +140,12 @@ func (x *overlayIndex) SetWithContext(path string, h hash.Hash, ctx *MutationCon
 	return nil, x.inner.Set(path, h)
 }
 
-func (x *overlayIndex) RemoveWithContext(path string, ctx *MutationContext) (hash.Hash, bool, *CascadeResult) {
+func (x *overlayIndex) RemoveWithContext(path string, ctx *MutationContext) (hash.Hash, bool, *CascadeResult, error) {
 	if cw, ok := x.inner.(ContextualWriter); ok {
 		return cw.RemoveWithContext(path, ctx)
 	}
-	h, ok := x.inner.Remove(path)
-	return h, ok, nil
+	h, ok, err := x.inner.Remove(path)
+	return h, ok, nil, err
 }
 
 type overlayContent struct {

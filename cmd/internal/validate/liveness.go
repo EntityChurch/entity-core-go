@@ -513,6 +513,9 @@ func armDialback(ctx context.Context, client *PeerClient, lc *livenessCounterpar
 	if err != nil {
 		return nil, fmt.Errorf("create delivery token: %w", err)
 	}
+	if err := dc.RecordAt(lc.peer.Store(), lc.peer.LocationIndex()); err != nil {
+		return nil, fmt.Errorf("record delivery token: %w", err)
+	}
 	pattern := "system/validate/" + tag + "/*"
 	if _, _, _, err := client.SubscribeChained(ctx, pattern, deliverURI, "receive",
 		dc, []string{"created"}, nil); err != nil {

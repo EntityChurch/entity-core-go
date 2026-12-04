@@ -244,7 +244,7 @@ func TestARetentionEndsWhenItsAuthorityIsNoLongerBound(t *testing.T) {
 				if err := install(t, p, L, 3); err != nil {
 					t.Fatal(err)
 				}
-				if _, ok := p.tree.Remove(path); !ok {
+				if _, ok, _ := p.tree.Remove(path); !ok {
 					t.Fatal("not bound")
 				}
 				if held(t, p, lSig) || held(t, p, rootSig) {

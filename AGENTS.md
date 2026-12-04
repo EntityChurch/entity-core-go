@@ -159,7 +159,7 @@ sweep does not "fix" it. The pointer-vs-receipt distinction and the worked case:
 
 - **Cross-repo git:** git in `entity-core-go` is in scope — commit/push freely, no per-commit asking (don't force-push or rewrite published history). **Never run git in `entity-core-py`, `entity-core-rust`, `entity-core-protocol`, or `entity-system-architecture`** — those are coordinated through the operator. Hook-enforced (`scripts/hooks/`).
 - **Spec is the upstream source of truth.** Don't edit `../entity-core-protocol/...` or `../entity-system-architecture/...` from here, and don't write implementation reviews/reports there — those go in `entity-core-go/docs/`. A handed `PROPOSAL-*.md` is **already merged** on the arch side: do the Go impl, don't ask whether to also update the spec or whether to proceed. Spec ambiguities and corrections **to** a proposal go in `docs/validation/spec-issues/` here, and get routed.
-- **`EXTENSION-DURABILITY`** is **exploratory / optional / not actively developed** — implemented only as a reference; absence of the surface is conformant; no deployment depends on it (the `durability` validation category reflects this).
+- **`EXTENSION-DURABILITY`** is **archived by the spec seat ("do not build")** and go no longer implements it; an EXECUTE's `durability_request` is ignored as an unknown member.
 
 ## Protocol / interop invariants agents repeatedly get wrong
 

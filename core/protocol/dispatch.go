@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -18,13 +17,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
-
-// dedupKey formats the (author, request_id) idempotency key used by the
-// durability contract (EXTENSION-DURABILITY §5 / §6 / §8). Author hash hex
-// + ":" + request_id is the canonical receiver-side uniqueness key.
-func dedupKey(authorHash hash.Hash, requestID string) string {
-	return authorHash.String() + ":" + requestID
-}
 
 const connectPath = "system/protocol/connect"
 
@@ -95,12 +87,6 @@ type Dispatcher struct {
 	// StopAsyncPool() (wired into Peer.Close()).
 	asyncPool *asyncPool
 
-	// DurabilityPolicy is the receiver's own configured durability policy
-	// (EXTENSION-DURABILITY §4 — exploratory extension). Zero value = no
-	// durable store (never overclaims). NewDispatcher sets the default
-	// ("stored" self-determinable).
-	DurabilityPolicy DurabilityPolicy
-
 	// lastChainErrorSweep throttles the dispatcher's self-sweep of `rejected`
 	// chain-error markers (v1.23 §3.4 A.1), unix-ms of the last sweep. The
 	// dispatcher binds `rejected` markers on chain-scoped cap rejections
@@ -110,15 +96,6 @@ type Dispatcher struct {
 	// dispatches and never advances a continuation — the attacker-driven case.
 	// See chainerror_collect.go.
 	lastChainErrorSweep atomic.Int64
-
-	// preservedRequests is the idempotency index for durably-preserved
-	// requests (EXTENSION-DURABILITY §5 / §6 / §8). Key:
-	// "{authorHashHex}:{requestID}". Value: the handle (absolute path) of
-	// the preserved entry. A second durable request with the same
-	// (author, request_id) returns 409 duplicate_request_id with the cached
-	// handle. In-memory by design — idempotency caching is
-	// implementation-defined per the extension.
-	preservedRequests sync.Map
 
 	// Once is the at-most-once record (carried-request DRAFT 2 §6) when this
 	// peer offers once, nil when it does not — then a once request is
@@ -154,14 +131,13 @@ func (d *Dispatcher) fireDispatchHooks(evt handler.DispatchEvent) {
 // NewDispatcher creates a protocol dispatcher.
 func NewDispatcher(reg *handler.Registry, cs store.ContentStore, li store.LocationIndex, kp crypto.Keypair, logger *log.Logger) *Dispatcher {
 	return &Dispatcher{
-		Registry:         reg,
-		Store:            cs,
-		LocationIndex:    li,
-		LocalKeypair:     kp,
-		LocalPeerID:      kp.PeerID(),
-		Logger:           logger,
-		asyncPool:        newAsyncPool(defaultAsyncWorkers, defaultAsyncQueueSize),
-		DurabilityPolicy: DefaultDurabilityPolicy(),
+		Registry:      reg,
+		Store:         cs,
+		LocationIndex: li,
+		LocalKeypair:  kp,
+		LocalPeerID:   kp.PeerID(),
+		Logger:        logger,
+		asyncPool:     newAsyncPool(defaultAsyncWorkers, defaultAsyncQueueSize),
 	}
 }
 

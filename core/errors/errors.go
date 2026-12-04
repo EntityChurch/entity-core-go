@@ -38,6 +38,15 @@ var (
 	// ErrAlreadyExists indicates a path or tree already exists.
 	ErrAlreadyExists = errors.New("already exists")
 
+	// ErrStorage is §3.3's 500 storage_error: a content-store or tree bind,
+	// unbind or read failed. A store failure is this, never an answer of
+	// absence (ErrNotFound / 404). Core -K K8.
+	ErrStorage = errors.New("storage error")
+
+	// ErrStorageFull is §3.3's 507 storage_full: the store refused a write
+	// for lack of space. It wraps ErrStorage, so a check for either holds.
+	ErrStorageFull = fmt.Errorf("%w: storage full", ErrStorage)
+
 	// ErrCapabilityDenied indicates an authorization failure.
 	ErrCapabilityDenied = errors.New("capability denied")
 
@@ -158,6 +167,21 @@ type ProtocolError struct {
 
 func (e *ProtocolError) Error() string {
 	return fmt.Sprintf("protocol error %d (%s): %s", e.Status, e.Code, e.Message)
+}
+
+// Storage makes err a §3.3 storage error naming op, unless it already is one
+// (then it only adds op): a store failure answers 500 storage_error — or 507
+// storage_full, which an ErrStorageFull in err's chain keeps — and never the
+// catch-all handler_error or an answer of absence (core -K K8). A nil err is
+// nil.
+func Storage(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrStorage) {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	return fmt.Errorf("%w: %s: %w", ErrStorage, op, err)
 }
 
 // Re-export standard errors functions so callers can use errors.Is/As

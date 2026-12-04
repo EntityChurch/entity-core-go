@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -39,6 +40,7 @@ func runMultiSig(ctx context.Context, client *PeerClient) []CheckResult {
 	r := NewCheckRunner(catMultiSig)
 
 	r.Declare("valid_2of3_peer_signed_accepted", "V7 §5.5 (multisig M4/M6 accept)")
+	r.Declare("off_protocol_root_unrecorded_denied_then_recorded_accepted", "V7 §5.5 (root trust) as amended by core post-0.8.3.33 -K DRAFT 2 §3.2: a root co-signed with the peer's key outside any operation of the peer's is refused 403 capability_denied until the act that signs it records it; recorded, it is honored")
 	r.Declare("non_null_parent_rejected", "V7 §3.6 (multisig M3)")
 	r.Declare("threshold_zero_rejected", "V7 §3.6 (multisig M3)")
 	r.Declare("threshold_one_rejected", "V7 §3.6 (multisig M3)")
@@ -55,6 +57,9 @@ func runMultiSig(ctx context.Context, client *PeerClient) []CheckResult {
 
 	r.Run("valid_2of3_peer_signed_accepted", func() CheckOutcome {
 		return toOutcome(checkMultiSigValidAccepted(ctx, client))
+	})
+	r.Run("off_protocol_root_unrecorded_denied_then_recorded_accepted", func() CheckOutcome {
+		return toOutcome(checkMultiSigUnrecordedThenRecorded(ctx, client))
 	})
 	r.Run("non_null_parent_rejected", func() CheckOutcome {
 		return toOutcome(checkMultiSigNonNullParent(ctx, client))
@@ -168,6 +173,28 @@ func buildMultiSigExecuteFull(
 	operation string,
 	resourcePath string,
 ) (entity.Envelope, entity.Entity, error) {
+	return buildMultiSigExecuteOpts(client, signers, threshold, signWith, parent, operation, resourcePath, multiSigBuild{})
+}
+
+// multiSigBuild varies buildMultiSigExecuteOpts for -K's off-protocol rows.
+// unrecorded leaves the issuance record unwritten; reuse presents that root
+// again instead of minting a fresh one (a fresh mint is a different root,
+// with a different record).
+type multiSigBuild struct {
+	unrecorded bool
+	reuse      *entity.Entity
+}
+
+func buildMultiSigExecuteOpts(
+	client *PeerClient,
+	signers []multiSigSigner,
+	threshold uint64,
+	signWith []multiSigSigner,
+	parent *hash.Hash,
+	operation string,
+	resourcePath string,
+	opts multiSigBuild,
+) (entity.Envelope, entity.Entity, error) {
 	kp := client.Keypair()
 	identity := client.IdentityEntity()
 	uri := fmt.Sprintf("entity://%s/system/tree", client.RemotePeerID())
@@ -197,6 +224,14 @@ func buildMultiSigExecuteFull(
 	capEntity, err := tokenData.ToEntity()
 	if err != nil {
 		return entity.Envelope{}, entity.Entity{}, fmt.Errorf("create cap: %w", err)
+	}
+	if opts.reuse != nil {
+		capEntity = *opts.reuse
+	}
+	if parent == nil && !opts.unrecorded {
+		if err := recordListedMultiSigRoot(client, capEntity, signerHashList); err != nil {
+			return entity.Envelope{}, entity.Entity{}, err
+		}
 	}
 
 	included := map[hash.Hash]entity.Entity{
@@ -412,6 +447,76 @@ func checkMultiSigValidAccepted(ctx context.Context, client *PeerClient) CheckRe
 		return fail(catMultiSig, name, ref, err.Error())
 	}
 	return sendExpectAccept(client, env, name, ref)
+}
+
+// -K DRAFT 2 §8, the off-protocol pair: the accept row's root, co-signed with
+// the peer's key outside any operation of the peer's, presented first with no
+// issuance record (MUST be 403 capability_denied — the peer holds no record of
+// a root it never signed through an operation of its own, §3.2) and then the
+// SAME root after the key holder writes its record through tree:put under
+// administration authority (MUST be 200). A peer that has not built -K admits
+// the first presentation and FAILS; one that refuses multi-granter roots
+// outright FAILS the second. SKIPs as the accept row does without the peer's
+// on-disk key.
+func checkMultiSigUnrecordedThenRecorded(ctx context.Context, client *PeerClient) CheckResult {
+	const name = "off_protocol_root_unrecorded_denied_then_recorded_accepted"
+	const ref = "core -K DRAFT 2 §3.2, §8 (a root signed outside any operation of the peer's is recorded by the act that signs it)"
+
+	peerKP, _, err := crypto.LookupKeypairByPeerID(string(client.RemotePeerID()))
+	if err != nil {
+		return skip(catMultiSig, name, ref,
+			"requires the peer's on-disk key (the root is co-signed with it): peer keypair not locally available — ephemeral peer: "+err.Error())
+	}
+	peerIdentity, err := peerKP.IdentityEntity()
+	if err != nil {
+		return fail(catMultiSig, name, ref, "build peer identity entity: "+err.Error())
+	}
+	peerSigner := multiSigSigner{kp: peerKP, identity: peerIdentity}
+	aux, err := makeNAuxSigners(2)
+	if err != nil {
+		return fail(catMultiSig, name, ref, "setup: "+err.Error())
+	}
+	signers := []multiSigSigner{peerSigner, aux[0], aux[1]}
+	signWith := []multiSigSigner{peerSigner, aux[0]}
+	signerHashes := []hash.Hash{peerIdentity.ContentHash, aux[0].identity.ContentHash, aux[1].identity.ContentHash}
+
+	env, root, err := buildMultiSigExecuteOpts(client, signers, 2, signWith, nil, "get", "system/type/system/peer", multiSigBuild{unrecorded: true})
+	if err != nil {
+		return fail(catMultiSig, name, ref, err.Error())
+	}
+	respEnv, _, err := client.SendRawEnvelope(env)
+	if err != nil {
+		return fail(catMultiSig, name, ref, fmt.Sprintf("peer crashed or closed connection: %v", err))
+	}
+	st, code, _, err := extractStatusAndCode(respEnv)
+	if err != nil {
+		return fail(catMultiSig, name, ref, err.Error())
+	}
+	if st != 403 || code != "capability_denied" {
+		return fail(catMultiSig, name, ref,
+			fmt.Sprintf("unrecorded: a root co-signed with the peer's key outside any of its operations, no issuance record written, answered (%d, %q); want 403 capability_denied", st, code))
+	}
+
+	if err := recordListedMultiSigRoot(client, root, signerHashes); err != nil {
+		return fail(catMultiSig, name, ref, err.Error())
+	}
+	env2, _, err := buildMultiSigExecuteOpts(client, signers, 2, signWith, nil, "get", "system/type/system/peer", multiSigBuild{reuse: &root})
+	if err != nil {
+		return fail(catMultiSig, name, ref, err.Error())
+	}
+	respEnv2, _, err := client.SendRawEnvelope(env2)
+	if err != nil {
+		return fail(catMultiSig, name, ref, fmt.Sprintf("peer crashed or closed connection: %v", err))
+	}
+	st2, code2, _, err := extractStatusAndCode(respEnv2)
+	if err != nil {
+		return fail(catMultiSig, name, ref, err.Error())
+	}
+	if st2 != 200 {
+		return fail(catMultiSig, name, ref,
+			fmt.Sprintf("recorded: the same root after the key holder tree:put its record at %s answered (%d, %q); want 200", capability.IssuancePathFor(root.ContentHash), st2, code2))
+	}
+	return pass(catMultiSig, name, ref, "unrecorded 403 capability_denied; recorded by the key holder, the same root 200")
 }
 
 // V5 — multi-sig cap with non-null parent (M3 violation).
@@ -636,4 +741,36 @@ func checkMultiSigBelowThreshold(ctx context.Context, client *PeerClient) CheckR
 		return fail(catMultiSig, checkName, specRef, err.Error())
 	}
 	return sendExpectStatus403(client, env, checkName, specRef)
+}
+
+// recordListedMultiSigRoot writes the issuance record (core -K, §5.1) of a
+// multi-granter root that lists the peer under test, at that peer, before the
+// root is presented. The validator co-signs such a root with the peer's own
+// on-disk key — outside any operation of the peer's — so nothing else records
+// it, and under -K the peer refuses an unrecorded root before M3/M4/M6 are
+// reached. Recorded in every arm, the negative ones included: a refusal must
+// come from the rule the row drives, not from the record's absence, and -K
+// says a record of a root the peer never signed authorizes nothing. A peer
+// that has not built -K ignores the binding. The write is the owner's
+// (§6.2: write authority over system/capability/issued/ is administration),
+// so it goes through client.recordWriter().
+func recordListedMultiSigRoot(client *PeerClient, root entity.Entity, signers []hash.Hash) error {
+	peerID := client.RemotePeerIdentityHash()
+	listed := false
+	for _, h := range signers {
+		if h == peerID {
+			listed = true
+			break
+		}
+	}
+	if !listed {
+		return nil
+	}
+	w := client.recordWriter()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := w.TreePut(ctx, capability.IssuancePathFor(root.ContentHash), root); err != nil {
+		return fmt.Errorf("record the multi-sig root at the peer (core -K: an off-protocol co-signature writes no record; the validator writes it as the key holder): %w", err)
+	}
+	return nil
 }

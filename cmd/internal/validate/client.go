@@ -16,6 +16,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/session"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 
@@ -32,6 +33,10 @@ import (
 // write-then-read pattern works identically over either substrate; the
 // difference lives in cmd/internal/validate/client_transport.go.
 type PeerClient struct {
+	// recordVia, when set, is the client that writes issuance records
+	// (core -K) on this one's behalf: a fresh identity cannot write the
+	// owner's system/capability/issued/ (freshFloorClient sets it).
+	recordVia *PeerClient
 	// HarnessEntry records what AcquireHarnessEntry found; empty until the
 	// connectivity category ran.
 	HarnessEntry string
@@ -1167,116 +1172,6 @@ func (c *PeerClient) SendExecuteAsync(ctx context.Context, uri, operation string
 	return respEnv, rawBytes, nil
 }
 
-// SendExecuteAsyncWithDurability sends an EXECUTE carrying BOTH deliver_to
-// (async delivery) AND a durability_request. The peer MUST answer with a
-// 202 acknowledgement whose durability field reflects what was applied —
-// the durability verdict rides the same async-ack 202 (EXTENSION-DURABILITY §5;
-// the §7.1 202 meaning is reused). Probes the 202-with-durability code path,
-// which is distinct from the synchronous 200-with-durability path.
-func (c *PeerClient) SendExecuteAsyncWithDurability(ctx context.Context, uri, operation string, params entity.Entity, resource *types.ResourceTarget, dur *types.DurabilityRequestData, deliverTo *types.DeliverySpec, deliverToken entity.Entity, deliverTokenSig entity.Entity) (entity.Envelope, string, []byte, error) {
-	requestID := c.NextRequestID()
-
-	async := &protocol.AsyncDelivery{
-		DeliverTo:         deliverTo,
-		DeliverToken:      deliverToken,
-		DurabilityRequest: dur,
-	}
-
-	env, err := protocol.CreateAuthenticatedExecute(
-		c.keypair,
-		c.identityEntity,
-		c.capEntity,
-		requestID,
-		uri,
-		operation,
-		params,
-		resource,
-		async,
-	)
-	if err != nil {
-		return entity.Envelope{}, requestID, nil, fmt.Errorf("create execute: %w", err)
-	}
-
-	for h, ent := range c.authenticateIncluded {
-		env.Include(entity.Entity{Type: ent.Type, Data: ent.Data, ContentHash: h})
-	}
-	if !deliverTokenSig.ContentHash.IsZero() {
-		env.Include(deliverTokenSig)
-	}
-
-	rawBytes, err := c.sendAndReadResponse(ctx, requestID, env)
-	if err != nil {
-		return entity.Envelope{}, requestID, nil, err
-	}
-
-	var respEnv entity.Envelope
-	if err := ecf.Decode(rawBytes, &respEnv); err != nil {
-		return entity.Envelope{}, requestID, rawBytes, fmt.Errorf("decode response: %w", err)
-	}
-
-	if c.verbose {
-		c.traceExchange(requestID, uri, operation, params, respEnv)
-	}
-
-	return respEnv, requestID, rawBytes, nil
-}
-
-// SendExecuteWithDurabilityID is SendExecuteWithDurability with an explicit
-// request_id (instead of auto-incrementing). Used by the §9.2.4 duplicate-id
-// MUST check, where two requests MUST carry the same (author, request_id).
-func (c *PeerClient) SendExecuteWithDurabilityID(ctx context.Context, requestID, uri, operation string, params entity.Entity, resource *types.ResourceTarget, dur *types.DurabilityRequestData) (entity.Envelope, string, []byte, error) {
-	return c.sendExecuteDurabilityImpl(ctx, requestID, uri, operation, params, resource, dur)
-}
-
-// SendExecuteWithDurability sends an EXECUTE carrying the optional request-side
-// durability marker (EXTENSION-DURABILITY §2), with no deliver_to. The peer MUST
-// answer observably with status + the durability field (§10.5 / V7 §3.2 —
-// never silently discarded).
-func (c *PeerClient) SendExecuteWithDurability(ctx context.Context, uri, operation string, params entity.Entity, resource *types.ResourceTarget, dur *types.DurabilityRequestData) (entity.Envelope, string, []byte, error) {
-	requestID := c.NextRequestID()
-	return c.sendExecuteDurabilityImpl(ctx, requestID, uri, operation, params, resource, dur)
-}
-
-func (c *PeerClient) sendExecuteDurabilityImpl(ctx context.Context, requestID, uri, operation string, params entity.Entity, resource *types.ResourceTarget, dur *types.DurabilityRequestData) (entity.Envelope, string, []byte, error) {
-
-	async := &protocol.AsyncDelivery{DurabilityRequest: dur}
-
-	env, err := protocol.CreateAuthenticatedExecute(
-		c.keypair,
-		c.identityEntity,
-		c.capEntity,
-		requestID,
-		uri,
-		operation,
-		params,
-		resource,
-		async,
-	)
-	if err != nil {
-		return entity.Envelope{}, requestID, nil, fmt.Errorf("create execute: %w", err)
-	}
-
-	for h, ent := range c.authenticateIncluded {
-		env.Include(entity.Entity{Type: ent.Type, Data: ent.Data, ContentHash: h})
-	}
-
-	rawBytes, err := c.sendAndReadResponse(ctx, requestID, env)
-	if err != nil {
-		return entity.Envelope{}, requestID, nil, err
-	}
-
-	var respEnv entity.Envelope
-	if err := ecf.Decode(rawBytes, &respEnv); err != nil {
-		return entity.Envelope{}, requestID, rawBytes, fmt.Errorf("decode response: %w", err)
-	}
-
-	if c.verbose {
-		c.traceExchange(requestID, uri, operation, params, respEnv)
-	}
-
-	return respEnv, requestID, rawBytes, nil
-}
-
 // TreeGet fetches an entity from the remote peer's tree. Returns the result
 // entity, the raw response bytes, and any error.
 func (c *PeerClient) TreeGet(ctx context.Context, path string) (entity.Entity, []byte, error) {
@@ -1965,6 +1860,33 @@ type DeliveryChain struct {
 	ExpiresAt uint64
 }
 
+// Root is the chain's root token: the one its owner signed, and so the one the
+// owner must hold an issuance record of (core -K, §5.1) to honor a delivery
+// presented under it.
+func (d DeliveryChain) Root() (entity.Entity, bool) {
+	for _, e := range d.Extras {
+		if e.Type != types.TypeCapToken {
+			continue
+		}
+		if td, err := types.CapabilityTokenDataFromEntity(e); err == nil && td.Parent == nil {
+			return e, true
+		}
+	}
+	return entity.Entity{}, false
+}
+
+// RecordAt writes the chain root's issuance record (core -K, §5.1) in an
+// in-process owner peer's own tree: DeliveryTokenFromOwner signs the root with
+// the owner's key outside any operation of the owner's, so nothing else
+// records it, and the owner would refuse every delivery under it.
+func (d DeliveryChain) RecordAt(cs store.ContentStore, li store.LocationIndex) error {
+	root, ok := d.Root()
+	if !ok {
+		return fmt.Errorf("delivery chain has no root")
+	}
+	return capability.RecordIssuance(cs, li.Set, root)
+}
+
 // all is the token, its signature and its chain, for a subscribe's included.
 func (d DeliveryChain) all() map[hash.Hash]entity.Entity {
 	out := map[hash.Hash]entity.Entity{d.Token.ContentHash: d.Token, d.Sig.ContentHash: d.Sig}
@@ -2450,4 +2372,13 @@ func (c *PeerClient) SendExecuteRaw(ctx context.Context, uri, operation string, 
 		return types.ExecuteResponseData{}, env, rawBytes, fmt.Errorf("decode response: %w", err)
 	}
 	return respData, env, rawBytes, nil
+}
+
+// recordWriter is the client whose authority writes an issuance record at the
+// peer: recordVia when set, else this client.
+func (c *PeerClient) recordWriter() *PeerClient {
+	if c.recordVia != nil {
+		return c.recordVia
+	}
+	return c
 }

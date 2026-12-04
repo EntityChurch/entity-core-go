@@ -132,7 +132,10 @@ func (h *Handler) handleCheckout(ctx context.Context, req *handler.Request) (*ha
 			collectCascadeWarning(cr, activeBranchPath(ph), &cascadeWarnings)
 		}
 	} else {
-		cr := removeUnlessReserved(hctx, activeBranchPath(ph), "checkout")
+		cr, err := removeUnlessReserved(hctx, activeBranchPath(ph), "checkout")
+		if err != nil {
+			return nil, err
+		}
 		collectCascadeWarning(cr, activeBranchPath(ph), &cascadeWarnings)
 	}
 
@@ -191,7 +194,11 @@ func (h *Handler) handleCheckout(ctx context.Context, req *handler.Request) (*ha
 	// that "added by V_target" paths route through the standard marker
 	// translation rather than through this loop.)
 	for path := range removed {
-		cr = removeUnlessReserved(hctx, params.Prefix+path, "checkout")
+		var err error
+		cr, err = removeUnlessReserved(hctx, params.Prefix+path, "checkout")
+		if err != nil {
+			return nil, err
+		}
 		collectCascadeWarning(cr, params.Prefix+path, &cascadeWarnings)
 	}
 	for path, ch := range changed {

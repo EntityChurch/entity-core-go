@@ -398,9 +398,15 @@ func (h *Handler) handleUnregister(ctx context.Context, req *handler.Request) (*
 	// token this peer signed, so unregister deleted that token's signature.
 	grantPath := "system/capability/grants/" + pattern
 
-	hctx.TreeRemove(pattern, "unregister-handler")
-	hctx.TreeRemove("system/handler/"+pattern, "unregister-interface")
-	hctx.TreeRemove(grantPath, "unregister-grant")
+	for _, rm := range []struct{ path, op string }{
+		{pattern, "unregister-handler"},
+		{"system/handler/" + pattern, "unregister-interface"},
+		{grantPath, "unregister-grant"},
+	} {
+		if _, _, _, err := hctx.TreeRemove(rm.path, rm.op); err != nil {
+			return nil, err
+		}
+	}
 	// The grant is no longer bound, so the chain register retained for it
 	// is released: a link nothing else holds stops being held, and keep of
 	// its signature answers 404 target_not_held (core C DRAFT 10 item 3c).

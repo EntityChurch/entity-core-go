@@ -19,7 +19,7 @@ func TestHeldIsABindingOrADeclaredRetention(t *testing.T) {
 		if _, err := cs.Put(e); err != nil {
 			t.Fatal(err)
 		}
-		if Held(cs, li, e.ContentHash) {
+		if noStoreErr(Held(cs, li, e.ContentHash)) {
 			t.Fatal("content-store presence alone is held")
 		}
 		for _, p := range []string{"app/a", "app/b"} {
@@ -27,22 +27,22 @@ func TestHeldIsABindingOrADeclaredRetention(t *testing.T) {
 				t.Fatalf("bind %s: %v", p, err)
 			}
 		}
-		if _, ok := li.Remove("app/a"); !ok {
+		if _, ok, _ := li.Remove("app/a"); !ok {
 			t.Fatal("remove app/a: not bound")
 		}
-		if !Held(cs, li, e.ContentHash) {
+		if !noStoreErr(Held(cs, li, e.ContentHash)) {
 			t.Fatal("bound at a second path: not held")
 		}
-		if _, ok := li.Remove("app/b"); !ok {
+		if _, ok, _ := li.Remove("app/b"); !ok {
 			t.Fatal("remove app/b: not bound")
 		}
-		if Held(cs, li, e.ContentHash) {
+		if noStoreErr(Held(cs, li, e.ContentHash)) {
 			t.Fatal("every binding deleted: still held")
 		}
 		if err := Retain(cs, e.ContentHash, "compute /a"); err != nil {
 			t.Fatal(err)
 		}
-		if !Held(cs, li, e.ContentHash) {
+		if !noStoreErr(Held(cs, li, e.ContentHash)) {
 			t.Fatal("a declared retention: not held")
 		}
 		// A second effect retains the same hash; releasing the first leaves it
@@ -53,13 +53,13 @@ func TestHeldIsABindingOrADeclaredRetention(t *testing.T) {
 		if err := Release(cs, "compute /a"); err != nil {
 			t.Fatal(err)
 		}
-		if !Held(cs, li, e.ContentHash) {
+		if !noStoreErr(Held(cs, li, e.ContentHash)) {
 			t.Fatal("one of two effects released: no longer held")
 		}
 		if err := Release(cs, "subscription /b"); err != nil {
 			t.Fatal(err)
 		}
-		if Held(cs, li, e.ContentHash) {
+		if noStoreErr(Held(cs, li, e.ContentHash)) {
 			t.Fatal("every effect released: still held")
 		}
 		if err := Release(cs, "never retained"); err != nil {
@@ -89,7 +89,7 @@ func TestHeldIsABindingOrADeclaredRetention(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer s.Close()
-		if !Held(s.ContentStore(), s.LocationIndex(), e.ContentHash) {
+		if !noStoreErr(Held(s.ContentStore(), s.LocationIndex(), e.ContentHash)) {
 			t.Fatal("a retention did not survive a reopen")
 		}
 	})
@@ -116,28 +116,28 @@ func TestReleaseExceptEndsOnePathsOtherGenerations(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if !RetainsUnder(cs, BoundPrefix("/p/a")) || RetainsUnder(cs, BoundPrefix("/p/b")) {
+		if !noStoreErr(RetainsUnder(cs, BoundPrefix("/p/a"))) || noStoreErr(RetainsUnder(cs, BoundPrefix("/p/b"))) {
 			t.Fatal("RetainsUnder")
 		}
 		if err := ReleaseExcept(cs, BoundPrefix("/p/a"), BoundEffect("/p/a", "new")); err != nil {
 			t.Fatal(err)
 		}
-		if !Retained(cs, y.ContentHash) {
+		if !noStoreErr(Retained(cs, y.ContentHash)) {
 			t.Fatal("the excepted generation was released")
 		}
-		if !Retained(cs, x.ContentHash) {
+		if !noStoreErr(Retained(cs, x.ContentHash)) {
 			t.Fatal("/p/ab's generation was released with /p/a's")
 		}
 		if err := ReleaseExcept(cs, BoundPrefix("/p/ab"), ""); err != nil {
 			t.Fatal(err)
 		}
-		if Retained(cs, x.ContentHash) {
+		if noStoreErr(Retained(cs, x.ContentHash)) {
 			t.Fatal("/p/a's old generation was not released")
 		}
 		if err := ReleaseExcept(cs, BoundPrefix("/p/a"), ""); err != nil {
 			t.Fatal(err)
 		}
-		if Retained(cs, y.ContentHash) || RetainsUnder(cs, BoundPrefix("/p/a")) {
+		if noStoreErr(Retained(cs, y.ContentHash)) || noStoreErr(RetainsUnder(cs, BoundPrefix("/p/a"))) {
 			t.Fatal("no exception: every generation ends")
 		}
 	}
@@ -151,4 +151,13 @@ func TestReleaseExceptEndsOnePathsOtherGenerations(t *testing.T) {
 		defer s.Close()
 		check(t, s.ContentStore())
 	})
+}
+
+// noStoreErr unwraps a (bool, error) store answer in a test; a store error
+// fails loudly (these tests run on stores that do not fail).
+func noStoreErr(b bool, err error) bool {
+	if err != nil {
+		panic(err)
+	}
+	return b
 }

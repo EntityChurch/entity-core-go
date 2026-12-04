@@ -586,6 +586,15 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 			return d.makeErrorResponse(execData.RequestID, 403, "capability_revoked",
 				"capability revoked")
 		}
+		// Root trust's record half (core -K K2), its own step immediately
+		// after revocation (-K DRAFT 3 §3.3, §6.5): the chain is rooted here,
+		// so this peer must hold its issuance record of the root. Every
+		// earlier step answers the same with or without the record — a revoked
+		// root is capability_revoked, an expired one capability_expired, an
+		// out-of-scope one scope's code — so no code depends on record state.
+		if err := capability.IssuedHere(capEntity, env.Included, d.Store, d.LocationIndex); err != nil {
+			return d.makeErrorResponse(execData.RequestID, 403, "capability_denied", err.Error())
+		}
 	}
 
 	// Handler grant (0.8.3.13 / §6.8): validated AFTER check_permission and
@@ -737,80 +746,6 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 		Context:   hctx,
 	}
 
-	// Durability Contract (EXTENSION-DURABILITY — exploratory extension; the
-	// silent-discard rule was reverted out of V7 §3.2 along with the v7.47
-	// retraction). When the request carries a durability_request, it is
-	// reconciled against this peer's own policy at acceptance and answered
-	// with status + the durability field. A must_have level that cannot be
-	// met is refused HERE (412), before the handler runs or any async
-	// delivery is spawned: refused at acceptance, no run-then-fail, no
-	// double execution (EXTENSION-DURABILITY §5 invariant).
-	var durResult *types.DurabilityResultData
-	var durAsync bool
-	// D-9: a durability_request that is not a system/durability/request is
-	// the extension's to refuse, here, never a core member-types 400.
-	if execData.DurabilityRequestMalformed {
-		return d.makeErrorResponse(execData.RequestID, 400, "invalid_request",
-			"durability_request is not a system/durability/request (EXTENSION-DURABILITY §2)")
-	}
-	if execData.DurabilityRequest != nil {
-		// EXTENSION-DURABILITY §5 / §8 — duplicate (author, request_id) → 409. Idempotency
-		// check fires BEFORE reconcile so a replayed durable request never
-		// re-executes the handler. Author is required for durability; if zero,
-		// skip the dedup index (the request couldn't be uniquely identified
-		// and the reconcile will see what it sees).
-		if !execData.Author.IsZero() {
-			key := dedupKey(execData.Author, execData.RequestID)
-			if priorHandle, ok := d.preservedRequests.Load(key); ok {
-				return d.makeDurabilityDuplicate(
-					execData.RequestID,
-					execData.DurabilityRequest.Level,
-					priorHandle.(string),
-				)
-			}
-		}
-		v := d.durabilityPolicy().Reconcile(*execData.DurabilityRequest)
-		if !v.PerformOp {
-			return d.makeDurabilityRefusal(execData.RequestID, v.Result)
-		}
-		// Preservation paths split by sync vs. async (EXTENSION-DURABILITY §6):
-		//
-		// - SYNC (no deliver_to): preserve right now. Handle = the path we
-		//   wrote to. applied stays at its reconciled level.
-		//
-		// - ASYNC (deliver_to present): the inbox handler will preserve on
-		//   delivery. At response time NOTHING is physically preserved yet,
-		//   so applied MUST be downgraded to none (the §5 "applied =
-		//   physical now" invariant), with the originally-reconciled level
-		//   moved to committed and status forced to 202. Handle predicts
-		//   where the inbox handler will write — `<deliver_to_path>/<rid>`.
-		if v.Preserve {
-			if execData.DeliverTo == nil {
-				if path, ok := d.preserveDurableRequest(execData.RequestID, env.Root); ok {
-					v.Result.Handle = path
-					// Register the (author, request_id) → handle entry so a
-					// replay returns 409 with the original handle (§9.2.4).
-					if !execData.Author.IsZero() {
-						d.preservedRequests.Store(dedupKey(execData.Author, execData.RequestID), path)
-					}
-				} else {
-					v.Result.Applied = types.DurabilityNone
-					v.Result.Committed = ""
-					v.Result.Reason = types.ReasonNoDurableStore
-					v.Async = false
-				}
-			} else {
-				committed := v.Result.Applied
-				v.Result.Applied = types.DurabilityNone
-				v.Result.Committed = committed
-				v.Async = true
-				v.Result.Handle = predictDeliverToHandle(execData.DeliverTo, execData.RequestID)
-			}
-		}
-		durResult = &v.Result
-		durAsync = v.Async
-	}
-
 	// Build the handler invocation. Entity-native handlers (system/handler
 	// with expression_path) and compiled handlers go through the same
 	// dispatch flow from here — sync and deliver_to alike. The only
@@ -886,24 +821,18 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 				"async delivery pool saturated; retry later")
 		}
 
-		// Return 202 acknowledgement. When durability was requested, the
-		// verdict rides the same 202 (the existing async-ack 202 meaning,
-		// reused — EXTENSION-INBOX §7.1 / EXTENSION-DURABILITY §5); `applied` still reports
-		// only what is physically in place now.
+		// Return 202 acknowledgement (EXTENSION-INBOX §7.1).
 		d.debugf("execute: async delivery, returning 202")
-		if durResult != nil {
-			return d.make202ResponseDur(execData.RequestID, durResult)
-		}
 		return d.make202Response(execData.RequestID)
 	}
 
 	resp, err := invoke(ctx)
 	if err != nil {
-		return d.makeErrorResponse(execData.RequestID, 500, "handler_error", err.Error())
+		return d.makeHandlerErrorResponse(execData.RequestID, err)
 	}
 
 	d.debugf("execute: -> status=%d entity_native=%t", resp.Status, entityNativeExprPath != "")
-	return d.finishExecute(execData.RequestID, resp, durResult, durAsync)
+	return d.makeResponse(execData.RequestID, resp)
 }
 
 func (d *Dispatcher) dispatchToHandler(ctx context.Context, handlerPath string, execData types.ExecuteData, env entity.Envelope, connState *ConnectionState) (entity.Envelope, error) {
@@ -970,17 +899,31 @@ func (d *Dispatcher) dispatchToHandler(ctx context.Context, handlerPath string, 
 		exprPath := qualifyIfRelative(string(d.LocalPeerID), res.handlerData.ExpressionPath)
 		resp, err := d.EvaluateExpression(ctx, exprPath, req)
 		if err != nil {
-			return d.makeErrorResponse(execData.RequestID, 500, "handler_error", err.Error())
+			return d.makeHandlerErrorResponse(execData.RequestID, err)
 		}
 		return d.makeResponse(execData.RequestID, resp)
 	}
 
 	resp, err := res.compiled.Handle(ctx, req)
 	if err != nil {
-		return d.makeErrorResponse(execData.RequestID, 500, "handler_error", err.Error())
+		return d.makeHandlerErrorResponse(execData.RequestID, err)
 	}
 
 	return d.makeResponse(execData.RequestID, resp)
+}
+
+// makeHandlerErrorResponse answers a handler's returned error. A store failure
+// is §3.3's own code — 507 storage_full, 500 storage_error — and never the
+// catch-all handler_error (core -K K8; workbench-go K-5): a client told
+// handler_error cannot tell a full disk from a bug.
+func (d *Dispatcher) makeHandlerErrorResponse(requestID string, err error) (entity.Envelope, error) {
+	switch {
+	case errors.Is(err, ecerrors.ErrStorageFull):
+		return d.makeErrorResponse(requestID, 507, "storage_full", err.Error())
+	case errors.Is(err, ecerrors.ErrStorage):
+		return d.makeErrorResponse(requestID, 500, "storage_error", err.Error())
+	}
+	return d.makeErrorResponse(requestID, 500, "handler_error", err.Error())
 }
 
 // grantLoadError carries the wire-level shape of a grant-load failure so

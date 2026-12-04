@@ -244,19 +244,6 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 	r.Declare("msp_2of3_verifier_signed_ALLOW", "V7 §5.5 (multisig M4/M6)")
 	r.Declare("msp_2of3_verifier_did_not_sign_DENY", "V7 §5.5 (multisig M6)")
 
-	// --- Durability Scenario 5 (companion peer as outbox / durable host).
-	// Matrix Scenario 5 / EXTENSION-DURABILITY §6 / V7 §1.4.
-	// A→B durable → B preserves. C caches/syncs B's inbox namespace; the
-	// address and content_hash are stable, authority is B's signature
-	// (V7:185). Sync = freshness, retention is a deployment role. We model
-	// the sync step with explicit extract+merge — the same shape used by
-	// the existing psync/fsync convergence tests. ---
-	r.Declare("dur_s5_preserve", "EXTENSION-DURABILITY §5 (A→B durable, B preserves)")
-	r.Declare("dur_s5_extract", "V7 §1.4 (extract B's inbox namespace)")
-	r.Declare("dur_s5_merge_into_host", "V7 §1.4 (C caches B's inbox namespace)")
-	r.Declare("dur_s5_host_holds_entry", "EXTENSION-DURABILITY §6 (find again on durable host)")
-	r.Declare("dur_s5_entry_validates", "EXTENSION-DURABILITY §6 / V7 §1.4 (B's signature authoritative on C)")
-
 	// --- P1: Entity Determinism ---
 
 	r.Run("p1_entity_determinism", func() CheckOutcome {
@@ -2709,13 +2696,6 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 		return verdictAllReject(results)
 	})
 
-	// --- Durability Scenario 5 — runs BEFORE the role/identity binding
-	// tests below so the ad-hoc validator identity is still acceptable to
-	// the preserver. The Scenario 5 contract is structural (universal
-	// namespace + signature authority), unrelated to identity-cert
-	// installation. ---
-	runDurabilityScenario5Inline(ctx, r, a, b)
-
 	// Cross-peer role IA8 fleet-wide sweep (Tier 4, multi-peer
 	// counterpart to TV-RD-18's in-process simulation).
 	addCrossPeerRoleIA8(r, ctx, a, b, suffix)
@@ -2859,171 +2839,6 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 	return r.Results()
 }
 
-// runDurabilityScenario5 is split out so it can run early in
-// runConvergence — before the role/identity-binding convergence tests
-// install state that would block an ad-hoc validator identity. Called
-// from runConvergence at the appropriate point.
-func runDurabilityScenario5Inline(ctx context.Context, r *CheckRunner, a, b *PeerClient) {
-	// --- Durability Scenario 5: companion peer as outbox / durable host.
-	// Two peers suffice (preserver = a; durable host = b). A→B durable lands
-	// the preserved entry under B's authoritative inbox namespace; the host
-	// caches that namespace via extract+merge; the entry is then findable on
-	// the host at the SAME (B-namespaced) path, with B's signature still
-	// authoritative — the universal-namespace property in V7 §1.4 / EXTENSION-DURABILITY §6. ---
-	preserver, host := a, b
-
-	r.Run("dur_s5_preserve", func() CheckOutcome {
-		params, resource, perr := tree.CreateGetRequest("system/type/system/hash", "entity")
-		if perr != nil {
-			return FailCheck("create probe params: " + perr.Error())
-		}
-		uri := fmt.Sprintf("entity://%s/system/tree", preserver.RemotePeerID())
-		dr := &types.DurabilityRequestData{Level: types.DurabilityStored, MustHave: false}
-		env, reqID, _, err := preserver.SendExecuteWithDurability(ctx, uri, "get", params, resource, dr)
-		if err != nil {
-			return FailCheck("durable request to preserver failed: " + err.Error())
-		}
-		resp, derr := types.ExecuteResponseDataFromEntity(env.Root)
-		if derr != nil {
-			return FailCheck("decode preserver response: " + derr.Error())
-		}
-		// Auth-blocked: the convergence runner's earlier identity/role tests
-		// install identity-binding requirements that the ad-hoc validator
-		// identity does not satisfy. The durability contract is unaffected;
-		// just skip — re-running with `-identity framework-admin` exercises it.
-		if resp.Status == 401 || resp.Status == 403 {
-			return SkipCheck(fmt.Sprintf(
-				"convergence-runner state requires a bound identity (status %d); re-run with `-identity framework-admin` to exercise Scenario 5",
-				resp.Status))
-		}
-		if resp.Durability == nil {
-			return FailCheck(fmt.Sprintf(
-				"preserver returned no durability field — silent discard (EXTENSION-DURABILITY §5 / §8); response status=%d",
-				resp.Status))
-		}
-		if resp.Durability.Applied != types.DurabilityStored {
-			return SkipCheck(fmt.Sprintf(
-				"preserver applied=%q (not 'stored') — Scenario 5 requires a preserving receiver; nothing to host on C",
-				resp.Durability.Applied))
-		}
-		r.Store("dur_s5_reqID", reqID)
-		return PassCheck("preserver durable-stored request " + reqID)
-	})
-
-	r.Run("dur_s5_extract", func() CheckOutcome {
-		if out, ok := r.Require("dur_s5_preserve"); !ok {
-			return out
-		}
-		snap, err := preserver.TreeExtract(ctx, "system/inbox/")
-		if err != nil {
-			return FailCheck("extract from preserver failed: " + err.Error())
-		}
-		r.Store("dur_s5_snap", snap)
-		return PassCheck("extracted preserver's system/inbox/ namespace")
-	})
-
-	r.Run("dur_s5_merge_into_host", func() CheckOutcome {
-		if out, ok := r.Require("dur_s5_extract"); !ok {
-			return out
-		}
-		snap := r.Load("dur_s5_snap").(entity.Entity)
-		// Cross-peer merge: the extract bundle from preserver contains the
-		// snapshot + all included entity bytes. We pass it via the merge
-		// request's `source_envelope` field (entity-wrapped form), which
-		// makes the host's merge handler ingest the included entities into
-		// its content store before resolving the snapshot. Without this the
-		// host's merge would 404 — it has the bindings list but not the
-		// entity content. See core/tree/operations.go handleMerge.
-		//
-		// Target the absolute path under the PRESERVER's peer_id — this is
-		// what makes the host a durable host of B's inbox namespace, not a
-		// rebind into the host's own namespace. V7 §1.4: "a remote peer's
-		// cached namespace is structurally identical to that peer's
-		// authoritative one ... authority is verified by the key holder's
-		// signature."
-		targetPrefix := fmt.Sprintf("/%s/system/inbox/", preserver.RemotePeerID())
-		snapRaw, encErr := ecf.Encode(snap)
-		if encErr != nil {
-			return FailCheck("encode extract bundle: " + encErr.Error())
-		}
-		mergeReq := types.MergeRequestData{
-			SourceEnvelope: cbor.RawMessage(snapRaw),
-			Strategy:       "source-wins",
-			SourcePrefix:   "system/inbox/",
-			TargetPrefix:   targetPrefix,
-		}
-		mergeParams, perr := mergeReq.ToEntity()
-		if perr != nil {
-			return FailCheck("build merge params: " + perr.Error())
-		}
-		hostURI := fmt.Sprintf("entity://%s/system/tree", host.RemotePeerID())
-		// Resource target is the destination prefix (where merge writes).
-		mergeResource := &types.ResourceTarget{Targets: []string{targetPrefix}}
-		mergeEnv, _, mErr := host.SendExecute(ctx, hostURI, "merge", mergeParams, mergeResource)
-		if mErr != nil {
-			return FailCheck("send merge to host: " + mErr.Error())
-		}
-		mResp, dErr := types.ExecuteResponseDataFromEntity(mergeEnv.Root)
-		if dErr != nil {
-			return FailCheck("decode merge response: " + dErr.Error())
-		}
-		if mResp.Status != 200 {
-			var errEnt entity.Entity
-			_ = ecf.Decode(mResp.Result, &errEnt)
-			detail := ""
-			if errEnt.Type == types.TypeError {
-				if ed, dErr := types.ErrorDataFromEntity(errEnt); dErr == nil {
-					detail = fmt.Sprintf(" code=%q message=%q", ed.Code, ed.Message)
-				}
-			}
-			return FailCheck(fmt.Sprintf("merge status %d (expected 200)%s", mResp.Status, detail))
-		}
-		r.Store("dur_s5_targetPrefix", targetPrefix)
-		return PassCheck("host caches preserver's inbox namespace at " + targetPrefix)
-	})
-
-	r.Run("dur_s5_host_holds_entry", func() CheckOutcome {
-		if out, ok := r.Require("dur_s5_merge_into_host"); !ok {
-			return out
-		}
-		reqID := r.Load("dur_s5_reqID").(string)
-		lookupPath := fmt.Sprintf("/%s/system/inbox/%s", preserver.RemotePeerID(), reqID)
-		ent, _, err := host.TreeGet(ctx, lookupPath)
-		if err != nil {
-			return FailCheck(fmt.Sprintf(
-				"host cannot find preserved entry at %s: %v — Scenario 5 propagation broken (V7 §1.4 / EXTENSION-DURABILITY §6)",
-				lookupPath, err))
-		}
-		if ent.Type == "" {
-			return FailCheck("entry on host has empty type")
-		}
-		r.Store("dur_s5_lookupPath", lookupPath)
-		r.Store("dur_s5_entHash", ent.ContentHash)
-		return PassCheck(fmt.Sprintf("host holds preserved entry at %s (type=%s)", lookupPath, ent.Type))
-	})
-
-	r.Run("dur_s5_entry_validates", func() CheckOutcome {
-		if out, ok := r.Require("dur_s5_host_holds_entry"); !ok {
-			return out
-		}
-		lookupPath := r.Load("dur_s5_lookupPath").(string)
-		expectedHash := r.Load("dur_s5_entHash").(hash.Hash)
-		ent, _, err := host.TreeGet(ctx, lookupPath)
-		if err != nil {
-			return FailCheck("re-fetch failed: " + err.Error())
-		}
-		if vErr := ent.Validate(); vErr != nil {
-			return FailCheck(fmt.Sprintf(
-				"entry on host does not validate (content_hash != hash({type,data})): %v — caching MUST preserve content fidelity (V7 §1.4)",
-				vErr))
-		}
-		if ent.ContentHash != expectedHash {
-			return FailCheck("re-fetch returned different content_hash — address NOT stable across reads")
-		}
-		return PassCheck("entry well-formed on host; content_hash stable (B's signature authoritative across cache, V7 §1.4)")
-	})
-}
-
 // multiSigPeerSigner pairs a peer's loaded keypair with its identity entity
 // (constructed from the keypair). Both are needed to embed signatures and
 // the corresponding identity entities in the wire envelope.
@@ -3117,6 +2932,12 @@ func sendCrossPeerMultiSigToOne(
 	capEntity, err := tokenData.ToEntity()
 	if err != nil {
 		return 0, fmt.Errorf("create cap: %w", err)
+	}
+	// The root is co-signed with each peer's on-disk key, outside any
+	// operation of theirs: record it at the target (core -K), as the key
+	// holder, or the target refuses it before M4/M6 are reached.
+	if err := recordListedMultiSigRoot(target, capEntity, signerHashes); err != nil {
+		return 0, err
 	}
 
 	included := map[hash.Hash]entity.Entity{
@@ -3299,6 +3120,9 @@ func sendMultiSigCapTo(
 	capEntity, err := tokenData.ToEntity()
 	if err != nil {
 		return 0, fmt.Errorf("create cap: %w", err)
+	}
+	if err := recordListedMultiSigRoot(target, capEntity, signerHashes); err != nil {
+		return 0, err
 	}
 
 	included := map[hash.Hash]entity.Entity{

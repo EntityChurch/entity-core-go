@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 )
@@ -24,7 +25,10 @@ func BuildTrieForPrefix(cs store.ContentStore, li store.LocationIndex, localPeer
 	} else {
 		qualifiedPrefix = store.QualifyPath(string(localPeerID), prefix)
 	}
-	entries := li.List(prefix)
+	entries, err := store.ListChecked(li, prefix)
+	if err != nil {
+		return hash.Hash{}, ecerrors.Storage("build trie: list "+prefix, err)
+	}
 
 	var bindings []Binding
 	for _, e := range entries {

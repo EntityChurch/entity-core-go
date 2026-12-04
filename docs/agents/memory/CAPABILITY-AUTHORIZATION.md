@@ -436,3 +436,42 @@ a candidate.
 **Related anti-pattern, a gate whose records are claims:** `TestEveryMintSiteNamesItsAuthority` stayed green while
 naming a configure test for the `request` site, marking a built bound as owed, and calling a caller-driven mint the
 peer's own wiring. A gate field that nothing re-derives is prose.
+
+## A root is honored only while its issuer holds the record — and the roads that sign outside an operation write none (core -K, 2026-11-17)
+
+**Symptom:** a token this peer's key signed answers `403 capability_denied` although its signature, chain and grantee
+all verify. Or a revoked root answers `capability_denied` where `capability_revoked` was expected.
+
+**The rule (-K K2/K3).** Every presentable root this peer signs is recorded at `system/capability/issued/{hex(h)}` → `h`
+before it leaves (`capability.RecordIssuance`, or `HandlerContext.RecordIssuance` inside a handler). Every chain check
+made against the local peer also calls `capability.IssuedHere`, which reads the DURABLE tree, never the request
+overlay. Gates: `TestEveryRootMintSiteWritesItsIssuanceRecord` (the mint inventory names where each root's record is
+written) and `TestEveryLocalChainCheckReadsTheIssuanceRecord`.
+
+**What bit while building it:**
+- **"Never presented" was wrong.** -K excluded handler grants, but `ext/network`'s self-execute presents one, so
+  `maintain-peer` answered `403`. Go by the subject rule ("would honor if presented"), never by a list beside it.
+- **Anything that unbinds the record changes a revoked root's code.** The record check sits in the chain step, which
+  runs before revocation. Revoke's index housekeeping unbound whatever path the capability index held for the token,
+  and the index had recorded the issuance path. `recordCapBinding` now skips `capability.IsIssuancePath`.
+- **Off-protocol signing writes no record.** Tests that hand-sign a token with a peer's key, an SDK minting with an
+  embedded peer's key, and the validator's multisig controls (which load the peer's on-disk key) all produce roots
+  nobody recorded. The act that signs records: `RecordIssuance` in-process, or the owner's `tree:put` at
+  `IssuancePathFor(h)` over the wire. Test helpers: `recordLocalRoots` (`core/protocol`), `DeliveryChain.RecordAt`
+  (validator).
+- **A reuse path must re-check the record.** The handshake's cached `minted_capability`, and IDENTITY's re-apply of
+  an existing controller cap, are handed back only while the record is held. Otherwise the reuse hands out a token
+  this peer refuses.
+
+**DRAFT 2 (2026-11-19).**
+- **The record check yields to a held marker.** Without that, *any* drop of a revoked root's record (eviction, the
+  sweep, loss, not only revoke's housekeeping) turned `capability_revoked` into `capability_denied`. `IssuedHere`
+  returns `ErrCapabilityRevoked` when a link carries a marker in the durable tree, and every caller maps the error with
+  `errors.Is`, never a fixed `"capability_denied"`. Teeth: `TestKAMarkedRootAnswersRevokedWhetherOrNotItsRecordIsHeld`
+  (`core/protocol`), `TestKDAMarkedRootWithItsRecordDroppedAnswersRevoked` (interop); both RED with the pin removed.
+- **Records end.** `capability.SweepIssuanceRecords` drops records of roots expired past `expires_at + S`, at boot and
+  every `peer.IssuanceSweepInterval`. A root with no `expires_at` keeps its record. Equal fields are one root with one
+  record, so a drop ends every holder's presentation. The sweep drops only expired roots, so that ends nothing live.
+- **A shortened listing is an absence.** Tree listing, snapshot, extract and `BuildTrieForPrefix` read through
+  `store.ListChecked`, so a store read that stops partway answers `500 storage_error`. The other ~130 `List` callers
+  have not moved yet (workbench-go K-3).

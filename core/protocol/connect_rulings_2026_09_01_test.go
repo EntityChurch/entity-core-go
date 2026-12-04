@@ -20,6 +20,7 @@ import (
 // response (status, code).
 func dispatchStatusCode(t *testing.T, d *Dispatcher, env entity.Envelope, cstate *ConnectionState) (uint, string) {
 	t.Helper()
+	recordLocalRoots(t, d, env)
 	respEnv, err := d.DispatchEnvelope(context.Background(), env, cstate)
 	if err != nil {
 		t.Fatalf("dispatch: %v", err)

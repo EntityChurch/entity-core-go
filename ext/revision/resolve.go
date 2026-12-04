@@ -51,10 +51,14 @@ func (h *Handler) handleResolve(ctx context.Context, req *handler.Request) (*han
 			return resp, nil
 		}
 	} else {
-		hctx.TreeRemove(params.Prefix+params.Path, "resolve")
+		if _, _, _, err := hctx.TreeRemove(params.Prefix+params.Path, "resolve"); err != nil {
+			return nil, err
+		}
 	}
 
-	hctx.TreeRemove(cPath, "resolve")
+	if _, _, _, err := hctx.TreeRemove(cPath, "resolve"); err != nil {
+		return nil, err
+	}
 	hctx.Store.Remove(conflictHash)
 
 	remaining := uint64(hctx.LocationIndex.LenPrefix(conflictListPrefix(ph)))

@@ -68,7 +68,11 @@ func freshFloorClient(ctx context.Context, client *PeerClient) (*PeerClient, err
 	if err != nil {
 		return nil, err
 	}
-	return connectAsKeypair(ctx, client.addr, kp)
+	x, err := connectAsKeypair(ctx, client.addr, kp)
+	if err == nil {
+		x.recordVia = client.recordWriter()
+	}
+	return x, err
 }
 
 // signedTargets returns n fresh entities and, for each, a signature over it by

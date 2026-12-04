@@ -282,6 +282,23 @@ type ContentStore interface {
 // and surface to the protocol layer rather than silently proceeding with
 // partial state. In-memory impls (MemoryLocationIndex) always return nil.
 //
+// A non-nil error from Set (or SetWithContext) means the binding DID NOT land.
+// It is the commit side only: nothing that happens after the commit — an
+// async event the delivery path could not take, a consumer that halted — is
+// reported through it (core -K K7/K8). Post-commit loss is out of band
+// (CascadeResult.EventDeliveryErr), so a caller that sees an error may answer
+// it as a refused write and be right.
+//
+// Remove's error is the same rule for an unbind: a non-nil error means the
+// store could not establish or perform the unbind, and it is never an answer
+// of absence — (zero, false, nil) is "nothing was bound", (_, _, err) is a
+// store failure (core -K K8: storage_error, never 404).
+//
+// List has no error channel yet (workbench-go K-3, open): a backend whose
+// read fails returns a short or empty listing indistinguishable from a whole
+// one. Get, Has and LenPrefix likewise answer absence / zero for a failed
+// read.
+//
 // CompareAndSwap and CompareAndRemove are atomic conditional mutations: they
 // succeed only if the current binding at path equals expected. On mismatch
 // they return *CasError carrying the actual binding (or NotFound when no
@@ -291,7 +308,7 @@ type LocationIndex interface {
 	Set(path string, h hash.Hash) error
 	Get(path string) (hash.Hash, bool)
 	Has(path string) bool
-	Remove(path string) (hash.Hash, bool)
+	Remove(path string) (hash.Hash, bool, error)
 	List(prefix string) []LocationEntry
 	// LenPrefix returns the count of bindings under prefix. Empty
 	// prefix counts every binding in the index.
@@ -336,5 +353,5 @@ func (e *CasError) Error() string {
 // RemoveWithContext adds the cascade result as a third return value.
 type ContextualWriter interface {
 	SetWithContext(path string, h hash.Hash, ctx *MutationContext) (*CascadeResult, error)
-	RemoveWithContext(path string, ctx *MutationContext) (hash.Hash, bool, *CascadeResult)
+	RemoveWithContext(path string, ctx *MutationContext) (hash.Hash, bool, *CascadeResult, error)
 }

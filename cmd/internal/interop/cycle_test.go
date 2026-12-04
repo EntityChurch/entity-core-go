@@ -53,6 +53,7 @@ import (
 	"time"
 
 	"go.entitychurch.org/entity-core-go/cmd/internal/validate"
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -322,6 +323,16 @@ func TestCrossPeerCycle(t *testing.T) {
 			src.client.IdentityEntity().ContentHash, deliverURI, "receive", 5*time.Minute)
 		if err != nil {
 			t.Fatalf("edge %s→%s delivery token: %v", src.name, dst.name, err)
+		}
+		// dst's key signed the root outside any operation of dst's, so dst's
+		// owner writes its issuance record (core -K, §5.1), or dst refuses
+		// every delivery under it.
+		root, ok := dc.Root()
+		if !ok {
+			t.Fatalf("edge %s→%s delivery token has no root", src.name, dst.name)
+		}
+		if _, err := dst.client.TreePut(ctx, capability.IssuancePathFor(root.ContentHash), root); err != nil {
+			t.Fatalf("edge %s→%s record delivery root at %s: %v", src.name, dst.name, dst.name, err)
 		}
 		subID, _, _, err := src.client.SubscribeWithPayloadChained(ctx, cyclePattern, deliverURI, "receive",
 			dc, []string{"created", "updated"}, nil, true)

@@ -483,14 +483,6 @@ func (s *ValidationSuite) Run(ctx context.Context) (*Report, error) {
 	// the wire — TV-A4a/b/c/d transitive supersession etc.).
 	runCat(catBehavioralV33, func() []CheckResult { return runBehavioralV33(ctx, client) })
 
-	// Category 22: EXTENSION-DURABILITY (v0.1 exploratory/optional —
-	// extracted from EXTENSION-INBOX §10). Probes against
-	// `system/tree` get, which the connection grant covers; durability is
-	// reconciled before handler dispatch (§5) so the handler choice is
-	// immaterial. Absence of the extension is conformant; the category
-	// validates behavior for peers that implement the reference design.
-	runCat(catDurability, func() []CheckResult { return runDurability(ctx, client) })
-
 	// Category 23: EXTENSION-TYPE v1.1 — validate, standard constraints,
 	// §5.5 ECF byte-equality gate, §4.5 fail-closed format vocabulary,
 	// §12.1 PCRE rejection. Connection grants cover system/type/* via
@@ -947,8 +939,6 @@ func (s *ValidationSuite) RunCategory(ctx context.Context, category string) (*Re
 		report.AddAll(runBehavioralRole(ctx, client))
 	case catBehavioralV33:
 		report.AddAll(runBehavioralV33(ctx, client))
-	case catDurability:
-		report.AddAll(runDurability(ctx, client))
 	case catType:
 		report.AddAll(runType(ctx, client))
 	case catContent:

@@ -797,7 +797,7 @@ func canonicalizePolicyEntry(hctx *handler.HandlerContext, entry types.Capabilit
 	// Idempotent delete of the Base58 entry. Failure is non-fatal — next
 	// match will retry the delete.
 	base58Path := PolicyPathPrefix + "/" + base58Pattern
-	_, _, _ = hctx.TreeRemove(base58Path, "capability-canonicalize")
+	_, _, _, _ = hctx.TreeRemove(base58Path, "capability-canonicalize")
 }
 
 // retainStoredChain retains, under effect, the chain configure stored for an
@@ -926,6 +926,15 @@ func (h *Handler) mintAndReturn(
 	if _, err := hctx.Store.Put(sigEnt); err != nil {
 		return handler.NewErrorResponse(500, "internal_error",
 			"failed to store signature entity: "+err.Error())
+	}
+	// Core -K K3 (§6.2 request step 4): a root `request` mints is recorded
+	// before it is returned; a failed record write fails the mint (500
+	// storage_error / 507) and returns no token. A `delegate` child is not
+	// recorded — its chain's root is.
+	if childData.Parent == nil {
+		if err := hctx.RecordIssuance(capEnt); err != nil {
+			return nil, fmt.Errorf("request: %w", err)
+		}
 	}
 
 	resp, err := handler.NewResponse(200, types.TypeCapGrant, types.CapabilityGrantData{

@@ -456,7 +456,11 @@ func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext
 		sortedDeletions := append([]string(nil), deletions...)
 		sort.Strings(sortedDeletions)
 		for _, relPath := range sortedDeletions {
-			cr = removeUnlessReserved(hctx, params.Prefix+relPath, "merge")
+			var err error
+			cr, err = removeUnlessReserved(hctx, params.Prefix+relPath, "merge")
+			if err != nil {
+				return nil, err
+			}
 			collectCascadeWarning(cr, params.Prefix+relPath, &cascadeWarnings)
 		}
 
@@ -552,7 +556,10 @@ func applyBindings(hctx *handler.HandlerContext, prefix string, bindings map[str
 	for _, entry := range currentEntries {
 		relPath := trimPrefix(entry.Path, prefix, hctx.LocalPeerID)
 		if relPath != "" {
-			cr := removeUnlessReserved(hctx, entry.Path, "merge")
+			cr, err := removeUnlessReserved(hctx, entry.Path, "merge")
+			if err != nil {
+				return err
+			}
 			collectCascadeWarning(cr, entry.Path, warnings)
 		}
 	}

@@ -6,6 +6,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -94,6 +95,9 @@ func (h *SignatureHandler) Handle(_ context.Context, req *handler.Request) (*han
 		return handler.NewErrorResponse(403, "capability_denied", "the presented capability does not authorize system/tree:get on the resource path")
 	case errors.Is(err, handler.ErrTargetNotHeld):
 		return handler.NewErrorResponse(404, "target_not_held", "this peer does not hold the entity the signature's target names")
+	case errors.Is(err, ecerrors.ErrStorage):
+		// 500 storage_error / 507 storage_full (core -K K8).
+		return nil, err
 	case err != nil:
 		return handler.NewErrorResponse(500, "internal_error", err.Error())
 	}

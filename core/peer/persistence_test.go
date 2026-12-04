@@ -281,7 +281,7 @@ func TestPeerSqliteRemovesPersist(t *testing.T) {
 		if _, ok := p.LocationIndex().Get("app/will-be-removed"); !ok {
 			t.Fatal("session 2: write didn't survive first restart")
 		}
-		if _, ok := p.LocationIndex().Remove("app/will-be-removed"); !ok {
+		if _, ok, _ := p.LocationIndex().Remove("app/will-be-removed"); !ok {
 			t.Fatal("remove returned false")
 		}
 		closer()

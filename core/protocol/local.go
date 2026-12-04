@@ -673,6 +673,12 @@ func (d *Dispatcher) storedCapabilityStanding(capEnt entity.Entity, included map
 		resp, _ := handler.NewErrorResponse(403, "capability_revoked", "capability revoked")
 		return resp
 	}
+	// Root trust's record half (core -K K2), its own step after revocation
+	// (-K DRAFT 3 §3.3), as at the wire entry.
+	if err := capability.IssuedHere(capEnt, included, d.Store, d.LocationIndex); err != nil {
+		resp, _ := handler.NewErrorResponse(403, "capability_denied", "stored capability does not verify: "+err.Error())
+		return resp
+	}
 	return nil
 }
 

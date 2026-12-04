@@ -35,18 +35,24 @@ var mintSites = map[string]struct {
 	caller    bool   // mints at a caller's request
 	test      string // the test that refuses a mint beyond the caller
 	owed      bool   // caller-requested and unbounded: S-15 unbuilt here
+	// recorded is where a site that mints a presentable ROOT writes its
+	// issuance record (core -K K3, §5.1) — the files, this one or the
+	// callers that send what it builds. Empty means the site mints no
+	// presentable root (a child, a handler grant, a zero-granter seed), and
+	// the reason is in authority.
+	recorded []string
 }{
-	"core/protocol/connect.go":       {1, "handshake: the granter's own policy (floor ∪ entry)", false, "", false},
-	"core/protocol/reentry_grant.go": {1, "§6.5 (b) reciprocal: the same policy assembly as the handshake", false, "", false},
-	"core/protocol/deliver_token.go": {1, "CONTINUATION §3.6a deliver_to, chosen by the installer or the resumer: bounded by that caller at install and at resume (boundDeliverToByInstaller); lifetime the dispatch window. One site, every road: a new road to it needs its own bound (AUDIT-2026-11-12-a F-1)", true, "TestGA5_DeliverToBeyondTheInstallerIsRefused", false},
-	"core/protocol/execute.go":       {1, "SeedHandlersFromRegistry: test-context grant seeding (zero granter, never verified)", false, "", false},
-	"core/peer/peer.go":              {1, "compiled handler self-grants: the peer's own handlers, scope from code", false, "", false},
-	"core/capability/mint.go":        {1, "MintReattenuated: a parent is required, so it attenuates a link the caller holds", false, "", false},
-	"ext/capability/handler.go":      {2, "request: within the caller's capability and its policy entry (§6.2 steps 3–4); delegate: same-peer, a parent the caller holds", true, "TestRequestMintIsJudgedInTheFrameItsGrantWasWrittenIn", false},
-	"ext/handlers/handler.go":        {1, "register: within the registrant's presented capability", true, "TestRegisterIsBoundedByTheCaller", false},
-	"ext/identity/configure.go":      {1, "controller cap: within the configure caller's capability; L0 Startup is the operator's act", true, "TestConfigureControllerGrantsAreBoundedByTheCaller", false},
-	"ext/network/wiring.go":          {1, "maintain-peer (a caller): self→self, stored, no expiry, fixed scope system/inbox receive on the peer's own on-* path. No core mint covers it; routed to arch (go -12-f R3)", true, "", true},
-	"ext/role/helpers.go":            {1, "role-derived root: RL2 attenuates the assigner's capability (the companion reads it against S-15)", true, "TestSEC1_AssignRL2_MultiGrantPartialCoverage", false},
+	"core/protocol/connect.go":       {1, "handshake: the granter's own policy (floor ∪ entry)", false, "", false, []string{"core/protocol/connect.go"}},
+	"core/protocol/reentry_grant.go": {1, "§6.5 (b) reciprocal: the same policy assembly as the handshake", false, "", false, []string{"core/peer/connection.go", "core/peer/session_conn.go"}},
+	"core/protocol/deliver_token.go": {1, "CONTINUATION §3.6a deliver_to, chosen by the installer or the resumer: bounded by that caller at install and at resume (boundDeliverToByInstaller); lifetime the dispatch window. One site, every road: a new road to it needs its own bound (AUDIT-2026-11-12-a F-1)", true, "TestGA5_DeliverToBeyondTheInstallerIsRefused", false, []string{"core/protocol/deliver_token.go"}},
+	"core/protocol/execute.go":       {1, "SeedHandlersFromRegistry: test-context grant seeding (zero granter, never verified)", false, "", false, nil},
+	"core/peer/peer.go":              {1, "compiled handler self-grants: the peer's own handlers, scope from code. Recorded (-K): ext/network presents one to this peer", false, "", false, []string{"core/peer/peer.go"}},
+	"core/capability/mint.go":        {1, "MintReattenuated: a parent is required, so it attenuates a link the caller holds", false, "", false, nil},
+	"ext/capability/handler.go":      {2, "request: within the caller's capability and its policy entry (§6.2 steps 3–4); delegate: same-peer, a parent the caller holds", true, "TestRequestMintIsJudgedInTheFrameItsGrantWasWrittenIn", false, []string{"ext/capability/handler.go"}},
+	"ext/handlers/handler.go":        {1, "register: within the registrant's presented capability", true, "TestRegisterIsBoundedByTheCaller", false, nil},
+	"ext/identity/configure.go":      {1, "controller cap: within the configure caller's capability; L0 Startup is the operator's act", true, "TestConfigureControllerGrantsAreBoundedByTheCaller", false, []string{"ext/identity/granted_caps.go"}},
+	"ext/network/wiring.go":          {1, "maintain-peer (a caller): self→self, stored, no expiry, fixed scope system/inbox receive on the peer's own on-* path. No core mint covers it; routed to arch (go -12-f R3)", true, "", true, []string{"ext/network/wiring.go"}},
+	"ext/role/helpers.go":            {1, "role-derived root: RL2 attenuates the assigner's capability (the companion reads it against S-15)", true, "TestSEC1_AssignRL2_MultiGrantPartialCoverage", false, []string{"ext/role/helpers.go"}},
 }
 
 // TestEveryMintSiteNamesItsAuthority fails on a mint site in peer code that is

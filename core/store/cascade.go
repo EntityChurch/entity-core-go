@@ -131,6 +131,13 @@ type CascadeResult struct {
 	Halted           []CascadeHaltEntry // consumer(s) that returned non-200
 	Skipped          []string           // consumer names that were not run
 	CascadeDepth     uint64
+
+	// EventDeliveryErr is a loss AFTER the commit: the async change event
+	// could not be delivered (ErrEventBufferFull, ErrShuttingDown). The
+	// binding landed and stays; this does not change the write's answer and
+	// is not a halt (core -K K7/K8). It is reported here, out of band,
+	// because the write's error channel is the commit side only.
+	EventDeliveryErr error
 }
 
 // IsComplete returns true if the cascade ran all consumers without halts.

@@ -179,7 +179,11 @@ func (h *Handler) handleRevert(ctx context.Context, req *handler.Request) (*hand
 		collectCascadeWarning(cr, params.Prefix+relPath, &cascadeWarnings)
 	}
 	for _, relPath := range deletions {
-		cr = removeUnlessReserved(hctx, params.Prefix+relPath, "revert")
+		var err error
+		cr, err = removeUnlessReserved(hctx, params.Prefix+relPath, "revert")
+		if err != nil {
+			return nil, err
+		}
 		collectCascadeWarning(cr, params.Prefix+relPath, &cascadeWarnings)
 	}
 

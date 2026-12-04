@@ -248,7 +248,11 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 func (h *Handler) handleListing(hctx *handler.HandlerContext, prefix string, getReq *types.GetRequestData) (*handler.Response, error) {
 	idx := hctx.LocationIndex
 	localPeerID := hctx.LocalPeerID
-	entries := idx.List(prefix)
+	entries, err := store.ListChecked(idx, prefix)
+	if err != nil {
+		// A listing cut short by the store is 500 storage_error, never a shorter 200 (core -K DRAFT 2 §11.1).
+		return nil, ecerrors.Storage("tree get: list "+prefix, err)
+	}
 
 	// Group by immediate child name to produce a single-level listing.
 	type childInfo struct {
@@ -528,9 +532,10 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 		if putReq.ExpectedHash.IsZero() {
 			// CAS-create: expected absent.
 			if bound {
+				// The current hash is not named: a put-only caller may not
+				// read it (A-67). A caller with get asks tree:get mode=hash.
 				return handler.NewErrorResponse(409, "hash_mismatch",
-					fmt.Sprintf("expected_hash zero (CAS-create) but path is already bound to %s: %s",
-						currentHash.String(), path))
+					"expected_hash zero (CAS-create) but path is already bound: "+path)
 			}
 		} else {
 			// CAS-replace: expected non-zero match.
@@ -540,15 +545,21 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 			}
 			if currentHash != *putReq.ExpectedHash {
 				return handler.NewErrorResponse(409, "hash_mismatch",
-					fmt.Sprintf("expected_hash %s does not match current binding %s at path %s",
-						putReq.ExpectedHash.String(), currentHash.String(), path))
+					fmt.Sprintf("expected_hash %s does not match the current binding at path %s",
+						putReq.ExpectedHash.String(), path))
 			}
 		}
 	}
 
 	if len(putReq.Entity) == 0 {
 		// Remove binding.
-		removed, ok, cascadeResult := hctx.TreeRemove(path, "delete")
+		removed, ok, cascadeResult, err := hctx.TreeRemove(path, "delete")
+		if err != nil {
+			// A store failure is 500 storage_error, never an answer of
+			// absence: the store could not establish what was bound, so it
+			// must not say "not bound" (core -K K8, workbench-go K-1).
+			return nil, ecerrors.Storage("tree put: unbind "+path, err)
+		}
 		if !ok {
 			return handler.NewErrorResponse(404, "not_found", "path not bound: "+path)
 		}
@@ -564,11 +575,14 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 	// Store and bind.
 	storedHash, err := hctx.Store.Put(ent)
 	if err != nil {
-		return nil, fmt.Errorf("%w: store put failed: %v", ecerrors.ErrNotFound, err)
+		// A content-store failure is 500 storage_error (507 when full), never
+		// not_found (core -K K8, workbench-go K-5).
+		return nil, ecerrors.Storage("tree put: store", err)
 	}
 	cascadeResult, err := hctx.TreeSet(path, storedHash, "put")
 	if err != nil {
-		return nil, fmt.Errorf("tree put: bind %q: %w", path, err)
+		// TreeSet's error is the commit side only: the binding did not land.
+		return nil, ecerrors.Storage(fmt.Sprintf("tree put: bind %q", path), err)
 	}
 
 	resultRaw, _ := ecf.Encode(map[string]interface{}{
