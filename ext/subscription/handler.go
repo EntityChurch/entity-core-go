@@ -372,6 +372,11 @@ func validateDeliveryTokenScope(capData types.CapabilityTokenData, deliverURI, d
 	// Normalize URI to bare path for scope comparison.
 	// "entity://peerA/system/inbox/test" → "system/inbox/test"
 	deliverPath := entity.ExtractHandlerPath(deliverURI)
+	// Core §5.4's canonicalize reads entity://{p}/x as /{p}/x (0.8.3.30), so
+	// a token naming the inbox by its absolute path names the same inbox as
+	// one naming its URI. Until 2026-11-16 this compared strings and refused
+	// the absolute form.
+	deliverAbs := entity.NormalizePath(deliverURI)
 
 	for _, grant := range capData.Grants {
 		// §5.2 grant_readable (0.8.3.24): an unreadable grant satisfies nothing.
@@ -383,7 +388,7 @@ func validateDeliveryTokenScope(capData types.CapabilityTokenData, deliverURI, d
 			continue
 		}
 		// Check resource scope includes the delivery path.
-		if !scopeIncludes(grant.Resources, deliverPath) && !scopeIncludes(grant.Resources, deliverURI) {
+		if !scopeIncludes(grant.Resources, deliverPath) && !scopeIncludes(grant.Resources, deliverURI) && !scopeIncludes(grant.Resources, deliverAbs) {
 			continue
 		}
 		// Check operation scope includes the delivery operation.

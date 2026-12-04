@@ -313,12 +313,18 @@ func TestCrossPeerCycle(t *testing.T) {
 		// changed entity inline so the local continuation can apply it
 		// without a cross-peer GET.
 		deliverURI := "entity://" + dstID + "/" + mirrorInbox
-		token, tokenSig, err := src.client.CreateDeliveryToken(deliverURI, "receive")
+		// The deliver_token is rooted at the inbox's owner, dst, and the
+		// subscriber must be an in-chain granter (EXTENSION-SUBSCRIPTION §1.2,
+		// §3.1). Each client wields its peer's own key: dst signs a root
+		// granting src, and src, the subscriber, signs the child its own engine
+		// presents.
+		dc, err := src.client.DeliveryTokenFromOwner(dst.client.Keypair(), dst.client.IdentityEntity(),
+			src.client.IdentityEntity().ContentHash, deliverURI, "receive", 5*time.Minute)
 		if err != nil {
 			t.Fatalf("edge %s→%s delivery token: %v", src.name, dst.name, err)
 		}
-		subID, _, _, err := src.client.SubscribeWithPayload(ctx, cyclePattern, deliverURI, "receive",
-			token, tokenSig, []string{"created", "updated"}, nil, true)
+		subID, _, _, err := src.client.SubscribeWithPayloadChained(ctx, cyclePattern, deliverURI, "receive",
+			dc, []string{"created", "updated"}, nil, true)
 		if err != nil || subID == "" {
 			t.Fatalf("edge %s→%s subscribe: %v", src.name, dst.name, err)
 		}

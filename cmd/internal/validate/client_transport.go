@@ -30,7 +30,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/wire"
-	"go.entitychurch.org/entity-core-go/ext/httplive"
 )
 
 // peerTransport carries a single envelope-pair exchange between
@@ -139,7 +138,6 @@ func (t *tcpTransport) Close() error {
 type httpTransport struct {
 	url        string
 	httpClient *http.Client
-	sessionID  string
 	pending    []byte
 }
 
@@ -177,9 +175,6 @@ func (t *httpTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/cbor")
-	if t.sessionID != "" {
-		req.Header.Set(httplive.SessionHeader, t.sessionID)
-	}
 
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
@@ -194,13 +189,6 @@ func (t *httpTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("http %d: %s", resp.StatusCode, truncateClientBody(string(respBody), 200))
-	}
-
-	// Capture the server-allocated session ID on the first round-trip;
-	// subsequent POSTs echo it via the header so HELLO →
-	// AUTHENTICATE → EXECUTE share one logical handshake context.
-	if id := resp.Header.Get(httplive.SessionHeader); id != "" {
-		t.sessionID = id
 	}
 
 	// Amendment 3 §6.5.2c: the HTTP body is the bare ECF envelope. No

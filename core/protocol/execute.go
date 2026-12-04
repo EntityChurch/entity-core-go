@@ -85,7 +85,7 @@ func (d *Dispatcher) dispatchEnvelope(ctx context.Context, env entity.Envelope, 
 
 	switch root.Type {
 	case types.TypeExecute:
-		return d.handleExecute(ctx, env, connState)
+		return d.handleExecute(ctx, env, connState, false)
 	case types.TypeExecuteResponse:
 		// Responses are correlated by the caller, not dispatched.
 		return entity.Envelope{}, fmt.Errorf("unexpected execute response in dispatch")
@@ -134,7 +134,9 @@ func (d *Dispatcher) handleSessionConnect(ctx context.Context, handlerPath strin
 	return d.dispatchToHandler(ctx, handlerPath, execData, env, cs)
 }
 
-func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, connState *ConnectionState) (entity.Envelope, error) {
+// carried is a request carried admission dispatches (AdmitCarried): it has no
+// connection, and its structure, deadline and once steps run as on the wire.
+func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, connState *ConnectionState, carried bool) (entity.Envelope, error) {
 	execData, err := types.ExecuteDataFromEntity(env.Root)
 	if err != nil {
 		return entity.Envelope{}, &undecodedRoot{requestID: readRequestID(env.Root), cause: err}
@@ -229,7 +231,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// peer, on a secure binding, is protected by the channel. Every other one
 	// is unprotected and must carry the expiry its author signed. The
 	// deadline itself is judged after the signature (deadlineStep, below).
-	if connState != nil && connState.Completed && !execData.Author.IsZero() && !sessionConnect {
+	if ((connState != nil && connState.Completed) || carried) && !execData.Author.IsZero() && !sessionConnect {
 		if st, code, msg := RequestStructureRefusal(execData, connState); st != 0 {
 			return d.makeErrorResponse(execData.RequestID, st, code, msg)
 		}
@@ -239,7 +241,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// handler (onceStep, below).
 	// On a session a connect operation's once is judged at §4.7 step 4
 	// instead (handleSessionConnect; D-7).
-	if connState != nil && !sessionConnect {
+	if (connState != nil || carried) && !sessionConnect {
 		if st, code, msg := OnceStructuralRefusal(execData, d.Once, capability.FreshnessNow()); st != 0 {
 			return d.makeErrorResponse(execData.RequestID, st, code, msg)
 		}
@@ -397,7 +399,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// an expired forgery is 401, and an expired, signed request outside its
 	// capability is 403 request_expired.
 	var deadlineStep func(types.ExecuteData) error
-	if connState != nil && connState.Completed {
+	if (connState != nil && connState.Completed) || carried {
 		deadlineStep = func(ed types.ExecuteData) error {
 			if st, code, msg := RequestDeadlineRefusal(ed, capability.FreshnessNow(), capability.Skew()); st != 0 {
 				return &stepRefusal{st, code, msg}
@@ -722,7 +724,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// (author, request_id) on any session, before expires_at + S, is 409
 	// duplicate_request_id. OnceStructuralRefusal already refused a once
 	// request without expires_at or author.
-	if execData.Once != nil && *execData.Once && connState != nil {
+	if execData.Once != nil && *execData.Once && (connState != nil || carried) {
 		if st, code, msg := d.onceStep(execData); st != 0 {
 			return d.makeErrorResponse(execData.RequestID, st, code, msg)
 		}

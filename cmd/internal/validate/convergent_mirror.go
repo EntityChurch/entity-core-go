@@ -100,12 +100,12 @@ func runConvergentMirror(ctx context.Context, clients []*PeerClient) []CheckResu
 			return out
 		}
 		deliverURI := "entity://" + bID + "/" + mirrorInbox
-		token, tokenSig, err := a.CreateDeliveryToken(deliverURI, "receive")
+		dc, err := b.DeliveryTokenFor(a.RemotePeerIdentityHash(), deliverURI, "receive", 5*time.Minute)
 		if err != nil {
 			return FailCheck("create delivery token on A: " + err.Error())
 		}
-		subID, _, _, err := a.SubscribeWithPayload(ctx, mirrorPattern, deliverURI, "receive",
-			token, tokenSig, []string{"created", "updated"}, nil, true)
+		subID, _, _, err := a.SubscribeWithPayloadChained(ctx, mirrorPattern, deliverURI, "receive",
+			dc, []string{"created", "updated"}, nil, true)
 		if err != nil || subID == "" {
 			return FailCheck(fmt.Sprintf("subscribe on A: %v", err))
 		}

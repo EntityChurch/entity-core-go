@@ -1955,6 +1955,114 @@ func (c *PeerClient) CreateDeliveryTokenWithTTL(deliverURI, deliverOp string, tt
 	return tokenEntity, sigEntity, nil
 }
 
+// DeliveryChain is a deliver_token rooted at the peer that owns the target
+// inbox, with every entity a verifier needs to walk it to that root.
+type DeliveryChain struct {
+	Token, Sig entity.Entity
+	Extras     map[hash.Hash]entity.Entity
+	// ExpiresAt is the token's expires_at: the ttl asked for, or its
+	// parent's, whichever is first.
+	ExpiresAt uint64
+}
+
+// all is the token, its signature and its chain, for a subscribe's included.
+func (d DeliveryChain) all() map[hash.Hash]entity.Entity {
+	out := map[hash.Hash]entity.Entity{d.Token.ContentHash: d.Token, d.Sig.ContentHash: d.Sig}
+	for h, e := range d.Extras {
+		out[h] = e
+	}
+	return out
+}
+
+// deliveryGrant is receive on exactly one inbox, named by its entity:// URI.
+// Core §5.4's canonicalize reads entity://{p}/x as /{p}/x (0.8.3.30), so the
+// URI and the absolute path are one pattern; the URI is the form every seat's
+// subscribe-time scope check accepts today (rust's compares the string).
+func deliveryGrant(deliverURI, deliverOp string) []types.GrantEntry {
+	return []types.GrantEntry{{
+		Handlers:   types.CapabilityScope{Include: []string{"system/inbox"}},
+		Resources:  types.CapabilityScope{Include: []string{deliverURI}},
+		Operations: types.CapabilityScope{Include: []string{deliverOp}},
+	}}
+}
+
+// DeliveryTokenFor mints the deliver_token a subscription on another peer
+// presents to deliver into an inbox at the peer c is connected to
+// (EXTENSION-SUBSCRIPTION §1.2): rooted at the inbox's owner. It is a child of
+// c's own grant from that peer, signed by c, narrowed to deliverOp on
+// deliverURI, and delegated to the delivering peer, whose identity hash is
+// source. Its lifetime is ttl, never past its parent's.
+//
+// CreateDeliveryToken is the single-peer form: there the peer c subscribes on
+// IS the owner, so a child of c's grant from it is owner-rooted already.
+func (c *PeerClient) DeliveryTokenFor(source hash.Hash, deliverURI, deliverOp string, ttl time.Duration) (DeliveryChain, error) {
+	exp := uint64(time.Now().UnixMilli()) + uint64(ttl.Milliseconds())
+	if parentExp, err := c.connectionCapExpiresAt(); err != nil {
+		return DeliveryChain{}, err
+	} else if parentExp != nil && *parentExp < exp {
+		exp = *parentExp
+	}
+	tok, sig, err := c.CreateChainedCapGrantedTo(c.capEntity, deliveryGrant(deliverURI, deliverOp), source, &exp)
+	if err != nil {
+		return DeliveryChain{}, err
+	}
+	extras := map[hash.Hash]entity.Entity{
+		c.identityEntity.ContentHash: c.identityEntity,
+		c.capEntity.ContentHash:      c.capEntity,
+	}
+	for h, e := range c.authenticateIncluded {
+		extras[h] = entity.Entity{Type: e.Type, Data: e.Data, ContentHash: h}
+	}
+	return DeliveryChain{Token: tok, Sig: sig, Extras: extras, ExpiresAt: exp}, nil
+}
+
+// DeliveryTokenFromOwner is DeliveryTokenFor for an inbox owner whose key
+// the validator holds (an in-process counterpart, a synthetic peer, a peer
+// whose own key the client wields). The owner signs a root granting c, and c,
+// the subscriber, signs the child delegated to source: the subscribe handler
+// requires its author to be an in-chain granter (EXTENSION-SUBSCRIPTION
+// §1.2, §3.1), so a bare owner root naming source would be refused.
+func (c *PeerClient) DeliveryTokenFromOwner(owner crypto.Keypair, ownerID entity.Entity, source hash.Hash, deliverURI, deliverOp string, ttl time.Duration) (DeliveryChain, error) {
+	now := uint64(time.Now().UnixMilli())
+	exp := now + uint64(ttl.Milliseconds())
+	root, err := types.CapabilityTokenData{
+		Grants:    deliveryGrant(deliverURI, deliverOp),
+		Granter:   types.SingleSigGranter(ownerID.ContentHash),
+		Grantee:   c.identityEntity.ContentHash,
+		CreatedAt: now,
+		ExpiresAt: &exp,
+	}.ToEntity()
+	if err != nil {
+		return DeliveryChain{}, err
+	}
+	rootSig, err := types.SignatureData{Target: root.ContentHash, Signer: ownerID.ContentHash, Signature: owner.Sign(root.ContentHash.Bytes())}.ToEntity()
+	if err != nil {
+		return DeliveryChain{}, err
+	}
+	leaf, leafSig, err := c.CreateChainedCapGrantedTo(root, deliveryGrant(deliverURI, deliverOp), source, &exp)
+	if err != nil {
+		return DeliveryChain{}, err
+	}
+	return DeliveryChain{Token: leaf, Sig: leafSig, ExpiresAt: exp, Extras: map[hash.Hash]entity.Entity{
+		root.ContentHash:             root,
+		rootSig.ContentHash:          rootSig,
+		ownerID.ContentHash:          ownerID,
+		c.identityEntity.ContentHash: c.identityEntity,
+	}}, nil
+}
+
+// SubscribeChained is Subscribe presenting an owner-rooted deliver_token with
+// its whole chain in included.
+func (c *PeerClient) SubscribeChained(ctx context.Context, pattern, deliverURI, deliverOp string, dc DeliveryChain, events []string, limits *types.SubscriptionLimitsData) (string, entity.Envelope, []byte, error) {
+	return c.subscribe(ctx, pattern, deliverURI, deliverOp, dc.Token.ContentHash, dc.all(), events, limits, false)
+}
+
+// SubscribeWithPayloadChained is SubscribeWithPayload with an owner-rooted
+// deliver_token and its chain.
+func (c *PeerClient) SubscribeWithPayloadChained(ctx context.Context, pattern, deliverURI, deliverOp string, dc DeliveryChain, events []string, limits *types.SubscriptionLimitsData, includePayload bool) (string, entity.Envelope, []byte, error) {
+	return c.subscribe(ctx, pattern, deliverURI, deliverOp, dc.Token.ContentHash, dc.all(), events, limits, includePayload)
+}
+
 // Subscribe sends a subscribe EXECUTE to the system/subscription handler.
 // Returns the subscription ID, the response envelope, raw bytes, and any error.
 func (c *PeerClient) Subscribe(ctx context.Context, pattern, deliverURI, deliverOp string, tokenEntity, tokenSigEntity entity.Entity, events []string, limits *types.SubscriptionLimitsData) (string, entity.Envelope, []byte, error) {
@@ -1967,13 +2075,21 @@ func (c *PeerClient) Subscribe(ctx context.Context, pattern, deliverURI, deliver
 // gated server-side on the v3.13 read-authorization check (caller MUST hold
 // tree:get on the subscribed resource else 403 payload_unauthorized).
 func (c *PeerClient) SubscribeWithPayload(ctx context.Context, pattern, deliverURI, deliverOp string, tokenEntity, tokenSigEntity entity.Entity, events []string, limits *types.SubscriptionLimitsData, includePayload bool) (string, entity.Envelope, []byte, error) {
+	extras := map[hash.Hash]entity.Entity{
+		tokenEntity.ContentHash:    tokenEntity,
+		tokenSigEntity.ContentHash: tokenSigEntity,
+	}
+	return c.subscribe(ctx, pattern, deliverURI, deliverOp, tokenEntity.ContentHash, extras, events, limits, includePayload)
+}
+
+func (c *PeerClient) subscribe(ctx context.Context, pattern, deliverURI, deliverOp string, token hash.Hash, extras map[hash.Hash]entity.Entity, events []string, limits *types.SubscriptionLimitsData, includePayload bool) (string, entity.Envelope, []byte, error) {
 	subReq := types.SubscriptionRequestData{
 		Events: events,
 		DeliverTo: types.DeliverySpec{
 			URI:       deliverURI,
 			Operation: deliverOp,
 		},
-		DeliverToken:   tokenEntity.ContentHash,
+		DeliverToken:   token,
 		Limits:         limits,
 		IncludePayload: includePayload,
 	}
@@ -1984,10 +2100,6 @@ func (c *PeerClient) SubscribeWithPayload(ctx context.Context, pattern, deliverU
 	}
 
 	resource := &types.ResourceTarget{Targets: []string{pattern}}
-	extras := map[hash.Hash]entity.Entity{
-		tokenEntity.ContentHash:    tokenEntity,
-		tokenSigEntity.ContentHash: tokenSigEntity,
-	}
 
 	uri := fmt.Sprintf("entity://%s/system/subscription", c.remotePeerID)
 	env, rawBytes, err := c.SendExecuteWithIncluded(ctx, uri, "subscribe", params, resource, extras)

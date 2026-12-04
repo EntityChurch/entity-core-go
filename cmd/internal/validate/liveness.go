@@ -507,13 +507,15 @@ func armDialback(ctx context.Context, client *PeerClient, lc *livenessCounterpar
 		return nil, fmt.Errorf("publish counterpart transport profile: %w", err)
 	}
 	deliverURI := "entity://" + lc.peerID + "/system/inbox/" + tag
-	token, tokenSig, err := client.CreateDeliveryToken(deliverURI, "receive")
+	// The counterpart owns the inbox, and the validator holds its key: it
+	// signs the root, granting this client (EXTENSION-SUBSCRIPTION §1.2).
+	dc, err := client.DeliveryTokenFromOwner(lc.peer.Keypair(), lc.peer.Identity(), client.RemotePeerIdentityHash(), deliverURI, "receive", 5*time.Minute)
 	if err != nil {
 		return nil, fmt.Errorf("create delivery token: %w", err)
 	}
 	pattern := "system/validate/" + tag + "/*"
-	if _, _, _, err := client.Subscribe(ctx, pattern, deliverURI, "receive",
-		token, tokenSig, []string{"created"}, nil); err != nil {
+	if _, _, _, err := client.SubscribeChained(ctx, pattern, deliverURI, "receive",
+		dc, []string{"created"}, nil); err != nil {
 		return nil, fmt.Errorf("subscribe (deliver=%s): %w", deliverURI, err)
 	}
 	return func(label string) error {

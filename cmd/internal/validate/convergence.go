@@ -1468,13 +1468,13 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 		pattern := prefix + "*"
 		events := []string{"created", "updated", "deleted"}
 
-		tokenEntity, tokenSigEntity, err := b.CreateDeliveryToken(deliverURI, "receive")
+		dc, err := a.DeliveryTokenFor(b.RemotePeerIdentityHash(), deliverURI, "receive", 5*time.Minute)
 		if err != nil {
 			return FailCheck(fmt.Sprintf("failed to create delivery token: %v", err))
 		}
 
-		subID, _, _, err := b.Subscribe(ctx, pattern, deliverURI, "receive",
-			tokenEntity, tokenSigEntity, events, nil)
+		subID, _, _, err := b.SubscribeChained(ctx, pattern, deliverURI, "receive",
+			dc, events, nil)
 		if err != nil {
 			return FailCheck(fmt.Sprintf("subscribe failed: %v", err))
 		}
@@ -1636,13 +1636,13 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 		deliverURI := "entity://" + peerAID + "/" + inboxFetch
 		pattern := "system/validate/sync-src-" + chainSuffix + "/*"
 
-		tokenEntity, tokenSigEntity, err := b.CreateDeliveryToken(deliverURI, "receive")
+		dc, err := a.DeliveryTokenFor(b.RemotePeerIdentityHash(), deliverURI, "receive", 5*time.Minute)
 		if err != nil {
 			return FailCheck(fmt.Sprintf("create delivery token: %v", err))
 		}
 
-		subID, _, _, err := b.Subscribe(ctx, pattern, deliverURI, "receive",
-			tokenEntity, tokenSigEntity, []string{"created", "updated"}, nil)
+		subID, _, _, err := b.SubscribeChained(ctx, pattern, deliverURI, "receive",
+			dc, []string{"created", "updated"}, nil)
 		if err != nil || subID == "" {
 			return FailCheck(fmt.Sprintf("subscribe failed: %v", err))
 		}
@@ -1798,9 +1798,9 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 		deliverURI := "entity://" + peerAID + "/" + inboxExtract
 		pattern := srcPrefix + "*"
 
-		tokenEntity, tokenSigEntity, _ := b.CreateDeliveryToken(deliverURI, "receive")
-		subID, _, _, err := b.Subscribe(ctx, pattern, deliverURI, "receive",
-			tokenEntity, tokenSigEntity, []string{"created", "updated"}, nil)
+		dc, _ := a.DeliveryTokenFor(b.RemotePeerIdentityHash(), deliverURI, "receive", 5*time.Minute)
+		subID, _, _, err := b.SubscribeChained(ctx, pattern, deliverURI, "receive",
+			dc, []string{"created", "updated"}, nil)
 		if err != nil || subID == "" {
 			return FailCheck(fmt.Sprintf("subscribe: %v", err))
 		}
@@ -2114,9 +2114,9 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 		// Subscribe on B for local/sync/*.
 		deliverURI := "entity://" + peerAID + "/" + inboxExtract
 		pattern := srcPrefix + "*"
-		tokenEntity, tokenSigEntity, _ := b.CreateDeliveryToken(deliverURI, "receive")
-		subID, _, _, err := b.Subscribe(ctx, pattern, deliverURI, "receive",
-			tokenEntity, tokenSigEntity, []string{"created", "updated"}, nil)
+		dc, _ := a.DeliveryTokenFor(b.RemotePeerIdentityHash(), deliverURI, "receive", 5*time.Minute)
+		subID, _, _, err := b.SubscribeChained(ctx, pattern, deliverURI, "receive",
+			dc, []string{"created", "updated"}, nil)
 		if err != nil || subID == "" {
 			return FailCheck(fmt.Sprintf("subscribe: %v", err))
 		}
@@ -2239,9 +2239,9 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 		}
 
 		deliverURIAB := "entity://" + peerAID + "/" + inboxExtractAB
-		tokenAB, tokenSigAB, _ := b.CreateDeliveryToken(deliverURIAB, "receive")
-		subIDAB, _, _, _ := b.Subscribe(ctx, srcPrefix+"*", deliverURIAB, "receive",
-			tokenAB, tokenSigAB, []string{"created", "updated"}, nil)
+		dcTokenAB, _ := a.DeliveryTokenFor(b.RemotePeerIdentityHash(), deliverURIAB, "receive", 5*time.Minute)
+		subIDAB, _, _, _ := b.SubscribeChained(ctx, srcPrefix+"*", deliverURIAB, "receive",
+			dcTokenAB, []string{"created", "updated"}, nil)
 
 		// --- Set up A->B direction ---
 		inboxExtractBA := "system/inbox/bisync-extract-ba-" + testID
@@ -2279,9 +2279,9 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 		}
 
 		deliverURIBA := "entity://" + peerBID + "/" + inboxExtractBA
-		tokenBA, tokenSigBA, _ := a.CreateDeliveryToken(deliverURIBA, "receive")
-		subIDBA, _, _, err := a.Subscribe(ctx, srcPrefix+"*", deliverURIBA, "receive",
-			tokenBA, tokenSigBA, []string{"created", "updated"}, nil)
+		dcTokenBA, _ := b.DeliveryTokenFor(a.RemotePeerIdentityHash(), deliverURIBA, "receive", 5*time.Minute)
+		subIDBA, _, _, err := a.SubscribeChained(ctx, srcPrefix+"*", deliverURIBA, "receive",
+			dcTokenBA, []string{"created", "updated"}, nil)
 		if err != nil || subIDBA == "" {
 			return FailCheck(fmt.Sprintf("subscribe A->B: %v", err))
 		}
@@ -3742,14 +3742,14 @@ func checkCrossPeerSubscription(ctx context.Context, a, b *PeerClient, suffix st
 	pattern := prefix + "*"
 	events := []string{"created", "updated", "deleted"}
 
-	tokenEntity, tokenSigEntity, err := b.CreateDeliveryToken(deliverURI, "receive")
+	dc, err := a.DeliveryTokenFor(b.RemotePeerIdentityHash(), deliverURI, "receive", 5*time.Minute)
 	if err != nil {
 		return append(checks, fail(catConvergence, "xsub_create_token", "SUBSCRIPTION §4",
 			fmt.Sprintf("failed to create delivery token: %v", err)))
 	}
 
-	subID, subEnv, _, err := b.Subscribe(ctx, pattern, deliverURI, "receive",
-		tokenEntity, tokenSigEntity, events, nil)
+	subID, subEnv, _, err := b.SubscribeChained(ctx, pattern, deliverURI, "receive",
+		dc, events, nil)
 	if err != nil {
 		return append(checks, fail(catConvergence, "xsub_subscribe", "SUBSCRIPTION §3",
 			fmt.Sprintf("subscribe failed: %v", err)))
@@ -3872,14 +3872,14 @@ func checkContinuationChainSync(ctx context.Context, a, b *PeerClient, suffix st
 	deliverURI := "entity://" + peerAID + "/" + inboxFetch
 	pattern := "system/validate/sync-src-" + suffix + "/*"
 
-	tokenEntity, tokenSigEntity, err := b.CreateDeliveryToken(deliverURI, "receive")
+	dc, err := a.DeliveryTokenFor(b.RemotePeerIdentityHash(), deliverURI, "receive", 5*time.Minute)
 	if err != nil {
 		return append(checks, fail(catConvergence, "chain_subscribe", "SUBSCRIPTION §3",
 			fmt.Sprintf("create delivery token: %v", err)))
 	}
 
-	subID, _, _, err := b.Subscribe(ctx, pattern, deliverURI, "receive",
-		tokenEntity, tokenSigEntity, []string{"created", "updated"}, nil)
+	subID, _, _, err := b.SubscribeChained(ctx, pattern, deliverURI, "receive",
+		dc, []string{"created", "updated"}, nil)
 	if err != nil || subID == "" {
 		return append(checks, fail(catConvergence, "chain_subscribe", "SUBSCRIPTION §3",
 			fmt.Sprintf("subscribe failed: %v", err)))
@@ -3999,9 +3999,9 @@ func checkPrefixSync(ctx context.Context, a, b *PeerClient, suffix string) []Che
 	deliverURI := "entity://" + peerAID + "/" + inboxExtract
 	pattern := srcPrefix + "*"
 
-	tokenEntity, tokenSigEntity, _ := b.CreateDeliveryToken(deliverURI, "receive")
-	subID, _, _, err := b.Subscribe(ctx, pattern, deliverURI, "receive",
-		tokenEntity, tokenSigEntity, []string{"created", "updated"}, nil)
+	dc, _ := a.DeliveryTokenFor(b.RemotePeerIdentityHash(), deliverURI, "receive", 5*time.Minute)
+	subID, _, _, err := b.SubscribeChained(ctx, pattern, deliverURI, "receive",
+		dc, []string{"created", "updated"}, nil)
 	if err != nil || subID == "" {
 		return append(checks, fail(catConvergence, "psync_subscribe", "SUBSCRIPTION §3",
 			fmt.Sprintf("subscribe: %v", err)))
@@ -4112,9 +4112,9 @@ func checkFileSync(ctx context.Context, a, b *PeerClient, suffix string) []Check
 
 	deliverURI := "entity://" + peerAID + "/" + inboxExtract
 	pattern := srcPrefix + "*"
-	tokenEntity, tokenSigEntity, _ := b.CreateDeliveryToken(deliverURI, "receive")
-	subID, _, _, err := b.Subscribe(ctx, pattern, deliverURI, "receive",
-		tokenEntity, tokenSigEntity, []string{"created", "updated"}, nil)
+	dc, _ := a.DeliveryTokenFor(b.RemotePeerIdentityHash(), deliverURI, "receive", 5*time.Minute)
+	subID, _, _, err := b.SubscribeChained(ctx, pattern, deliverURI, "receive",
+		dc, []string{"created", "updated"}, nil)
 	if err != nil || subID == "" {
 		return append(checks, fail(catConvergence, "filesync_setup", "LOCAL-FILES",
 			fmt.Sprintf("subscribe: %v", err)))
@@ -4211,9 +4211,9 @@ func checkBidirectionalFileSync(ctx context.Context, a, b *PeerClient, suffix st
 	}
 
 	deliverURIAB := "entity://" + peerAID + "/" + inboxExtractAB
-	tokenAB, tokenSigAB, _ := b.CreateDeliveryToken(deliverURIAB, "receive")
-	subIDAB, _, _, _ := b.Subscribe(ctx, srcPrefix+"*", deliverURIAB, "receive",
-		tokenAB, tokenSigAB, []string{"created", "updated"}, nil)
+	dcTokenAB, _ := a.DeliveryTokenFor(b.RemotePeerIdentityHash(), deliverURIAB, "receive", 5*time.Minute)
+	subIDAB, _, _, _ := b.SubscribeChained(ctx, srcPrefix+"*", deliverURIAB, "receive",
+		dcTokenAB, []string{"created", "updated"}, nil)
 
 	// --- Set up A→B direction ---
 
@@ -4254,9 +4254,9 @@ func checkBidirectionalFileSync(ctx context.Context, a, b *PeerClient, suffix st
 	}
 
 	deliverURIBA := "entity://" + peerBID + "/" + inboxExtractBA
-	tokenBA, tokenSigBA, _ := a.CreateDeliveryToken(deliverURIBA, "receive")
-	subIDBA, _, _, err := a.Subscribe(ctx, srcPrefix+"*", deliverURIBA, "receive",
-		tokenBA, tokenSigBA, []string{"created", "updated"}, nil)
+	dcTokenBA, _ := b.DeliveryTokenFor(a.RemotePeerIdentityHash(), deliverURIBA, "receive", 5*time.Minute)
+	subIDBA, _, _, err := a.SubscribeChained(ctx, srcPrefix+"*", deliverURIBA, "receive",
+		dcTokenBA, []string{"created", "updated"}, nil)
 	if err != nil || subIDBA == "" {
 		return append(checks, fail(catConvergence, "bisync_setup", "LOCAL-FILES",
 			fmt.Sprintf("subscribe A→B: %v", err)))

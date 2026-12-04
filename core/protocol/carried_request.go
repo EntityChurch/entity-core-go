@@ -28,15 +28,26 @@ func IsCarried(execData types.ExecuteData, connState *ConnectionState) bool {
 // protect must protect itself. It needs no signature to judge, so it comes
 // before the signature (carried-request DRAFT 3 §3, F110).
 //
-// It applies on a session only. The pre-session path keeps the landed
-// behaviour until it is deleted (handoff 2026-10-15-c item 4): it has no
-// binding for the rule to read.
+// It applies on every road that is not its author's own session over a secure
+// binding: a POST, which is on no session (core §4.2a), and a request an inbox
+// admits carried (connState nil, EXTENSION-INBOX §3.2a step 5). Until
+// 2026-11-16 every connection with no session binding was exempt, so a POST
+// with no expires_at was served (G-16b-1). The exemption is now the library's
+// pre-session path alone, marked where it is made (ConnectionState.PreSession),
+// until that path is deleted.
 func RequestStructureRefusal(execData types.ExecuteData, connState *ConnectionState) (uint, string, string) {
-	if execData.ExpiresAt != nil || connState == nil || connState.SessionBinding == nil || !IsCarried(execData, connState) {
+	if execData.ExpiresAt != nil || (connState != nil && connState.PreSession) || !IsCarried(execData, connState) {
 		return 0, "", ""
 	}
-	why := "its author is not this session's peer"
-	if execData.Author == connState.RemoteIdentityHash {
+	var why string
+	switch {
+	case connState == nil:
+		why = "it was admitted carried, from an inbox"
+	case connState.SessionBinding == nil:
+		why = "it is on no session"
+	case execData.Author != connState.RemoteIdentityHash:
+		why = "its author is not this session's peer"
+	default:
 		why = fmt.Sprintf("the session's binding %q is not secure", connState.SessionChannel)
 	}
 	return 400, "invalid_request",

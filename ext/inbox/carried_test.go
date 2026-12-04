@@ -135,7 +135,7 @@ func TestCarriedAdmission(t *testing.T) {
 		"no deliver_to":          {mutate: func(e *types.ExecuteData, _ *types.InboxCarriedData) { e.DeliverTo = nil }, status: 400, code: "invalid_request"},
 		"carried audience other": {mutate: func(_ *types.ExecuteData, c *types.InboxCarriedData) { c.Audience = string(other.PeerID()) }, status: 400, code: "invalid_request"},
 		"EXECUTE audience other": {mutate: func(e *types.ExecuteData, _ *types.InboxCarriedData) { e.Audience = string(other.PeerID()) }, status: 400, code: "invalid_request"},
-		"past expires_at + S":    {mutate: func(_ *types.ExecuteData, c *types.InboxCarriedData) { c.ExpiresAt = now - capability.Skew() - 1000 }, status: 403, code: "capability_expired"},
+		"past expires_at + S":    {mutate: func(_ *types.ExecuteData, c *types.InboxCarriedData) { c.ExpiresAt = now - capability.Skew() - 1000 }, status: 403, code: "request_expired"},
 		"beyond the horizon": {mutate: func(_ *types.ExecuteData, c *types.InboxCarriedData) {
 			c.ExpiresAt = now + DefaultCarriedHorizonMs + 60_000
 		}, status: 400, code: "invalid_request"},

@@ -763,3 +763,24 @@ built from the pre-fix commit with the new oracle: restore `ext/` and
   says "covered in-process", grep for the test name it cites.**
 - Seen again, no new rule: two new rows cited only a proposal and failed pass 0b. The entry
   above covers it, and `-check` before the gate caught it.
+
+## 2026-11-16 — a field nobody presents hides every defect in its shape; and change one thing at a time
+
+Subscription phase 2 made go present the `deliver_token` for the first time. Four latent shapes surfaced at once:
+the sender's outbound gate judged the handler dimension against the URI path while the target judges it against
+the resolved handler (no token could pass both), and go's and rust's subscribe-time scope checks compared strings
+where §5.4 canonicalizes. **None could fail before, because the token was loaded and dropped.** Candidate (bit
+once): *when a value starts being presented or enforced for the first time, expect every check on its shape to be
+untested, and drive it against each seat before claiming the shape.*
+
+The diagnosis cost a wrong turn. Coverage failed; go changed the token's resource form to an absolute path AND,
+later, found the handler-dimension cause, and never went back to test whether the resource change was needed. It
+was not: `Canonicalize` reads `entity://{p}/x` as `/{p}/x`. The unneeded change broke rust's string-compared
+subscribe (`403`) and was reported in a commit message as a defect it was not (corrected in `c3ec64e3`).
+Candidate (bit once): **when a fix needs two changes to go green, revert each alone and see which one it needed** —
+the same mutation discipline the rows get, applied to the diagnosis. A four-line `CheckPermission` probe over the
+2×2 of forms settled it in one run.
+
+Also seen today, no new rule: a validator file edited while a gate ran (py's first run, void); and a row that
+counted "exactly one delivery" in an inbox its own direct send also delivered to (a race; count the refusals only,
+and wait for one).

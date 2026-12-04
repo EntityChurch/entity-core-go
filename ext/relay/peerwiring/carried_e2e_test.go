@@ -9,6 +9,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -144,6 +145,7 @@ func TestCarriedRequestCrossesARelayOverSessions(t *testing.T) {
 			DeliverTo:    &types.DeliverySpec{URI: "entity://" + sPID + "/system/inbox/result", Operation: "receive"},
 			DeliverToken: deliverTok,
 			Extras:       extras,
+			ExpiresAt:    protocol.RequestDeadline(capability.FreshnessNow()),
 		})
 	if err != nil {
 		t.Fatal(err)

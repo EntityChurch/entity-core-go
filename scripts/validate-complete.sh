@@ -218,6 +218,18 @@ PI_ARGS_PEER=()
 # lifetime so its restart quiet period (that lifetime + S) ends early in PASS
 # 1. go only; peer-manager does not forward it to rust or python.
 ONCE_ARGS_PEER=(--once-max-ms 5000)
+# EXTENSION-INBOX §3.2a: go builds carried admission, so its inbox_carried_admission
+# control must execute there. NOT APPLICABLE is a FAIL for go, and a harness
+# that breaks the control cannot report a clean go run. rust and python
+# report NOT APPLICABLE (a WARN) until they build §3.2a.
+REQ_CARRIED_VALIDATE=()
+if [ "$TYPE" = "go" ]; then
+    REQ_CARRIED_VALIDATE=(-require-carried-admission)
+fi
+# Live http is fenced at every seat (arch ROUTING-2026-11-16-h §2): PASS 7 still
+# starts each peer with --http-addr, and post_unprotected and
+# cross_peer_http_subscription probe that the fence holds there; their
+# dependent rows read NOT APPLICABLE (a WARN) at all three.
 PI_ARGS_VALIDATE=()
 if [ "$TYPE" = "go" ] || [ "$TYPE" = "python" ] || [ "$TYPE" = "rust" ]; then
     echo "==> peer-issued fixture registry bundle"
@@ -516,6 +528,7 @@ PASS4_ONLY="relay_store_bounds"
 echo "==> PASS 1/2 — every surface, closure-of-signed-root scope"
 set +e
 go run ./cmd/validate-peer \
+    "${REQ_CARRIED_VALIDATE[@]}" \
     -addr "$TARGET_ADDR" \
     -reference-peer "$REF_ADDR" \
     -poll-url "http://127.0.0.1:${POLL_PORT}" \
@@ -789,6 +802,7 @@ binding_pass() {
         | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
     echo "    $addr (reference $ref)"
     go run ./cmd/validate-peer -channel "$channel" \
+        "${REQ_CARRIED_VALIDATE[@]}" \
         -addr "$addr" \
         -reference-peer "$ref" \
         -poll-url "http://127.0.0.1:${port}" \
@@ -846,6 +860,12 @@ if [ "$RC6" -eq 99 ]; then RC6=0; SKIP6=1; fi
 # multi-peer category relies on that grant. Here they could only skip, so
 # pass 7 could exit 0 for no target (py P-19-J); 7b arms their posture.
 ROLE_GATED="convergence.role_stage2_recognize_on_attest_positive,convergence.role_stage2_recognize_on_attest_bare_keypair,convergence.role_stage2_recognize_on_attest_unrelated_controller,convergence.quorum_revocation_counts_role_recognition,convergence.role_recognition_counts_only_signed_certs,convergence.role_recognition_follows_a_handoff_through_the_verifier,convergence.role_recognition_refuses_a_chain_ending_at_an_untrusted_quorum"
+# Also scored in PASS 7b: subscription_default_grants (EXTENSION-SUBSCRIPTION
+# §1.2, phase 2). Its delivery row is the one that tells a presented,
+# owner-rooted deliver_token from a delivery on the connection's capability,
+# and only where A grants an unknown peer the defaults. Its posture row fails
+# closed under open access, so here it would only fail.
+SUB_GATED="subscription_default_grants.xsubd_posture_an_unknown_peer_cannot_receive_at_the_owner,subscription_default_grants.xsubd_an_owner_rooted_token_delivers_under_default_grants"
 MP_HA=$((POLL_PORT + 4)); MP_HB=$((POLL_PORT + 5)); MP_HC=$((POLL_PORT + 6))
 echo
 echo "==> PASS 7/7 — multi-peer: $TYPE as A, go as B and C"
@@ -872,7 +892,7 @@ else
         -http-peers "http://127.0.0.1:${MP_HA}/entity,http://127.0.0.1:${MP_HB}/entity,http://127.0.0.1:${MP_HC}/entity" \
         "${HASH_ARGS_VALIDATE[@]}" \
         "${CH_VALIDATE[@]}" \
-        -exclude "$ROLE_GATED" \
+        -exclude "$ROLE_GATED,$SUB_GATED" \
         ${EXTRA:-}
     RC7=$?
     set -e
@@ -907,7 +927,7 @@ else
         set +e
         go run ./cmd/validate-peer -peers "$RA,$RB" -identity "$ADMIN_ID" \
             "${HASH_ARGS_VALIDATE[@]}" "${CH_VALIDATE[@]}" \
-            -only "$ROLE_GATED" ${EXTRA:-}
+            -only "$ROLE_GATED,$SUB_GATED" ${EXTRA:-}
         RC7B=$?
         set -e
     fi

@@ -54,7 +54,9 @@ fleet version. The fleet shares a cut **date**, never a number.)
 
 Development lands on `dev`; `master` carries the last release.
 
-### Changed — `ENTITY-CORE-PROTOCOL` 0.8.3.27 (a wire break with peers at 0.8.3.26)
+### Changed — `ENTITY-CORE-PROTOCOL` 0.8.3.33 (a wire break with peers at 0.8.3.31 and earlier)
+
+#### Requests and the receive boundary
 
 - **Every response must be signed and name its request, on every binding.** A
   response that is neither is discarded. The option that made this opt-in is
@@ -69,25 +71,177 @@ Development lands on `dev`; `master` carries the last release.
 - **Resource admission comes before handler resolution and scope.** A request
   whose resource target is not a valid path is `400 invalid_path`, ahead of `404`
   and every `403`.
-- **Any signature by the author over the request suffices.** An extra signature
-  over the request, by anyone, no longer makes an honest request fail.
-- **The receive boundary judges one cause at a time across the whole envelope:**
-  the entity test, then every hash's format, then the bindings. A frame failing
-  two causes now gets the same code on every run.
+- **Resource admission judges `exclude` as well as `targets`, on the normalized
+  entry.** An entry with an empty segment or a form that can never match is
+  `400 invalid_path`. `entity://{peer}/x` is admitted as `/{peer}/x`;
+  `entity://{peer}//x` and `entity:///x` are still refused. Admission no longer
+  tests the first segment, so a pattern such as `/*/secret` is admitted, and a
+  concrete entry whose first segment is not a peer id is refused by scope.
+- **A path must not contain a control character** (U+0000–U+001F or U+007F), not
+  only the null byte. It is `400 invalid_path` at admission and at a tree write.
 - **`params` is an entity.** A request whose `params` is not one, or whose
   `content_hash` does not bind it, is `400 invalid_request`, before the signature.
-- **A connect operation carries no author and no capability.** One that does is
-  `400 invalid_request`, and the peer's own `Execute` now sends a connect
-  operation bare. `once` on a connect operation is judged after its `501`/`409`,
-  with the other members.
+- **`targets: []`, a `resource` with no `targets`, and `request_id: ""` are
+  `400 invalid_request`**, before any authority is judged; they used to reach
+  scope and answer `403`. This peer never sends an empty `request_id`; a refusal
+  that read none carries the empty string.
+- **Only the core's own members of a request are typed by the core.** A member an
+  extension adds is no longer refused `400` ahead of the signature; the extension
+  refuses a mistyped one where it reads it.
+- **The receive boundary judges one cause at a time across the whole envelope:**
+  the entity test, then every hash's format, then the bindings. Within hash
+  format, a malformed hash wins over an unsupported one. A frame failing two
+  causes now gets the same code on every run.
+- **A connect operation carries no `author`, `capability`, `audience`,
+  `expires_at` or `once: true`.** Each is `400 invalid_request`, judged after the
+  operation's `501` and `409`. The peer's own `Execute` sends a connect operation
+  bare.
 - **Before a session is established**, an `authenticate` is recognised by its
   `uri` and `operation`; one with another member mistyped is refused `400`, not
   ended silently.
+- **`put` checks the path, then the entity, then `expected_hash`.** A caller that
+  may not write the path gets `403` whatever it sent, and a put whose entity is
+  invalid gets `400` even when its `expected_hash` would also fail.
 
-The last five follow a proposed amendment of 0.8.3.28 that is not yet folded.
+#### Signatures
+
+- **Any verifying signature by the named signer suffices, at every check.** That
+  covers the request's own signature, every chain link, every multi-signature
+  constituent, the session proof, a response's signature and an offered grant.
+  Extra signatures in `included`, by anyone, valid or not, no longer get an
+  honest request, chain, grant or handshake refused. A grant's capability is the
+  one its root names; a second capability in `included` no longer ends it.
+- **The initiator checks the responder's identity entity, not the first
+  candidate.** A `system/peer` with the same key and a further member no longer
+  ends the handshake or becomes the recorded identity.
+- **`system/signature` has no `algorithm` field.** This peer no longer writes it,
+  so its signature entities hash differently from before; a received one is
+  ignored.
+- **A signature is judged by verifying its bytes, never by where it is stored or
+  by its other fields.** Every reader of a signature pointer verifies what it
+  finds, and something there that does not verify is "not found", not "unsigned".
+  A write under `system/signature/` is an ordinary write under the caller's
+  capability, and `400 signature_path_conflict` is gone.
+- **Carrying a signature stores nothing.** An operation no longer binds the
+  signatures its `included` carries. A handler that needs one later keeps it
+  itself.
+- **New handler: `system/signature:keep`.** It stores a signature at its pointer
+  only if it verifies under the identity the request carries, and refuses in a
+  fixed order: `400 invalid_params`, `400 signature_unverified` (the identity is
+  not exactly the signer's), `400 unsupported_key_type`, `400
+  signature_unverified` (the bytes), `404 target_not_held`. A target is held when
+  it is bound at a path or retained by a handler that declared it; a signature is
+  kept for as long as its target is held. `signature_unverified` is a new `400`
+  code.
+- **`keep` from a remote caller answers only what that caller could already
+  read.** The request names one concrete path the caller may `get`. The signer
+  must be the author, and the path must not be under `system/signature/`. The
+  answer is *held* only when the target is bound at that path; otherwise it is
+  `400`, `403 capability_denied` or `404 target_not_held`. `keep` is not in the
+  default connection grants. The peer's own `keep` is unchanged.
+- **Verification is strict and exact.** Ed25519 and Ed448 each refuse `S ≥ L`, a
+  non-canonical, off-curve or small-order `A` or `R`, and a failing cofactorless
+  equation. Ed25519 used to accept an identity-point signature, a non-canonical
+  key and an order-2 key; Ed448 used to accept a signature that satisfied only
+  the cofactored equation.
+
+#### Addresses and authority
+
+- **A request's target peer is the first segment of its dispatch path.** An
+  `entity://X/…` whose `X` is not a peer id names no peer. It satisfies no grant
+  and is never read as the local peer. A sub-dispatch to one is `400
+  invalid_path`, and nothing is dispatched.
+- **A path is absolute only if it begins with `/`.** `{X}/a` is under the local
+  peer even when `X` is a peer id.
+- **A mint at a caller's request reads each side in the frame of the party that
+  signed it.** What is minted reads in this peer's frame, and the presented
+  capability's resources read in its granter's. `system/capability:request` now
+  answers `403 scope_exceeds_authority` where it used to mint wider than the
+  caller's chain, and `200` where it used to refuse a legitimate request.
+
+#### Transport
+
+- **A listening peer also serves `ecs` over WebSocket, always on, on its own
+  port.** The peer publishes it as its own `websocket` transport profile under
+  `system/peer/transport/{peer_id_hex}/{profile-id}`. A peer bound to an
+  unspecified address serves the listener but publishes no profile. A WebSocket
+  connection counts against the inbound connection bound for as long as it is
+  open. The stream port still closes an HTTP request line without answering.
+
+#### Extensions that moved with the core
+
+- **`EXTENSION-ATTESTATION`: a chain walk never goes deeper than 32
+  attestations**, whatever depth a caller asks for.
+- **`EXTENSION-QUORUM`: a statement is judged by one of the quorum's own earlier
+  signer sets only when it succeeds or revokes that event.** A retired signer
+  could otherwise sign any statement as the quorum by naming that event in
+  `supersedes`.
+- **`EXTENSION-ROLE`: an `assign` that would grant more than the caller holds is
+  `403 scope_exceeds_authority`**, the code every mint at a caller's request uses.
+  It was `assigner_authority_insufficient`.
+
+### Changed — cross-peer subscription delivery (can stop an existing subscription)
+
+- **A cross-peer notification is sent under the subscription's `deliver_token`**
+  (`EXTENSION-SUBSCRIPTION` §1.2, `ENTITY-CORE-PROTOCOL` §5.2, §6.8). The token must be
+  rooted at the peer that owns the target inbox and name this peer as grantee, and the
+  delivery passes this peer's outbound authorization check, with the subscription
+  handler's own grant as its ceiling. It used to be sent on the connection's capability,
+  with the token loaded and not presented. **A subscription whose token is rooted
+  anywhere else — for example at this peer — stops delivering.** Re-subscribe with a token
+  the inbox's owner issued, or delegated from one it issued. A token revoked at the owner
+  now stops delivery there.
+- **`subscribe` accepts a `deliver_token` that names its inbox by absolute path**
+  (`/{peer}/system/inbox/...`) as well as by `entity://` URI. The two are one pattern
+  (`ENTITY-CORE-PROTOCOL` §5.4); the absolute form was refused.
+- **`entity-sync` mints the token rooted at the destination peer**, delegated to the
+  source, and says so when the destination's grant to it ends delivery before the
+  requested `--ttl`.
+- **When this peer sends a request to another peer under a credential that peer
+  issued, it checks only where the credential came from**: that it was issued by the
+  receiving peer, to this peer, and that its chain verifies. It no longer refuses the
+  request because the credential has expired, has been revoked, or does not cover the
+  request. The receiving peer decides those when the request arrives, and refuses it
+  there with `403`. A token naming `system/inbox` for a delivery to
+  `system/inbox/{name}` is now delivered; it was refused here, though the receiving
+  peer accepts it. What the request may do is still bounded by this peer's own grant
+  to the sending handler.
+
+### Changed — live HTTP POST is switched off (until the transport is redesigned)
+
+- **This peer no longer runs a session over HTTP POST.** Every POST to the live HTTP
+  endpoint is answered with a response carrying `501 unsupported_operation`, whatever
+  the request. Dialing another peer's live HTTP address fails locally with the same
+  code, and nothing is sent. A peer no longer advertises a live HTTP profile. The
+  session protocol requires an ordered byte stream, and HTTP POST has no defined way to
+  carry it; the older handshake this endpoint ran is retired. Use TCP or WebSocket.
+  HTTP polling (`GET`) is unaffected, including when it is mounted on the same
+  listener.
 
 ### Fixed
 
+- **A peer-relative `deliver_to` is accepted as local.** It was refused.
+- **A token minted with no grants is sent as `grants: []`**, never `null`.
+- **A carried request admitted from an inbox is judged on its own deadline and
+  `once`** (`EXTENSION-INBOX` §3.2a step 5). The wrapper's deadline was enforced, but
+  the carried request's own `expires_at` — which may be earlier — was not, a carried
+  request with no `expires_at` was not refused, and `once` was not consulted, so a
+  `once` request delivered directly and also deposited in an inbox ran twice. Each is
+  now refused as on a direct request — `400 invalid_request`, `403 request_expired`, or
+  `409 duplicate_request_id` — and is not executed.
+- **A carried request refused before it runs has its refusal delivered** to its
+  `deliver_to`, once, as a `system/inbox/delivery` carrying the refusal's status and
+  error (`EXTENSION-INBOX` 5.13 §3.2a step 5). It was dropped, so the author could not
+  tell a refused request from a lost one.
+- **A carried request whose wrapper has expired is refused `403 request_expired`**
+  (`EXTENSION-INBOX` 5.13 §3.2a step 2), the code for an author's deadline. It was
+  `403 capability_expired`.
+- **`relay.WrapCarried` refuses an EXECUTE with no `expires_at` of its own**, which an
+  admitting peer would refuse.
+- **RELAY reports a next hop's refusal as that refusal.** A hop that answered
+  `403` used to reach the caller as `200`.
+- **A mistyped request that arrives while a session drains is answered `503`**,
+  not dropped.
 - **A continuation `resume` can no longer direct its result past the resumer's
   authority.** A `resume` request's `deliver_to` had the peer authorize the
   result delivery without checking it against the resumer's capability, so a
@@ -105,6 +259,20 @@ The last five follow a proposed amendment of 0.8.3.28 that is not yet folded.
 
 ### Added
 
+- **`validate-peer`: four categories for requests that reach a peer without its
+  author's own secure session**, and for subscription delivery.
+  `inbox_carried_admission` deposits carried requests in an inbox and checks that one
+  without its own `expires_at`, one past it, and a `once` request presented twice are not
+  executed; a positive control decides whether the peer builds carried admission, and
+  where it does not the rows report NOT APPLICABLE as a warning. `post_unprotected`
+  checks that no live HTTP session can be started, and where one can, that a request
+  over HTTP POST without `expires_at` is refused `400`; while live HTTP is switched off
+  its two request rows report NOT APPLICABLE. `cross_peer_http_subscription` gains the
+  same first check.
+  `subscription_presented_token` and `subscription_default_grants` check that a
+  notification is delivered by a `deliver_token` rooted at the inbox's owner, and not by
+  a revoked one or one rooted elsewhere. New flag: `-require-carried-admission` turns NOT
+  APPLICABLE into a failure for a peer known to support the surface.
 - **Serve-bound ceiling for caller-serving handler accesses** (`ENTITY-CORE-PROTOCOL`
   §6.3 / §6.8). A handler access made to serve a live caller's request at a path is
   now authorized by the caller's capability **and** the handler's *serve bound* — a

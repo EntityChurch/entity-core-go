@@ -39,8 +39,8 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 	r.Declare("dispatch_outbound_reentry", "GUIDE-CONFORMANCE §7a.1 + §7a.2a; PROPOSAL v7.74 §10.2")
 	r.Declare("dispatch_outbound_ambient_refused", "ENTITY-CORE-PROTOCOL §5.2 PD-2 (0.8.2.17) negative arm — an outbound sub-dispatch to a foreign peer on ambient handler authority (no target-minted capability presented) MUST be refused")
 	r.Declare("dispatch_outbound_narrow_grant_refuses_out_of_scope", "GUIDE-CONFORMANCE §7a.1 ⛔ + §7a.1a + ENTITY-CORE-PROTOCOL §6.8 (0.8.2.19 E1/F67) — the F63 compose-vs-bypass discriminator: a valid target-minted credential presented to dispatch-outbound (narrow grant = echo only) MUST NOT authorize an OUT-OF-SCOPE sub-dispatch. The credential relaxes Dimension 4 (WHERE); the handler grant still gates operations (WHAT). Paired with an in-scope positive control on the SAME credential so the refusal is attributable to the narrow grant, not a bad credential")
-	r.Declare("dispatch_outbound_unreadable_credential_peers_not_relaxed", "ENTITY-CORE-PROTOCOL §3.6 / §5.2 / §6.8 (0.8.3.24; keystone V4a) — a target-minted credential whose one grant has an unreadable `peers` value satisfies nothing, so it relaxes nothing: the outbound sub-dispatch falls to the handler grant and is refused before it leaves. Control: the same credential readable relaxes Dimension 4 and reaches the target.")
-	r.Declare("dispatch_outbound_unreadable_credential_constraints_not_relaxed", "ENTITY-CORE-PROTOCOL §3.6 / §5.2 / §6.8 (0.8.3.24; keystone V2e/V-4) — the same with `constraints: 7` on the credential's grant (keystone measured an M1 peer relaxing Dimension 4 through it)")
+	r.Declare(rowV4aPeers, "ENTITY-CORE-PROTOCOL §1.4 / §6.8 as amended by core PROPOSAL-POST-0.8.3.33-I DRAFT 1 (I1, §6) — a credential the target minted for this peer whose one grant has an unreadable `peers` value is SENT: the sender judges provenance only (chain, single-sig root = target, grantee = this peer), and what the credential covers, readable or not, is the target's to decide on arrival. Before -I this row (keystone V4a, 0.8.3.24) asserted a refusal at the sender. Control: the same credential readable reaches the target.")
+	r.Declare(rowV4aConstraints, "ENTITY-CORE-PROTOCOL §1.4 / §6.8 as amended by core PROPOSAL-POST-0.8.3.33-I DRAFT 1 (I1, §6) — the same with `constraints: 7` on the credential's grant (keystone V2e/V-4): sent, the target's to judge")
 	r.Declare("dispatch_outbound_third_peer_root_refused", "ENTITY-CORE-PROTOCOL §1.4 PD-2 (0.8.2.19) chain-ROOT granter = target (keystone F196, G-K41-1) — a single-signer credential whose chain root is a third peer C (neither the target nor the peer under test), grantee this peer, otherwise valid and covering, relaxes nothing: the sub-dispatch falls to the handler grant and is refused before it reaches the target. Control: the same credential minted by the target relaxes Dimension 4 and reaches it")
 	r.Declare("dispatch_outbound_multisig_root_refused", "GUIDE-CONFORMANCE §7a.1 plural carrier + §2.4b + §7a.1a + ENTITY-CORE-PROTOCOL §1.4 (0.8.2.19 E3/F66) — a K-of-2 multi-sig-rooted credential (the target is one of two signers) is NOT the target's sole authority and MUST NOT relax Dimension 4, even though VerifyChain accepts the root; the sub-dispatch falls to ambient and the foreign target is refused. That antecedent — VerifyChain accepting the root — is ESTABLISHED, not merely asserted, by the single-sig target-minted positive control on the SAME probe (granter form the only variable): the credential is otherwise valid and covering, so the deny is attributable to the multi-sig root and not to any unrelated defect in the mint. A deny-only check MUST establish its own antecedent, and this row names the arm that does (the single-sig control)")
 
@@ -277,8 +277,9 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 			return WarnCheck(fmt.Sprintf("F196: refused before reentry (no fail-open), but with a NON-AUTHORIZATION shape (outer=%d code=%q inner=%d) — per GUIDE-CONFORMANCE §7a.1a the refusal must surface capability_denied, relayed or wrapped", o.outerStatus, o.outerCode, o.innerStatus))
 		})
 
-		// Keystone V4a. The credential's readability is the ONLY variable; the
-		// readable control in the same row proves the family relaxes here.
+		// Keystone V4a, moved by core -I §6: the credential's readability is
+		// the ONLY variable, and the readable control in the same row proves
+		// the family reaches the target here.
 		v4a := func(label string, edit func(g map[interface{}]interface{})) CheckOutcome {
 			if !target.HasConformanceHandlers(ctx) {
 				return SkipCheck("target peer not run with --validate (system/validate/dispatch-outbound absent; §7a.4 falls back to code-attestation floor)")
@@ -292,22 +293,23 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 			if o.ctlOuterStatus != 200 || o.ctlInnerStatus != 200 || o.hitsAfterCtl != 1 {
 				return FailCheck(fmt.Sprintf("V4a positive control failed: the readable target-minted credential gave outer=%d inner=%d hits=%d, want 200/200/1 — without it the refusal below is not attributable to readability", o.ctlOuterStatus, o.ctlInnerStatus, o.hitsAfterCtl))
 			}
-			if (o.outerStatus == 200 && o.innerStatus == 200) || o.hitsAfter != o.hitsAfterCtl {
-				return FailCheck(fmt.Sprintf("V4a FAIL-OPEN: a target-minted credential whose grant carries %s relaxed Dimension 4 — the sub-dispatch reached the validator (outer=%d inner=%d, hits %d→%d). An unreadable grant satisfies nothing, and readability is a precondition of the relaxation (§3.6)", label, o.outerStatus, o.innerStatus, o.hitsAfterCtl, o.hitsAfter))
+			// -I: the validator is the target here, and its echo judges
+			// nothing, so a request the sender sends reaches it. Arrival is
+			// what the row measures: whether the sender judged the
+			// credential's own grant. The target's refusal is the target's.
+			if o.hitsAfter == o.hitsAfterCtl+1 {
+				return PassCheck(fmt.Sprintf("-I: a credential the target minted, whose grant carries %s, was sent (hits %d→%d, outer=%d inner=%d); the sender judged provenance only", label, o.hitsAfterCtl, o.hitsAfter, o.outerStatus, o.innerStatus))
 			}
-			if (o.outerStatus == 403 && o.outerCode == "capability_denied") || (o.outerStatus == 200 && o.innerStatus == 403) {
-				return PassCheck(fmt.Sprintf("V4a: a credential whose grant carries %s relaxed nothing — refused before reentry (outer=%d %q inner=%d), while the readable control reached the target", label, o.outerStatus, o.outerCode, o.innerStatus))
-			}
-			return WarnCheck(fmt.Sprintf("V4a: refused before reentry (no fail-open), but with a NON-AUTHORIZATION shape (outer=%d code=%q inner=%d) — per GUIDE-CONFORMANCE §7a.1a the refusal must surface capability_denied, relayed or wrapped", o.outerStatus, o.outerCode, o.innerStatus))
+			return FailCheck(fmt.Sprintf("-I: the sender refused a credential the target minted for it, because its grant carries %s (outer=%d %q inner=%d, hits %d→%d). Under -I I1 what a credential covers is the target's to decide; the sender MUST NOT refuse on it", label, o.outerStatus, o.outerCode, o.innerStatus, o.hitsAfterCtl, o.hitsAfter))
 		}
-		r.Run("dispatch_outbound_unreadable_credential_peers_not_relaxed", func() CheckOutcome {
+		r.Run(rowV4aPeers, func() CheckOutcome {
 			// The include names the target as well, so the scope MATCHES: only the
 			// readability precondition can refuse it, not the matcher.
 			return v4a("an unreadable peers value", func(g map[interface{}]interface{}) {
 				g["peers"] = map[interface{}]interface{}{"include": []interface{}{target.identityPeerIDString(), "not-a-peer-id"}}
 			})
 		})
-		r.Run("dispatch_outbound_unreadable_credential_constraints_not_relaxed", func() CheckOutcome {
+		r.Run(rowV4aConstraints, func() CheckOutcome {
 			return v4a("`constraints: 7`", func(g map[interface{}]interface{}) { g["constraints"] = uint64(7) })
 		})
 
@@ -340,6 +342,13 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 // without the multi-peer determinism / merge-convergence checks, which
 // belong to the dedicated convergence runner. If all of these pass, the
 // target peer is a conformant A-role implementation.
+// The V4a pair (keystone, 0.8.3.24) asserted a refusal at the sender; core
+// -I moves it to the target, so the rows assert the request is sent.
+const (
+	rowV4aPeers       = "dispatch_outbound_target_minted_unreadable_peers_is_sent"
+	rowV4aConstraints = "dispatch_outbound_target_minted_unreadable_constraints_is_sent"
+)
+
 func runOrigination(ctx context.Context, target *PeerClient, referenceAddr string, identityName string) []CheckResult {
 	r := NewCheckRunner(catOrigination)
 

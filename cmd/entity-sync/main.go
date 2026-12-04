@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go.entitychurch.org/entity-core-go/cmd/internal/validate"
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -92,15 +93,23 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// Connect to both peers.
-	src, err := connectPeer(ctx, *fromAddr, *identity)
+	// Connect to both peers as ONE identity. The subscription on source
+	// presents a deliver_token rooted at dest (EXTENSION-SUBSCRIPTION §1.2),
+	// and source accepts it only if its subscriber is in that token's chain:
+	// the client dest granted must be the client that subscribes on source.
+	kp, err := sessionKeypair(*identity)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error loading identity: %v\n", err)
+		os.Exit(1)
+	}
+	src, err := connectPeer(ctx, *fromAddr, kp)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error connecting to source peer: %v\n", err)
 		os.Exit(1)
 	}
 	defer src.Close()
 
-	dst, err := connectPeer(ctx, *toAddr, *identity)
+	dst, err := connectPeer(ctx, *toAddr, kp)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error connecting to destination peer: %v\n", err)
 		os.Exit(1)
@@ -152,7 +161,12 @@ func listSync(addr, identity string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	client, err := connectPeer(ctx, addr, identity)
+	kp, err := sessionKeypair(identity)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error loading identity: %v\n", err)
+		os.Exit(1)
+	}
+	client, err := connectPeer(ctx, addr, kp)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error connecting: %v\n", err)
 		os.Exit(1)
@@ -217,14 +231,16 @@ func findChains(ctx context.Context, client *validate.PeerClient, basePath strin
 	}
 }
 
-func connectPeer(ctx context.Context, addr, identity string) (*validate.PeerClient, error) {
-	var client *validate.PeerClient
-	var err error
+// sessionKeypair is the named identity, or one generated for this run.
+func sessionKeypair(identity string) (crypto.Keypair, error) {
 	if identity != "" {
-		client, err = validate.NewPeerClientWithIdentity(addr, identity)
-	} else {
-		client, err = validate.NewPeerClient(addr)
+		return crypto.LoadIdentity(identity)
 	}
+	return crypto.Generate()
+}
+
+func connectPeer(ctx context.Context, addr string, kp crypto.Keypair) (*validate.PeerClient, error) {
+	client, err := validate.NewPeerClientWithKeypair(addr, kp)
 	if err != nil {
 		return nil, err
 	}
@@ -319,14 +335,22 @@ func setupSync(ctx context.Context, src, dst *validate.PeerClient, srcPrefix, ds
 	}
 
 	// Subscribe on source.
+	// The deliver_token is rooted at the inbox's owner, dest
+	// (EXTENSION-SUBSCRIPTION §1.2): a child of dest's grant to this client,
+	// delegated to source. It cannot outlive that grant.
 	deliverURI := "entity://" + dstID + "/" + inboxExtract
-	tokenEntity, tokenSigEntity, err := src.CreateDeliveryTokenWithTTL(deliverURI, "receive", ttl)
+	want := uint64(time.Now().Add(ttl).UnixMilli())
+	dc, err := dst.DeliveryTokenFor(src.RemotePeerIdentityHash(), deliverURI, "receive", ttl)
 	if err != nil {
 		return fmt.Errorf("create delivery token: %w", err)
 	}
+	if dc.ExpiresAt+1000 < want {
+		fmt.Printf("  Note: delivery stops at %s, when dest's grant to this client expires, not after the requested --ttl\n",
+			time.UnixMilli(int64(dc.ExpiresAt)).Format(time.RFC3339))
+	}
 
-	subID, _, _, err := src.Subscribe(ctx, srcPrefix+"*", deliverURI, "receive",
-		tokenEntity, tokenSigEntity, []string{"created", "updated"}, nil)
+	subID, _, _, err := src.SubscribeChained(ctx, srcPrefix+"*", deliverURI, "receive",
+		dc, []string{"created", "updated"}, nil)
 	if err != nil {
 		return fmt.Errorf("subscribe: %w", err)
 	}

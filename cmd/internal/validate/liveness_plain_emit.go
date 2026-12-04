@@ -167,12 +167,12 @@ func runPlainEmitRow(ctx context.Context, r *CheckRunner, client *PeerClient) {
 			return FailCheck("publish the counterpart's plain transport profile: " + err.Error())
 		}
 		deliverURI := "entity://" + pc.peerID + "/system/inbox/" + tag
-		token, tokenSig, err := client.CreateDeliveryToken(deliverURI, "receive")
+		dc, err := client.DeliveryTokenFromOwner(pc.peer.Keypair(), pc.peer.Identity(), client.RemotePeerIdentityHash(), deliverURI, "receive", 5*time.Minute)
 		if err != nil {
 			return FailCheck("create delivery token: " + err.Error())
 		}
-		if _, _, _, err := client.Subscribe(ctx, "system/validate/"+tag+"/*", deliverURI, "receive",
-			token, tokenSig, []string{"created"}, nil); err != nil {
+		if _, _, _, err := client.SubscribeChained(ctx, "system/validate/"+tag+"/*", deliverURI, "receive",
+			dc, []string{"created"}, nil); err != nil {
 			return FailCheck("subscribe: " + err.Error())
 		}
 		if _, err := client.TreePut(ctx, "system/validate/"+tag+"/emit", mustCreateEntity("test/liveness-probe", map[string]string{"phase": "plain-emit"})); err != nil {

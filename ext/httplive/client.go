@@ -1,7 +1,7 @@
 // HTTP-live connector side. RoundTrip wraps one envelope-in /
-// envelope-out exchange in a single HTTP POST. Session correlation
-// across multiple round-trips is preserved via SessionHeader so the
-// HELLO → AUTHENTICATE → EXECUTE handshake works identically to TCP.
+// envelope-out exchange in a single HTTP POST. Live `http` is fenced
+// (see server.go): no session runs over it, so this is a probe — it
+// carries one envelope and reads what comes back, nothing more.
 //
 // Wire shape per Amendment 3: bare ECF envelope as the HTTP body, no
 // inner length prefix — HTTP's Content-Length / chunked frames it.
@@ -21,15 +21,9 @@ import (
 )
 
 // Client performs HTTP-live POSTs against a peer's `http` profile URL.
-// Holds session state across round-trips so the connect handshake
-// works the same way it does over TCP.
-//
-// Not safe for concurrent use across goroutines — one Client maps to
-// one logical connection.
 type Client struct {
 	httpClient *http.Client
 	url        string
-	sessionID  string // set by the server on the first response
 }
 
 // NewClient builds a Client targeting the given http profile URL
@@ -42,16 +36,9 @@ func NewClient(client *http.Client, url string) *Client {
 	return &Client{httpClient: client, url: url}
 }
 
-// SessionID returns the session ID the server allocated, or "" if
-// no round-trip has happened yet. Useful for diagnostics + tests.
-func (c *Client) SessionID() string {
-	return c.sessionID
-}
-
 // RoundTrip POSTs a single bare ECF envelope and returns the decoded
 // response envelope per Amendment 3 (no inner length prefix; HTTP's
-// own framing delimits the body). The first round-trip's server-
-// allocated session ID is captured and echoed back on subsequent calls.
+// own framing delimits the body).
 func (c *Client) RoundTrip(ctx context.Context, env entity.Envelope) (entity.Envelope, error) {
 	reqBytes, err := ecf.Encode(env)
 	if err != nil {
@@ -63,9 +50,6 @@ func (c *Client) RoundTrip(ctx context.Context, env entity.Envelope) (entity.Env
 		return entity.Envelope{}, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/cbor")
-	if c.sessionID != "" {
-		req.Header.Set(SessionHeader, c.sessionID)
-	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -83,10 +67,6 @@ func (c *Client) RoundTrip(ctx context.Context, env entity.Envelope) (entity.Env
 	// trying to decode a non-envelope body.
 	if resp.StatusCode != http.StatusOK {
 		return entity.Envelope{}, fmt.Errorf("http %d: %s", resp.StatusCode, truncate(string(body), 200))
-	}
-
-	if id := resp.Header.Get(SessionHeader); id != "" {
-		c.sessionID = id
 	}
 
 	var respEnv entity.Envelope

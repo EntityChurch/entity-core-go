@@ -294,13 +294,17 @@ func runTransportFamily(ctx context.Context, run transportFamilyRunner) []CheckR
 		pattern := "system/validate/" + suffix + "/*"
 		events := []string{"created"}
 
-		tokenEntity, tokenSigEntity, err := run.primary.CreateDeliveryToken(deliverURI, "receive")
+		synthID, err := synthKP.IdentityEntity()
+		if err != nil {
+			return FailCheck("synthetic identity: " + err.Error())
+		}
+		dc, err := run.primary.DeliveryTokenFromOwner(synthKP, synthID, run.primary.RemotePeerIdentityHash(), deliverURI, "receive", 5*time.Minute)
 		if err != nil {
 			return FailCheck("create delivery token: " + err.Error())
 		}
 
-		subID, _, _, err := run.primary.Subscribe(ctx, pattern, deliverURI, "receive",
-			tokenEntity, tokenSigEntity, events, nil)
+		subID, _, _, err := run.primary.SubscribeChained(ctx, pattern, deliverURI, "receive",
+			dc, events, nil)
 		if err != nil {
 			return FailCheck("subscribe (deliver=" + deliverURI + ") rejected: " + err.Error())
 		}

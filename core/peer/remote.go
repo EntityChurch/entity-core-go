@@ -2,6 +2,7 @@ package peer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
@@ -701,6 +702,15 @@ func (p *Peer) unregisterInboundForReentry(peerID crypto.PeerID, conn *Connectio
 	}
 }
 
+// ErrLiveHTTPFenced is a dial of a live `http` profile. Live `http` is fenced
+// at go, rust and py until NETWORK's redesign (arch
+// ROUTING-2026-11-16-h-entity-core-go-entity-core-keystone-the-sender-checks-only-that-the-target-minted-a-credential-and-live-http-is-fenced-at-all-three
+// §2): core §4.0 runs every session over an ordered byte stream, and NETWORK
+// §6.5.2c says nothing of how the binding's flights cross separate POSTs. The
+// dial fails locally and nothing is sent; a remote execute reports it as
+// 501 unsupported_operation.
+var ErrLiveHTTPFenced = errors.New("live http is fenced: no session runs over it (core §4.0; NETWORK §6.5.2c)")
+
 // remoteExecute dispatches an EXECUTE to a remote peer. Resolves the
 // peer's transport profile (TCP or HTTP) from the tree, gets or creates
 // a pooled outbound endpoint, and sends the request through whichever
@@ -721,6 +731,9 @@ func (p *Peer) remoteExecute(ctx context.Context, uri, operation string, params 
 				}
 				return resp, nil
 			}
+		}
+		if errors.Is(err, ErrLiveHTTPFenced) {
+			return handler.NewErrorResponse(501, "unsupported_operation", err.Error())
 		}
 		return nil, fmt.Errorf("remote connection to %s: %w", peerID, err)
 	}
@@ -769,12 +782,6 @@ func (p *Peer) SendRawFrameTo(ctx context.Context, peerID crypto.PeerID, frame [
 			return fmt.Errorf("raw-frame send to %s (tcp): %w", peerID, err)
 		}
 		return nil
-	case *HTTPConnection:
-		if err := c.SendRawFrame(ctx, frame); err != nil {
-			p.removeRemoteConnection(peerID)
-			return fmt.Errorf("raw-frame send to %s (http): %w", peerID, err)
-		}
-		return nil
 	default:
 		return fmt.Errorf("raw-frame send to %s: unsupported transport type %T", peerID, conn)
 	}
@@ -809,6 +816,9 @@ func (p *Peer) RemoteExecuteWithIncluded(ctx context.Context, uri, operation str
 				return resp, nil
 			}
 		}
+		if errors.Is(err, ErrLiveHTTPFenced) {
+			return handler.NewErrorResponse(501, "unsupported_operation", err.Error())
+		}
 		return nil, fmt.Errorf("remote connection to %s: %w", peerID, err)
 	}
 
@@ -818,14 +828,6 @@ func (p *Peer) RemoteExecuteWithIncluded(ctx context.Context, uri, operation str
 		if err != nil {
 			p.demotePeerOnTransportError(peerID, c, err)
 			return nil, fmt.Errorf("remote execute with included to %s (tcp): %w", peerID, err)
-		}
-		p.markPeerActivity(peerID)
-		return decodeExecuteResponse(respEnv, p.Store(), p.LocationIndex())
-	case *HTTPConnection:
-		respEnv, err := c.ExecuteWithIncluded(ctx, uri, operation, params, resource, extras)
-		if err != nil {
-			p.demotePeerOnTransportError(peerID, c, err)
-			return nil, fmt.Errorf("remote execute with included to %s (http): %w", peerID, err)
 		}
 		p.markPeerActivity(peerID)
 		return decodeExecuteResponse(respEnv, p.Store(), p.LocationIndex())
@@ -1058,12 +1060,8 @@ func (p *Peer) getRemoteConnection(ctx context.Context, peerID crypto.PeerID) (r
 		}
 		endpoint = tcpConn
 	case types.TypePeerTransportHTTP:
-		httpConn := newHTTPConnection(p, target.endpoint)
-		if err := httpConn.PerformConnect(ctx); err != nil {
-			httpConn.Close()
-			return nil, fmt.Errorf("http-handshake with %s: %w", peerID, err)
-		}
-		endpoint = httpConn
+		// Fenced (arch ROUTING-2026-11-16-h §2): nothing is sent.
+		return nil, fmt.Errorf("%w: %s at %s", ErrLiveHTTPFenced, peerID, target.endpoint)
 	case types.TypePeerTransportWebSocket:
 		wsConn, err := p.ConnectWebSocket(ctx, target.endpoint)
 		if err != nil {
@@ -1167,8 +1165,6 @@ func (p *Peer) HeldGrant(ctx context.Context, peerID crypto.PeerID) (entity.Enti
 			}
 			return cap, chain, nil
 		}
-		sess = c.session
-	case *HTTPConnection:
 		sess = c.session
 	default:
 		return entity.Entity{}, nil, fmt.Errorf("held grant for %s: endpoint %T carries no session grant", peerID, conn)

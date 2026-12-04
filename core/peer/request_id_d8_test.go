@@ -14,9 +14,9 @@ import (
 // TestASenderNeverWritesTheEmptyRequestID is the sender's half of the
 // amendment's D-8 (PROPOSAL-POST-0.8.3.28 DRAFT 2): the empty string is what
 // a refusal that read no request_id carries, so go never sends it as one.
-// Every request a framed connection awaits is registered first, and every
-// request an HTTP connection sends goes through roundTrip; both refuse "".
-// The minted id is never empty.
+// Every request a framed connection awaits is registered first, and that
+// refuses "". The minted id is never empty. (Live http is fenced, so no
+// request is sent over it.)
 //
 // Mutation: drop the SendableRequestID check from registerPending → the
 // framed row registers "" and passes.
@@ -24,11 +24,6 @@ func TestASenderNeverWritesTheEmptyRequestID(t *testing.T) {
 	c := &Connection{}
 	if _, err := c.registerPending("", entity.Envelope{}); err == nil {
 		t.Fatal(`registerPending accepted request_id ""`)
-	}
-	root, _ := types.ExecuteData{RequestID: "", URI: "entity://x/a", Operation: "get", Params: cbor.RawMessage{0xf6}}.ToEntity()
-	h := &HTTPConnection{}
-	if _, err := h.roundTrip(t.Context(), entity.NewEnvelope(root, nil), false); err == nil {
-		t.Fatal(`roundTrip sent an EXECUTE with request_id ""`)
 	}
 	for range 64 {
 		if protocol.NewRequestID() == "" {

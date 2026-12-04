@@ -135,10 +135,12 @@ type Connection struct {
 }
 
 func newConnection(p *Peer, conn net.Conn) *Connection {
+	cs := protocol.NewConnectionState()
+	cs.PreSession = !p.session
 	return &Connection{
 		peer:             p,
 		conn:             conn,
-		connState:        protocol.NewConnectionState(),
+		connState:        cs,
 		debugLog:         p.debugLog,
 		readerDone:       make(chan struct{}),
 		originatingReady: make(chan struct{}),

@@ -19,9 +19,11 @@ import (
 //
 //	The executing handler's grant is the gate, on all four dimensions (§6.8
 //	Level 1). A valid credential minted BY the target peer relaxes Dimension 4
-//	(peers) — and only Dimension 4 — to the peers that credential covers, and
-//	must additionally authorize the request on its own four dimensions. The
-//	target answers WHERE; the handler's grant still answers WHAT.
+//	(peers) — and only Dimension 4 — to the target. What the credential
+//	covers is the target's to decide, on arrival (core
+//	PROPOSAL-POST-0.8.3.33-I, which drops the sender-side "own four
+//	dimensions" clause). The target answers WHERE; the handler's grant still
+//	answers WHAT.
 //
 // So the three authority states are:
 //
@@ -32,7 +34,7 @@ import (
 //     a caller must not steer past.
 //   - HANDLER GRANT + TARGET-MINTED CREDENTIAL — Dimensions 1-3 still decided by
 //     the handler grant; Dimension 4 (peers) relaxed to the target the
-//     credential covers. The credential answers only WHERE the dispatch may go;
+//     credential was minted by. The credential answers only WHERE it may go;
 //     the handler's grant still answers WHAT it may do there.
 //   - ABSENT — no handler grant at all. MUST deny (403). A target-minted
 //     credential relaxes ONE dimension of a grant; it is NOT a grant, so it
@@ -57,13 +59,14 @@ func (d *Dispatcher) authorizeOutboundSubdispatch(uri, operation string, resourc
 	handlerPattern := entity.ExtractHandlerPath(uri)
 	execData := types.ExecuteData{URI: uri, Operation: operation, Resource: resource}
 
-	// Does a valid target-minted credential authorize reaching this target? If
-	// so it relaxes Dimension 4 (peers) ONLY — it does NOT short-circuit the
-	// gate and does NOT supply Dimensions 1-3. A credential failing any check
-	// (not target-rooted, wrong grantee, revoked, out of its own scope) simply
-	// does not relax anything; the handler grant then gates unrelaxed.
+	// Did the target mint this credential for this peer? If so it relaxes
+	// Dimension 4 (peers) ONLY — it does NOT short-circuit the gate and does
+	// NOT supply Dimensions 1-3. A credential failing a provenance check (not
+	// target-rooted, wrong grantee, chain does not verify) does not relax
+	// anything; the handler grant then gates unrelaxed. Its coverage, expiry
+	// and revocation are the target's, on arrival (-I I1).
 	relaxPeers := presentedCap.Type != "" &&
-		d.presentedAuthorizes(presentedCap, includedChain, execData, handlerPattern, targetPeer)
+		d.presentedAuthorizes(presentedCap, includedChain, targetPeer)
 
 	// The gate is the executing handler's grant. With no handler grant there is
 	// nothing to authorize Dimensions 1-3, so even a valid credential cannot
@@ -102,24 +105,23 @@ func (d *Dispatcher) authorizeOutboundSubdispatch(uri, operation string, resourc
 	return "", "", true
 }
 
-// presentedAuthorizes reports whether presentedCap is a valid target-minted
-// credential that authorizes reaching the target — i.e. whether it relaxes
-// Dimension 4 of the handler-grant gate (0.8.2.19 E1). It is NOT a standalone
-// authorizer: its TRUE result relaxes only the peers dimension of the executing
-// handler's grant (see authorizeOutboundSubdispatch); the handler grant still
-// decides operations/handlers/resources. It verifies, in order: grantee =
-// local peer, chain validity, chain ROOT is a SINGLE-sig granter == target
-// (E3/F66 — a multi-sig K-of-N root that merely includes the target is not the
-// target's sole authority and fails closed), not-revoked, and that the
-// capability's own four dimensions cover the request.
+// presentedAuthorizes reports whether presentedCap is a credential the target
+// minted for this peer — i.e. whether it relaxes Dimension 4 of the
+// handler-grant gate (0.8.2.19 E1). It is NOT a standalone authorizer: its TRUE
+// result relaxes only the peers dimension of the executing handler's grant (see
+// authorizeOutboundSubdispatch); the handler grant still decides
+// operations/handlers/resources.
 //
-// Coverage is evaluated with the TARGET peer as the local reference, because a
-// self-rooted credential minted by the target is spent against the target's
-// own namespace: extract_peer(uri) is the target, an absent peers scope
-// defaults to {include:[target]} and therefore covers it, and resource
-// patterns canonicalize against the target's namespace — mirroring exactly
-// what the target itself computes when the request arrives.
-func (d *Dispatcher) presentedAuthorizes(capEnt entity.Entity, includedChain []entity.Entity, execData types.ExecuteData, handlerPattern string, targetPeer crypto.PeerID) bool {
+// It checks provenance only (core PROPOSAL-POST-0.8.3.33-I §3): grantee = local
+// peer, the chain verifies (signatures, linkage, attenuation), and its ROOT is a
+// SINGLE-sig granter == target (E3/F66). It does NOT judge the credential's own
+// four dimensions, its expiry or its revocation (-I I1): the target holds the
+// handler table, the markers and the clock those read, and decides them on
+// arrival. A sender cannot know which handler the target resolves (§6.6), so no
+// sender-side reading of Dimension 1 agrees with the target's on a uri that
+// carries a suffix — a deliver_token naming system/inbox, for a delivery to
+// system/inbox/{name}, was refused here before -I.
+func (d *Dispatcher) presentedAuthorizes(capEnt entity.Entity, includedChain []entity.Entity, targetPeer crypto.PeerID) bool {
 	capData, err := types.CapabilityTokenDataFromEntity(capEnt)
 	if err != nil {
 		return false
@@ -143,18 +145,18 @@ func (d *Dispatcher) presentedAuthorizes(capEnt entity.Entity, includedChain []e
 		return false
 	}
 
-	// granter = target peer (§3.6) AND chain validity (§5.5), in one step.
+	// granter = target peer (§3.6) AND the chain walk (§5.5), in one step.
 	// "Minted by the target" is a property of the chain ROOT, not the leaf: a
 	// re-attenuated credential (EXTENSION-CONTINUATION §4.2 case 3 — rooted at
 	// the target, delegated down to a leaf granted to this peer) is still a
-	// credential the target minted. VerifyChain with the target as the local
-	// reference enforces exactly that — verifyRootGranter requires the chain's
-	// ROOT granter to equal the passed peer — while also checking signatures,
-	// temporal validity, linkage and attenuation. This is also what rejects the
+	// credential the target minted. verifyRootGranter requires the chain's ROOT
+	// granter to equal the passed peer, while the walk checks signatures,
+	// linkage and attenuation. Structure only: each link's validity interval is
+	// the target's to judge (-I I1). This is also what rejects the
 	// confused-deputy caller_capability (§6.2/§6.20): a cap rooted at a peer
 	// other than the target fails the root-granter check here and falls back to
 	// the ambient arm.
-	if err := capability.VerifyChain(capEnt, included, targetPeer); err != nil {
+	if err := capability.VerifyChainStructure(capEnt, included, targetPeer); err != nil {
 		d.debugf("outbound sub-dispatch: the presented credential does not verify to %s: %v", targetPeer, err)
 		return false
 	}
@@ -178,32 +180,5 @@ func (d *Dispatcher) presentedAuthorizes(capEnt entity.Entity, includedChain []e
 	if rerr != nil {
 		return false
 	}
-	if rootData.Granter.IsMulti() {
-		return false
-	}
-
-	// The leaf cap's own granter peer_id, for PR-8 resource-pattern
-	// canonicalization in the coverage check below (each cap's resources
-	// canonicalize against ITS OWN granter's namespace, §5.5) — this is the
-	// leaf delegator, not necessarily the target.
-	leafGranterPeerID, gerr := capability.ResolveGranterPeerIDFromIncluded(capData.Granter, included, d.LocalPeerID)
-	if gerr != nil {
-		return false
-	}
-
-	// Not revoked (§6.2 Capability validity).
-	if capability.IsRevoked(capEnt, capability.RevocationContext{
-		ContentStore:  d.Store,
-		LocationIndex: d.LocationIndex,
-		Included:      included,
-	}) {
-		return false
-	}
-
-	// Coverage: the cap's own four dimensions authorize the request. The peers
-	// dimension and extract_peer use the TARGET as the local reference (a
-	// self-rooted cap's absent peers scope defaults to {target} and therefore
-	// covers it — mirroring what the target computes on receipt); resource
-	// patterns canonicalize against the LEAF granter's namespace (PR-8).
-	return capability.CheckPermission(execData, capData, handlerPattern, targetPeer, leafGranterPeerID)
+	return !rootData.Granter.IsMulti()
 }

@@ -623,6 +623,10 @@ func (s *ValidationSuite) Run(ctx context.Context) (*Report, error) {
 	// Core post-0.8.3.25 S-1/S-2/S-6/S-12: the session, over the run's
 	// channel. A run with no session reports it not measured (a SKIP).
 	runCat(catSessionLayer, func() []CheckResult { return runSessionLayer(ctx, client) })
+	// EXTENSION-INBOX §3.2a step 5: carried admission judges the carried
+	// request's own deadline and once (G-16b-2). Applicability is decided by
+	// a positive control, never a declaration.
+	runCat(catInboxCarried, func() []CheckResult { return runInboxCarriedAdmission(ctx, client) })
 
 	// Category 33: V7 v7.71 §A4-AUTHZ authorization-denial status+code matrix.
 	// Seven vectors per PROPOSAL-V7-V7.71-AUTHORIZATION-ERROR-CODE-CONTRACT
@@ -935,6 +939,8 @@ func (s *ValidationSuite) RunCategory(ctx context.Context, category string) (*Re
 		report.AddAll(runQuorum(ctx, client))
 	case catIdentity:
 		report.AddAll(runIdentity(ctx, client))
+	case catInboxCarried:
+		report.AddAll(runInboxCarriedAdmission(ctx, client))
 	case catRole:
 		report.AddAll(runRole(ctx, client))
 	case catBehavioralRole:
@@ -1194,6 +1200,15 @@ func (s *ValidationSuite) RunConvergence(ctx context.Context, peerAddrs []string
 	// R1 (single-profile dispatcher) this could not work because the
 	// dispatcher only walked TCP profiles.
 	report.AddAll(runCrossPeerHTTPSubscription(ctx, clients, s.httpPeers))
+
+	// ENTITY-CORE-PROTOCOL §4.2a on the POST attachment, at peer A (G-16b-1).
+	report.AddAll(runPostUnprotected(ctx, clients, s.httpPeers))
+
+	// EXTENSION-SUBSCRIPTION §1.2, subscription phase 2: the deliver_token is
+	// presented, and decides. The default-grants rows need A without open
+	// access, so pass 7 excludes them and pass 7b runs them.
+	report.AddAll(runSubscriptionPresented(ctx, clients))
+	report.AddAll(runSubscriptionDefaultGrants(ctx, clients))
 
 	return report, nil
 }

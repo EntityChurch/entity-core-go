@@ -23,6 +23,13 @@ func WrapCarried(kp crypto.Keypair, identity entity.Entity, exec entity.Envelope
 	if ed.Author != identity.ContentHash {
 		return entity.Entity{}, fmt.Errorf("carried: the EXECUTE's author is not the signer")
 	}
+	// A carried EXECUTE carries its own expires_at (EXTENSION-INBOX §2.4); an
+	// admitting peer refuses one without it 400, and the refusal goes to its
+	// deliver_to, not back to the carrier — so it is refused here, where the
+	// author can see it.
+	if ed.ExpiresAt == nil {
+		return entity.Entity{}, fmt.Errorf("carried: the EXECUTE has no expires_at of its own (EXTENSION-INBOX §2.4)")
+	}
 	carried, err := types.InboxCarriedData{Audience: ed.Audience, ExpiresAt: expiresAt, Request: exec.Root.ContentHash}.ToEntity()
 	if err != nil {
 		return entity.Entity{}, err

@@ -84,6 +84,13 @@ type ConnectionState struct {
 	// authored request must carry expires_at (carried-request DRAFT 2 §3),
 	// which fails closed.
 	SessionSecure bool
+	// PreSession marks a connection of the library's pre-session path
+	// (peer.WithSession(false)), which no CLI reaches and which is owed
+	// deletion. It alone is exempt from the structure step's deadline
+	// requirement (RequestStructureRefusal); every other state with no
+	// SessionBinding — a POST, a carried admission — is unprotected, so a
+	// new road fails closed.
+	PreSession bool
 	// RemoteIdentityHash is the authenticated peer's system/peer content
 	// hash, set when authenticate succeeds: an EXECUTE whose author differs is
 	// a carried request (carried-request DRAFT 2 §3).

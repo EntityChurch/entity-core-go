@@ -98,11 +98,11 @@ func runRelayMultiPeer(ctx context.Context, clients []*PeerClient, httpURLs, wsU
 			return FailCheck(fmt.Sprintf("publish B profile on C at %s: %v", bPath, err))
 		}
 		cTransport := c.addr
-		if u := httpURLForPeer(2, httpURLs); u != "" {
+		if u := wsURLForPeer(2, wsURLs); u != "" {
 			cTransport = u
 		}
 		bTransport := b.addr
-		if u := httpURLForPeer(1, httpURLs); u != "" {
+		if u := wsURLForPeer(1, wsURLs); u != "" {
 			bTransport = u
 		}
 		return PassCheck(fmt.Sprintf("transport profiles published: C@B(%s)=%s, B@C(%s)=%s", cPath, cTransport, bPath, bTransport))

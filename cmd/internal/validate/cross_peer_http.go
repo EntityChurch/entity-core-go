@@ -35,6 +35,7 @@ import (
 func runCrossPeerHTTPSubscription(ctx context.Context, clients []*PeerClient, httpURLs []string) []CheckResult {
 	r := NewCheckRunner(catCrossPeerHTTPSub)
 
+	r.Declare(rowXsubHTTPFence, "ENTITY-CORE-PROTOCOL §4.0 with EXTENSION-NETWORK §6.5.2c — the fence (arch ROUTING-2026-11-16-h §2): A's POST attachment answers the pre-session hello and an authored EXECUTE each with an envelope carrying 501 unsupported_operation. The rows below apply only where a live http session can be established at A: a peer with none cannot receive over POST, so a delivery seen there came another way")
 	r.Declare("xsubhttp_setup_http_only_transport", "EXTENSION-NETWORK §6.5 (Amendment 8)")
 	r.Declare("xsubhttp_subscribe", "SUBSCRIPTION §3 (over HTTP-only transport)")
 	r.Declare("xsubhttp_trigger_put", "SUBSCRIPTION §5")
@@ -44,6 +45,7 @@ func runCrossPeerHTTPSubscription(ctx context.Context, clients []*PeerClient, ht
 	if len(httpURLs) == 0 {
 		skip := SkipCheck("no -http-peers provided — start peers with --http-addr and pass URLs: -http-peers http://h1:p/entity,http://h2:p/entity")
 		for _, name := range []string{
+			rowXsubHTTPFence,
 			"xsubhttp_setup_http_only_transport",
 			"xsubhttp_subscribe",
 			"xsubhttp_trigger_put",
@@ -58,6 +60,7 @@ func runCrossPeerHTTPSubscription(ctx context.Context, clients []*PeerClient, ht
 	if len(clients) < 2 || len(httpURLs) < 2 {
 		fail := FailCheck(fmt.Sprintf("R1 gate requires at least 2 peers + 2 HTTP URLs (got %d peers, %d URLs)", len(clients), len(httpURLs)))
 		for _, name := range []string{
+			rowXsubHTTPFence,
 			"xsubhttp_setup_http_only_transport",
 			"xsubhttp_subscribe",
 			"xsubhttp_trigger_put",
@@ -71,6 +74,30 @@ func runCrossPeerHTTPSubscription(ctx context.Context, clients []*PeerClient, ht
 
 	a, b := clients[0], clients[1]
 	aHTTP := httpURLs[0]
+
+	fenced, evidence, ferr := liveHTTPFenced(ctx, aHTTP, a.RemotePeerID())
+	r.Run(rowXsubHTTPFence, func() CheckOutcome { return fenceRow(fenced, evidence, ferr) })
+	var noSession error
+	if ferr == nil && fenced {
+		noSession = fmt.Errorf("A's live http is fenced (%s)", evidence)
+	} else if hc, herr := liveHTTPSession(ctx, aHTTP); herr != nil {
+		noSession = herr
+	} else {
+		hc.Close()
+	}
+	if noSession != nil {
+		na := WarnCheck("NOT APPLICABLE: no live http session can be established at A (" + noSession.Error() + "), so no notification can reach A over POST")
+		for _, name := range []string{
+			"xsubhttp_setup_http_only_transport",
+			"xsubhttp_subscribe",
+			"xsubhttp_trigger_put",
+			"xsubhttp_notification_delivered",
+			"xsubhttp_unsubscribe",
+		} {
+			r.Run(name, func() CheckOutcome { return na })
+		}
+		return r.Results()
+	}
 	suffix := fmt.Sprintf("%d", rand.Intn(100000))
 	prefix := "system/validate/xsubhttp-" + suffix + "/"
 
@@ -127,13 +154,13 @@ func runCrossPeerHTTPSubscription(ctx context.Context, clients []*PeerClient, ht
 		pattern := prefix + "*"
 		events := []string{"created", "updated", "deleted"}
 
-		tokenEntity, tokenSigEntity, err := b.CreateDeliveryToken(deliverURI, "receive")
+		dc, err := a.DeliveryTokenFor(b.RemotePeerIdentityHash(), deliverURI, "receive", 5*time.Minute)
 		if err != nil {
 			return FailCheck(fmt.Sprintf("create delivery token: %v", err))
 		}
 
-		subID, _, _, err := b.Subscribe(ctx, pattern, deliverURI, "receive",
-			tokenEntity, tokenSigEntity, events, nil)
+		subID, _, _, err := b.SubscribeChained(ctx, pattern, deliverURI, "receive",
+			dc, events, nil)
 		if err != nil {
 			return FailCheck(fmt.Sprintf("subscribe failed: %v", err))
 		}
@@ -208,7 +235,10 @@ func runCrossPeerHTTPSubscription(ctx context.Context, clients []*PeerClient, ht
 	return r.Results()
 }
 
-const catCrossPeerHTTPSub = "cross_peer_http_subscription"
+const (
+	catCrossPeerHTTPSub = "cross_peer_http_subscription"
+	rowXsubHTTPFence    = "xsubhttp_fence_no_live_http_session_can_be_established"
+)
 
 // xsubHTTPProfileEntity builds an HTTPProfileData entity for the §6.5
 // wire shape — a sibling of tcpProfileEntityFor in convergence.go.

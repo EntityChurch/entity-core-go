@@ -86,7 +86,7 @@ func main() {
 	storage := flag.String("storage", "memory", "storage backend: memory (default) or sqlite")
 	storagePath := flag.String("storage-path", "", "sqlite database path (default ~/.entity/peers/{name}/peer.db when --name is set)")
 	substituteAllowHTTP := flag.Bool("substitute-allow-http", false, "allow http:// (not just https://) URLs in the storage-substitute chain (insecure; testing only)")
-	httpAddr := flag.String("http-addr", "", "additional HTTP-live listen address (e.g. :9003); empty disables. POST EXECUTE → EXECUTE-RESPONSE per NETWORK §5 (Chunk D)")
+	httpAddr := flag.String("http-addr", "", "additional HTTP listen address (e.g. :9003); empty disables. Live http POST is fenced: every POST is answered 501 unsupported_operation (core §4.0; NETWORK §6.5.2c gives it no handshake), and no live http profile is advertised. Mount http-poll on it with --http-poll-mount-on-live")
 	httpPath := flag.String("http-path", "/entity", "URL path the HTTP-live listener accepts POSTs at (when --http-addr set)")
 	wsAddr := flag.String("ws-addr", "", "additional WebSocket-live listen address (e.g. :9004); empty disables. Each binary WS message carries one length-prefixed ECF envelope per NETWORK §6.5.2b + §6.5.2c L864.")
 	wsPath := flag.String("ws-path", "/ws", "URL path the WebSocket listener accepts upgrades at (when --ws-addr set)")
@@ -1008,9 +1008,9 @@ func main() {
 		// transport_family.r3_profile_enum_membership probe (and remote
 		// dispatchers per Amendment 8) can read this peer's profile
 		// surface without the validator stuffing a synthetic fixture.
-		// Profile id "primary" carries the TCP listener; "primary-http"
-		// carries the http-live listener when --http-addr is configured.
-		publishSelfTransportProfiles(p, *httpAddr)
+		// Profile id "primary" carries the TCP listener. Live http is
+		// fenced, so no "primary-http" profile is published.
+		publishSelfTransportProfiles(p)
 		// EXTENSION-DISCOVERY: kick off mDNS announce now that the
 		// listeners are up. Non-fatal — multicast may be unavailable on
 		// the host network; user can still :scan / :announce explicitly.
@@ -1083,11 +1083,11 @@ func main() {
 				LivePath:   *httpPath,
 				Poll:       pollH,
 			}
-			log.Printf("HTTP-live listener on %s (POST %s | GET %s/...)",
+			log.Printf("HTTP listener on %s (POST %s fenced: 501 | GET %s/... poll)",
 				*httpAddr, *httpPath, *httpPollPrefix)
 			go runHTTPListener(ctx, *httpAddr, composed, "http-live+poll")
 		} else {
-			log.Printf("HTTP-live listener on %s%s (POST EXECUTE)", *httpAddr, *httpPath)
+			log.Printf("HTTP listener on %s%s (POST fenced: every POST is answered 501 unsupported_operation)", *httpAddr, *httpPath)
 			go func() {
 				if err := httpSrv.ListenAndServe(ctx, *httpAddr, *httpPath); err != nil && ctx.Err() == nil {
 					log.Printf("WARNING: http-live listener: %v", err)
@@ -1417,7 +1417,7 @@ func parseHistoryFlag(value string) (pattern string, maxDepth uint64, err error)
 // transport_family.r3_profile_enum_membership probe + remote dispatchers
 // per EXTENSION-NETWORK Amendment 8 read these entries; cohort parity is
 // what the arch Bucket A action requested.
-func publishSelfTransportProfiles(p *peer.Peer, httpAddr string) {
+func publishSelfTransportProfiles(p *peer.Peer) {
 	ownHash, err := types.ComputePeerIdentityHashFromPeerID(p.PeerID())
 	if err != nil {
 		log.Printf("WARNING: self-publish transport profile: identity hash: %v", err)
@@ -1431,12 +1431,9 @@ func publishSelfTransportProfiles(p *peer.Peer, httpAddr string) {
 			log.Printf("WARNING: self-publish TCP profile: %v", err)
 		}
 	}
-	if httpAddr != "" {
-		ent := selfHTTPProfileEntity(string(p.PeerID()), httpAddr)
-		if err := putAt(p, prefix+"primary-http", ent); err != nil {
-			log.Printf("WARNING: self-publish HTTP profile: %v", err)
-		}
-	}
+	// No live `http` profile: live http is fenced (arch
+	// ROUTING-2026-11-16-h §2 item 3), and a peer does not advertise what
+	// it cannot serve.
 }
 
 func selfTCPProfileEntity(peerID, addr string) entity.Entity {
@@ -1452,22 +1449,6 @@ func selfTCPProfileEntity(peerID, addr string) entity.Entity {
 	}
 	raw, _ := ecf.Encode(data)
 	ent, _ := entity.NewEntity(types.TypePeerTransportTCP, cbor.RawMessage(raw))
-	return ent
-}
-
-func selfHTTPProfileEntity(peerID, addr string) entity.Entity {
-	data := types.HTTPProfileData{
-		PeerID:        peerID,
-		TransportType: "http",
-		Endpoint:      types.TransportEndpointURL{URL: "http://" + addr + "/entity"},
-		SupportedOps:  []string{types.OpExecute},
-		Freshness:     "live",
-		NonceRequired: true,
-		CapFlow:       "both",
-		AdvertisedAt:  uint64(time.Now().UnixMilli()),
-	}
-	raw, _ := ecf.Encode(data)
-	ent, _ := entity.NewEntity(types.TypePeerTransportHTTP, cbor.RawMessage(raw))
 	return ent
 }
 

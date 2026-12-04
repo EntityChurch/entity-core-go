@@ -76,7 +76,9 @@ func (h *Handler) admitCarried(ctx context.Context, req *handler.Request) (*hand
 	// Step 2: the author's deadline, on this peer's clock and skew (§5.5).
 	now, skew := capability.FreshnessNow(), capability.Skew()
 	if now >= carried.ExpiresAt+skew {
-		return handler.NewErrorResponse(403, "capability_expired", "the carried request's expires_at has passed")
+		// INBOX 5.13: the author's deadline is request_expired, never a
+		// capability's lifetime (G-16d-1; core §3.2).
+		return handler.NewErrorResponse(403, "request_expired", "the carried request's expires_at has passed")
 	}
 	if horizon := h.carriedHorizon(hctx); carried.ExpiresAt > now+horizon {
 		return handler.NewErrorResponse(400, "invalid_request",

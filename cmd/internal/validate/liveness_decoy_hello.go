@@ -185,12 +185,16 @@ func decoyHelloRun(ctx context.Context, client *PeerClient, plant, before bool) 
 	}
 	tag := fmt.Sprintf("decoy-hello-%d", time.Now().UnixNano())
 	deliverURI := "entity://" + pid + "/system/inbox/" + tag
-	token, tokenSig, err := client.CreateDeliveryToken(deliverURI, "receive")
+	dID, err := d.kp.IdentityEntity()
+	if err != nil {
+		return "", fmt.Errorf("responder identity: %w", err)
+	}
+	dc, err := client.DeliveryTokenFromOwner(d.kp, dID, client.RemotePeerIdentityHash(), deliverURI, "receive", 5*time.Minute)
 	if err != nil {
 		return "", fmt.Errorf("create delivery token: %w", err)
 	}
-	if _, _, _, err := client.Subscribe(ctx, "system/validate/"+tag+"/*", deliverURI, "receive",
-		token, tokenSig, []string{"created"}, nil); err != nil {
+	if _, _, _, err := client.SubscribeChained(ctx, "system/validate/"+tag+"/*", deliverURI, "receive",
+		dc, []string{"created"}, nil); err != nil {
 		return "", fmt.Errorf("subscribe: %w", err)
 	}
 	if _, err := client.TreePut(ctx, "system/validate/"+tag+"/emit", mustCreateEntity("test/liveness-probe", map[string]string{"phase": "decoy-hello"})); err != nil {

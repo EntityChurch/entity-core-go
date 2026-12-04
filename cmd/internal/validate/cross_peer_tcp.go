@@ -95,13 +95,13 @@ func runCrossPeerTCPSubscription(ctx context.Context, clients []*PeerClient) []C
 		pattern := prefix + "*"
 		events := []string{"created", "updated", "deleted"}
 
-		tokenEntity, tokenSigEntity, err := b.CreateDeliveryToken(deliverURI, "receive")
+		dc, err := a.DeliveryTokenFor(b.RemotePeerIdentityHash(), deliverURI, "receive", 5*time.Minute)
 		if err != nil {
 			return FailCheck(fmt.Sprintf("create delivery token: %v", err))
 		}
 
-		subID, _, _, err := b.Subscribe(ctx, pattern, deliverURI, "receive",
-			tokenEntity, tokenSigEntity, events, nil)
+		subID, _, _, err := b.SubscribeChained(ctx, pattern, deliverURI, "receive",
+			dc, events, nil)
 		if err != nil {
 			return FailCheck(fmt.Sprintf("subscribe failed: %v", err))
 		}
