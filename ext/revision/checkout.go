@@ -134,6 +134,12 @@ func (h *Handler) handleCheckout(ctx context.Context, req *handler.Request) (*ha
 		return walkFailure("checkout", werr), nil
 	}
 
+	// §9.5: every path the checkout binds or unbinds is the caller's put,
+	// decided before head or any binding moves.
+	if resp := authorizeBindingWrites(hctx, params.Prefix, "checkout", trieDiffPaths(added, removed, changed)); resp != nil {
+		return resp, nil
+	}
+
 	var cascadeWarnings []types.RevisionCascadeWarningData
 
 	// Advance head BEFORE applying bindings per EXTENSION-REVISION §6A:

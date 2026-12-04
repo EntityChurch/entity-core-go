@@ -87,12 +87,14 @@ func (h *Handler) handleRead(ctx context.Context, req *handler.Request) (*handle
 		return handler.NewErrorResponse(500, "internal_error", "create file entity: "+err.Error())
 	}
 
-	fh, err := hctx.Store.Put(fileEntity)
-	if err != nil {
-		return handler.NewErrorResponse(500, "internal_error", "store file entity: "+err.Error())
-	}
-	if _, err := hctx.TreeSet(treePath, fh, "read"); err != nil {
-		return handler.NewErrorResponse(500, "storage_error", "bind file entity: "+err.Error())
+	// L-1: the result above is local/files/file and is never bound; the
+	// path binds app/files/file. L-2: bytes the bound record already names
+	// are not a write, so a read of an unchanged file binds nothing.
+	if !unchangedBytes(store.DurableContent(hctx.Store), store.DurableIndex(hctx.LocationIndex), treePath, rawBytes, blobHash) {
+		rec := AppFileData{Content: blobHash, Size: uint64(info.Size()), ModifiedAt: diskModifiedAt(info)}
+		if err := bindFileRecord(hctx, treePath, rec, "read"); err != nil {
+			return handler.NewErrorResponse(500, "storage_error", "bind file record: "+err.Error())
+		}
 	}
 
 	// DOMAIN-LOCAL-FILES v1.3 §10.5 V3 — when the root is configured with
@@ -262,12 +264,18 @@ func (h *Handler) handleWrite(ctx context.Context, req *handler.Request) (*handl
 		return handler.NewErrorResponse(500, "internal_error", "create file entity: "+err.Error())
 	}
 
-	fh, err := hctx.Store.Put(fileEntity)
-	if err != nil {
-		return handler.NewErrorResponse(500, "internal_error", "store file entity: "+err.Error())
+	// L-1 / L-2, as at read: the path binds app/files/file unless the bytes
+	// are the ones its record already names (an app saving without a
+	// change). The record's media type is the caller's declaration or
+	// nothing; the result's may be a guess, because the result is not bound.
+	if info != nil {
+		h.statCache.Update(fsPath, info, blobHash, blobChunking(blobEnt), blobChunkSize(blobEnt))
 	}
-	if _, err := hctx.TreeSet(treePath, fh, "write"); err != nil {
-		return handler.NewErrorResponse(500, "storage_error", "bind file entity: "+err.Error())
+	if !unchangedOnDisk(h.statCache, store.DurableContent(hctx.Store), store.DurableIndex(hctx.LocationIndex), treePath, fsPath) {
+		rec := AppFileData{Content: blobHash, Size: size, MediaType: declaredMediaType(params.MediaType), ModifiedAt: modTime}
+		if err := bindFileRecord(hctx, treePath, rec, "write"); err != nil {
+			return handler.NewErrorResponse(500, "storage_error", "bind file record: "+err.Error())
+		}
 	}
 
 	// §4.3 inline-include: blob always, chunks when small. Bytes-mode
@@ -441,10 +449,12 @@ func (h *Handler) handleWatch(ctx context.Context, req *handler.Request) (*handl
 		h.mu.Lock()
 		w, ok := h.watchers[rootName]
 		if ok {
-			w.Stop()
 			delete(h.watchers, rootName)
 		}
 		h.mu.Unlock()
+		if ok {
+			w.Stop() // waits for its final flush; never under h.mu
+		}
 
 		if !ok {
 			return handler.NewErrorResponse(404, "watcher_not_found", "no active watcher for: "+rootName)
@@ -486,12 +496,13 @@ func (h *Handler) handleWatch(ctx context.Context, req *handler.Request) (*handl
 	}
 
 	h.mu.Lock()
-	// Stop existing watcher if any.
-	if old, ok := h.watchers[rootName]; ok {
-		old.Stop()
-	}
+	old, hadOld := h.watchers[rootName]
 	h.watchers[rootName] = w
 	h.mu.Unlock()
+	// Stop the one it replaces, outside h.mu: Stop waits for its final flush.
+	if hadOld {
+		old.Stop()
+	}
 
 	w.Start(ctx)
 
@@ -542,6 +553,32 @@ func guessMediaType(path string) *string {
 		return nil
 	}
 	return &mt
+}
+
+// declaredMediaType is a caller's media type, or nothing.
+func declaredMediaType(supplied *string) *string {
+	if supplied != nil && *supplied != "" {
+		return supplied
+	}
+	return nil
+}
+
+// blobChunking and blobChunkSize read a blob entity's declared chunking,
+// falling back to the local default for an entity that does not decode.
+func blobChunking(e entity.Entity) uint64 {
+	var bd types.ContentBlobData
+	if ecf.Decode(e.Data, &bd) != nil {
+		return types.ChunkingFastCDC
+	}
+	return bd.Chunking
+}
+
+func blobChunkSize(e entity.Entity) uint64 {
+	var bd types.ContentBlobData
+	if ecf.Decode(e.Data, &bd) != nil || bd.ChunkSize == 0 {
+		return types.DefaultChunkSize
+	}
+	return bd.ChunkSize
 }
 
 // pickMediaType prefers the caller-supplied media type, falling back to

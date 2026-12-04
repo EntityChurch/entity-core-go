@@ -127,7 +127,7 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 	// the one the remote sent, and keeping it is that hook's binding — part
 	// of the operation's bound set. A signature no hook keeps is discarded.
 	defer carryReceivedSignatures(hctx, tr.staged)()
-	return h.merge(ctx, mergeReq, tr.received)
+	return h.mergeAs(ctx, mergeReq, tr.received, "pull")
 }
 
 // carryReceivedSignatures adds to hctx's carried signatures every

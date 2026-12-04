@@ -1,0 +1,145 @@
+package follow
+
+import (
+	"context"
+	"log"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/peer"
+	"go.entitychurch.org/entity-core-go/core/store"
+	"go.entitychurch.org/entity-core-go/ext/localfiles"
+)
+
+// The disk half of the follow (DOMAIN-LOCAL-FILES v1.6 DRAFT 4 §11a L-1,
+// L-2; APP-CONVENTION-FILES FILES-RECORD-PORTABLE, FILES-NO-BOUNCE): two
+// peers, each with the folder mounted on its own disk, following each
+// other. A file made on one disk is one record on both peers, and the
+// follower's disk receiving the same bytes binds nothing, so nothing
+// returns to the peer it came from.
+//
+// The bytes reach the follower's disk by the host's byte leg (F-14), which
+// this test plays by writing them: a merge is the follow capability's
+// write, and that capability reads nothing from system/content, so the
+// mount's reverse write does not admit the blob for it. That is the
+// reverse write's admission rule holding, not a defect here.
+
+const watcherSettle = 3500 * time.Millisecond // StartWatching's 2 s debounce, and margin
+
+type mountedPeer struct {
+	*meshPeer
+	dir string
+}
+
+func newMountedPeer(t *testing.T, name string) mountedPeer {
+	t.Helper()
+	events := make(chan store.TreeChangeEvent, 256)
+	m := newMeshPeer(t, name, peer.WithTreeEventSink(events))
+	dir := t.TempDir()
+	h := localfiles.NewHandler(log.New(testLogWriter{t, name}, "", 0))
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	h.StartReverseWrite(ctx, events, m.cs, m.li, string(m.p.PeerID()))
+	if err := h.AddRoot("f1", localfiles.RootConfigData{Prefix: folder, FilesystemRoot: dir}, m.cs, m.li); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.StartWatching(ctx, "f1", m.cs, m.li, m.p.Identity().ContentHash); err != nil {
+		t.Fatal(err)
+	}
+	return mountedPeer{m, dir}
+}
+
+type testLogWriter struct {
+	t    *testing.T
+	name string
+}
+
+func (w testLogWriter) Write(b []byte) (int, error) {
+	w.t.Logf("[%s] %s", w.name, b)
+	return len(b), nil
+}
+
+// still asserts that nothing moved on either peer over one watcher settle.
+func still(t *testing.T, peers []*meshPeer, what string) {
+	t.Helper()
+	type snap struct {
+		head  hash.Hash
+		files string
+	}
+	before := make([]snap, len(peers))
+	for i, m := range peers {
+		before[i] = snap{m.head(), describe(m.files())}
+	}
+	time.Sleep(watcherSettle)
+	for i, m := range peers {
+		if now := (snap{m.head(), describe(m.files())}); now != before[i] {
+			t.Fatalf("%s: [%s] moved: head %s → %s, files %s → %s", what, m.name, before[i].head, now.head, before[i].files, now.files)
+		}
+	}
+}
+
+func recordAt(t *testing.T, m *meshPeer, name string) localfiles.AppFileData {
+	t.Helper()
+	e, ok := m.cs.Get(m.files()[name])
+	if !ok {
+		t.Fatalf("[%s] %s binds nothing held", m.name, name)
+	}
+	rec, err := localfiles.AppFileDataFromEntity(e)
+	if err != nil {
+		t.Fatalf("[%s] %s: %v", m.name, name, err)
+	}
+	return rec
+}
+
+// TestMesh_AFileMadeOnOneDiskIsOneRecordOnBothAndDoesNotBounceBack.
+//
+// Mutation witness: remove L-2 from the watcher's flush and the "the byte
+// leg lands" step reds. The follower's watcher binds a record stamped with
+// its own disk's time, which is a new version, and the origin pulls it.
+func TestMesh_AFileMadeOnOneDiskIsOneRecordOnBothAndDoesNotBounceBack(t *testing.T) {
+	a, b := newMountedPeer(t, "a"), newMountedPeer(t, "b")
+	peers := []*meshPeer{a.meshPeer, b.meshPeer}
+	wireMesh(t, peers)
+
+	body := []byte("made on a's disk\n")
+	if err := os.WriteFile(filepath.Join(a.dir, "n.txt"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := converged(t, peers, "a file made on a's disk", func(f map[string]hash.Hash) bool { _, ok := f["n.txt"]; return ok })
+	made := recordAt(t, a.meshPeer, "n.txt")
+	if made.MediaType != nil {
+		t.Errorf("the record carries a media type nobody declared: %q", *made.MediaType)
+	}
+
+	// The byte leg lands on b's disk: the same bytes, at b's own time.
+	if err := os.WriteFile(filepath.Join(b.dir, "n.txt"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	still(t, peers, "the byte leg lands on b's disk")
+	if b.files()["n.txt"] != got["n.txt"] {
+		t.Fatal("b rebound n.txt after its disk received the bytes it already names (L-2)")
+	}
+
+	// A touch on either disk is not an edit.
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(a.dir, "n.txt"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(b.dir, "n.txt"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	still(t, peers, "a touch on both disks")
+
+	// The anti-vacuity arm: an edit on b's disk is a change, and reaches a.
+	edited := []byte("edited on b's disk\n")
+	if err := os.WriteFile(filepath.Join(b.dir, "n.txt"), edited, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	converged(t, peers, "an edit on b's disk", func(f map[string]hash.Hash) bool { return f["n.txt"] != got["n.txt"] })
+	if recordAt(t, a.meshPeer, "n.txt").Size != uint64(len(edited)) {
+		t.Fatal("a holds a record for n.txt that is not b's edit")
+	}
+}

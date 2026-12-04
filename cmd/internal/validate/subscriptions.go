@@ -137,6 +137,7 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("include_payload_field_persisted", "SUBSCRIPTION §2.1 v3.14")
 	r.Declare("include_payload_unauthorized", "SUBSCRIPTION §2.3 v3.13")
 	r.Declare("include_payload_overlapping_exclude", "SUBSCRIPTION §2.3 / V7 §6.3 (pattern-subject exclude)")
+	r.Declare(rowPeerWildcardExcludeSubscribe, pwxDeclaration)
 
 	// The events-vocabulary delivery filter (§4 `if event_type in
 	// subscription.data.events` + §11 vocabulary created/updated/deleted): a
@@ -1117,6 +1118,8 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		return PassCheck(fmt.Sprintf("include_payload on `data/*` overlapping exclude `data/secret` → 403 (code=%q); non-overlapping `data/public/*` control → 200 — the pattern-subject exclude is honored and attributable (§2.3/§6.3)", code))
 	})
+
+	runPeerWildcardExcludeSubscribe(ctx, client, r)
 
 	// --- Step 11: Events-vocabulary delivery filter ---
 	//

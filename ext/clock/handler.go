@@ -45,6 +45,11 @@ type Handler struct {
 
 	// tickSeq is the §2.8 monotonic tick counter. See tick.go.
 	tickSeq uint64
+
+	// stopTicking ends the tick loop StartTicking began; ticking counts it.
+	// Stop cancels and waits, so no tick is mid-write when the store closes.
+	stopTicking context.CancelFunc
+	ticking     sync.WaitGroup
 }
 
 // NewHandler creates a new clock handler.

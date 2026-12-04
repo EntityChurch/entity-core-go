@@ -766,10 +766,10 @@ func (hctx *HandlerContext) RevokeCapability(token hash.Hash, reason string) (ty
 		return types.CapabilityRevocationData{}, fmt.Errorf("revoke: build marker: %w", err)
 	}
 	if _, err := hctx.Store.Put(markerEnt); err != nil {
-		return types.CapabilityRevocationData{}, fmt.Errorf("revoke: store marker: %w", err)
+		return types.CapabilityRevocationData{}, ecerrors.Storage("revoke: store marker", err)
 	}
 	if _, err := hctx.TreeSet(path, markerEnt.ContentHash, capability.RevokeTreeOperation); err != nil {
-		return types.CapabilityRevocationData{}, fmt.Errorf("revoke: bind marker at %s: %w", path, err)
+		return types.CapabilityRevocationData{}, ecerrors.Storage("revoke: bind marker at "+path, err)
 	}
 	return marker, nil
 }

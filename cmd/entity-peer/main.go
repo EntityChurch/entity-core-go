@@ -522,6 +522,15 @@ func main() {
 				log.Printf("subscription delivery did not stop within 5s: %v", err)
 			}
 		}),
+		// The same for the clock's tick loop (W-25c-4): a tick mid-write
+		// when the store closes is the SQLITE_BUSY a restart then reads.
+		peer.WithCloseFunc(func() {
+			stopCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			if err := clockH.Stop(stopCtx); err != nil {
+				log.Printf("clock ticks did not stop within 5s: %v", err)
+			}
+		}),
 	)
 
 	// Publisher hook fires AFTER rootTracker (RT writes the new trie root,
@@ -573,7 +582,9 @@ func main() {
 		log.Fatalf("--reflection-endpoint requires --signaling-node (§4.5.1 publishes on the node's advertise)")
 	}
 	if sqliteStore != nil {
-		opts = append(opts, peer.WithCloseFunc(func() {
+		// Final: after every close func (local files' watchers among them),
+		// the async pool's join and the connections (W-25c-4).
+		opts = append(opts, peer.WithFinalCloseFunc(func() {
 			if err := sqliteStore.Close(); err != nil {
 				log.Printf("WARNING: sqlite close: %v", err)
 			}

@@ -88,6 +88,8 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 		r.Declare("write_status_200", "LOCAL-FILES v1.3 §5.4")
 		r.Declare("write_written_flag", "LOCAL-FILES v1.3 §5.4")
 		r.Declare("write_read_back_blob_hash", "LOCAL-FILES v1.3 §5.4")
+		r.Declare(rowBoundRecordIsAppFile, lfL1Declaration)
+		r.Declare(rowUnchangedBytesNotRebound, lfL2Declaration)
 		r.Declare("write_content_mode_dedup", "LOCAL-FILES v1.3 §5.4")
 		r.Declare("write_content_mode_held_not_admitted", "LOCAL-FILES v1.3 §4.3")
 		r.Declare("write_blob_in_included", "LOCAL-FILES v1.3 §10.1 MUST")
@@ -354,6 +356,23 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck(fmt.Sprintf("read-back blob hash differs from write: %v vs %v", fd.Content, writeBlobHash))
 			}
 			return PassCheck("write→read round-trip preserves blob hash")
+		})
+
+		// L-1 and L-2 (DOMAIN-LOCAL-FILES v1.6 DRAFT 4 §11a): what the write
+		// above BOUND at the path, as distinct from what it returned, and a
+		// second save of the same bytes. Both are read over the wire with a
+		// tree get, so they need no access to the peer's disk.
+		r.Run(rowBoundRecordIsAppFile, func() CheckOutcome {
+			if out, ok := r.Require("write_status_200"); !ok {
+				return out
+			}
+			return boundRecordIsAppFile(ctx, client, roundTripBase+"validate-write.txt")
+		})
+		r.Run(rowUnchangedBytesNotRebound, func() CheckOutcome {
+			if out, ok := r.Require("write_status_200"); !ok {
+				return out
+			}
+			return unchangedBytesNotRebound(ctx, client, roundTripBase+"validate-write.txt", []byte(writeBody))
 		})
 
 		// Write-side inline-include: DOMAIN-LOCAL-FILES v1.3 §10.1 promotes

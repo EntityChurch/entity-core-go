@@ -65,9 +65,10 @@ const MinTickIntervalMs uint64 = 10
 // This is the first periodic timer in ext/ — ext/network's retry backoff
 // (`time.AfterFunc`) is the only other one, and the marker sweep in
 // ext/continuation deliberately avoided owning a lifecycle at all. So the
-// lifecycle is kept to exactly one shape: one goroutine, owned by the caller's
-// context, no stop channel, no shutdown handshake. It dies with the context
-// that started it, which is the same contract subscription's StartDelivery has.
+// lifecycle is kept to exactly one shape: one goroutine, ended by the caller's
+// context or by Stop. Cancelling only asks it to end; Stop also waits, which is
+// what an owner closing the store under it needs (workbench W-25c-4, the same
+// flaw subscription's Engine.Stop closed for delivery).
 //
 // Safe to call before or after SetupAdvancement; a tick fired before the store
 // is wired is skipped rather than panicking.
@@ -79,7 +80,37 @@ func (h *Handler) StartTicking(ctx context.Context) {
 	}
 	h.resumeTickSequence()
 	h.logf("clock: emitting periodic ticks every %v at %s", interval, TickPath)
-	go h.tickLoop(ctx, interval)
+	ctx, cancel := context.WithCancel(ctx)
+	h.mu.Lock()
+	h.stopTicking = cancel
+	h.mu.Unlock()
+	h.ticking.Add(1)
+	go func() {
+		defer h.ticking.Done()
+		h.tickLoop(ctx, interval)
+	}()
+}
+
+// Stop ends the tick loop and waits for it to exit, or for ctx. A tick in
+// flight finishes its write first. Safe when ticking never started.
+func (h *Handler) Stop(ctx context.Context) error {
+	h.mu.Lock()
+	cancel := h.stopTicking
+	h.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	done := make(chan struct{})
+	go func() {
+		h.ticking.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // tickLoop emits one tick per interval, re-reading the configured interval each

@@ -107,10 +107,11 @@ type Peer struct {
 	// in the accept path and must not contend with it.
 	inboundConns atomic.Int64
 
-	closeFuncs  []func()
-	mu          sync.Mutex
-	connections []*Connection
-	closed      bool
+	closeFuncs      []func()
+	finalCloseFuncs []func()
+	mu              sync.Mutex
+	connections     []*Connection
+	closed          bool
 
 	// serveCtx scopes the lifetime of spawned per-connection serve()
 	// goroutines. Created at peer construction time, cancelled only by
@@ -413,6 +414,7 @@ func New(opts ...Option) (*Peer, error) {
 		notifyingIndex:  notifyingLI,
 		listenAddr:      cfg.listenAddr,
 		closeFuncs:      cfg.closeFuncs,
+		finalCloseFuncs: cfg.finalCloseFuncs,
 		remote:          remoteState{conns: make(map[crypto.PeerID]remoteEndpoint)},
 		keepalive: keepaliveState{
 			loops:        make(map[crypto.PeerID]bool),
@@ -892,10 +894,15 @@ func (p *Peer) Close() error {
 		c.Close()
 	}
 
+	var err error
 	if p.listener != nil {
-		return p.listener.Close()
+		err = p.listener.Close()
 	}
-	return nil
+	// Last: the store, once nothing above can still be writing to it.
+	for _, fn := range p.finalCloseFuncs {
+		fn()
+	}
+	return err
 }
 
 // TreeEvents returns a read-only channel that emits tree change events.

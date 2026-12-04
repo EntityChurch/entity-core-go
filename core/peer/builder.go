@@ -45,6 +45,7 @@ type config struct {
 	wireHooks              []NamedWireHook
 	helloIncluded          func(proof entity.Entity) []entity.Entity
 	closeFuncs             []func()
+	finalCloseFuncs        []func()
 	remotes                []remoteEntry
 	rootTracker            *tree.RootTracker
 	contextFields          []store.ContextFieldRegistration
@@ -524,6 +525,17 @@ func WithContextField(reg store.ContextFieldRegistration) Option {
 func WithCloseFunc(fn func()) Option {
 	return func(c *config) {
 		c.closeFuncs = append(c.closeFuncs, fn)
+	}
+}
+
+// WithFinalCloseFunc registers fn to run last in Close: after every close func,
+// the async-dispatch pool's join, and every connection's teardown. It is where
+// the store closes. A store closed as an ordinary close func closes under the
+// pool's in-flight jobs and under whatever a later close func still stops
+// (W-25c-4: a second open of the same sqlite file then answers SQLITE_BUSY).
+func WithFinalCloseFunc(fn func()) Option {
+	return func(c *config) {
+		c.finalCloseFuncs = append(c.finalCloseFuncs, fn)
 	}
 }
 

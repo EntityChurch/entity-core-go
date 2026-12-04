@@ -48,6 +48,7 @@ var signingSites = map[string]struct {
 	"ext/registry/peerissued/register.go": {3, "a binding, revocation and renewal it issues"},
 	"ext/relay/carried.go":                {1, "the system/inbox/carried it builds, as the author of the EXECUTE it names (INBOX §2.4)"},
 	"ext/relay/peerwiring/advertise.go":   {1, "its own relay advertisement"},
+	"ext/revision/follow/follow.go":       {1, "the two roots of a standing follow it builds (the follow capability, the deliver token)"},
 	"ext/role/helpers.go":                 {1, "a role-derived capability it mints"},
 	"ext/signaling/envelope.go":           {1, "EXTENSION-SIGNALING's domain-tagged signing input"},
 }

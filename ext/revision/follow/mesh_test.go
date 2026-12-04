@@ -1,0 +1,325 @@
+package follow
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/fxamacker/cbor/v2"
+
+	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/peer"
+	"go.entitychurch.org/entity-core-go/core/protocol"
+	"go.entitychurch.org/entity-core-go/core/store"
+	"go.entitychurch.org/entity-core-go/core/tree"
+	"go.entitychurch.org/entity-core-go/core/types"
+	"go.entitychurch.org/entity-core-go/ext/continuation"
+	"go.entitychurch.org/entity-core-go/ext/inbox"
+	"go.entitychurch.org/entity-core-go/ext/revision"
+	"go.entitychurch.org/entity-core-go/ext/subscription"
+)
+
+// The reference: a folder kept the same on N peers by standing follows
+// alone (APP-CONVENTION-FILES F-11, EXTENSION-REVISION §6.3). Every peer
+// follows every other; nothing else moves a record between them. Each peer
+// is the stack entity-peer runs for this road — the root tracker, the
+// auto-versioner, revision, subscription, inbox and continuation — over
+// real TCP.
+
+const folder = "files/f1/"
+
+type meshPeer struct {
+	name string
+	p    *peer.Peer
+	kp   crypto.Keypair
+	cs   store.ContentStore
+	li   store.LocationIndex
+	// admin is a root this peer signs for the test's own writes: tree put
+	// and get on the folder, and revision config and status.
+	admin, adminSig entity.Entity
+	follows         []*Follow
+}
+
+func newMeshPeer(t *testing.T, name string, extra ...peer.Option) *meshPeer {
+	t.Helper()
+	kp, err := crypto.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := store.NewMemoryContentStore()
+	li := store.NewMemoryLocationIndex()
+	rt := tree.NewRootTracker(cs, "", nil)
+	av := revision.NewAutoVersioner(cs, rt, nil)
+	engine := subscription.NewEngine(cs, li, nil)
+	revH := revision.NewHandler()
+	revH.SetAutoVersioner(av)
+	engineCtx, cancelEngine := context.WithCancel(context.Background())
+
+	p, err := peer.New(append([]peer.Option{
+		peer.WithIdentity(kp),
+		peer.WithListenAddr("127.0.0.1:0"),
+		peer.WithStore(cs),
+		peer.WithLocationIndex(li),
+		peer.WithConnectionGrants(peer.OpenAccessGrants()),
+		peer.WithRootTracker(rt),
+		peer.WithNamedSyncHook("tree/root-tracker", rt.OnTreeChange),
+		peer.WithNamedSyncHook("revision/auto-version", av.OnTreeChange),
+		peer.WithNamedSyncHook("subscription/notification", engine.OnTreeChange),
+		peer.WithHandler("system/inbox", inbox.NewHandler()),
+		peer.WithHandler("system/continuation", continuation.NewHandler()),
+		peer.WithHandler("system/subscription", subscription.NewHandler(engine)),
+		peer.WithHandler("system/revision", revH),
+	}, extra...)...)
+	if err != nil {
+		t.Fatalf("[%s] peer.New: %v", name, err)
+	}
+	rt.SetLocalPeerID(string(p.PeerID()), p.Identity().ContentHash)
+	rt.SetLocationIndex(p.LocationIndex())
+	rt.Load()
+	av.SetLocalPeerID(string(p.PeerID()), p.Identity().ContentHash)
+	av.SetLocationIndex(p.LocationIndex())
+	av.Load()
+	engine.SetLocationIndex(p.LocationIndex())
+	engine.Deliver = subscription.MakeDeliveryFunc(p.Keypair(), p.Identity(), p.Store(), p.LocationIndex(), p.Dispatcher())
+	engine.Load(p.PeerID())
+	engine.StartDelivery(engineCtx)
+
+	listenCtx, cancelListen := context.WithCancel(context.Background())
+	ready := make(chan struct{})
+	go func() { _ = p.ListenReady(listenCtx, ready) }()
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("[%s] listener not ready", name)
+	}
+	t.Cleanup(func() {
+		cancelListen()
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = engine.Stop(stopCtx)
+		cancelEngine()
+		_ = p.Close()
+	})
+
+	m := &meshPeer{name: name, p: p, kp: kp, cs: p.Store(), li: p.LocationIndex()}
+	local := "/" + string(p.PeerID()) + "/"
+	m.admin, m.adminSig, err = mintRoot(p, p.Identity().ContentHash, []types.GrantEntry{
+		{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Resources:  types.CapabilityScope{Include: []string{local + folder + "*"}},
+			Operations: types.CapabilityScope{Include: []string{"get", "put"}},
+		},
+		{
+			Handlers:   types.CapabilityScope{Include: []string{"system/revision"}},
+			Resources:  types.CapabilityScope{Include: []string{local + folder, local + folder + "*"}},
+			Operations: types.CapabilityScope{Include: []string{"config", "status"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("[%s] admin root: %v", name, err)
+	}
+	return m
+}
+
+func (m *meshPeer) exec(t *testing.T, uri, op string, params entity.Entity, resource *types.ResourceTarget) (uint, cbor.RawMessage) {
+	t.Helper()
+	env, err := protocol.CreateAuthenticatedExecute(m.kp, m.p.Identity(), m.admin,
+		fmt.Sprintf("mesh-%s-%d", op, time.Now().UnixNano()), uri, op, params, resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Include(m.adminSig)
+	resp, err := m.p.Dispatcher().DispatchLocalEnvelope(context.Background(), env)
+	if err != nil {
+		t.Fatalf("[%s] %s %s: %v", m.name, uri, op, err)
+	}
+	rd, err := types.ExecuteResponseDataFromEntity(resp.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res entity.Entity
+	if len(rd.Result) > 0 {
+		_ = ecf.Decode(rd.Result, &res)
+	}
+	return rd.Status, res.Data
+}
+
+// autoVersion turns auto-versioning on for the folder: every write is a
+// version (F-11's versions attachment).
+func (m *meshPeer) autoVersion(t *testing.T) {
+	t.Helper()
+	on := true
+	params, err := types.RevisionConfigParamsData{
+		Name:   "folder",
+		Action: "set",
+		Config: &types.RevisionConfigData{Prefix: folder, AutoVersion: &on},
+	}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, res := m.exec(t, "system/revision", "config", params, &types.ResourceTarget{Targets: []string{folder}}); st != 200 {
+		t.Fatalf("[%s] revision config answered %d %s", m.name, st, errorCode(res))
+	}
+}
+
+// file is an APP-CONVENTION-FILES F-2 record. The bytes are not this test's
+// subject (F-14); content names them.
+func file(text string) entity.Entity {
+	rawText, _ := ecf.Encode([]byte(text))
+	blob, err := entity.NewEntity("app/files/test-bytes", cbor.RawMessage(rawText))
+	if err != nil {
+		panic(err)
+	}
+	raw, _ := ecf.Encode(map[string]any{"content": blob.ContentHash, "size": uint64(len(text))})
+	e, _ := entity.NewEntity("app/files/file", cbor.RawMessage(raw))
+	return e
+}
+
+func (m *meshPeer) put(t *testing.T, name string, e *entity.Entity) {
+	t.Helper()
+	params, resource, err := tree.CreatePutRequest(folder+name, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, res := m.exec(t, "system/tree", "put", params, resource); st != 200 {
+		t.Fatalf("[%s] put %s answered %d %s", m.name, name, st, errorCode(res))
+	}
+}
+
+// files is the folder as this peer holds it: name → record hash.
+func (m *meshPeer) files() map[string]hash.Hash {
+	pre := "/" + string(m.p.PeerID()) + "/" + folder
+	out := map[string]hash.Hash{}
+	for _, e := range m.li.List(pre) {
+		out[strings.TrimPrefix(e.Path, pre)] = e.Hash
+	}
+	return out
+}
+
+func (m *meshPeer) head() hash.Hash {
+	h, _ := m.li.Get("/" + string(m.p.PeerID()) + "/system/revision/" + revision.PrefixHash("/"+string(m.p.PeerID())+"/"+folder) + "/head")
+	return h
+}
+
+func describe(f map[string]hash.Hash) string {
+	var names []string
+	for n, h := range f {
+		names = append(names, n+"="+h.String()[:16])
+	}
+	sort.Strings(names)
+	return strings.Join(names, " ")
+}
+
+// converged waits until every peer holds the same files and the same head,
+// and the predicate holds of those files.
+func converged(t *testing.T, peers []*meshPeer, what string, ok func(map[string]hash.Hash) bool) map[string]hash.Hash {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		first := peers[0].files()
+		same := ok(first)
+		h0 := peers[0].head()
+		for _, m := range peers[1:] {
+			if describe(m.files()) != describe(first) || m.head() != h0 {
+				same = false
+			}
+		}
+		if same && !h0.IsZero() {
+			return first
+		}
+		if time.Now().After(deadline) {
+			for _, m := range peers {
+				t.Logf("[%s] head %s files %s", m.name, m.head(), describe(m.files()))
+			}
+			t.Fatalf("%s: the mesh did not converge in 20s", what)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func buildMesh(t *testing.T, n int) []*meshPeer {
+	t.Helper()
+	peers := make([]*meshPeer, n)
+	for i := range peers {
+		peers[i] = newMeshPeer(t, fmt.Sprintf("p%d", i))
+		t.Logf("%s = %s", peers[i].name, peers[i].p.PeerID())
+	}
+	wireMesh(t, peers)
+	return peers
+}
+
+// wireMesh has every peer follow every other on the folder, auto-versioned.
+func wireMesh(t *testing.T, peers []*meshPeer) {
+	t.Helper()
+	for _, a := range peers {
+		for _, b := range peers {
+			if a != b {
+				if err := a.p.RegisterRemote(b.p.PeerID(), b.p.Addr().String()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		a.autoVersion(t)
+	}
+	ctx := context.Background()
+	for _, a := range peers {
+		for _, b := range peers {
+			if a == b {
+				continue
+			}
+			f, err := Start(ctx, a.p, Spec{
+				Name:               "f1-" + b.name,
+				Prefix:             folder,
+				Remote:             b.p.PeerID(),
+				Strategy:           "keep-both",
+				DeletionResolution: "preserve-on-conflict",
+			})
+			if err != nil {
+				t.Fatalf("[%s] follow %s: %v", a.name, b.name, err)
+			}
+			a.follows = append(a.follows, f)
+		}
+	}
+}
+
+// TestMesh_AFolderIsKeptTheSameOnFivePeersByStandingFollowsAlone is the
+// reference for the standing leg: an edit, a delete, and two edits of one
+// file made apart each reach every peer, and every peer ends at one head.
+func TestMesh_AFolderIsKeptTheSameOnFivePeersByStandingFollowsAlone(t *testing.T) {
+	peers := buildMesh(t, 5)
+
+	// An edit on one peer reaches every peer.
+	a := file("alpha")
+	peers[0].put(t, "a.txt", &a)
+	converged(t, peers, "an edit on p0", func(f map[string]hash.Hash) bool { return f["a.txt"] == a.ContentHash })
+
+	// An edit of an edit.
+	a2 := file("alpha, edited")
+	peers[3].put(t, "a.txt", &a2)
+	converged(t, peers, "a re-edit on p3", func(f map[string]hash.Hash) bool { return f["a.txt"] == a2.ContentHash })
+
+	// A delete travels: no peer brings the file back.
+	peers[2].put(t, "a.txt", nil)
+	converged(t, peers, "a delete on p2", func(f map[string]hash.Hash) bool { _, held := f["a.txt"]; return !held })
+
+	// Two peers edit one file apart. keep-both keeps both on every peer.
+	b1, b4 := file("beta from p1"), file("beta from p4")
+	peers[1].put(t, "b.txt", &b1)
+	peers[4].put(t, "b.txt", &b4)
+	got := converged(t, peers, "two edits apart", func(f map[string]hash.Hash) bool {
+		seen := map[hash.Hash]bool{}
+		for _, h := range f {
+			seen[h] = true
+		}
+		return seen[b1.ContentHash] && seen[b4.ContentHash]
+	})
+	for n, h := range got {
+		t.Logf("after two edits apart: %q = %s (b1 %v, b4 %v)", n, h, h == b1.ContentHash, h == b4.ContentHash)
+	}
+}

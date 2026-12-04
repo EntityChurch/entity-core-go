@@ -54,6 +54,7 @@ func main() {
 	wsURL := flag.String("ws-url", "", "override the URL negotiation.floor_websocket_listener dials (ws://host:port/path). Empty, the default, dials the websocket profile the target publishes, as PROPOSAL-POST-0.8.3.30-B §3 requires; a target that publishes none FAILs.")
 	plainRefused := flag.Bool("plain-refused", false, "assert the target was started WITHOUT plain: declares session_layer's plain_refused_unless_enabled row (a plain open is closed with no byte, channel DRAFT 3 §4.4 rule 3)")
 	requireCarried := flag.Bool("require-carried-admission", false, "the target builds EXTENSION-INBOX §3.2a carried admission: a carried-admission control that does not execute is a FAIL, not NOT APPLICABLE (the gate sets it for go)")
+	requireFetchClient := flag.Bool("require-fetch-client", false, "the target builds EXTENSION-REVISION fetch client mode (fetch with remote): a client-fetch control that shows none is a FAIL, not NOT APPLICABLE (the gate sets it for go and python)")
 	failuresOnly := flag.Bool("failures-only", false, "show only failed/skipped/warned checks (suppresses passing checks)")
 	exclude := flag.String("exclude", "", "comma-separated selectors to exclude from output — either a whole category (local_files) or a single check (serving_mode.content_get_out_of_scope_404). Prefer the check form: excluding a category to silence a handful of checks stops scoring every other check in it, which is how a peer failing all of closure-scope serving still reported 0 failures.")
 	only := flag.String("only", "", "comma-separated selectors (a category, or category.check) — score ONLY these; every other check runs but is excluded. A selector that matches no check is an error (exit 1), never an empty pass. For a posture pass that arms one surface the main pass cannot.")
@@ -66,6 +67,7 @@ func main() {
 	keepaliveEnvelopeMs := flag.Int("keepalive-envelope-ms", 0, "target's §2.3 keepalive envelope (interval_ms × max_missed + timeout_ms) for the liveness category's §5.4 escalation probe (EXTENSION-NETWORK Amendment 12 rung 2). 0 = the probe SKIPs (spec defaults put the envelope near 100 s; start the target with a short envelope — Go: entity-peer --keepalive-interval-ms/--keepalive-timeout-ms/--keepalive-max-missed — and pass the matching value here).")
 	flag.Parse()
 	validate.RequireCarriedAdmission = *requireCarried
+	validate.RequireFetchClient = *requireFetchClient
 	validate.ExpectPlainRefused = *plainRefused
 	validate.FloorWebSocketURL = *wsURL
 	if err := validate.UseChannel(*channel); err != nil {

@@ -39,6 +39,7 @@ type statCacheEntry struct {
 	size         int64
 	modeBits     uint32
 	blobHash     hash.Hash
+	chunking     uint64 // F-3: a hit requires the same chunking too
 	chunkSize    uint64 // §5.5 Amendment 3 — cache hit requires chunk_size match
 	cacheWriteNs int64  // for racy-clean rule per §10.2
 }
@@ -69,14 +70,14 @@ func statFields(info os.FileInfo) (dev, ino uint64, mtimeNs, ctimeNs int64, size
 // value is invalid for the wrong chunk_size). Otherwise (zero, false).
 // Caller already holds the os.FileInfo (cheap stat); the cache adds no
 // extra syscall on the hot path.
-func (c *statCache) Lookup(fsPath string, info os.FileInfo, chunkSize uint64) (hash.Hash, bool) {
+func (c *statCache) Lookup(fsPath string, info os.FileInfo, chunking, chunkSize uint64) (hash.Hash, bool) {
 	c.mu.RLock()
 	entry, ok := c.entries[fsPath]
 	c.mu.RUnlock()
 	if !ok {
 		return hash.Hash{}, false
 	}
-	if entry.chunkSize != chunkSize {
+	if entry.chunking != chunking || entry.chunkSize != chunkSize {
 		return hash.Hash{}, false
 	}
 	dev, ino, mtimeNs, ctimeNs, size, modeBits := statFields(info)
@@ -104,7 +105,7 @@ func (c *statCache) Lookup(fsPath string, info os.FileInfo, chunkSize uint64) (h
 // mtime (FAT) or on rapid back-to-back writes that fall inside the same
 // ns tick. The chunkSize is recorded so a future Lookup with a
 // different chunk_size sees a miss (Amendment 3 §5.5).
-func (c *statCache) Update(fsPath string, info os.FileInfo, blobHash hash.Hash, chunkSize uint64) {
+func (c *statCache) Update(fsPath string, info os.FileInfo, blobHash hash.Hash, chunking, chunkSize uint64) {
 	dev, ino, mtimeNs, ctimeNs, size, modeBits := statFields(info)
 	now := time.Now().UnixNano()
 	if mtimeNs >= now {
@@ -116,6 +117,7 @@ func (c *statCache) Update(fsPath string, info os.FileInfo, blobHash hash.Hash, 
 		mtimeNs: mtimeNs, ctimeNs: ctimeNs,
 		size: size, modeBits: modeBits,
 		blobHash:     blobHash,
+		chunking:     chunking,
 		chunkSize:    chunkSize,
 		cacheWriteNs: now,
 	}

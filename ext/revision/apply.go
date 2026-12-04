@@ -323,6 +323,9 @@ func (h *Handler) transcribe(hctx *handler.HandlerContext, prefix, op string, fr
 	if has != !from.IsZero() || (has && cur != from) {
 		return stale()
 	}
+	if resp := authorizeTranscription(hctx, prefix, op, from, target); resp != nil {
+		return resp
+	}
 	if err := applyVersion(hctxWriter(hctx, op, warnings), prefix, ph, from, target); err != nil {
 		// The record stays: the apply is completed before the prefix is
 		// next served, and at startup.

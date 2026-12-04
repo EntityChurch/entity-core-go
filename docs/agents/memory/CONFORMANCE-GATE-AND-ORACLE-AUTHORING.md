@@ -22,6 +22,19 @@ _Moved verbatim from `AGENTS.md` during the 2026-09 memory split; content unchan
 - **The gate builds the validator on EVERY pass (`go run ./cmd/validate-peer`), so editing `cmd/` while it runs makes one run measure two check sets (2026-11-24).** Added a row mid-run; later passes would have scored a different set than earlier ones, under one reported result. That run was stopped and discarded. **Enforcement: freeze the tree for the whole gate run** (docs under `docs/status/`, `docs/outbox/` are safe); a run whose `cmd/` changed underneath it is not a result.
 - **Re-expecting a row to an EARLIER check's refusal code silently removes the LATER check's wire coverage (candidate, 2026-11-24).** DRAFT 2 put provenance before SB1, so `sb1_subscribe_adversary_rejected` now answers provenance's code, and nothing on the wire drove SB1's own refusal any more. Fix: a row that reaches the later check past the earlier one (`dt2_sb1_…`: a provenance-valid token held by another principal), with a control that the same token is accepted from its holder. **Enforcement: when a reorder moves a row's expected code, ask which check the old code proved, and drive it past the new one.**
 
+
+## Size the run to the claim — targeted rows by default, the full gate only for a number (operator, 2026-11-25)
+
+**The default is the rows that changed**, against the peers they concern: `validate-peer -addr … -category <cat>
+-only <cat>.<row>,…`, on a `peer-manager` peer of each type. About 30 s per implementation. That is the evidence
+for a new or changed row, and for most packets.
+
+**The full `validate-complete.sh` run is for a published or re-anchored number:** a proposal fold arch asked to
+measure, or a cut. Even then, run **one format per implementation** unless the change touches hashing or the
+active format. Both formats × three implementations is roughly an hour; it was run once on 2026-11-25 for `-P`'s
+fold and the operator ruled it a one-off, not the standard. **Say in the packet which you ran**, so a targeted
+result is never read as a re-measured number.
+
 ## Scheduling races are invisible on a multi-core box — run the suite starved
 
 - **Removing a behaviour ripples to every consumer that relied on it, and a fixture is a consumer (2026-10-25, C DRAFT 2; no new discipline).** This is the producer-sweep rule above, run in reverse. Deleting auto-binding was unit-green, and every new row passed against a live peer. The first gate run then failed four `behavioral_v33` TV-A4 rows. Their fixture put each attestation with its signature carried, then verified it later with nothing carried, so it was asserting the removed behaviour as setup. **Enforcement:** when you delete a behaviour, `git grep` the validator for fixtures that depend on it, here *"carry it, read it back later"*. Then run the gate unpiped. A single-category run does not reach a fixture in another category.

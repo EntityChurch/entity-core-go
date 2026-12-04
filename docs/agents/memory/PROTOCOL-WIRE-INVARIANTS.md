@@ -518,3 +518,24 @@ run in which they differ.
 **Not done here (named, not swept):** the dialer's held-cap reuse (`selectOutboundCapability`) has no format guard (the
 responder's R3a guard does); and item 5 — a cap or deliver token minted under the home, carried on a connection that
 negotiated down — is unaudited (`protocol/async.go` delivery, `ext/subscription/delivery.go`).
+
+## A function that loops on a parameter refuses the values it cannot use — the callers' guards are not its guard (2026-11-25)
+
+**What bit us.** `ChunkFastCDC(data, 0)` derived all-zero §3.6.2 parameters, `findBoundary` returned the offset it was
+given, and the loop appended empty ranges forever. A scratch probe passing chunk size 0 reached 87.7 GB in 56 s and the
+kernel OOM-killed it, with the operator's machine under it. Every production caller already substituted the default
+for a zero `chunk_size`, so nothing in the shipped peer could reach it — which is exactly why nothing caught it.
+`ChunkFixed(data, 0)` returned nil, and `BuildBlob` turned that nil into a blob declaring `total_size` bytes held by no
+chunk: the same defect, silent instead of loud.
+
+**The rule.** A loop driven by a parameter that can come off the wire (`chunk_size` is a blob field any peer chooses)
+refuses, at the function, every value it cannot make progress on, and the builder downstream refuses an output that
+does not account for its input. A guard at each caller is one forgotten caller away from the hang.
+
+**The spec half.** §3.6.2's formulas are undefined below target 4, and DOMAIN-LOCAL-FILES §5.5 tells a receiver to
+recompute at the INCOMING blob's `chunk_size`. The three kernels differ at 0 (go loops, rust errors then writes, py
+logs and drops the write), so it is routed to arch rather than chosen here.
+
+**Gates:** `TestChunkFastCDCZeroTargetReturnsNil` (panics its own binary after 250 ms rather than allocate — a hang
+test must never be able to take the machine), `TestChunkFastCDCSmallTargetsCover`,
+`TestBuildBlobRefusesRangesThatDoNotCover`. All red without the fix. **And cap every scratch run** (`AGENTS.md`).

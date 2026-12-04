@@ -53,6 +53,7 @@ var mintSites = map[string]struct {
 	"ext/identity/configure.go":      {1, "controller cap: within the configure caller's capability; L0 Startup is the operator's act", true, "TestConfigureControllerGrantsAreBoundedByTheCaller", false, []string{"ext/identity/granted_caps.go"}},
 	"ext/network/wiring.go":          {1, "maintain-peer (a caller): self→self, stored, no expiry, fixed scope system/inbox receive on the peer's own on-* path. No core mint covers it; routed to arch (go -12-f R3)", true, "", true, []string{"ext/network/wiring.go"}},
 	"ext/role/helpers.go":            {1, "role-derived root: RL2 attenuates the assigner's capability (the companion reads it against S-15)", true, "TestSEC1_AssignRL2_MultiGrantPartialCoverage", false, []string{"ext/role/helpers.go"}},
+	"ext/revision/follow/follow.go":  {1, "a standing follow (REVISION §6.3): the embedder's own act on its own peer, no caller. Two roots, fixed scope: self→self install on the follow's inbox, pull and tree get/put on the followed prefix; self→remote inbox receive on that inbox", false, "", false, []string{"ext/revision/follow/follow.go"}},
 }
 
 // TestEveryMintSiteNamesItsAuthority fails on a mint site in peer code that is

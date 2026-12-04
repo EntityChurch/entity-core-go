@@ -29,6 +29,10 @@ type Handler struct {
 	localNS   string // local peer ID for namespace stripping in reverse write
 	logger    *log.Logger
 	statCache *statCache // L7 stat-cache per §10.2 SHOULD (Git racy-clean shape)
+
+	// stopReverse ends the reverse-write loop; reversing counts it (Close).
+	stopReverse context.CancelFunc
+	reversing   sync.WaitGroup
 }
 
 // NewHandler creates a new local files handler.
@@ -58,13 +62,26 @@ func (h *Handler) Name() string { return "local-files" }
 //
 // Wire via peer.WithCloseFunc(func() { _ = filesH.Close() }) so the
 // peer's Close() drives watcher teardown automatically.
+//
+// Close returns only once every watcher (its final flush included) and the
+// reverse-write loop have exited, so the store can be closed after it
+// (W-25c-4). It waits outside h.mu: a reverse write in flight may need it.
 func (h *Handler) Close() error {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	ws := make([]*watcher, 0, len(h.watchers))
 	for _, w := range h.watchers {
-		w.Stop()
+		ws = append(ws, w)
 	}
 	h.watchers = map[string]*watcher{}
+	stopReverse := h.stopReverse
+	h.mu.Unlock()
+	for _, w := range ws {
+		w.Stop()
+	}
+	if stopReverse != nil {
+		stopReverse()
+	}
+	h.reversing.Wait()
 	return nil
 }
 
@@ -104,11 +121,13 @@ func (h *Handler) StartWatching(ctx context.Context, rootName string, cs store.C
 	}
 
 	h.mu.Lock()
-	if old, ok := h.watchers[rootName]; ok {
-		old.Stop()
-	}
+	old, hadOld := h.watchers[rootName]
 	h.watchers[rootName] = w
 	h.mu.Unlock()
+	// Outside h.mu: Stop waits for the replaced watcher's final flush.
+	if hadOld {
+		old.Stop()
+	}
 
 	w.Start(ctx)
 	h.persistWatcherState(cs, li, rootName, "active", debounceMs, "")
@@ -192,6 +211,8 @@ func (h *Handler) RegisterTypes(r *types.TypeRegistry) {
 	r.ReflectType(TypeDirectoryEntry, reflect.TypeOf(DirectoryEntryData{}))
 
 	r.ReflectType(TypeFile, reflect.TypeOf(FileData{}))
+	// L-1: the record bound at a mount's paths (APP-CONVENTION-FILES F-2).
+	r.ReflectType(TypeAppFile, reflect.TypeOf(AppFileData{}))
 	r.ReflectType(TypeDirectory, reflect.TypeOf(DirectoryData{}))
 	r.ReflectType(TypeDeleted, reflect.TypeOf(DeletedData{}))
 	r.ReflectType(TypeRootConfig, reflect.TypeOf(RootConfigData{}))

@@ -43,8 +43,14 @@ func DeriveFastCDC(target uint64) FastCDCParams {
 //
 // Implementations producing chunking: 1 (FastCDC/NC2) blobs MUST produce
 // byte-identical chunk boundaries for the same input + target_size.
+//
+// A target of zero is invalid and returns nil, as ChunkFixed does: §3.6.2
+// derives nothing from it, and a boundary scan over zero parameters never
+// advances. A boundary that fails to advance for any other target also
+// returns nil rather than looping. BuildBlob refuses ranges that do not
+// cover their input, so nil fails closed there.
 func ChunkFastCDC(data []byte, target uint64) []ChunkRange {
-	if len(data) == 0 {
+	if len(data) == 0 || target == 0 {
 		return nil
 	}
 	p := DeriveFastCDC(target)
@@ -58,6 +64,9 @@ func ChunkFastCDC(data []byte, target uint64) []ChunkRange {
 			end = offset + remaining
 		} else {
 			end = findBoundary(data, offset, p)
+		}
+		if end <= offset || end > n {
+			return nil
 		}
 		out = append(out, ChunkRange{Start: offset, End: end})
 		offset = end

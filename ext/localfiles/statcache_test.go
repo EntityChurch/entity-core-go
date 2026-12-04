@@ -29,9 +29,9 @@ func TestStatCacheHitOnUnchangedFile(t *testing.T) {
 
 	cache := newStatCache()
 	want := hash.Hash{Algorithm: 1, Digest: hash.ExtendDigest([32]byte{0xab, 0xcd})}
-	cache.Update(path, info, want, types.DefaultChunkSize)
+	cache.Update(path, info, want, types.ChunkingFastCDC, types.DefaultChunkSize)
 
-	got, ok := cache.Lookup(path, info, types.DefaultChunkSize)
+	got, ok := cache.Lookup(path, info, types.ChunkingFastCDC, types.DefaultChunkSize)
 	if !ok {
 		t.Fatal("expected cache hit on unchanged file")
 	}
@@ -51,7 +51,7 @@ func TestStatCacheMissAfterContentChange(t *testing.T) {
 	time.Sleep(15 * time.Millisecond)
 	info1, _ := os.Stat(path)
 	cache := newStatCache()
-	cache.Update(path, info1, hash.Hash{Algorithm: 1, Digest: hash.ExtendDigest([32]byte{0x01})}, types.DefaultChunkSize)
+	cache.Update(path, info1, hash.Hash{Algorithm: 1, Digest: hash.ExtendDigest([32]byte{0x01})}, types.ChunkingFastCDC, types.DefaultChunkSize)
 
 	// Mutate. Sleep to ensure mtime moves.
 	time.Sleep(15 * time.Millisecond)
@@ -60,7 +60,7 @@ func TestStatCacheMissAfterContentChange(t *testing.T) {
 	}
 	info2, _ := os.Stat(path)
 
-	if _, ok := cache.Lookup(path, info2, types.DefaultChunkSize); ok {
+	if _, ok := cache.Lookup(path, info2, types.ChunkingFastCDC, types.DefaultChunkSize); ok {
 		t.Fatal("expected cache miss after content change")
 	}
 }
@@ -87,11 +87,11 @@ func TestStatCacheSmudgeOnSameTickWrite(t *testing.T) {
 	}
 
 	cache := newStatCache()
-	cache.Update(path, info, hash.Hash{Algorithm: 1, Digest: hash.ExtendDigest([32]byte{0xaa})}, types.DefaultChunkSize)
+	cache.Update(path, info, hash.Hash{Algorithm: 1, Digest: hash.ExtendDigest([32]byte{0xaa})}, types.ChunkingFastCDC, types.DefaultChunkSize)
 
 	// The smudge means the cached size is 0, while disk size is 7.
 	// The size-field mismatch forces a miss.
-	if _, ok := cache.Lookup(path, info, types.DefaultChunkSize); ok {
+	if _, ok := cache.Lookup(path, info, types.ChunkingFastCDC, types.DefaultChunkSize); ok {
 		t.Fatal("expected smudge-to-zero forced miss on same-tick write")
 	}
 }
@@ -106,7 +106,7 @@ func TestStatCacheInvalidate(t *testing.T) {
 	time.Sleep(15 * time.Millisecond)
 	info, _ := os.Stat(path)
 	cache := newStatCache()
-	cache.Update(path, info, hash.Hash{Algorithm: 1, Digest: hash.ExtendDigest([32]byte{0xff})}, types.DefaultChunkSize)
+	cache.Update(path, info, hash.Hash{Algorithm: 1, Digest: hash.ExtendDigest([32]byte{0xff})}, types.ChunkingFastCDC, types.DefaultChunkSize)
 	if cache.len() != 1 {
 		t.Fatalf("expected 1 entry, got %d", cache.len())
 	}
@@ -141,16 +141,16 @@ func TestStatCacheMissOnChunkSizeMismatch(t *testing.T) {
 
 	cache := newStatCache()
 	cachedAt4MiB := hash.Hash{Algorithm: 1, Digest: hash.ExtendDigest([32]byte{0x40, 0x4d, 0x49, 0x42})}
-	cache.Update(path, info, cachedAt4MiB, 4*1024*1024) // store hash from 4 MiB chunking
+	cache.Update(path, info, cachedAt4MiB, types.ChunkingFastCDC, 4*1024*1024) // store hash from 4 MiB chunking
 
 	// Same path, same stat, different requested chunk_size — must MISS.
-	if got, ok := cache.Lookup(path, info, 1*1024*1024); ok {
+	if got, ok := cache.Lookup(path, info, types.ChunkingFastCDC, 1*1024*1024); ok {
 		t.Fatalf("§5.5 Amendment 3: expected cache MISS on chunk_size mismatch; got hit with %v at 1 MiB after store at 4 MiB", got)
 	}
 
 	// Same chunk_size — still HIT (sanity check that the stat-match logic
 	// is intact and we only added the chunk_size predicate).
-	if _, ok := cache.Lookup(path, info, 4*1024*1024); !ok {
+	if _, ok := cache.Lookup(path, info, types.ChunkingFastCDC, 4*1024*1024); !ok {
 		t.Fatal("expected cache HIT on matching stat + chunk_size")
 	}
 }
@@ -174,7 +174,7 @@ func BenchmarkCurrentDiskBlobHash_Cold(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		// Force a cache miss every iteration by using a fresh handler.
 		h := NewHandler(nil)
-		if _, err := h.currentDiskBlobHash(path, types.DefaultChunkSize); err != nil {
+		if _, err := h.currentDiskBlobHash(path, types.ChunkingFastCDC, types.DefaultChunkSize); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -196,12 +196,12 @@ func BenchmarkCurrentDiskBlobHash_Warm(b *testing.B) {
 	time.Sleep(15 * time.Millisecond) // ensure mtime is in the past
 	h := NewHandler(nil)
 	// Warm the cache.
-	if _, err := h.currentDiskBlobHash(path, types.DefaultChunkSize); err != nil {
+	if _, err := h.currentDiskBlobHash(path, types.ChunkingFastCDC, types.DefaultChunkSize); err != nil {
 		b.Fatal(err)
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := h.currentDiskBlobHash(path, types.DefaultChunkSize); err != nil {
+		if _, err := h.currentDiskBlobHash(path, types.ChunkingFastCDC, types.DefaultChunkSize); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -224,7 +224,7 @@ func TestCurrentDiskBlobHashUsesCacheSecondCall(t *testing.T) {
 
 	h := NewHandler(nil)
 
-	first, err := h.currentDiskBlobHash(path, types.DefaultChunkSize)
+	first, err := h.currentDiskBlobHash(path, types.ChunkingFastCDC, types.DefaultChunkSize)
 	if err != nil {
 		t.Fatalf("first call failed: %v", err)
 	}
@@ -239,7 +239,7 @@ func TestCurrentDiskBlobHashUsesCacheSecondCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cached, ok := h.statCache.Lookup(path, info, types.DefaultChunkSize)
+	cached, ok := h.statCache.Lookup(path, info, types.ChunkingFastCDC, types.DefaultChunkSize)
 	if !ok {
 		t.Fatal("expected stat-cache to be populated after first call")
 	}
@@ -252,7 +252,7 @@ func TestCurrentDiskBlobHashUsesCacheSecondCall(t *testing.T) {
 	// first; removing the file would make Stat fail). What we verify is
 	// equivalence: same input → same output, and the cache held the
 	// pre-computed value (proven by Lookup above).
-	second, err := h.currentDiskBlobHash(path, types.DefaultChunkSize)
+	second, err := h.currentDiskBlobHash(path, types.ChunkingFastCDC, types.DefaultChunkSize)
 	if err != nil {
 		t.Fatalf("second call failed: %v", err)
 	}

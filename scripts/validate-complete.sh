@@ -246,6 +246,12 @@ REQ_CARRIED_VALIDATE=()
 if [ "$TYPE" = "go" ]; then
     REQ_CARRIED_VALIDATE=(-require-carried-admission)
 fi
+# The same array carries EXTENSION-REVISION fetch client mode (A-67 §14.1):
+# go and python build it, so revision.client_fetch_authorized_as_pull must
+# not read NOT APPLICABLE there. rust has no client mode and reads it (a WARN).
+if [ "$TYPE" = "go" ] || [ "$TYPE" = "python" ]; then
+    REQ_CARRIED_VALIDATE+=(-require-fetch-client)
+fi
 # Live http is fenced at every seat (arch ROUTING-2026-11-16-h §2): PASS 7 still
 # starts each peer with --http-addr, and post_unprotected and
 # cross_peer_http_subscription probe that the fence holds there; their

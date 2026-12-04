@@ -127,11 +127,20 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			"config":         {InputType: types.TypeRevisionConfigParams},
 			"merge-config":   {InputType: types.TypeRevisionMergeConfigParams},
 		},
-		MaxScope: []types.GrantEntry{{
-			Handlers:   types.CapabilityScope{Include: []string{handlerPattern}},
-			Operations: types.CapabilityScope{Include: []string{"*"}},
-			Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
-		}},
+		MaxScope: []types.GrantEntry{
+			{
+				Handlers:   types.CapabilityScope{Include: []string{handlerPattern}},
+				Operations: types.CapabilityScope{Include: []string{"*"}},
+				Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+			},
+			// §9.5's declared bound for caller-authorized binding reads and
+			// writes, checked in the tree's frame (authorizeBindingWrites).
+			{
+				Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+				Operations: types.CapabilityScope{Include: []string{"get", "put"}},
+				Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+			},
+		},
 		InternalScope: []types.GrantEntry{
 			// Entry 1: a configured merge strategy, dispatched locally as
 			// `merge` with no resource (peers absent → local peer only).

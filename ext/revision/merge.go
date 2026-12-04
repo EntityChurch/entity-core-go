@@ -20,7 +20,18 @@ func (h *Handler) handleMerge(ctx context.Context, req *handler.Request) (*handl
 // a pull passes what it received from the remote in the same operation, so the
 // version it just fetched is admitted as supplied. The wire supplies nothing
 // to a REVISION merge.
+//
+// authorizedAs is the operation the caller dispatched: "merge", or "pull" for
+// a pull's merge step. EXTENSION-REVISION §4.3 asks a pull for the handler
+// and the prefix, and §9.5 for put on each path it binds; it names no merge
+// grant. Re-checking the step as "merge" made a pull-only grant pass against
+// an empty or current remote and fail the first time there was anything to
+// merge.
 func (h *Handler) merge(ctx context.Context, req *handler.Request, sup supplied) (*handler.Response, error) {
+	return h.mergeAs(ctx, req, sup, "merge")
+}
+
+func (h *Handler) mergeAs(ctx context.Context, req *handler.Request, sup supplied, authorizedAs string) (*handler.Response, error) {
 	hctx := req.Context
 	if resp := checkContext(hctx); resp != nil {
 		return resp, nil
@@ -61,7 +72,7 @@ func (h *Handler) merge(ctx context.Context, req *handler.Request, sup supplied)
 	params.Prefix = resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
 	ph := PrefixHash(params.Prefix)
 
-	if resp := hctx.CheckCallerPath("merge", params.Prefix); resp != nil {
+	if resp := hctx.CheckCallerPath(authorizedAs, params.Prefix); resp != nil {
 		return resp, nil
 	}
 

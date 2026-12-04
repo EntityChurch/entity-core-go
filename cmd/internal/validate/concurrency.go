@@ -123,7 +123,7 @@ func runConcurrency(ctx context.Context, client *PeerClient, newClient func() (*
 	r := NewCheckRunner(catConcurrency)
 
 	r.Declare("t1_1_concurrent_demux", "V7 §6.11(a)(b) — multiplexed reader + per-id demux on one connection")
-	r.Declare("t1_2_concurrent_reentry", "V7 §6.11 + §7a.2a — concurrent reentrant dispatch (--validate-gated)")
+	r.Declare("t1_2_concurrent_reentry", "V7 §6.11 + GUIDE-CONFORMANCE §7a.2a — concurrent reentrant dispatch (--validate-gated)")
 	r.Declare("t1_3_no_head_of_line", "V7 §6.11(a) — fast not gated behind slow on one connection")
 	// RT-13b Part A. Named t1_4 (not the vector spec's "T1.3") because t1_3 is
 	// already head-of-line here — label reconciliation flagged to arch.

@@ -445,12 +445,17 @@ func sweepRoleDerivedTokens(hctx *handler.HandlerContext, context string, peerHa
 	if err != nil {
 		return nil, err
 	}
+	// ROLE 2.10: every marker is written before any index is removed. A
+	// marker that does not land returns before anything is unbound, so no
+	// token is left live behind an index that is already gone.
 	revoked := make([]hash.Hash, 0, len(entries))
 	for _, e := range entries {
 		if err := revokeRoleDerived(hctx, e.Hash, "role-derived-sweep"); err != nil {
 			return nil, err
 		}
 		revoked = append(revoked, e.Hash)
+	}
+	for _, e := range entries {
 		hctx.TreeRemove(e.Path, "role-derived-sweep")
 		hctx.TreeRemove(roleDerivedCapSigInvariantPath(hctx, e.Hash), "role-derived-sweep-invariant-sig")
 	}

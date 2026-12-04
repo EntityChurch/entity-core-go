@@ -117,6 +117,12 @@ type PeerClient struct {
 	// the URI/op matches, the handler writes back an EXECUTE_RESPONSE
 	// on the same connection. nil = drain-as-before behavior preserved.
 	reentryEcho *reentryEchoState
+
+	// revisionRemote, when non-nil, answers the target's outbound
+	// system/revision fetch and fetch-entities on this connection: the
+	// validator plays the remote of a pull (revision_partial_reader.go).
+	// nil = drain-as-before.
+	revisionRemote *scriptedRevisionRemote
 }
 
 // bgFrame carries one routed frame from the background reader to a waiting
@@ -345,6 +351,9 @@ func (c *PeerClient) runBackgroundReader(br backgroundReadable) {
 				continue
 			}
 			if c.handleReentryEcho(env) {
+				continue
+			}
+			if c.handleRevisionRemote(env) {
 				continue
 			}
 			if c.verbose {

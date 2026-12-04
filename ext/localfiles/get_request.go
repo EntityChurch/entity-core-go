@@ -13,7 +13,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/content"
-	"go.entitychurch.org/entity-core-go/ext/content/chunker"
 )
 
 // handleGetRequest is DOMAIN-LOCAL-FILES v1.6 DRAFT 4 §3.2 / §3.5 (cut B B-2,
@@ -70,7 +69,12 @@ func (h *Handler) handleGetRequest(_ context.Context, req *handler.Request) (*ha
 	}
 
 	// §3.2 item 3: the handler's record for the path, never the tree binding.
-	record, err := h.currentDiskBlobHash(fsPath, types.DefaultChunkSize)
+	// The disk is chunked the way the named blob says it was, when this peer
+	// holds that blob (F-3): a path whose bound record came from a peer with
+	// another chunk size keeps that record under L-2, and the disk holds the
+	// same bytes. The comparison is still against the disk, never the binding.
+	chunking, chunkSize := namedChunking(hctx.Store, params.BlobHash)
+	record, err := h.currentDiskBlobHash(fsPath, chunking, chunkSize)
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) {
 			return handler.NewErrorResponse(403, "filesystem_refused", err.Error())
@@ -80,7 +84,7 @@ func (h *Handler) handleGetRequest(_ context.Context, req *handler.Request) (*ha
 	if record != params.BlobHash {
 		return handler.NewErrorResponse(409, "hash_mismatch", "this path's content is not that blob")
 	}
-	blob, gerr := h.indexedBlob(hctx.Store, fsPath, record)
+	blob, gerr := h.indexedBlob(hctx.Store, fsPath, record, chunking, chunkSize)
 	if gerr != nil {
 		return gerr.resp()
 	}
@@ -106,7 +110,7 @@ func (h *Handler) handleGetRequest(_ context.Context, req *handler.Request) (*ha
 			// chunk it indexes; a chunk gone from the store is re-cut by
 			// re-indexing. If the disk moved under the record, the re-index
 			// yields another blob and nothing is served.
-			if _, rerr := h.reindex(hctx.Store, fsPath, record); rerr != nil {
+			if _, rerr := h.reindex(hctx.Store, fsPath, record, chunking, chunkSize); rerr != nil {
 				return rerr.resp()
 			}
 			if chunk, ok = hctx.Store.Get(c); !ok {
@@ -145,11 +149,11 @@ func (e *getRequestErr) resp() (*handler.Response, error) {
 // indexedBlob returns the blob entity the record names, indexing the file
 // (persisting the blob and its chunks, binding nothing) when it is not yet
 // in the store.
-func (h *Handler) indexedBlob(cs store.ContentStore, fsPath string, record hash.Hash) (types.ContentBlobData, *getRequestErr) {
+func (h *Handler) indexedBlob(cs store.ContentStore, fsPath string, record hash.Hash, chunking, chunkSize uint64) (types.ContentBlobData, *getRequestErr) {
 	ent, ok := cs.Get(record)
 	if !ok {
 		var gerr *getRequestErr
-		if ent, gerr = h.reindex(cs, fsPath, record); gerr != nil {
+		if ent, gerr = h.reindex(cs, fsPath, record, chunking, chunkSize); gerr != nil {
 			return types.ContentBlobData{}, gerr
 		}
 	}
@@ -164,7 +168,7 @@ func (h *Handler) indexedBlob(cs store.ContentStore, fsPath string, record hash.
 // chunks. It serves nothing unless the disk still holds the recorded blob:
 // a moved file invalidates the stat-cache entry and answers 409, the remedy
 // being the caller's re-read (§3.5).
-func (h *Handler) reindex(cs store.ContentStore, fsPath string, record hash.Hash) (entity.Entity, *getRequestErr) {
+func (h *Handler) reindex(cs store.ContentStore, fsPath string, record hash.Hash, chunking, chunkSize uint64) (entity.Entity, *getRequestErr) {
 	raw, err := os.ReadFile(fsPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) {
@@ -172,8 +176,7 @@ func (h *Handler) reindex(cs store.ContentStore, fsPath string, record hash.Hash
 		}
 		return entity.Entity{}, &getRequestErr{500, "io_error", err.Error()}
 	}
-	ranges := chunker.ChunkFastCDC(raw, types.DefaultChunkSize)
-	blobEnt, chunks, err := content.BuildBlob(raw, ranges, types.ChunkingFastCDC, types.DefaultChunkSize)
+	blobEnt, chunks, err := content.BuildBlob(raw, chunkRanges(raw, chunking, chunkSize), chunking, chunkSize)
 	if err != nil {
 		return entity.Entity{}, &getRequestErr{500, "internal_error", "build blob: " + err.Error()}
 	}
@@ -190,6 +193,18 @@ func (h *Handler) reindex(cs store.ContentStore, fsPath string, record hash.Hash
 		return entity.Entity{}, &getRequestErr{500, "storage_error", "store blob: " + err.Error()}
 	}
 	return blobEnt, nil
+}
+
+// namedChunking is the chunking a held blob declares, and the local default
+// when the blob is not held or is not a blob.
+func namedChunking(cs store.ContentStore, bh hash.Hash) (uint64, uint64) {
+	if e, ok := cs.Get(bh); ok && e.Type == types.TypeContentBlob {
+		var bd types.ContentBlobData
+		if ecf.Decode(e.Data, &bd) == nil && bd.ChunkSize != 0 {
+			return bd.Chunking, bd.ChunkSize
+		}
+	}
+	return types.ChunkingFastCDC, types.DefaultChunkSize
 }
 
 // getRequestFrameLimit is the response budget for included chunks, in the

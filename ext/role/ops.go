@@ -297,13 +297,13 @@ func (h *Handler) handleAssign(ctx context.Context, req *handler.Request) (*hand
 // entity (per SI-5) to locate role-derived caps precisely — no broad
 // peer-prefix sweep when removing a single role.
 //
-// Steps:
-//  1. Remove the assignment entity at assignment/{peer_id_hex}/{role_name}.
-//     If the trailing role segment is omitted, remove all assignments
-//     for the peer in that context (and all linkage entities, and all
-//     role-derived caps for the peer in the context).
-//  2. For specific-role unassign: read the linkage entity to find T_old;
-//     remove cap binding + signature + linkage entity.
+// Steps (ROLE 2.10's order):
+//  1. Revoke by marker every role-derived token the unassign ends: for a
+//     specific role, the one its linkage entity names; with the trailing
+//     role segment omitted, every one for the peer in the context. Then
+//     remove their bindings, signatures and linkage entities.
+//  2. Remove the assignment entity (or every assignment for the peer in
+//     the context) last.
 //  3. Revoked tokens are reported in the result.
 func (h *Handler) handleUnassign(ctx context.Context, req *handler.Request) (*handler.Response, error) {
 	hctx := req.Context
@@ -322,14 +322,19 @@ func (h *Handler) handleUnassign(ctx context.Context, req *handler.Request) (*ha
 			"expected system/role/{context}/assignment/{peer_id_hex}[/{role_name}]")
 	}
 
+	// ROLE 2.10 (§4.4, §6.4.1): the sweep writes every marker before it
+	// removes any index, and the assignment is removed last. A marker that
+	// does not land is 500 storage_error with the assignment still bound;
+	// removing the assignment first left a live token behind an assignment
+	// that no longer existed.
 	var revoked []hash.Hash
 	if info.Role != "" {
 		// Specific role: precise sweep via linkage entity.
-		if _, _, _, err := hctx.TreeRemove(path, "unassign"); err != nil {
-			return nil, err
-		}
 		var err error
 		if revoked, err = sweepRoleDerivedTokensForRole(hctx, info.Context, info.PeerHash, info.Role); err != nil {
+			return nil, err
+		}
+		if _, _, _, err := hctx.TreeRemove(path, "unassign"); err != nil {
 			return nil, err
 		}
 	} else {
@@ -341,13 +346,13 @@ func (h *Handler) handleUnassign(ctx context.Context, req *handler.Request) (*ha
 		if err != nil {
 			return nil, err
 		}
+		if revoked, err = sweepRoleDerivedTokens(hctx, info.Context, info.PeerHash); err != nil {
+			return nil, err
+		}
 		for _, e := range entries {
 			if _, _, _, err := hctx.TreeRemove(e.Path, "unassign"); err != nil {
 				return nil, err
 			}
-		}
-		if revoked, err = sweepRoleDerivedTokens(hctx, info.Context, info.PeerHash); err != nil {
-			return nil, err
 		}
 	}
 

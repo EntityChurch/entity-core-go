@@ -91,6 +91,11 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("type_branch_result", "REVISION §2")
 
 	// Step 3: Deep commit verification
+	r.Declare(rowRevisionPutPerPath, revisionPutPerPathDeclaration)
+	r.Declare(rowRevisionMixedNodeWithheld, revisionMixedNodeDeclaration)
+	r.Declare(rowRevisionClientFetchIsPull, revisionClientFetchDeclaration)
+	r.Declare(rowRevisionAncestorsAdmitted, revisionAncestorsDeclaration)
+
 	r.Declare("commit_version_nonzero", "REVISION §4.3.1")
 	r.Declare("commit_root_nonzero", "REVISION §4.3.1")
 	r.Declare("commit_head_stored", "REVISION §3.1")
@@ -2553,6 +2558,9 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 
 	// A-67 §15.3 under a least grant (arch -22-a §2 G-21b-9).
 	revisionLeastGrantRows(ctx, r, client)
+
+	runRevisionPutPerPath(ctx, client, r)
+	runRevisionPartialReaderRows(ctx, client, r)
 
 	return r.Results()
 }

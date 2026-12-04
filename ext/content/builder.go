@@ -29,6 +29,9 @@ func BuildBlob(
 	chunking uint64,
 	chunkSize uint64,
 ) (entity.Entity, []entity.Entity, error) {
+	if err := checkRangesCover(ranges, uint64(len(data))); err != nil {
+		return entity.Entity{}, nil, err
+	}
 	chunkEntities := make([]entity.Entity, 0, len(ranges))
 	chunkHashes := make([]hash.Hash, 0, len(ranges))
 
@@ -56,6 +59,24 @@ func BuildBlob(
 		return entity.Entity{}, nil, err
 	}
 	return blobEnt, chunkEntities, nil
+}
+
+// checkRangesCover refuses chunk ranges that do not tile [0, n) exactly, in
+// order, with no empty range. A chunker given parameters it cannot use
+// returns nil; without this check that nil would build a blob whose
+// total_size names bytes none of its chunks hold.
+func checkRangesCover(ranges []chunker.ChunkRange, n uint64) error {
+	next := uint64(0)
+	for i, r := range ranges {
+		if r.Start != next || r.End <= r.Start || r.End > n {
+			return fmt.Errorf("content: chunk range %d [%d,%d) does not continue the cover of %d bytes at %d", i, r.Start, r.End, n, next)
+		}
+		next = r.End
+	}
+	if next != n {
+		return fmt.Errorf("content: chunk ranges cover %d of %d bytes", next, n)
+	}
+	return nil
 }
 
 // StoreBlob builds the blob + chunks and writes them to the content store,
