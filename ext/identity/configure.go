@@ -260,6 +260,20 @@ func runConfigure(
 		if err != nil {
 			return zeroResult(), &configureErr{code: 403, kind: "scope_exceeds_authority", msg: err.Error()}
 		}
+		// Core §6.2 Mints at a caller's request rule 2 (-N Am. 3 §12): a
+		// controller cap this configure mints now stands under the caller's
+		// chain, and rule 4's clamp does not exempt it. Left with no lifetime
+		// — a chain carrying max_delegation_ttl 0 — the mint is refused
+		// before configure's first write. With no live controller nothing is
+		// minted here; an arrival under the record mints nothing (grantController).
+		if len(live.heads) > 0 {
+			now := nowMillis()
+			carry, _ := hctx.MintCaveats(caller.authority, now)
+			if exp := carry.ClampExpiry(now, bound.ExpiresAt); exp != nil && *exp <= now {
+				return zeroResult(), &configureErr{code: 403, kind: "capability_expired",
+					msg: "configure: the controller capability would have an empty validity interval (expires_at not later than created_at): a peer never stores a grant that is already empty (§6.2 rule 2)"}
+			}
+		}
 		retention, err = hctx.BeginBoundRetention(identityPeerConfigPath, handler.PeerConfigAuthority(bound.MintedUnder))
 		if err != nil {
 			return zeroResult(), &configureErr{code: 500, kind: "internal_error", msg: err.Error()}

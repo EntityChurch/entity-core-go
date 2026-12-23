@@ -136,7 +136,7 @@ func suppliedWhole(t *testing.T, cs store.ContentStore, v hash.Hash) supplied {
 		return sup
 	}
 	visited := map[hash.Hash]bool{}
-	collectMissingTrie(cs, ve.Root, func(hash.Hash, bool) bool { return true }, nil, visited)
+	collectMissingTrie(cs, ve.Root, func(hash.Hash, bool) bool { return true }, nil, visited, nil)
 	for n := range visited {
 		sup[n] = struct{}{}
 	}

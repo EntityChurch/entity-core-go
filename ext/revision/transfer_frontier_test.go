@@ -56,7 +56,8 @@ func fetchResultOf(t *testing.T, resp *handler.Response) (types.RevisionFetchRes
 // readable through data/'s history, so the follower asks the remote for the
 // parent's trie; the remote does not have it in its history and answers
 // fetch-entities 404 snapshot_not_found, and the transfer answers
-// 502 remote_fetch_failed: no reference, no merge, and nothing received is
+// 502 remote_refused carrying that status and code (KEPT §3k.1, H-14;
+// remote_fetch_failed until 2026-12-10): no reference, no merge, and nothing received is
 // persisted (A-67 §15.1: an incomplete transfer keeps nothing it received).
 // Without the row, only H's root was walked, the reference was written, and
 // pull merged.
@@ -102,8 +103,9 @@ func TestTransfer_AParentRootedInAnotherPrincipalsTrieWritesNoReference(t *testi
 				} else {
 					resp = p.fetch(t)
 				}
-				if resp.Status != 502 || errCode(t, resp) != "remote_fetch_failed" {
-					t.Errorf("%s: %d %s, want 502 remote_fetch_failed", op, resp.Status, errCode(t, resp))
+				ed, _ := types.ErrorDataFromEntity(resp.Result)
+				if resp.Status != 502 || ed.Code != "remote_refused" || ed.RemoteStatus == nil || *ed.RemoteStatus != 404 || ed.RemoteCode != "snapshot_not_found" {
+					t.Errorf("%s: %d %+v, want 502 remote_refused carrying the remote's 404 snapshot_not_found", op, resp.Status, ed)
 				}
 				if _, ok := p.remoteRef(t); ok {
 					t.Error("a remote-tracking reference now reaches a parent rooted in another principal's trie")
@@ -365,8 +367,10 @@ func TestPull_HasNoPageCap(t *testing.T) {
 
 // TestPull_HasMoreWithNothingNewIsAFailedFetch — the paging loop's end, with
 // no cap: a remote that answers has_more on every page and never adds a
-// version at the frontier is a failed fetch (502 remote_fetch_failed), not
-// an endless loop, and nothing is referenced.
+// version at the frontier did not serve what its own history declares:
+// 502 incomplete_walk naming the parent it withheld and the version that
+// declared it (KEPT §3k.1's fourth row), not an endless loop, and nothing is
+// referenced.
 func TestPull_HasMoreWithNothingNewIsAFailedFetch(t *testing.T) {
 	p := newRevPair(t)
 	storeEntity(t, p.remote, "data/a", "test/document", map[string]string{"k": "1"})
@@ -388,10 +392,10 @@ func TestPull_HasMoreWithNothingNewIsAFailedFetch(t *testing.T) {
 		env, _ := entity.Envelope{Root: r, Included: map[hash.Hash]entity.Entity{v2: ent2}}.ToEntity()
 		return &handler.Response{Status: 200, Result: env}
 	}
-	_ = v1
 	resp := p.do(t, p.h, p.local, "pull", types.RevisionPullParamsData{Prefix: "data/", Remote: p.remoteID()})
-	if resp.Status != 502 || errCode(t, resp) != "remote_fetch_failed" {
-		t.Errorf("has_more with nothing new: %d %s, want 502 remote_fetch_failed", resp.Status, errCode(t, resp))
+	ed, _ := types.ErrorDataFromEntity(resp.Result)
+	if resp.Status != 502 || ed.Code != "incomplete_walk" || ed.MissingHash != v1 || ed.DeclaredBy != v2 {
+		t.Errorf("has_more with nothing new: %d %+v, want 502 incomplete_walk missing v1 declared by v2", resp.Status, ed)
 	}
 	if _, ok := p.remoteRef(t); ok {
 		t.Error("a reference was written")

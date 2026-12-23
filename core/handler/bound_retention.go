@@ -39,10 +39,23 @@ import (
 // remaining_executions, a SUBSCRIPTION renewal that changes only its limits)
 // and stays the same authority. BoundAuthority says what it is, per type.
 
-// InstallationAuthority names a COMPUTE installation's authority: its grant,
-// and the expression whose embedded capabilities it keeps.
-func InstallationAuthority(grant, expression hash.Hash) string {
-	return "compute:" + grant.String() + "/" + expression.String()
+// InstallationAuthority names a COMPUTE installation's authority: the
+// subgraph record install wrote, every member of it but its status. A freeze
+// rebinds the record with a new status and stays the same authority. A record
+// that names the same grant beside a result path, a root or a sealed set of
+// another's choosing is another authority, and no generation exists under it
+// unless install wrote it: that is what arms a record (binding-admits Am. 7
+// §20.1, "only a record the validating operation itself wrote arms anything").
+// Until 2026-12-10 the name was the grant and the expression alone, so a
+// record planted by tree put beside a retained installation token passed.
+// "" for a record that does not encode.
+func InstallationAuthority(d types.ComputeSubgraphData) string {
+	d.Status = ""
+	ent, err := d.ToEntity()
+	if err != nil {
+		return ""
+	}
+	return "compute:" + ent.ContentHash.String()
 }
 
 // DeliveryAuthority names a SUBSCRIPTION's authority: its deliver_token, and
@@ -56,10 +69,42 @@ func DeliveryAuthority(token, subscriberCap hash.Hash) string {
 	return "subscription:" + token.String() + "/" + subscriberCap.String()
 }
 
-// DispatchAuthority names a CONTINUATION's authority: its
-// dispatch_capability.
-func DispatchAuthority(cap hash.Hash) string {
-	return "continuation:" + cap.String()
+// ContinuationAuthority names a CONTINUATION's authority: the record install
+// wrote, every member of it but those its life changes — a forward
+// continuation's remaining_executions; a join's remaining_executions and its
+// round (received, received_status, round_started_ms, round_id). Its
+// dispatch_capability beside a target, an operation, params or a deliver_to
+// of another's choosing is another authority, and no generation exists under
+// it unless install wrote it: that is what arms a record (the never-armed
+// row, binding-admits Am. 1 §4, as Am. 7 §20.1 sharpens it). Until
+// 2026-12-10 the name was the dispatch_capability alone, so a record planted
+// by tree put beside a retained capability advanced. "" for an entity that is
+// neither, or does not decode.
+func ContinuationAuthority(e entity.Entity) string {
+	var norm entity.Entity
+	var err error
+	switch e.Type {
+	case types.TypeContinuation:
+		d, derr := types.ContinuationDataFromEntity(e)
+		if derr != nil || d.DispatchCapability.IsZero() {
+			return ""
+		}
+		d.RemainingExecutions = nil
+		norm, err = d.ToEntity()
+	case types.TypeContinuationJoin:
+		d, derr := types.ContinuationJoinDataFromEntity(e)
+		if derr != nil || d.DispatchCapability.IsZero() {
+			return ""
+		}
+		d.RemainingExecutions, d.Received, d.ReceivedStatus, d.RoundStartedMs, d.RoundID = nil, nil, nil, nil, 0
+		norm, err = d.ToEntity()
+	default:
+		return ""
+	}
+	if err != nil {
+		return ""
+	}
+	return "continuation:" + norm.ContentHash.String()
 }
 
 // GrantAuthority names the authority `register` stores at a caller's
@@ -126,7 +171,8 @@ func BoundAuthority(e entity.Entity) (string, bool) {
 		if ecf.Decode(e.Data, &d) != nil || d.InstallationGrant.IsZero() {
 			return "", false
 		}
-		return InstallationAuthority(d.InstallationGrant, d.RootExpression), true
+		a := InstallationAuthority(d)
+		return a, a != ""
 	case types.TypeSubscription:
 		d, err := types.SubscriptionDataFromEntity(e)
 		if err != nil || d.DeliverToken.IsZero() {
@@ -140,13 +186,8 @@ func BoundAuthority(e entity.Entity) (string, bool) {
 		}
 		return ApplyAuthority(e.ContentHash), true
 	case types.TypeContinuation, types.TypeContinuationJoin:
-		var d struct {
-			DispatchCapability hash.Hash `cbor:"dispatch_capability,omitzero"`
-		}
-		if ecf.Decode(e.Data, &d) != nil || d.DispatchCapability.IsZero() {
-			return "", false
-		}
-		return DispatchAuthority(d.DispatchCapability), true
+		a := ContinuationAuthority(e)
+		return a, a != ""
 	}
 	return "", false
 }

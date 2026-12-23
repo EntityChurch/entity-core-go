@@ -218,6 +218,7 @@ func TestReactiveReEvaluation(t *testing.T) {
 	li := store.NewMemoryLocationIndex()
 
 	engine := NewEngine(cs, li, nil)
+	computeGrant(t, engine, cs, li)
 	engine.localPeerID = testPeer
 
 	grantHash := makeTestGrant(t, cs, li)
@@ -250,6 +251,7 @@ func TestReactiveReEvaluation(t *testing.T) {
 	sgEnt, _ := sgData.ToEntity()
 	sgHash, _ := cs.Put(sgEnt)
 	li.Set(store.QualifyPath(testPeer, subgraphPath), sgHash)
+	armSubgraph(t, cs, testPeer, store.QualifyPath(testPeer, subgraphPath), sgData, sgHash)
 
 	engine.registerSubgraphDependencies(subgraphPath, exprPath, lookupEnt)
 
@@ -285,6 +287,7 @@ func TestReactiveConvergence(t *testing.T) {
 	li := store.NewMemoryLocationIndex()
 
 	engine := NewEngine(cs, li, nil)
+	computeGrant(t, engine, cs, li)
 	engine.localPeerID = testPeer
 
 	grantHash := makeTestGrant(t, cs, li)
@@ -314,6 +317,7 @@ func TestReactiveConvergence(t *testing.T) {
 	sgEnt, _ := sgData.ToEntity()
 	sgHash, _ := cs.Put(sgEnt)
 	li.Set(store.QualifyPath(testPeer, subgraphPath), sgHash)
+	armSubgraph(t, cs, testPeer, store.QualifyPath(testPeer, subgraphPath), sgData, sgHash)
 
 	engine.registerSubgraphDependencies(subgraphPath, exprPath, lookupEnt)
 
@@ -344,6 +348,7 @@ func TestFrozenSubgraphSkipped(t *testing.T) {
 	li := store.NewMemoryLocationIndex()
 
 	engine := NewEngine(cs, li, nil)
+	computeGrant(t, engine, cs, li)
 	engine.localPeerID = "testpeer"
 
 	lookupPath := "/testpeer/app/value"
@@ -366,6 +371,7 @@ func TestFrozenSubgraphSkipped(t *testing.T) {
 	sgEnt, _ := sgData.ToEntity()
 	sgHash, _ := cs.Put(sgEnt)
 	li.Set(store.QualifyPath("testpeer", subgraphPath), sgHash)
+	armSubgraph(t, cs, "testpeer", store.QualifyPath("testpeer", subgraphPath), sgData, sgHash)
 
 	engine.registerSubgraphDependencies(subgraphPath, exprPath, lookupEnt)
 
@@ -392,6 +398,7 @@ func TestCascadeDepthFreeze(t *testing.T) {
 	li := store.NewMemoryLocationIndex()
 
 	engine := NewEngine(cs, li, nil)
+	computeGrant(t, engine, cs, li)
 	engine.localPeerID = "testpeer"
 
 	lookupPath := "/testpeer/app/value"
@@ -408,15 +415,19 @@ func TestCascadeDepthFreeze(t *testing.T) {
 	resultPath := store.QualifyPath("testpeer", "app/expr/result")
 	subgraphPath := subgraphPrefix + deterministicID(exprPath)
 
+	// The frozen subgraph's error is written on the installer's authority,
+	// so the installation names a token covering the result path.
 	sgData := types.ComputeSubgraphData{
 		RootExpressionPath: exprPath,
 		RootExpression:     lookupHash,
+		InstallationGrant:  makeTestGrant(t, cs, li),
 		ResultPath:         resultPath,
 		Status:             "active",
 	}
 	sgEnt, _ := sgData.ToEntity()
 	sgHash, _ := cs.Put(sgEnt)
 	li.Set(store.QualifyPath("testpeer", subgraphPath), sgHash)
+	armSubgraph(t, cs, "testpeer", store.QualifyPath("testpeer", subgraphPath), sgData, sgHash)
 
 	engine.registerSubgraphDependencies(subgraphPath, exprPath, lookupEnt)
 

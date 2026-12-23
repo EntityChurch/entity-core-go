@@ -444,7 +444,20 @@ func dispatchMergeHandler(ctx context.Context, hctx *handler.HandlerContext, han
 	return mergeStrategyResult{resolved: true, hash: out.Entity}
 }
 
-// applyThreeWayMerge implements field-by-field three-way merge for structured entities.
+// applyThreeWayMerge implements field-by-field three-way merge for structured
+// entities (FOLLOWING DRAFT 2 §5.2, as §11.1 R-7 rules its edges):
+//
+//   - the field merge runs only when the three types are equal, and the merged
+//     entity takes that type; otherwise the path is a conflict;
+//   - data that is not a map on any of the three gets no field merge;
+//   - each key is compared as (present, value), values by their ECF bytes. The
+//     merged data binds a key exactly when the chosen side binds it: a key one
+//     side removed and the other left unchanged is absent, never null, and a
+//     side that nulls a key the other removed is a conflict.
+//
+// Values stay the bytes each side wrote (cbor.RawMessage): nothing is decoded
+// into Go values and re-encoded. cs receives the merged entity; a merge that
+// will not apply passes a scratch store (scratchContent).
 func applyThreeWayMerge(cs store.ContentStore, base, local, remote hash.Hash) mergeStrategyResult {
 	if base.IsZero() || local.IsZero() || remote.IsZero() {
 		return mergeStrategyResult{resolved: false}
@@ -467,14 +480,16 @@ func applyThreeWayMerge(cs store.ContentStore, base, local, remote hash.Hash) me
 		return mergeStrategyResult{resolved: false}
 	}
 
-	var baseMap, localMap, remoteMap map[string]interface{}
-	if err := ecf.Decode(baseEnt.Data, &baseMap); err != nil {
+	baseMap, ok := fieldMap(baseEnt.Data)
+	if !ok {
 		return mergeStrategyResult{resolved: false}
 	}
-	if err := ecf.Decode(localEnt.Data, &localMap); err != nil {
+	localMap, ok := fieldMap(localEnt.Data)
+	if !ok {
 		return mergeStrategyResult{resolved: false}
 	}
-	if err := ecf.Decode(remoteEnt.Data, &remoteMap); err != nil {
+	remoteMap, ok := fieldMap(remoteEnt.Data)
+	if !ok {
 		return mergeStrategyResult{resolved: false}
 	}
 
@@ -489,30 +504,31 @@ func applyThreeWayMerge(cs store.ContentStore, base, local, remote hash.Hash) me
 		allKeys[k] = true
 	}
 
-	merged := make(map[string]interface{})
+	merged := make(map[string]cbor.RawMessage)
 	for key := range allKeys {
-		baseVal := baseMap[key]
-		localVal := localMap[key]
-		remoteVal := remoteMap[key]
+		baseVal, inBase := baseMap[key]
+		localVal, inLocal := localMap[key]
+		remoteVal, inRemote := remoteMap[key]
 
-		baseBytes, _ := ecf.Encode(baseVal)
-		localBytes, _ := ecf.Encode(localVal)
-		remoteBytes, _ := ecf.Encode(remoteVal)
+		localChanged := !sameField(inLocal, localVal, inBase, baseVal)
+		remoteChanged := !sameField(inRemote, remoteVal, inBase, baseVal)
 
-		localChanged := string(localBytes) != string(baseBytes)
-		remoteChanged := string(remoteBytes) != string(baseBytes)
-
+		var take cbor.RawMessage
+		var present bool
 		switch {
 		case !localChanged && !remoteChanged:
-			merged[key] = baseVal
+			take, present = baseVal, inBase
 		case localChanged && !remoteChanged:
-			merged[key] = localVal
+			take, present = localVal, inLocal
 		case !localChanged && remoteChanged:
-			merged[key] = remoteVal
-		case string(localBytes) == string(remoteBytes):
-			merged[key] = localVal
+			take, present = remoteVal, inRemote
+		case sameField(inLocal, localVal, inRemote, remoteVal):
+			take, present = localVal, inLocal
 		default:
 			return mergeStrategyResult{resolved: false}
+		}
+		if present {
+			merged[key] = take
 		}
 	}
 
@@ -530,6 +546,61 @@ func applyThreeWayMerge(cs store.ContentStore, base, local, remote hash.Hash) me
 	}
 
 	return mergeStrategyResult{resolved: true, hash: mergedHash}
+}
+
+// fieldMap decodes data as a map of text keys to each value's own bytes. ok is
+// false for data that is not a CBOR map, null included (§11.1 item 3): a null
+// decodes into a nil map without error, so the major type is checked first.
+func fieldMap(data cbor.RawMessage) (map[string]cbor.RawMessage, bool) {
+	if len(data) == 0 || data[0]>>5 != 5 {
+		return nil, false
+	}
+	var m map[string]cbor.RawMessage
+	if err := ecf.Decode(data, &m); err != nil {
+		return nil, false
+	}
+	return m, true
+}
+
+// sameField reports whether two (present, value) states of one key are equal:
+// both absent, or both present with byte-equal ECF.
+func sameField(inA bool, a cbor.RawMessage, inB bool, b cbor.RawMessage) bool {
+	if inA != inB {
+		return false
+	}
+	return !inA || string(a) == string(b)
+}
+
+// scratchContent is the content store a merge that will not apply runs
+// against: it reads through to the request's store and holds what the merge
+// would store in memory, so a dry run, or a pass that wants only the
+// conflicts, stores no merged entity (FOLLOWING DRAFT 2 §11.1 item 4).
+type scratchContent struct {
+	store.ContentStore
+	held map[hash.Hash]entity.Entity
+}
+
+func newScratchContent(cs store.ContentStore) *scratchContent {
+	return &scratchContent{ContentStore: cs, held: map[hash.Hash]entity.Entity{}}
+}
+
+func (s *scratchContent) Put(e entity.Entity) (hash.Hash, error) {
+	s.held[e.ContentHash] = e
+	return e.ContentHash, nil
+}
+
+func (s *scratchContent) Get(h hash.Hash) (entity.Entity, bool) {
+	if e, ok := s.held[h]; ok {
+		return e, true
+	}
+	return s.ContentStore.Get(h)
+}
+
+func (s *scratchContent) Has(h hash.Hash) bool {
+	if _, ok := s.held[h]; ok {
+		return true
+	}
+	return s.ContentStore.Has(h)
 }
 
 // mergeSnapshots performs path-by-path merge of three binding maps.

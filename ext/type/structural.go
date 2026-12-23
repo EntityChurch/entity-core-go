@@ -16,9 +16,9 @@ type typeLookup func(name string) (types.TypeDefinition, bool)
 
 // maxTypeDepth is the number of levels validate descends, exactly
 // (ENTITY-NATIVE-TYPE-SYSTEM §15.3 as -M Am. 2 §10.3 makes it a MUST for
-// validate; provisional, build 64). A level is one step of resolution or
-// descent: an extends link followed, or a type_ref followed into a nested
-// value (a record). array_of, map_of and union_of are not levels. The count
+// validate; one protocol number, Am. 5 §13). A level is one step of
+// resolution or descent: an extends link followed, or a type_ref descended
+// (Am. 4 §12). array_of, map_of and union_of are not levels. The count
 // runs along one path from the entity's own type, so a member whose
 // validation needs a 65th level is not satisfied: valid:false, field the
 // top-level member it was under (§10.3), and "" when it is under none.
@@ -234,9 +234,17 @@ func decodeMapPairs(raw cbor.RawMessage) ([]cbor.RawMessage, []cbor.RawMessage, 
 // extends a primitive (validated as that primitive, §5.5.2), or a named type,
 // whose slot holds a bare record (§2.8) whether or not it declares fields. A
 // type_ref that does not resolve is not satisfied (-M Amendment 1 §9.5 (b)).
-// Each extends link followed is a level, and so is the descent into a
-// record's value (-M Am. 2 §10.3); a primitive's value is not nested.
+// The type_ref descended is a level, whatever it reaches, and so is each
+// extends link of the type it reaches (-M Am. 4 §12: "each type_ref descended
+// and each extends link of the type it reaches, in the order the walk takes
+// them"; Am. 5 §13 counts VIOLATION-FIELD-6's input as 1 + N). Until
+// 2026-12-10 go counted the descent only into a record, so a type_ref to a
+// primitive-extending chain read one level short.
 func typeRefFault(raw cbor.RawMessage, ref string, lookup typeLookup, level int) string {
+	level++
+	if level > maxTypeDepth {
+		return fmt.Sprintf("declared %s: %s", ref, tooDeep())
+	}
 	prim, fields, level, fault := effectiveType(ref, lookup, level)
 	if fault != "" {
 		return "declared " + ref + ": " + fault
@@ -249,10 +257,6 @@ func typeRefFault(raw cbor.RawMessage, ref string, lookup typeLookup, level int)
 			return fmt.Sprintf("declared %s, which extends %s: %s", ref, prim, why)
 		}
 		return ""
-	}
-	level++
-	if level > maxTypeDepth {
-		return fmt.Sprintf("declared %s: %s", ref, tooDeep())
 	}
 	inner, err := decodeRecord(raw)
 	if err != nil {

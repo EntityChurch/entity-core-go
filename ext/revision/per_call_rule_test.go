@@ -130,7 +130,7 @@ func TestPerCallRule_RejectsBeforeAnythingMoves(t *testing.T) {
 			return nil, nil
 		}
 		resp, _ = h.Handle(context.Background(), makeRequest(t, hctx, "pull", types.RevisionPullParamsData{
-			Prefix: "data/", Remote: "somepeer", Strategy: o.strategy, DeletionResolution: o.deletionResolution,
+			Prefix: "data/", Remote: testRemote, Strategy: o.strategy, DeletionResolution: o.deletionResolution,
 		}))
 		if code := errCode(t, resp); resp.Status != 400 || code != "invalid_strategy" {
 			t.Errorf("pull %+v: %d %q, want 400 invalid_strategy", o, resp.Status, code)

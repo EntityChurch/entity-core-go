@@ -75,6 +75,23 @@ func (d PeerData) KeyTypeByte() (byte, bool) {
 	return crypto.KeyTypeByte(d.KeyType)
 }
 
+// NamesKeyType reports whether identity entity e's data names its key_type as
+// a CBOR text string. PeerData cannot tell: an absent or null key_type decodes
+// to "", as an empty string does. The distinction is the code (core -C Am. 9
+// row 69, §1.5 Where this binds): a key_type string this peer does not verify
+// is 400 unsupported_key_type, which the caller can act on, while an identity
+// that names no key_type string verifies nothing under any algorithm, so it
+// answers at the signature step: 401 as an author, 403 capability_denied as a
+// granter. Data that is not a map names nothing.
+func NamesKeyType(e entity.Entity) bool {
+	var m map[string]cbor.RawMessage
+	if err := ecf.Decode(e.Data, &m); err != nil {
+		return false
+	}
+	raw, ok := m["key_type"]
+	return ok && len(raw) > 0 && raw[0]>>5 == 3 // major type 3: text string
+}
+
 // PeerDataFromEntity decodes a system/peer entity's data.
 func PeerDataFromEntity(e entity.Entity) (PeerData, error) {
 	var d PeerData

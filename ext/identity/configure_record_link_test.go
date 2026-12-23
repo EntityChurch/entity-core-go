@@ -120,6 +120,17 @@ func (f *recordFixture) configure(callerCap entity.Entity, req types.IdentityCon
 // arrival effect for it — the road that re-reads peer_config.
 func (f *recordFixture) controllerArrives(callerCap entity.Entity) hash.Hash {
 	f.t.Helper()
+	ctl, fails := f.arriveController(callerCap)
+	if len(fails) != 0 {
+		f.t.Fatalf("arrival effect failed: %+v", fails)
+	}
+	return ctl
+}
+
+// arriveController is controllerArrives answering the arrival effect's
+// failures instead of failing the test on them.
+func (f *recordFixture) arriveController(callerCap entity.Entity) (hash.Hash, []sideEffectFailure) {
+	f.t.Helper()
 	ctl, _ := crypto.Generate()
 	ctlID, _ := ctl.IdentityEntity()
 	f.cs.Put(ctlID)
@@ -130,10 +141,7 @@ func (f *recordFixture) controllerArrives(callerCap entity.Entity) hash.Hash {
 	sig, _ := types.SignatureData{Target: ent.ContentHash, Signer: f.memberID.ContentHash, Signature: f.member.Sign(ent.ContentHash.Bytes())}.ToEntity()
 	f.cs.Put(sig)
 	f.li.Set(types.InvariantSignaturePath(string(f.member.PeerID()), ent.ContentHash), sig.ContentHash)
-	if fails := f.h.applyCapEffects(f.hctx(callerCap), ent.ContentHash, a); len(fails) != 0 {
-		f.t.Fatalf("arrival effect failed: %+v", fails)
-	}
-	return ctlID.ContentHash
+	return ctlID.ContentHash, f.h.applyCapEffects(f.hctx(callerCap), ent.ContentHash, a)
 }
 
 func (f *recordFixture) peerConfig() types.IdentityPeerConfigData {

@@ -145,3 +145,56 @@ func TestPost084NAm1_AControllerCapLivesWithinTheCallersTTL(t *testing.T) {
 		t.Fatal("a re-apply rebound a controller cap that has ended: a cap past its expires_at is not within its own bound")
 	}
 }
+
+// TestPost084NAm3_AControllerCapLeftWithNoLifetimeIsNeverMinted is core -N
+// Am. 3 §12 at IDENTITY: rule 4's clamp does not exempt a controller cap from
+// §6.2 rule 2. Under a caller chain carrying max_delegation_ttl 0:
+//   - configure with no live controller mints nothing and answers 200;
+//   - a controller arriving under that record mints nothing, and the effect
+//     reports the refusal (cap_issue_failed);
+//   - configure again, the controller now live, is 403 capability_expired
+//     before its first write.
+//
+// Control: the same steps under max_delegation_ttl 60000 mint the cap.
+// Mutations: drop grantController's empty-interval refusal → the arrival mints
+// an already-expired cap; drop configure's → configure answers 200 (or 500).
+func TestPost084NAm3_AControllerCapLeftWithNoLifetimeIsNeverMinted(t *testing.T) {
+	under := func(f *recordFixture, ttl uint64) entity.Entity {
+		t.Helper()
+		ent, err := types.CapabilityTokenData{
+			Grants:            []types.GrantEntry{grantOn("system/type/*")},
+			Granter:           types.SingleSigGranter(f.local.ContentHash),
+			Grantee:           f.callerID.ContentHash,
+			DelegationCaveats: &types.DelegationCaveats{MaxDelegationTTL: &ttl},
+		}.ToEntity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ent
+	}
+
+	f := newRecordFixture(t)
+	zero := under(f, 0)
+	f.configureUnder(zero)
+	ctl, fails := f.arriveController(zero)
+	if _, ok := f.controllerCap(ctl); ok {
+		t.Fatal("a controller arriving under a max_delegation_ttl 0 record was minted a cap that is already expired")
+	}
+	if len(fails) != 1 || fails[0].errCode != "cap_issue_failed" {
+		t.Fatalf("the arrival's refused mint reported %+v, want one cap_issue_failed", fails)
+	}
+	if st, code := f.configure(zero, types.IdentityConfigureRequestData{TrustsQuorum: f.qID, ControllerGrants: []types.GrantEntry{grantOn("system/type/*")}}); st != 403 || code != "capability_expired" {
+		t.Fatalf("configure under a max_delegation_ttl 0 chain with a live controller: %d %q, want 403 capability_expired", st, code)
+	}
+	if _, ok := f.controllerCap(ctl); ok {
+		t.Fatal("a refused configure minted a controller cap")
+	}
+
+	g := newRecordFixture(t)
+	ok60 := under(g, 60_000)
+	g.configureUnder(ok60)
+	c := g.controllerArrives(ok60)
+	if _, ok := g.controllerCap(c); !ok {
+		t.Fatal("control: no controller cap under a max_delegation_ttl 60000 chain")
+	}
+}

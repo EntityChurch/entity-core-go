@@ -59,9 +59,9 @@ func TestH11_EveryOperationCompletesAPendingApply(t *testing.T) {
 		}, nil},
 		{"fetch", func(hash.Hash) interface{} { return types.RevisionFetchParamsData{Prefix: "data/"} }, nil},
 		{"fetch-diff", func(hash.Hash) interface{} { return types.RevisionFetchDiffParamsData{Prefix: "data/"} }, nil},
-		{"push", func(hash.Hash) interface{} { return types.RevisionPushParamsData{Prefix: "data/", Remote: "origin"} },
+		{"push", func(hash.Hash) interface{} { return types.RevisionPushParamsData{Prefix: "data/", Remote: testRemote} },
 			func(t *testing.T, f *autoVersionFixture, v hash.Hash) {
-				if got, _ := f.li.Get(remotePath(f.prefixHash("data/"), "origin")); got != v {
+				if got, _ := f.li.Get(remotePath(f.prefixHash("data/"), testRemote)); got != v {
 					t.Errorf("push recorded %s for the remote, want the applied version %s", got, v)
 				}
 			}},

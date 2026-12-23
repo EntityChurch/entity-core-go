@@ -34,6 +34,28 @@ func (f *faultyContent) Get(h hash.Hash) (entity.Entity, bool) {
 	return f.ContentStore.Get(h)
 }
 
+// The retentions pass through (store.Retainer): the fault is the token's
+// read, never the proof that install wrote the record.
+func (f *faultyContent) RetainsUnder(prefix string) (bool, error) {
+	return store.RetainsUnder(f.ContentStore, prefix)
+}
+
+func (f *faultyContent) Retain(h hash.Hash, effect string) error {
+	return store.Retain(f.ContentStore, h, effect)
+}
+
+func (f *faultyContent) Release(effect string) error {
+	return store.Release(f.ContentStore, effect)
+}
+
+func (f *faultyContent) ReleaseExcept(prefix, except string) error {
+	return store.ReleaseExcept(f.ContentStore, prefix, except)
+}
+
+func (f *faultyContent) Retains(h hash.Hash) (bool, error) {
+	return store.Retained(f.ContentStore, h)
+}
+
 func (f *faultyContent) GetErr(h hash.Hash) (entity.Entity, bool, error) {
 	if f.fail && h == f.target {
 		return entity.Entity{}, false, errors.New("injected read failure")

@@ -87,7 +87,18 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 	if len(starts) == 0 {
 		starts = []hash.Hash{head}
 	}
-	_, versionHashes, hasMore := walkHistoryFrom(hctx.Store, starts, limit, params.Since)
+	// H-15 (KEPT §3k.2): a `since` that is not a version of this prefix's
+	// history is a watermark this peer cannot place, not a fault: the walk
+	// runs as if none were given, and has_more stays exact. A version held
+	// here for another history would otherwise cut its ancestors out of this
+	// one's walk.
+	since := params.Since
+	if !since.IsZero() {
+		if _, held := loadVersion(hctx, since); !held || !reachableFrom(hctx, versionAnchors(hctx, ph), since) {
+			since = hash.Hash{}
+		}
+	}
+	_, versionHashes, hasMore := walkHistoryFrom(hctx.Store, starts, limit, since)
 
 	included := make(map[hash.Hash]entity.Entity)
 	// The root trie node of each version is included under the predicate
@@ -312,6 +323,13 @@ func (h *Handler) handlePush(ctx context.Context, req *handler.Request) (*handle
 		result := types.RevisionPushResultData{Status: "nothing_to_push"}
 		resultEntity, _ := result.ToEntity()
 		return &handler.Response{Status: 200, Result: resultEntity}, nil
+	}
+
+	// The pointer push writes is the one pull writes, and names a peer the
+	// same way (FOLLOWING DRAFT 2 §11.3). Before this, any string was bound
+	// under remotes/, separators and dot segments included.
+	if resp := validRemoteName(params.Remote, "push"); resp != nil {
+		return resp, nil
 	}
 
 	// Get remote head for the specified remote.

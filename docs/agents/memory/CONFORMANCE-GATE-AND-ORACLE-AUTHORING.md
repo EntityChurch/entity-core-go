@@ -1178,3 +1178,12 @@ siblings resolve through the symlinks already in `~/.cache/scratch/`.
 - **`-write-baseline` run from the main checkout reads the LIVE siblings through `../`, not the frozen copy the gate
   reads.** Arch committed mid-batch (an audit only, `227ea00`). Before re-pinning, check that each sibling's `HEAD`
   matches the frozen copy, or re-pin from a worktree under the batch directory.
+
+## A check that compares a snapshot to a live surface guards every branch that reads the live one (published_root.v9, 2026-12-10)
+
+`v9_prefix_key_form` samples keys from the published trie (a snapshot at one root) and resolves each on the live
+tree. It already re-read the root before failing a hash mismatch, but not before failing a path that no longer
+resolved, which another category deleting its own config in the same pass produces. One pass in three failed, once.
+The guard now covers both branches. A key that cannot be judged is not counted, and a sample with none judged fails
+rather than passes. **When you write such a check, list every read of the live surface and give each the same race
+guard, and make "nothing could be judged" a failure.**

@@ -283,8 +283,8 @@ func TestPull_APrincipalWhoseGetExcludesASubtreeReceivesNothingBoundThere(t *tes
 				}
 				return
 			}
-			if resp.Status != 502 {
-				t.Fatalf("partial pull: %d %s, want 502 incomplete", resp.Status, errCode(t, resp))
+			if ed, _ := types.ErrorDataFromEntity(resp.Result); resp.Status != 502 || ed.Code != "incomplete_walk" || ed.MissingHash.IsZero() || ed.DeclaredBy.IsZero() {
+				t.Fatalf("partial pull: %d %+v, want 502 incomplete_walk with missing_hash and declared_by (KEPT §3n.2)", resp.Status, ed)
 			}
 			if _, ok := h.p.local.LocationIndex.Get(remotePath(ph, h.p.remoteID())); ok {
 				t.Error("a remote-tracking reference was written to a version whose trie was not received whole")

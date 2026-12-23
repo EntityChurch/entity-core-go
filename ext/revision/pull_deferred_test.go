@@ -94,7 +94,7 @@ func TestPull_ReasksDeferred(t *testing.T) {
 //
 // Mutation witness: drop the too_large check in transferTrie and the next
 // round asks for the entity alone, gets nothing, and answers 502
-// incomplete_fetch ("chain will retry"): the code and askedBig assertions red.
+// a code that invited a retry: the code and askedBig assertions red.
 func TestPull_TooLargeStopsAndSaysWhy(t *testing.T) {
 	p := newRevPair(t)
 	big := seedThree(t, p)

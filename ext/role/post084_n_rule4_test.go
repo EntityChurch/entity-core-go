@@ -131,6 +131,21 @@ func TestPost084NAm1_ARoleDerivedTokenIsAChildOfTheAssignersLeaf(t *testing.T) {
 		t.Fatalf("the ttl was carried: %+v (it clamps, never carries)", tok.DelegationCaveats)
 	}
 
+	// -N Am. 3 §12: the clamp does not exempt the mint from §6.2 rule 2. A
+	// leaf carrying max_delegation_ttl 0 leaves the token no lifetime: 403
+	// capability_expired, and nothing written. Mutation: drop assign's
+	// empty-interval refusal → a token that is already expired is minted.
+	zero := uint64(0)
+	f = newOperatorFixture(t)
+	f.withCallerCaveats(t, &types.DelegationCaveats{MaxDelegationTTL: &zero})
+	resp = f.callAssign(t, f.assigneeIdentity.ContentHash)
+	if resp.Status != 403 || errCode(t, resp) != "capability_expired" {
+		t.Fatalf("assign under a max_delegation_ttl 0 leaf: %d %q, want 403 capability_expired", resp.Status, errCode(t, resp))
+	}
+	if f.hctx.LocationIndex.Has(AssignmentPath(f.contextStr, f.assigneeIdentity.ContentHash, f.roleName)) {
+		t.Fatal("a refused assign bound the assignment")
+	}
+
 	// Position: the handler's grant bounds the lifetime only.
 	f = newOperatorFixture(t)
 	f.withHandlerGrantCaveats(t, &types.DelegationCaveats{NoDelegation: &yes})
@@ -172,6 +187,28 @@ func TestPost084NAm1_ReDeriveIsJudgedAsADelegationFromItsCaller(t *testing.T) {
 	after, _ := loadDerivedTokenLink(f.hctx.Store, f.hctx.LocationIndex, f.contextStr, f.assigneeIdentity.ContentHash, f.roleName)
 	if after.TokenHash != before.TokenHash {
 		t.Fatal("a refused re-derive replaced the assignee's token")
+	}
+
+	// EXTENSION-ROLE draft R3 (ROLE-CHAIN-DENY-1): a denial read from the
+	// caller's chain refuses the whole re-derive, never skip-and-continue;
+	// and a chain whose ttl leaves every token no lifetime is §6.2 rule 2's
+	// 403 capability_expired (-N Am. 3), the assignee's token unchanged.
+	zero := uint64(0)
+	for _, tc := range []struct {
+		name string
+		cav  *types.DelegationCaveats
+		code string
+	}{
+		{"max_delegation_depth 0", &types.DelegationCaveats{MaxDelegationDepth: &zero}, "capability_denied"},
+		{"max_delegation_ttl 0", &types.DelegationCaveats{MaxDelegationTTL: &zero}, "capability_expired"},
+	} {
+		f.withCallerCaveats(t, tc.cav)
+		if resp := reDerive(); resp.Status != 403 || errCode(t, resp) != tc.code {
+			t.Fatalf("re-derive under a %s leaf: %d %q, want 403 %s", tc.name, resp.Status, errCode(t, resp), tc.code)
+		}
+		if after, _ := loadDerivedTokenLink(f.hctx.Store, f.hctx.LocationIndex, f.contextStr, f.assigneeIdentity.ContentHash, f.roleName); after.TokenHash != before.TokenHash {
+			t.Fatalf("a re-derive refused under %s replaced the assignee's token", tc.name)
+		}
 	}
 
 	two := uint64(2)
@@ -276,5 +313,49 @@ func TestPost084NAm2_DefineUnderADenyingChainRefusesBeforeItsFirstWrite(t *testi
 	}
 	if after, _ := loadDerivedTokenLink(f.hctx.Store, f.hctx.LocationIndex, f.contextStr, f.assigneeIdentity.ContentHash, f.roleName); after.TokenHash == before.TokenHash {
 		t.Fatal("control: define re-issued no token")
+	}
+}
+
+// TestRoleDraftR3_DefineRefusesByTheCallersChainWithNoAssignee is
+// EXTENSION-ROLE draft R3: the refusal depends on the request alone, whether
+// or not the role has assignees. With no assignee, define under a leaf
+// carrying max_delegation_depth 0 is 403 capability_denied, and under one
+// carrying max_delegation_ttl 0 is 403 capability_expired (core §6.2 rule 2,
+// -N Am. 3); neither writes the definition. Read the other way, the answer
+// would tell a caller who cannot read the assignments whether there are any.
+// Mutation: drop refuseCascadeByChain's ttl arm → the second arm reads 200.
+func TestRoleDraftR3_DefineRefusesByTheCallersChainWithNoAssignee(t *testing.T) {
+	zero := uint64(0)
+	for _, tc := range []struct {
+		name string
+		cav  *types.DelegationCaveats
+		code string
+	}{
+		{"max_delegation_depth 0", &types.DelegationCaveats{MaxDelegationDepth: &zero}, "capability_denied"},
+		{"max_delegation_ttl 0", &types.DelegationCaveats{MaxDelegationTTL: &zero}, "capability_expired"},
+	} {
+		f := newOperatorFixture(t)
+		defPath := RoleDefinitionPath(f.contextStr, f.roleName)
+		defBefore, _ := f.hctx.LocationIndex.Get(defPath)
+		f.withCallerCaveats(t, tc.cav)
+		params, err := types.RoleDefineRequestData{Grants: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Resources:  types.CapabilityScope{Include: []string{"shared/" + f.contextStr + "/*"}},
+			Operations: types.CapabilityScope{Include: []string{"get"}},
+		}}}.ToEntity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.hctx.Resource = &types.ResourceTarget{Targets: []string{defPath}}
+		resp, err := f.h.Handle(context.Background(), &handler.Request{Operation: "define", Params: params, Context: f.hctx})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Status != 403 || errCode(t, resp) != tc.code {
+			t.Errorf("define with no assignee under a %s leaf: %d %q, want 403 %s", tc.name, resp.Status, errCode(t, resp), tc.code)
+		}
+		if got, _ := f.hctx.LocationIndex.Get(defPath); got != defBefore {
+			t.Errorf("a define refused under %s wrote the definition", tc.name)
+		}
 	}
 }

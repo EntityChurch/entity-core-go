@@ -42,7 +42,7 @@ func TestH13_AnOperationThatServesNobodyBindsNothing(t *testing.T) {
 		{"branch", types.RevisionBranchParamsData{Prefix: "test/", Action: "create", Name: "b"}},
 		{"tag", types.RevisionTagParamsData{Prefix: "test/", Action: "create", Name: "t"}},
 		{"resolve", types.RevisionResolveParamsData{Prefix: "test/", Path: "doc", Resolved: &resolved}},
-		{"push", types.RevisionPushParamsData{Prefix: "test/", Remote: "origin"}},
+		{"push", types.RevisionPushParamsData{Prefix: "test/", Remote: testRemote}},
 		{"pull", types.RevisionPullParamsData{Prefix: "test/", Remote: string(hctx.LocalPeerID)}},
 		{"config", types.RevisionConfigParamsData{Name: "c", Action: "set", Config: &types.RevisionConfigData{Prefix: "test/"}}},
 		{"merge-config", types.RevisionMergeConfigParamsData{Scope: "path", Name: "doc", Action: "set",

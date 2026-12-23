@@ -109,26 +109,21 @@ type ExecuteData struct {
 	// every other authored request — one whose author is not the session's
 	// peer, and any on a binding that is not secure.
 	ExpiresAt *uint64 `cbor:"expires_at,omitempty"`
-
-	// DeliverTokenMalformed records that the extension member was present
-	// and did not decode as its extension's type. Core member types judges only §3.2's members (amendment
-	// PROPOSAL-POST-0.8.3.28 D-9; §2.10): the extension refuses it where it
-	// reads it, with its own code, after §5.2's order has admitted the
-	// request. Never encoded.
-	DeliverTokenMalformed bool `cbor:"-"`
 }
 
-// executeDecode is ExecuteData with its extension member held raw, so a
-// mistyped one cannot fail the core decode. The outer fields shadow the
-// embedded ones of the same key.
+// executeDecode is ExecuteData with its system/hash members decoded as
+// addresses. The outer fields shadow the embedded ones of the same key.
 type executeDecode struct {
 	ExecuteData
-	DeliverToken cbor.RawMessage `cbor:"deliver_token,omitempty"`
-	// author and capability are addresses (§1.2): a code this peer does not
-	// run decodes, and is refused by name where it is resolved, never at
-	// member types (-41-B G4, DRAFT 5).
-	Author     hash.Address `cbor:"author,omitzero"`
-	Capability hash.Address `cbor:"capability,omitzero"`
+	// author, capability and deliver_token are addresses (§1.2): a code this
+	// peer does not run decodes, and is refused by name where it is resolved,
+	// never at member types (-41-B G4, DRAFT 5). A deliver_token that is no
+	// system/hash at all fails member types like any §3.2 member: it has been
+	// one since 0.8.4.11, and core -C Am. 9 row 66 retires D-9's reading that
+	// left it to EXTENSION-INBOX.
+	Author       hash.Address `cbor:"author,omitzero"`
+	Capability   hash.Address `cbor:"capability,omitzero"`
+	DeliverToken hash.Address `cbor:"deliver_token,omitzero"`
 }
 
 // ExecuteDefaults, when set, fills fields of an EXECUTE before it is encoded
@@ -157,20 +152,14 @@ func (d ExecuteData) ToEntityFormat(alg byte) (entity.Entity, error) {
 }
 
 // ExecuteDataFromEntity decodes an execute entity's data. Its error is core
-// member types (§5.2): only §3.2's members can fail it. An extension member
-// that does not decode is zero, with its Malformed flag set (D-9).
+// member types (§5.2): only §3.2's members can fail it.
 func ExecuteDataFromEntity(e entity.Entity) (ExecuteData, error) {
 	var w executeDecode
 	if err := ecf.Decode(e.Data, &w); err != nil {
 		return ExecuteData{}, err
 	}
 	d := w.ExecuteData
-	d.Author, d.Capability = hash.Hash(w.Author), hash.Hash(w.Capability)
-	if len(w.DeliverToken) > 0 {
-		if err := ecf.Decode(w.DeliverToken, &d.DeliverToken); err != nil {
-			d.DeliverToken, d.DeliverTokenMalformed = hash.Hash{}, true
-		}
-	}
+	d.Author, d.Capability, d.DeliverToken = hash.Hash(w.Author), hash.Hash(w.Capability), hash.Hash(w.DeliverToken)
 	return d, nil
 }
 
@@ -233,6 +222,12 @@ type ErrorData struct {
 	// resolve, and the node that declared it.
 	MissingHash hash.Hash `cbor:"missing_hash,omitzero"`
 	DeclaredBy  hash.Hash `cbor:"declared_by,omitzero"`
+	// RemoteStatus and RemoteCode are carried by REVISION pull's 502
+	// remote_refused: the status and code the remote answered this peer
+	// (PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-
+	// NAMES-ITS-PREFIX §3k.1, H-14). Never the remote's message.
+	RemoteStatus *uint64 `cbor:"remote_status,omitempty"`
+	RemoteCode   string  `cbor:"remote_code,omitempty"`
 }
 
 // ToEntity creates a system/protocol/error entity.

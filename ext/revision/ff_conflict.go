@@ -126,8 +126,10 @@ func classifyMerge(ctx context.Context, hctx *handler.HandlerContext, params typ
 			localRoot, remoteRoot = theirVer.Root, mineVer.Root
 		}
 	}
+	// Only the conflicts are wanted: what a resolved path would store is
+	// held in scratch and dropped (FOLLOWING DRAFT 2 §11.1 item 4).
 	_, _, conflicts, err := trieMergeBindings(
-		ctx, hctx.Store, hctx, params.Prefix,
+		ctx, newScratchContent(hctx.Store), hctx, params.Prefix,
 		mergeOverride{strategy: params.Strategy, deletionResolution: params.DeletionResolution},
 		base.Root, localRoot, remoteRoot, orderedLocal, orderedRemote,
 	)

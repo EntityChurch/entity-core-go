@@ -79,6 +79,8 @@ func runBehavioralRole(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("tv_rd_configure_sdk_shape", "IDENTITY v3.2 §6.1 (SDK shape; full ceremony fixture deferred)")
 	r.Declare("tv_rv_1_14_delegate_grant_required", "VALIDATION-PROFILE-ROLE TV-RV-1.14 / PR-8.2 (cap-coverage at dispatch)")
 	r.Declare("tv_rv_1_15_concurrent_assign_lww", "VALIDATION-PROFILE-ROLE TV-RV-1.15 / RR-4 (concurrent :assign LWW)")
+	r.Declare(rowRoleObserve1, refRoleObserve1)
+	r.Declare(rowRoleObserve2, refRoleObserve2)
 
 	idHash := client.IdentityEntity().ContentHash
 	idHex := hex.EncodeToString(idHash.Bytes())
@@ -2075,6 +2077,9 @@ func runBehavioralRole(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		return PassCheck(fmt.Sprintf("TV-RV-1.15 / RR-4: two concurrent :assign(B,role) both returned 200 (no cross-key serialization), post-state has exactly one assignment entity at %s and %d/%d derived caps bound (LWW; transient overlap is profile-acceptable)", asnPath, survivors, len(results)))
 	})
+
+	r.Run(rowRoleObserve1, func() CheckOutcome { return probeRoleObserve1(ctx, client) })
+	r.Run(rowRoleObserve2, func() CheckOutcome { return probeRoleObserve2(ctx, client) })
 
 	return r.Results()
 }

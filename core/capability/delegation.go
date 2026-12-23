@@ -468,7 +468,12 @@ func verifyLinkSignatures(current entity.Entity, capData types.CapabilityTokenDa
 		// 400 unsupported_key_type where a signature under it must verify; a
 		// signature that does not verify is the walker's unannotated DENY,
 		// 403 capability_denied (post-0.8.4 -C rows 4 and 21). Both read 401
-		// authentication_failed until 2026-12-06.
+		// authentication_failed until 2026-12-06. A granter that names no
+		// key_type string verifies nothing: 403 capability_denied, never the
+		// key-type 400 (-C Am. 9 row 69).
+		if !types.NamesKeyType(granterEntity) {
+			return fmt.Errorf("%w: granter identity %s names no key_type", ecerrors.ErrCapabilityDenied, granterHash)
+		}
 		if kt, ktOK := granterData.KeyTypeByte(); !ktOK || !crypto.Verifies(kt) {
 			return fmt.Errorf("%w: granter key_type %q is not one this peer verifies", ecerrors.ErrUnsupportedKeyType, granterData.KeyType)
 		}

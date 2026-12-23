@@ -669,3 +669,22 @@ foreign refusal unbind this peer's statement. Gate: `TestArrivalUnbindsTheBindin
 **When you move a site:** declare exactly what it writes in `InternalScope`, give every fixture the grant (a fixture
 with none now writes nothing), surface the refusal (never a debug-only log, never `_ =`), and run the refusal arm red
 with the site pointed back at the peer's index.
+
+## A rule that arms only what the validating operation wrote breaks every other writer of that record (NETWORK, 2026-12-10) — CANDIDATE, second bite
+
+The never-armed row (binding-admits Am. 1 §4, Am. 7 §20.1) closed real holes at COMPUTE and CONTINUATION: a record
+planted by `put`, beside a capability the peer retains for someone else, ran on that capability. The fix arms a record
+only where a retention generation named by the record itself is held. **And then NETWORK's reconnect loop stopped**:
+NETWORK binds its own continuations from its own code, under its own grant, and never through `install`, so none
+of them had a generation. A dropped peer was never redialled. The per-extension rows were green; only the full unit
+suite (`ext/network` lifecycle tests) saw it.
+
+**Same shape as the LOCAL-FILES watcher one session earlier** (a hook moved under a fixed grant could not write where
+the app tier mounts): **a tightened authority rule breaks a legitimate writer nobody enumerated.** Before landing one,
+list every producer of the record or every place the code writes in deployment, not the extension the rule is
+about. Then run the full suite, hygiene included, before the gate.
+
+An extension that writes another extension's record from its own code is that record's validating operation, and
+leaves the same proof (`ext/network` `bindContinuation`). Also: a structural refusal the record's own shape decides
+(W9, no `dispatch_capability`) is judged **before** the arming check, or the arming check hides it as "no record".
+Gates: `TestEveryArmedRecordWriterBeginsItsGeneration` (cmd/internal/hygiene), `TestW9IsJudgedBeforeArming`.

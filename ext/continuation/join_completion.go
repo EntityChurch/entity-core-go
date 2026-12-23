@@ -343,6 +343,10 @@ func (h *Handler) sweepOneJoin(ctx context.Context, hctx *handler.HandlerContext
 		h.forgetJoinPath(joinPath) // exhausted, abandoned, or replaced
 		return
 	}
+	if !armedRecord(hctx, joinPath, joinEnt) {
+		h.forgetJoinPath(joinPath) // a record install did not write fires nothing
+		return
+	}
 	join, err := types.ContinuationJoinDataFromEntity(joinEnt)
 	if err != nil {
 		return // undecodable: leave it alone rather than act on a guess

@@ -249,20 +249,26 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 	// The peer's own act is the dispatch's explicit state (B-466; -F F17),
 	// never the author: a sub-dispatch's author defaults to this peer.
 	if deliverTo != nil {
-		if resp := boundDeliverToByInstaller(hctx, deliverTo); resp != nil {
-			return resp, nil
-		}
 		// CONTINUATION resume draft Am. 2 §10.2 (INSTALL-CAVEAT-1; py
-		// SA-PY-178): every advance mints the deliver_token as a child of
-		// the dispatch_capability (§3.6b; -N Am. 2 reading (e)), so -N rule
-		// 4 runs here on that chain, the result deliver_token in the
-		// child's place. A chain that denies a child would refuse every
-		// advance where the caller never sees it; it is refused now, 403
-		// capability_denied, before anything is kept or stored. The chain is
-		// the one the request carries, as the walk above reads it.
-		if _, err := capability.MintCaveatsFor(capEnt, capability.CarriedResolver(hctx.Included), uint64(time.Now().UnixMilli())); err != nil {
+		// SA-PY-178) as Am. 3 §11 rules it: every advance mints the
+		// deliver_token as a child of the dispatch_capability (§3.6b; -N Am.
+		// 2 reading (e)), so -N rule 4 runs here on that chain, the result
+		// deliver_token in the child's place. A chain that denies a child
+		// would refuse every advance where the caller never sees it; it is
+		// refused now, 403 capability_denied, before anything is kept or
+		// stored. The chain is resolved exactly as the advance's mint
+		// resolves it (the request's included, then what this peer holds,
+		// following a root's minted_under: deliverTokenCarry), every install
+		// with a deliver_to is judged, the peer's own included, and it is
+		// judged before Bounded by the installer, so a pattern deliver_to
+		// under a denying chain is capability_denied. Until 2026-12-10 go
+		// read the request's included alone, and after the bound.
+		if _, err := hctx.MintCaveats(capEnt, uint64(time.Now().UnixMilli())); err != nil {
 			return handler.NewErrorResponse(403, "capability_denied",
 				"deliver_to "+deliverTo.URI+": every advance mints its deliver_token as a child of the dispatch_capability, and a delegation caveat of that chain forbids one (core §6.2 Mints at a caller's request, rule 4; EXTENSION-CONTINUATION §3.6b): "+err.Error())
+		}
+		if resp := boundDeliverToByInstaller(hctx, deliverTo); resp != nil {
+			return resp, nil
 		}
 	}
 

@@ -897,13 +897,6 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 
 	// Async delivery detection: if deliver_to is present, validate and handle async.
 	if execData.DeliverTo != nil {
-		// A deliver_token that is not a system/hash reaches here (D-9: core
-		// member types does not judge it); EXTENSION-INBOX refuses it as it
-		// refuses an absent one, now that §5.2's order has admitted the request.
-		if execData.DeliverTokenMalformed {
-			return d.makeErrorResponse(execData.RequestID, 400, "missing_deliver_token",
-				"deliver_token is not a system/hash (EXTENSION-INBOX §2.3)")
-		}
 		if execData.DeliverToken.IsZero() {
 			return d.makeErrorResponse(execData.RequestID, 400, "missing_deliver_token",
 				"deliver_to field present but deliver_token is missing")

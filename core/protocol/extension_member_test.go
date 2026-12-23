@@ -99,29 +99,27 @@ func newExtMemberSender(t *testing.T) extMemberSender {
 	return extMemberSender{h: h, callerKP: callerKP, send: send}
 }
 
-// TestAnExtensionMemberIsNotJudgedAtMemberTypes is the amendment's D-9
-// (PROPOSAL-POST-0.8.3.28 DRAFT 2; §2.10): core member types judges only
-// §3.2's members. A mistyped deliver_token on a request whose signature
-// fails is 401 — the answer every peer gives, whichever extensions it runs —
-// and on a request the order admits, the extension refuses it with its own
-// code (with deliver_to: 400 missing_deliver_token). Until 2026-10-18 go
-// typed it in the core decode and answered 400 invalid_request ahead of the
-// signature.
+// TestPost084CAm9Row66_ADeliverTokenIsTypedAtMemberTypes is core -C Am. 9
+// row 66: deliver_token has been a §3.2 member since 0.8.4.11, so member types
+// judges it, and a mistyped one is 400 invalid_request ahead of the signature
+// — on a request whose signature fails as on one it admits. This retires the
+// D-9 reading (PROPOSAL-POST-0.8.3.28 DRAFT 2), under which go left it to
+// EXTENSION-INBOX and answered 401 under a bad signature. The control is the
+// same forged request with deliver_token absent: 401.
 //
-// Mutation: decode deliver_token as a typed field in ExecuteDataFromEntity
-// again → the forged row reads 400, not 401.
-func TestAnExtensionMemberIsNotJudgedAtMemberTypes(t *testing.T) {
+// Mutation: hold deliver_token raw in ExecuteDataFromEntity again → the forged
+// row reads 401, not 400.
+func TestPost084CAm9Row66_ADeliverTokenIsTypedAtMemberTypes(t *testing.T) {
 	x := newExtMemberSender(t)
 	forgerKP, _ := crypto.Generate()
-	if st, code := x.send("deliver_token", uint64(5), nil, forgerKP); st != 401 {
-		t.Errorf("deliver_token mistyped, signature fails: got (%d, %q), want 401 — never a core member-types 400", st, code)
+	if st, code := x.send("deliver_token", uint64(5), nil, forgerKP); st != 400 || code != "invalid_request" {
+		t.Errorf("deliver_token mistyped, signature fails: got (%d, %q), want 400 invalid_request at member types", st, code)
 	}
-	if st, code := x.send("deliver_token", uint64(5), nil, x.callerKP); st != 200 {
-		t.Errorf("deliver_token mistyped with no deliver_to, admitted: got (%d, %q), want 200 — no extension reads it", st, code)
+	if st, code := x.send("deliver_token", uint64(5), nil, x.callerKP); st != 400 || code != "invalid_request" {
+		t.Errorf("deliver_token mistyped, signature verifies: got (%d, %q), want 400 invalid_request at member types", st, code)
 	}
-	spec := &types.DeliverySpec{URI: entity.PathToURI("/" + string(x.callerKP.PeerID()) + "/system/inbox"), Operation: "deliver"}
-	if st, code := x.send("deliver_token", uint64(5), spec, x.callerKP); st != 400 || code != "missing_deliver_token" {
-		t.Errorf("deliver_token mistyped with deliver_to, admitted: got (%d, %q), want the extension's 400 missing_deliver_token", st, code)
+	if st, code := x.send("", nil, nil, forgerKP); st != 401 {
+		t.Errorf("control, deliver_token absent, signature fails: got (%d, %q), want 401", st, code)
 	}
 }
 
@@ -155,10 +153,10 @@ func TestADurabilityRequestIsAnUnknownMemberAndIgnored(t *testing.T) {
 	}
 }
 
-// TestExecuteDataDecodeHoldsExtensionMembersApart is D-9 at the decoder: a
-// mistyped extension member does not fail the core decode, is zero, and is
-// flagged; a well-typed one decodes; the flags are never encoded.
-func TestExecuteDataDecodeHoldsExtensionMembersApart(t *testing.T) {
+// TestExecuteDataDecodeTypesDeliverToken is core -C Am. 9 row 66 at the
+// decoder: a well-typed deliver_token decodes, and a mistyped one fails the
+// core decode, which is member types, as every §3.2 member does.
+func TestExecuteDataDecodeTypesDeliverToken(t *testing.T) {
 	tok, _ := entity.NewEntity("primitive/any", cbor.RawMessage{0xa0})
 	base := types.ExecuteData{RequestID: "r", URI: "entity://x/a", Operation: "get", Params: cbor.RawMessage{0xf6}}
 
@@ -166,25 +164,11 @@ func TestExecuteDataDecodeHoldsExtensionMembersApart(t *testing.T) {
 	good.DeliverToken = tok.ContentHash
 	ge, _ := good.ToEntity()
 	gd, err := types.ExecuteDataFromEntity(ge)
-	if err != nil || gd.DeliverToken != tok.ContentHash || gd.DeliverTokenMalformed {
-		t.Fatalf("well-typed deliver_token: got (%v, malformed=%v, err=%v)", gd.DeliverToken, gd.DeliverTokenMalformed, err)
+	if err != nil || gd.DeliverToken != tok.ContentHash {
+		t.Fatalf("well-typed deliver_token: got (%v, err=%v)", gd.DeliverToken, err)
 	}
-
-	bad := withMember(t, base, "deliver_token", "not a hash")
-	bd, err := types.ExecuteDataFromEntity(bad)
-	if err != nil {
-		t.Fatalf("a mistyped extension member failed the core decode: %v", err)
-	}
-	if !bd.DeliverToken.IsZero() || !bd.DeliverTokenMalformed {
-		t.Fatalf("mistyped deliver_token: got (%v, malformed=%v), want zero and flagged", bd.DeliverToken, bd.DeliverTokenMalformed)
-	}
-	re, _ := bd.ToEntity()
-	var m map[string]any
-	_ = ecf.Decode(re.Data, &m)
-	for k := range m {
-		if k != "request_id" && k != "uri" && k != "operation" && k != "params" {
-			t.Errorf("re-encoded EXECUTE carries %q", k)
-		}
+	if _, err := types.ExecuteDataFromEntity(withMember(t, base, "deliver_token", "not a hash")); err == nil {
+		t.Fatal("a mistyped deliver_token decoded: core member types does not judge it")
 	}
 
 	// A §3.2 member still fails the core decode: that is member types.

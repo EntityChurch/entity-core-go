@@ -330,10 +330,28 @@ func (h *Handler) installResubscribeContinuation(hctx *handler.HandlerContext, s
 
 // bindContinuation stores a continuation entity and binds it at path via the
 // handler-authorized tree write seam.
+//
+// The binding begins the record's retention generation, as CONTINUATION's
+// install does, with NETWORK's own grant kept under it: the advance arms only
+// a record its validating operation stored (binding-admits Am. 1 §4; Am. 7
+// §20.1), and here that operation is maintain-peer. Without the generation
+// every record below advanced nothing and a dropped peer was never redialled.
 func (h *Handler) bindContinuation(hctx *handler.HandlerContext, path string, cont types.ContinuationData) error {
 	ent, err := cont.ToEntity()
 	if err != nil {
 		return fmt.Errorf("build continuation for %s: %w", path, err)
+	}
+	authority := handler.ContinuationAuthority(ent)
+	if authority == "" {
+		return fmt.Errorf("continuation for %s names no dispatch_capability", path)
+	}
+	retention, err := hctx.BeginBoundRetention(path, authority)
+	if err != nil {
+		return fmt.Errorf("begin retention for %s: %w", path, err)
+	}
+	defer retention.Abandon()
+	if err := hctx.KeepCapability(hctx.HandlerGrant, retention.Effect()); err != nil {
+		return fmt.Errorf("keep the handler grant for %s: %w", path, err)
 	}
 	contHash, err := hctx.Store.Put(ent)
 	if err != nil {
@@ -342,7 +360,7 @@ func (h *Handler) bindContinuation(hctx *handler.HandlerContext, path string, co
 	if _, err := hctx.TreeSet(path, contHash, "maintain-peer"); err != nil {
 		return fmt.Errorf("bind continuation at %s: %w", path, err)
 	}
-	return nil
+	return retention.Bound()
 }
 
 // armBackoffRetry (re-)installs the backoff continuation and schedules its

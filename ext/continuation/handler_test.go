@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -63,6 +64,7 @@ func storeContinuation(t *testing.T, hctx *handler.HandlerContext, path string, 
 		t.Fatal(err)
 	}
 	hctx.LocationIndex.Set(path, h)
+	armAsInstalled(t, hctx, path, ent)
 }
 
 func storeJoin(t *testing.T, hctx *handler.HandlerContext, path string, join types.ContinuationJoinData) {
@@ -76,6 +78,29 @@ func storeJoin(t *testing.T, hctx *handler.HandlerContext, path string, join typ
 		t.Fatal(err)
 	}
 	hctx.LocationIndex.Set(path, h)
+	armAsInstalled(t, hctx, path, ent)
+}
+
+// armAsInstalled retains the record's dispatch_capability under its
+// authority at its path, as install does: the proof install wrote it
+// (armedRecord). A record naming no dispatch_capability is left unarmed:
+// install stores none such.
+func armAsInstalled(t *testing.T, hctx *handler.HandlerContext, path string, ent entity.Entity) {
+	t.Helper()
+	a := handler.ContinuationAuthority(ent)
+	if a == "" {
+		return
+	}
+	var d struct {
+		DispatchCapability hash.Hash `cbor:"dispatch_capability,omitzero"`
+	}
+	if err := ecf.Decode(ent.Data, &d); err != nil {
+		t.Fatal(err)
+	}
+	abs := capability.Canonicalize(path, hctx.LocalPeerID)
+	if err := store.Retain(store.DurableContent(hctx.Store), d.DispatchCapability, store.BoundEffect(abs, a)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // makeAdvanceRequest creates an advance handler.Request.

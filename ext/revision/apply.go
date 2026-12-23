@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
@@ -470,9 +471,27 @@ func (h *Handler) transcribe(hctx *handler.HandlerContext, prefix, op string, fr
 	// §3j.2: the record carries the capability the bindings were checked
 	// against, and the handler keeps its chain while the record is bound, so
 	// a completion after a restart re-verifies it from what was kept.
+	//
+	// A peer-root apply has no caller's capability. It arms a standing one
+	// for itself (KEPT §3n.1): a root the local peer signs, granting `put` on
+	// the prefix's bindings, recorded at issuance. Its completion is then the
+	// same row-1 access as any other apply's, and revoking that root withdraws
+	// it. Without a wired signing key it records none, as before.
 	var applyCap hash.Hash
-	if !hctx.PeerOwnAct() && !hctx.NoAuthority() {
-		applyCap = hctx.CallerCapability.ContentHash
+	var capEnt, capSig entity.Entity
+	switch {
+	case !hctx.PeerOwnAct() && !hctx.NoAuthority():
+		capEnt = hctx.CallerCapability
+	case hctx.PeerOwnAct():
+		if kp, identity, ok := h.authority(); ok {
+			var err error
+			if capEnt, capSig, err = peerRootApplyCapability(hctx, kp, identity, prefix); err != nil {
+				return walkFailure(op+": arm the peer-root apply's capability", err)
+			}
+		}
+	}
+	if !capEnt.ContentHash.IsZero() {
+		applyCap = capEnt.ContentHash
 		recEnt, err := types.RevisionApplyingData{Prefix: prefix, Version: target, From: from, Capability: applyCap}.ToEntity()
 		if err != nil {
 			return walkFailure(op+": record the apply", err)
@@ -482,8 +501,19 @@ func (h *Handler) transcribe(hctx *handler.HandlerContext, prefix, op string, fr
 			return walkFailure(op+": keep the apply's capability", err)
 		}
 		defer retention.Abandon()
-		if err := hctx.KeepCapability(hctx.CallerCapability, retention.Effect()); err != nil {
+		if err := hctx.KeepCapability(capEnt, retention.Effect()); err != nil {
 			return walkFailure(op+": keep the apply's capability", err)
+		}
+		if !capSig.ContentHash.IsZero() {
+			// Held now (retained above), so its signature can be kept, and
+			// recorded at issuance like every root the local peer grants.
+			_, identity, _ := h.authority()
+			if _, err := hctx.KeepSignature(capSig, identity); err != nil {
+				return walkFailure(op+": keep the armed capability's signature", err)
+			}
+			if err := hctx.RecordIssuance(capEnt); err != nil {
+				return walkFailure(op+": record the armed capability's issuance", err)
+			}
 		}
 		w.recorded = func() { _ = retention.Bound() }
 	}
@@ -493,6 +523,37 @@ func (h *Handler) transcribe(hctx *handler.HandlerContext, prefix, op string, fr
 		return walkFailure(op+": apply", err)
 	}
 	return nil
+}
+
+// peerRootApplyCapability mints the standing capability a peer-root apply
+// arms for its own completion (KEPT §3n.1): granter and grantee the local
+// peer, whose revision handler exercises it; `put` on the bindings of the
+// prefix being applied and nothing else; no expiry, since it ends when the
+// record does. It is stored; its signature is returned to be kept once the
+// root is held.
+func peerRootApplyCapability(hctx *handler.HandlerContext, kp crypto.Keypair, identity entity.Entity, prefix string) (entity.Entity, entity.Entity, error) {
+	capEnt, err := types.CapabilityTokenData{
+		Grants: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Operations: types.CapabilityScope{Include: []string{"put"}},
+			Resources:  types.CapabilityScope{Include: []string{prefix + "*"}},
+		}},
+		Granter:   types.SingleSigGranter(identity.ContentHash),
+		Grantee:   identity.ContentHash,
+		CreatedAt: uint64(time.Now().UnixMilli()),
+		Nonce:     capability.NewNonce(),
+	}.ToEntity()
+	if err != nil {
+		return entity.Entity{}, entity.Entity{}, err
+	}
+	sig, err := types.SignatureData{Target: capEnt.ContentHash, Signer: identity.ContentHash, Signature: kp.Sign(capEnt.ContentHash.Bytes())}.ToEntity()
+	if err != nil {
+		return entity.Entity{}, entity.Entity{}, err
+	}
+	if _, err := hctx.Store.Put(capEnt); err != nil {
+		return entity.Entity{}, entity.Entity{}, err
+	}
+	return capEnt, sig, nil
 }
 
 // completePendingApply is H-11 item 3 on the handler's road: before a

@@ -151,6 +151,7 @@ func TestK1_RebuildRunsTheAuditedExpression(t *testing.T) {
 	r.bind(r.exprPath, mustE(types.ComputeLiteralData{Value: uint64(7)}.ToEntity()))
 	r.engine = NewEngine(r.cs, r.li, nil)
 	r.engine.SetLocalPeerID(r.peer)
+	computeGrant(t, r.engine, r.cs, r.li)
 	r.engine.RebuildDependencyIndex()
 	r.change(9) // D is a dependency of root_expression, not of literal(7)
 	if _, code, _ := r.result(); code != ErrRootExpressionChanged {

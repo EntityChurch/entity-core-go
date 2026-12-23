@@ -402,7 +402,7 @@ func TestA67_RemoteTrackingRefIsAnAnchor(t *testing.T) {
 	if got := tagStatus(t, r, "unanchored", r.vMine); got != 404 {
 		t.Fatalf("control: a version no reference reaches answers %d, want 404", got)
 	}
-	if err := r.hctx.LocationIndex.Set(remotePath(ph, "origin"), r.vMine); err != nil {
+	if err := r.hctx.LocationIndex.Set(remotePath(ph, testRemote), r.vMine); err != nil {
 		t.Fatal(err)
 	}
 	if got := tagStatus(t, r, "anchored", r.vMine); got != 200 {

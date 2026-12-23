@@ -21,15 +21,16 @@ const (
 
 	violationField5Ref = "ENTITY-CORE-PROTOCOL §3.10 as amended by core PROPOSAL-POST-0.8.4-M Am. 2 section 10.2 and its row VIOLATION-FIELD-5 (section 10.5) — validate of a system/type entity whose extends names a type the peer does not hold → valid:false, field extends (the failure is at the top-level member extends; (f)'s fields needs a parent that resolves). Control: extends naming a held type the narrowing satisfies → valid:true"
 	violationField9Ref = "ENTITY-CORE-PROTOCOL §3.10 and ENTITY-NATIVE-TYPE-SYSTEM §15.3 as amended by core PROPOSAL-POST-0.8.4-M Am. 4 (section 12) and its row VIOLATION-FIELD-9 — validate's level bound is one count along one path, from the entity's own type, its own extends chain included: the bound limits the work of one validate, and a per-walk count bounds only each walk. An entity whose own type is 40 extends links above a type declaring member m, m's type 40 extends links above primitive/uint, m holding 7 → valid:false, field m (a per-walk counter answers valid:true). Control: 20 and 20 links → valid:true"
-	violationField6Ref = "ENTITY-CORE-PROTOCOL §3.10 and ENTITY-NATIVE-TYPE-SYSTEM §15.3 as amended by core PROPOSAL-POST-0.8.4-M Am. 2 section 10.3 (provisional: build 64) and its row VIOLATION-FIELD-6 (section 10.5) — validate descends exactly 64 levels, a level being an extends link followed or a type_ref followed into a nested value; past it the value is not satisfied: valid:false, field the top-level member. Driven here on the extends road section 10.3's level names: a member m declared with a type 65 extends links above primitive/uint, holding 7 → valid:false, field m. Control: 63 links → valid:true. The row's array_of input (a value nested 65 levels) is not sent: its frame nests deeper than ENTITY-CORE-PROTOCOL §4.10(d)'s recommended received bound (64), so a peer at that bound refuses it at the receive boundary before validate runs"
+	violationField6Ref = "ENTITY-CORE-PROTOCOL §3.10 and ENTITY-NATIVE-TYPE-SYSTEM §15.3 as amended by core PROPOSAL-POST-0.8.4-M Am. 2 section 10.3 and Am. 5 (section 13: one protocol number, 64) and its row VIOLATION-FIELD-6 as Am. 5 rewords it — validate descends exactly 64 levels, counted as section 12 counts them: m's own type_ref, then each extends link. A member m declared with a type 64 extends links above primitive/uint (65 levels), holding 7 → valid:false, field m. Control: 63 links (64 levels) → valid:true. VIOLATION-FIELD-6b's array_of input (a value nested 65 levels) is not sent: its frame nests deeper than ENTITY-CORE-PROTOCOL §4.10(d)'s recommended received bound (64), so a peer at that bound refuses it at the receive boundary before validate runs, which Am. 5 rules is a refusal and never a verdict"
 	violationField7Ref = "ENTITY-CORE-PROTOCOL §3.10 as amended by core PROPOSAL-POST-0.8.4-M Am. 2 section 10.4 (map_of: its keys and its values; ENTITY-NATIVE-TYPE-SYSTEM §7.3's key arm) and its row VIOLATION-FIELD-7 (section 10.5) — validate of an entity whose member m is declared map_of with key_type primitive/uint, holding a map with a text key → valid:false, field m. Control: an unsigned-integer key → valid:true"
 	violationField8Ref = "ENTITY-CORE-PROTOCOL §3.10 as amended by core PROPOSAL-POST-0.8.4-M Am. 1 section 9.5 (d) with (e) and Am. 2 section 10.2, and its row VIOLATION-FIELD-8 (section 10.5) — validate of an entity whose own type has no fields, and whose data is 5 → valid:false, field \"\" (no member failed). Control: data {} → valid:true"
 
-	// violationField6Links is the extends chain VIOLATION-FIELD-6 drives:
-	// 63 links (the control) and 65 (the row) above primitive/uint, either
-	// side of 64 so a kernel counting the last link, or the type_ref, as
-	// one more level answers as one that does not.
-	violationField6Links = 65
+	// violationField6Links is the extends chain VIOLATION-FIELD-6 drives (-M
+	// Am. 5): 64 links above primitive/uint is 65 levels with m's own type_ref
+	// (the row), and 63 links is 64 levels (the control). A validator that
+	// accepts at most 63 levels fails the control, one that accepts 65 fails
+	// the row, and one that does not count the type_ref answers the row valid.
+	violationField6Links = 64
 )
 
 // violationFieldCase is one validate of a VIOLATION-FIELD-5…8 row: the type
@@ -119,20 +120,20 @@ func runViolationFieldAm2Rows(r *CheckRunner, install typeInstaller, validate ty
 		for i := 2; i <= violationField6Links; i++ {
 			defs = append(defs, types.TypeDefinition{Name: link(i), Extends: link(i - 1)})
 		}
-		over, under := "validate/vf6-outer65", "validate/vf6-outer63"
+		over, under := "validate/vf6-outer64links", "validate/vf6-outer63links"
 		defs = append(defs,
 			types.TypeDefinition{Name: over, Fields: map[string]types.FieldSpec{"m": {TypeRef: link(violationField6Links)}}},
-			types.TypeDefinition{Name: under, Fields: map[string]types.FieldSpec{"m": {TypeRef: link(violationField6Links - 2)}}})
+			types.TypeDefinition{Name: under, Fields: map[string]types.FieldSpec{"m": {TypeRef: link(violationField6Links - 1)}}})
 		if err := installAll(defs...); err != nil {
 			return SkipCheck("could not install test type: " + err.Error())
 		}
 		if out, ok := judgeViolationFieldCases(validate, violationField6Ref, []violationFieldCase{
-			{"m's type 65 extends links above primitive/uint", over, mustEntity(over, map[string]any{"m": uint64(7)}), false, "m"},
-			{"control: 63 links", under, mustEntity(under, map[string]any{"m": uint64(7)}), true, ""},
+			{"m's type 64 extends links above primitive/uint (65 levels)", over, mustEntity(over, map[string]any{"m": uint64(7)}), false, "m"},
+			{"control: 63 links (64 levels)", under, mustEntity(under, map[string]any{"m": uint64(7)}), true, ""},
 		}); !ok {
 			return out
 		}
-		return PassCheck("a member whose type is 65 extends links deep → valid:false, field \"m\"; 63 links → valid:true")
+		return PassCheck("a member whose type is 64 extends links deep (65 levels) → valid:false, field \"m\"; 63 links (64 levels) → valid:true")
 	})
 
 	// VIOLATION-FIELD-9 (-M Am. 4, section 12; py SA-PY-176): one count along

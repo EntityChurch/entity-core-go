@@ -656,7 +656,7 @@ func TestPush_NothingToPush(t *testing.T) {
 	// No commits → nothing to push.
 	req := makeRequest(t, hctx, "push", types.RevisionPushParamsData{
 		Prefix: "data/",
-		Remote: "origin",
+		Remote: testRemote,
 	})
 	resp, err := h.Handle(context.Background(), req)
 	if err != nil {
@@ -685,7 +685,7 @@ func TestPush_InitialPush(t *testing.T) {
 	// Push to origin.
 	req = makeRequest(t, hctx, "push", types.RevisionPushParamsData{
 		Prefix: "data/",
-		Remote: "origin",
+		Remote: testRemote,
 	})
 	resp, err := h.Handle(context.Background(), req)
 	if err != nil {
@@ -710,11 +710,11 @@ func TestPush_UpToDate(t *testing.T) {
 	h.Handle(context.Background(), req)
 
 	// Push once.
-	req = makeRequest(t, hctx, "push", types.RevisionPushParamsData{Prefix: "data/", Remote: "origin"})
+	req = makeRequest(t, hctx, "push", types.RevisionPushParamsData{Prefix: "data/", Remote: testRemote})
 	h.Handle(context.Background(), req)
 
 	// Push again — should be up to date.
-	req = makeRequest(t, hctx, "push", types.RevisionPushParamsData{Prefix: "data/", Remote: "origin"})
+	req = makeRequest(t, hctx, "push", types.RevisionPushParamsData{Prefix: "data/", Remote: testRemote})
 	resp, _ := h.Handle(context.Background(), req)
 	pushResult, _ := types.RevisionPushResultDataFromEntity(resp.Result)
 

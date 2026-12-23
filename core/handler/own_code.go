@@ -99,9 +99,14 @@ func loadOwnGrant(cs store.ContentStore, li store.LocationIndex, localIdentity h
 
 // ownCodeJudge is the one test every own-code write passes: the grant, read
 // in the local frame (a handler grant is this peer's root), covers system/tree
-// put on path. An absent or undecodable grant covers nothing.
-func ownCodeJudge(grant entity.Entity, local crypto.PeerID) func(path string) error {
-	deny := func(path string) error {
+// put on path. A marker bound through RevokeCapability (operation
+// capability.RevokeTreeOperation) is a revoke, and a grant covering
+// system/capability revoke on its path covers it too: that is the least grant
+// an extension that only ever adds markers declares (EXTENSION-ROLE draft R4;
+// arch -10-s G-10g-1), and tree put there is administration (core §6.2). An
+// absent or undecodable grant covers nothing.
+func ownCodeJudge(grant entity.Entity, local crypto.PeerID) func(path, op string) error {
+	deny := func(path, _ string) error {
 		return fmt.Errorf("%w: %s", ErrOwnCodeWriteDenied, path)
 	}
 	if grant.ContentHash.IsZero() {
@@ -111,11 +116,15 @@ func ownCodeJudge(grant entity.Entity, local crypto.PeerID) func(path string) er
 	if err != nil {
 		return deny
 	}
-	return func(path string) error {
+	return func(path, op string) error {
 		if capability.CheckPathPermission("put", path, capData, "system/tree", local, local) {
 			return nil
 		}
-		return deny(path)
+		if op == capability.RevokeTreeOperation && isRevocationMarkerPath(path) &&
+			capability.CheckPathPermission("revoke", path, capData, "system/capability", local, local) {
+			return nil
+		}
+		return deny(path, op)
 	}
 }
 
@@ -123,7 +132,15 @@ func ownCodeJudge(grant entity.Entity, local crypto.PeerID) func(path string) er
 // through, with their error channels.
 type ownCodeIndex struct {
 	inner store.LocationIndex
-	judge func(path string) error
+	judge func(path, op string) error
+}
+
+// opOf is the operation a write's mutation context names, "" with none.
+func opOf(ctx *store.MutationContext) string {
+	if ctx == nil {
+		return ""
+	}
+	return ctx.Operation
 }
 
 // isRevocationMarkerPath reports a path under system/capability/revocations/,
@@ -136,8 +153,8 @@ func isRevocationMarkerPath(path string) bool {
 // judgeBind is judge plus the marker rule for a write that binds h at path:
 // a marker path may be bound only while unbound (or to the hash it already
 // binds). A read that fails cannot say, and refuses.
-func (x *ownCodeIndex) judgeBind(path string, h hash.Hash) error {
-	if err := x.judge(path); err != nil {
+func (x *ownCodeIndex) judgeBind(path, op string, h hash.Hash) error {
+	if err := x.judge(path, op); err != nil {
 		return err
 	}
 	if !isRevocationMarkerPath(path) {
@@ -155,8 +172,8 @@ func (x *ownCodeIndex) judgeBind(path string, h hash.Hash) error {
 
 // judgeUnbind is judge plus the marker rule for a write that unbinds path:
 // own code never unbinds a revocation marker.
-func (x *ownCodeIndex) judgeUnbind(path string) error {
-	if err := x.judge(path); err != nil {
+func (x *ownCodeIndex) judgeUnbind(path, op string) error {
+	if err := x.judge(path, op); err != nil {
 		return err
 	}
 	if isRevocationMarkerPath(path) {
@@ -166,35 +183,35 @@ func (x *ownCodeIndex) judgeUnbind(path string) error {
 }
 
 func (x *ownCodeIndex) Set(path string, h hash.Hash) error {
-	if err := x.judgeBind(path, h); err != nil {
+	if err := x.judgeBind(path, "", h); err != nil {
 		return err
 	}
 	return x.inner.Set(path, h)
 }
 
 func (x *ownCodeIndex) Remove(path string) (hash.Hash, bool, error) {
-	if err := x.judgeUnbind(path); err != nil {
+	if err := x.judgeUnbind(path, ""); err != nil {
 		return hash.Hash{}, false, err
 	}
 	return x.inner.Remove(path)
 }
 
 func (x *ownCodeIndex) CompareAndSwap(path string, expected, h hash.Hash) error {
-	if err := x.judgeBind(path, h); err != nil {
+	if err := x.judgeBind(path, "", h); err != nil {
 		return err
 	}
 	return x.inner.CompareAndSwap(path, expected, h)
 }
 
 func (x *ownCodeIndex) CompareAndRemove(path string, expected hash.Hash) error {
-	if err := x.judgeUnbind(path); err != nil {
+	if err := x.judgeUnbind(path, ""); err != nil {
 		return err
 	}
 	return x.inner.CompareAndRemove(path, expected)
 }
 
 func (x *ownCodeIndex) SetWithContext(path string, h hash.Hash, ctx *store.MutationContext) (*store.CascadeResult, error) {
-	if err := x.judgeBind(path, h); err != nil {
+	if err := x.judgeBind(path, opOf(ctx), h); err != nil {
 		return nil, err
 	}
 	if cw, ok := x.inner.(store.ContextualWriter); ok {
@@ -204,7 +221,7 @@ func (x *ownCodeIndex) SetWithContext(path string, h hash.Hash, ctx *store.Mutat
 }
 
 func (x *ownCodeIndex) RemoveWithContext(path string, ctx *store.MutationContext) (hash.Hash, bool, *store.CascadeResult, error) {
-	if err := x.judgeUnbind(path); err != nil {
+	if err := x.judgeUnbind(path, opOf(ctx)); err != nil {
 		return hash.Hash{}, false, nil, err
 	}
 	if cw, ok := x.inner.(store.ContextualWriter); ok {

@@ -141,8 +141,11 @@ func TestValidate_DescendsExactly64Levels(t *testing.T) {
 			structuralCheck("t/vf6", encodeRaw(t, map[string]any{"m": nested(c.n)}), lookup), c.field)
 	}
 
-	// The same 64 counted by extends links alone: a member typed p<k>, k
-	// links above primitive/uint, holding 7 (no value nesting).
+	// The same 64 counted along m's type_ref and its extends links: a member
+	// typed p<k>, k links above primitive/uint, holding 7 (no value nesting),
+	// is 1 + k levels (-M Am. 4 §12, Am. 5 §13: m's own type_ref is a level).
+	// Mutation: count the descent only into a record, as go did until
+	// 2026-12-10 → "64 extends links" reads valid.
 	defs := []types.TypeDefinition{{Name: "t/vf6-p1", Extends: "primitive/uint"}}
 	for i := 2; i <= 66; i++ {
 		defs = append(defs, types.TypeDefinition{Name: fmt.Sprintf("t/vf6-p%d", i), Extends: fmt.Sprintf("t/vf6-p%d", i-1)})
@@ -150,7 +153,7 @@ func TestValidate_DescendsExactly64Levels(t *testing.T) {
 	for _, c := range []struct {
 		k     int
 		field string
-	}{{63, "-"}, {64, "-"}, {65, "m"}} {
+	}{{62, "-"}, {63, "-"}, {64, "m"}, {65, "m"}} {
 		o := rec(fmt.Sprintf("t/vf6-pk%d", c.k), map[string]types.FieldSpec{"m": {TypeRef: fmt.Sprintf("t/vf6-p%d", c.k)}})
 		wantOne(t, fmt.Sprintf("%d extends links", c.k),
 			structuralCheck(o.Name, encodeRaw(t, map[string]any{"m": uint64(7)}), mapLookup(append(defs, o)...)), c.field)

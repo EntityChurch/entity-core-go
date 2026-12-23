@@ -51,7 +51,7 @@ func declareSessionAmend28(r *CheckRunner) {
 	r.Declare("session_amend_d6_connect_operation_is_bare", "ENTITY-CORE-PROTOCOL §4.7 step 4, §4.2a (0.8.3.29 D-6): renew carrying author, author with its signature, or capability → 400 invalid_request (control: bare renew, 200)")
 	r.Declare("session_amend_d7_once_on_connect", "ENTITY-CORE-PROTOCOL §4.7 step 4, §2.10 (0.8.3.29 D-7; 0.8.3.40 once leaves the core): once: true on a connect EXECUTE is an unknown member — on an unimplemented connect operation → 501 unsupported_operation (control: 501 without once); on a second authenticate → 409; on renew → served 200, not refused; the first two with author and expires_at added → still 501 and 409, the members judged after them (G-K32-1)")
 	r.Declare("session_amend_d8_refusal_reads_no_request_id", "ENTITY-CORE-PROTOCOL §3.3, §4.11 (0.8.3.29 D-8): a refusal that read no request_id carries request_id present and the empty string — an EXECUTE with no request_id, and one whose request_id is not text, each with a mis-keyed entry → 400 hash_mismatch, request_id \"\" (control: the same frame with a request_id, 400 hash_mismatch)")
-	r.Declare("session_amend_d9_extension_member_not_core_typed", "ENTITY-CORE-PROTOCOL §2.10, §5.2 (0.8.3.29 D-9): core member types judges only §3.2's members — a mistyped deliver_token, or a member no extension defines, under a signature that does not verify → 401, never a member-types 400 (control: the forged request with neither, 401)")
+	r.Declare("session_amend_d9_extension_member_not_core_typed", "ENTITY-CORE-PROTOCOL §2.10, §5.2 (0.8.3.29 D-9), as core PROPOSAL-POST-0.8.4-C Am. 9 §15 row 66 rules it: core member types judges only §3.2's members — a member no extension defines, under a signature that does not verify → 401, never a member-types 400; deliver_token has been a §3.2 member since 0.8.4.11, so deliver_token: 5 under the same forged signature → 400 invalid_request at member types (control: the forged request with neither, 401)")
 	r.Declare("session_amend_d10_absent_resource_checked_on_its_prefix", "ENTITY-CORE-PROTOCOL §6.3 item 2 (0.8.3.29 D-10): a get with no resource is checked on its prefix, the root — it answers what targets: [\"\"] answers: under a child narrowed to one subtree both are 403 capability_denied, never a 200 listing; under the session grant both are 200, the same listing (CORE-RESOURCE-TWO-EMPTIES-1 arm (a) unchanged)")
 	r.Declare("session_amend_d11_stated_minimums_member_types", "ENTITY-CORE-PROTOCOL §3.2, §5.2 (0.8.3.29 D-11): the minimums §3.2 states are member types — resource {targets: []} → 400 invalid_request; request_id: \"\" → 400 invalid_request; targets: [P], exclude: [P] is still 400 path_required (control: the get, 200)")
 	r.Declare("session_amend_d12_malformed_hash_wins", "ENTITY-CORE-PROTOCOL §4.11 (0.8.3.29 D-12): inside the hash-format cause a malformed hash wins — an included key of a format nobody runs beside a SHA-256 key of the wrong width, sorting either way, is 400 invalid_request on every run (control: the unsupported key alone, 400 unsupported_content_hash_format)")
@@ -793,16 +793,21 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 		if err := expectAnswer(a.rs, control, 401, "", "the get, signature forged"); err != nil {
 			return undriven(err)
 		}
-		for _, member := range []string{"deliver_token", "x_amend_unknown_member"} {
-			env, err := forged(member, uint64(5))
-			if err != nil {
-				return FailCheck(err.Error())
-			}
-			if err := expectAnswer(a.rs, env, 401, "", member+": 5, signature forged"); err != nil {
-				return FailCheck(err.Error() + " — a member §3.2 does not declare is the extension's to judge, after the order; never a core member-types 400")
-			}
+		env, err := forged("x_amend_unknown_member", uint64(5))
+		if err != nil {
+			return FailCheck(err.Error())
 		}
-		return PassCheck("deliver_token: 5 and an undefined member, under a forged signature: each 401 (control 401)")
+		if err := expectAnswer(a.rs, env, 401, "", "x_amend_unknown_member: 5, signature forged"); err != nil {
+			return FailCheck(err.Error() + " — a member §3.2 does not declare is the extension's to judge, after the order; never a core member-types 400")
+		}
+		env, err = forged("deliver_token", uint64(5))
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		if err := expectAnswer(a.rs, env, 400, "invalid_request", "deliver_token: 5, signature forged"); err != nil {
+			return FailCheck(err.Error() + " — deliver_token is a §3.2 member (0.8.4.11), judged at member types ahead of the signature (-C Am. 9 row 66)")
+		}
+		return PassCheck("an undefined member under a forged signature: 401; deliver_token: 5 under the same: 400 invalid_request at member types (control 401)")
 	})
 
 	r.Run("session_amend_d10_absent_resource_checked_on_its_prefix", func() CheckOutcome {

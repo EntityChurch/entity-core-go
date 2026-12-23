@@ -357,6 +357,7 @@ func main() {
 	quorumH := quorum.NewHandler()
 	identityH := identity.NewHandler()
 	roleH := role.NewHandler()
+	revisionH := revision.NewHandler()
 
 	// EXTENSION-REGISTRY v1.0 — meta-resolver + local-name backend. The
 	// meta-resolver dispatches `:resolve` per §4.1 (pin → dispatch filter
@@ -462,13 +463,12 @@ func main() {
 		peer.WithHandler(extnetwork.HandlerPattern, networkH),
 		peer.WithHandler("system/subscription", subscription.NewHandler(engine)),
 		peer.WithHandler("system/revision", func() *revision.Handler {
-			h := revision.NewHandler()
 			// Wire AV reference so version-transcription ops (merge,
 			// fast-forward, checkout, cherry-pick, revert) acquire the
 			// per-prefix mutex during binding-apply, preventing the
 			// phantom-deletion-marker race per F10 part 7.
-			h.SetAutoVersioner(autoVersioner)
-			return h
+			revisionH.SetAutoVersioner(autoVersioner)
+			return revisionH
 		}()),
 		peer.WithHandler("system/compute", computeH),
 		peer.WithHandler("system/content", content.NewHandler(
@@ -634,6 +634,7 @@ func main() {
 
 	// Wire compute engine after peer construction (needs peer ID + notifying index).
 	computeEngine.SetLocalPeerID(string(p.PeerID()))
+	computeEngine.SetOwnCodeIdentity(p.Identity().ContentHash) // its own grant is verified under it
 	computeEngine.SetLocationIndex(p.LocationIndex())
 	computeEngine.RebuildDependencyIndex()
 
@@ -668,6 +669,11 @@ func main() {
 	// caps. Per EXTENSION-ROLE v1.5 §4 / §5.1.
 	roleH.SetupAuthority(p.Keypair(), p.Identity())
 	roleH.SetupStore(p.Store(), p.LocationIndex(), p.PeerID())
+
+	// Revision handler authority: a peer-root apply arms a standing
+	// capability for its own completion, signed by the peer (kept-version
+	// §3n.1). Unwired, an interrupted peer-root apply completes nothing.
+	revisionH.SetupAuthority(p.Keypair(), p.Identity())
 
 	// EXTENSION-REGISTRY: wire the local-name backend's store + connect it
 	// to the meta-resolver as the `local-name` chain entry. The meta-resolver

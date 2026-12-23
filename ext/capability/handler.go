@@ -280,8 +280,10 @@ func (h *Handler) handleRequest(ctx context.Context, req *handler.Request) (*han
 	if policyOK {
 		expiresAt = corecap.ClampToEntry(expiresAt, policy) // rev 14 S-15
 	}
-	// -N rule 4: within the least max_delegation_ttl in force, clamped,
-	// never refused (step 4's fourth MIN_DEFINED term).
+	// -N rule 4: within the least max_delegation_ttl in force, clamped (step
+	// 4's fourth MIN_DEFINED term). The clamp is not itself a refusal, and it
+	// does not exempt the mint from rule 2 below: a token it leaves with no
+	// lifetime is 403 capability_expired (-N Am. 3 §12, CAVEAT-MINT-10).
 	expiresAt = carry.ClampExpiry(createdAt, expiresAt)
 	// §6.2 Mints at a caller's request rule 2, which binds request too
 	// (post-0.8.4 -A R8): a mint whose expires_at would not be later than its

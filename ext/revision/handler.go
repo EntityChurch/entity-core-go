@@ -35,11 +35,36 @@ type Handler struct {
 	// Nil-safe — when unset, the binding-apply runs without AV coordination
 	// (acceptable for handler-only test fixtures that don't wire AV).
 	av *AutoVersioner
+
+	// kp and identity are the peer's signing authority (SetupAuthority):
+	// what a peer-root apply's standing capability is signed with (KEPT
+	// §3n.1). Unset, a peer-root apply records no capability, and an
+	// unfinished one completes nothing.
+	authMu   sync.RWMutex
+	kp       crypto.Keypair
+	identity entity.Entity
+	armed    bool
 }
 
 // NewHandler creates a new revision handler.
 func NewHandler() *Handler {
 	return &Handler{}
+}
+
+// SetupAuthority wires the peer's signing key and identity, as the identity,
+// capability and role handlers' SetupAuthority do. REVISION signs one thing
+// with it: the standing capability a peer-root apply arms for its own
+// completion (KEPT §3n.1).
+func (h *Handler) SetupAuthority(kp crypto.Keypair, identityEnt entity.Entity) {
+	h.authMu.Lock()
+	defer h.authMu.Unlock()
+	h.kp, h.identity, h.armed = kp, identityEnt, true
+}
+
+func (h *Handler) authority() (crypto.Keypair, entity.Entity, bool) {
+	h.authMu.RLock()
+	defer h.authMu.RUnlock()
+	return h.kp, h.identity, h.armed
 }
 
 // SetAutoVersioner attaches the peer's AutoVersioner so version-transcription

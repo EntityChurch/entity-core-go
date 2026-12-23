@@ -242,7 +242,7 @@ func runPublishedRootKeyForm(ctx context.Context, pollURL string) CheckOutcome {
 	}
 	out := httplive.NewOutbound(profile, httplive.WithOutboundAllowHTTP(true))
 
-	var checked int
+	var checked, unjudged int
 	for _, k := range sample {
 		abs := absPrefix + k
 		pid, treePath, ok := splitAbsolutePath(abs)
@@ -256,6 +256,16 @@ func runPublishedRootKeyForm(ctx context.Context, pollURL string) CheckOutcome {
 		}
 		got, err := out.FetchTreeLeafPointer(ctx, pid, treePath)
 		if err != nil {
+			// The same race as the hash branch below, one step earlier: a path
+			// unbound since pr.Data.RootHash no longer resolves on the live
+			// tree-face (another category in the pass deleting what it wrote).
+			// Under a root that has moved the key cannot be judged, so it is
+			// not counted; under a stable root the miss is the finding. A
+			// sample with no key judged fails below, never passes.
+			if next, ferr := out.FetchPublishedRoot(ctx); ferr == nil && next.Data.RootHash != pr.Data.RootHash {
+				unjudged++
+				continue
+			}
 			return FailCheck(fmt.Sprintf(
 				"the publisher DECLARES prefix %q (absolute %q), so served trie key %q reconstructs to %s — but the "+
 					"peer's own tree-face does not resolve that path: %v. §3.3a MUST: keys are relative to the "+
@@ -299,13 +309,19 @@ func runPublishedRootKeyForm(ctx context.Context, pollURL string) CheckOutcome {
 		}
 		checked++
 	}
+	if checked == 0 {
+		return FailCheck(fmt.Sprintf(
+			"none of the %d sampled key(s) could be judged: each was unbound after the snapshot it was read from "+
+				"(the published root moved). The key-form MUST was not exercised", unjudged))
+	}
 
 	return PassCheck(fmt.Sprintf(
 		"reconstructed %d of %d served key(s) through the publisher's DECLARED prefix %q (absolute %q) and resolved "+
 			"every one on the peer's independent tree-face, hash-for-hash. A wrong key form cannot pass this: the "+
 			"expected path is derived from the declared prefix and answered by a different surface than the trie, "+
-			"which is exactly what a rebuild-equality check (v8) cannot do (§12.1)",
-		checked, len(keys), pr.Data.Prefix, absPrefix))
+			"which is exactly what a rebuild-equality check (v8) cannot do (§12.1); %d sampled key(s) unbound after "+
+			"the snapshot were not judged",
+		checked, len(keys), pr.Data.Prefix, absPrefix, unjudged))
 }
 
 // runPublishedRootReconstruction is §6.2: `absolute_prefix + relative_key` MUST

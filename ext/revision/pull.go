@@ -38,9 +38,15 @@ import (
 //   - 400 invalid_strategy     — a per-call rule outside §2.3's tables,
 //     refused before anything is fetched
 //   - 403 capability_denied    — caller lacks pull cap on prefix
-//   - 502 remote_fetch_failed  — outbound fetch to the remote errored
-//   - 502 incomplete_fetch     — the remote returned none of the trie
-//     entities still missing; no reference is written, nothing is merged
+//   - the remote leg's failures (KEPT §3k.1, H-14; remoteLegFailure), and
+//     on each no reference is written and nothing is merged:
+//   - 503 recv_timeout / connection_broken — no answer (§6.12, as itself)
+//   - 503 no_open_connection   — not attempted: dial-only and nothing open
+//   - 502 remote_refused       — the remote answered an error; carries
+//     remote_status and remote_code
+//   - 502 protocol_error       — the remote answered, malformed (§6.12)
+//   - 502 incomplete_walk      — the remote did not serve what its own
+//     history declares; carries missing_hash and declared_by (§3n.2)
 //   - 502 entity_too_large     — the remote listed an entity the trie needs
 //     in too_large: it alone exceeds this connection's frame budget, so
 //     asking again on this connection cannot succeed
@@ -82,13 +88,24 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 		return resp, nil
 	}
 
+	// H-15 (KEPT §3k.2): a pull whose caller passes no `since` walks from the
+	// last head it took from that remote, the exact lower bound of what is
+	// new. The pointer is written only after its trie was admitted, so the
+	// remote served it. A caller's own `since` stands.
+	since := params.Since
+	if since.IsZero() {
+		if ptr, ok := hctx.LocationIndex.Get(remotePath(PrefixHash(localPrefix), params.Remote)); ok {
+			since = ptr
+		}
+	}
+
 	// 1-3. fetch's client half — the outbound fetch, the whole trie, the
 	//      remote-tracking reference — shared with client-mode fetch.
 	tr, resp := h.transfer(ctx, hctx, transferParams{
 		remote:       params.Remote,
 		localPrefix:  localPrefix,
 		remotePrefix: firstNonEmpty(params.RemotePrefix, params.Prefix),
-		since:        params.Since,
+		since:        since,
 		depth:        params.Depth,
 		allPages:     true,
 	})
@@ -221,12 +238,16 @@ func validRemoteName(remote, op string) *handler.Response {
 			"remote must be a peer-id: one path segment")
 		return resp
 	}
-	// The reference is remotes/{peer_id of the responder}, never a
-	// caller-chosen string (A-67 §14.1, the client-mode fetch row): the
-	// transfer dials exactly this peer, so it must decode as one.
-	if !crypto.DecodesAsPeerID(crypto.PeerID(remote)) {
+	// The reference is remotes/{peer_id of the responder}, verbatim as it
+	// appears as a namespace root, never a caller-chosen string (A-67 §14.1;
+	// FOLLOWING DRAFT 2 §11.3). The transfer dials exactly this peer, and the
+	// dial refuses a responder whose proof names any other (ExpectPeer,
+	// §4.7), so a pointer lands only under the authenticated responder's id.
+	// A spelling that is not canonical can never be that id: refused here,
+	// rather than read as an unreachable remote once the dial fails.
+	if !crypto.IsCanonicalPeerID(crypto.PeerID(remote)) {
 		resp, _ := handler.NewErrorResponse(400, "invalid_params",
-			"remote must be a peer-id: "+remote+" does not decode as one")
+			"remote must be a canonical peer-id: "+remote+" is not one")
 		return resp
 	}
 	return nil
@@ -260,6 +281,9 @@ type transferResult struct {
 	staged map[hash.Hash]entity.Entity
 	// pages is how many fetch pages were read.
 	pages int
+	// headDeclarer is the fetch result that named head: what declared it,
+	// should its entry not arrive (§3k.1's fourth row).
+	headDeclarer hash.Hash
 }
 
 func (tr *transferResult) envelope() (entity.Entity, error) {
@@ -357,8 +381,7 @@ func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p 
 	//    admitted — received in this operation, or readable here — before
 	//    the reference is written.
 	if _, ok := loadVersion(hctx, tr.head); !ok {
-		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-			"remote fetch did not carry its head version entry")
+		resp, _ := tree.IncompleteWalkResponse(&tree.IncompleteWalkError{Missing: tr.head, DeclaredBy: tr.headDeclarer})
 		return nil, resp
 	}
 	// A node the remote names is used only if it was received in this
@@ -370,7 +393,7 @@ func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p 
 	complete := map[hash.Hash]bool{}
 	toAdmit := versionsToAdmit(hctx, tr.head, localHistory)
 	for _, v := range toAdmit {
-		if resp := h.transferTrie(ctx, hctx, p, remoteURI, v.Root, admitted, complete, ingest); resp != nil {
+		if resp := h.transferTrie(ctx, hctx, p, remoteURI, v.hash, v.Root, admitted, complete, ingest); resp != nil {
 			return nil, resp
 		}
 	}
@@ -474,23 +497,23 @@ func versionsToAdmit(hctx *handler.HandlerContext, head hash.Hash, history map[h
 	return out
 }
 
-// transferTrie runs fetch-entities rounds until the trie at root is whole and
-// admitted. Each round asks for every hash still missing; a round that
-// receives none of them ends the transfer (502 incomplete_fetch): the remote
-// does not hold what its own version names (a commit race), or withholds it.
-// The trie is fixed by root's hash, so the rounds end.
+// transferTrie runs fetch-entities rounds until the trie at root (declared
+// by the version version) is whole and admitted. Each round asks for every
+// hash still missing; a round that receives none of them ends the transfer:
+// the remote does not hold what its own version names (a commit race), or
+// withholds it. The trie is fixed by root's hash, so the rounds end.
 //
-// This round-progress rule is kept (KEPT §3g.2; arch -22-a G-21b-1). What
-// went was the page cap, not this stop. The code is go's: §4.4.8 and the
-// proposals name no answer for a transfer whose remote stops supplying what
-// it asked for, and §15.1 says only that it is a refused operation that
-// keeps nothing. Reported to arch; not renamed here.
-func (h *Handler) transferTrie(ctx context.Context, hctx *handler.HandlerContext, p transferParams, remoteURI string, root hash.Hash,
+// This round-progress rule is kept (KEPT §3g.2; arch -22-a G-21b-1). Its
+// answer is 502 incomplete_walk with the first hash still missing and the
+// node that declared it (KEPT §3n.2: one condition, the landed TREE §3.8 code,
+// terminal). go answered 502 incomplete_fetch until 2026-12-10.
+func (h *Handler) transferTrie(ctx context.Context, hctx *handler.HandlerContext, p transferParams, remoteURI string, version, root hash.Hash,
 	admitted func(hash.Hash, bool) bool, complete map[hash.Hash]bool,
 	ingest func(map[hash.Hash]entity.Entity) (int, *handler.Response)) *handler.Response {
 	for round := 1; ; round++ {
 		visited := map[hash.Hash]bool{}
-		missing := collectMissingTrie(hctx.Store, root, admitted, complete, visited)
+		declaredBy := map[hash.Hash]hash.Hash{root: version}
+		missing := collectMissingTrie(hctx.Store, root, admitted, complete, visited, declaredBy)
 		if len(missing) == 0 {
 			for n := range visited {
 				complete[n] = true
@@ -509,29 +532,16 @@ func (h *Handler) transferTrie(ctx context.Context, hctx *handler.HandlerContext
 			return resp
 		}
 		feResp, err := hctx.Execute(ctx, remoteURI, "fetch-entities", feEnt)
-		if err != nil {
-			resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-				fmt.Sprintf("revision/fetch-entities round %d on %s: %v", round, p.remote, err))
-			return resp
-		}
-		if feResp == nil || feResp.Status >= 400 {
-			resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-				fmt.Sprintf("revision/fetch-entities round %d on %s: %s",
-					round, p.remote, downstreamError(feResp)))
-			return resp
+		if err != nil || feResp == nil || feResp.Status >= 400 {
+			return remoteLegFailure(fmt.Sprintf("fetch-entities round %d", round), p.remote, feResp, err)
 		}
 		if feResp.Result.Type != "system/envelope" {
-			resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-				fmt.Sprintf("revision/fetch-entities round %d on %s: unexpected result type %q",
-					round, p.remote, feResp.Result.Type))
-			return resp
+			return malformedAnswer(fmt.Sprintf("fetch-entities round %d", round), p.remote,
+				fmt.Sprintf("unexpected result type %q", feResp.Result.Type))
 		}
 		var feEnv entity.Envelope
 		if err := ecf.Decode(feResp.Result.Data, &feEnv); err != nil {
-			resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-				fmt.Sprintf("revision/fetch-entities round %d on %s: decode envelope: %v",
-					round, p.remote, err))
-			return resp
+			return malformedAnswer(fmt.Sprintf("fetch-entities round %d", round), p.remote, "decode envelope: "+err.Error())
 		}
 		if _, resp := ingest(feEnv.Included); resp != nil {
 			return resp
@@ -540,7 +550,7 @@ func (h *Handler) transferTrie(ctx context.Context, hctx *handler.HandlerContext
 		// for whatever the trie still lacks. A too_large one alone exceeds
 		// this connection's frame budget (frame-budget proposal DRAFT 2 D-5):
 		// asking again cannot succeed, so stop and say so, never
-		// incomplete_fetch for a chain to retry forever.
+		// incomplete_walk, which names a node the remote did not serve.
 		if feEnv.Root.Type == types.TypeRevisionFetchEntitiesResult {
 			if fr, derr := types.RevisionFetchEntitiesResultDataFromEntity(feEnv.Root); derr == nil {
 				if h, ok := firstAsked(fr.TooLarge, missing); ok {
@@ -562,10 +572,8 @@ func (h *Handler) transferTrie(ctx context.Context, hctx *handler.HandlerContext
 		}
 		if !progressed {
 			// Merging, or pointing a reference, now would advance onto a
-			// version whose trie is not here. Bail; the chain retries.
-			resp, _ := handler.NewErrorResponse(502, "incomplete_fetch",
-				fmt.Sprintf("round %d: %d entities still missing, remote returned none of them — chain will retry",
-					round, len(missing)))
+			// version whose trie is not here. Terminal (TREE §3.8 R5).
+			resp, _ := tree.IncompleteWalkResponse(&tree.IncompleteWalkError{Missing: missing[0], DeclaredBy: declaredBy[missing[0]]})
 			return resp
 		}
 	}
@@ -619,32 +627,19 @@ func (h *Handler) transferFetch(ctx context.Context, hctx *handler.HandlerContex
 		return resp
 	}
 	fetchResp, err := hctx.Execute(ctx, remoteURI, "fetch", fetchEnt)
-	if err != nil {
-		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-			"revision/fetch on "+p.remote+": "+err.Error())
-		return resp
-	}
-	if fetchResp == nil || fetchResp.Status >= 400 {
-		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-			fmt.Sprintf("revision/fetch on %s: %s", p.remote, downstreamError(fetchResp)))
-		return resp
+	if err != nil || fetchResp == nil || fetchResp.Status >= 400 {
+		return remoteLegFailure("fetch", p.remote, fetchResp, err)
 	}
 	if fetchResp.Result.Type != "system/envelope" {
-		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-			"expected system/envelope from remote fetch; got "+fetchResp.Result.Type)
-		return resp
+		return malformedAnswer("fetch", p.remote, "expected system/envelope; got "+fetchResp.Result.Type)
 	}
 	var env entity.Envelope
 	if err := ecf.Decode(fetchResp.Result.Data, &env); err != nil {
-		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-			"decode remote fetch envelope: "+err.Error())
-		return resp
+		return malformedAnswer("fetch", p.remote, "decode envelope: "+err.Error())
 	}
 	fetchResult, err := types.RevisionFetchResultDataFromEntity(env.Root)
 	if err != nil {
-		resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-			"decode remote fetch-result: "+err.Error())
-		return resp
+		return malformedAnswer("fetch", p.remote, "decode fetch-result: "+err.Error())
 	}
 	if _, resp := ingest(env.Included); resp != nil {
 		return resp
@@ -654,6 +649,7 @@ func (h *Handler) transferFetch(ctx context.Context, hctx *handler.HandlerContex
 	}
 	if tr.pages == 0 {
 		tr.head = fetchResult.Head
+		tr.headDeclarer = env.Root.ContentHash
 	}
 	tr.pages++
 	have := make(map[hash.Hash]bool, len(tr.versions))
@@ -698,8 +694,9 @@ func (h *Handler) transferRemainingPages(ctx context.Context, hctx *handler.Hand
 			return resp
 		}
 		if len(tr.versions) == before {
-			resp, _ := handler.NewErrorResponse(502, "remote_fetch_failed",
-				fmt.Sprintf("revision/fetch on %s: has_more with no new version at the frontier", p.remote))
+			// has_more, and none of the parents its own versions declare:
+			// the remote did not serve what its history declares (§3k.1).
+			resp, _ := tree.IncompleteWalkResponse(&tree.IncompleteWalkError{Missing: frontier[0], DeclaredBy: parentDeclarer(hctx, tr.versions, frontier[0])})
 			return resp
 		}
 	}
@@ -747,16 +744,17 @@ func collectMissingPullHashes(cs interface {
 	Get(hash.Hash) (entity.Entity, bool)
 	Has(hash.Hash) bool
 }, root hash.Hash, admitted func(h hash.Hash, leaf bool) bool) []hash.Hash {
-	return collectMissingTrie(cs, root, admitted, nil, nil)
+	return collectMissingTrie(cs, root, admitted, nil, nil, nil)
 }
 
 // collectMissingTrie is collectMissingPullHashes that does not enter a node
-// in complete (a subtree already found whole and admitted), and records in
-// visited (when non-nil) every admitted node it entered.
+// in complete (a subtree already found whole and admitted), records in
+// visited (when non-nil) every admitted node it entered, and in declaredBy
+// (when non-nil) the node that declared each hash it reached.
 func collectMissingTrie(cs interface {
 	Get(hash.Hash) (entity.Entity, bool)
 	Has(hash.Hash) bool
-}, root hash.Hash, admitted func(h hash.Hash, leaf bool) bool, complete, visited map[hash.Hash]bool) []hash.Hash {
+}, root hash.Hash, admitted func(h hash.Hash, leaf bool) bool, complete, visited map[hash.Hash]bool, declaredBy map[hash.Hash]hash.Hash) []hash.Hash {
 	if root.IsZero() {
 		return nil
 	}
@@ -796,11 +794,17 @@ func collectMissingTrie(cs interface {
 						continue
 					}
 					seen[t.ValueHash] = true
+					if declaredBy != nil {
+						declaredBy[t.ValueHash] = h
+					}
 					if !admitted(t.ValueHash, true) || !cs.Has(t.ValueHash) {
 						missing = append(missing, t.ValueHash)
 					}
 				}
 			} else {
+				if declaredBy != nil && !seen[*entry.Link] {
+					declaredBy[*entry.Link] = h
+				}
 				visit(*entry.Link)
 			}
 		}
@@ -809,30 +813,79 @@ func collectMissingTrie(cs interface {
 	return missing
 }
 
-// downstreamError renders a failed remote response so the wrapped 502 carries
-// the downstream CODE (and message), not just the status number. Row 21: the
-// old form printed `status=%d`, reducing a downstream `403 capability_denied`
-// to the bare number `403` — and since the `lost` marker records THIS op's code
-// (`remote_fetch_failed`), the downstream cause survived nowhere greppable. A
-// reader re-verifying a sweep was led to the WRONG conclusion (that 502s with
-// no `capability_denied` in the log were not E1) because the artifacts had
-// already lost the cause. Carrying the code fixes that at the source: the code
-// is what a client branches on, and it now reaches the caller's response verbatim.
-func downstreamError(r *handler.Response) string {
-	if r == nil {
-		return "status=0 (no response)"
+// remoteLegFailure is pull's answer when a remote leg (fetch,
+// fetch-entities) did not succeed (KEPT §3k.1, H-14): one code per remedy.
+//
+//   - No answer: the transport's code, as itself (§6.12: recv_timeout,
+//     connection_broken; 503). A dial that could not open a connection has
+//     no code of its own in §6.12 or §4.7 (§4.7's are a responder's
+//     refusals), and answers connection_broken, its nearest.
+//   - Not attempted: 503 no_open_connection, as itself. The caller's own
+//     dial-only policy declined to look; the remote leg did not run.
+//   - The remote answered an error: 502 remote_refused, with the remote's
+//     status and code in remote_status and remote_code, never its message.
+//     An error answer with no code is §6.12's protocol_error.
+//
+// Go's caller-side answers that reach here as a response are
+// no_open_connection and the live-HTTP fence's 501; any other error
+// response is the remote's. A refusal by this peer's own outbound gate is
+// not told apart from one the remote signed, and reads as remote_refused.
+func remoteLegFailure(op, remote string, resp *handler.Response, err error) *handler.Response {
+	if err != nil {
+		msg := fmt.Sprintf("revision/%s on %s: %v", op, remote, err)
+		if code, _ := handler.TransportErrorCode(err); code == handler.CodeRecvTimeout {
+			r, _ := handler.NewErrorResponse(503, handler.CodeRecvTimeout, msg)
+			return r
+		}
+		r, _ := handler.NewErrorResponse(503, handler.CodeConnectionBroken, msg)
+		return r
 	}
-	// A non-2xx handler response carries a system/protocol/error entity
-	// ({code, message}); decode it to recover the downstream code verbatim.
-	if r.Result.Type == types.TypeError {
-		if ed, err := types.ErrorDataFromEntity(r.Result); err == nil && ed.Code != "" {
-			if ed.Message != "" {
-				return fmt.Sprintf("status=%d code=%q message=%q", r.Status, ed.Code, ed.Message)
+	if resp == nil {
+		return malformedAnswer(op, remote, "no response")
+	}
+	var ed types.ErrorData
+	if resp.Result.Type == types.TypeError {
+		ed, _ = types.ErrorDataFromEntity(resp.Result)
+	}
+	if ed.Code == "" {
+		return malformedAnswer(op, remote, fmt.Sprintf("an error answer (%d) with no code", resp.Status))
+	}
+	if resp.Status == 503 && ed.Code == handler.CodeNoOpenConnection {
+		r, _ := handler.NewErrorResponse(503, handler.CodeNoOpenConnection, fmt.Sprintf("revision/%s on %s: not attempted: %s", op, remote, ed.Message))
+		return r
+	}
+	status := uint64(resp.Status)
+	r, _ := handler.NewResponse(502, types.TypeError, types.ErrorData{
+		Code:         "remote_refused",
+		Message:      fmt.Sprintf("revision/%s on %s: the remote answered %d %s", op, remote, resp.Status, ed.Code),
+		RemoteStatus: &status,
+		RemoteCode:   ed.Code,
+	})
+	return r
+}
+
+// malformedAnswer is §6.12's protocol_error for a remote leg whose answer
+// arrived and is not the answer the operation declares.
+func malformedAnswer(op, remote, what string) *handler.Response {
+	r, _ := handler.NewErrorResponse(502, "protocol_error", fmt.Sprintf("revision/%s on %s: %s", op, remote, what))
+	return r
+}
+
+// parentDeclarer is the received version that names parent among its
+// parents: what declared it, for incomplete_walk's declared_by.
+func parentDeclarer(hctx *handler.HandlerContext, received []hash.Hash, parent hash.Hash) hash.Hash {
+	for _, v := range received {
+		ver, ok := loadVersion(hctx, v)
+		if !ok {
+			continue
+		}
+		for _, p := range ver.Parents {
+			if p == parent {
+				return v
 			}
-			return fmt.Sprintf("status=%d code=%q", r.Status, ed.Code)
 		}
 	}
-	return fmt.Sprintf("status=%d", r.Status)
+	return hash.Hash{}
 }
 
 func firstNonEmpty(a, b string) string {

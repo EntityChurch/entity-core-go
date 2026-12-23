@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"testing"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/peer"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -113,8 +115,10 @@ func TestH11Auth2_ARevokedCapabilityCompletesNothingMore(t *testing.T) {
 // no capability; a capability of the writer's own; and a capability held
 // here that does cover the prefix, which the writer named but did not apply
 // under. The third is the field read as authority, the hole §3j left open.
+// The fourth is H11-AUTH-3 (kept-version §3l): a capability REVISION retains
+// for another principal's apply.
 func TestH11Auth1_ARecordREVISIONDidNotWriteCompletesNothing(t *testing.T) {
-	for _, shape := range []string{"no capability", "the writer's own", "another principal's"} {
+	for _, shape := range []string{"no capability", "the writer's own", "another principal's", "retained for another apply"} {
 		t.Run(shape, func(t *testing.T) {
 			f := newAutoVersionFixture(t)
 			drain(t, f)
@@ -131,6 +135,20 @@ func TestH11Auth1_ARecordREVISIONDidNotWriteCompletesNothing(t *testing.T) {
 				}}).ContentHash
 			case "another principal's":
 				rec.Capability = f.applierCap(t).ContentHash // standing and covering data/*
+			case "retained for another apply":
+				// H11-AUTH-3 (kept-version §3l): the capability is one REVISION
+				// really retains, for another principal's apply at another
+				// prefix. The retention proves that record, never this one.
+				capEnt := f.applierCap(t)
+				rec.Capability = capEnt.ContentHash
+				other, err := types.RevisionApplyingData{Prefix: resolvePrefix("other/", f.nsID), Version: v, Capability: capEnt.ContentHash}.ToEntity()
+				if err != nil {
+					t.Fatal(err)
+				}
+				abs := capability.Canonicalize(applyingPath(f.prefixHash("other/")), f.kp.PeerID())
+				if err := store.Retain(store.DurableContent(f.cs), capEnt.ContentHash, store.BoundEffect(abs, handler.ApplyAuthority(other.ContentHash))); err != nil {
+					t.Fatal(err)
+				}
 			}
 			ent, err := rec.ToEntity()
 			if err != nil {
@@ -252,6 +270,86 @@ func TestH11Auth_ABindingTheCapabilityDoesNotCoverStopsTheCompletion(t *testing.
 			}
 			if hasHead {
 				t.Errorf("head moved to %s on a withdrawn completion", head)
+			}
+		})
+	}
+}
+
+// TestH11Auth4_APeerRootApplyArmsItsOwnCompletion — H11-AUTH-4 (KEPT §3n.1,
+// in process as H11-AUTH-2): a peer-root merge interrupted after its first
+// binding, then a restart. The apply armed a standing capability for itself
+// (granter and grantee the local peer, `put` on the prefix's bindings,
+// recorded at issuance), so the completion runs: head advances to the
+// version and every path is bound. Control: the peer revokes the armed
+// capability before the restart, and §3j's withdrawal applies (head stays,
+// no more paths, the record is gone). Before §3n.1 a peer-root apply recorded
+// no capability and its completion bound nothing.
+func TestH11Auth4_APeerRootApplyArmsItsOwnCompletion(t *testing.T) {
+	const n = 20
+	for _, revoke := range []bool{false, true} {
+		t.Run(fmt.Sprintf("revoked=%v", revoke), func(t *testing.T) {
+			f := newAutoVersionFixture(t)
+			drain(t, f)
+			h := NewHandler()
+			h.SetAutoVersioner(f.av)
+			h.SetupAuthority(f.kp, f.identity)
+			hctx := newTestContextWithFixture(f)
+			hctx.LocalIdentityHash = f.identity.ContentHash
+			hctx.Origin = handler.OriginPeer
+			hctx.CallerCapability = entity.Entity{}
+			if !hctx.PeerOwnAct() {
+				t.Fatal("rig: the merge is not the peer's own act")
+			}
+			v, added := remoteVersion(t, f, "remote", n, hash.Hash{})
+			applyStopHook = func(at string, i int) bool { return at == "bind" && i == n/2 }
+			resp := mergeSupplied(t, h, hctx, "data/", v)
+			applyStopHook = nil
+			if resp.Status != 500 {
+				t.Fatalf("rig: the stopped merge answered %d, want 500", resp.Status)
+			}
+			ph := f.prefixHash("data/")
+			rec, ok := f.applying(t, ph)
+			if !ok || rec.Capability.IsZero() {
+				t.Fatalf("a peer-root apply recorded %+v (bound=%v), want a capability it armed", rec, ok)
+			}
+			capEnt, held := f.cs.Get(rec.Capability)
+			if !held {
+				t.Fatal("the armed capability is not held")
+			}
+			tok, err := types.CapabilityTokenDataFromEntity(capEnt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if g, _ := tok.Granter.SingleHash(); g != f.identity.ContentHash || tok.Grantee != f.identity.ContentHash {
+				t.Errorf("the armed capability is granted by %s to %s, want the local peer both", g, tok.Grantee)
+			}
+			if !capability.HoldsIssuanceRecord(f.li, capEnt.ContentHash) {
+				t.Error("the armed capability was not recorded at issuance")
+			}
+			if before := landedSplit(t, f, added); before != n/2 {
+				t.Fatalf("rig: %d of %d bound after the stop, want %d", before, n, n/2)
+			}
+			if revoke {
+				if _, err := newTestContextWithFixture(f).RevokeCapability(rec.Capability, "h11-auth-4"); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			f.av.Load() // the restart
+
+			if _, ok := f.applying(t, ph); ok {
+				t.Error("the apply record survived the restart")
+			}
+			head, hasHead := f.head("data/")
+			landed := landedSplit(t, f, added)
+			if revoke {
+				if hasHead || landed != n/2 {
+					t.Errorf("control: after the armed capability was revoked, head=%s (bound=%v) and %d of %d bound; want no head and %d", head, hasHead, landed, n, n/2)
+				}
+				return
+			}
+			if head != v || landed != n {
+				t.Errorf("head is %s with %d of %d bound, want the version %s and all of them", head, landed, n, v)
 			}
 		})
 	}

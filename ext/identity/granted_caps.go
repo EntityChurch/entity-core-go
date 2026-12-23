@@ -294,6 +294,13 @@ func grantController(
 			want.ExpiresAt = carry.ClampExpiry(want.CreatedAt, expiresAt) // the clamp is the mint's
 		}
 	}
+	// Core §6.2 rule 2 (-N Am. 3 §12): the clamp sets the lifetime and does
+	// not exempt the mint. A cap left with none is never minted, on either
+	// road: configure refuses first (403 capability_expired), and an arrival
+	// under the record reports the refused effect and stores nothing.
+	if want.ExpiresAt != nil && *want.ExpiresAt <= want.CreatedAt {
+		return hash.Hash{}, fmt.Errorf("%w: the controller capability would have an empty validity interval (§6.2 rule 2)", ecerrors.ErrCapabilityExpired)
+	}
 	capHash, err := mint(want)
 	if err != nil {
 		return hash.Hash{}, err

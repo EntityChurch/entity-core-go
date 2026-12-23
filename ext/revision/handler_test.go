@@ -1513,7 +1513,7 @@ func TestPull_EmptyRemote_Is200RemoteEmpty(t *testing.T) {
 
 	req := makeRequest(t, hctx, "pull", types.RevisionFetchParamsData{
 		Prefix: "data/",
-		Remote: "2KtestRemotePeerAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		Remote: testRemote,
 	})
 	resp, err := h.Handle(context.Background(), req)
 	if err != nil {

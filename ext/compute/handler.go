@@ -54,6 +54,17 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 				Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
 			},
 		},
+		// COMPUTE's own grant is its bookkeeping and nothing else (arch -10-s
+		// G-10g-3; core -C Am. 8 §14): the reactive engine freezes a subgraph
+		// record under it. A result is written on the installer's stored
+		// authority, never on this grant.
+		InternalScope: []types.GrantEntry{
+			{
+				Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+				Operations: types.CapabilityScope{Include: []string{"put"}},
+				Resources:  types.CapabilityScope{Include: []string{"system/compute/processes/*"}},
+			},
+		},
 	}
 }
 
@@ -527,9 +538,17 @@ func (h *Handler) EvaluateAtPath(ctx context.Context, exprPath string, req *hand
 		},
 	}
 
+	// COMPUTE road Am. 4 (§12): params is the request's params entity, which
+	// every EXECUTE carries (core §3.2; the wire's member types refuses one
+	// without). A zero-hash reference names nothing and is never bound: a
+	// local road that reaches E1 with no params leaves the name unbound, for
+	// which no representation is defined. An absent resource binds null
+	// (hctx.Resource nil), so that name is always bound.
 	scope := NewScope()
 	scope.Set("operation", req.Operation)
-	scope.Set("params", req.Params)
+	if !req.Params.ContentHash.IsZero() {
+		scope.Set("params", req.Params)
+	}
 	scope.Set("resource", hctx.Resource)
 	scope.Set("caller_capability", hctx.CallerCapability)
 

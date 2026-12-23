@@ -35,6 +35,7 @@ func TestReactiveErrorCrossingIsCodeOnly(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 	engine := NewEngine(cs, li, nil)
+	computeGrant(t, engine, cs, li)
 	engine.localPeerID = testPeer
 	grantHash := makeTestGrant(t, cs, li)
 
@@ -62,6 +63,7 @@ func TestReactiveErrorCrossingIsCodeOnly(t *testing.T) {
 	sgEnt, _ := sgData.ToEntity()
 	sgHash, _ := cs.Put(sgEnt)
 	li.Set(store.QualifyPath(testPeer, subgraphPath), sgHash)
+	armSubgraph(t, cs, testPeer, store.QualifyPath(testPeer, subgraphPath), sgData, sgHash)
 	engine.registerSubgraphDependencies(subgraphPath, exprPath, lookupEnt)
 
 	// Re-eval on a message-only change to the stored error.

@@ -94,6 +94,17 @@ func (h *Handler) advanceAtPath(ctx context.Context, hctx *handler.HandlerContex
 		if err != nil {
 			return handler.NewErrorResponse(500, "internal_error", "decode continuation: "+err.Error())
 		}
+		// W9 (§3.5) is the record's own shape, whoever wrote it, and it is
+		// judged first: no install could have stored a record with no
+		// dispatch_capability, so the arming check below would answer it as
+		// no continuation and hide W9's refusal.
+		if contData.DispatchCapability.IsZero() {
+			return handler.NewErrorResponse(400, "invalid_continuation",
+				"continuation must have dispatch_capability to dispatch (W9)")
+		}
+		if !armedRecord(hctx, path, cont) {
+			return advancementNotFound()
+		}
 		return h.advanceForward(ctx, hctx, path, contData, result, status)
 	}
 
@@ -104,6 +115,9 @@ func (h *Handler) advanceAtPath(ctx context.Context, hctx *handler.HandlerContex
 		if parent != "" {
 			joinEnt, joinType := readEntity(hctx, parent)
 			if joinType == types.TypeContinuationJoin {
+				if !armedRecord(hctx, parent, joinEnt) {
+					return advancementNotFound()
+				}
 				joinData, err := types.ContinuationJoinDataFromEntity(joinEnt)
 				if err != nil {
 					return handler.NewErrorResponse(500, "internal_error", "decode join: "+err.Error())
@@ -121,6 +135,33 @@ func (h *Handler) advanceAtPath(ctx context.Context, hctx *handler.HandlerContex
 
 	// Step 5: No continuation at path.
 	return advancementNotFound()
+}
+
+// armedRecord reports whether the continuation or join bound at path is one
+// install wrote: a retention generation is held at its path under
+// handler.ContinuationAuthority(the record). Only such a record arms its
+// dispatch_capability (binding-admits Am. 1 §4's never-armed row: "the engine
+// wields only authority its own validating operation stored … A direct-put
+// entry is never armed"; Am. 7 §20.1). A record bound by tree put, naming a
+// capability install retained for another principal beside a target,
+// params or a deliver_to of its own choosing, advances nothing. A read that
+// fails cannot say, and the record is not trusted. Logged either way.
+func armedRecord(hctx *handler.HandlerContext, path string, ent entity.Entity) bool {
+	a := handler.ContinuationAuthority(ent)
+	if a == "" {
+		log.Printf("[continuation] %s names no dispatch_capability install could have stored: not armed", path)
+		return false
+	}
+	abs := capability.Canonicalize(path, hctx.LocalPeerID)
+	ok, err := store.RetainsUnder(store.DurableContent(hctx.Store), store.BoundEffect(abs, a))
+	if err != nil {
+		log.Printf("[continuation] %s: whether install wrote it could not be read (%v): not advanced", path, err)
+		return false
+	}
+	if !ok {
+		log.Printf("[continuation] the record at %s is not one install wrote: it advances nothing (binding-admits Am. 1 §4)", path)
+	}
+	return ok
 }
 
 // advanceForward implements the forward advancement algorithm (spec §3.4).
@@ -813,6 +854,9 @@ func (h *Handler) advanceJoinSlot(ctx context.Context, hctx *handler.HandlerCont
 	joinEnt, joinType := readEntity(hctx, joinPath)
 	if joinType != types.TypeContinuationJoin {
 		return handler.NewErrorResponse(500, "internal_error", "join entity disappeared")
+	}
+	if !armedRecord(hctx, joinPath, joinEnt) { // replaced since the check above
+		return advancementNotFound()
 	}
 	join, err := types.ContinuationJoinDataFromEntity(joinEnt)
 	if err != nil {

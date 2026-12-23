@@ -86,8 +86,8 @@ func (h *Handler) handleDefine(ctx context.Context, req *handler.Request) (*hand
 	// the other way, define writes a definition no token carries and every
 	// assignee keeps T_old indefinitely (EXTENSION-ROLE §8.2: "Existing
 	// tokens are NOT silently left valid").
-	if _, denied := roleMintCarry(hctx, nowMillis()); denied != nil {
-		return handler.NewErrorResponse(403, "capability_denied", "define: "+denied.Error())
+	if err := refuseCascadeByChain(hctx, "define"); err != nil {
+		return err, nil
 	}
 
 	// Define-time RL2: hypothetical reflects what the role-derived caps
@@ -257,6 +257,14 @@ func (h *Handler) handleAssign(ctx context.Context, req *handler.Request) (*hand
 	// match what would be minted, so the attenuation check accounts for the
 	// same expiration (V7 §5.6 strict nil-vs-finite).
 	issuedExp := roleMintExpiry(carry, createdAt, parentCapExpires(hctx), roleMetadataTTL(roleDef.Metadata), callerCapData.ExpiresAt)
+	// Core §6.2 Mints at a caller's request rule 2 (-N Am. 3 §12): the clamp
+	// sets the lifetime and does not exempt the mint, so a token left with
+	// none — a chain carrying max_delegation_ttl 0, a caller already at its
+	// end — is refused before the first write, and nothing is stored.
+	if issuedExp != nil && *issuedExp <= createdAt {
+		return handler.NewErrorResponse(403, "capability_expired",
+			"assign: the role-derived token would have an empty validity interval (expires_at not later than created_at): a peer never stores a grant that is already empty (§6.2 rule 2)")
+	}
 	hypothetical := types.CapabilityTokenData{
 		Grants:    derivedGrants,
 		ExpiresAt: issuedExp,
@@ -537,8 +545,8 @@ func (h *Handler) handleReDerive(ctx context.Context, req *handler.Request) (*ha
 	// skip-and-continue exists for a per-assignee RL2 failure that can
 	// leave earlier T_new issued, which a refusal here cannot. Role grants
 	// are never empty (define requires them), so N-e does not arise.
-	if _, denied := roleMintCarry(hctx, nowMillis()); denied != nil {
-		return handler.NewErrorResponse(403, "capability_denied", "re-derive: "+denied.Error())
+	if err := refuseCascadeByChain(hctx, "re-derive"); err != nil {
+		return err, nil
 	}
 	count, newHashes, revokedHashes, skipped := h.runReDeriveCascade(
 		hctx, kp, localIdentity, defInfo.Context, body.Role, roleDef.Grants, roleDef.Metadata, callerCapData,
@@ -611,6 +619,12 @@ func (h *Handler) runReDeriveCascade(
 		// validation later, even though RL2 grant-coverage passes — "RL2
 		// OK at issue, chain-invalid at use" surface).
 		issuedExp := roleMintExpiry(carry, createdAt, parentExp, roleTTL, callerCapData.ExpiresAt)
+		// Core §6.2 rule 2: a token left with no lifetime is never minted;
+		// the assignee keeps T_old, reported as skipped.
+		if issuedExp != nil && *issuedExp <= createdAt {
+			skipped = append(skipped, info.PeerHash)
+			continue
+		}
 		hypothetical := types.CapabilityTokenData{
 			Grants:    derived,
 			ExpiresAt: issuedExp,
@@ -653,6 +667,28 @@ func (h *Handler) runReDeriveCascade(
 		count++
 	}
 	return count, newHashes, revokedHashes, skipped
+}
+
+// refuseCascadeByChain is what define and re-derive refuse before their
+// first write for a property of the caller's presented chain, which belongs
+// to the request and never to one assignee (EXTENSION-ROLE draft R3; core -N
+// Am. 2 rule 4): a delegation caveat that denies the mint is 403
+// capability_denied; a chain whose least max_delegation_ttl leaves every
+// token the cascade would mint with no lifetime is 403 capability_expired
+// (core §6.2 rule 2, -N Am. 3 §12). Either holds with no assignee yet.
+func refuseCascadeByChain(hctx *handler.HandlerContext, op string) *handler.Response {
+	now := nowMillis()
+	carry, denied := roleMintCarry(hctx, now)
+	if denied != nil {
+		resp, _ := handler.NewErrorResponse(403, "capability_denied", op+": "+denied.Error())
+		return resp
+	}
+	if exp := carry.ClampExpiry(now, nil); exp != nil && *exp <= now {
+		resp, _ := handler.NewErrorResponse(403, "capability_expired",
+			op+": the caller's chain leaves every role-derived token no lifetime (max_delegation_ttl 0): a peer never stores a grant that is already empty (§6.2 rule 2)")
+		return resp
+	}
+	return nil
 }
 
 // handleDelegate implements §5.6 IA22 — member-to-member delegation.
@@ -800,6 +836,23 @@ func (h *Handler) handleDelegate(ctx context.Context, req *handler.Request) (*ha
 	// role.ttl is a duration (§5.3, roleTTLBound).
 	createdAt := nowMillis()
 	issuedExp := effectiveExpiresAt(parentData.ExpiresAt, roleTTLBound(createdAt, roleMetadataTTL(roleDef.Metadata)), body.ExpiresAt)
+	// EXTENSION-ROLE draft R2 (§5.6 step 5a): the child is judged where it
+	// will stand, before anything is written. The delegation caveats of the
+	// chain it joins — B's role capability and every link above it, the
+	// child the leaf — are read now: one that denies the child is 403
+	// capability_denied, and the child lives within the chain's least
+	// max_delegation_ttl, refused 403 capability_expired when that leaves it
+	// none (core §6.2 rule 2). C could never use such a child, and only B can
+	// act on the refusal. Until 2026-12-10 go issued it and answered B 200.
+	carry, cerr := hctx.MintCaveats(parentEnt, createdAt)
+	if cerr != nil {
+		return handler.NewErrorResponse(403, "capability_denied", "delegate: "+cerr.Error())
+	}
+	issuedExp = carry.ClampExpiry(createdAt, issuedExp)
+	if issuedExp != nil && *issuedExp <= createdAt {
+		return handler.NewErrorResponse(403, "capability_expired",
+			"delegate: the child would have an empty validity interval (expires_at not later than created_at): a peer never stores a grant that is already empty (§6.2 rule 2)")
+	}
 
 	// Issue the delegation cap. NO linkage entity write (delegation
 	// caps don't participate in unassign-by-linkage; the (C, role)

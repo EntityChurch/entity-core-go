@@ -247,10 +247,17 @@ func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext
 		}
 	}
 
+	dryRun := params.DryRun != nil && *params.DryRun
+
 	// Recursive three-way merge — skips unchanged subtrees via hash comparison.
+	// A dry run stores no merged entity (FOLLOWING DRAFT 2 §11.1 item 4).
+	var mergeCS store.ContentStore = hctx.Store
+	if dryRun {
+		mergeCS = newScratchContent(hctx.Store)
+	}
 	mergedBindings, deletions, conflicts, werr := trieMergeBindings(
 		ctx,
-		hctx.Store, hctx, params.Prefix, mergeOverride{strategy: params.Strategy, deletionResolution: params.DeletionResolution},
+		mergeCS, hctx, params.Prefix, mergeOverride{strategy: params.Strategy, deletionResolution: params.DeletionResolution},
 		ancestorVer.Root, mergeLocalRoot, mergeRemoteRoot,
 		mergeLocalHead, mergeRemoteVersion,
 	)
@@ -268,8 +275,6 @@ func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext
 		callerSide = types.ConflictSideRemote
 	}
 	stampCallerSide(conflicts, callerSide)
-
-	dryRun := params.DryRun != nil && *params.DryRun
 
 	var cascadeWarnings []types.RevisionCascadeWarningData
 

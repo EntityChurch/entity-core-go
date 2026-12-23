@@ -35,6 +35,79 @@ type Engine struct {
 	localPeerID     string
 	dependencyIndex map[string][]dependencyEntry
 	debugLog        *log.Logger
+
+	// own is COMPUTE's own-code index (core -C Am. 8 §14): the engine's
+	// bookkeeping (a subgraph's freeze) goes through it, judged against
+	// COMPUTE's grant. ownIdentity is what the grant is verified under
+	// (SetOwnCodeIdentity, else derived from the peer id). Guarded by ownMu.
+	ownMu       sync.Mutex
+	own         *handler.OwnCode
+	ownPeer     string
+	ownIdentity hash.Hash
+}
+
+// SetOwnCodeIdentity names this peer's system/peer hash, which COMPUTE's own
+// grant is verified under.
+func (e *Engine) SetOwnCodeIdentity(identity hash.Hash) {
+	e.ownMu.Lock()
+	e.ownIdentity, e.own = identity, nil
+	e.ownMu.Unlock()
+}
+
+// ownIndex is the index the engine's own code writes through: the peer's,
+// judged against COMPUTE's grant (handler.OwnCode).
+func (e *Engine) ownIndex() store.LocationIndex {
+	if e.locationIndex == nil {
+		return nil
+	}
+	e.ownMu.Lock()
+	defer e.ownMu.Unlock()
+	if e.own == nil || e.ownPeer != e.localPeerID {
+		identity := e.ownIdentity
+		if identity.IsZero() && e.localPeerID != "" {
+			identity, _ = types.ComputePeerIdentityHashFromPeerID(crypto.PeerID(e.localPeerID))
+		}
+		e.own, e.ownPeer = handler.NewOwnCode(e.store, e.locationIndex, crypto.PeerID(e.localPeerID), identity, "system/compute"), e.localPeerID
+	}
+	return e.own.Index()
+}
+
+// armed reports whether the subgraph record bound at qualifiedPath is one
+// install wrote: a retention generation is held at its path under
+// handler.InstallationAuthority(the record). Only such a record arms its
+// installation (binding-admits Am. 7 §20.1): a record bound by tree put,
+// naming a token install retained for another principal beside a result path
+// or a sealed set of its own choosing, runs nothing. A content store that
+// keeps no retentions can say nothing, and the record is not trusted.
+func (e *Engine) armed(qualifiedPath string, sg types.ComputeSubgraphData) (bool, error) {
+	a := handler.InstallationAuthority(sg)
+	if a == "" {
+		return false, nil
+	}
+	abs := capability.Canonicalize(qualifiedPath, crypto.PeerID(e.localPeerID))
+	return store.RetainsUnder(store.DurableContent(e.store), store.BoundEffect(abs, a))
+}
+
+// resultWriteCovered reports whether the installer's token covers a write at
+// the result path, with COMPUTE's serve bound as the ceiling (core §6.8 row 1,
+// check_caller_path): the result is written on the installer's stored
+// authority, never on COMPUTE's (arch -10-s G-10g-3). It reads coverage only;
+// the token's liveness gates the evaluation (§7.2), and a failed token's
+// installation_grant_invalid notice is still written where it reached.
+func (e *Engine) resultWriteCovered(grant hash.Hash, resultPath string) bool {
+	ent, ok, err := store.GetEntityChecked(e.store, grant)
+	if err != nil || !ok {
+		return false
+	}
+	capData, err := capability.DecodeCapability(ent)
+	if err != nil {
+		return false
+	}
+	granter, err := capability.ResolveGranterPeerID(capData.Granter, e.store, crypto.PeerID(e.localPeerID))
+	if err != nil {
+		return false
+	}
+	return capability.CheckCallerPathBounded("put", resultPath, capData, reactiveServeBound(), "system/tree", crypto.PeerID(e.localPeerID), granter)
 }
 
 // NewEngine creates a compute engine.
@@ -183,40 +256,6 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 		}
 	}
 
-	// Keep the installation grant with its whole chain: re-evaluation
-	// dispatches through verify_request long after this request, which
-	// carries nothing then (companion DRAFT 4 item 20). Every link, the
-	// identities they name, and each link's granter signatures, through keep.
-	//
-	// The chain is retained under this installation's generation: its
-	// subgraph path and its authority, the grant and the expression whose
-	// embedded capabilities it keeps (companion DRAFT 9 item 6). It is
-	// retained before the subgraph is bound; once the binding commits, the
-	// generation of any installation it replaced ends (a link both chains
-	// hold stays held); if this install fails before then, its own
-	// generation ends and the installation already bound holds what it held.
-	// §3.4's uninstall, or any write that unbinds the subgraph, ends it.
-	retention, err := hctx.BeginBoundRetention(store.QualifyPath(e.localPeerID, subgraphPrefix+deterministicID(rootPath)),
-		handler.InstallationAuthority(callerCap.ContentHash, expression.ContentHash))
-	if err != nil {
-		return handler.NewErrorResponse(500, "storage_error", err.Error())
-	}
-	defer retention.Abandon()
-	effect := retention.Effect()
-	if err := hctx.KeepCapability(callerCap, effect); err != nil {
-		return handler.NewErrorResponse(500, "storage_error", "keep the installation grant's chain: "+err.Error())
-	}
-
-	// Persist any embedded compute/apply.capability cap entities and their
-	// authority chains so reactive re-evaluation can resolve them later
-	// (chain-entity persistence). Chains were collected end-to-end at audit
-	// time via CheckCreatorAuthority, so persistence is a flat write loop.
-	// Their links' signatures are kept too (item 20), so a re-evaluation
-	// verifies with nothing carried.
-	if err := hctx.KeepChain(audit.EmbeddedCaps, effect); err != nil {
-		return handler.NewErrorResponse(500, "internal_error", err.Error())
-	}
-
 	// Phase 2b: Validate compute/lookup/hash data references (D5/D6).
 	// install's authorizing entry is the one every re-evaluation re-derives
 	// (installationEntry, §7.2's install_entry_of); its allowance decides a
@@ -273,6 +312,43 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 	if err != nil {
 		return handler.NewErrorResponse(500, "internal_error", "Failed to store subgraph entity")
 	}
+
+	// Keep the installation grant with its whole chain: re-evaluation
+	// dispatches through verify_request long after this request, which
+	// carries nothing then (companion DRAFT 4 item 20). Every link, the
+	// identities they name, and each link's granter signatures, through keep.
+	//
+	// The chain is retained under this installation's generation: its
+	// subgraph path and its authority, the record this install writes, its
+	// status aside (companion DRAFT 9 item 6; binding-admits Am. 7 §20.1). The
+	// generation is what arms the record: re-evaluation runs only a record
+	// with one, so a record no install wrote runs nothing. It is
+	// retained before the subgraph is bound; once the binding commits, the
+	// generation of any installation it replaced ends (a link both chains
+	// hold stays held); if this install fails before then, its own
+	// generation ends and the installation already bound holds what it held.
+	// §3.4's uninstall, or any write that unbinds the subgraph, ends it.
+	retention, err := hctx.BeginBoundRetention(store.QualifyPath(e.localPeerID, subgraphPath),
+		handler.InstallationAuthority(subgraphData))
+	if err != nil {
+		return handler.NewErrorResponse(500, "storage_error", err.Error())
+	}
+	defer retention.Abandon()
+	effect := retention.Effect()
+	if err := hctx.KeepCapability(callerCap, effect); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "keep the installation grant's chain: "+err.Error())
+	}
+
+	// Persist any embedded compute/apply.capability cap entities and their
+	// authority chains so reactive re-evaluation can resolve them later
+	// (chain-entity persistence). Chains were collected end-to-end at audit
+	// time via CheckCreatorAuthority, so persistence is a flat write loop.
+	// Their links' signatures are kept too (item 20), so a re-evaluation
+	// verifies with nothing carried.
+	if err := hctx.KeepChain(audit.EmbeddedCaps, effect); err != nil {
+		return handler.NewErrorResponse(500, "internal_error", err.Error())
+	}
+
 	if _, err := hctx.TreeSet(store.QualifyPath(e.localPeerID, subgraphPath), subgraphHash, "install"); err != nil {
 		return handler.NewErrorResponse(500, "storage_error", "bind subgraph: "+err.Error())
 	}
@@ -378,6 +454,15 @@ func (e *Engine) reEvaluate(expressionURI, subgraphPath string, evt store.TreeCh
 		return
 	}
 	if sgData.Status == "frozen" {
+		return
+	}
+	switch ok, err := e.armed(qualifiedSGPath, sgData); {
+	case err != nil:
+		e.debugf("re-evaluation of %s not run: whether install wrote its record could not be read (%v)", subgraphPath, err)
+		return
+	case !ok:
+		log.Printf("[compute] the subgraph record at %s is not one install wrote: it runs nothing (binding-admits Am. 7 §20.1)", qualifiedSGPath)
+		e.removeSubgraph(subgraphPath)
 		return
 	}
 
@@ -519,7 +604,7 @@ func (e *Engine) reEvaluate(expressionURI, subgraphPath string, evt store.TreeCh
 			errEnt, entErr := ce.ToMaterializedEntity()
 			if entErr == nil {
 				errHash, _ := e.store.Put(errEnt)
-				e.writeResult(resultPath, errHash, evt)
+				e.writeResult(sgData.InstallationGrant, resultPath, errHash, evt)
 			}
 		}
 		return
@@ -541,11 +626,18 @@ func (e *Engine) reEvaluate(expressionURI, subgraphPath string, evt store.TreeCh
 		return
 	}
 
-	e.writeResult(resultPath, newHash, evt)
+	e.writeResult(sgData.InstallationGrant, resultPath, newHash, evt)
 	e.debugf("reactive re-eval: %s → %s (result written to %s)", subgraphPath, expression.ContentHash, resultPath)
 }
 
-func (e *Engine) writeResult(path string, h hash.Hash, evt store.TreeChangeEvent) {
+// writeResult writes h at the installation's result path on the installer's
+// stored authority (grant), after resultWriteCovered; a write the token does
+// not cover writes nothing and is logged.
+func (e *Engine) writeResult(grant hash.Hash, path string, h hash.Hash, evt store.TreeChangeEvent) {
+	if !e.resultWriteCovered(grant, path) {
+		log.Printf("[compute] result write at %s refused: the installation token does not cover it (core §6.8 row 1)", path)
+		return
+	}
 	var setErr error
 	if cw, ok := e.locationIndex.(store.ContextualWriter); ok {
 		var cascadeDepth uint64
@@ -553,6 +645,7 @@ func (e *Engine) writeResult(path string, h hash.Hash, evt store.TreeChangeEvent
 			cascadeDepth = *evt.Context.CascadeDepth + 1
 		}
 		mutCtx := &store.MutationContext{
+			CapabilityHash: grant,
 			HandlerPattern: "system/compute",
 			Operation:      "reactive-eval",
 			CascadeDepth:   &cascadeDepth,
@@ -566,8 +659,8 @@ func (e *Engine) writeResult(path string, h hash.Hash, evt store.TreeChangeEvent
 	}
 	if setErr != nil {
 		// Reactive engine runs in a background goroutine; no caller to
-		// propagate to. Log so operator sees stale compute results.
-		e.debugf("reactive re-eval: write %s failed: %v", path, setErr)
+		// propagate to. Logged so the operator sees a stale result.
+		log.Printf("[compute] reactive re-eval: write %s failed: %v", path, setErr)
 	}
 }
 
@@ -582,24 +675,39 @@ func (e *Engine) freezeSubgraph(qualifiedPath string, sgData types.ComputeSubgra
 	}
 	errEnt, err := errData.ToMaterializedEntity()
 	if err != nil {
+		log.Printf("[compute] freeze %s: encode the error: %v", qualifiedPath, err)
 		return
 	}
 	errHash, err := e.store.Put(errEnt)
 	if err != nil {
+		log.Printf("[compute] freeze %s: store the error: %v", qualifiedPath, err)
 		return
 	}
-	e.writeResult(sgData.ResultPath, errHash, evt)
+	e.writeResult(sgData.InstallationGrant, sgData.ResultPath, errHash, evt)
 
+	// The freeze is COMPUTE's own bookkeeping, written under its grant (core
+	// -C Am. 8 §14). A refusal leaves the subgraph active, so the next trigger
+	// freezes again; it is logged, never dropped.
 	sgData.Status = "frozen"
 	frozenEnt, err := sgData.ToEntity()
 	if err != nil {
+		log.Printf("[compute] freeze %s: encode: %v", qualifiedPath, err)
 		return
 	}
 	frozenHash, err := e.store.Put(frozenEnt)
 	if err != nil {
+		log.Printf("[compute] freeze %s: store: %v", qualifiedPath, err)
 		return
 	}
-	e.locationIndex.Set(qualifiedPath, frozenHash)
+	w := e.ownIndex()
+	if w == nil {
+		log.Printf("[compute] freeze %s: no index", qualifiedPath)
+		return
+	}
+	if err := w.Set(qualifiedPath, frozenHash); err != nil {
+		log.Printf("[compute] freeze %s refused: %v", qualifiedPath, err)
+		return
+	}
 
 	e.debugf("frozen subgraph at %s: %s", qualifiedPath, code)
 }
@@ -659,6 +767,10 @@ func (e *Engine) RebuildDependencyIndex() {
 			continue
 		}
 		if sgData.Status != "active" {
+			continue
+		}
+		if ok, err := e.armed(entry.Path, sgData); err != nil || !ok {
+			log.Printf("[compute] the subgraph record at %s is not armed (install did not write it, or that could not be read: %v): not registered", entry.Path, err)
 			continue
 		}
 		// The installation's expression is the one install audited

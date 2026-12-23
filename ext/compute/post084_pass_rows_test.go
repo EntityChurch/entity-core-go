@@ -61,6 +61,7 @@ func newComputeRig(t *testing.T) *computeRig {
 	li.Set(r.exprPath, lookup.ContentHash)
 	r.engine = NewEngine(cs, li, nil)
 	r.engine.SetLocalPeerID(peer)
+	computeGrant(t, r.engine, cs, li)
 	r.sgPath = store.QualifyPath(peer, subgraphPrefix+deterministicID(r.exprPath))
 	return r
 }
