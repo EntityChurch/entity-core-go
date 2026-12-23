@@ -113,7 +113,7 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 	tr, resp := h.transferRereading(ctx, hctx, transferParams{
 		remote:       params.Remote,
 		localPrefix:  localPrefix,
-		remotePrefix: firstNonEmpty(params.RemotePrefix, params.Prefix),
+		remotePrefix: remotePrefixSent(params.RemotePrefix, params.Prefix, localPrefix),
 		since:        since,
 		depth:        params.Depth,
 		allPages:     true,
@@ -151,7 +151,7 @@ func (h *Handler) transferRereading(ctx context.Context, hctx *handler.HandlerCo
 	refused := false
 	p.derivedRefused = &refused
 	tr, resp := h.transfer(ctx, hctx, p)
-	for i := 0; refused && perFile && !mutPfNoReread && i < 3; i++ {
+	for i := 0; refused && !mutPfNoReread && i < 3; i++ {
 		refused = false
 		if pullRereads != nil {
 			pullRereads()
@@ -193,7 +193,7 @@ func (h *Handler) pullMerge(ctx context.Context, hctx *handler.HandlerContext, p
 		more, fail := h.transfer(ctx, hctx, transferParams{
 			remote:         params.Remote,
 			localPrefix:    localPrefix,
-			remotePrefix:   firstNonEmpty(params.RemotePrefix, params.Prefix),
+			remotePrefix:   remotePrefixSent(params.RemotePrefix, params.Prefix, localPrefix),
 			frontier:       missing,
 			allPages:       true,
 			deepenHead:     tr.head,
@@ -338,7 +338,7 @@ func (h *Handler) handleFetchClient(ctx context.Context, hctx *handler.HandlerCo
 	tr, resp := h.transferRereading(ctx, hctx, transferParams{
 		remote:       params.Remote,
 		localPrefix:  localPrefix,
-		remotePrefix: firstNonEmpty(params.RemotePrefix, params.Prefix),
+		remotePrefix: remotePrefixSent(params.RemotePrefix, params.Prefix, localPrefix),
 		since:        since,
 		depth:        params.Depth,
 		frontier:     params.Frontier,
@@ -569,7 +569,7 @@ func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p 
 	// from its parents, after every writing version's trie is in, never
 	// fetched. What the computation made is held for this operation, as
 	// what the remote sent is, and persisted where it is bound.
-	derive := perFile && !mutPfDerivedFetch
+	derive := !mutPfDerivedFetch
 	computed := map[hash.Hash]entity.Entity{}
 	supplied := map[hash.Hash]bool{} // derived trees supplied whole (supplyTree)
 	for _, v := range toAdmit {
@@ -1278,4 +1278,15 @@ func supplyTree(hctx *handler.HandlerContext, tr *transferResult, root hash.Hash
 	for k := range nodes {
 		tr.received[k] = struct{}{}
 	}
+}
+
+// remotePrefixSent is the prefix a client-mode fetch or pull sends: the
+// caller's remote_prefix, or else its prefix as given, never resolved here
+// (EXTENSION-REVISION 3.23 §4.4.6, *The remote's prefix*): the remote
+// resolves it in its own frame. An empty remote_prefix is absent.
+func remotePrefixSent(remotePrefix, prefix, localPrefix string) string {
+	if remotePrefix == "" && mutRemotePrefixResolved {
+		return localPrefix
+	}
+	return firstNonEmpty(remotePrefix, prefix)
 }

@@ -101,41 +101,53 @@ func ruleRecordData(rules any, extra map[string]any) map[string]any {
 	return d
 }
 
-// ruleWorld builds, at one peer, base → {mine, theirs}: `doc` and `other`
-// each changed one field two ways on both sides (a three-way conflict at
-// both paths), and the base binding at ruleAt whatever rule returns (nothing
-// when it returns zero).
-func ruleWorld(t *testing.T, p *rulePeer, ruleAt string, rule func(*rulePeer) hash.Hash) (base, mine, theirs hash.Hash) {
+// stateWorld builds, at one peer, base → {mine, theirs} for EXTENSION-
+// REVISION 4.0's rule rows (§2.3a, §5.1): `doc` deleted at mine (the
+// canonical marker) and edited at theirs, which the default
+// preserve-on-conflict decides as the edit and a rule's deletion-wins as the
+// marker; and `other`, one field changed two ways, open under the default.
+// Base and both sides bind at ruleAt whatever rule returns (nothing when it
+// returns zero), so the state there is that rule.
+func stateWorld(t *testing.T, p *rulePeer, ruleAt string, rule func(*rulePeer) hash.Hash) (mine, theirs, edit hash.Hash) {
 	t.Helper()
 	doc := func(v string) hash.Hash { return p.put(t, "test/doc", map[string]string{"x": v}) }
+	marker, _ := entity.NewEntity(types.TypeDeletionMarker, cbor.RawMessage{0xa0})
+	if _, err := p.hctx.Store.Put(marker); err != nil {
+		t.Fatal(err)
+	}
 	bb := map[string]hash.Hash{"doc": doc("base"), "other": doc("obase")}
 	if rule != nil {
 		if r := rule(p); !r.IsZero() {
 			bb[ruleAt] = r
 		}
 	}
-	base = p.version(t, bb)
-	withRule := func(m map[string]hash.Hash) map[string]hash.Hash {
+	base := p.version(t, bb)
+	side := func(m map[string]hash.Hash) map[string]hash.Hash {
 		if r, ok := bb[ruleAt]; ok {
 			m[ruleAt] = r
 		}
 		return m
 	}
-	mine = p.version(t, withRule(map[string]hash.Hash{"doc": doc("mine"), "other": doc("omine")}), base)
-	theirs = p.version(t, withRule(map[string]hash.Hash{"doc": doc("theirs"), "other": doc("otheirs")}), base)
+	edit = doc("theirs")
+	mine = p.version(t, side(map[string]hash.Hash{"doc": types.CanonicalDeletionMarkerHash(), "other": doc("omine")}), base)
+	theirs = p.version(t, side(map[string]hash.Hash{"doc": edit, "other": doc("otheirs")}), base)
 	return
 }
 
-// twoPeers merges the same pair of heads at two peers configured
-// differently (A: source-wins everywhere; B: target-wins everywhere), each
-// merging the other's head, and returns both versions.
-func twoPeers(t *testing.T, ruleAt string, rule func(*rulePeer) hash.Hash) (a, b hash.Hash, pa *rulePeer) {
+// stateTwoPeers goes in over one pair of stateWorld heads at two peers whose
+// peer-local configs would decide `doc` two ways (A: deletion-wins, B:
+// deterministic) and leave `other` open in their own resolution (a going-in
+// has no side, §5.1), each merging the other's head. It returns both
+// versions, A, and the edit.
+func stateTwoPeers(t *testing.T, ruleAt string, rule func(*rulePeer) hash.Hash) (a, b hash.Hash, pa *rulePeer, edit hash.Hash) {
 	t.Helper()
 	pa, pb := newRulePeer(), newRulePeer()
-	pa.config(t, "all", "*", "source-wins")
-	pb.config(t, "all", "*", "target-wins")
-	_, mineA, theirsA := ruleWorld(t, pa, ruleAt, rule)
-	_, mineB, theirsB := ruleWorld(t, pb, ruleAt, rule)
+	storeEntity(t, pa.hctx, mergeConfigPathScope("all"), types.TypeRevisionMergeConfig,
+		types.RevisionMergeConfigData{Pattern: "*", Strategy: "source-wins", DeletionResolution: "deletion-wins"})
+	storeEntity(t, pb.hctx, mergeConfigPathScope("all"), types.TypeRevisionMergeConfig,
+		types.RevisionMergeConfigData{Pattern: "*", Strategy: "target-wins", DeletionResolution: "deterministic"})
+	mineA, theirsA, edit := stateWorld(t, pa, ruleAt, rule)
+	mineB, theirsB, _ := stateWorld(t, pb, ruleAt, rule)
 	if mineA != mineB || theirsA != theirsB {
 		t.Fatal("rig: the two peers built different DAGs")
 	}
@@ -144,106 +156,127 @@ func twoPeers(t *testing.T, ruleAt string, rule func(*rulePeer) hash.Hash) (a, b
 	if respA.Status != 200 || respB.Status != 200 {
 		t.Fatalf("merges: %d %s, %d %s", respA.Status, errCode(t, respA), respB.Status, errCode(t, respB))
 	}
-	return ra.Version, rb.Version, pa
+	return ra.Version, rb.Version, pa, edit
 }
 
-// REV-RULE-FROM-BASE (FOLLOWING R-4 §4.3, §6): two peers with different
-// peer-local configs merge one pair of heads whose base binds a .merge-rule
-// deciding `doc`: one version. Arm 2: `other`, which no entry matches, takes
-// the default three-way at both (each peer's config would decide it
-// differently): still one version. Arm 3: an entity of another type at
-// .merge-rule, and a record at notes/.merge-rule: neither is read, two
-// versions. Control: no rule record, two versions.
-func TestRuleRecord_FromTheBaseDecidesAtBothPeers(t *testing.T) {
-	record := func(p *rulePeer) hash.Hash {
-		return p.put(t, types.TypeRevisionMergeRule, ruleRecordData([]ruleSpec{{Pattern: "doc", Strategy: "source-wins"}}, nil))
+func docRule(t *testing.T, typ string, rules []ruleSpec) func(*rulePeer) hash.Hash {
+	return func(p *rulePeer) hash.Hash { return p.put(t, typ, ruleRecordData(rules, nil)) }
+}
+
+var docDeletionWins = []ruleSpec{{Pattern: "doc", Strategy: "three-way", DeletionResolution: "deletion-wins"}}
+
+// wantDefault asserts the default rule decided v: `doc` the edit, `other`
+// open, at peer p.
+func wantDefault(t *testing.T, what string, p *rulePeer, v, edit hash.Hash) {
+	t.Helper()
+	got := p.bindings(t, v)
+	if got["doc"] != edit || !got[conflictsDir+"doc"].IsZero() || got[conflictsDir+"other"].IsZero() {
+		t.Fatalf("%s: doc %s (record %v), other's record %v; want the default: the edit %s, no record at doc, other open",
+			what, got["doc"], !got[conflictsDir+"doc"].IsZero(), !got[conflictsDir+"other"].IsZero(), edit)
 	}
-	a, b, pa := twoPeers(t, mergeRulePath, record)
+}
+
+// REV-RULE-IN-THE-STATE (EXTENSION-REVISION 4.0 §2.3a, §5.1; restated from
+// the retired REV-RULE-FROM-BASE): two peers with different peer-local
+// configs go in over one pair of heads whose state binds a .merge-rule
+// deciding `doc`: one derived version, `doc` the marker. Arm 2: `other`, no
+// entry matching, open under the default at both. Arm 3: another type at
+// .merge-rule, and a record at notes/.merge-rule: neither is a rule, the
+// default decides. Control: no rule record, the default at both, and one
+// version still (peer-local config never enters a sync merge).
+func TestRuleRecord_InTheStateDecidesAtBothPeers(t *testing.T) {
+	a, b, pa, _ := stateTwoPeers(t, mergeRulePath, docRule(t, types.TypeRevisionMergeRule, docDeletionWins))
 	if a != b {
-		t.Fatalf("with a rule record in the base the peers made %s and %s; want one version", a, b)
+		t.Fatalf("with a rule record in the state the peers made %s and %s; want one version", a, b)
 	}
-	// Arm 2: `other` stayed a conflict under the default three-way at A
-	// (A's own config would have taken a side).
 	got := pa.bindings(t, a)
-	if got["doc"].IsZero() {
-		t.Fatal("doc unbound")
+	if got["doc"] != types.CanonicalDeletionMarkerHash() || !got[conflictsDir+"doc"].IsZero() {
+		t.Fatalf("doc = %s; the state's deletion-wins binds the marker, no record", got["doc"])
 	}
-
-	ctrlA, ctrlB, _ := twoPeers(t, mergeRulePath, nil)
-	if ctrlA == ctrlB {
-		t.Fatal("control: with no rule record the differently configured peers made one version; the rig does not discriminate")
+	if got[conflictsDir+"other"].IsZero() {
+		t.Fatal("arm 2: other, which no entry matches, is not open under the default")
 	}
-	wrongType := func(p *rulePeer) hash.Hash {
-		return p.put(t, "test/doc", ruleRecordData([]ruleSpec{{Pattern: "doc", Strategy: "source-wins"}}, nil))
+	ctrlA, ctrlB, pc, edit := stateTwoPeers(t, mergeRulePath, nil)
+	if ctrlA != ctrlB {
+		t.Fatalf("control: with no rule record the peers made %s and %s; peer-local config entered the sync merge", ctrlA, ctrlB)
 	}
-	if a, b, _ := twoPeers(t, mergeRulePath, wrongType); a == b {
-		t.Fatal("arm 3: an entity of another type at .merge-rule was read as a rule record")
-	}
-	if a, b, _ := twoPeers(t, "notes/.merge-rule", record); a == b {
-		t.Fatal("arm 3: a rule record at notes/.merge-rule was read")
+	wantDefault(t, "control", pc, ctrlA, edit)
+	for what, at := range map[string]string{"another type at .merge-rule": mergeRulePath, "a record at notes/.merge-rule": "notes/.merge-rule"} {
+		typ := types.TypeRevisionMergeRule
+		if at == mergeRulePath {
+			typ = "test/doc"
+		}
+		a, b, p, edit := stateTwoPeers(t, at, docRule(t, typ, docDeletionWins))
+		if a != b {
+			t.Fatalf("arm 3, %s: %s and %s; want one version", what, a, b)
+		}
+		wantDefault(t, "arm 3, "+what, p, a, edit)
 	}
 }
 
-// §11.2: a record whose `rules` is malformed is still a record — every path
-// takes the default three-way, never peer-local config — so the peers agree.
-// An entry with no strategy, an unknown strategy, or an invalid pattern is
-// skipped, and so is one whose deletion_resolution is not one of §2.3's four.
+// §2.3a: a record whose `rules` is malformed is still a record, every path
+// taking the default. An entry with no strategy, an unknown strategy, or an
+// invalid pattern is skipped, and so is one whose deletion_resolution is not
+// one of §2.3's four.
 func TestRuleRecord_MalformedRulesAreStillARecord(t *testing.T) {
 	for name, data := range map[string]any{
 		"rules not an array": map[string]any{"rules": "three-way"},
 		"data not a map":     "a string",
 		"entries skipped": ruleRecordData([]any{
-			ruleSpec{Pattern: "doc"},
-			ruleSpec{Pattern: "doc", Strategy: "bogus"},
-			ruleSpec{Pattern: "d*c*", Strategy: "source-wins"},
-			ruleSpec{Pattern: "doc", Strategy: "source-wins", DeletionResolution: "system/x"},
+			ruleSpec{Pattern: "doc", DeletionResolution: "deletion-wins"},
+			ruleSpec{Pattern: "doc", Strategy: "bogus", DeletionResolution: "deletion-wins"},
+			ruleSpec{Pattern: "d*c*", Strategy: "three-way", DeletionResolution: "deletion-wins"},
+			ruleSpec{Pattern: "doc", Strategy: "three-way", DeletionResolution: "system/x"},
 			"not a map",
 		}, nil),
 	} {
 		data := data
 		t.Run(name, func(t *testing.T) {
-			a, b, _ := twoPeers(t, mergeRulePath, func(p *rulePeer) hash.Hash { return p.put(t, types.TypeRevisionMergeRule, data) })
+			a, b, p, edit := stateTwoPeers(t, mergeRulePath, func(p *rulePeer) hash.Hash { return p.put(t, types.TypeRevisionMergeRule, data) })
 			if a != b {
 				t.Fatalf("%s: the peers made %s and %s; a malformed record is still a record", name, a, b)
 			}
+			wantDefault(t, name, p, a, edit)
 		})
 	}
 }
 
-// REV-RULE-MARKER-1 (§13.1): a deletion marker at .merge-rule in the base is
-// no record — step 0 is skipped, never 409 — so peer-local config decides.
+// REV-RULE-MARKER-1 (4.0, restated): a state binding a deletion marker at
+// .merge-rule: no rule record, the default rule, no 409.
 func TestRuleRecord_ADeletionMarkerIsNoRecord(t *testing.T) {
-	marker := func(p *rulePeer) hash.Hash {
-		m := types.CanonicalDeletionMarkerHash()
-		e, _ := entity.NewEntity(types.TypeDeletionMarker, cbor.RawMessage{0xa0})
-		p.hctx.Store.Put(e)
-		return m
+	a, b, p, edit := stateTwoPeers(t, mergeRulePath, func(*rulePeer) hash.Hash { return types.CanonicalDeletionMarkerHash() })
+	if a != b {
+		t.Fatalf("the peers made %s and %s; want one version", a, b)
 	}
-	a, b, _ := twoPeers(t, mergeRulePath, marker)
-	if a == b {
-		t.Fatal("a deletion marker at .merge-rule was read as a record")
-	}
+	wantDefault(t, "a marker at .merge-rule", p, a, edit)
 }
 
-// §11.2: the base binds .merge-rule and its entity is not held → 409
-// shallow_history naming the merge base, never skipped.
-func TestRuleRecord_NotHeldIsShallowHistoryNamingTheBase(t *testing.T) {
+// REV-MISSING-READ-IS-NO-ANSWER, at the operation (4.0 §3.7; restated from
+// §11.2's 409 naming the merge base, which 4.0 retires with the base): the
+// state binds .merge-rule and its entity is not held → 502 incomplete_walk
+// naming it, never the default rule. The walk's own half is
+// TestPerFile_RevMissingReadIsNoAnswer.
+func TestRuleRecord_NotHeldIsAnIncompleteWalk(t *testing.T) {
 	p := newRulePeer()
 	absent, _ := entity.NewEntity(types.TypeRevisionMergeRule, cbor.RawMessage{0xa0})
-	base, mine, theirs := ruleWorld(t, p, mergeRulePath, func(*rulePeer) hash.Hash { return absent.ContentHash })
+	mine, theirs, _ := stateWorld(t, p, mergeRulePath, func(*rulePeer) hash.Hash { return absent.ContentHash })
 	resp, _ := p.merge(t, mine, theirs, types.RevisionMergeParamsData{})
-	if v, ok := shallowVersion(resp); !ok || v != base {
-		t.Fatalf("merge: %d %s; want 409 shallow_history naming the base", resp.Status, errCode(t, resp))
+	ed, err := types.ErrorDataFromEntity(resp.Result)
+	if resp.Status != 502 || err != nil || ed.Code != "incomplete_walk" || ed.MissingHash != absent.ContentHash {
+		t.Fatalf("merge: %d %s missing %s; want 502 incomplete_walk naming the rule %s", resp.Status, ed.Code, ed.MissingHash, absent.ContentHash)
 	}
 }
 
-// REV-RULE-NAMES-NO-HANDLER ⛔ (R-4 item 5): entries naming a handler — the
+// REV-RULE-NAMES-NO-HANDLER ⛔ (4.0, restated): entries naming a handler (the
 // sentinel with a path, a handler member on a built-in strategy, a
-// deletion_resolution that is a path — are skipped. The installed handler
-// receives no merge-request, and the result equals the record without them.
+// deletion_resolution that is a path) are skipped. The handler the peer has
+// installed and configured receives no merge-request, and the merge decides
+// as the record without them: each entry, read, would keep the edit at
+// `doc`; the tail binds the marker.
 func TestRuleRecord_NamesNoHandler(t *testing.T) {
 	called := 0
-	withHandler := func(p *rulePeer) {
+	build := func(rules []ruleSpec) map[string]hash.Hash {
+		p := newRulePeer()
 		p.hctx.Execute = func(_ context.Context, _ string, _ string, _ entity.Entity, _ ...handler.ExecuteOption) (*handler.Response, error) {
 			called++
 			e, _ := types.RevisionMergeResponseData{Resolved: false}.ToEntity()
@@ -251,90 +284,41 @@ func TestRuleRecord_NamesNoHandler(t *testing.T) {
 		}
 		storeEntity(t, p.hctx, mergeConfigPathScope("h"), types.TypeRevisionMergeConfig,
 			types.RevisionMergeConfigData{Pattern: "zzz", Strategy: "handler", Handler: "system/merge-driver"})
-	}
-	build := func(rules []ruleSpec) (hash.Hash, *rulePeer) {
-		p := newRulePeer()
-		withHandler(p)
-		_, mine, theirs := ruleWorld(t, p, mergeRulePath, func(p *rulePeer) hash.Hash {
-			return p.put(t, types.TypeRevisionMergeRule, ruleRecordData(rules, nil))
-		})
+		mine, theirs, _ := stateWorld(t, p, mergeRulePath, docRule(t, types.TypeRevisionMergeRule, rules))
 		resp, res := p.merge(t, mine, theirs, types.RevisionMergeParamsData{})
 		if resp.Status != 200 {
 			t.Fatalf("merge: %d %s", resp.Status, errCode(t, resp))
 		}
-		return res.Version, p
+		return p.bindings(t, res.Version)
 	}
-	tail := ruleSpec{Pattern: "*", Strategy: "target-wins"}
-	got, gp := build([]ruleSpec{
+	tail := ruleSpec{Pattern: "*", Strategy: "three-way", DeletionResolution: "deletion-wins"}
+	got := build([]ruleSpec{
 		{Pattern: "doc", Strategy: "handler", Handler: "system/merge-driver"},
-		{Pattern: "doc", Strategy: "source-wins", Handler: "system/merge-driver"},
-		{Pattern: "doc", Strategy: "source-wins", DeletionResolution: "system/merge-driver"},
+		{Pattern: "doc", Strategy: "three-way", Handler: "system/merge-driver"},
+		{Pattern: "doc", Strategy: "three-way", DeletionResolution: "system/merge-driver"},
 		tail,
 	})
 	if called != 0 {
 		t.Fatalf("the installed handler received %d merge-request(s) from a rule record", called)
 	}
-	want, wp := build([]ruleSpec{tail})
-	// The records differ, so the versions do; what the merge decided is the
-	// bindings outside .merge-rule.
-	gb, wb := gp.bindings(t, got), wp.bindings(t, want)
-	delete(gb, mergeRulePath)
-	delete(wb, mergeRulePath)
-	if len(gb) != len(wb) {
-		t.Fatalf("with the handler entries the merge bound %v; without them %v", gb, wb)
+	want := build([]ruleSpec{tail})
+	if got["doc"] != types.CanonicalDeletionMarkerHash() || want["doc"] != got["doc"] {
+		t.Fatalf("doc: with the handler entries %s; without them %s; want the tail's marker at both", got["doc"], want["doc"])
 	}
-	for k, v := range wb {
-		if gb[k] != v {
-			t.Fatalf("%s: with the handler entries %s; without them %s", k, gb[k], v)
+	// The records differ, so do the versions and the records naming them:
+	// what the merge decided is which paths it bound and left open.
+	for k := range want {
+		if _, ok := got[k]; !ok && k != mergeRulePath {
+			t.Fatalf("%s bound without the handler entries, not with them", k)
 		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("with the handler entries the merge bound %d paths; without them %d", len(got), len(want))
 	}
 }
 
-// REV-RULE-CHANGES-AT-BASE: A changes .merge-rule after the base; the merge
-// reads the base's (old) rule. The next merge, whose base carries the
-// change, reads the new one.
-func TestRuleRecord_AChangeDecidesFromTheFirstBaseThatHoldsIt(t *testing.T) {
-	p := newRulePeer()
-	rule := func(s string) hash.Hash {
-		return p.put(t, types.TypeRevisionMergeRule, ruleRecordData([]ruleSpec{{Pattern: "doc", Strategy: s}}, nil))
-	}
-	doc := func(v string) hash.Hash { return p.put(t, "test/doc", map[string]string{"x": v}) }
-	oldRule, newRule := rule("source-wins"), rule("target-wins")
-	base := p.version(t, map[string]hash.Hash{"doc": doc("base"), mergeRulePath: oldRule})
-	mine := p.version(t, map[string]hash.Hash{"doc": doc("mine"), mergeRulePath: newRule}, base)
-	theirs := p.version(t, map[string]hash.Hash{"doc": doc("theirs"), mergeRulePath: oldRule}, base)
-	_, res := p.merge(t, mine, theirs, types.RevisionMergeParamsData{})
-	// Under deterministic, source-wins takes `high` and target-wins `low`:
-	// the larger and smaller content hash (FOLLOWING Am. 11 §22.3).
-	low := func(a, b hash.Hash) hash.Hash {
-		if hashLess(b, a) {
-			return b
-		}
-		return a
-	}
-	high := func(a, b hash.Hash) hash.Hash {
-		if low(a, b) == a {
-			return b
-		}
-		return a
-	}
-	want := high(doc("mine"), doc("theirs"))
-	if got := p.bindings(t, res.Version)["doc"]; got != want {
-		t.Fatalf("doc = %s; the base's source-wins takes high, %s", got, want)
-	}
-	// The next pair's base holds the new rule.
-	m1 := res.Version
-	merged := p.bindings(t, m1)
-	merged["doc"] = doc("mine2")
-	mine2 := p.version(t, merged, m1)
-	merged["doc"] = doc("theirs2")
-	theirs2 := p.version(t, merged, m1)
-	_, res2 := p.merge(t, mine2, theirs2, types.RevisionMergeParamsData{})
-	want2 := low(doc("mine2"), doc("theirs2"))
-	if got := p.bindings(t, res2.Version)["doc"]; got != want2 {
-		t.Fatalf("second merge: doc = %s; the new base's target-wins takes low, %s", got, want2)
-	}
-}
+// REV-RULE-CHANGES-AT-BASE retired in 4.0 (the rule is read from the state;
+// a rule change is REV-AGREED-PATH-STANDS: TestPerFile_RevAgreedPathStands).
 
 // --- H-8 keep-both ---
 
@@ -363,23 +347,35 @@ func keepWorld(t *testing.T, p *rulePeer, base, mineRec, theirsRec map[string]an
 	return p.version(t, mb, b), p.version(t, tb, b), mEnt, tEnt
 }
 
-// REV-KEEP-BOTH-THREE-WAY-FIRST: equal content, different fields changed →
-// one merged record, no kept copy. And §3p.1: a conflict only on a field the
-// list does not name → one entity, the conflicting field from the side that
-// keeps the path, every other field as the field merge decided.
+// keepRule is a rule record deciding every path by keep-both, with the
+// record-level fields given.
+func keepRule(t *testing.T, extra map[string]any) func(*rulePeer) hash.Hash {
+	return func(p *rulePeer) hash.Hash {
+		return p.put(t, types.TypeRevisionMergeRule, ruleRecordData([]ruleSpec{{Pattern: "*", Strategy: "keep-both"}}, extra))
+	}
+}
+
+// REV-KEEP-BOTH-THREE-WAY-FIRST (4.0, restated: the fields from the rule
+// record, not per call): equal content, different fields changed → one
+// merged record, no kept copy, no conflict record. And §5.1's keep-both row:
+// a conflict only on a field keep_both_fields does not name → one entity,
+// that field from the edit the display shows (§2.2: the smallest content
+// hash), every other field as the field merge decided.
 func TestKeepBoth_FieldMergeFirst(t *testing.T) {
+	fields := map[string]any{"keep_both_fields": []string{"content"}}
 	p := newRulePeer()
 	mine, theirs, _, _ := keepWorld(t, p,
 		map[string]any{"content": "a", "type": "text", "tag": "x"},
 		map[string]any{"content": "a", "type": "text/plain", "tag": "x"},
-		map[string]any{"content": "a", "type": "text", "tag": "y"}, nil, nil, hash.Hash{})
-	resp, res := p.merge(t, mine, theirs, types.RevisionMergeParamsData{Strategy: "keep-both", KeepBothFields: []string{"content"}})
+		map[string]any{"content": "a", "type": "text", "tag": "y"}, nil, nil, keepRule(t, fields)(p))
+	resp, res := p.merge(t, mine, theirs, types.RevisionMergeParamsData{})
 	if resp.Status != 200 {
 		t.Fatalf("merge: %d %s", resp.Status, errCode(t, resp))
 	}
 	got := p.bindings(t, res.Version)
+	delete(got, mergeRulePath)
 	if len(got) != 1 {
-		t.Fatalf("bindings %v; want one merged record and no kept copy", got)
+		t.Fatalf("bindings %v; want one merged record, no kept copy and no record", got)
 	}
 	ent, _ := p.hctx.Store.Get(got["notes.txt"])
 	m, _ := fieldMap(ent.Data)
@@ -387,26 +383,26 @@ func TestKeepBoth_FieldMergeFirst(t *testing.T) {
 		t.Fatalf("merged %v; want type from mine and tag from theirs", ent.Data)
 	}
 
-	// §3p.1: both changed `type`, which keep_both_fields does not name.
+	// Both changed `type`, which keep_both_fields does not name.
 	q := newRulePeer()
 	mine, theirs, mEnt, tEnt := keepWorld(t, q,
 		map[string]any{"content": "a", "type": "text", "tag": "x"},
 		map[string]any{"content": "a", "type": "text/plain", "tag": "x"},
-		map[string]any{"content": "a", "type": "text/markdown", "tag": "y"}, nil, nil, hash.Hash{})
-	_, res = q.merge(t, mine, theirs, types.RevisionMergeParamsData{Strategy: "keep-both", KeepBothFields: []string{"content"}})
+		map[string]any{"content": "a", "type": "text/markdown", "tag": "y"}, nil, nil, keepRule(t, fields)(q))
+	_, res = q.merge(t, mine, theirs, types.RevisionMergeParamsData{})
 	got = q.bindings(t, res.Version)
+	delete(got, mergeRulePath)
 	if len(got) != 1 {
 		t.Fatalf("bindings %v; a conflict only outside keep_both_fields keeps nothing beside", got)
 	}
 	ent, _ = q.hctx.Store.Get(got["notes.txt"])
 	m, _ = fieldMap(ent.Data)
-	firstType := "text/markdown"
-	if hashLess(mine, theirs) {
-		firstType = "text/plain"
+	shownType := "text/markdown"
+	if hashLess(mEnt, tEnt) {
+		shownType = "text/plain"
 	}
-	_, _ = mEnt, tEnt
-	if textOf(m["type"]) != firstType || textOf(m["tag"]) != "y" {
-		t.Fatalf("merged type %q tag %q; want type %q from the side with the smaller version, tag y", textOf(m["type"]), textOf(m["tag"]), firstType)
+	if textOf(m["type"]) != shownType || textOf(m["tag"]) != "y" {
+		t.Fatalf("merged type %q tag %q; want type %q from the edit with the smaller content hash, tag y", textOf(m["type"]), textOf(m["tag"]), shownType)
 	}
 }
 
@@ -430,10 +426,11 @@ func TestKeepBoth_Name(t *testing.T) {
 	}
 }
 
-// REV-KEEP-BOTH-ORDER, REV-KEEP-BOTH-ORDER-BESIDE (§3r.1): two records
-// colliding on `content`, the later declared modified_at on the side the hash
-// order ranks second. With the order (per call, or from the base's record)
-// the later one keeps the path; without it, low (§22.3). Beside: each
+// REV-KEEP-BOTH-ORDER, REV-KEEP-BOTH-ORDER-BESIDE (4.0, restated: the order
+// from the state's rule record; a per-call order never reaches a sync merge,
+// §5.1): two records colliding on `content`, the later declared modified_at
+// on the side the content order ranks second. With the order the later one
+// is shown at the path; without it, the smaller content hash (§2.2). Beside: each
 // side's head declares its own entry under `.d/{entry_hex}/`; two
 // declarations under one entry, the smallest key decides; `../x/` is read as
 // absent.
@@ -486,7 +483,6 @@ func TestKeepBoth_OrderAndBeside(t *testing.T) {
 	}
 	check := func(t *testing.T, w world, params types.RevisionMergeParamsData, wantAtPath hash.Hash) {
 		t.Helper()
-		params.Strategy = firstNonEmpty(params.Strategy, "")
 		resp, res := w.p.merge(t, w.mine, w.theirs, params)
 		if resp.Status != 200 {
 			t.Fatalf("merge: %d %s", resp.Status, errCode(t, resp))
@@ -503,29 +499,27 @@ func TestKeepBoth_OrderAndBeside(t *testing.T) {
 			t.Fatalf("the other side is not kept beside as %s: %v", keepBothName("notes.txt", other), got)
 		}
 	}
-	kb := types.RevisionMergeParamsData{Strategy: "keep-both", KeepBothFields: []string{"content"}}
 
-	t.Run("in the entity, per call", func(t *testing.T) {
-		w := build(t, false, hash.Hash{}, nil)
-		p := kb
-		p.KeepBothOrder = "modified_at"
-		check(t, w, p, w.later)
-		w = build(t, false, hash.Hash{}, nil)
-		check(t, w, kb, w.mEnt) // no order: low, the smaller content hash
+	order := func(extra map[string]any) func(*rulePeer) hash.Hash {
+		f := map[string]any{"keep_both_fields": []string{"content"}}
+		for k, v := range extra {
+			f[k] = v
+		}
+		return keepRule(t, f)
+	}
+	t.Run("in the entity, from the rule record", func(t *testing.T) {
+		w := build(t, false, hash.Hash{}, order(map[string]any{"keep_both_order": "modified_at"}))
+		check(t, w, types.RevisionMergeParamsData{}, w.later)
+		w = build(t, false, hash.Hash{}, order(nil))
+		check(t, w, types.RevisionMergeParamsData{}, w.mEnt) // no order: the smaller content hash
 	})
-	t.Run("beside, per call", func(t *testing.T) {
-		w := build(t, true, hash.Hash{}, nil)
-		p := kb
-		p.KeepBothOrder, p.KeepBothOrderBeside = "modified_at", ".d/"
-		check(t, w, p, w.later) // theirs: smallest key "a" (200) beats "z" (1)
-		w = build(t, true, hash.Hash{}, nil)
-		p.KeepBothOrderBeside = "../x/"
-		check(t, w, p, w.mEnt)
-		w = build(t, true, hash.Hash{}, nil)
-		p.KeepBothOrderBeside = ""
-		check(t, w, p, w.mEnt) // the field is not in the entries
+	t.Run("beside, from the rule record", func(t *testing.T) {
+		w := build(t, true, hash.Hash{}, order(map[string]any{"keep_both_order": "modified_at", "keep_both_order_beside": "../x/"}))
+		check(t, w, types.RevisionMergeParamsData{}, w.mEnt)
+		w = build(t, true, hash.Hash{}, order(map[string]any{"keep_both_order": "modified_at"}))
+		check(t, w, types.RevisionMergeParamsData{}, w.mEnt) // the field is not in the entries
 	})
-	t.Run("beside, from the base's rule record", func(t *testing.T) {
+	t.Run("beside, from the rule record, two declarations", func(t *testing.T) {
 		rec := func(p *rulePeer) hash.Hash {
 			return p.put(t, types.TypeRevisionMergeRule, ruleRecordData(
 				[]ruleSpec{{Pattern: "*", Strategy: "keep-both"}},
@@ -536,8 +530,9 @@ func TestKeepBoth_OrderAndBeside(t *testing.T) {
 	})
 }
 
-// REV-RULE-ORDER-FROM-BASE (Am. 5 §15) and REV-KEEP-BOTH-CONVERGES' beside
-// arm: two peers, the order only in the base's record, each merging the
+// REV-RULE-ORDER-IN-THE-STATE and REV-KEEP-BOTH-CONVERGES (4.0; restated
+// from the retired REV-RULE-ORDER-FROM-BASE): two peers, the order only in the
+// state's record, each merging the
 // other's head with no per-call fields → one version, the later declared
 // side at the path.
 func TestKeepBoth_OrderFromTheBaseConvergesAtTwoPeers(t *testing.T) {

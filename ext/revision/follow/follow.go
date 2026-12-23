@@ -104,11 +104,9 @@ type Spec struct {
 	// RemotePrefix is the prefix on Remote when it differs (two people's
 	// copies of one folder). Empty means Prefix.
 	RemotePrefix string
-	// Strategy and DeletionResolution are passed on every pull (REVISION
-	// 3.17 H-7). Empty leaves the peer's merge config in force; a folder
-	// passes both, always (F-13).
-	Strategy           string
-	DeletionResolution string
+	// A follow carries no merge rule: it goes in by the sync merge alone,
+	// which reads the folder's .merge-rule (EXTENSION-REVISION 4.0 §5.1).
+	// A per-call value would make each pull a merge a person asks for.
 }
 
 // Follow is a running standing follow.
@@ -151,19 +149,10 @@ func Start(ctx context.Context, p *peer.Peer, s Spec) (*Follow, error) {
 		p:           p,
 	}
 
-	// Under per-file a per-call value makes a pull a merge a person asks for
-	// (§5), which never runs on a follow: a follow goes in by the sync merge
-	// alone (FOLLOWING R-1), and the folder's rule is its .merge-rule.
-	strategy, deletion := s.Strategy, s.DeletionResolution
-	if revision.PerFileOn() {
-		strategy, deletion = "", ""
-	}
 	pullRaw, err := ecf.Encode(types.RevisionPullParamsData{
-		Prefix:             s.Prefix,
-		Remote:             string(s.Remote),
-		RemotePrefix:       s.RemotePrefix,
-		Strategy:           strategy,
-		DeletionResolution: deletion,
+		Prefix:       s.Prefix,
+		Remote:       string(s.Remote),
+		RemotePrefix: s.RemotePrefix,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("follow: encode pull params: %w", err)

@@ -74,14 +74,10 @@ func (h *Handler) handleStatus(ctx context.Context, req *handler.Request) (*hand
 
 	// Count conflicts.
 	var conflicts uint64
-	cPrefix := conflictListPrefix(ph)
-	if perFile && !mutPfResolveRetired {
-		// Per-file §6.1 retires the store: the conflicts are the records
-		// the live tree transcribes under .conflicts/ (§11.2).
-		cPrefix = params.Prefix + conflictsDir
-	}
+	// 4.0 §2.5: the records under the prefix's .conflicts/ in the live tree.
+	cPrefix := params.Prefix + conflictsDir
 	for _, entry := range hctx.LocationIndex.List(cPrefix) {
-		if rd.mayRead(trimPrefix(entry.Path, cPrefix, hctx.LocalPeerID)) {
+		if rd.mayRead(trimPrefix(entry.Path, cPrefix, hctx.LocalPeerID)) && !mutPfResolveRetired {
 			conflicts++
 		}
 	}

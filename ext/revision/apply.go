@@ -138,16 +138,14 @@ func transcriptionDiff(cs store.ContentStore, from, to hash.Hash) ([]transcripti
 		return nil, err
 	}
 	out := make([]transcriptionStep, 0, len(added)+len(changed))
-	if perFile {
-		// The per-file spike (perfile.go): a display (a kept copy, a record)
-		// from binds and the target does not has ended, and is unbound like
-		// a marker, only where live still holds from's value (§11.3). Any
-		// other path the target omits keeps what it had: absence is no
-		// opinion (§10.5).
-		for p, h := range removed {
-			if isDisplayPath(p) && !mutPfDisplayKept {
-				out = append(out, transcriptionStep{Path: p, From: h, To: types.CanonicalDeletionMarkerHash()})
-			}
+	// The per-file spike (perfile.go): a display (a kept copy, a record)
+	// from binds and the target does not has ended, and is unbound like
+	// a marker, only where live still holds from's value (§11.3). Any
+	// other path the target omits keeps what it had: absence is no
+	// opinion (§10.5).
+	for p, h := range removed {
+		if isDisplayPath(p) && !mutPfDisplayKept {
+			out = append(out, transcriptionStep{Path: p, From: h, To: types.CanonicalDeletionMarkerHash()})
 		}
 	}
 	for p, h := range added {
@@ -263,7 +261,7 @@ func applyVersion(w applyWriter, prefix, ph string, from, target, capability has
 		if isReservedPath(p) {
 			continue
 		}
-		if perFile && strings.HasPrefix(b.Path, conflictsDir) {
+		if strings.HasPrefix(b.Path, conflictsDir) {
 			recordSteps = append(recordSteps, b.Path) // §11.2: pfRecords, below
 			continue
 		}
@@ -311,9 +309,7 @@ func applyVersion(w applyWriter, prefix, ph string, from, target, capability has
 			return fmt.Errorf("bind %s: %w", p, err)
 		}
 	}
-	if perFile {
-		pfRecords(w, prefix, fromRoot, tv.Root, recordSteps)
-	}
+	pfRecords(w, prefix, fromRoot, tv.Root, recordSteps)
 	if stopAt("head", len(steps)) {
 		return errApplyStopped
 	}

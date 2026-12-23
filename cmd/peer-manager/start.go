@@ -193,7 +193,12 @@ func cmdStart(args []string) {
 	var hostProcessGrants repeatedFlag
 	workloadRunner := fs.String("workload-runner", "", "WORKLOAD / RUNNER drafts: install host/workload on rootless podman, its runner the OCI image named as <repository>@sha256:<hex> (rust's --workload-runner). Rust only: go holds no host/workload and py has not built it, so asking on either refuses to start. The runner drives the HOST's podman, which a peer's container does not have, so the rust peer runs natively from ENTITY_RUST_BIN (scripts/rust-native-peer.sh builds it from a pinned export of rust's dev).")
 	var workloadGrants repeatedFlag
-	fs.Var(&workloadGrants, "workload-grant", "with --workload-runner: grant one peer apply and stop over host/workload/*, naming container-stack in allowances.payload_kinds (rust's --workload-grant). <IDENTITY|PEER_ID>, IDENTITY resolved as --host-process-grant resolves it. Repeatable.")
+	fs.Var(&workloadGrants, "workload-grant", "with --workload-runner: grant one peer apply and stop over host/workload/*, naming container-stack in allowances.payload_kinds (rust's --workload-grant). <IDENTITY|PEER_ID>[=<KIND>[,<KIND>...]] (a kind or *; rust R-18h-1), IDENTITY resolved as --host-process-grant resolves it. Repeatable.")
+	var workloadReach repeatedFlag
+	serveRepos := fs.Bool("serve-repos", false, "REPOS Am. 9 §13f: serve app/repos, a repository file's bytes to whoever may read the file (rust's --serve-repos). Rust only.")
+	var repoDirs repeatedFlag
+	fs.Var(&repoDirs, "repo-dir", "REPOS §13c.1: keep the peer's repository REPO_ID in step with a host directory at every start, as the host's own commit: created when absent, a version when the files moved, nothing when they did not (rust's --repo-dir). <REPO_ID>=<DIR>, DIR made absolute here. Rust only, and natively (ENTITY_RUST_BIN), since a peer's container does not see the host's directories. Use --storage sqlite: on memory each start is a new repository. Repeatable.")
+	fs.Var(&workloadReach, "workload-reach", "with --workload-grant: put allowances.reach.connect on that grantee's host/workload entry (rust's --workload-reach, WORKLOAD Am. 12 §20). <IDENTITY|PEER_ID>=any|<ORIGIN>[,<ORIGIN>...]. Repeatable.")
 	var hostFilesystemGrants repeatedFlag
 	var filesExclude repeatedFlag
 	fs.Var(&filesExclude, "files-exclude", "go (EXTENSION-HOST-FILESYSTEM §8.4): keep a path or a name pattern out of every root. Repeatable; forwarded as -files-exclude")
@@ -378,15 +383,57 @@ func cmdStart(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: --workload-runner is served by rust only today; a %s peer would start without host/workload\n", *peerType)
 		os.Exit(1)
 	}
-	for _, g := range workloadGrants {
-		pid, err := resolvePeer(g)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: --workload-grant: %v\n", err)
+	// <IDENTITY|PEER_ID>[=VALUE]: the peer resolved, the value passed as
+	// written (rust judges kinds and origins).
+	resolveKeyed := func(flagName, g string, needValue bool) string {
+		who, val, has := strings.Cut(g, "=")
+		if needValue && (!has || val == "") {
+			fmt.Fprintf(os.Stderr, "Error: --%s %q: want <IDENTITY|PEER_ID>=<VALUE>\n", flagName, g)
 			os.Exit(1)
 		}
-		pollFlags.workloadGrants = append(pollFlags.workloadGrants, pid)
+		pid, err := resolvePeer(who)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: --%s: %v\n", flagName, err)
+			os.Exit(1)
+		}
+		if has {
+			return pid + "=" + val
+		}
+		return pid
+	}
+	for _, g := range workloadGrants {
+		pollFlags.workloadGrants = append(pollFlags.workloadGrants, resolveKeyed("workload-grant", g, false))
+	}
+	if len(workloadReach) > 0 && len(workloadGrants) == 0 {
+		fmt.Fprintf(os.Stderr, "Error: --workload-reach requires --workload-grant\n")
+		os.Exit(1)
+	}
+	for _, g := range workloadReach {
+		pollFlags.workloadReach = append(pollFlags.workloadReach, resolveKeyed("workload-reach", g, true))
 	}
 	pollFlags.workloadRunner = *workloadRunner
+	if (*serveRepos || len(repoDirs) > 0) && *peerType != "rust" {
+		fmt.Fprintf(os.Stderr, "Error: --serve-repos and --repo-dir are served by rust only today; a %s peer would start without app/repos\n", *peerType)
+		os.Exit(1)
+	}
+	pollFlags.serveRepos = *serveRepos
+	for _, d := range repoDirs {
+		id, dir, ok := strings.Cut(d, "=")
+		if !ok || id == "" || dir == "" {
+			fmt.Fprintf(os.Stderr, "Error: --repo-dir %q is not <REPO_ID>=<DIR>\n", d)
+			os.Exit(1)
+		}
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: --repo-dir %q: %v\n", d, err)
+			os.Exit(1)
+		}
+		if st, err := os.Stat(abs); err != nil || !st.IsDir() {
+			fmt.Fprintf(os.Stderr, "Error: --repo-dir %q names no directory\n", d)
+			os.Exit(1)
+		}
+		pollFlags.repoDirs = append(pollFlags.repoDirs, id+"="+abs)
+	}
 	if *hostProcess && *peerType == "python" {
 		fmt.Fprintf(os.Stderr, "Error: --host-process is served by go and rust today; a %s peer would start without it\n", *peerType)
 		os.Exit(1)
@@ -461,7 +508,10 @@ type chunkEFlags struct {
 	hostProcessGrants    []string // resolved to <PEER_ID>=…
 	hostFilesystemGrants []string // resolved to <PEER_ID>=…
 	workloadRunner       string   // --workload-runner; non-empty runs rust natively
-	workloadGrants       []string // resolved to <PEER_ID>
+	workloadGrants       []string // resolved to <PEER_ID>[=<KIND>,...]
+	workloadReach        []string // resolved to <PEER_ID>=any|<ORIGIN>,...
+	serveRepos           bool     // --serve-repos
+	repoDirs             []string // --repo-dir, <REPO_ID>=<absolute DIR>; non-empty runs rust natively
 	filesExclude         []string // -files-exclude, each forwarded
 	filesExposeOwnState  bool     // -files-exclude-own-state=false
 	acceptTLS13          bool
@@ -816,7 +866,9 @@ func startRustPeer(name, addr string, debug bool, storage, history, files, httpA
 	requirePodman()
 	// host/workload's runner drives the host's podman, so that peer runs
 	// natively, from a binary built from a pinned export (rustNativeBin).
-	native := poll.workloadRunner != ""
+	// So does a peer that syncs a host directory (--repo-dir): its container
+	// would not see it.
+	native := poll.workloadRunner != "" || len(poll.repoDirs) > 0
 	if native {
 		return startRustNativePeer(name, addr, debug, storage, history, files, httpAddr, httpPath, wsAddr, keyType, hashType, relayStoreRetentionMs, relayMaxStorageBytes, keepalive, poll, logFile, seedPolicyFile, lf)
 	}
@@ -1087,6 +1139,16 @@ func rustStartArgs(name, addr string, debug bool, storage, history, files, httpA
 	}
 	for _, g := range poll.workloadGrants {
 		cmdArgs = append(cmdArgs, "--workload-grant", g)
+	}
+	for _, g := range poll.workloadReach {
+		cmdArgs = append(cmdArgs, "--workload-reach", g)
+	}
+	// REPOS (rust cmd/entity-peer: --serve-repos, --repo-dir).
+	if poll.serveRepos {
+		cmdArgs = append(cmdArgs, "--serve-repos")
+	}
+	for _, d := range poll.repoDirs {
+		cmdArgs = append(cmdArgs, "--repo-dir", d)
 	}
 	return cmdArgs
 }

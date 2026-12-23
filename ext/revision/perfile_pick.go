@@ -58,7 +58,7 @@ func pfPickStrategy(s string) *handler.Response {
 // applied like any other (py SA-PY-190). A unit the pick writes in the head is
 // closed, and its kept copies end with it, as an asked merge's do (§11.3,
 // PF-ASKED-COPIES; rust PF-PICK-COPIES).
-func pfPickRoot(cs store.ContentStore, base, theirs, local hash.Hash, strategy string) (root hash.Hash, undecided []string, err error) {
+func pfPickRoot(cs store.ContentStore, base, theirs, local hash.Hash, strategy string, writtenSince map[string]bool) (root hash.Hash, undecided []string, err error) {
 	added, removed, changed, err := tree.TrieChanges(cs, base, theirs)
 	if err != nil {
 		return hash.Hash{}, nil, err
@@ -92,7 +92,7 @@ func pfPickRoot(cs store.ContentStore, base, theirs, local hash.Hash, strategy s
 		if l == t {
 			continue // the head already binds it: nothing to write
 		}
-		if l != b || (!mutPfPickOpenBlind && w.record(local, q) != nil) {
+		if l != b || writtenSince[q] || (!mutPfPickOpenBlind && w.record(local, q) != nil) {
 			switch strategy {
 			case string(strategySourceWins):
 				writes[q] = t
@@ -154,33 +154,89 @@ func pfPickRoot(cs store.ContentStore, base, theirs, local hash.Hash, strategy s
 	return root, nil, err
 }
 
-// pfPick is the act: compute the pick's root, and either answer undecided or
-// mint the one version and transcribe it (H-11). It returns the version, the
-// undecided paths, or a response that ends the operation.
-func (h *Handler) pfPick(hctx *handler.HandlerContext, prefix, op string, base, theirs, localHead, localRoot hash.Hash, strategy string, warnings *[]types.RevisionCascadeWarningData, stale func() *handler.Response) (hash.Hash, []string, *handler.Response) {
-	root, undecided, err := pfPickRoot(hctx.Store, base, theirs, localRoot, strategy)
+// pfPick is the act: compute the pick's root, and either answer undecided,
+// mint nothing (§19.5), or mint the one version and transcribe it (H-11). It
+// returns the version (zero when nothing was minted), whether the answer is
+// undecided and the paths it may name (possibly none, §19.4), or a response
+// that ends the operation.
+func (h *Handler) pfPick(hctx *handler.HandlerContext, prefix, op string, base, theirs, localHead, localRoot hash.Hash, strategy string, warnings *[]types.RevisionCascadeWarningData, stale func() *handler.Response) (v hash.Hash, undecided bool, conflicts []string, resp *handler.Response) {
+	var since map[string]bool
+	if mutPfPickHistoryWalk {
+		since = pfWrittenSince(hctx.Store, localHead, base)
+	}
+	root, open, err := pfPickRoot(hctx.Store, base, theirs, localRoot, strategy, since)
 	if err != nil {
 		if _, ok := tree.AsIncompleteWalk(err); ok {
-			return hash.Hash{}, nil, walkFailure(op, err)
+			return hash.Hash{}, false, nil, walkFailure(op, err)
 		}
 		resp, _ := handler.NewErrorResponse(500, "internal_error", op+": "+err.Error())
-		return hash.Hash{}, nil, resp
+		return hash.Hash{}, false, nil, resp
 	}
-	if len(undecided) > 0 {
-		return hash.Hash{}, undecided, nil
+	if len(open) > 0 {
+		// DRAFT 11 §19.4: name only what the principal may read, by the
+		// one per-path predicate status counts with; the peer's own act
+		// names every path. All unreadable is still undecided, with no
+		// conflicts.
+		rd := newPathReader(hctx, prefix)
+		var readable []string
+		for _, q := range open {
+			if mutPfUndecidedNamesAll || rd.mayRead(q) {
+				readable = append(readable, q)
+			}
+		}
+		return hash.Hash{}, true, readable, nil
+	}
+	if root == localRoot && !mutPfPickMintsEmpty {
+		// DRAFT 11 §19.5: a pick that writes no path mints nothing; the
+		// head stays where it is and the answer carries no version.
+		return hash.Hash{}, false, nil, nil
 	}
 	ver, err := types.RevisionEntryData{Root: root, Parents: []hash.Hash{localHead}}.ToEntity()
 	if err != nil {
 		resp, _ := handler.NewErrorResponse(500, "internal_error", op+": "+err.Error())
-		return hash.Hash{}, nil, resp
+		return hash.Hash{}, false, nil, resp
 	}
-	v, err := hctx.Store.Put(ver)
+	v, err = hctx.Store.Put(ver)
 	if err != nil {
 		resp, _ := handler.NewErrorResponse(500, "storage_error", op+": "+err.Error())
-		return hash.Hash{}, nil, resp
+		return hash.Hash{}, false, nil, resp
 	}
 	if resp := h.transcribe(hctx, prefix, op, localHead, v, warnings, stale); resp != nil {
-		return hash.Hash{}, nil, resp
+		return hash.Hash{}, false, nil, resp
 	}
-	return v, nil, nil
+	return v, false, nil, nil
+}
+
+// pfWrittenSince is the mutation mut_pfpickhistorywalk's reading of §18.3
+// before DRAFT 11 §19.1: the paths the local head's first-parent chain wrote
+// since a version, other than the head itself, whose root is base. Never read
+// by the default build.
+func pfWrittenSince(cs store.ContentStore, head, base hash.Hash) map[string]bool {
+	since := map[string]bool{}
+	v := head
+	for range 1000 {
+		ve, ok := loadVersionFromStore(cs, v)
+		if !ok || (v != head && ve.Root == base) || len(ve.Parents) == 0 {
+			break
+		}
+		pe, ok := loadVersionFromStore(cs, ve.Parents[0])
+		if !ok {
+			break
+		}
+		added, removed, changed, err := tree.TrieChanges(cs, pe.Root, ve.Root)
+		if err != nil {
+			break
+		}
+		for q := range added {
+			since[q] = true
+		}
+		for q := range removed {
+			since[q] = true
+		}
+		for q := range changed {
+			since[q] = true
+		}
+		v = ve.Parents[0]
+	}
+	return since
 }

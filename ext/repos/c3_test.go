@@ -116,11 +116,9 @@ func startFollow(t *testing.T, follower, followed *Host, repo Repo) {
 		t.Fatal(err)
 	}
 	f, err := follow.Start(context.Background(), follower.p, follow.Spec{
-		Name:               "repo-" + string(repo.ID),
-		Prefix:             repo.Prefix,
-		Remote:             followed.p.PeerID(),
-		Strategy:           "keep-both",
-		DeletionResolution: "preserve-on-conflict",
+		Name:   "repo-" + string(repo.ID),
+		Prefix: repo.Prefix,
+		Remote: followed.p.PeerID(),
 	})
 	if err != nil {
 		t.Fatalf("follow: %v", err)

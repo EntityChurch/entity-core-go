@@ -44,6 +44,7 @@ func AllCategories() []string {
 		catHistory,
 		catHostProcess,
 		catHostWorkload,
+		catRepos,
 		catIdentity,
 		catInboxCarried,
 		catLiveness,

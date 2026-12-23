@@ -57,7 +57,10 @@ func (h *Handler) handleCommit(ctx context.Context, req *handler.Request) (*hand
 	// From the tree it records and its read of head to its advance, commit is
 	// a head writer in the peer's head section (§6A invariant (2), R18-2): an
 	// emit landed between its read and its write would be orphaned.
-	endSection := h.headSection(params.Prefix)
+	// Its record writes (`commit (records)`) are its own, which auto-version
+	// skips as it skips a transcription's: the version that holds them is
+	// this commit's.
+	endSection := h.beginTranscription(params.Prefix)
 	defer endSection()
 
 	// Build trie from current tree state.
@@ -95,10 +98,8 @@ func (h *Handler) handleCommit(ctx context.Context, req *handler.Request) (*hand
 
 		// The per-file spike: a writing version's records are its base
 		// state's, less those of the units it writes (per-file DRAFT 5
-		// §12.3, [MUST], checked on receipt), as auto-version's are. The
-		// live tree's records are not yet kept in step here (§11.2's
-		// `commit (records)` row, owed); a leftover decides nothing.
-		if perFile && haveVer {
+		// §12.3, [MUST], checked on receipt), as auto-version's are.
+		if haveVer {
 			r, _, _, err := writerRecords(hctx.Store, currentVer.Root, trieRoot)
 			if err != nil {
 				resp, _ := handler.NewErrorResponse(500, "internal_error", "the version's conflict records: "+err.Error())
@@ -106,11 +107,34 @@ func (h *Handler) handleCommit(ctx context.Context, req *handler.Request) (*hand
 			}
 			trieRoot = r
 		}
+	}
 
+	// §9.5 `commit (records)`, per-file §11.2: the live tree's records move
+	// with the head, under the caller's capability. A record the caller may
+	// not put refuses the whole commit here, before its first write. The
+	// steps are bound after the head moves, and by a commit that dedups too:
+	// it names the head, so the live tree comes into step with it.
+	var recSteps []pfRecordStep
+	steps, err := commitRecordSteps(hctx, params.Prefix, trieRoot)
+	if err != nil {
+		if _, ok := tree.AsIncompleteWalk(err); ok {
+			return walkFailure("commit", err), nil
+		}
+		resp, _ := handler.NewErrorResponse(500, "internal_error", "the live tree's conflict records: "+err.Error())
+		return resp, nil
+	}
+	if resp := authorizeRecordSteps(hctx, params.Prefix, steps); resp != nil {
+		return resp, nil
+	}
+	recSteps = steps
+
+	if hasHead {
+		currentVer, haveVer := loadVersion(hctx, currentHead)
 		// Dedup per EXTENSION-REVISION §6.2: if the current head already has
 		// the same trie root, return it without creating a redundant entry.
 		// Prevents trivial no-op commits, especially under auto-version ON.
 		if haveVer && currentVer.Root == trieRoot {
+			bindRecordSteps(hctx, params.Prefix, recSteps)
 			result := types.RevisionCommitResultData{
 				Version: currentHead,
 				Root:    trieRoot,
@@ -153,6 +177,8 @@ func (h *Handler) handleCommit(ctx context.Context, req *handler.Request) (*hand
 			return resp, nil
 		}
 	}
+
+	bindRecordSteps(hctx, params.Prefix, recSteps)
 
 	result := types.RevisionCommitResultData{
 		Version: versionHash,

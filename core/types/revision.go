@@ -293,7 +293,11 @@ type RevisionConfigData struct {
 	Exclude      []string `cbor:"exclude,omitempty"`
 	ExcludeTypes []string `cbor:"exclude_types,omitempty"`
 	AutoVersion  *bool    `cbor:"auto_version,omitempty"`
-	MergeOrder   string   `cbor:"merge_order,omitempty"`
+	// MergeOrder is retired (EXTENSION-REVISION 4.0, V4): no merge orders
+	// sides by it, so it is never encoded, described or read, and a config
+	// carrying merge_order decodes with the member ignored. Kept only so a
+	// caller still setting it compiles; it goes at the next cut.
+	MergeOrder string `cbor:"-"`
 	// oscillation_depth is retired (REVISION Am. 8, R18-6); a config that
 	// carries it decodes, and the member is ignored.
 }

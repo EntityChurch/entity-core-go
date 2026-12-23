@@ -40,10 +40,8 @@ func encodeFetchParams(p types.RevisionFetchParamsData, since []hash.Hash) (enti
 // false where a version the classification reads is not held; the caller
 // then reads v by ancestry, as before §26.
 func contentUnder(cs store.ContentStore, v hash.Hash) (members []hash.Hash, ok bool) {
-	if perFile {
-		if e, held := loadVersionFromStore(cs, v); held && e.Derived && len(e.Parents) > 0 {
-			return append([]hash.Hash(nil), e.Parents...), true
-		}
+	if e, held := loadVersionFromStore(cs, v); held && e.Derived && len(e.Parents) > 0 {
+		return append([]hash.Hash(nil), e.Parents...), true
 	}
 	cw := newCoverWalk(cs)
 	u := cw.under(v)

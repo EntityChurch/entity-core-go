@@ -1,0 +1,11 @@
+--- a/bindings/sdk-conventions/repos/src/serve.rs	2026-12-19 17:36:47.179977208 -0600
++++ b/bindings/sdk-conventions/repos/src/serve.rs	2026-12-19 17:36:47.185725342 -0600
+@@ -411,7 +411,7 @@
+ pub fn admitted_path(peer_id: &str, repo: &RepoId, blob: &Hash) -> String {
+     format!(
+         "/{peer_id}/{ADMITTED_TYPE}/{}/{}",
+-        repo.as_str(),
++        { let _ = repo; "any" },
+         blob.to_hex()
+     )
+ }

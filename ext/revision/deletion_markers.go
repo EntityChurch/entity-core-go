@@ -10,77 +10,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// augmentTrieWithDeletionMarkers builds a new trie that's `target`'s bindings
-// PLUS canonical deletion-marker entries at paths present in `addedRelativeTo`
-// but absent from `target`. Used by operations like `revert` that want to
-// turn an additive-set difference into an explicit deletion — by injecting
-// markers, the standard three-way merge correctly routes those paths to
-// deletion via the deletion-marker semantics.
-//
-// Concrete use: revert(V_target) builds an augmented parent trie by injecting
-// markers at paths V_target added (i.e., paths present in V_target's trie but
-// absent from V_target's parent's trie). The merge then sees "parent has a
-// marker at P" (intentional deletion signal) rather than "parent is absent
-// at P" (preserve under absence-is-preserve), so the merge correctly undoes
-// the addition.
-//
-// If `target` already has every path `addedRelativeTo` has (no augmentation
-// needed), returns `target` unchanged.
-func augmentTrieWithDeletionMarkers(cs store.ContentStore, target, addedRelativeTo hash.Hash) (hash.Hash, error) {
-	// We want paths present in `addedRelativeTo` but not in `target` — these
-	// are the augmentation candidates. TrieDiff(target, addedRelativeTo) returns
-	// `added` = paths in addedRelativeTo not in target. Exactly what we want.
-	addedSet, _, _, _, err := tree.TrieDiff(cs, target, addedRelativeTo)
-	if err != nil {
-		return hash.Hash{}, err // EXTENSION-TREE §3.8 R1
-	}
-	if len(addedSet) == 0 {
-		return target, nil
-	}
-
-	// Ensure the canonical marker entity is in the store. Idempotent — same
-	// canonical hash every time; the store dedups.
-	if _, err := cs.Put(types.CanonicalDeletionMarker()); err != nil {
-		return hash.Hash{}, err
-	}
-	markerHash := types.CanonicalDeletionMarkerHash()
-
-	targetBindings, err := tree.CollectAllBindings(cs, target, "")
-	if err != nil {
-		return hash.Hash{}, err
-	}
-	out := make([]tree.Binding, 0, len(targetBindings)+len(addedSet))
-	for path, h := range targetBindings {
-		out = append(out, tree.Binding{Path: path, Hash: h})
-	}
-	for path := range addedSet {
-		out = append(out, tree.Binding{Path: path, Hash: markerHash})
-	}
-	return tree.BuildTrie(cs, out)
-}
-
-// applyMergedBindingToTree applies one (path, hash) entry from a merged trie
-// to the live tree. Per PROPOSAL-DELETION-MARKERS.md Amendment 3 §"Deletion
-// marker translation at apply":
-//
-//   - If the hash is the canonical deletion marker, the path is unbound via
-//     TreeRemove (live tree never holds marker bindings).
-//   - Otherwise the path is set to the entity hash via TreeSet.
-//
-// op is the mutation operation tag (e.g., "merge", "checkout", "cherry-pick",
-// "revert") — flows into the emitted TreeChangeEvent's MutationContext.
-//
-// Used by every version-transcription operation that applies merged trie
-// bindings to the live tree: performMerge, fastForward, checkout,
-// cherry-pick, revert.
-func applyMergedBindingToTree(hctx *handler.HandlerContext, path string, h hash.Hash, op string) (*store.CascadeResult, error) {
-	if types.IsDeletionMarker(h) {
-		_, _, cr, err := hctx.TreeRemove(path, op)
-		return cr, err
-	}
-	return hctx.TreeSet(path, h, op)
-}
-
 // emitDeletionMarkers computes the trie root for a version that captures the
 // current live tree state PLUS canonical deletion markers at paths bound in
 // parent's trie but unbound in live state. Per PROPOSAL-DELETION-MARKERS.md
@@ -404,8 +333,17 @@ func ValidateDeletionResolution(s string) error {
 // config-write time (see ValidateDeletionResolution), but read-time skip
 // ensures a misconfigured entry that escaped validation doesn't take effect.
 func resolveDeletionStrategy(hctx *handler.HandlerContext, configPrefix, relPath string) deletionStrategy {
+	if d, ok := peerDeletionConfig(hctx, relPath); ok {
+		return d
+	}
+	return defaultDeletionStrategy
+}
+
+// peerDeletionConfig is the peer's own per-path deletion_resolution at
+// relPath (EXTENSION-REVISION §5.1 step 2), and whether one is configured.
+func peerDeletionConfig(hctx *handler.HandlerContext, relPath string) (deletionStrategy, bool) {
 	if hctx == nil || hctx.LocationIndex == nil {
-		return defaultDeletionStrategy
+		return "", false
 	}
 	configEntries := hctx.LocationIndex.List("system/revision/config/merge/path/")
 	var bestMatch deletionStrategy
@@ -441,10 +379,7 @@ func resolveDeletionStrategy(hctx *handler.HandlerContext, configPrefix, relPath
 			haveBest = true
 		}
 	}
-	if haveBest {
-		return bestMatch
-	}
-	return defaultDeletionStrategy
+	return bestMatch, haveBest
 }
 
 // mergeOverride is a merge's per-call rule (EXTENSION-REVISION §11.2;

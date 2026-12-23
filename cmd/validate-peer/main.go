@@ -27,6 +27,8 @@ func main() {
 	wsPeers := flag.String("ws-peers", "", "WebSocket-live URLs of -peers, paired by index (comma-separated, e.g., ws://h1:9004/ws,ws://h2:9004/ws). Thread F WebSocket-substrate gate (NETWORK §6.5.2b): when set, the three relay categories publish WS profiles for B↔C↔registry so RELAY §3.1.1 terminal-hop delivery rides binary WS messages. Preempts -http-peers per-index.")
 	identity := flag.String("identity", "", "use named identity from ~/.entity/identities/ (e.g., framework-admin)")
 	workloadImage := flag.String("workload-image", "", "host_workload: the image the target's --workload-runner names, <repository>@sha256:<hex>; a row's stack runs on it")
+	reposFixture := flag.String("repos-fixture", "", "repos: REPO,PRIVATE,SHARED, three repositories the target's host committed itself (rust --repo-dir): REPO with at least three versions each changing f.txt, PRIVATE holding secret.txt, SHARED one C30 writes x.txt into (scripts/rust-repos-rows.sh)")
+	workloadPostures := flag.String("workload-posture-identities", "", "host_workload: comma-separated identities the target granted another host/workload entry at start (rust --workload-grant <P>=*, --workload-reach <P>=any|<ORIGIN>); WL-24's [\"*\"] arm and WL-33's admitting and one-origin arms run as each")
 	jsonOutput := flag.Bool("json", false, "output JSON instead of human-readable text")
 	jsonOut := flag.String("json-out", "", "write JSON report to this file AND print the text summary to stdout (replaces the save-then-reparse pattern)")
 	category := flag.String("category", "", "run only a specific category (see -list-categories for the full set)")
@@ -55,7 +57,7 @@ func main() {
 	wsURL := flag.String("ws-url", "", "override the URL negotiation.floor_websocket_listener dials (ws://host:port/path). Empty, the default, dials the websocket profile the target publishes, as PROPOSAL-POST-0.8.3.30-B §3 requires; a target that publishes none FAILs.")
 	plainRefused := flag.Bool("plain-refused", false, "assert the target was started WITHOUT plain: declares session_layer's plain_refused_unless_enabled row (a plain open is closed with no byte, channel DRAFT 3 §4.4 rule 3)")
 	requireCarried := flag.Bool("require-carried-admission", false, "the target builds EXTENSION-INBOX §3.2a carried admission: a carried-admission control that does not execute is a FAIL, not NOT APPLICABLE (the gate sets it for go)")
-	perFile := flag.Bool("perfile", false, "the target is a per-file build (rust FEATURES=perfile, go -tags spike_perfile): the revision_perfile category runs, and a peer that is not per-file FAILs it. Unset, that category is SKIP not-asked")
+	_ = flag.Bool("perfile", false, "accepted and ignored: revision_perfile runs against every target since EXTENSION-REVISION 4.0 (a kernel that is not per-file FAILs it)")
 	requireFetchClient := flag.Bool("require-fetch-client", false, "the target builds EXTENSION-REVISION fetch client mode (fetch with remote): a client-fetch control that shows none is a FAIL, not NOT APPLICABLE (the gate sets it for go and python)")
 	failuresOnly := flag.Bool("failures-only", false, "show only failed/skipped/warned checks (suppresses passing checks)")
 	exclude := flag.String("exclude", "", "comma-separated selectors to exclude from output — either a whole category (local_files) or a single check (serving_mode.content_get_out_of_scope_404). Prefer the check form: excluding a category to silence a handful of checks stops scoring every other check in it, which is how a peer failing all of closure-scope serving still reported 0 failures.")
@@ -70,7 +72,6 @@ func main() {
 	flag.Parse()
 	validate.RequireCarriedAdmission = *requireCarried
 	validate.RequireFetchClient = *requireFetchClient
-	validate.PerFile = *perFile
 	validate.ExpectPlainRefused = *plainRefused
 	validate.FloorWebSocketURL = *wsURL
 	if err := validate.UseChannel(*channel); err != nil {
@@ -136,6 +137,17 @@ func main() {
 	}
 	validate.SetExcludedSelectors(excludeSel)
 	validate.SetWorkloadImage(*workloadImage)
+	if *reposFixture != "" {
+		parts := strings.Split(*reposFixture, ",")
+		if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+			fmt.Fprintf(os.Stderr, "-repos-fixture %q is not REPO,PRIVATE,SHARED\n", *reposFixture)
+			os.Exit(2)
+		}
+		validate.SetReposFixture(parts[0], parts[1], parts[2])
+	}
+	if *workloadPostures != "" {
+		validate.SetWorkloadPostureIdentities(strings.Split(*workloadPostures, ","))
+	}
 	onlySel := make(map[string]bool)
 	for _, sel := range strings.Split(*only, ",") {
 		if sel = strings.TrimSpace(sel); sel != "" {

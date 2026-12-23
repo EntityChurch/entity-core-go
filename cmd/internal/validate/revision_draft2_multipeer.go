@@ -24,9 +24,9 @@ import (
 // order ranks second (B's is low, FOLLOWING Am. 11 §22.3), so a peer that
 // reads no order from the record — or reads it and not beside — puts B's
 // entry there, and the two peers split.
-const rowRevRuleOrderFromBase = "rev_rule_order_from_the_base_two_peers_one_version"
+const rowRevRuleOrderFromBase = "rev_rule_order_in_the_state_two_peers_one_version"
 
-const revRuleOrderFromBaseDecl = "EXTENSION-REVISION §2.3, §5.1, as amended by " + draft2Following + " (Am. 5 section 15) and " + draft2Kept + " H-8 (section 3r.1), its row REV-RULE-ORDER-FROM-BASE: two peers whose merge base binds a .merge-rule carrying keep-both, keep_both_order and keep_both_order_beside, with no per-call fields, each merging the other's pre-merge head after following it: both put the side with the later declared value at the path, and both produce one version hash"
+const revRuleOrderFromBaseDecl = "EXTENSION-REVISION 4.0 §2.2, §2.3a, §5.1, §11.2a, its row REV-RULE-ORDER-IN-THE-STATE (re-targeted from the retired REV-RULE-ORDER-FROM-BASE, same shape): two peers whose state binds a .merge-rule carrying keep-both, keep_both_order and keep_both_order_beside, with no per-call fields, each going in over the other's pre-merge head after following it: both show the side with the later declared value at the path, and both produce one version hash"
 
 func runRevisionMultiPeer(ctx context.Context, clients []*PeerClient) []CheckResult {
 	r := NewCheckRunner(catRevision)
@@ -36,6 +36,13 @@ func runRevisionMultiPeer(ctx context.Context, clients []*PeerClient) []CheckRes
 			return SkipCheck("needs two peers (-peers a,b)")
 		}
 		return revRuleOrderFromBase(ctx, clients[0], clients[1])
+	})
+	r.Declare(rowRevRemotePrefixAsGiven, revRemotePrefixAsGivenDecl)
+	r.Run(rowRevRemotePrefixAsGiven, func() CheckOutcome {
+		if len(clients) < 2 {
+			return SkipCheck("needs two peers (-peers a,b)")
+		}
+		return revRemotePrefixAsGiven(ctx, clients[0], clients[1])
 	})
 	return r.Results()
 }
@@ -77,7 +84,7 @@ func revRuleOrderFromBase(ctx context.Context, a, b *PeerClient) CheckOutcome {
 			return FailCheck("B: pull the base from A: " + err.Error())
 		}
 		if _, err := revMergeResult(resp); err != nil {
-			return FailCheck("REV-RULE-ORDER-FROM-BASE fixture: B's first pull of the base from A " + err.Error())
+			return FailCheck("REV-RULE-ORDER-IN-THE-STATE fixture: B's first pull of the base from A " + err.Error())
 		}
 		// Each side edits the entry and declares it beside; A's time is later.
 		side := func(c *PeerClient, content string, t uint64) (hash.Hash, entity.Entity, error) {
@@ -110,16 +117,16 @@ func revRuleOrderFromBase(ctx context.Context, a, b *PeerClient) CheckOutcome {
 		}{{a, bPID, "A follows B"}, {b, aPID, "B follows A"}} {
 			resp, err := revCall(ctx, f.c, "fetch", types.RevisionFetchParamsData{Prefix: pfx, Remote: f.remote, RemotePrefix: pfx})
 			if err != nil || resp.Status != 200 {
-				return FailCheck(fmt.Sprintf("REV-RULE-ORDER-FROM-BASE fixture: %s with client-mode fetch: %d %s (%v)", f.label, resp.Status, revisionErrorCode(resp), err))
+				return FailCheck(fmt.Sprintf("REV-RULE-ORDER-IN-THE-STATE fixture: %s with client-mode fetch: %d %s (%v)", f.label, resp.Status, revisionErrorCode(resp), err))
 			}
 		}
 		ma, aresp, err := mergeHeads(ctx, a, d2Heads{prefix: pfx, remote: vb}, types.RevisionMergeParamsData{})
 		if err != nil {
-			return FailCheck(fmt.Sprintf("REV-RULE-ORDER-FROM-BASE FAIL: A's merge of B's head %v", err))
+			return FailCheck(fmt.Sprintf("REV-RULE-ORDER-IN-THE-STATE FAIL: A's merge of B's head %v", err))
 		}
 		mb, bresp, err := mergeHeads(ctx, b, d2Heads{prefix: pfx, remote: va}, types.RevisionMergeParamsData{})
 		if err != nil {
-			return FailCheck(fmt.Sprintf("REV-RULE-ORDER-FROM-BASE FAIL: B's merge of A's head %v", err))
+			return FailCheck(fmt.Sprintf("REV-RULE-ORDER-IN-THE-STATE FAIL: B's merge of A's head %v", err))
 		}
 		atA, err1 := boundHash(ctx, a, pfx+doc)
 		atB, err2 := boundHash(ctx, b, pfx+doc)
@@ -128,11 +135,11 @@ func revRuleOrderFromBase(ctx context.Context, a, b *PeerClient) CheckOutcome {
 		}
 		switch {
 		case atA != docA || atB != docA:
-			return FailCheck(fmt.Sprintf("REV-RULE-ORDER-FROM-BASE FAIL: after each peer merged the other's head (A %d %q, B %d %q), %s binds %s at A and %s at B; want A's entry (%s) at both: the base's record carries keep_both_order modified_at beside .d/, and A declared the later time (300 against 200) while its entry ranks second by content hash (B's entry is %s, low) (Am. 5 section 15; Am. 11 section 22.3)", aresp.Status, ma.Status, bresp.Status, mb.Status, doc, atA, atB, docA, docB))
+			return FailCheck(fmt.Sprintf("REV-RULE-ORDER-IN-THE-STATE FAIL: after each peer merged the other's head (A %d %q, B %d %q), %s binds %s at A and %s at B; want A's entry (%s) at both: the state's record carries keep_both_order modified_at beside .d/, and A declared the later time (300 against 200) while its entry ranks second by content hash (B's entry is %s, low) (Am. 5 section 15; Am. 11 section 22.3)", aresp.Status, ma.Status, bresp.Status, mb.Status, doc, atA, atB, docA, docB))
 		case ma.Version.IsZero() || ma.Version != mb.Version:
-			return FailCheck(fmt.Sprintf("REV-RULE-ORDER-FROM-BASE FAIL: A merged to %s and B to %s; two peers merging one pair of heads under one record make one version", ma.Version, mb.Version))
+			return FailCheck(fmt.Sprintf("REV-RULE-ORDER-IN-THE-STATE FAIL: A merged to %s and B to %s; two peers merging one pair of heads under one record make one version", ma.Version, mb.Version))
 		}
 		return PassCheck(fmt.Sprintf("A and B each merged the other's head under the base's record alone: both put the later-declared entry (A's, high by content hash) at the path, one version %s", ma.Version))
 	}
-	return FailCheck("REV-RULE-ORDER-FROM-BASE fixture: in 12 draws A's entry never ranked second by content hash, so the order could not be told from low")
+	return FailCheck("REV-RULE-ORDER-IN-THE-STATE fixture: in 12 draws A's entry never ranked second by content hash, so the order could not be told from low")
 }

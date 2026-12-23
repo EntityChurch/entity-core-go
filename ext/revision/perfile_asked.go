@@ -89,12 +89,7 @@ func (w *pfWalk) askedMerge(m pfMerge, local, remote hash.Hash, call pfCall) (ha
 	if len(m.open) == 0 || (len(m.cover) < 2 && mutPfAskedTwoOnly) {
 		return hash.Hash{}, m.open
 	}
-	var base *ruleRecord
-	if rh := w.at(m.root, mergeRulePath); !rh.IsZero() {
-		if ent, ok := w.get(rh); ok && ent.Type == types.TypeRevisionMergeRule {
-			base = parseRuleRecord(ent.Data)
-		}
-	}
+	base := w.ruleIn(m.root)
 	marker := types.CanonicalDeletionMarkerHash()
 	var puts []tree.Binding
 	var unbind, open []string
@@ -125,9 +120,16 @@ func (w *pfWalk) askedMerge(m pfMerge, local, remote hash.Hash, call pfCall) (ha
 		}
 		if u := w.unitOf(m.root, p); u != nil {
 			for _, c := range u.members {
-				if c != p && c != conflictsDir+p {
-					unbind = append(unbind, c)
+				if c == p || c == conflictsDir+p {
+					continue
 				}
+				if mutAskedCopiesMarked {
+					// §11.3 as a mutation: the decided unit's copies bind
+					// the marker instead of ending (py P-19a-2).
+					puts = append(puts, tree.Binding{Path: c, Hash: marker})
+					continue
+				}
+				unbind = append(unbind, c)
 			}
 		}
 		puts = append(puts, tree.Binding{Path: p, Hash: pick}, tree.Binding{Path: conflictsDir + p, Hash: marker})

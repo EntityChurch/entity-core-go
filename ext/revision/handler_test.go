@@ -554,12 +554,12 @@ func TestMerge_FastForward_StaleLocalHead_ReturnsRetry(t *testing.T) {
 	// the fact that V_external is the current head, so fastForward against
 	// V2 will succeed normally (V2 is an ancestor of V_external or unrelated).
 	//
-	// The test we CAN exercise directly: call fastForward with an explicitly
+	// The test we CAN exercise directly: call the merge (pfGoIn) with an explicitly
 	// stale localHead, and assert it returns the retry status.
 	revHandler := h
 	revHandler.mu.Lock()
 	defer revHandler.mu.Unlock()
-	resp, _ = revHandler.fastForward(context.Background(), hctx, types.RevisionMergeParamsData{
+	resp = revHandler.pfGoIn(context.Background(), hctx, types.RevisionMergeParamsData{
 		Prefix:        "data/",
 		RemoteVersion: v2Result.Version,
 	}, v1Hash, v2Result.Version) // explicitly pass stale localHead=v1Hash
@@ -570,7 +570,7 @@ func TestMerge_FastForward_StaleLocalHead_ReturnsRetry(t *testing.T) {
 			mergeResult.Status)
 	}
 
-	// Head was NOT overwritten by fastForward — externalHash survives.
+	// Head was NOT overwritten by the merge — externalHash survives.
 	currentHead, _ := hctx.LocationIndex.Get(headPath(testPH(hctx, "data/")))
 	if currentHead != externalHash {
 		t.Fatalf("fastForward overwrote the externally-advanced head despite stale localHead; got %s, want %s",
@@ -814,51 +814,10 @@ func TestMerge_Diverged_Clean(t *testing.T) {
 	}
 }
 
-func TestResolve(t *testing.T) {
-	h := NewHandler()
-	hctx := newTestContext()
-
-	// Manually create a conflict.
-	conflict := types.RevisionConflictData{
-		Path:     "file1",
-		Strategy: "three-way",
-	}
-	conflictEntity, _ := conflict.ToEntity()
-	conflictHash, _ := hctx.Store.Put(conflictEntity)
-	hctx.LocationIndex.Set(conflictPath(testPH(hctx, "data/"), "file1"), conflictHash)
-
-	// Create resolved entity: new content is written first (at the
-	// conflict's original path), then resolved by its hash (A-67 §1 resolve
-	// row — a hash merely held is not admitted).
-	resolvedHash := storeEntity(t, hctx, "data/file1", "test/document", map[string]string{"content": "resolved"})
-
-	req := makeRequest(t, hctx, "resolve", types.RevisionResolveParamsData{
-		Prefix:   "data/",
-		Path:     "file1",
-		Resolved: &resolvedHash,
-	})
-	resp, err := h.Handle(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.Status != 200 {
-		t.Fatalf("expected 200, got %d", resp.Status)
-	}
-
-	// Conflict should be removed.
-	if _, ok := hctx.LocationIndex.Get(conflictPath(testPH(hctx, "data/"), "file1")); ok {
-		t.Fatal("conflict should be removed")
-	}
-
-	// Resolved entity should be at original path.
-	boundHash, ok := hctx.LocationIndex.Get("data/file1")
-	if !ok {
-		t.Fatal("resolved entity not bound")
-	}
-	if boundHash != resolvedHash {
-		t.Fatal("bound hash doesn't match resolved hash")
-	}
-}
+// TestResolve retired with the peer-local conflicts store (EXTENSION-REVISION
+// 4.0 §4.4.5): resolve reads the record the live tree binds. Its rows are
+// TestPerFile_ResolveWritesTheUnitInOneAct, TestPerFile_ResolveWithNoEntityUnbinds
+// and TestA67_ResolveNeedsGetOnTheBoundPath.
 
 func TestMergeStrategy_SourceWins(t *testing.T) {
 	cs := store.NewMemoryContentStore()

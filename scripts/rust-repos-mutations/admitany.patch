@@ -1,0 +1,11 @@
+--- a/bindings/sdk-conventions/repos/src/serve.rs	2026-12-19 17:36:41.446971432 -0600
++++ b/bindings/sdk-conventions/repos/src/serve.rs	2026-12-19 17:36:41.454707849 -0600
+@@ -268,7 +268,7 @@
+         .await
+     {
+         Ok(Some(_)) => serve_admitted(peer, blob_hash, hashes).await,
+-        Ok(None) => not_served(hashes),
++        Ok(None) => serve_admitted(peer, blob_hash, hashes).await,
+         Err(e) => failed(format!(
+             "the admission record is held and could not be read: {e}"
+         )),

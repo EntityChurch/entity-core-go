@@ -129,7 +129,7 @@ func (a *AutoVersioner) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerR
 	// held prefix is serialized behind the transcription and captured by the
 	// next emit.
 	transcription := evt.Context != nil && evt.Context.HandlerPattern == handlerPattern &&
-		transcriptionOps[evt.Context.Operation]
+		(transcriptionOps[evt.Context.Operation] || evt.Context.Operation == "commit")
 
 	a.mu.RLock()
 	inSection := a.held
@@ -363,11 +363,11 @@ func (a *AutoVersioner) fireHeld(cfg types.RevisionConfigData, parentDepth uint6
 
 		// The per-file spike (perfile.go): a version's records are its
 		// parent's less those of the units it writes, never what the live
-		// tree holds under .conflicts/ (DRAFT 4 §11.2), and the live tree
-		// follows once head has moved. False in every build without its tag.
+		// tree holds under .conflicts/ (DRAFT 4 §11.2). False in every build
+		// without its tag.
 		var droppedRecords []string
 		var restoredRecords map[string]hash.Hash
-		if perFile && hasHead {
+		if hasHead {
 			if parentVer, ok := loadVersionFromStore(a.cs, currentHead); ok {
 				r, d, rs, err := writerRecords(a.cs, parentVer.Root, versionRoot)
 				if err != nil {
@@ -453,12 +453,14 @@ func (a *AutoVersioner) fireHeld(cfg types.RevisionConfigData, parentDepth uint6
 			}
 		}
 
-		// The live tree's records follow the new head (§11.2, `commit
-		// (records)`): under the write's author and capability, never under
-		// REVISION's own grant, which covers no binding in the prefix. A
-		// write with no context (peer init) serves nobody and leaves them,
-		// which decides nothing: a present record is never a write.
-		if (len(droppedRecords) > 0 || len(restoredRecords) > 0) && trigger != nil {
+		// Auto-version binds nothing under .conflicts/ (per-file DRAFT 12
+		// §20.2, §11.2): a bind here would be a write made inside its own
+		// trigger, at paths the triggering writer never asked to write, and
+		// what it leaves decides nothing (a present record is no write). The
+		// next operation that moves the head keeps the live tree in step.
+		// mut_avrecordsinstep is go before arch -19-a: the records followed
+		// the new head under the write's author and capability.
+		if mutAVRecordsInStep && (len(droppedRecords) > 0 || len(restoredRecords) > 0) && trigger != nil {
 			unitCtx := &store.MutationContext{
 				AuthorHash:           trigger.AuthorHash,
 				CapabilityHash:       trigger.CapabilityHash,

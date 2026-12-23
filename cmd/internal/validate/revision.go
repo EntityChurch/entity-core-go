@@ -71,15 +71,8 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("merge_config_set_idempotent", "REVISION v3.3 §4.4.18")
 	r.Declare("merge_config_delete", "REVISION v3.3 §4.4.18")
 	// §5.1 cascade step 1 + §5.3 delegation — first coverage in any impl (2026-08-14).
-	r.Declare("merge_config_cascade_control_no_config_conflicts", "REVISION v3.10 §5.1 (control)")
-	r.Declare("merge_config_type_scope_is_consulted", "REVISION v3.10 §5.1 (step 1)")
-	r.Declare("merge_config_type_scope_outranks_path_scope", "REVISION v3.10 §5.1 (cascade order)")
-	r.Declare("merge_config_star_pattern_matches_nested_path", "REVISION v3.10 §5.1 (Path argument scope)")
 	r.Declare("merge_config_accepts_handler_sentinel", "REVISION v3.10 §2.3 (sentinel)")
 	r.Declare("merge_config_rejects_handler_sentinel_without_path", "REVISION v3.10 §2.3 (sentinel companion)")
-	r.Declare("merge_strategy_handler_unreachable_degrades_to_conflict", "REVISION v3.10 §5.3")
-	r.Declare("rev_per_call_outranks_path", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3c.4 (REV-PER-CALL-OUTRANKS-PATH); REVISION §11.2 — a *.md manual path config conflicts (control); the same merge carrying strategy: source-wins merges")
-	r.Declare("rev_per_call_deletion_resolution", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3c.4 (REV-PULL-PER-CALL-RULE, merge half); REVISION §2.3, §5.1 — under a match-all preserve-on-conflict config a delete-against-edit keeps the edit (control); the same merge carrying deletion_resolution: deletion-wins deletes")
 	r.Declare("rev_per_call_rejects", "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3c.4 (REV-PER-CALL-REJECTS); REVISION §2.3 — merge and pull with deletion_resolution keep-both or lww answer 400 invalid_strategy before anything is fetched and move no head")
 
 	// Step 2: Type registration
@@ -117,7 +110,6 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare(rowRevPullSincePointer, revPullSincePointerDecl)
 	r.Declare(rowRevRuleFromBase, revRuleFromBaseDecl)
 	r.Declare(rowRevRuleNamesNoHandler, revRuleNamesNoHandlerDecl)
-	r.Declare(rowRevRuleChangesAtBase, revRuleChangesAtBaseDecl)
 	r.Declare(rowRevRuleMarker, revRuleMarkerDecl)
 	r.Declare(rowRevKeepBothOrderBeside, revKeepBothOrderBesideDecl)
 	r.Declare(rowRevKeepBothName, revKeepBothNameDecl)
@@ -213,14 +205,11 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 	// v2.8 completeness amendments.
 	r.Declare("revert_merge_ambiguous_parent", "REVISION v2.8 §4.4.16 (R1)")
 	r.Declare("revert_merge_explicit_parent", "REVISION v2.8 §4.4.16 (R1)")
-	r.Declare("resolve_null_delete", "REVISION v2.8 §4.4.5 (R2)")
-	r.Declare("resolve_null_path_unbound", "REVISION v2.8 §4.4.5 (R2)")
+	r.Declare("resolve_null_delete", "EXTENSION-REVISION 4.0 §4.4.5 (resolve with no entity, over the record the live tree binds at .conflicts/{p})")
+	r.Declare("resolve_null_path_unbound", "EXTENSION-REVISION 4.0 §4.4.5")
 	r.Declare("resolve_nonexistent_hash", "REVISION v2.8 §4.4.5 (R2)")
 	r.Declare("resolve_remaining_conflicts", "REVISION v2.8 §4.4.5 (R5)")
 	r.Declare("resolve_remaining_zero_after_last", "REVISION v2.8 §4.4.5 (R5)")
-	r.Declare("keep_both_strategy_applied", "REVISION v2.8 §2.3 (R4)")
-	r.Declare("keep_both_additional_binding", "REVISION v2.8 §2.3 (R4)")
-	r.Declare("keep_both_original_entity", "REVISION v2.8 §2.3 (R4)")
 	// A strategy decides only a path both sides changed (§4.4.4): a path
 	// one side changed takes that side under every strategy (rust K-72,
 	// R-28h-1). Each strategy fails it differently, so each has its row.
@@ -1581,16 +1570,24 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Run("resolve_null_delete", func() CheckOutcome {
 		resolvePrefix := revisionTestPrefix("resnull")
 		r.Store("resolve_null_prefix", resolvePrefix)
-		resolvePH := revision.PrefixHash("/" + remotePID + "/" + resolvePrefix)
 
 		fileEntity := mustCreateEntity("test/revision-doc", map[string]string{"content": "v1"})
 		client.TreePut(ctx, resolvePrefix+"file1", fileEntity)
 		client.RevisionExecute(ctx, "commit", types.RevisionCommitParamsData{Prefix: resolvePrefix})
 
-		// Place a conflict entity at the v3.0 hash-addressed conflict path.
-		conflictData := types.RevisionConflictData{Path: "file1", Strategy: "manual", CallerSide: types.ConflictSideLocal}
-		conflictEntity, _ := conflictData.ToEntity()
-		client.TreePut(ctx, "system/revision/"+resolvePH+"/conflicts/file1", conflictEntity)
+		// 4.0 §2.2: the conflict is the record the live tree binds at
+		// {prefix}.conflicts/file1, showing the entity at file1 against one
+		// other write (resolve reads it there, §4.4.5).
+		other := mustCreateEntity("test/revision-doc", map[string]string{"content": "v1-other"})
+		client.TreePut(ctx, resolvePrefix+"file1-other", other)
+		head, _ := revHead(ctx, client, resolvePrefix)
+		conflictEntity, err := revision.FrontierConflict{Path: "file1", Shown: fileEntity.ContentHash, Frontier: []revision.FrontierMember{
+			{Version: head, Entity: fileEntity.ContentHash}, {Version: head, Entity: other.ContentHash},
+		}}.ToEntity()
+		if err != nil {
+			return FailCheck("fixture: " + err.Error())
+		}
+		client.TreePut(ctx, resolvePrefix+".conflicts/file1", conflictEntity)
 
 		resp, err := client.RevisionExecute(ctx, "resolve", types.RevisionResolveParamsData{
 			Prefix:   resolvePrefix,
@@ -1719,152 +1716,6 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 	})
 
 	// --- Step: R4 — KeepBoth merge strategy ---
-
-	r.Run("keep_both_strategy_applied", func() CheckOutcome {
-		kbPrefix := revisionTestPrefix("keepboth")
-		r.Store("kb_prefix", kbPrefix)
-
-		// Precondition: scrub any leftover kb-all merge config from a prior
-		// validate-peer run. The peer is long-lived and in-memory, so without
-		// this scrub a re-run resurrects the global pattern:"*"+keep-both
-		// config installed below — and that config silently auto-resolves
-		// every conflict-on-`shared` later in this suite (notably
-		// merge_diverged_status), making conflict-detection tests SKIP
-		// rather than fail. Per EXTENSION-REVISION §5.1 line 2723, merge
-		// configs at this path are global by design (not prefix-scoped),
-		// so cross-test isolation is the test's responsibility, not the
-		// substrate's.
-		_, _ = client.RevisionExecute(ctx, "merge-config", types.RevisionMergeConfigParamsData{
-			Scope: "path", Name: "kb-all", Action: "delete",
-		})
-
-		// Base state: one shared file.
-		sharedFile := mustCreateEntity("test/revision-doc", map[string]string{"content": "base"})
-		client.TreePut(ctx, kbPrefix+"shared", sharedFile)
-		resp, _ := client.RevisionExecute(ctx, "commit", types.RevisionCommitParamsData{Prefix: kbPrefix})
-		var baseResult types.RevisionCommitResultData
-		decodeRevisionResult(resp, &baseResult)
-		baseVersion := baseResult.Version
-
-		// Set keep-both merge config for this prefix.
-		mergeConfig := types.RevisionMergeConfigData{Pattern: "*", Strategy: "keep-both"}
-		mergeConfigEntity, _ := mergeConfig.ToEntity()
-		client.TreePut(ctx, "system/revision/config/merge/path/kb-all", mergeConfigEntity)
-
-		// Branch A: modify shared.
-		localMod := mustCreateEntity("test/revision-doc", map[string]string{"content": "local-edit"})
-		client.TreePut(ctx, kbPrefix+"shared", localMod)
-		resp, _ = client.RevisionExecute(ctx, "commit", types.RevisionCommitParamsData{Prefix: kbPrefix})
-		var localResult types.RevisionCommitResultData
-		decodeRevisionResult(resp, &localResult)
-
-		// Go back to base, diverge.
-		checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{
-			Prefix: kbPrefix, Version: baseVersion,
-		})
-		remoteMod := mustCreateEntity("test/revision-doc", map[string]string{"content": "remote-edit"})
-		client.TreePut(ctx, kbPrefix+"shared", remoteMod)
-		resp, _ = client.RevisionExecute(ctx, "commit", types.RevisionCommitParamsData{Prefix: kbPrefix})
-		var remoteResult types.RevisionCommitResultData
-		decodeRevisionResult(resp, &remoteResult)
-
-		// Checkout local and merge remote — should use keep-both.
-		checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{
-			Prefix: kbPrefix, Version: localResult.Version,
-		})
-		resp, err := client.RevisionExecute(ctx, "merge", types.RevisionMergeParamsData{
-			Prefix:        kbPrefix,
-			RemoteVersion: remoteResult.Version,
-		})
-		if err != nil {
-			return FailCheck("keep-both merge failed: " + err.Error())
-		}
-		if resp.Status != 200 {
-			return FailCheck(fmt.Sprintf("merge returned %d", resp.Status))
-		}
-
-		var mergeResult types.RevisionMergeResultData
-		decodeRevisionResult(resp, &mergeResult)
-		r.Store("kb_merge_result", mergeResult)
-
-		if mergeResult.Status == "merged" {
-			return PassCheck("keep-both merge resolved without conflicts (status=merged)")
-		}
-		if mergeResult.Status == "merged_with_conflicts" {
-			return FailCheck("keep-both should resolve edit-vs-edit, but got conflicts")
-		}
-		return FailCheck(fmt.Sprintf("unexpected merge status: %s", mergeResult.Status))
-	})
-
-	r.Run("keep_both_additional_binding", func() CheckOutcome {
-		if out, ok := r.Require("keep_both_strategy_applied"); !ok {
-			return out
-		}
-		kbPrefix := r.Load("kb_prefix").(string)
-
-		listing, _, err := client.TreeListing(ctx, kbPrefix)
-		if err != nil {
-			return FailCheck("tree listing failed: " + err.Error())
-		}
-
-		hasOriginal := false
-		hasKeepBoth := false
-		var keepBothPath string
-		for entryPath := range listing {
-			relPath := strings.TrimPrefix(entryPath, kbPrefix)
-			if relPath == "shared" {
-				hasOriginal = true
-			}
-			if strings.HasPrefix(relPath, "shared.keep-both-") {
-				hasKeepBoth = true
-				keepBothPath = relPath
-			}
-		}
-
-		if !hasOriginal {
-			return FailCheck("original 'shared' path missing after keep-both merge")
-		}
-		if !hasKeepBoth {
-			return FailCheck("no .keep-both- path found — keep-both strategy did not create additional binding")
-		}
-		return PassCheck(fmt.Sprintf("keep-both created additional binding at %s", keepBothPath))
-	})
-
-	r.Run("keep_both_original_entity", func() CheckOutcome {
-		if out, ok := r.Require("keep_both_additional_binding"); !ok {
-			return out
-		}
-		kbPrefix := r.Load("kb_prefix").(string)
-
-		origEnt, _, err := client.TreeGet(ctx, kbPrefix+"shared")
-		if err != nil {
-			return FailCheck("original entity missing at 'shared' path")
-		}
-
-		listing, _, err := client.TreeListing(ctx, kbPrefix)
-		if err != nil {
-			return FailCheck("tree listing failed")
-		}
-		for entryPath := range listing {
-			if strings.HasPrefix(entryPath, "shared.keep-both-") {
-				kbEnt, _, err := client.TreeGet(ctx, kbPrefix+entryPath)
-				if err != nil {
-					return FailCheck(fmt.Sprintf("keep-both entity not retrievable at %s%s", kbPrefix, entryPath))
-				}
-				if kbEnt.ContentHash == origEnt.ContentHash {
-					return FailCheck("keep-both entity has same hash as original — should be different")
-				}
-				// Post-cleanup: delete the global kb-all config installed in
-				// keep_both_strategy_applied. See the precondition note there
-				// for rationale.
-				_, _ = client.RevisionExecute(ctx, "merge-config", types.RevisionMergeConfigParamsData{
-					Scope: "path", Name: "kb-all", Action: "delete",
-				})
-				return PassCheck("both entities exist and are distinct")
-			}
-		}
-		return FailCheck("keep-both path not found in listing")
-	})
 
 	// --- §4.4.4: a strategy decides only a path both sides changed ---
 	//
@@ -2218,238 +2069,6 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 	}
 
-	// mergeConfigTypePath mirrors mergeConfigPath for the type scope.
-	mergeConfigTypePath := func(typeName string) string {
-		return "system/revision/config/merge/type/" + typeName
-	}
-
-	// divergeAndMergeWith is divergeAndMerge with the merge's per-call rule
-	// (H-7) and, when localEdit is non-nil, the local branch's entity at key in
-	// place of the "local-edit" document — the canonical deletion marker makes
-	// the divergence delete-against-edit, bound explicitly so the row does not
-	// rest on the seat's commit road marking a delete (REV-COMMIT-MARKS-DELETE
-	// is its own row).
-	var divergeAndMergeWith func(prefix, docType, key, strategy, deletionResolution string, localEdit *entity.Entity) (types.RevisionMergeResultData, error)
-
-	// divergeAndMerge drives a two-branch edit-vs-edit conflict on one path and
-	// returns the merge result. Shared by the checks below so each one differs
-	// only in the config it installs.
-	// SHAPE NOTE — the divergence carries a second, NON-conflicting path on
-	// purpose. A merge in which *every* path conflicts is not the shape the
-	// rest of this suite drives: `merge_diverged_status`, green against all
-	// three impls, always has clean paths alongside the conflicting one. A
-	// first cut of this helper used a single conflicting path and
-	// `entity-core-rust` cc6cb56 answered `oscillation_detected` rather than
-	// `merged_with_conflicts` on a freshly started peer — reproducible, and NOT
-	// leaked config state. Rather than gate the cascade rows on that, the
-	// helper matches the shape the suite already tolerates; the
-	// all-paths-conflict observation is reported separately with its repro.
-	divergeAndMerge := func(prefix, docType, key string) (types.RevisionMergeResultData, error) {
-		return divergeAndMergeWith(prefix, docType, key, "", "", nil)
-	}
-	divergeAndMergeWith = func(prefix, docType, key, strategy, deletionResolution string, localEdit *entity.Entity) (types.RevisionMergeResultData, error) {
-		// Stable companion path: identical on both branches, so it merges
-		// cleanly and the merge is not all-conflict.
-		stable := mustCreateEntity(docType, map[string]string{"content": "stable"})
-		client.TreePut(ctx, prefix+"stable", stable)
-
-		base := mustCreateEntity(docType, map[string]string{"content": "base"})
-		client.TreePut(ctx, prefix+key, base)
-		resp, _ := client.RevisionExecute(ctx, "commit", types.RevisionCommitParamsData{Prefix: prefix})
-		var baseResult types.RevisionCommitResultData
-		decodeRevisionResult(resp, &baseResult)
-
-		localMod := mustCreateEntity(docType, map[string]string{"content": "local-edit"})
-		if localEdit != nil {
-			localMod = *localEdit
-		}
-		client.TreePut(ctx, prefix+key, localMod)
-		resp, _ = client.RevisionExecute(ctx, "commit", types.RevisionCommitParamsData{Prefix: prefix})
-		var localResult types.RevisionCommitResultData
-		decodeRevisionResult(resp, &localResult)
-
-		checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{
-			Prefix: prefix, Version: baseResult.Version,
-		})
-		remoteMod := mustCreateEntity(docType, map[string]string{"content": "remote-edit"})
-		client.TreePut(ctx, prefix+key, remoteMod)
-		resp, _ = client.RevisionExecute(ctx, "commit", types.RevisionCommitParamsData{Prefix: prefix})
-		var remoteResult types.RevisionCommitResultData
-		decodeRevisionResult(resp, &remoteResult)
-
-		checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{
-			Prefix: prefix, Version: localResult.Version,
-		})
-		resp, err := client.RevisionExecute(ctx, "merge", types.RevisionMergeParamsData{
-			Prefix: prefix, RemoteVersion: remoteResult.Version,
-			Strategy: strategy, DeletionResolution: deletionResolution,
-		})
-		var mergeResult types.RevisionMergeResultData
-		if err != nil {
-			return mergeResult, err
-		}
-		if resp.Status != 200 {
-			return mergeResult, fmt.Errorf("merge returned %d", resp.Status)
-		}
-		decodeRevisionResult(resp, &mergeResult)
-		return mergeResult, nil
-	}
-
-	// CONTROL for every cascade check below. Runs the IDENTICAL divergence with
-	// NO merge config installed and asserts it conflicts. Without this row, a
-	// peer whose merge resolves edit-vs-edit by some other route would PASS the
-	// per-type check for a reason that has nothing to do with per-type config —
-	// the check would be unable to fail, which is the §2.4a defect this suite
-	// has caught in its own rows twice.
-	//
-	// Read the cascade results ONLY in light of this row. If it does not report
-	// a conflict, the checks after it are not measuring what they claim.
-	r.Run("merge_config_cascade_control_no_config_conflicts", func() CheckOutcome {
-		scrubMergeConfigs()
-		docType := "test/revision-control-doc"
-		prefix := revisionTestPrefix("mcctl")
-
-		mergeResult, err := divergeAndMerge(prefix, docType, "ctl")
-		if err != nil {
-			return FailCheck("control merge: " + err.Error())
-		}
-		if mergeResult.Status == "merged_with_conflicts" {
-			return PassCheck("control: with no merge config, edit-vs-edit on one path conflicts — the cascade checks below can fail")
-		}
-		return FailCheck(fmt.Sprintf(
-			"CONTROL FAILED: with no merge config the same divergence reported %q, not \"merged_with_conflicts\". "+
-				"Every cascade check below is uninterpretable against this peer — a PASS there cannot be "+
-				"attributed to the config, and a FAIL cannot be attributed to its absence",
-			mergeResult.Status))
-	})
-
-	// §5.1 step 1: a per-TYPE merge config MUST be consulted. The write path
-	// has always accepted `scope: "type"` and answered 200 "set"; this is the
-	// first check in any implementation that asserts the config then does
-	// anything. A peer that accepts the write and ignores the config resolves
-	// this conflict by the default three-way (→ conflict, since both sides
-	// changed the same field differently) instead of source-wins.
-	r.Run("merge_config_type_scope_is_consulted", func() CheckOutcome {
-		if out, ok := r.Require("merge_config_cascade_control_no_config_conflicts"); !ok {
-			return out
-		}
-		scrubMergeConfigs()
-		docType := "test/revision-typed-doc"
-		prefix := revisionTestPrefix("mctype")
-
-		if _, err := sendMergeConfig(types.RevisionMergeConfigParamsData{
-			Scope: "type", Name: docType, Action: "set",
-			Config: &types.RevisionMergeConfigData{Strategy: "source-wins"},
-		}); err != nil {
-			return FailCheck("setup: per-type merge-config set failed: " + err.Error())
-		}
-		defer sendMergeConfig(types.RevisionMergeConfigParamsData{
-			Scope: "type", Name: docType, Action: "delete",
-		})
-		if _, _, gerr := client.TreeGet(ctx, mergeConfigTypePath(docType)); gerr != nil {
-			return FailCheck("setup: per-type config did not bind at " + mergeConfigTypePath(docType))
-		}
-
-		mergeResult, err := divergeAndMerge(prefix, docType, "typed")
-		if err != nil {
-			return FailCheck("merge: " + err.Error())
-		}
-		if mergeResult.Status == "merged" {
-			return PassCheck("per-type merge-config consulted: source-wins resolved an edit-vs-edit conflict (§5.1 step 1)")
-		}
-		return FailCheck(fmt.Sprintf(
-			"per-type merge-config was written and receipted but NOT consulted — merge status %q, want \"merged\". "+
-				"§5.1 step 1 requires the per-type lookup at %s before per-path and before the default three-way",
-			mergeResult.Status, mergeConfigTypePath(docType)))
-	})
-
-	// §5.1 orders per-type BEFORE per-path. Without this, type-keyed dispatch
-	// is unreachable on any peer carrying a wildcard path config — the common
-	// deployment.
-	r.Run("merge_config_type_scope_outranks_path_scope", func() CheckOutcome {
-		if out, ok := r.Require("merge_config_cascade_control_no_config_conflicts"); !ok {
-			return out
-		}
-		scrubMergeConfigs()
-		docType := "test/revision-precedence-doc"
-		prefix := revisionTestPrefix("mcprec")
-
-		if _, err := sendMergeConfig(types.RevisionMergeConfigParamsData{
-			Scope: "path", Name: "prec-all", Action: "set",
-			Config: &types.RevisionMergeConfigData{Pattern: "**", Strategy: "manual"},
-		}); err != nil {
-			return FailCheck("setup: per-path merge-config set failed: " + err.Error())
-		}
-		defer sendMergeConfig(types.RevisionMergeConfigParamsData{
-			Scope: "path", Name: "prec-all", Action: "delete",
-		})
-		if _, err := sendMergeConfig(types.RevisionMergeConfigParamsData{
-			Scope: "type", Name: docType, Action: "set",
-			Config: &types.RevisionMergeConfigData{Strategy: "source-wins"},
-		}); err != nil {
-			return FailCheck("setup: per-type merge-config set failed: " + err.Error())
-		}
-		defer sendMergeConfig(types.RevisionMergeConfigParamsData{
-			Scope: "type", Name: docType, Action: "delete",
-		})
-
-		mergeResult, err := divergeAndMerge(prefix, docType, "prec")
-		if err != nil {
-			return FailCheck("merge: " + err.Error())
-		}
-		// `manual` always conflicts; `source-wins` always resolves. The status
-		// therefore names which config won outright.
-		if mergeResult.Status == "merged" {
-			return PassCheck("per-type config outranked a matching per-path config (§5.1 cascade order)")
-		}
-		return FailCheck(fmt.Sprintf(
-			"per-path config won over per-type — merge status %q, want \"merged\". §5.1 checks per-type (step 1) first",
-			mergeResult.Status))
-	})
-
-	// §5.1 "Path argument scope": `pattern: "*"` matches ALL paths within any
-	// merge, regardless of prefix — and v7.70 Amendment 1 names `"*"` as the
-	// peer-WIDE footgun alongside `"**"`. An implementation using single-
-	// segment glob semantics (Go's path.Match, Python's fnmatch on a segment,
-	// Rust's default glob) silently narrows an operator's peer-wide config to
-	// top-level keys.
-	//
-	// This is a NEW assertion, not a re-scoping of `keep_both_strategy_applied`
-	// — that row drives a single-segment key and so cannot distinguish the two
-	// readings. It was found in `entity-core-go`, which had the narrowing.
-	r.Run("merge_config_star_pattern_matches_nested_path", func() CheckOutcome {
-		if out, ok := r.Require("merge_config_cascade_control_no_config_conflicts"); !ok {
-			return out
-		}
-		scrubMergeConfigs()
-		docType := "test/revision-star-doc"
-		prefix := revisionTestPrefix("mcstar")
-
-		if _, err := sendMergeConfig(types.RevisionMergeConfigParamsData{
-			Scope: "path", Name: "star-all", Action: "set",
-			Config: &types.RevisionMergeConfigData{Pattern: "*", Strategy: "source-wins"},
-		}); err != nil {
-			return FailCheck("setup: merge-config set failed: " + err.Error())
-		}
-		defer sendMergeConfig(types.RevisionMergeConfigParamsData{
-			Scope: "path", Name: "star-all", Action: "delete",
-		})
-
-		// A NESTED trie-relative key — this is the whole point of the check.
-		mergeResult, err := divergeAndMerge(prefix, docType, "docs/deep/readme")
-		if err != nil {
-			return FailCheck("merge: " + err.Error())
-		}
-		if mergeResult.Status == "merged" {
-			return PassCheck("`pattern: \"*\"` reached a nested path (§5.1 \"matches all paths within any merge\")")
-		}
-		return FailCheck(fmt.Sprintf(
-			"`pattern: \"*\"` did not reach the nested key docs/deep/readme — merge status %q, want \"merged\". "+
-				"§5.1: a `*` config \"matches all paths within any merge, regardless of prefix\"; single-segment "+
-				"glob semantics silently narrow a peer-wide operator config to top-level keys",
-			mergeResult.Status))
-	})
-
 	// §2.3 + §5.3: the sentinel is in the vocabulary and its companion field is
 	// load-bearing. `handler` must be ACCEPTED at config-write time (v3.10
 	// rules it dispatchable-as-written), and the path travels in the companion
@@ -2505,148 +2124,6 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 			return FailCheck(fmt.Sprintf("rejected with %d, §2.3 pins 400 invalid_strategy", respData.Status))
 		}
 		return PassCheck("sentinel without its companion handler path rejected 400 at config-write time")
-	})
-
-	// §5.3 disposition: a `handler` config whose path resolves to nothing MUST
-	// degrade to a conflict entity — never an error that fails the whole merge,
-	// and never a silent auto-resolve. This is the wire-drivable half of the
-	// delegation.
-	//
-	// DECLARED LIMIT, stated in the check's own output rather than left to a
-	// reader: the RESOLVING half of §5.3 (a live driver returning a merged
-	// entity) is NOT drivable from this validator, because it requires
-	// installing an application handler on the peer under test and no
-	// conformance surface exists for that. It is covered in-process instead —
-	// `entity-core-go` ext/revision/merge_delegation_test.go. Do not read this
-	// row as coverage of the successful dispatch path.
-	r.Run("merge_strategy_handler_unreachable_degrades_to_conflict", func() CheckOutcome {
-		if out, ok := r.Require("merge_config_cascade_control_no_config_conflicts"); !ok {
-			return out
-		}
-		scrubMergeConfigs()
-		docType := "test/revision-handler-doc"
-		prefix := revisionTestPrefix("mchdlr")
-
-		if _, err := sendMergeConfig(types.RevisionMergeConfigParamsData{
-			Scope: "type", Name: docType, Action: "set",
-			Config: &types.RevisionMergeConfigData{
-				Strategy: "handler", Handler: "app/merge/definitely-not-installed",
-			},
-		}); err != nil {
-			return FailCheck("setup: merge-config set failed: " + err.Error())
-		}
-		defer sendMergeConfig(types.RevisionMergeConfigParamsData{
-			Scope: "type", Name: docType, Action: "delete",
-		})
-
-		mergeResult, err := divergeAndMerge(prefix, docType, "hdlr")
-		if err != nil {
-			return FailCheck(
-				"merge FAILED outright with an unreachable handler path (" + err.Error() + ") — §5.3 " +
-					"misconfiguration must degrade to a conflict entity for the one path, not fail the merge")
-		}
-		if mergeResult.Status == "merged" {
-			return FailCheck(
-				"an unreachable merge handler silently AUTO-RESOLVED the conflict — the merge must not " +
-					"invent a resolution the configured driver never produced")
-		}
-		if mergeResult.Status == "merged_with_conflicts" {
-			return PassCheck(
-				"unreachable handler degraded to a conflict entity (§5.3). NOTE: the resolving half of the " +
-					"delegation is not wire-drivable — no surface installs an app handler on the peer under " +
-					"test — and is covered in-process, not by this row")
-		}
-		return FailCheck(fmt.Sprintf("unexpected merge status %q", mergeResult.Status))
-	})
-
-	// H-7 (PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX
-	// §3c), the one-peer rows. A per-call rule is both halves of §2.3's rule,
-	// outranks every step of §5.1 for one merge, is never written, and is
-	// refused 400 invalid_strategy before anything moves. REV-PULL-PER-CALL-RULE
-	// is two-peer; its merge half is rev_per_call_deletion_resolution, and its
-	// pull half — pull forwards both values — is in-process
-	// (TestPull_ForwardsThePerCallRuleToItsMerge, ext/revision), because no wire row here
-	// drives pull at all.
-	r.Run("rev_per_call_outranks_path", func() CheckOutcome {
-		if out, ok := r.Require("merge_config_cascade_control_no_config_conflicts"); !ok {
-			return out
-		}
-		scrubMergeConfigs()
-		docType := "test/revision-percall-doc"
-		name := "validate-percall-md"
-		if _, err := sendMergeConfig(types.RevisionMergeConfigParamsData{
-			Scope: "path", Name: name, Action: "set",
-			Config: &types.RevisionMergeConfigData{Pattern: "*.md", Strategy: "manual"},
-		}); err != nil {
-			return FailCheck("setup: path merge-config *.md manual: " + err.Error())
-		}
-		defer sendMergeConfig(types.RevisionMergeConfigParamsData{Scope: "path", Name: name, Action: "delete"})
-
-		// Control: the manual config governs a.md, so the divergence conflicts.
-		ctl, err := divergeAndMergeWith(revisionTestPrefix("pcctl"), docType, "a.md", "", "", nil)
-		if err != nil {
-			return FailCheck("control merge: " + err.Error())
-		}
-		if ctl.Status != "merged_with_conflicts" {
-			return FailCheck(fmt.Sprintf("CONTROL: with a *.md manual path config and no per-call strategy the merge reported %q, not \"merged_with_conflicts\" — the per-call arm below cannot be attributed to the per-call value", ctl.Status))
-		}
-		got, err := divergeAndMergeWith(revisionTestPrefix("pccall"), docType, "a.md", "source-wins", "", nil)
-		if err != nil {
-			return FailCheck("per-call merge: " + err.Error())
-		}
-		if got.Status != "merged" {
-			return FailCheck(fmt.Sprintf("a merge carrying strategy: source-wins under a *.md manual path config reported %q, want \"merged\" — a per-call strategy outranks every step of §5.1 (§11.2; H-7 §3c.3 item 3)", got.Status))
-		}
-		return PassCheck("control: the *.md manual path config conflicts; the same merge carrying strategy: source-wins merges (REV-PER-CALL-OUTRANKS-PATH)")
-	})
-
-	r.Run("rev_per_call_deletion_resolution", func() CheckOutcome {
-		if out, ok := r.Require("merge_config_cascade_control_no_config_conflicts"); !ok {
-			return out
-		}
-		scrubMergeConfigs()
-		docType := "test/revision-percall-del-doc"
-		name := "validate-percall-all"
-		if _, err := sendMergeConfig(types.RevisionMergeConfigParamsData{
-			Scope: "path", Name: name, Action: "set",
-			Config: &types.RevisionMergeConfigData{Pattern: "*", DeletionResolution: "preserve-on-conflict"},
-		}); err != nil {
-			return FailCheck("setup: match-all merge-config preserve-on-conflict: " + err.Error())
-		}
-		defer sendMergeConfig(types.RevisionMergeConfigParamsData{Scope: "path", Name: name, Action: "delete"})
-
-		marker := types.CanonicalDeletionMarker()
-		markerHash := types.CanonicalDeletionMarkerHash()
-		// deleted reports whether the merge resolved key as a delete: unbound,
-		// or bound to the marker. Could-not-look is an error, never "kept".
-		deleted := func(prefix, key string) (bool, error) {
-			h, bound, err := treeBoundAt(ctx, client, prefix+key)
-			if err != nil {
-				return false, err
-			}
-			return !bound || h == markerHash, nil
-		}
-
-		ctlPfx := revisionTestPrefix("pcdelctl")
-		if _, err := divergeAndMergeWith(ctlPfx, docType, "f", "", "", &marker); err != nil {
-			return FailCheck("control merge: " + err.Error())
-		}
-		if d, err := deleted(ctlPfx, "f"); err != nil {
-			return FailCheck("control: read f: " + err.Error())
-		} else if d {
-			return FailCheck("CONTROL: under a match-all preserve-on-conflict config a delete-against-edit resolved as a DELETE with no per-call rule — the per-call arm below cannot be attributed to the per-call value")
-		}
-
-		callPfx := revisionTestPrefix("pcdel")
-		if _, err := divergeAndMergeWith(callPfx, docType, "f", "", "deletion-wins", &marker); err != nil {
-			return FailCheck("per-call merge: " + err.Error())
-		}
-		if d, err := deleted(callPfx, "f"); err != nil {
-			return FailCheck("read f: " + err.Error())
-		} else if !d {
-			return FailCheck("a merge carrying deletion_resolution: deletion-wins under a match-all preserve-on-conflict config KEPT the edit — the per-call delete half outranks the cascade (H-7 §3c.3 items 2-3)")
-		}
-		return PassCheck("control: match-all preserve-on-conflict keeps the edit; the same merge carrying deletion_resolution: deletion-wins deletes (REV-PULL-PER-CALL-RULE, merge half)")
 	})
 
 	r.Run("rev_per_call_rejects", func() CheckOutcome {

@@ -690,7 +690,7 @@ capability_denied`, before anything is written, never as a transport code, and t
 undone), and the validator row `an_ambient_send_carries_the_grant_its_target_delivered`. Not in `AGENTS.md`: it is at
 its 30 KiB cap.
 
-## A walk that swallows its errors turns every caller's error check into a no-op (HOST-FILESYSTEM Am. 7 18.5, 2026-12-14) — ANTI-PATTERN, first bite
+## A walk that swallows its errors turns every caller's error check into a no-op (HOST-FILESYSTEM Am. 7 18.5, 2026-12-14; 2026-12-19 twice) — RATIFIED, three bites
 
 **What happened.** go's review told arch that `rescan()` discards its walk's error (`_ = watchedWalk(…)`), and arch
 wrote the rule "a walk that fails anywhere unbinds nothing" on that evidence. Fixing the `_ =` would have changed
@@ -705,6 +705,23 @@ A vanished entry is not incomplete. When you find a swallowed error at a call si
 up the finding: the site may be the smaller half.
 
 **Gate:** `TestWatchedWalk_AnIncompleteWalkSaysSo` (`ext/hostfilesystem`). The Am. 6 build consumes `walkIncomplete`.
+
+**Second and third bites, two shapes (2026-12-19, EXTENSION-REVISION 4.0's sweep): an unknown answered as a "no".**
+- *A bound that met a boundary.* A version's generation bounds the descent walk. Once generations tolerated a parent
+  not held (counting it as no parent, so a merge over a shallow history can complete), the walk pruned on that cut
+  generation. A descent *through* a version not held then answered "does not descend" with no error, where it had
+  failed as shallow history before. Nothing downstream could tell a known "no" from an unknown one. Rule: a bound
+  computed across what is not held is never a pruning bound. A walk that must cross a boundary to answer fails there,
+  except where the answer is known without crossing: a target the walked version is an ancestor of can lie below it
+  only in a cycle. Gates: `TestPerFile_ADescentThroughAVersionNotHeldIsUnknown`, `TestPerFile_RevShallowRelation3`.
+- *A registration that drops its error.* `Handler.RegisterTypes` calls `ReflectType` and discards the error. A type
+  whose shape cannot be reflected (a nested struct with no registered type) is simply not installed, and nothing
+  says so. Only a wire row asking for the type saw it. Gate: `TestRegisterTypes_TheConflictRecordIsFourPointZeros`
+  (`ext/revision`), the conflict record only. **Not swept:** every handler's `RegisterTypes` drops these errors the
+  same way, and a check over all of them is owed.
+
+**Three bites in three shapes: this is a discipline, not a candidate.** An operation that cannot finish its question
+reports that distinctly. It never returns the answer that finishing would have given in the common case.
 
 
 ## A content-addressed result is computed from what names it, and nothing else (2026-12-16, the per-file spike)

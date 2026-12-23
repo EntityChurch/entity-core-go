@@ -10,9 +10,10 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// FOLLOWING Amendment 10 (§21, DRAFT 1, to fold as EXTENSION-REVISION 3.20):
-// two diverged heads with one root go to X, the version named by the content
-// versions under them. One peer holds every version here: the target commits
+// FOLLOWING Amendment 10 (§21), as EXTENSION-REVISION 4.0 restates it
+// (§11.2a: REV-SAME-ROOT-ONE-CROSS-LINK and -STALE, derived: true, merged):
+// two diverged heads with one root go to X, the derived version of the
+// writing versions under them (§3.6). One peer holds every version here: the target commits
 // each content version itself and merges one into another, which is the
 // merge a follower makes once it holds the other's head. The validator
 // computes X from the commit answers' roots and parents, so a peer's X is
@@ -27,8 +28,8 @@ const (
 
 	revSameRootAmendment = "PROPOSAL-FOLLOWING-IS-FETCH-GOING-IN-IS-MERGE-AND-TWO-PEERS-MERGING-ONE-PAIR-OF-HEADS-MAKE-ONE-VERSION Amendment 10 (section 21.3)"
 
-	revSameRootOneCrossLinkDecl = "EXTENSION-REVISION §4.4.4 invariant (3) and the content-identity branch, as amended by " + revSameRootAmendment + ", its rows REV-SAME-ROOT-ONE-CROSS-LINK and REV-SAME-ROOT-KEEPS-LINEAGE: content heads a and b with one root, neither descending, merged either way: 200 converged_identical naming {root, sorted[a, b]}, one hash whichever side merges; head is there; a and b both under it; the next merge is in sync"
-	revSameRootStaleDecl        = "EXTENSION-REVISION §4.4.4, as amended by " + revSameRootAmendment + ", its row REV-SAME-ROOT-STALE: a head that is a cross-link of a and b0, b0 an ancestor of b, merged with b: head is {root, sorted[a, b]}, no parent names b0 or the stale cross-link, and a, b0 and b are all under head"
+	revSameRootOneCrossLinkDecl = "EXTENSION-REVISION 4.0 §3.6, §11.2a (restated from " + revSameRootAmendment + "), its rows REV-SAME-ROOT-ONE-CROSS-LINK and REV-SAME-ROOT-KEEPS-LINEAGE: writing heads a and b with one root, neither descending, merged either way: 200 merged naming {root, sorted[a, b], derived: true}, one hash whichever side merges; head is there; a and b both under it; the next merge is in sync"
+	revSameRootStaleDecl        = "EXTENSION-REVISION 4.0 §3.6, §11.2a (restated from " + revSameRootAmendment + "), its row REV-SAME-ROOT-STALE: a head that is the derived version of a and b0, b0 an ancestor of b, merged with b: 200 merged, head is {root, sorted[a, b], derived: true}, no parent names b0 or the stale cross-link, and a, b0 and b are all under head"
 )
 
 func declareRevSameRootRows(r *CheckRunner) {
@@ -126,9 +127,10 @@ func buildSameRootFixture(ctx context.Context, client *PeerClient) (*sameRootFix
 	return f, PassCheck("")
 }
 
-// crossLink is {root, sorted(parents)}'s hash: the X a peer must name.
+// crossLink is {root, sorted(parents), derived: true}'s hash: the X a peer
+// must name (4.0 §3.6 step 3).
 func crossLink(root hash.Hash, parents ...hash.Hash) (hash.Hash, error) {
-	e, err := types.RevisionEntryData{Root: root, Parents: tree.SortedParents(parents)}.ToEntity()
+	e, err := types.RevisionEntryData{Root: root, Parents: tree.SortedParents(parents), Derived: true}.ToEntity()
 	if err != nil {
 		return hash.Hash{}, err
 	}
@@ -197,8 +199,8 @@ func revSameRootOneCrossLink(ctx context.Context, client *PeerClient, f *sameRoo
 		if err != nil {
 			return FailCheck(side.name + ": " + err.Error())
 		}
-		if mr.Status != "converged_identical" || mr.Version != want {
-			return FailCheck(fmt.Sprintf("%s: %q naming %s; want converged_identical naming {root, sorted[a, b0]} = %s", side.name, mr.Status, mr.Version, want))
+		if mr.Status != "merged" || mr.Version != want {
+			return FailCheck(fmt.Sprintf("%s: %q naming %s; want merged naming {root, sorted[a, b0], derived: true} = %s", side.name, mr.Status, mr.Version, want))
 		}
 		if h, err := f.head(ctx, client); err != nil {
 			return FailCheck(side.name + ": " + err.Error())
@@ -233,13 +235,13 @@ func revSameRootStale(ctx context.Context, client *PeerClient, f *sameRootFixtur
 	if err != nil {
 		return FailCheck("the stale cross-link merging b: " + err.Error())
 	}
-	if mr.Status != "converged_identical" || mr.Version != want {
+	if mr.Status != "merged" || mr.Version != want {
 		storm, _ := crossLink(f.root, stale, f.b)
 		why := ""
 		if mr.Version == storm {
 			why = " — that is {X0, b}, a cross-link of the two heads: the mint that storms"
 		}
-		return FailCheck(fmt.Sprintf("%q naming %s; want converged_identical naming {root, sorted[a, b]} = %s%s", mr.Status, mr.Version, want, why))
+		return FailCheck(fmt.Sprintf("%q naming %s; want merged naming {root, sorted[a, b], derived: true} = %s%s", mr.Status, mr.Version, want, why))
 	}
 	if h, err := f.head(ctx, client); err != nil {
 		return FailCheck(err.Error())

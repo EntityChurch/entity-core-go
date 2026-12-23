@@ -1,4 +1,4 @@
-//go:build spike_perfile || fetchcount
+//go:build fetchcount
 
 package follow
 

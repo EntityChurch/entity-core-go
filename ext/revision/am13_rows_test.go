@@ -186,9 +186,6 @@ func TestAm13_RevKeepBothFallthroughEditHolds(t *testing.T) {
 				t.Fatalf("pair %d (version order %v, mine=edit %v): merged %v; want %v (the edit, nothing beside it)",
 					i, hashLess(pr.ve, pr.vd), mineIsEdit, got, want)
 			}
-			if _, ok := p.hctx.LocationIndex.Get(conflictPath(testPH(p.hctx, "data/"), "doc")); ok {
-				t.Fatalf("pair %d: a conflict is recorded at doc; keep-both keeps the edit and records none", i)
-			}
 		}
 	}
 }

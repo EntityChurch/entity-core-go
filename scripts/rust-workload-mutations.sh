@@ -7,6 +7,9 @@
 #
 # IDENTITY  the validator identity granted host/workload (default wl-a;
 #           `go run ./cmd/peer-manager identity init wl-a` makes one).
+#           Three more are granted the postures WL-24's ["*"] arm and WL-33's
+#           admitting and one-origin arms run as: wl-star (=*), wl-any (reach
+#           any), wl-one (reach https://example.org). `identity init` each once.
 # MUTATION  patch names without .patch; default every patch in the directory.
 #
 # For each: build (scripts/rust-native-peer.sh), start a native rust peer with
@@ -35,17 +38,21 @@ img=$(podman image inspect --format '{{index .RepoDigests 0}}' localhost/entity-
 for m in "$@"; do
 	echo "=== $m"
 	patch=
-	[ "$m" = none ] || patch=$dir/$m.patch
+	[ "$m" = none ] || patch=$PWD/$dir/$m.patch
 	line=$(./scripts/rust-native-peer.sh "$ref" $patch) || exit 2
 	eval "$line"
 	name=wlmut-$m
 	addr=$(go run ./cmd/peer-manager start --name "$name" --type rust --debug \
-		--workload-runner "$img" --workload-grant "$ident" | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
+		--workload-runner "$img" --workload-grant "$ident" \
+		--workload-grant 'wl-star=*' \
+		--workload-grant wl-any --workload-reach wl-any=any \
+		--workload-grant wl-one --workload-reach wl-one=https://example.org |
+		sed -n 's/.*addr=\([^ ]*\).*/\1/p')
 	if [ -z "$addr" ]; then
 		echo "the peer did not start" >&2
 		exit 2
 	fi
 	go run ./cmd/validate-peer -addr "$addr" -identity "$ident" -workload-image "$img" \
-		-category host_workload -failures-only
+		-workload-posture-identities wl-star,wl-any,wl-one -category host_workload -failures-only
 	go run ./cmd/peer-manager stop "$name" >/dev/null
 done

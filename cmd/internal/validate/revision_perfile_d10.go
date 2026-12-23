@@ -25,11 +25,11 @@ const (
 	rowPfPickDecides       = "rev_pf_pick_decides_or_writes_nothing"
 	rowPfPickOverOpen      = "rev_pf_pick_over_an_open_conflict"
 
-	refPfResolveEditedCopy = "EXTENSION-REVISION §4.4.5, as amended by " + pfDraft10 + " §18.1 (REV-RESOLVE-EDITED-COPY-STANDS): under keep-both, a person edits the kept copy, then resolves doc to the entity it shows: doc keeps it, the record is unbound, the edited copy stays bound, and the next version binds the marker at .conflicts/doc. Red when resolve unbinds whatever is bound at the copy's name"
-	refPfResolveUnitOnly   = "EXTENSION-REVISION §4.4.5, as amended by " + pfDraft10 + " §18.1 (REV-RESOLVE-UNIT-ONLY): resolve naming a held entity, readable and bound elsewhere in the prefix but neither at doc nor at a kept copy of its unit, answers 404 resolved_not_found; nothing is bound and the record stays bound"
-	refPfAskedNothingIn    = "EXTENSION-REVISION §4.4.4, as amended by " + pfDraft10 + " §18.2 (REV-ASKED-NOTHING-COMING-IN): A holds doc open at D. A target-wins merge of D answers already_in_sync, and of an ancestor of D already_ahead; A's head does not move and doc stays open. Red when the asked merge is placed before the relationship (it answers merged)"
-	refPfPickDecides       = "EXTENSION-REVISION §4.4.15, §4.4.16, as amended by " + pfDraft10 + " §18.3 (REV-PICK-DECIDES-OR-WRITES-NOTHING): cherry-pick of a version that changed doc, where the local head has since written doc differently: with no strategy, 200 undecided naming doc, no version, head unmoved, no record under .conflicts/ and none in system/revision/{H}/conflicts/; source-wins binds the picked entity, target-wins leaves doc, neither binds a record. The same for revert. Red when a pick records a conflict anywhere"
-	refPfPickOverOpen      = "EXTENSION-REVISION §4.4.15, as amended by " + pfDraft10 + " §18.3 (REV-PICK-OVER-AN-OPEN-CONFLICT): cherry-pick of a change to doc where the local head holds doc open — the change made off the open version itself, so the open conflict alone needs the decision: with no strategy, undecided; source-wins writes the unit and the next reader sees no conflict at doc; target-wins leaves doc open"
+	refPfResolveEditedCopy = "EXTENSION-REVISION 4.0 §11.2a (REV-RESOLVE-EDITED-COPY-STANDS; folded from " + pfDraft10 + " §18.1): under keep-both, a person edits the kept copy, then resolves doc to the entity it shows: doc keeps it, the record is unbound, the edited copy stays bound, and the next version binds the marker at .conflicts/doc. Red when resolve unbinds whatever is bound at the copy's name"
+	refPfResolveUnitOnly   = "EXTENSION-REVISION 4.0 §11.2a (REV-RESOLVE-UNIT-ONLY; folded from " + pfDraft10 + " §18.1): resolve naming a held entity, readable and bound elsewhere in the prefix but neither at doc nor at a kept copy of its unit, answers 404 resolved_not_found; nothing is bound and the record stays bound"
+	refPfAskedNothingIn    = "EXTENSION-REVISION 4.0 §11.2a (REV-ASKED-NOTHING-COMING-IN; folded from " + pfDraft10 + " §18.2): A holds doc open at D. A target-wins merge of D answers already_in_sync, and of an ancestor of D already_ahead; A's head does not move and doc stays open. Red when the asked merge is placed before the relationship (it answers merged)"
+	refPfPickDecides       = "EXTENSION-REVISION 4.0 §11.2a (REV-PICK-DECIDES-OR-WRITES-NOTHING; folded from " + pfDraft10 + " §18.3): cherry-pick of a version that changed doc, where the local head has since written doc differently: with no strategy, 200 undecided naming doc, no version, head unmoved, no record under .conflicts/ and none in system/revision/{H}/conflicts/; source-wins binds the picked entity and binds no record; target-wins decides the only changed path, so it writes nothing and mints nothing (DRAFT 11 §19.5: the applied word, no version, head unmoved). The same for revert. Red when a pick records a conflict anywhere"
+	refPfPickOverOpen      = "EXTENSION-REVISION 4.0 §11.2a (REV-PICK-OVER-AN-OPEN-CONFLICT; folded from " + pfDraft10 + " §18.3): cherry-pick of a change to doc where the local head holds doc open — the change made off the open version itself, so the open conflict alone needs the decision: with no strategy, undecided; source-wins writes the unit and the next reader sees no conflict at doc; target-wins writes nothing and leaves doc open (DRAFT 11 §19.5: no version, head unmoved)"
 )
 
 func runRevisionPerFileD10(ctx context.Context, client *PeerClient, r *CheckRunner) {
@@ -157,7 +157,7 @@ func runRevisionPerFileD10(ctx context.Context, client *PeerClient, r *CheckRunn
 				}
 			}
 		}
-		return PassCheck("cherry-pick and revert: undecided writes nothing; source-wins and target-wins each mint one version that binds no record")
+		return PassCheck("cherry-pick and revert: undecided writes nothing; source-wins mints one version that binds no record; target-wins writes nothing and mints nothing")
 	})
 
 	r.Run(rowPfPickOverOpen, func() CheckOutcome {
@@ -166,7 +166,7 @@ func runRevisionPerFileD10(ctx context.Context, client *PeerClient, r *CheckRunn
 				return FailCheck(fmt.Sprintf("strategy %q: %s (%s)", s, msg, refPfPickOverOpen))
 			}
 		}
-		return PassCheck("over an open conflict: undecided with none, source-wins closes it, target-wins leaves it open")
+		return PassCheck("over an open conflict: undecided with none, source-wins closes it, target-wins writes nothing and leaves it open")
 	})
 }
 
@@ -227,11 +227,20 @@ func w10PickOverOpen(ctx context.Context, client *PeerClient, strategy string) s
 }
 
 type w10Pick struct {
+	op        string
 	status    uint
 	code      string
 	word      string
 	version   hash.Hash
 	conflicts []string
+}
+
+// w10Applied is the pick's applied word: cherry_picked or reverted.
+func w10Applied(a w10Pick) string {
+	if a.op == "revert" {
+		return "reverted"
+	}
+	return "cherry_picked"
 }
 
 func (w *pfWire) pick(op string, v hash.Hash, strategy string) (w10Pick, string) {
@@ -251,13 +260,13 @@ func (w *pfWire) pick(op string, v hash.Hash, strategy string) (w10Pick, string)
 		if _, err := decodeRevisionResult(resp, &res); err != nil {
 			return w10Pick{}, err.Error()
 		}
-		return w10Pick{status: 200, word: res.Status, version: res.Version, conflicts: res.Conflicts}, ""
+		return w10Pick{op: op, status: 200, word: res.Status, version: res.Version, conflicts: res.Conflicts}, ""
 	}
 	var res types.RevisionCherryPickResultData
 	if _, err := decodeRevisionResult(resp, &res); err != nil {
 		return w10Pick{}, err.Error()
 	}
-	return w10Pick{status: 200, word: res.Status, version: res.Version, conflicts: res.Conflicts}, ""
+	return w10Pick{op: op, status: 200, word: res.Status, version: res.Version, conflicts: res.Conflicts}, ""
 }
 
 // pickHolds judges a pick at local over doc: "" where it holds. applies is
@@ -282,6 +291,24 @@ func (w *pfWire) pickHolds(a w10Pick, local hash.Hash, strategy string, applies,
 		}
 		return ""
 	}
+	if strategy == "target-wins" {
+		// DRAFT 11 §19.5 (py P-18d-1): target-wins decides the only changed
+		// path, so the pick writes nothing: its applied word, no version,
+		// head unmoved, doc as it was.
+		if a.word != w10Applied(a) || !a.version.IsZero() || len(a.conflicts) != 0 {
+			return fmt.Sprintf("answered %s %v version %s, want the applied word and no version: target-wins decided the only changed path, so the pick writes nothing (%s §19.5)", a.word, a.conflicts, a.version, pfDraft10)
+		}
+		if h, err := revHead(w.ctx, w.c, w.prefix); err != nil || h != local {
+			return fmt.Sprintf("a pick that writes nothing moved head to %s (%v)", h, err)
+		}
+		if h, _, _ := treeBoundAt(w.ctx, w.c, w.prefix+"doc"); h != kept {
+			return "target-wins wrote doc"
+		}
+		if _, bound, _ := treeBoundAt(w.ctx, w.c, w.prefix+".conflicts/doc"); bound != open {
+			return fmt.Sprintf("target-wins changed .conflicts/doc: bound %v, want %v", bound, open)
+		}
+		return ""
+	}
 	if a.version.IsZero() || len(a.conflicts) != 0 || strings.Contains(a.word, "conflict") {
 		return fmt.Sprintf("answered %s %v version %s, want one version and no conflicts", a.word, a.conflicts, a.version)
 	}
@@ -292,25 +319,14 @@ func (w *pfWire) pickHolds(a w10Pick, local hash.Hash, strategy string, applies,
 	if !slices.Equal(ve.Parents, []hash.Hash{local}) {
 		return fmt.Sprintf("the pick's parents are %v, want the local head %s", ve.Parents, local)
 	}
-	want := applies
-	if strategy == "target-wins" {
-		want = kept
-	}
-	if got, _, err := w.at(ve.Root, "doc"); err != nil || got != want {
-		return fmt.Sprintf("the version binds %s at doc, want %s", got, want)
+	if got, _, err := w.at(ve.Root, "doc"); err != nil || got != applies {
+		return fmt.Sprintf("the version binds %s at doc, want %s", got, applies)
 	}
 	recH, recBound, err := w.at(ve.Root, ".conflicts/doc")
 	if err != nil {
 		return "read .conflicts/doc: " + err.Error()
 	}
 	switch {
-	case open && strategy == "target-wins":
-		if !recBound || pfIsMarker(recH) {
-			return "target-wins over an open conflict closed it: doc must stay open"
-		}
-		if _, bound, _ := treeBoundAt(w.ctx, w.c, w.prefix+".conflicts/doc"); !bound {
-			return "target-wins unbound the live record"
-		}
 	case open:
 		if msg := w.wantMarker(ve.Root, ".conflicts/doc", "source-wins over an open conflict"); msg != "" {
 			return msg + ": writing the unit closes it, and the next reader must see no conflict"

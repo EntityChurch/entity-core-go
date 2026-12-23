@@ -67,9 +67,10 @@ package revision
 //
 // And one per DRAFT 10 pick rule (§18.3):
 //
-//	-tags mut_pfpick321       a per-file pick runs 3.21's: it records what it
-//	                          cannot apply in the retired store and answers
-//	                          *_with_conflicts (against §18.3)
+//	-tags mut_pfpick321       a pick that cannot decide answers 3.21's
+//	                          *_with_conflicts word instead of undecided
+//	                          (against 4.0 §4.4.15; the 3.21 path is gone, so
+//	                          the mutation fakes its answer)
 //	-tags mut_pfpickopenblind a pick reads an open conflict at a path it would
 //	                          write as no decision, and closes it unasked
 //	                          (against §18.3's second clause)
@@ -156,19 +157,32 @@ var (
 	mutPfMarkerAbsent bool
 	mutPfAskedIgnored bool // §5: a per-call value read as no value (the spike before it)
 
-	mutPfWordInherited    bool // DRAFT 9 §16.1: the answer counts a conflict every member already records
-	mutPfDryRun321        bool // DRAFT 9 §16.1: a per-file dry run answered by 3.21's merge
-	mutPfAskedTwoOnly     bool // §5: a one-member cover decides nothing (go before rust -18-a)
-	mutPfResolveRetired   bool // §4/§6.1: per-file resolve reads the retired peer-local store, as before
-	mutPfLeftoverKept     bool // §11.2: a writer keeps a record the live tree holds where its parent binds the marker
-	mutPfAcceptNoWrite    bool // §11.2/§13.2: the marker under .conflicts/ is no write, so an accept closes nothing where it goes in
-	mutPfPick321          bool // DRAFT 10 §18.3: a per-file pick runs 3.21's and records a conflict
-	mutPfPickOpenBlind    bool // DRAFT 10 §18.3: an open conflict at a path a pick writes needs no decision
-	mutPfPickCopyShape    bool // §18.1/§18.3: a pick skips every copy-shaped path, an edited copy too (py SA-PY-190)
-	mutPfPickKeepsCopies  bool // §11.3/§18.3: a pick that closes a unit keeps its kept copies (rust PF-PICK-COPIES)
-	mutPfResolveEndsWrite bool // DRAFT 10 §18.1: resolve unbinds an edited kept copy
-	mutPfResolveAnyHeld   bool // DRAFT 10 §18.1: resolve admits an entity outside the unit
-	mutPfAskedFirst       bool // DRAFT 10 §18.2: an asked merge in sync or ahead decides
+	mutPfWordInherited      bool // DRAFT 9 §16.1: the answer counts a conflict every member already records
+	mutPfDryRun321          bool // §4.4.4: a dry run answers would_merge without the merge's own test, as 3.21's did
+	mutPfAskedTwoOnly       bool // §5: a one-member cover decides nothing (go before rust -18-a)
+	mutPfResolveRetired     bool // §4.4.5: resolve and status read the retired peer-local store, which holds nothing
+	mutPfLeftoverKept       bool // §11.2: a writer keeps a record the live tree holds where its parent binds the marker
+	mutPfAcceptNoWrite      bool // §11.2/§13.2: the marker under .conflicts/ is no write, so an accept closes nothing where it goes in
+	mutPfPick321            bool // §4.4.15: an undecided pick answers 3.21's *_with_conflicts word
+	mutPfPickOpenBlind      bool // DRAFT 10 §18.3: an open conflict at a path a pick writes needs no decision
+	mutPfPickCopyShape      bool // §18.1/§18.3: a pick skips every copy-shaped path, an edited copy too (py SA-PY-190)
+	mutPfPickKeepsCopies    bool // §11.3/§18.3: a pick that closes a unit keeps its kept copies (rust PF-PICK-COPIES)
+	mutPfResolveEndsWrite   bool // DRAFT 10 §18.1: resolve unbinds an edited kept copy
+	mutPfResolveAnyHeld     bool // DRAFT 10 §18.1: resolve admits an entity outside the unit
+	mutPfAskedFirst         bool // DRAFT 10 §18.2: an asked merge in sync or ahead decides
+	mutPfUndecidedNamesAll  bool // DRAFT 11 §19.4: undecided names every path, readable or not
+	mutPfPickMintsEmpty     bool // DRAFT 11 §19.5: a pick that writes no path still mints a version
+	mutPfPickHistoryWalk    bool // DRAFT 11 §19.1: a path the head wrote since the ancestor needs a decision, by a history walk
+	mutOwnCountsWrites      bool // §10.2: own resolution counts the frontier's writes, not its entities (go before rust R-18j-1)
+	mutOwnCopiesMarked      bool // §11.3: own resolution binds the marker at kept copies, as go did before rust R-18j-2
+	mutOwnHandlerOnly       bool // §9.3, §11.5: own resolution runs a handler only; a built-in entry and a deletion_resolution resolve nothing (go before rust -18-j)
+	mutRemotePrefixResolved bool // 3.23 §4.4.6: the caller resolves prefix before sending it (§4.4.9's old pseudocode)
+	mutCommitRecordsNone    bool // §11.2 `commit (records)`: a commit leaves the live tree's records as they were (go before arch -19-a A-19a-2)
+	mutCommitRecordsAllow   bool // §9.5: a commit binds a record its caller may not put (py before 5acae4c)
+	mutCommitRecordsKeep    bool // §12.3's writer's trap: a commit keeps a live record the version binds with other bytes
+	mutAVRecordsInStep      bool // §20.2: auto-version keeps the live tree's records in step (go before arch -19-a A-19a-1)
+	mutAskedCopiesMarked    bool // §11.3, §16.4: an asked merge binds the marker at a decided unit's kept copies instead of ending them (py P-19a-2)
+	mutRuleRedecided        bool // 4.0 §3.6 step 2: .merge-rule re-decided under the rule it gave, its record skipped (go and rust before arch -19-h A-19h-3)
 
 	mutBehindUnbounded  bool // A5: behind since expanded whole, as before the bound
 	mutGenUncached      bool // A5: no generation kept between operations
@@ -177,7 +191,7 @@ var (
 
 	mutPairMint     bool
 	mutOneParent    bool
-	mutVersionRank  bool
+	mutVersionRank  bool // §2.2: the display shows what the smallest version hash in the frontier binds
 	mutSmallestBase bool
 	mutBindLow      bool
 	mutInnerResult  bool
@@ -185,4 +199,7 @@ var (
 	mutInnerBase    bool
 	// mutKeepBothMarker: keep-both ranks a deletion marker (§24.4's mutation).
 	mutKeepBothMarker bool
+	// mutNothingInRecords: a merge with nothing coming in keeps the live
+	// tree's records in step anyway (against 4.1 §2.2, §4.4.4).
+	mutNothingInRecords bool
 )

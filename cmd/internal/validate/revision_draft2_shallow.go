@@ -344,16 +344,16 @@ const (
 	draft2Following         = "PROPOSAL-FOLLOWING-IS-FETCH-GOING-IN-IS-MERGE-AND-TWO-PEERS-MERGING-ONE-PAIR-OF-HEADS-MAKE-ONE-VERSION DRAFT 2"
 	draft2Kept              = "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX"
 	revShallowRefusesDecl   = "EXTENSION-REVISION §3.3, §4.4.4, §4.4.8, as amended by " + draft2Following + " (R-3; Am. 3 section 13.2), its row REV-SHALLOW-REFUSES: a follower that fetched to depth 1 merges a diverged head — a bare merge answers 409 shallow_history naming the boundary; pull deepens with a frontier page of the boundary's unheld parents and no since, leaves the remote pointer at the head the first page named, holds the tree of every version the deepen admitted (a diff of r1 → r3 and of r2 → r3 at the follower answers 200 naming what each adds), and gives the version a follower holding the whole history gives"
-	revShallowCommonDecl    = "EXTENSION-REVISION §3.3, §4.4.10, as amended by " + draft2Following + " (R-3; Am. 2 section 12.1), its row REV-SHALLOW-COMMON-1: heads a → {B, P}, b → {B, Q}, B → Y1 → (not held) → z, P → z, Q → z, z sorting before B — find-ancestor and merge answer 409 shallow_history naming Y1, the smallest deciding boundary. Controls: Y1's parent held → find-ancestor answers B and the merge completes; a boundary below B only, B the sole held maximal member → find-ancestor answers B, nothing named, and the merge completes (Am. 6 section 16.2)"
+	revShallowCommonDecl    = "EXTENSION-REVISION 4.0 §3.3, §4.4.10, §11.2a (restated: the find-ancestor arm only; from " + draft2Following + " R-3, Am. 2 section 12.1), its row REV-SHALLOW-COMMON-1: heads a → {B, P}, b → {B, Q}, B → Y1 → (not held) → z, P → z, Q → z, z sorting before B — find-ancestor answers 409 shallow_history naming Y1, the smallest deciding boundary. Controls: Y1's parent held → find-ancestor answers B and the merge completes; a boundary below B only, B the sole held maximal member → find-ancestor answers B, nothing named, and the merge completes (Am. 6 section 16.2)"
 	revShallowRelation1Decl = "EXTENSION-REVISION §3.4, §4.4.3, §4.4.4, as amended by " + draft2Following + " (Am. 4 section 14.1, Am. 6 section 16.1), its row REV-SHALLOW-RELATION-1: a follower whose head is two versions below the remote's newest fetches at depth 1, then merges the remote pointer → 409 shallow_history naming the boundary, and status at the same state answers 200: status walks nothing. Control: the same fetch at full depth → merge answers fast_forward"
 	revShallowRelation2Decl = "EXTENSION-REVISION §3.4, §4.4.4, as amended by " + draft2Following + " (Am. 4 section 14.1, Am. 6 section 16.1), its row REV-SHALLOW-RELATION-2: a follower whose head descends from the remote pointer, with its own history below the pointer not held, merges the pointer → already_ahead: the walk from its head finds the pointer, and a found answer is never refused"
-	revShallowRelation3Decl = "EXTENSION-REVISION §3.3, §3.4, §4.4.4, as amended by " + draft2Following + " (Am. 6 section 16.2), its row REV-SHALLOW-RELATION-3: two diverged heads over a common X whose parent is not held, X the only held maximal common ancestor → merge merges with base X, and no 409: a boundary both walks reach hides neither head. Control: the same heads with a boundary only one walk reaches → 409 shallow_history naming it"
-	revShallowDeepen2Decl   = "EXTENSION-REVISION §4.4.8, as amended by " + draft2Following + " (Am. 3 section 13.2), its row REV-SHALLOW-DEEPEN-2: a remote that serves the deepen page → the merge base is found and the pull merges; a remote that answers the deepen page without the boundary's parents → 502 incomplete_walk, missing_hash the smallest unheld parent, declared_by the boundary, after one deepen"
+	revShallowRelation3Decl = "EXTENSION-REVISION 4.0 §3.4, §3.5, §11.2a (restated from " + draft2Following + " Am. 6 section 16.2: the deciding members are found by reachability, nothing below the frontier read), its row REV-SHALLOW-RELATION-3: two diverged heads over a common X whose parent is not held, X the only held maximal common ancestor → merge merges with base X, and no 409: a boundary both walks reach hides neither head. Control: the same heads with a boundary only one walk reaches → 409 shallow_history naming it"
+	revShallowDeepen2Decl   = "EXTENSION-REVISION 4.0 §4.4.8, §11.2a (restated, from " + draft2Following + " Am. 3 section 13.2), its row REV-SHALLOW-DEEPEN-2: a remote that serves the deepen page → the merge base is found and the pull merges; a remote that answers the deepen page without the boundary's parents → 502 incomplete_walk, missing_hash the smallest unheld parent, declared_by the boundary, after one deepen"
 	revPullDeepen404Decl    = "EXTENSION-REVISION §4.4.8, as amended by " + draft2Kept + " H-14 (section 3p.2), its row REV-PULL-DEEPEN-404: a remote whose served version declares a parent it then answers 404 version_not_found for, at the deepen → 502 incomplete_walk, missing_hash that parent, declared_by the version that declared it, never remote_refused"
 	revPullRefusedDecl      = "EXTENSION-REVISION §4.4.8, as amended by " + draft2Kept + " H-14 (section 3k.1), its row REV-PULL-REFUSED: the remote refuses this peer's fetch 403 capability_denied → pull answers 502 remote_refused with remote_status 403 and remote_code capability_denied, and writes no binding. Control: the same remote serving everything, and the pull merges"
 	revPullWithheldDecl     = "EXTENSION-REVISION §4.4.8, as amended by " + draft2Kept + " H-14 (section 3k.1), its row REV-PULL-WITHHELD: the remote answers fetch-entities with a node its own version declares missing → 502 incomplete_walk with missing_hash and declared_by, and no binding is written. Control: the same remote serving everything, and the pull merges"
 	revPullUnreachableDecl  = "EXTENSION-REVISION §4.4.8, as amended by " + draft2Kept + " H-14 (sections 3k.1 and 3o.1), its row REV-PULL-UNREACHABLE: the remote is not reachable → the answer is ENTITY-CORE-PROTOCOL §6.12's or §4.7's code, as itself (a dial that reached no responder: 503 service_unavailable), never remote_refused, and no binding is written"
-	revPullSincePointerDecl = "EXTENSION-REVISION §4.4.6, §4.4.8, §11.2a, its row REV-PULL-SINCE-POINTER (3.21): A and B both edit and each pulls the other once; A edits again; B pulls A with no since: B's since is the content versions under the head it last took from A, and A's fetch returns only the versions after it. Control: B passes its own head, and the walk returns the whole history to the bound. Driven both ways round, the target as B (the since it sends) and as A (what its fetch returns)"
+	revPullSincePointerDecl = "EXTENSION-REVISION 4.0 §4.4.6, §4.4.8, §11.2a, its row REV-PULL-SINCE-POINTER (restated: since is the cover of the head last taken): A and B both edit and each pulls the other once; A edits again; B pulls A with no since: B's since is the content versions under the head it last took from A, and A's fetch returns only the versions after it. Control: B passes its own head, and the walk returns the whole history to the bound. Driven both ways round, the target as B (the since it sends) and as A (what its fetch returns)"
 )
 
 // addDraft2ShallowRows runs the rows; runRevision declares them, so the
@@ -520,10 +520,15 @@ func buildCommonShape(d *scriptedDAG, tag string) (commonShape, error) {
 	if s.Q, err = d.version(map[string]entity.Entity{"f": d.leaf(tag + "-Q")}, s.z); err != nil {
 		return s, err
 	}
-	if s.a, err = d.version(map[string]entity.Entity{"f": d.leaf(tag + "-a")}, s.B, s.P); err != nil {
+	// a and b each write f over a base state that holds f open (B against P,
+	// B against Q), so each binds the marker at .conflicts/f (EXTENSION-
+	// REVISION 4.0 §2.2's equation, checked on receipt, §3.7). Without it a
+	// 4.0 peer answers the first sync 409 derived_mismatch.
+	marker := types.CanonicalDeletionMarker()
+	if s.a, err = d.version(map[string]entity.Entity{"f": d.leaf(tag + "-a"), ".conflicts/f": marker}, s.B, s.P); err != nil {
 		return s, err
 	}
-	if s.b, err = d.version(map[string]entity.Entity{"f": d.leaf(tag + "-b")}, s.B, s.Q); err != nil {
+	if s.b, err = d.version(map[string]entity.Entity{"f": d.leaf(tag + "-b"), ".conflicts/f": marker}, s.B, s.Q); err != nil {
 		return s, err
 	}
 	return s, nil
@@ -605,13 +610,7 @@ func revShallowCommon(ctx context.Context, client *PeerClient) CheckOutcome {
 		if ed := revErrorData(fresp); fresp.Status != 409 || ed.Code != "shallow_history" || ed.Version != s.Y1 {
 			return FailCheck(fmt.Sprintf("REV-SHALLOW-COMMON-1 FAIL: find-ancestor(a, b) with Y1's parent not held answered %d %q version=%s ancestor=%s; want 409 shallow_history naming Y1 (%s). The held maximal set is {B (%s), z (%s)} and z sorts first: z may be an ancestor of B through what is not held (Am. 2 section 12.1)", fresp.Status, ed.Code, ed.Version, anc, s.Y1, s.B, s.z))
 		}
-		mresp, err := revCall(ctx, client, "merge", types.RevisionMergeParamsData{Prefix: pfx, RemoteVersion: s.b})
-		if err != nil {
-			return FailCheck("merge: " + err.Error())
-		}
-		if ed := revErrorData(mresp); mresp.Status != 409 || ed.Code != "shallow_history" || ed.Version != s.Y1 {
-			return FailCheck(fmt.Sprintf("REV-SHALLOW-COMMON-1 FAIL: merge of b at head a answered %d %q version=%s; want 409 shallow_history naming Y1 (%s)", mresp.Status, ed.Code, ed.Version, s.Y1))
-		}
+		// 4.0 retires the merge arm: no merge reads a merge base (§3.3).
 
 		// Control 1: a fresh DAG of the same shape, X served.
 		d1 := newScriptedDAG()
@@ -673,7 +672,7 @@ func revShallowCommon(ctx context.Context, client *PeerClient) CheckOutcome {
 		if mr, err := revMergeResult(m2); err != nil || mr.Version.IsZero() {
 			return FailCheck(fmt.Sprintf("REV-SHALLOW-COMMON-1 control 2 FAIL: merge of b2 at head a2, with a boundary (Y1) below B only, %v version=%s (version=%s); want 200 and a merge with base B (%s): a boundary both walks reach hides neither head (Am. 6 section 16.2)", err, mr.Version, revErrorData(m2).Version, s2.B))
 		}
-		return PassCheck(fmt.Sprintf("find-ancestor and merge answer 409 shallow_history naming Y1 (z sorts before B); with Y1's parent held the base is B and the merge completes; with a boundary below B only the base is B at find-ancestor and the merge completes"))
+		return PassCheck("find-ancestor answers 409 shallow_history naming Y1 (z sorts before B); with Y1's parent held it answers B and the merge completes; with a boundary below B only it answers B and the merge completes")
 	})
 }
 
@@ -870,7 +869,7 @@ func revShallowRelation3(ctx context.Context, client *PeerClient) CheckOutcome {
 			return FailCheck("merge: " + err.Error())
 		}
 		if mr, err := revMergeResult(mresp); err != nil || mr.Version.IsZero() {
-			return FailCheck(fmt.Sprintf("REV-SHALLOW-RELATION-3 FAIL: merge of b at head a, both over a common X (%s) whose parent is not held: %v version=%s (409 version=%s); want 200 and a merge with base X: a boundary both walks reach hides neither head, so the heads are diverged (Am. 6 section 16.2)", x, err, mr.Version, revErrorData(mresp).Version))
+			return FailCheck(fmt.Sprintf("REV-SHALLOW-RELATION-3 FAIL: merge of b at head a, both over a common X (%s) whose parent is not held: %v version=%s (409 version=%s); want 200: the merge completes, its deciding members found by reachability and nothing below the frontier read (4.0 §3.5; a boundary both walks reach hides neither head)", x, err, mr.Version, revErrorData(mresp).Version))
 		}
 
 		// Control: a boundary only one walk reaches.

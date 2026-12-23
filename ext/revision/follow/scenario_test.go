@@ -296,9 +296,6 @@ func harnessMutation() string { return os.Getenv("MANY_PEER_HARNESS_MUTATION") }
 // wiring mutation, or "none".
 func mutation() string {
 	var m []string
-	if codeBase != "" {
-		m = append(m, "base:"+codeBase)
-	}
 	if codeMutation != "" {
 		m = append(m, codeMutation)
 	}
@@ -313,15 +310,6 @@ func mutation() string {
 
 // codeMutation is set by a mut_* build tag's file.
 var codeMutation string
-
-// codeBase is set by a base switch's build tag file: "per-file" under
-// -tags spike_perfile (the per-file DRAFT 2 spike, arch -16-f A-16f-1). Under
-// it the rule travels in the folder (.merge-rule, written once at setup), a
-// follow passes no per-call rule, and a conflict is the record bound at
-// .conflicts/{path} in the folder, not the peer-local store.
-var codeBase string
-
-func perFileBase() bool { return codeBase == "per-file" }
 
 // fetchCountReport, set in a counting build (fetchcount_test.go), returns
 // what this process's fetch responders served since its last call and
@@ -368,15 +356,10 @@ func (w *world) startEdge(e [2]int) {
 	}
 	x, y := w.peers[e[0]], w.peers[e[1]]
 	w.gen++
-	spec := Spec{
-		Name:               fmt.Sprintf("f-%s-%d", x.name, w.gen),
-		Prefix:             folder,
-		Remote:             x.p.PeerID(),
-		Strategy:           w.strategy(),
-		DeletionResolution: w.deletionResolution(),
-	}
-	if perFileBase() {
-		spec.Strategy, spec.DeletionResolution = "", ""
+	spec := Spec{ // a follow carries no rule: the folder's .merge-rule decides (4.0 §5.1)
+		Name:   fmt.Sprintf("f-%s-%d", x.name, w.gen),
+		Prefix: folder,
+		Remote: x.p.PeerID(),
 	}
 	// No retry: a first pull racing the remote's going-in is the product's
 	// to get right (per-file DRAFT 5 §12.4; go -16-j G-16j-4 had a counted
@@ -887,67 +870,18 @@ func contentUnder(c *costPeer, head hash.Hash) int {
 	return n
 }
 
-// namedInOwnConflict: c records an open conflict at wr's path whose local
-// or remote is wr's entity (§24.5). Conflict entities are peer-local, so
-// only c's own record counts: one held by another peer is not shown here.
+// namedInOwnConflict: c's head records an open conflict at wr's path naming
+// wr's entity (§24.5; 4.0 §2.2, the record in the version).
 func namedInOwnConflict(c *costPeer, wr Write) bool {
-	if perFileBase() {
-		rec, ok := c.records()[wr.Path]
-		return ok && rec.Names(wr.Hash)
-	}
-	cf, ok := c.conflicts()[wr.Path]
-	return ok && (cf.Local == wr.Hash || cf.Remote == wr.Hash)
-}
-
-// namedInOwnChain: wr's entity is named by a conflict c superseded at wr's
-// path, and not by the one open there. Reported, never counted: §24.5's K5
-// reads the open record.
-func namedInOwnChain(c *costPeer, wr Write) bool {
-	chain := c.conflictChain(wr.Path)
-	for i, cf := range chain {
-		if i > 0 && (cf.Local == wr.Hash || cf.Remote == wr.Hash) {
-			return true
-		}
-	}
-	return false
+	rec, ok := c.records()[wr.Path]
+	return ok && rec.Names(wr.Hash)
 }
 
 // logConflicts reports, per peer, each conflict that peer records open, how
 // many writes K5 counted held only through it (§24.5), and for each write
 // K5 finds lost there, whether a conflict the peer superseded still names it.
 func (w *world) logConflicts() {
-	if perFileBase() {
-		w.logRecords()
-		return
-	}
-	reach := w.s.Graph.reach()
-	for y, c := range w.peers {
-		cfs := c.conflicts()
-		viaConflict := 0
-		for _, wr := range w.writes {
-			if !wr.Superseded && !holds(c, wr.Hash) && namedInOwnConflict(c, *wr) {
-				viaConflict++
-			}
-			if wr.Superseded || !reach[wr.Peer][y] || holds(c, wr.Hash) || namedInOwnConflict(c, *wr) {
-				continue
-			}
-			where := "in no conflict record at this peer, open or superseded"
-			if namedInOwnChain(c, *wr) {
-				where = "only in a conflict this peer superseded"
-			}
-			w.t.Logf("K5: p%d's round-%d write at %s (%s) is, at p%d, %s (chain of %d)", wr.Peer, wr.Round, wr.Path, short(wr.Hash), y, where, len(c.conflictChain(wr.Path)))
-		}
-		paths := make([]string, 0, len(cfs))
-		for p := range cfs {
-			paths = append(paths, p)
-		}
-		sort.Strings(paths)
-		for _, p := range paths {
-			cf := cfs[p]
-			w.t.Logf("K5: p%d records an open conflict at %s (local %s, remote %s)", y, p, short(cf.Local), short(cf.Remote))
-		}
-		w.t.Logf("K5: p%d, %d open conflict(s), %d write(s) held only in its own conflict record", y, len(cfs), viaConflict)
-	}
+	w.logRecords()
 }
 
 func short(h hash.Hash) string {
@@ -1027,9 +961,7 @@ func runScenario(t *testing.T, s Scenario, seed int64) Result {
 	for _, e := range w.wired() {
 		w.startEdge(e)
 	}
-	if perFileBase() {
-		w.setRule()
-	}
+	w.setRule()
 	v0 := w.versions()
 	for r := 0; r < s.Rounds; r++ {
 		for _, ev := range s.Events[r] {
@@ -1097,9 +1029,7 @@ func runScenario(t *testing.T, s Scenario, seed int64) Result {
 		}
 	}
 	w.supersededFromHistory()
-	if s.Strategy == "manual" || perFileBase() {
-		w.logConflicts()
-	}
+	w.logConflicts()
 	defer func() {
 		if w.resolved > 0 {
 			w.t.Logf("K5: %d (write, peer) pairs superseded by a later recorded write that descends from them, where the parent's binding read alone would have counted them lost", w.resolved)
@@ -1117,7 +1047,7 @@ func runScenario(t *testing.T, s Scenario, seed int64) Result {
 				}
 				for y, c := range w.peers {
 					if reach[wr.Peer][y] && !holds(c, wr.Hash) && !(k == "K5" && namedInOwnConflict(c, *wr)) {
-						if k == "K5" && perFileBase() {
+						if k == "K5" {
 							if by, ok := w.resolvedBy(c, wr); ok {
 								// per-file §2.2: a write leaves the display
 								// when a later write to its path descends

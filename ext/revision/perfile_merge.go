@@ -58,6 +58,13 @@ func (h *Handler) pfGoIn(ctx context.Context, hctx *handler.HandlerContext, para
 	if mutPfAskedFirst && pfCallOf(params).asked() && (rel == relInSync || rel == relAhead) {
 		rel = relDiverged // §18.2 as a mutation: the asked merge read before the relationship
 	}
+	if mutNothingInRecords && !dry && (rel == relInSync || rel == relAhead) {
+		// §2.2 as a mutation (4.1, REV-NOTHING-COMING-IN-WRITES-NOTHING): the
+		// record steps run before the early return.
+		if lv, ok := loadVersion(hctx, localHead); ok {
+			pfRecords(hctxWriter(hctx, "merge", &warnings), params.Prefix, lv.Root, lv.Root, nil)
+		}
+	}
 	switch rel {
 	case relInSync:
 		return ok200("already_in_sync", hash.Hash{}, nil)
@@ -127,15 +134,21 @@ func (h *Handler) pfGoIn(ctx context.Context, hctx *handler.HandlerContext, para
 	// §9.3: what this peer's own configuration resolves of what the sync
 	// merge left open is its own write, on top, in this same going-in.
 	if !asked && len(m.cover) > 1 && len(m.open) > 0 {
-		resolve := func(p string, base, l, r hash.Hash) (hash.Hash, bool) {
-			choice := findMergeStrategy(hctx, params.Prefix, p, "", l, r)
-			if choice.strategy != strategyHandler {
-				return hash.Hash{}, false
-			}
-			res := dispatchMergeHandler(ctx, hctx, choice.handlerPath, base, l, r)
-			return res.hash, res.resolved
+		own := pfOwnConfig{
+			entry: func(p string, typeNames []string) (mergeStrategy, string, bool) {
+				c, ok := peerMergeConfig(hctx, p, typeNames)
+				return c.strategy, c.handlerPath, ok
+			},
+			deletion: func(p string) (string, bool) {
+				d, ok := peerDeletionConfig(hctx, p)
+				return string(d), ok
+			},
+			resolve: func(_, handlerPath string, base, l, r hash.Hash) (hash.Hash, bool) {
+				res := dispatchMergeHandler(ctx, hctx, handlerPath, base, l, r)
+				return res.hash, res.resolved
+			},
 		}
-		if v, ok := w.ownResolutions(target, m.open, resolve); ok {
+		if v, ok := w.ownResolutions(target, m.open, own); ok {
 			target = v
 			m.open = nil
 			if rec, err := w.openAt(v); err == nil {

@@ -98,6 +98,18 @@ func findMergeStrategy(hctx *handler.HandlerContext, prefix, relPath string, ove
 		return strategyChoice{strategy: mergeStrategy(override)}
 	}
 
+	if c, ok := peerMergeConfig(hctx, relPath, mergeConfigTypesToCheck(hctx.Store, local, remote)); ok {
+		return c
+	}
+	// Step 3 (§5.1): default three-way.
+	return strategyChoice{strategy: strategyThreeWay}
+}
+
+// peerMergeConfig is §5.1 steps 1 and 2: the peer's own per-type config for
+// the first of typeNames that has one, else its most specific per-path
+// config at relPath; false where neither is configured (the default
+// three-way is no configuration, per-file §9.3).
+func peerMergeConfig(hctx *handler.HandlerContext, relPath string, typeNames []string) (strategyChoice, bool) {
 	// Step 1 (§5.1): Per-type merge config, keyed by ENTITY TYPE.
 	//
 	// "Check local type first (existing entity), then remote type (incoming).
@@ -105,7 +117,7 @@ func findMergeStrategy(hctx *handler.HandlerContext, prefix, relPath string, ove
 	// understand cross-type merge. When types are the same, only one lookup
 	// occurs." Ordering is normative: local wins a tie, so two peers merging
 	// the same pair reach the same config.
-	for _, typeName := range mergeConfigTypesToCheck(hctx.Store, local, remote) {
+	for _, typeName := range typeNames {
 		ent, ok := lookupEntity(hctx, mergeConfigTypeScope(typeName))
 		if !ok {
 			continue
@@ -121,7 +133,7 @@ func findMergeStrategy(hctx *handler.HandlerContext, prefix, relPath string, ove
 		if ValidateMergeStrategy(cfg.Strategy, cfg.Handler) != nil {
 			continue
 		}
-		return strategyChoice{strategy: mergeStrategy(cfg.Strategy), handlerPath: cfg.Handler}
+		return strategyChoice{strategy: mergeStrategy(cfg.Strategy), handlerPath: cfg.Handler}, true
 	}
 
 	// Step 2 (§5.1): Per-path merge config.
@@ -152,12 +164,7 @@ func findMergeStrategy(hctx *handler.HandlerContext, prefix, relPath string, ove
 			haveBest = true
 		}
 	}
-	if haveBest {
-		return bestMatch
-	}
-
-	// Step 3 (§5.1): default three-way.
-	return strategyChoice{strategy: strategyThreeWay}
+	return bestMatch, haveBest
 }
 
 // mergeConfigTypesToCheck returns the entity type names to consult for a
@@ -515,143 +522,6 @@ func (s *scratchContent) Has(h hash.Hash) bool {
 		return true
 	}
 	return s.ContentStore.Has(h)
-}
-
-// mergeSnapshots performs path-by-path merge of three binding maps.
-func mergeSnapshots(
-	ctx context.Context,
-	hctx *handler.HandlerContext,
-	prefix string, override mergeOverride,
-	ancestor, local, remote map[string]hash.Hash,
-	localVersion, remoteVersion hash.Hash,
-) (merged map[string]hash.Hash, deletions []string, conflicts []types.RevisionConflictData) {
-	merged = make(map[string]hash.Hash)
-
-	allPaths := make(map[string]bool)
-	for p := range ancestor {
-		allPaths[p] = true
-	}
-	for p := range local {
-		allPaths[p] = true
-	}
-	for p := range remote {
-		allPaths[p] = true
-	}
-
-	for relPath := range allPaths {
-		baseHash := ancestor[relPath]
-		localHash := local[relPath]
-		remoteHash := remote[relPath]
-
-		inLocal := !localHash.IsZero()
-		inRemote := !remoteHash.IsZero()
-
-		localChanged := localHash != baseHash
-		remoteChanged := remoteHash != baseHash
-
-		switch {
-		case !localChanged && !remoteChanged:
-			if !baseHash.IsZero() {
-				merged[relPath] = baseHash
-			}
-
-		case !localChanged && remoteChanged:
-			if inRemote {
-				// Remote modified or set a marker — take remote's value.
-				// (Marker hashes go through this branch like any other entity
-				// hash; the apply phase will translate them to TreeRemove.)
-				merged[relPath] = remoteHash
-			} else {
-				// Remote's trie lacks this path that ancestor (and unchanged
-				// local) has. Under PROPOSAL-DELETION-MARKERS.md A.8, absence
-				// is preserved — deletion requires an explicit marker binding.
-				// Mirrors mergeBindingAtNode's preserve-on-absence (the
-				// recursive path; this is the flat-merge analogue). Aligning
-				// the two paths closes TestTrieMerge_MatchesFlatMerge.
-				merged[relPath] = baseHash
-			}
-
-		case localChanged && !remoteChanged:
-			if inLocal {
-				merged[relPath] = localHash
-			} else {
-				// Local removed it but ancestor has it. Same as above,
-				// mirrored: preserve base. Without an explicit marker we
-				// can't distinguish "local hasn't seen yet" from "local
-				// intentionally deleted." Conservative: preserve.
-				merged[relPath] = baseHash
-			}
-
-		default:
-			if localHash == remoteHash {
-				merged[relPath] = localHash
-				continue
-			}
-
-			// One side absent (zero hash), other side has a non-zero hash
-			// (entity or marker). Under PROPOSAL-DELETION-MARKERS A.8
-			// absence-is-preserve semantics, the absent side has no opinion
-			// — the non-absent side's value wins. Mirrors the equivalent
-			// path-level handling in trieMergeBindings::mergeDeleteVsModify.
-			// Without this, both-changed+one-absent falls through to the
-			// entity-vs-entity strategy and surfaces a phantom conflict.
-			if localHash.IsZero() {
-				merged[relPath] = remoteHash
-				continue
-			}
-			if remoteHash.IsZero() {
-				merged[relPath] = localHash
-				continue
-			}
-
-			// Deletion-vs-entity conflict per Amendment 4. Mirrors the
-			// equivalent branch in trieMergeBindings::mergeBindingAtNode.
-			if result := resolveDeletionVsEntity(
-				hctx.Store,
-				override.deletionStrategyFor(hctx, prefix, relPath),
-				relPath, localHash, remoteHash, localVersion, remoteVersion,
-			); result.HasConflict {
-				merged[relPath] = result.ResolvedHash
-				for _, sb := range result.SidecarBindings {
-					merged[sb.Path] = sb.Hash
-				}
-				continue
-			}
-
-			choice := findMergeStrategy(hctx, prefix, relPath, override.strategy, localHash, remoteHash)
-			result := applyMergeStrategy(ctx, hctx, hctx.Store, choice, relPath, baseHash, localHash, remoteHash)
-
-			if result.resolved {
-				merged[relPath] = result.hash
-				for _, ab := range result.additionalBindings {
-					merged[ab.Path] = ab.Hash
-				}
-			} else {
-				conflict := types.RevisionConflictData{
-					Path:          relPath,
-					Strategy:      string(choice.strategy),
-					VersionLocal:  localVersion,
-					VersionRemote: remoteVersion,
-				}
-				if !baseHash.IsZero() {
-					conflict.Base = baseHash
-				}
-				if inLocal {
-					conflict.Local = localHash
-				}
-				if inRemote {
-					conflict.Remote = remoteHash
-				}
-				conflicts = append(conflicts, conflict)
-
-				if inLocal {
-					merged[relPath] = localHash
-				}
-			}
-		}
-	}
-
-	return merged, deletions, conflicts
 }
 
 // --- §2.3 write-time strategy rejection ------------------------------------

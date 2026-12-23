@@ -175,40 +175,41 @@ func keptCopies(ctx context.Context, client *PeerClient, prefix string) (map[str
 }
 
 const (
-	rowRevRuleFromBase         = "rev_rule_from_the_merge_base_decides_every_path"
+	rowRevRuleFromBase         = "rev_rule_in_the_state_decides_at_every_peer"
 	rowRevRuleNamesNoHandler   = "rev_rule_record_naming_a_handler_is_skipped"
-	rowRevRuleChangesAtBase    = "rev_rule_change_applies_from_the_merge_whose_base_holds_it"
 	rowRevRuleMarker           = "rev_rule_marker_at_merge_rule_is_no_record"
 	rowRevKeepBothOrderBeside  = "rev_keep_both_order_read_beside_the_entry"
 	rowRevKeepBothName         = "rev_keep_both_name_keeps_the_extension_and_the_digests_hex8"
-	revRuleFromBaseDecl        = "EXTENSION-REVISION §5.1, §2.3, as amended by " + draft2Following + " (R-4, section 4.3), its row REV-RULE-FROM-BASE: one pair of heads merged under two different peer-local merge configs, its merge base binding a .merge-rule whose entry decides the conflicting path, gives one version hash. Arm 2: a second conflicting path no entry matches, which the two local configs decide differently, takes the default three-way under both. Arm 3: an entity of another type at .merge-rule and a rule record at notes/.merge-rule are neither read as a rule, so the local configs decide and the two merges differ. Control: the same without the rule record gives two"
-	revRuleNamesNoHandlerDecl  = "EXTENSION-REVISION §5.1, §2.3, as amended by " + draft2Following + " (R-4, section 4.3 item 5; Am. 1 section 11.2), its row REV-RULE-NAMES-NO-HANDLER: the base's rule record has entries naming a handler — the handler sentinel, a built-in strategy carrying a handler member, a deletion_resolution that is a handler path — and the peer has that handler configured locally: each such entry is skipped, the handler receives no merge-request, and every path takes what the record with those entries removed gives. Control: the same handler configured locally with no record is dispatched"
-	revRuleChangesAtBaseDecl   = "EXTENSION-REVISION §5.1, as amended by " + draft2Following + " (R-4, sections 4.2 and 4.3), its row REV-RULE-CHANGES-AT-BASE: one side changes .merge-rule after the base; the first merge reads the old rule from the base, from either side; the next merge, whose base carries the change, reads the new one"
-	revRuleMarkerDecl          = "EXTENSION-REVISION §5.1, as amended by " + draft2Following + " (Am. 3 section 13.1), its row REV-RULE-MARKER-1: a merge base binding a deletion marker at .merge-rule has no rule record — step 0 is skipped, never 409, and the peer-local config decides the path"
-	revKeepBothOrderBesideDecl = "EXTENSION-REVISION §2.3, as amended by " + draft2Kept + " H-8 (section 3r.1) and " + draft2Following + " (Am. 5 section 15), its row REV-KEEP-BOTH-ORDER-BESIDE: two entries colliding on content, each side's head declaring its own entry under .d/{entry_hex}/, the later modified_at on the side the content order ranks second — keep-both with keep_both_order modified_at and keep_both_order_beside .d/ puts the later side at the path, passed per call and carried by the merge base's .merge-rule; two declarations under one entry: the smallest key's value decides; without the beside path, or with ../x/ or x/../.d/ (a .. segment is refused, not resolved), low decides, the entry with the smaller content hash, as " + draft2Following + " (Am. 11 section 22.3) rules it, drawn where the version hashes order the two sides the other way"
-	revKeepBothNameDecl        = "EXTENSION-REVISION §2.3, §5.1, as amended by " + draft2Kept + " H-8 (sections 3d.3 item 4 and 3q.1), its row REV-KEEP-BOTH-NAME: notes.txt is kept as notes.keep-both-{hex8}.txt, .profile as .profile.keep-both-{hex8}, Makefile as Makefile.keep-both-{hex8}, hex8 the first eight lowercase hex characters of the content hash digest of the entity that does not keep the path — never beginning with the format code — under SHA-256 and under SHA-384"
+	revRuleFromBaseDecl        = "EXTENSION-REVISION 4.0 §2.3a, §3.6, §5.1, §11.2a, its row REV-RULE-IN-THE-STATE (restated from the retired REV-RULE-FROM-BASE): two peer-local merge configs (source-wins, then target-wins) going in over one pair of heads whose state binds a .merge-rule deciding the open path give one derived version, the record's keep-both shown with one kept copy. Arm 2: a path no entry matches takes the default. Arm 3: another type at .merge-rule and a record at notes/.merge-rule are neither a rule, so the default decides, no copy. Control: no record, one version, no copy"
+	revRuleNamesNoHandlerDecl  = "EXTENSION-REVISION 4.0 §2.3a, §3.6, §11.2a (restated, from " + draft2Following + " R-4 section 4.3 item 5; Am. 1 section 11.2; the control of a peer-dispatched handler retires: a sync merge reads no peer configuration), its row REV-RULE-NAMES-NO-HANDLER: the state's rule record has entries naming a handler — the handler sentinel, a built-in strategy carrying a handler member, a deletion_resolution that is a handler path — and the peer has that handler configured locally: each such entry is skipped, the handler receives no merge-request, and every path takes what the record with those entries removed gives"
+	revRuleMarkerDecl          = "EXTENSION-REVISION 4.0 §2.3a, §11.2a, its row REV-RULE-MARKER-1 (restated): a state binding a deletion marker at .merge-rule, where a keep-both record was before, has no rule record: no 409, and the default rule decides (the path open, no kept copy)"
+	revKeepBothOrderBesideDecl = "EXTENSION-REVISION 4.0 §2.2, §2.3, §11.2a, its row REV-KEEP-BOTH-ORDER-BESIDE (restated: the order from the state's rule record; the per-call arms retire with §5.1): two entries colliding on content, each side's head declaring its own entry under .d/{entry_hex}/, the later modified_at on the side the content order ranks second — the state's keep-both .merge-rule with keep_both_order modified_at and keep_both_order_beside .d/ shows the later side at the path; two declarations under one entry: the smallest key's value decides; without the beside path, or with ../x/ or x/../.d/ (a .. segment is refused, not resolved), the entry with the smaller content hash is shown, drawn where the version hashes order the two sides the other way"
+	revKeepBothNameDecl        = "EXTENSION-REVISION 4.0 §2.2, §2.3, §11.2a (from " + draft2Kept + " H-8, sections 3d.3 item 4 and 3q.1), its row REV-KEEP-BOTH-NAME, under the state's keep-both .merge-rule: notes.txt is kept as notes.keep-both-{hex8}.txt, .profile as .profile.keep-both-{hex8}, Makefile as Makefile.keep-both-{hex8}, hex8 the first eight lowercase hex characters of the content hash digest of the entity that does not keep the path — never beginning with the format code — under SHA-256 and under SHA-384"
 )
 
 // addDraft2RuleRows runs the rows; runRevision declares them.
 func addDraft2RuleRows(ctx context.Context, client *PeerClient, r *CheckRunner) {
 	r.Run(rowRevRuleFromBase, func() CheckOutcome { return revRuleFromBase(ctx, client) })
 	r.Run(rowRevRuleNamesNoHandler, func() CheckOutcome { return revRuleNamesNoHandler(ctx, client) })
-	r.Run(rowRevRuleChangesAtBase, func() CheckOutcome { return revRuleChangesAtBase(ctx, client) })
 	r.Run(rowRevRuleMarker, func() CheckOutcome { return revRuleMarker(ctx, client) })
 	r.Run(rowRevKeepBothOrderBeside, func() CheckOutcome { return revKeepBothOrderBeside(ctx, client) })
 	r.Run(rowRevKeepBothName, func() CheckOutcome { return revKeepBothName(ctx, client) })
 }
 
-// REV-RULE-FROM-BASE. Two paths, both changed on both sides: `decided`, one
-// field two ways (a conflict the record's keep-both entry decides), and
-// `unmatched`, two different fields (a clean field merge under the default
-// three-way). Config A says source-wins on both, config B target-wins: each
-// takes one side whole, a different side, so a merge that reads them differs
-// from one that does not, and from the other config's.
+// REV-RULE-IN-THE-STATE (EXTENSION-REVISION 4.0 §2.3a, §3.6, §5.1; restated
+// from the retired REV-RULE-FROM-BASE). Two paths, both changed on both
+// sides: `decided`, one field two ways, which the record's keep-both entry
+// shows with a kept copy; and `unmatched`, two different fields, which the
+// default three-way merges. Two peer configs (source-wins, target-wins) are
+// installed in turn and must change nothing: a sync merge never reads them.
+// The record is read where `decided` has its kept copy; with no record, with
+// another type at .merge-rule, or with the record at notes/.merge-rule, the
+// default decides and there is none.
 func revRuleFromBase(ctx context.Context, client *PeerClient) CheckOutcome {
-	twice := func(tag string, d d2Run, base map[string]entity.Entity) (hash.Hash, hash.Hash, error) {
+	twice := func(tag string, d d2Run, base map[string]entity.Entity) (hash.Hash, hash.Hash, int, error) {
 		decided, unmatched := "decided-"+d.id, "unmatched-"+d.id
 		var out [2]hash.Hash
+		kept := 0
 		for i, strategy := range []string{"source-wins", "target-wins"} {
 			var dels []func()
 			for _, p := range []string{decided, unmatched} {
@@ -218,7 +219,7 @@ func revRuleFromBase(ctx context.Context, client *PeerClient) CheckOutcome {
 					for _, d := range dels {
 						d()
 					}
-					return out[0], out[1], err
+					return out[0], out[1], kept, err
 				}
 			}
 			b := map[string]entity.Entity{decided: d.doc("0", "0"), unmatched: d.doc("0", "0")}
@@ -236,52 +237,56 @@ func revRuleFromBase(ctx context.Context, client *PeerClient) CheckOutcome {
 					err = fmt.Errorf("merge answered %d status %q with no version", resp.Status, mr.Status)
 				}
 				out[i] = mr.Version
+				if err == nil && i == 0 {
+					var ks map[string]hash.Hash
+					if ks, err = keptCopies(ctx, client, h.prefix); err == nil {
+						kept = len(ks)
+					}
+				}
 			}
 			for _, d := range dels {
 				d()
 			}
 			if err != nil {
-				return out[0], out[1], fmt.Errorf("under %s: %w", strategy, err)
+				return out[0], out[1], kept, fmt.Errorf("under %s: %w", strategy, err)
 			}
 		}
-		return out[0], out[1], nil
+		return out[0], out[1], kept, nil
 	}
 
-	// The record: keep-both on `decided`; nothing matches `unmatched`.
 	d := newD2Run()
 	rec := mergeRule([]map[string]string{{"pattern": "decided-" + d.id, "strategy": "keep-both"}}, nil)
-	a, b, err := twice("rulebase", d, map[string]entity.Entity{".merge-rule": rec})
+	a, b, kept, err := twice("rulebase", d, map[string]entity.Entity{".merge-rule": rec})
 	if err != nil {
-		return FailCheck("REV-RULE-FROM-BASE: " + err.Error())
+		return FailCheck("REV-RULE-IN-THE-STATE: " + err.Error())
 	}
 	if a != b {
-		return FailCheck(fmt.Sprintf("REV-RULE-FROM-BASE FAIL: one pair of heads whose merge base binds a .merge-rule merged to %s under a source-wins peer config and to %s under a target-wins one; the record decides `decided`, and `unmatched`, which no entry matches, takes the default three-way, never §5.1's peer-local config — one version (section 4.3 items 2-3)", a, b))
+		return FailCheck(fmt.Sprintf("REV-RULE-IN-THE-STATE FAIL: one pair of heads whose state binds a .merge-rule went in to %s under a source-wins peer config and to %s under a target-wins one; a sync merge reads the rule in the state and never peer-local configuration (§3.6): one derived version", a, b))
 	}
-
-	// Control: no record — the configs decide, two versions.
+	if kept != 1 {
+		return FailCheck(fmt.Sprintf("REV-RULE-IN-THE-STATE FAIL: under the state's keep-both entry on `decided`, the merge left %d kept copies; want 1, the other edit beside the path (§2.2): the rule record was not read", kept))
+	}
 	dc := newD2Run()
-	ca, cb, err := twice("rulebasectl", dc, nil)
+	ca, cb, ckept, err := twice("rulebasectl", dc, nil)
 	if err != nil {
-		return FailCheck("REV-RULE-FROM-BASE control: " + err.Error())
+		return FailCheck("REV-RULE-IN-THE-STATE control: " + err.Error())
 	}
-	if ca == cb {
-		return FailCheck(fmt.Sprintf("REV-RULE-FROM-BASE control FAIL: with no rule record the two peer configs (source-wins, target-wins) merged one pair of heads to one version %s; the configs are not consulted, so the arm above cannot be attributed to the record", ca))
+	if ca != cb || ckept != 0 {
+		return FailCheck(fmt.Sprintf("REV-RULE-IN-THE-STATE control FAIL: with no rule record the peer configs gave %s and %s with %d kept copies; want one version and none (the default three-way leaves `decided` open with no copy)", ca, cb, ckept))
 	}
-
-	// Arm 3: another type at .merge-rule, a real record at notes/.merge-rule.
 	d3 := newD2Run()
 	notARule := mustCreateEntity("test/revision-draft2-not-a-rule", map[string]any{
 		"rules": []any{map[string]string{"pattern": "*", "strategy": "keep-both"}},
 	})
 	nested := mergeRule([]map[string]string{{"pattern": "*", "strategy": "keep-both"}}, nil)
-	xa, xb, err := twice("rulebase3", d3, map[string]entity.Entity{".merge-rule": notARule, "notes/.merge-rule": nested})
+	xa, xb, xkept, err := twice("rulebase3", d3, map[string]entity.Entity{".merge-rule": notARule, "notes/.merge-rule": nested})
 	if err != nil {
-		return FailCheck("REV-RULE-FROM-BASE arm 3: " + err.Error())
+		return FailCheck("REV-RULE-IN-THE-STATE arm 3: " + err.Error())
 	}
-	if xa == xb {
-		return FailCheck(fmt.Sprintf("REV-RULE-FROM-BASE arm 3 FAIL: with an entity of type test/revision-draft2-not-a-rule at .merge-rule and a rule record at notes/.merge-rule, the two peer configs merged to one version %s: one of them was read as a rule record. Neither is one: the record is a system/revision/merge-rule at the prefix's top level only (section 4.3 item 1)", xa))
+	if xa != xb || xkept != 0 {
+		return FailCheck(fmt.Sprintf("REV-RULE-IN-THE-STATE arm 3 FAIL: with an entity of type test/revision-draft2-not-a-rule at .merge-rule and a rule record at notes/.merge-rule, the merges gave %s and %s with %d kept copies; want one version and none: neither is a rule (§2.3a)", xa, xb, xkept))
 	}
-	return PassCheck(fmt.Sprintf("with the base's rule record, both peer configs merge to %s (the record decides `decided`; `unmatched` takes three-way); with no record they give two; a wrong-typed .merge-rule and a nested one are not read", a))
+	return PassCheck(fmt.Sprintf("the state's rule record decides at both peer configs (%s, one kept copy); with no record, a wrong-typed .merge-rule or a nested one, the default decides and no copy is kept", a))
 }
 
 // REV-RULE-NAMES-NO-HANDLER. The handler is configured at the peer
@@ -336,15 +341,12 @@ func revRuleNamesNoHandler(ctx context.Context, client *PeerClient) CheckOutcome
 		return false
 	}
 
-	// Control: no record, the peer's handler config decides decided.
-	cmr, _, err := run("rulehdlctl", nil)
-	if err != nil {
-		return FailCheck("REV-RULE-NAMES-NO-HANDLER control: " + err.Error())
-	}
-	if !conflictsAt(cmr, "", decided) {
-		return WarnCheck(fmt.Sprintf("REV-RULE-NAMES-NO-HANDLER NOT MEASURED: with the handler %s configured at the peer and no rule record, %s merged as %q conflicts=%v rather than conflicting; the peer did not dispatch its own handler config (or resolved it), so a record's handler entry being skipped could not be told from one dispatched", handlerPath, decided, cmr.Status, cmr.Conflicts))
-	}
-
+	// 4.0 retires the control (no record: the peer's handler config decides):
+	// a sync merge never reads peer-local configuration (§3.6), and a
+	// peer's own resolution dispatches only at a path the sync merge left
+	// open, which `decided` never is. A kernel that dispatched a record's
+	// handler entry still shows here: the unreachable handler leaves
+	// `decided` open where the record without it merges by fields.
 	withHandlers := mergeRule([]map[string]string{
 		{"pattern": decided, "strategy": "handler", "handler": handlerPath},
 		{"pattern": decided, "strategy": "source-wins", "handler": handlerPath},
@@ -388,104 +390,7 @@ func revRuleNamesNoHandler(ctx context.Context, client *PeerClient) CheckOutcome
 	if fmt.Sprint(gotKept) != fmt.Sprint(wantKept) {
 		return FailCheck(fmt.Sprintf("REV-RULE-NAMES-NO-HANDLER FAIL: kept copies %v under the record with handler entries, %v without them", gotKept, wantKept))
 	}
-	return PassCheck(fmt.Sprintf("the peer's own handler config is dispatched (control: %s conflicts); a base record whose handler entries (the sentinel, a handler member on source-wins, a handler deletion_resolution) are skipped merges every path as the record without them: merged, decided by fields, gone deleted", decided))
-}
-
-// REV-RULE-CHANGES-AT-BASE. Base B0 binds rule R1 (keep-both on doc). The
-// merging side L1 changes .merge-rule to R2 (manual on doc) and edits doc; the
-// incoming side R1 edits doc the other way. The first merge, from either
-// side, has base B0 and reads R1: keep-both, merged, a kept copy. Both sides
-// then edit doc again from that merge, whose .merge-rule is R2, and the next
-// merge reads R2: a conflict at doc.
-func revRuleChangesAtBase(ctx context.Context, client *PeerClient) CheckOutcome {
-	d := newD2Run()
-	doc := "doc-" + d.id
-	r1 := mergeRule([]map[string]string{{"pattern": doc, "strategy": "keep-both"}}, nil)
-	r2 := mergeRule([]map[string]string{{"pattern": doc, "strategy": "manual"}}, nil)
-	build := func(tag string) (d2Heads, error) {
-		return diverge(ctx, client, tag,
-			map[string]entity.Entity{".merge-rule": r1, doc: d.doc("0", "0")},
-			d2Side{".merge-rule": put(r2), doc: put(d.doc("L1", "0"))},
-			d2Side{doc: put(d.doc("R1", "0"))})
-	}
-	first := func(h d2Heads, label string) (types.RevisionMergeResultData, string) {
-		mr, resp, err := mergeHeads(ctx, client, h, types.RevisionMergeParamsData{})
-		if err != nil {
-			return mr, fmt.Sprintf("the first merge %s: %v", label, err)
-		}
-		kept, err := keptCopies(ctx, client, h.prefix)
-		if err != nil {
-			return mr, err.Error()
-		}
-		if mr.Status != "merged" || len(kept) != 1 {
-			return mr, fmt.Sprintf("REV-RULE-CHANGES-AT-BASE FAIL: the first merge %s answered %d %q conflicts=%v with kept copies %v; its base binds R1 (keep-both on %s), so doc is kept both ways and the merge is clean — the R2 one side wrote after the base decides nothing yet (section 4.2)", label, resp.Status, mr.Status, mr.Conflicts, kept, doc)
-		}
-		return mr, ""
-	}
-	h, err := build("rulechg")
-	if err != nil {
-		return FailCheck("REV-RULE-CHANGES-AT-BASE: " + err.Error())
-	}
-	m1, msg := first(h, "from the side that changed the rule")
-	if msg != "" {
-		return FailCheck(msg)
-	}
-	// The same first merge from the other side.
-	o, err := build("rulechgo")
-	if err != nil {
-		return FailCheck("REV-RULE-CHANGES-AT-BASE: " + err.Error())
-	}
-	if resp, err := checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{Prefix: o.prefix, Version: o.remote}); err != nil || resp.Status != 200 {
-		return FailCheck(fmt.Sprintf("checkout the other side: %d %v", resp.Status, err))
-	}
-	o.local, o.remote = o.remote, o.local
-	m1o, msg := first(o, "from the side that did not")
-	if msg != "" {
-		return FailCheck(msg)
-	}
-	if m1o.Version != m1.Version {
-		return FailCheck(fmt.Sprintf("REV-RULE-CHANGES-AT-BASE FAIL: the first merge made %s from one side and %s from the other", m1.Version, m1o.Version))
-	}
-
-	// The next round: both sides edit doc from M1, whose .merge-rule is R2.
-	if _, err := client.TreePut(ctx, h.prefix+doc, d.doc("L2", "0")); err != nil {
-		return FailCheck("put: " + err.Error())
-	}
-	l2, err := revCommit(ctx, client, h.prefix)
-	if err != nil {
-		return FailCheck(err.Error())
-	}
-	if resp, err := checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{Prefix: h.prefix, Version: m1.Version}); err != nil || resp.Status != 200 {
-		return FailCheck(fmt.Sprintf("checkout M1: %d %v", resp.Status, err))
-	}
-	if _, err := client.TreePut(ctx, h.prefix+doc, d.doc("R2", "0")); err != nil {
-		return FailCheck("put: " + err.Error())
-	}
-	r2v, err := revCommit(ctx, client, h.prefix)
-	if err != nil {
-		return FailCheck(err.Error())
-	}
-	if resp, err := checkoutKeeping(ctx, client, types.RevisionCheckoutParamsData{Prefix: h.prefix, Version: l2}); err != nil || resp.Status != 200 {
-		return FailCheck(fmt.Sprintf("checkout L2: %d %v", resp.Status, err))
-	}
-	resp, err := revCall(ctx, client, "merge", types.RevisionMergeParamsData{Prefix: h.prefix, RemoteVersion: r2v})
-	if err != nil {
-		return FailCheck("second merge: " + err.Error())
-	}
-	m2, err := revMergeResult(resp)
-	if err != nil {
-		return FailCheck("REV-RULE-CHANGES-AT-BASE FAIL: the second merge " + err.Error())
-	}
-	conflicted := false
-	for _, c := range m2.Conflicts {
-		if strings.TrimPrefix(c, h.prefix) == doc || strings.HasSuffix(c, "/"+doc) || c == doc {
-			conflicted = true
-		}
-	}
-	if m2.Status != "merged_with_conflicts" || !conflicted {
-		return FailCheck(fmt.Sprintf("REV-RULE-CHANGES-AT-BASE FAIL: the second merge, whose base M1 binds R2 (manual on %s), answered %q conflicts=%v; want merged_with_conflicts with %s conflicted: the change applies at the first merge whose base contains it", doc, m2.Status, m2.Conflicts, doc))
-	}
-	return PassCheck("the first merge reads the base's rule (keep-both) from either side, to one version; the next, whose base carries the change, reads the new one (manual, a conflict)")
+	return PassCheck(fmt.Sprintf("a rule record whose handler entries (the sentinel, a handler member on source-wins, a handler deletion_resolution) are skipped merges every path as the record without them: merged, %s by fields, gone deleted", decided))
 }
 
 // REV-RULE-MARKER-1. The base binds the deletion marker at .merge-rule (a
@@ -496,13 +401,8 @@ func revRuleChangesAtBase(ctx context.Context, client *PeerClient) CheckOutcome 
 func revRuleMarker(ctx context.Context, client *PeerClient) CheckOutcome {
 	d := newD2Run()
 	doc := "doc-" + d.id
-	del, err := setPathConfig(ctx, client, "d2-marker-"+doc, types.RevisionMergeConfigData{Pattern: doc, Strategy: "keep-both"})
-	defer del()
-	if err != nil {
-		return FailCheck("REV-RULE-MARKER-1: " + err.Error())
-	}
 	pfx := revisionTestPrefix("rulemarker")
-	rec := mergeRule([]map[string]string{{"pattern": doc, "strategy": "manual"}}, nil)
+	rec := mergeRule([]map[string]string{{"pattern": doc, "strategy": "keep-both"}}, nil)
 	if _, err := client.TreePut(ctx, pfx+".merge-rule", rec); err != nil {
 		return FailCheck("put .merge-rule: " + err.Error())
 	}
@@ -564,10 +464,10 @@ func revRuleMarker(ctx context.Context, client *PeerClient) CheckOutcome {
 	if err != nil {
 		return FailCheck(err.Error())
 	}
-	if mr.Status != "merged" || len(kept) != 1 {
-		return FailCheck(fmt.Sprintf("REV-RULE-MARKER-1 FAIL: with the deletion marker at the base's .merge-rule and a peer config of keep-both on %s, the merge answered %q conflicts=%v kept=%v; step 0 is skipped, so the peer config decides: merged, one kept copy. A conflict here is the marker read as a record (section 13.1)", doc, mr.Status, mr.Conflicts, kept))
+	if mr.Status != "merged_with_conflicts" || len(mr.Conflicts) != 1 || len(kept) != 0 {
+		return FailCheck(fmt.Sprintf("REV-RULE-MARKER-1 FAIL: with the deletion marker at .merge-rule in the state (the keep-both record that was there removed), the merge answered %q conflicts=%v kept=%v; a marker is no rule record, so the default three-way leaves %s open with no kept copy (4.0 §2.3a). A kept copy is the removed record still read", mr.Status, mr.Conflicts, kept, doc))
 	}
-	return PassCheck("a base binding the deletion marker at .merge-rule has no record: no 409, and the peer config (keep-both) decides")
+	return PassCheck("a state binding the deletion marker at .merge-rule has no rule record: no 409, the default three-way decides (open, no kept copy)")
 }
 
 // keepBothSides builds REV-KEEP-BOTH-ORDER-BESIDE's fixture: doc collides on
@@ -578,13 +478,14 @@ func revRuleMarker(ctx context.Context, client *PeerClient) CheckOutcome {
 // the side the content order ranks second (remote is low, FOLLOWING Am. 11
 // §22.3), AND the local version sorts first: a kernel still ranking by
 // version hash keeps local at the path where no order decides.
-func keepBothSides(ctx context.Context, client *PeerClient, tag string, d d2Run, withRecord bool, doc string) (d2Heads, hash.Hash, hash.Hash, error) {
+// keepBothSides builds the collision. ruleExtra is the record-level fields of
+// a keep-both .merge-rule bound in the base and both sides; nil binds none.
+func keepBothSides(ctx context.Context, client *PeerClient, tag string, d d2Run, ruleExtra map[string]any, doc string) (d2Heads, hash.Hash, hash.Hash, error) {
 	mk := func(try int) (map[string]entity.Entity, entity.Entity, entity.Entity) {
 		nonce := fmt.Sprintf("%s-%d", d.nonce, try)
 		b := map[string]entity.Entity{doc: mustCreateEntity("test/revision-draft2-file", map[string]string{"content": "base", "nonce": nonce})}
-		if withRecord {
-			b[".merge-rule"] = mergeRule([]map[string]string{{"pattern": doc, "strategy": "keep-both"}},
-				map[string]any{"keep_both_order": "modified_at", "keep_both_order_beside": ".d/"})
+		if ruleExtra != nil {
+			b[".merge-rule"] = mergeRule([]map[string]string{{"pattern": doc, "strategy": "keep-both"}}, ruleExtra)
 		}
 		l := mustCreateEntity("test/revision-draft2-file", map[string]string{"content": "local", "nonce": nonce})
 		r := mustCreateEntity("test/revision-draft2-file", map[string]string{"content": "remote", "nonce": nonce})
@@ -657,28 +558,35 @@ func revKeepBothOrderBeside(ctx context.Context, client *PeerClient) CheckOutcom
 	d := newD2Run()
 	doc := "notes-" + d.id
 	type arm struct {
-		name   string
-		record bool
-		params types.RevisionMergeParamsData
-		later  bool // the later-declared (local) side keeps the path
+		name  string
+		rule  map[string]any // the record-level fields of the state's keep-both .merge-rule
+		later bool           // the later-declared (local) side keeps the path
 	}
+	order := func(beside string) map[string]any {
+		m := map[string]any{"keep_both_order": "modified_at"}
+		if beside != "" {
+			m["keep_both_order_beside"] = beside
+		}
+		return m
+	}
+	// 4.0: the order is read from the state's rule record only; a per-call
+	// value never reaches a sync merge (§5.1), so the per-call arms retire.
 	arms := []arm{
-		{"per call, beside .d/", false, types.RevisionMergeParamsData{Strategy: "keep-both", KeepBothOrder: "modified_at", KeepBothOrderBeside: ".d/"}, true},
-		{"from the base's .merge-rule", true, types.RevisionMergeParamsData{}, true},
-		{"per call, no beside", false, types.RevisionMergeParamsData{Strategy: "keep-both", KeepBothOrder: "modified_at"}, false},
-		{"per call, beside ../x/", false, types.RevisionMergeParamsData{Strategy: "keep-both", KeepBothOrder: "modified_at", KeepBothOrderBeside: "../x/"}, false},
+		{"beside .d/", order(".d/"), true},
+		{"no beside", order(""), false},
+		{"beside ../x/", order("../x/"), false},
 		// ../x/ binds nothing in a version's trie whether or not it is
 		// refused, so it cannot tell a kernel that validates from one that
 		// does not. x/../.d/ can: resolved instead of refused, it names .d/,
 		// where the declarations are, and the later side would win.
-		{"per call, beside x/../.d/", false, types.RevisionMergeParamsData{Strategy: "keep-both", KeepBothOrder: "modified_at", KeepBothOrderBeside: "x/../.d/"}, false},
+		{"beside x/../.d/", order("x/../.d/"), false},
 	}
 	for i, a := range arms {
-		h, localDoc, remoteDoc, err := keepBothSides(ctx, client, fmt.Sprintf("kbbeside%d-", i), d, a.record, doc)
+		h, localDoc, remoteDoc, err := keepBothSides(ctx, client, fmt.Sprintf("kbbeside%d-", i), d, a.rule, doc)
 		if err != nil {
 			return FailCheck("REV-KEEP-BOTH-ORDER-BESIDE fixture (" + a.name + "): " + err.Error())
 		}
-		mr, resp, err := mergeHeads(ctx, client, h, a.params)
+		mr, resp, err := mergeHeads(ctx, client, h, types.RevisionMergeParamsData{})
 		if err != nil {
 			return FailCheck(fmt.Sprintf("REV-KEEP-BOTH-ORDER-BESIDE FAIL (%s): the merge %v", a.name, err))
 		}
@@ -694,7 +602,7 @@ func revKeepBothOrderBeside(ctx context.Context, client *PeerClient) CheckOutcom
 			return FailCheck(fmt.Sprintf("REV-KEEP-BOTH-ORDER-BESIDE FAIL (%s): %s binds %s after a %d %q merge; want %s (%s). The local side declares 300 at k1 and 100 at k9, the remote 200, and the local entry is high by content, its version low (section 3r.1, section 22.3)", a.name, doc, got, resp.Status, mr.Status, want, wantName))
 		}
 	}
-	return PassCheck("the later-declared side keeps the path per call and from the record (smallest key decides); with no beside path, ../x/ or x/../.d/ (refused, not resolved), low by content hash decides, where the version order would not")
+	return PassCheck("under the state's record the later-declared side is shown at the path (smallest key decides); with no beside path, ../x/ or x/../.d/ (refused, not resolved), the smaller content hash is, where the version order would not")
 }
 
 // REV-KEEP-BOTH-NAME. Three paths collide on content under a per-call
@@ -720,7 +628,9 @@ func revKeepBothName(ctx context.Context, client *PeerClient) CheckOutcome {
 		".profile":  {".profile", ""},
 		"Makefile":  {"Makefile", ""},
 	}
-	base := map[string]entity.Entity{}
+	// 4.0: keep-both is the state's rule record (a per-call value never
+	// reaches a sync merge, §5.1).
+	base := map[string]entity.Entity{".merge-rule": mergeRule([]map[string]string{{"pattern": "*", "strategy": "keep-both"}}, nil)}
 	local, remote := d2Side{}, d2Side{}
 	for p := range paths {
 		base[p] = file("base-"+p, alg)
@@ -747,7 +657,7 @@ func revKeepBothName(ctx context.Context, client *PeerClient) CheckOutcome {
 	if err != nil {
 		return FailCheck("REV-KEEP-BOTH-NAME: " + err.Error())
 	}
-	mr, resp, err := mergeHeads(ctx, client, h, types.RevisionMergeParamsData{Strategy: "keep-both"})
+	mr, resp, err := mergeHeads(ctx, client, h, types.RevisionMergeParamsData{})
 	if err != nil {
 		return FailCheck("REV-KEEP-BOTH-NAME FAIL: the keep-both merge " + err.Error())
 	}

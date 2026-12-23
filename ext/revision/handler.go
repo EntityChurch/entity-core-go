@@ -87,16 +87,6 @@ func (h *Handler) lockPrefixForApply(prefix string) func() {
 	return h.av.BeginTranscription(prefix)
 }
 
-// headSection takes the peer's head section for a head writer that is not a
-// transcription (commit; R18-2), returning its release. No-op without an
-// auto-versioner.
-func (h *Handler) headSection(prefix string) func() {
-	if h.av == nil {
-		return func() {}
-	}
-	return h.av.LockPrefix(prefix)
-}
-
 func (h *Handler) Name() string { return "revision" }
 
 // Manifest returns the handler's self-description with all 18 operations.
@@ -213,7 +203,10 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 func (h *Handler) RegisterTypes(r *types.TypeRegistry) {
 	r.ReflectType(types.TypeRevisionEntry, reflect.TypeOf(types.RevisionEntryData{}))
 	r.ReflectType(types.TypeRevisionFetchDiffParams, reflect.TypeOf(types.RevisionFetchDiffParamsData{}))
-	r.ReflectType(types.TypeRevisionConflict, reflect.TypeOf(types.RevisionConflictData{}))
+	// 4.0 §2.2: {path, frontier, shown?}; a frontier write is a CBOR map
+	// inside the record, not an entity type.
+	r.RegisterGoType(reflect.TypeOf(FrontierMember{}), "primitive/map")
+	r.ReflectType(types.TypeRevisionConflict, reflect.TypeOf(FrontierConflict{}))
 	r.ReflectType(types.TypeRevisionCommitParams, reflect.TypeOf(types.RevisionCommitParamsData{}))
 	r.ReflectType(types.TypeRevisionCommitResult, reflect.TypeOf(types.RevisionCommitResultData{}))
 	r.ReflectType(types.TypeRevisionCascadeWarning, reflect.TypeOf(types.RevisionCascadeWarningData{}))
@@ -315,17 +308,6 @@ func resolvePrefix(prefix, localPeerID string) string {
 	return "/" + localPeerID + "/" + prefix
 }
 
-// peerRelativePrefix strips the leading /{peerID}/ from an absolute prefix,
-// returning the peer-relative form. Used for subsystems (RootTracker) that
-// operate in peer-relative space.
-func peerRelativePrefix(absPrefix, localPeerID string) string {
-	pfx := "/" + localPeerID + "/"
-	if strings.HasPrefix(absPrefix, pfx) {
-		return absPrefix[len(pfx):]
-	}
-	return absPrefix
-}
-
 // headPath returns the location index path for a prefix's head pointer.
 func headPath(ph string) string {
 	return "system/revision/" + ph + "/head"
@@ -354,16 +336,6 @@ func tagPath(ph, name string) string {
 // tagListPrefix returns the location index prefix for listing tags.
 func tagListPrefix(ph string) string {
 	return "system/revision/" + ph + "/tags/"
-}
-
-// conflictPath returns the location index path for a conflict entry.
-func conflictPath(ph, path string) string {
-	return "system/revision/" + ph + "/conflicts/" + path
-}
-
-// conflictListPrefix returns the location index prefix for listing conflicts.
-func conflictListPrefix(ph string) string {
-	return "system/revision/" + ph + "/conflicts/"
 }
 
 // configPath returns the location index path for a revision config.

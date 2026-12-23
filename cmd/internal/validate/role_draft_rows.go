@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,7 +29,7 @@ const (
 
 	refRoleObserve1     = "EXTENSION-ROLE draft (mints only under a caller's capability) §1 R1 and its row ROLE-OBSERVE-1 — a role with one assignee B; a definition of it written by system/tree put, not by any ROLE operation, granting system/tree put on /* → nothing is minted for B: B's role-derived tokens are unchanged. Control: system/role:define of the same role by a caller whose capability covers it → 200, and B's token is re-issued. Not applicable at a peer that does not install EXTENSION-ROLE"
 	refRoleObserve2     = "EXTENSION-ROLE draft (mints only under a caller's capability) §1 R1, §4 and its row ROLE-OBSERVE-2 — an assignment of an existing role to C written by system/tree put, not by any ROLE operation → nothing is minted for C: no token under grants/role-derived/{ctx}/{C}/. Control: system/role:assign of the same role to another peer D → 200, and D holds a role-derived token. Not applicable at a peer that does not install EXTENSION-ROLE"
-	refRoleTemplateDims = "EXTENSION-ROLE 2.10 §5.2 (templates substitute into handlers and resources only, not peers, operations or constraints) and §4.6 (derivation deterministic across implementations); row ROLE-TEMPLATE-DIMENSIONS — a role whose one grant has resources [shared/{context}/*, by/{peer_id}/*], handlers [{context}/h], operations [op-{context}], peers [{peer_id}], assigned to P → the derived capability's resources and handlers are substituted, its operations and peers exactly as written. Red when either id dimension is substituted. Not applicable at a peer that does not install EXTENSION-ROLE"
+	refRoleTemplateDims = "EXTENSION-ROLE 2.10 §5.2 (templates substitute into handlers and resources only, not peers, operations or constraints) and §4.6 (derivation deterministic across implementations); row ROLE-TEMPLATE-DIMENSIONS — a role whose one grant has resources [shared/{context}/*, by/{peer_id}/*], handlers [{context}/h], operations [op-{context}], assigned to P → the derived capability's resources and handlers are substituted, its operations exactly as written; a grant naming peers [a literal peer id] is admitted and carried as written; one naming peers [{peer_id}] is refused 403 scope_exceeds_authority at every definer (§9.6 RL2 over core §3.6 readability). Red when operations are substituted or the peers template is admitted. Not applicable at a peer that does not install EXTENSION-ROLE"
 	refRoleChainDeny1   = "EXTENSION-ROLE draft (mints only under a caller's capability) §3 R3 and its row ROLE-CHAIN-DENY-1 — system/role:re-derive of a role with two assignees, presenting a leaf that covers the role's grants and carries {max_delegation_depth: 0} → 403 capability_denied, neither assignee's token changes: a denial read from the caller's chain refuses the whole operation, never skip-and-continue. Control: the same re-derive presenting a leaf with no caveats → 200, re_derived_count 2. Not applicable at a peer that does not install EXTENSION-ROLE"
 )
 
@@ -278,13 +279,9 @@ func probeRoleChainDeny1(rig *caveatRig) CheckOutcome {
 // also substitutes operations and peers derives a different capability from
 // the same definition than one that reads the text.
 //
-// Two roles, because the peers arm has an authority precondition the others
-// do not. A harness whose capability carries no peers scope holds the
-// serving peer only (core §3.6), and a role grant naming peers [{peer_id}]
-// is not inside that: a kernel that judges peers at define refuses it 403.
-// That refusal is correct, and it means no capability with a peers template
-// is ever derived for this caller, so the arm is reported as not reached
-// rather than passed. Where define admits it, the arm is asserted.
+// The peers dimension has no substituted form: a peers template copied as
+// written is unreadable (core §3.6), so define refuses it at every definer
+// (arch -18-l A-18l-2). A literal peer id is the admitted control.
 func probeRoleTemplateDims(ctx context.Context, client *PeerClient) CheckOutcome {
 	sdk := rolesdk.NewClient(client)
 	base := "validate/role-template-dims/" + roleDraftNonce()
@@ -358,26 +355,57 @@ func probeRoleTemplateDims(ctx context.Context, client *PeerClient) CheckOutcome
 		return FailCheck(fmt.Sprintf("control: handlers %v, want [%s/h]", g, ctx1))
 	}
 
-	// Arm 2: peers.
+	// Arm 2: peers, a literal peer id: readable (core §3.6), within the
+	// harness's own peers (the serving peer), admitted and carried as
+	// written. The control for arm 3.
 	g := grant()
-	peers := types.CapabilityScope{Include: []string{"{peer_id}"}}
-	g.Peers = &peers
-	got, st, fail = derive(base+"/peers", g)
+	lit := types.CapabilityScope{Include: []string{string(client.RemotePeerID())}}
+	g.Peers = &lit
+	got, st, fail = derive(base+"/peers-literal", g)
 	if fail != nil {
 		return *fail
 	}
-	if st == 403 {
-		return PassCheck("handlers and resources substituted, operations as written. Peers arm not reached: define of a role whose grant names peers [{peer_id}] was refused 403. Copied as written, \"{peer_id}\" is neither \"*\" nor a peer id, so the grant is unreadable (core §3.6 peers_scope_readable) and covers nothing whatever the definer holds; whether define refuses it or derives a capability that authorizes nothing is arch G-18g-1")
-	}
 	if st != 0 {
-		return FailCheck(fmt.Sprintf("setup: define of the peers-templated role answered %d, want 200 or 403", st))
+		return FailCheck(fmt.Sprintf("control: define of a role whose grant names peers [the serving peer's id] answered %d, want 200: a literal peer id is readable and admitted, so arm 3's refusal cannot be told from a refusal of every peers scope (%s)", st, refRoleTemplateDims))
 	}
-	if got.Peers == nil || len(got.Peers.Include) != 1 || got.Peers.Include[0] != "{peer_id}" {
+	if got.Peers == nil || !slices.Equal(got.Peers.Include, lit.Include) {
 		var gp []string
 		if got.Peers != nil {
 			gp = got.Peers.Include
 		}
-		return FailCheck(fmt.Sprintf("peers %v, want [{peer_id}] as written: a template was substituted outside handlers and resources (%s)", gp, refRoleTemplateDims))
+		return FailCheck(fmt.Sprintf("peers %v, want %v as written (%s)", gp, lit.Include, refRoleTemplateDims))
 	}
-	return PassCheck("handlers and resources substituted; operations and peers exactly as written")
+
+	// Arm 3: peers [{peer_id}]. Copied as written (§5.2), "{peer_id}" is
+	// neither "*" nor a peer id, so the grant is unreadable (core §3.6) and
+	// §9.6's RL2 (core §5.6 grant_subset, which opens with grant_readable)
+	// refuses it at every definer, "*" included (arch -18-l A-18l-2).
+	g = grant()
+	tmpl := types.CapabilityScope{Include: []string{"{peer_id}"}}
+	g.Peers = &tmpl
+	st, code, err := roleDefineCode(ctx, client, base+"/peers", "dims", g)
+	if err != nil {
+		return FailCheck("define the peers-templated role: " + err.Error())
+	}
+	if st != 403 || code != "scope_exceeds_authority" {
+		return FailCheck(fmt.Sprintf("define of a role whose grant names peers [{peer_id}] answered %d %q, want 403 scope_exceeds_authority: the grant is unreadable (core §3.6), so RL2 covers it from no definer (EXTENSION-ROLE §9.6; %s)", st, code, refRoleTemplateDims))
+	}
+	return PassCheck("handlers and resources substituted, operations as written; a literal peer id in peers is admitted as written; peers [{peer_id}] is refused 403 scope_exceeds_authority")
+}
+
+// roleDefineCode sends system/role:define for one grant and answers the
+// status and, on a refusal, its error code (the role SDK returns the status
+// only).
+func roleDefineCode(ctx context.Context, client *PeerClient, roleCtx, name string, g types.GrantEntry) (uint, string, error) {
+	params, err := types.RoleDefineRequestData{Grants: []types.GrantEntry{g}}.ToEntity()
+	if err != nil {
+		return 0, "", err
+	}
+	env, _, err := client.SendExecute(ctx, fmt.Sprintf("entity://%s/system/role", client.RemotePeerID()), "define", params,
+		&types.ResourceTarget{Targets: []string{role.RoleDefinitionPath(roleCtx, name)}})
+	if err != nil {
+		return 0, "", err
+	}
+	st, code, _, err := extractStatusAndCode(env)
+	return st, code, err
 }

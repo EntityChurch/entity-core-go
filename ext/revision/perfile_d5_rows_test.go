@@ -60,11 +60,9 @@ func mergeStatus(t *testing.T, resp *handler.Response) string {
 	return res.Status
 }
 
-func needSpike(t *testing.T) {
-	if !perFile {
-		t.Skip("pulls through the spike's going-in: -tags spike_perfile")
-	}
-}
+// needSpike is a no-op: per-file is the only build (4.0). Kept so the rows
+// that called it read as before.
+func needSpike(t *testing.T) {}
 
 // REV-PULL-RACES-GOING-IN (§12.4 site 1): F reads P's head D1, and P goes in
 // again before F fetches. F's pull completes, no fetch-entities request
@@ -165,16 +163,14 @@ func TestPerFile_RevPushOverADerivedHead(t *testing.T) {
 	_, A, B, C := fourWriters(r)
 	d1 := r.goIn(A, B)
 	d2 := r.goIn(d1, C)
-	if perFile {
-		if rel, _ := Relationship(r.cs, d1, d2); rel != relBehind {
-			t.Errorf("D1 against D2 is %q, want behind: every member of D1's cover is under D2", rel)
-		}
-		if rel, _ := Relationship(r.cs, d2, d1); rel != relAhead {
-			t.Errorf("D2 against D1 is %q, want ahead", rel)
-		}
-		if rel, _ := Relationship(r.cs, d1, C); rel != relDiverged {
-			t.Errorf("D1 against C is %q, want diverged: C is not under D1, nor A under C", rel)
-		}
+	if rel, _ := Relationship(r.cs, d1, d2); rel != relBehind {
+		t.Errorf("D1 against D2 is %q, want behind: every member of D1's cover is under D2", rel)
+	}
+	if rel, _ := Relationship(r.cs, d2, d1); rel != relAhead {
+		t.Errorf("D2 against D1 is %q, want ahead", rel)
+	}
+	if rel, _ := Relationship(r.cs, d1, C); rel != relDiverged {
+		t.Errorf("D1 against C is %q, want diverged: C is not under D1, nor A under C", rel)
 	}
 
 	needSpike(t)

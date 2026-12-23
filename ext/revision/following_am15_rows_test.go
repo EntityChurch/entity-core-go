@@ -1,9 +1,10 @@
 package revision
 
-// FOLLOWING Amendment 15 §26.4: a cross-link's place in history is the
-// content versions under it, at `since` and at the relationship. Both rows
-// run in the default build, on 3.20 cross-links; each names the mutation it
-// is red under (mut_sinceone, mut_relancestry).
+// FOLLOWING Amendment 15 §26.4, as EXTENSION-REVISION 4.0 restates it
+// (§11.2a): a derived version's place in history is its cover, at `since` and
+// at the relationship. The rows ran on 3.20 cross-links and skipped under
+// per-file; they now run on derived versions. Each names the mutation it is
+// red under (mut_sinceone, mut_relancestry).
 
 import (
 	"testing"
@@ -13,9 +14,10 @@ import (
 	"go.entitychurch.org/entity-core-go/core/hash"
 )
 
-// crossLinks is three content versions with one root, A, B and C, each by
-// its own history from base, and the cross-links X1 = {A, B} and
-// X2 = {A, B, C} (§21.3). a1 and c1 are B's and C's parents.
+// crossLinks is three writing versions with one root, A, B and C, each by
+// its own history from base, and the derived versions X1 = {A, B} and
+// X2 = {A, B, C} (4.0 §3.6), each as going in mints it. b1 and c1 are B's
+// and C's parents.
 func crossLinks(r *pfRig) (base, A, B, C, b1, c1, X1, X2 hash.Hash) {
 	one := map[string]hash.Hash{"a": r.ent(map[string]any{"a": 1}), "b": r.ent(map[string]any{"b": 1})}
 	base = r.commit(hash.Hash{}, map[string]hash.Hash{"z": r.ent(map[string]any{"z": 0})})
@@ -28,15 +30,12 @@ func crossLinks(r *pfRig) (base, A, B, C, b1, c1, X1, X2 hash.Hash) {
 	if r.rootOf(B) != root || r.rootOf(C) != root {
 		r.t.Fatal("rig: A, B and C must have one root")
 	}
-	X1 = r.version(root, false, A, B)
-	X2 = r.version(root, false, A, B, C)
-	return
-}
-
-func needDefault(t *testing.T) {
-	if perFile {
-		t.Skip("3.20 cross-links: under the spike a merge mints a derived version instead (per-file §12.4 rows)")
+	X1 = r.goIn(A, B)
+	X2 = r.goIn(X1, C)
+	if r.rootOf(X1) != root || r.rootOf(X2) != root {
+		r.t.Fatal("rig: the derived versions must keep the one root")
 	}
+	return
 }
 
 // REV-SINCE-IS-UNDER: F follows P at X1. P learns C, moves to X2 and commits
@@ -44,7 +43,6 @@ func needDefault(t *testing.T) {
 // above base (c1): nothing under X1. Red under mut_sinceone: the pointer X1
 // alone, which P cannot place, so the whole history is served.
 func TestFollowingAm15_RevSinceIsUnder(t *testing.T) {
-	needDefault(t)
 	p := newRevPair(t)
 	r, setHead := remoteRig(t, p)
 	_, A, B, C, _, c1, X1, X2 := crossLinks(r)
@@ -84,7 +82,6 @@ func TestFollowingAm15_RevSinceIsUnder(t *testing.T) {
 // kernel that serves push. Red under mut_relancestry: diverged both ways,
 // and the pull merges instead of fast-forwarding.
 func TestFollowingAm15_RevRelationshipIsUnder(t *testing.T) {
-	needDefault(t)
 	r := newPfRig(t)
 	_, _, _, C, _, _, X1, X2 := crossLinks(r)
 	if rel, _ := Relationship(r.cs, X2, X1); rel != relAhead {

@@ -1,0 +1,11 @@
+--- a/bindings/sdk-conventions/workload/src/supervisor.rs	2026-12-19 13:29:37.576250428 -0600
++++ b/bindings/sdk-conventions/workload/src/supervisor.rs	2026-12-19 13:29:37.586801779 -0600
+@@ -145,7 +145,7 @@
+ pub fn admits_kind(passing: &[GrantEntry], kind: &str) -> bool {
+     matches!(
+         authorizing_entry(passing, |e| {
+-            if payload_kinds(e).into_iter().any(|k| k == "*" || k == kind) {
++            if payload_kinds(e).into_iter().any(|k| k == kind) {
+                 EntryJudgement::AdmitsAsAsked
+             } else {
+                 EntryJudgement::Refuses(())

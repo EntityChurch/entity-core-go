@@ -28,7 +28,8 @@ func lowHigh(a, b hash.Hash) (low, high hash.Hash) {
 	return a, b
 }
 
-// REV-KEEP-BOTH-BY-CONTENT: concurrent writes X, Y at one path, merged
+// REV-KEEP-BOTH-BY-CONTENT (4.0: keep-both from the state's rule record, a
+// per-call value never reaching a sync merge): concurrent writes X, Y at one path, merged
 // through three different orders (one per peer, each with a third,
 // disjoint write W): one entity at the path at every peer, the smaller
 // content hash; the other beside it under one name. The rig finds a shape in
@@ -36,15 +37,16 @@ func lowHigh(a, b hash.Hash) (low, high hash.Hash) {
 // hashes in the opposite order to their content hashes, so the version-hash
 // rank cannot pass it.
 func TestAm11_RevKeepBothByContent(t *testing.T) {
-	kb := types.RevisionMergeParamsData{Strategy: "keep-both"}
+	var kb types.RevisionMergeParamsData
 	for i := 0; i < 64; i++ {
 		p := newRulePeer()
 		ent := func(s string) hash.Hash { return p.put(t, "test/file", map[string]any{"content": s, "n": i}) }
 		x, y, w := ent("x"), ent("y"), ent("w")
-		b := p.version(t, map[string]hash.Hash{"doc": ent("base")})
-		vx := p.version(t, map[string]hash.Hash{"doc": x}, b)
-		vy := p.version(t, map[string]hash.Hash{"doc": y}, b)
-		vw := p.version(t, map[string]hash.Hash{"doc": ent("base"), "w": w}, b)
+		rule := keepRule(t, nil)(p)
+		b := p.version(t, map[string]hash.Hash{"doc": ent("base"), mergeRulePath: rule})
+		vx := p.version(t, map[string]hash.Hash{"doc": x, mergeRulePath: rule}, b)
+		vy := p.version(t, map[string]hash.Hash{"doc": y, mergeRulePath: rule}, b)
+		vw := p.version(t, map[string]hash.Hash{"doc": ent("base"), "w": w, mergeRulePath: rule}, b)
 		low, high := lowHigh(x, y)
 
 		// Three peers, three orders. Each pair is (mine, theirs).
@@ -81,8 +83,11 @@ func TestAm11_RevKeepBothByContent(t *testing.T) {
 			if got[keepBothName("doc", high)] != high {
 				t.Fatalf("order %d: high is not beside as %s: %v", len(roots), keepBothName("doc", high), got)
 			}
-			if len(got) != 3 {
-				t.Fatalf("order %d: %d bindings, want doc, its one kept copy and w: %v", len(roots), len(got), got)
+			if got[conflictsDir+"doc"].IsZero() {
+				t.Fatalf("order %d: no record at %sdoc: %v", len(roots), conflictsDir, got)
+			}
+			if len(got) != 5 {
+				t.Fatalf("order %d: %d bindings, want doc, its one kept copy, its record, w and the rule: %v", len(roots), len(got), got)
 			}
 			v, _ := loadVersion(p.hctx, last.Version)
 			roots = append(roots, v.Root)
@@ -97,15 +102,16 @@ func TestAm11_RevKeepBothByContent(t *testing.T) {
 	t.Fatal("rig: no shape in 64 where a version-hash rank would keep high")
 }
 
-// REV-CONFLICT-SIDE-BY-CONTENT: one unresolved conflict reached by two pairs
-// of heads whose version-hash order is opposite: one entity at the path in
-// both results, `low`, and it is the conflict's local. And source-wins takes
-// high, target-wins low, in both.
+// REV-CONFLICT-SIDE-BY-CONTENT (4.0, restated): one open conflict reached by
+// two pairs of heads whose version-hash order is opposite: one entity at the
+// path in every result, `low` (§2.2's display), and one record showing it and
+// naming both writes. The 3.21 arms retire: source-wins and target-wins in a
+// sync merge leave the path open (§5.1), and caller_side is gone (§2.2).
 func TestAm11_RevConflictSideByContent(t *testing.T) {
 	p := newRulePeer()
 	x := p.put(t, "test/file", map[string]any{"content": "x"})
 	y := p.put(t, "test/file", map[string]any{"content": "y"})
-	low, high := lowHigh(x, y)
+	low, _ := lowHigh(x, y)
 	b := p.version(t, map[string]hash.Hash{"doc": p.put(t, "test/file", map[string]any{"content": "base"})})
 
 	// Pairs (vx, vy) that differ only in a disjoint path, until two have
@@ -125,49 +131,31 @@ func TestAm11_RevConflictSideByContent(t *testing.T) {
 	if len(pairs) < 2 {
 		t.Fatal("rig: no two pairs with opposite version orders")
 	}
-	for _, strategy := range []string{"manual", "source-wins", "target-wins"} {
-		want := low
-		if strategy == "source-wins" {
-			want = high
-		}
-		for i, pr := range pairs {
-			for _, mineIsX := range []bool{true, false} {
-				mine, theirs, mineEnt := pr.vx, pr.vy, x
-				if !mineIsX {
-					mine, theirs, mineEnt = pr.vy, pr.vx, y
-				}
-				resp, res := p.merge(t, mine, theirs, types.RevisionMergeParamsData{Strategy: strategy})
-				if resp.Status != 200 {
-					t.Fatalf("%s pair %d: merge %d", strategy, i, resp.Status)
-				}
-				if got := p.bindings(t, res.Version)["doc"]; got != want {
-					t.Fatalf("%s pair %d (version order %v, mine=x %v): doc = %s; want %s", strategy, i, hashLess(pr.vx, pr.vy), mineIsX, got, want)
-				}
-				if strategy != "manual" {
-					continue
-				}
-				ch, ok := p.hctx.LocationIndex.Get(conflictPath(testPH(p.hctx, "data/"), "doc"))
-				if !ok {
-					t.Fatalf("pair %d: no conflict recorded", i)
-				}
-				ent, _ := p.hctx.Store.Get(ch)
-				c, err := types.RevisionConflictDataFromEntity(ent)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if c.Local != low || c.Remote != high {
-					t.Fatalf("pair %d: conflict local %s remote %s; want local low %s", i, c.Local, c.Remote, low)
-				}
-				named := c.Local
-				if c.CallerSide == types.ConflictSideRemote {
-					named = c.Remote
-				}
-				if named != mineEnt {
-					t.Fatalf("pair %d: caller_side %q names %s; the caller's entity is %s", i, c.CallerSide, named, mineEnt)
-				}
-				if (c.VersionLocal == mine) != (c.Local == mineEnt) {
-					t.Fatalf("pair %d: version_local %s is not the version holding local", i, c.VersionLocal)
-				}
+	for i, pr := range pairs {
+		for _, mineIsX := range []bool{true, false} {
+			mine, theirs := pr.vx, pr.vy
+			if !mineIsX {
+				mine, theirs = pr.vy, pr.vx
+			}
+			resp, res := p.merge(t, mine, theirs, types.RevisionMergeParamsData{})
+			if resp.Status != 200 {
+				t.Fatalf("pair %d: merge %d", i, resp.Status)
+			}
+			got := p.bindings(t, res.Version)
+			if got["doc"] != low {
+				t.Fatalf("pair %d (version order %v, mine=x %v): doc = %s; want low %s", i, hashLess(pr.vx, pr.vy), mineIsX, got["doc"], low)
+			}
+			ent, ok := p.hctx.Store.Get(got[conflictsDir+"doc"])
+			c, isRec := FrontierConflictFromEntity(ent)
+			if !ok || !isRec {
+				t.Fatalf("pair %d: no record at %sdoc in the version", i, conflictsDir)
+			}
+			names := map[hash.Hash]hash.Hash{}
+			for _, m := range c.Frontier {
+				names[m.Entity] = m.Version
+			}
+			if c.Shown != low || len(c.Frontier) != 2 || names[x] != pr.vx || names[y] != pr.vy {
+				t.Fatalf("pair %d: record shows %s, frontier %+v; want low %s shown and both writes, each with its version", i, c.Shown, c.Frontier, low)
 			}
 		}
 	}
@@ -335,8 +323,9 @@ func TestAm11_RevVirtualBaseOrder(t *testing.T) {
 // after every SHA-256 hash), Y at SHA-256. X is `low`: it keeps the path, and
 // Y is kept beside it. Red when the order compares the bytes as homed.
 func TestAm11_LowIsReadInTheFloorFormat(t *testing.T) {
-	kb := types.RevisionMergeParamsData{Strategy: "keep-both"}
+	var kb types.RevisionMergeParamsData // 4.0: keep-both is the state's rule record
 	p := newRulePeer()
+	rule := keepRule(t, nil)(p)
 	// put384 stores the entity homed at SHA-384 and returns that hash and its
 	// floor-format hash, derived here, not by the code under test.
 	put384 := func(data any) (homed, floor hash.Hash) {
@@ -370,9 +359,9 @@ func TestAm11_LowIsReadInTheFloorFormat(t *testing.T) {
 	if !hashLess(y, x) {
 		t.Fatal("rig: x's own bytes must sort after y's, or the row does not discriminate")
 	}
-	b := p.version(t, map[string]hash.Hash{"doc": p.put(t, "test/file", map[string]any{"content": "base"})})
-	vx := p.version(t, map[string]hash.Hash{"doc": x}, b)
-	vy := p.version(t, map[string]hash.Hash{"doc": y}, b)
+	b := p.version(t, map[string]hash.Hash{"doc": p.put(t, "test/file", map[string]any{"content": "base"}), mergeRulePath: rule})
+	vx := p.version(t, map[string]hash.Hash{"doc": x, mergeRulePath: rule}, b)
+	vy := p.version(t, map[string]hash.Hash{"doc": y, mergeRulePath: rule}, b)
 	for _, o := range [][2]hash.Hash{{vx, vy}, {vy, vx}} {
 		_, res := p.merge(t, o[0], o[1], kb)
 		if res.Version.IsZero() {

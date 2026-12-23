@@ -1,0 +1,11 @@
+--- a/bindings/sdk-conventions/workload/src/supervisor.rs	2026-12-19 13:29:37.576250428 -0600
++++ b/bindings/sdk-conventions/workload/src/supervisor.rs	2026-12-19 13:29:37.614069376 -0600
+@@ -190,7 +190,7 @@
+         return false;
+     };
+     kinds.iter().any(|(k, v)| {
+-        k.as_text() == Some("connect") && matches!(v, Value::Text(any) if any == "any")
++        k.as_text() == Some("connect") && (matches!(v, Value::Text(any) if any == "any") || matches!(v, Value::Array(_)))
+     })
+ }
+ 

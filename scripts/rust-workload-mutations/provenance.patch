@@ -1,0 +1,11 @@
+--- a/bindings/sdk-conventions/workload/src/records.rs	2026-12-19 17:29:32.070538896 -0600
++++ b/bindings/sdk-conventions/workload/src/records.rs	2026-12-19 17:29:32.071538898 -0600
+@@ -163,7 +163,7 @@
+ /// (Am. 16 §24): `provenance` (PACKAGE §2), since a group is also a segment of `app/builds/{group}/`
+ /// and a grant over `app/builds/provenance/*` would read its runs. ⚠ **`runs` and `inputs` only while
+ /// this host writes the ungrouped index** (§24's relay): drop them with 23.4's ungrouped refusal.
+-pub const GROUP_RESERVED: [&str; 4] = ["offered", "runs", "inputs", "provenance"];
++pub const GROUP_RESERVED: [&str; 3] = ["offered", "runs", "inputs"];
+ 
+ /// ⭐ **An instance's `name`** (WORKLOAD §3.5, Am. 15 23.1): one io-name, or `{group}/{name}`, one
+ /// level only. Answers the group, if any, and the instance's own segment, or why the name is not

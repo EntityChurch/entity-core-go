@@ -1,0 +1,11 @@
+--- a/bindings/sdk-conventions/workload/src/bundle.rs	2026-12-19 13:45:23.194482201 -0600
++++ b/bindings/sdk-conventions/workload/src/bundle.rs	2026-12-19 13:45:23.339630625 -0600
+@@ -199,7 +199,7 @@
+             special_kind(&kind)
+         ));
+     };
+-    let entries = BTreeMap::from([(String::new(), entry)]);
++    let entries = BTreeMap::from([("out".to_string(), entry)]);
+     let (name, _) = name_of(&entries)?;
+     Ok(Bundle {
+         name,

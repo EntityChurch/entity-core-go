@@ -15,10 +15,12 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// REV-FALLTHROUGH-EDIT-HOLDS: a delete and an edit at one path under
+// REV-FALLTHROUGH-EDIT-HOLDS (4.0, restated: the rule from the state, and a
+// record, as rust builds it): a delete and an edit at one path under
 // three-way-fallthrough, reached through two pairs of heads whose version
 // order is opposite, merged from each side: the edit is bound in every
-// result, and the conflict's local is the edit with no remote. The edit is
+// result, and one record shows it and names both writes, the delete with no
+// entity. The edit is
 // drawn to sort after the deletion marker, so ranking the marker as an
 // entity by content hash binds the marker.
 func TestAm12_RevFallthroughEditHolds(t *testing.T) {
@@ -34,15 +36,16 @@ func TestAm12_RevFallthroughEditHolds(t *testing.T) {
 			break
 		}
 	}
-	b := p.version(t, map[string]hash.Hash{"doc": p.put(t, "test/file", map[string]any{"content": "base"})})
+	rule := p.put(t, types.TypeRevisionMergeRule, ruleRecordData([]ruleSpec{{Pattern: "*", Strategy: "manual", DeletionResolution: "three-way-fallthrough"}}, nil))
+	b := p.version(t, map[string]hash.Hash{"doc": p.put(t, "test/file", map[string]any{"content": "base"}), mergeRulePath: rule})
 
 	type pair struct{ ve, vd hash.Hash }
 	var pairs []pair
 	seen := map[bool]bool{}
 	for i := 0; len(pairs) < 2 && i < 64; i++ {
 		other := p.put(t, "test/file", map[string]any{"n": i})
-		ve := p.version(t, map[string]hash.Hash{"doc": edit, "o": other}, b)
-		vd := p.version(t, map[string]hash.Hash{"doc": marker, "o": other}, b)
+		ve := p.version(t, map[string]hash.Hash{"doc": edit, "o": other, mergeRulePath: rule}, b)
+		vd := p.version(t, map[string]hash.Hash{"doc": marker, "o": other, mergeRulePath: rule}, b)
 		if k := hashLess(ve, vd); !seen[k] {
 			seen[k] = true
 			pairs = append(pairs, pair{ve, vd})
@@ -51,7 +54,7 @@ func TestAm12_RevFallthroughEditHolds(t *testing.T) {
 	if len(pairs) < 2 {
 		t.Fatal("rig: no two pairs with opposite version orders")
 	}
-	params := types.RevisionMergeParamsData{Strategy: "manual", DeletionResolution: "three-way-fallthrough"}
+	var params types.RevisionMergeParamsData
 	for i, pr := range pairs {
 		for _, mineIsEdit := range []bool{true, false} {
 			mine, theirs := pr.ve, pr.vd
@@ -62,26 +65,21 @@ func TestAm12_RevFallthroughEditHolds(t *testing.T) {
 			if resp.Status != 200 {
 				t.Fatalf("pair %d: merge %d", i, resp.Status)
 			}
-			if got := p.bindings(t, res.Version)["doc"]; got != edit {
-				t.Fatalf("pair %d (version order %v, mine=edit %v): doc = %s; want the edit %s", i, hashLess(pr.ve, pr.vd), mineIsEdit, got, edit)
+			got := p.bindings(t, res.Version)
+			if got["doc"] != edit {
+				t.Fatalf("pair %d (version order %v, mine=edit %v): doc = %s; want the edit %s", i, hashLess(pr.ve, pr.vd), mineIsEdit, got["doc"], edit)
 			}
-			ch, ok := p.hctx.LocationIndex.Get(conflictPath(testPH(p.hctx, "data/"), "doc"))
-			if !ok {
-				t.Fatalf("pair %d: no conflict recorded", i)
+			ent, ok := p.hctx.Store.Get(got[conflictsDir+"doc"])
+			c, isRec := FrontierConflictFromEntity(ent)
+			if !ok || !isRec {
+				t.Fatalf("pair %d: no record at %sdoc in the version", i, conflictsDir)
 			}
-			ent, _ := p.hctx.Store.Get(ch)
-			c, err := types.RevisionConflictDataFromEntity(ent)
-			if err != nil {
-				t.Fatal(err)
+			names := map[hash.Hash]hash.Hash{}
+			for _, m := range c.Frontier {
+				names[m.Version] = m.Entity
 			}
-			if c.Local != edit || !c.Remote.IsZero() {
-				t.Fatalf("pair %d: conflict local %s remote %s; want local the edit, remote absent", i, c.Local, c.Remote)
-			}
-			if c.VersionLocal != pr.ve || c.VersionRemote != pr.vd {
-				t.Fatalf("pair %d: version_local %s version_remote %s; want the edit's and the delete's", i, c.VersionLocal, c.VersionRemote)
-			}
-			if (c.CallerSide == types.ConflictSideLocal) != mineIsEdit {
-				t.Fatalf("pair %d: caller_side %q; the caller's head holds the edit: %v", i, c.CallerSide, mineIsEdit)
+			if c.Shown != edit || len(c.Frontier) != 2 || names[pr.ve] != edit || !names[pr.vd].IsZero() {
+				t.Fatalf("pair %d: record shows %s, frontier %+v; want the edit shown, the edit's version naming it and the delete's naming no entity", i, c.Shown, c.Frontier)
 			}
 		}
 	}

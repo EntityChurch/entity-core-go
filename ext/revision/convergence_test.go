@@ -342,9 +342,10 @@ func TestLocationIndependentVersioning(t *testing.T) {
 
 // TestMerge_ACrossLinkIsCommitted: two peers reach one content state by
 // different lineages, and merging the two terminals reaches the existing
-// root with different parents. Both are content versions, so FOLLOWING Am. 10
-// §21.3 commits the cross-link {root, sorted[mine, theirs]} and answers
-// converged_identical naming it, head moved there. A root-only
+// root with different parents. Both are writing versions, so going in mints
+// the derived version {root, sorted[mine, theirs], derived: true} and answers
+// merged naming it, head moved there (EXTENSION-REVISION 4.0 §3.6;
+// converged_identical retired). A root-only
 // "oscillation" check would refuse it (R18-6), and max(local, remote) would
 // keep one lineage only (§21.1). Mutations: answer without a version, or
 // move head to the larger terminal → red.
@@ -359,14 +360,14 @@ func TestMerge_ACrossLinkIsCommitted(t *testing.T) {
 		t.Fatal("setup: the two terminals must differ (different parents)")
 	}
 	resp, res := p.merge(t, mine, theirs, types.RevisionMergeParamsData{})
-	if resp.Status != 200 || res.Status != "converged_identical" || res.Version.IsZero() {
-		t.Fatalf("same-root merge: %d status=%q version=%v; want 200 converged_identical with a version", resp.Status, res.Status, res.Version)
+	if resp.Status != 200 || res.Status != "merged" || res.Version.IsZero() {
+		t.Fatalf("same-root merge: %d status=%q version=%v; want 200 merged with a version", resp.Status, res.Status, res.Version)
 	}
 	v, ok := loadVersion(p.hctx, res.Version)
 	mv, _ := loadVersion(p.hctx, mine)
 	want := tree.SortedParents([]hash.Hash{mine, theirs})
-	if !ok || v.Root != mv.Root || len(v.Parents) != 2 || v.Parents[0] != want[0] || v.Parents[1] != want[1] {
-		t.Fatalf("cross-link version: root %v (mine %v), parents %v; want mine's root and sorted[mine, theirs]", v.Root, mv.Root, v.Parents)
+	if !ok || v.Root != mv.Root || len(v.Parents) != 2 || v.Parents[0] != want[0] || v.Parents[1] != want[1] || !v.Derived {
+		t.Fatalf("cross-link version: root %v (mine %v), parents %v, derived %v; want mine's root, sorted[mine, theirs], derived", v.Root, mv.Root, v.Parents, v.Derived)
 	}
 	if head, _ := p.hctx.LocationIndex.Get(headPath(testPH(p.hctx, "data/"))); head != res.Version {
 		t.Fatalf("head = %s, want the cross-link %s", head, res.Version)

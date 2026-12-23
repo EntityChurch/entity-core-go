@@ -288,47 +288,6 @@ func (m *meshPeer) files() map[string]hash.Hash {
 	return out
 }
 
-// conflicts is every open conflict this peer records for the folder, by
-// path in the folder. They are peer-local (REVISION §2.2).
-func (m *meshPeer) conflicts() map[string]types.RevisionConflictData {
-	pre := "/" + string(m.p.PeerID()) + "/system/revision/" + revision.PrefixHash("/"+string(m.p.PeerID())+"/"+folder) + "/conflicts/"
-	out := map[string]types.RevisionConflictData{}
-	for _, e := range m.li.List(pre) {
-		ent, ok := m.cs.Get(e.Hash)
-		if !ok {
-			continue
-		}
-		if c, err := types.RevisionConflictDataFromEntity(ent); err == nil {
-			out[strings.TrimPrefix(e.Path, pre)] = c
-		}
-	}
-	return out
-}
-
-// conflictChain is the conflict this peer records open at path and every
-// conflict it superseded there, newest first (REVISION §2.2, stacking
-// conflicts: the prior entity stays in the content store).
-func (m *meshPeer) conflictChain(path string) []types.RevisionConflictData {
-	var out []types.RevisionConflictData
-	cf, ok := m.conflicts()[path]
-	for seen := 0; ok && seen < 1000; seen++ {
-		out = append(out, cf)
-		if cf.Supersedes.IsZero() {
-			break
-		}
-		ent, held := m.cs.Get(cf.Supersedes)
-		if !held {
-			break
-		}
-		next, err := types.RevisionConflictDataFromEntity(ent)
-		if err != nil {
-			break
-		}
-		cf = next
-	}
-	return out
-}
-
 func (m *meshPeer) head() hash.Hash {
 	h, _ := m.li.Get("/" + string(m.p.PeerID()) + "/system/revision/" + revision.PrefixHash("/"+string(m.p.PeerID())+"/"+folder) + "/head")
 	return h
@@ -401,11 +360,9 @@ func wireMesh(t *testing.T, peers []*meshPeer) {
 				continue
 			}
 			f, err := Start(ctx, a.p, Spec{
-				Name:               "f1-" + b.name,
-				Prefix:             folder,
-				Remote:             b.p.PeerID(),
-				Strategy:           "keep-both",
-				DeletionResolution: "preserve-on-conflict",
+				Name:   "f1-" + b.name,
+				Prefix: folder,
+				Remote: b.p.PeerID(),
 			})
 			if err != nil {
 				t.Fatalf("[%s] follow %s: %v", a.name, b.name, err)
@@ -421,9 +378,9 @@ func wireMesh(t *testing.T, peers []*meshPeer) {
 func TestMesh_AFolderIsKeptTheSameOnFivePeersByStandingFollowsAlone(t *testing.T) {
 	peers := buildMesh(t, 5)
 
-	// The folder's rule, keep-both, travels first. The follows pass it per
-	// call too, which 3.21 reads; under per-file a follow carries no per-call
-	// value (§5), and the rule record is how a folder says keep-both.
+	// The folder's rule, keep-both, travels first. A follow carries no
+	// per-call value (4.0 §5.1): the rule record is how a folder says
+	// keep-both.
 	rule := meshRule("keep-both", "preserve-on-conflict")
 	peers[0].put(t, ".merge-rule", &rule)
 	converged(t, peers, "the folder's rule", func(f map[string]hash.Hash) bool { return f[".merge-rule"] == rule.ContentHash })

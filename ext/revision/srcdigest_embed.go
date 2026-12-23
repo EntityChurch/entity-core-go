@@ -1,4 +1,4 @@
-//go:build spike_perfile || fetchcount || srcdigest
+//go:build fetchcount || srcdigest
 
 package revision
 

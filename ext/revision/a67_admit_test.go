@@ -285,8 +285,7 @@ func TestHoleA67_RevisionLogStartAtForeignVersion(t *testing.T) {
 // resolved_not_found, as for a hash not held; nothing bound.
 func TestHoleA67_RevisionResolveForeignHash(t *testing.T) {
 	r := newRevRig(t)
-	ph := testPH(r.hctx, "test/")
-	storeEntity(t, r.hctx, conflictPath(ph, "doc"), "test/document", map[string]string{"c": "a conflict entity"})
+	plantRecord(t, r, "doc", storeEntity(t, r.hctx, "test/doc", "test/document", map[string]string{"c": "shown"}))
 	notHeld := r.do(t, "resolve", types.RevisionResolveParamsData{Prefix: "test/", Path: "doc", Resolved: &r.absent})
 	if notHeld.Status != 404 {
 		t.Fatalf("rig: resolve naming a hash not held must be 404, got %d", notHeld.Status)
@@ -294,6 +293,25 @@ func TestHoleA67_RevisionResolveForeignHash(t *testing.T) {
 	held := r.do(t, "resolve", types.RevisionResolveParamsData{Prefix: "test/", Path: "doc", Resolved: &r.secret})
 	r.notBound(t, "test/doc")
 	r.same(t, held, r.secret, notHeld, r.absent)
+}
+
+// plantRecord binds, in test/'s live tree, a 4.0 record at .conflicts/{p}
+// showing shown against one other write (§2.2), as a merge would transcribe.
+func plantRecord(t *testing.T, r *revRig, p string, shown hash.Hash) {
+	t.Helper()
+	other := storeEntity(t, r.hctx, "test/elsewhere", "test/document", map[string]string{"c": "the other write"})
+	rec, err := FrontierConflict{Path: p, Shown: shown, Frontier: []FrontierMember{
+		{Version: r.vMine, Entity: shown}, {Version: r.vOther1, Entity: other},
+	}}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.hctx.Store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.hctx.LocationIndex.Set("test/"+conflictsDir+p, rec.ContentHash); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func branchPathFor(r *revRig, name string) string {
@@ -431,7 +449,9 @@ func TestA67_WalkIsBounded(t *testing.T) {
 }
 
 // TestA67_ResolveNeedsGetOnTheBoundPath — resolved is bound at the original
-// path, and is admitted only when the principal may `get` it.
+// path, and is admitted only when the principal may `get` it. 4.0: the
+// conflict is the record the live tree binds at .conflicts/doc (§4.4.5), not
+// the retired peer-local store.
 func TestA67_ResolveNeedsGetOnTheBoundPath(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -443,9 +463,8 @@ func TestA67_ResolveNeedsGetOnTheBoundPath(t *testing.T) {
 			if tc.reader {
 				r.hctx.CallerCapability = readerCap(t)
 			}
-			ph := testPH(r.hctx, "test/")
-			storeEntity(t, r.hctx, conflictPath(ph, "doc"), "test/document", map[string]string{"c": "a conflict entity"})
 			written := storeEntity(t, r.hctx, "test/doc", "test/document", map[string]string{"c": "the resolution"})
+			plantRecord(t, r, "doc", written)
 			resp := r.do(t, "resolve", types.RevisionResolveParamsData{Prefix: "test/", Path: "doc", Resolved: &written})
 			if resp.Status != tc.want {
 				t.Errorf("resolve by the hash bound at test/doc, %s: %d, want %d", tc.name, resp.Status, tc.want)

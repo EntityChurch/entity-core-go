@@ -60,7 +60,7 @@ func (o *pfOne) head() hash.Hash {
 // noStoreRecords fails if the retired peer-local store holds anything.
 func (o *pfOne) noStoreRecords(what string) {
 	o.t.Helper()
-	if n := o.hctx.LocationIndex.LenPrefix(conflictPath(testPH(o.hctx, "data/"), "")); n != 0 {
+	if n := o.hctx.LocationIndex.LenPrefix("system/revision/" + testPH(o.hctx, "data/") + "/conflicts/"); n != 0 {
 		o.t.Fatalf("%s: %d conflicts in system/revision/{H}/conflicts/, the retired store", what, n)
 	}
 }
@@ -121,13 +121,28 @@ func TestPerFile_RevPickDecidesOrWritesNothing(t *testing.T) {
 		for _, s := range []string{"source-wins", "target-wins"} {
 			t.Run(op+"/"+s, func(t *testing.T) {
 				r := setup(t)
+				before := r.o.head()
 				a := r.o.pick(op, r.picked, s)
-				if a.status != 200 || a.version.IsZero() || len(a.conflicts) != 0 {
-					t.Fatalf("%d %s %s %v, want 200 with a version and no conflicts", a.status, a.code, a.word, a.conflicts)
-				}
 				want := r.applies
 				if s == "target-wins" {
-					want = r.local
+					// DRAFT 11 §19.5 (py P-18d-1): target-wins decides the
+					// only changed path, so the pick writes nothing and
+					// mints nothing.
+					applied := map[string]string{"cherry-pick": "cherry_picked", "revert": "reverted"}[op]
+					if a.status != 200 || a.word != applied || !a.version.IsZero() || len(a.conflicts) != 0 {
+						t.Fatalf("%d %s %s %v version %s, want 200 %s, no version and no conflicts", a.status, a.code, a.word, a.conflicts, a.version, applied)
+					}
+					if r.o.head() != before {
+						t.Fatal("target-wins wrote nothing and still moved head")
+					}
+					if h, _ := r.o.live("doc"); h != r.local {
+						t.Fatal("target-wins moved doc")
+					}
+					r.o.noStoreRecords(s)
+					return
+				}
+				if a.status != 200 || a.version.IsZero() || len(a.conflicts) != 0 {
+					t.Fatalf("%d %s %s %v, want 200 with a version and no conflicts", a.status, a.code, a.word, a.conflicts)
 				}
 				if h, _ := r.o.live("doc"); h != want {
 					t.Fatalf("%s: doc does not bind what it decides", s)
@@ -259,14 +274,20 @@ func TestPerFile_RevPickOverAnOpenConflict(t *testing.T) {
 		t.Run(arm+"/target-wins", func(t *testing.T) {
 			o, ob, oh, _ := setup(t)
 			shown, _ := o.live("doc")
+			before := o.head()
 			a := o.pick("cherry-pick", pickOf(ob, oh), "target-wins")
-			if a.status != 200 || a.version.IsZero() {
-				t.Fatalf("%d %s %s, want 200 with a version", a.status, a.code, a.word)
+			// DRAFT 11 §19.5 (py P-18d-1): the only changed path is decided
+			// target-wins, so nothing is written and nothing is minted.
+			if a.status != 200 || a.word != "cherry_picked" || !a.version.IsZero() {
+				t.Fatalf("%d %s %s version %s, want 200 cherry_picked and no version", a.status, a.code, a.word, a.version)
 			}
-			if o.at(a.version, "doc") != shown {
+			if o.head() != before {
+				t.Fatal("target-wins wrote nothing and still moved head")
+			}
+			if h, _ := o.live("doc"); h != shown {
 				t.Fatal("target-wins moved doc")
 			}
-			if o.record(a.version, "doc") == nil {
+			if o.record(o.head(), "doc") == nil {
 				t.Fatal("target-wins closed the conflict: doc must stay open")
 			}
 			if n := o.conflicts(); n != 1 {

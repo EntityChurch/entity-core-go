@@ -39,9 +39,18 @@ func buildSameRoot(t *testing.T, p *rulePeer) sameRootFixture {
 	return x
 }
 
+// crossLinkOf is the derived version {root, sorted(parents), derived: true}
+// (EXTENSION-REVISION 4.0 §2.1, §3.6), stored at p.
 func crossLinkOf(t *testing.T, p *rulePeer, root hash.Hash, parents ...hash.Hash) hash.Hash {
 	t.Helper()
-	return putVersion(t, p.hctx, root, tree.SortedParents(parents)...).ContentHash
+	e, err := types.RevisionEntryData{Root: root, Parents: tree.SortedParents(parents), Derived: true}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.hctx.Store.Put(e); err != nil {
+		t.Fatal(err)
+	}
+	return e.ContentHash
 }
 
 func rootOf(t *testing.T, p *rulePeer, v hash.Hash) hash.Hash {
@@ -71,10 +80,11 @@ func mergeInto(t *testing.T, p *rulePeer, theirs hash.Hash) types.RevisionMergeR
 	return res
 }
 
-// REV-SAME-ROOT-ONE-CROSS-LINK and REV-SAME-ROOT-KEEPS-LINEAGE: two peers at
-// content heads a and b, one root, neither descending. A merge each way
-// leaves both heads at {root, sorted[a, b]}, one hash; the next merge each
-// way is in sync; and a and b are both under head at both peers. Mutations:
+// REV-SAME-ROOT-ONE-CROSS-LINK and REV-SAME-ROOT-KEEPS-LINEAGE (4.0,
+// restated): two peers at writing heads a and b, one root, neither
+// descending. A merge each way leaves both heads at {root, sorted[a, b],
+// derived: true}, one hash, answering merged; the next merge each way is in
+// sync; and a and b are both under head at both peers. Mutations:
 // a cross-link of the two heads themselves (the storm's mint, which this
 // fixture's first merge cannot tell apart, so the STALE row carries it), and
 // max(local, remote) → red here.
@@ -89,11 +99,11 @@ func TestSameRoot_OneCrossLinkAtBothPeersAndEveryLineageKept(t *testing.T) {
 
 	_, ra := pa.merge(t, xa.a, xa.b, types.RevisionMergeParamsData{})
 	_, rb := pb.merge(t, xb.b, xb.a, types.RevisionMergeParamsData{})
-	if ra.Status != "converged_identical" || rb.Status != "converged_identical" {
-		t.Fatalf("statuses %q, %q; want converged_identical both", ra.Status, rb.Status)
+	if ra.Status != "merged" || rb.Status != "merged" {
+		t.Fatalf("statuses %q, %q; want merged both", ra.Status, rb.Status)
 	}
 	if ra.Version != want || rb.Version != want || headOf(pa) != want || headOf(pb) != want {
-		t.Fatalf("heads %s, %s (answers %s, %s); want both {root, sorted[a, b]} = %s", headOf(pa), headOf(pb), ra.Version, rb.Version, want)
+		t.Fatalf("heads %s, %s (answers %s, %s); want both {root, sorted[a, b], derived: true} = %s", headOf(pa), headOf(pb), ra.Version, rb.Version, want)
 	}
 	for _, p := range []*rulePeer{pa, pb} {
 		for _, v := range []hash.Hash{xa.a, xa.b} {
@@ -111,9 +121,9 @@ func TestSameRoot_OneCrossLinkAtBothPeersAndEveryLineageKept(t *testing.T) {
 	}
 }
 
-// REV-SAME-ROOT-STALE: a head that is a cross-link of a and b0, b0 an
-// ancestor of b, merged with b: head is {root, sorted[a, b]}, and no version
-// names b0 beside b. This is the stale view that stormed: under the old
+// REV-SAME-ROOT-STALE (4.0, restated): a head that is the derived version of
+// a and b0, b0 an ancestor of b, merged with b: head is {root, sorted[a, b],
+// derived: true}, answering merged, and no version names b0 beside b. This is the stale view that stormed: under the old
 // mint, head became {X0, b}, a new pair every round.
 func TestSameRoot_AStaleCrossLinkIsReplacedNotStacked(t *testing.T) {
 	p := newRulePeer()
@@ -125,8 +135,8 @@ func TestSameRoot_AStaleCrossLinkIsReplacedNotStacked(t *testing.T) {
 		return r
 	}()
 	want := crossLinkOf(t, p, root, x.a, x.b)
-	if res.Status != "converged_identical" || headOf(p) != want {
-		t.Fatalf("status %q head %s; want converged_identical at {root, sorted[a, b]} %s", res.Status, headOf(p), want)
+	if res.Status != "merged" || headOf(p) != want {
+		t.Fatalf("status %q head %s; want merged at {root, sorted[a, b], derived: true} %s", res.Status, headOf(p), want)
 	}
 	v, _ := loadVersion(p.hctx, headOf(p))
 	for _, par := range v.Parents {
@@ -136,8 +146,8 @@ func TestSameRoot_AStaleCrossLinkIsReplacedNotStacked(t *testing.T) {
 	}
 }
 
-// REV-SAME-ROOT-RING: three members in a chain (A–B–C), each at a content
-// head of one root. Every member ends at one head with all three content
+// REV-SAME-ROOT-RING (4.0): three members in a chain (A–B–C), each at a
+// writing head of one root. Every member ends at one head with all three content
 // versions under it.
 func TestSameRoot_AChainOfThreeEndsAtOneHeadWithEveryContentVersionUnderIt(t *testing.T) {
 	pa, pb, pc := newRulePeer(), newRulePeer(), newRulePeer()
@@ -180,7 +190,7 @@ func TestSameRoot_AChainOfThreeEndsAtOneHeadWithEveryContentVersionUnderIt(t *te
 	want := crossLinkOf(t, pa, root, x.a, x.b, x.c)
 	for i, p := range []*rulePeer{pa, pb, pc} {
 		if headOf(p) != want {
-			t.Fatalf("member %d head %s, want {root, sorted[a, b, c]} %s", i, headOf(p), want)
+			t.Fatalf("member %d head %s, want {root, sorted[a, b, c], derived: true} %s", i, headOf(p), want)
 		}
 		for _, v := range []hash.Hash{x.a, x.b, x.c} {
 			if !isAncestor(p, v, headOf(p)) {
@@ -190,8 +200,8 @@ func TestSameRoot_AChainOfThreeEndsAtOneHeadWithEveryContentVersionUnderIt(t *te
 	}
 }
 
-// §21.3 step 4: under dry_run nothing is stored or moved, and the answer is
-// the same.
+// 4.0 §4.4.4: under dry_run nothing is stored or moved, and the answer is
+// the word, would_merge, naming no version (§4.5).
 func TestSameRoot_ADryRunAnswersTheSameAndMovesNothing(t *testing.T) {
 	p := newRulePeer()
 	x := buildSameRoot(t, p)
@@ -199,8 +209,8 @@ func TestSameRoot_ADryRunAnswersTheSameAndMovesNothing(t *testing.T) {
 	want := crossLinkOfUnstored(t, root, x.a, x.b)
 	dry := true
 	_, res := p.merge(t, x.a, x.b, types.RevisionMergeParamsData{DryRun: &dry})
-	if res.Status != "converged_identical" || res.Version != want {
-		t.Fatalf("dry run: %q %s, want converged_identical %s", res.Status, res.Version, want)
+	if res.Status != "would_merge" || !res.Version.IsZero() {
+		t.Fatalf("dry run: %q %s, want would_merge and no version", res.Status, res.Version)
 	}
 	if headOf(p) != x.a {
 		t.Fatal("a dry run moved head")
@@ -212,7 +222,7 @@ func TestSameRoot_ADryRunAnswersTheSameAndMovesNothing(t *testing.T) {
 
 func crossLinkOfUnstored(t *testing.T, root hash.Hash, parents ...hash.Hash) hash.Hash {
 	t.Helper()
-	e, err := types.RevisionEntryData{Root: root, Parents: tree.SortedParents(parents)}.ToEntity()
+	e, err := types.RevisionEntryData{Root: root, Parents: tree.SortedParents(parents), Derived: true}.ToEntity()
 	if err != nil {
 		t.Fatal(err)
 	}

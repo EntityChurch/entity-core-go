@@ -1,0 +1,11 @@
+--- a/bindings/sdk-conventions/repos/src/serve.rs	2026-12-19 17:36:41.491971478 -0600
++++ b/bindings/sdk-conventions/repos/src/serve.rs	2026-12-19 17:36:41.500805181 -0600
+@@ -193,7 +193,7 @@
+                     "the peer is gone",
+                 ));
+             };
+-            let version = request.version.filter(|_| versioned);
++            let version = request.version.filter(|_| false);
+             Ok(serve(
+                 &peer,
+                 &local_pid,

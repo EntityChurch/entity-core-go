@@ -10,6 +10,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -25,6 +26,65 @@ var workloadImage string
 
 // SetWorkloadImage records -workload-image for the host_workload rows.
 func SetWorkloadImage(ref string) { workloadImage = ref }
+
+// workloadPostures is validate-peer's -workload-posture-identities: named
+// identities the target was started granting a host/workload entry other
+// than the validator's own (rust's --workload-grant <P>=*, --workload-reach).
+// A row reads each one's entry from its own connection grant and drives the
+// arm that entry reaches; S-15 lets the validator hand a principal no
+// allowance it does not hold, so these arms cannot be configured from here.
+var workloadPostures []string
+
+// SetWorkloadPostureIdentities records -workload-posture-identities.
+func SetWorkloadPostureIdentities(names []string) { workloadPostures = names }
+
+// wlAllowances is what a host/workload entry's allowances say about kinds
+// and reach (Am. 6 §14.1, Am. 12 §20.1).
+type wlAllowances struct {
+	kinds   []string
+	anyKind bool
+	reach   string   // "any", "list", or "" for no allowances.reach
+	origins []string // reach "list": the origins it holds
+}
+
+func wlAllowancesOf(g types.GrantEntry) wlAllowances {
+	var raw struct {
+		Kinds []string `cbor:"payload_kinds"`
+		Reach *struct {
+			Connect cbor.RawMessage `cbor:"connect"`
+		} `cbor:"reach"`
+	}
+	var a wlAllowances
+	if len(g.Allowances) == 0 || ecf.Decode(g.Allowances, &raw) != nil {
+		return a
+	}
+	a.kinds = raw.Kinds
+	for _, k := range raw.Kinds {
+		a.anyKind = a.anyKind || k == "*"
+	}
+	if raw.Reach != nil && len(raw.Reach.Connect) > 0 {
+		var word string
+		if ecf.Decode(raw.Reach.Connect, &word) == nil && word == "any" {
+			a.reach = "any"
+		} else if ecf.Decode(raw.Reach.Connect, &a.origins) == nil && len(a.origins) > 0 {
+			a.reach = "list"
+		}
+	}
+	return a
+}
+
+// workloadEntryOf is c's connection grant's host/workload entry, whatever its
+// allowances.
+func workloadEntryOf(grants []types.GrantEntry) (types.GrantEntry, bool) {
+	for _, g := range grants {
+		for _, h := range g.Handlers.Include {
+			if h == "host/workload" && len(g.Allowances) > 0 {
+				return g, true
+			}
+		}
+	}
+	return types.GrantEntry{}, false
+}
 
 // host/workload is the WORKLOAD draft (PROPOSAL-SYSTEM-WORKLOAD, DRAFT 1 with
 // Amendments 1–15). go holds no supervisor, so these rows score a sibling's:
@@ -82,13 +142,15 @@ func runHostWorkload(ctx context.Context, client *PeerClient) []CheckResult {
 	r := NewCheckRunner(catHostWorkload)
 	r.Declare("wl_handler_present", "PROPOSAL-SYSTEM-WORKLOAD-WHAT-A-PEER-HOSTS-A-DESCRIPTION-BY-HASH-AN-INSTANCE-UNDER-A-SUPERVISOR-AND-DEPLOYING-IS-REPLACING-IT §4.1: the supervisor serves host/workload")
 	r.Declare("wl_1_an_entry_of_everything_admits_no_kind", "PROPOSAL-SYSTEM-WORKLOAD-WHAT-A-PEER-HOSTS-A-DESCRIPTION-BY-HASH-AN-INSTANCE-UNDER-A-SUPERVISOR-AND-DEPLOYING-IS-REPLACING-IT §4.2, Am. 6 §14.3: a grant {*, /*/*, *} with no allowances is refused apply, 403, and no run is written (WL-1)")
-	r.Declare("wl_24_an_entry_admits_the_kinds_it_names", "PROPOSAL-SYSTEM-WORKLOAD-WHAT-A-PEER-HOSTS-A-DESCRIPTION-BY-HASH-AN-INSTANCE-UNDER-A-SUPERVISOR-AND-DEPLOYING-IS-REPLACING-IT Am. 6 §14.1, §14.3: an entry whose allowances.payload_kinds is absent, or names another kind than the description asks, is 403 with no run written; the entry naming the kind admits (WL-24 as replaced; its [\"*\"] arm is not reached)")
+	r.Declare("wl_24_an_entry_admits_the_kinds_it_names", "PROPOSAL-SYSTEM-WORKLOAD-WHAT-A-PEER-HOSTS-A-DESCRIPTION-BY-HASH-AN-INSTANCE-UNDER-A-SUPERVISOR-AND-DEPLOYING-IS-REPLACING-IT Am. 6 §14.1, §14.3: an entry whose allowances.payload_kinds is absent, or names another kind than the description asks, is 403 with no run written; the entry naming the kind admits (WL-24 as replaced); an entry naming [\"*\"] admits, where -workload-posture-identities names one")
 	r.Declare("wl_31_a_caller_with_no_write_runs_what_it_supplies", "PROPOSAL-SYSTEM-WORKLOAD-WHAT-A-PEER-HOSTS-A-DESCRIPTION-BY-HASH-AN-INSTANCE-UNDER-A-SUPERVISOR-AND-DEPLOYING-IS-REPLACING-IT Am. 9 §17.1, §17.2: a caller holding only apply over host/workload supplies its description and stack: one run, its record's container_stack the supplied stack's hash (WL-31)")
 	r.Declare("wl_32_a_description_not_supplied_is_not_held", "PROPOSAL-SYSTEM-WORKLOAD-WHAT-A-PEER-HOSTS-A-DESCRIPTION-BY-HASH-AN-INSTANCE-UNDER-A-SUPERVISOR-AND-DEPLOYING-IS-REPLACING-IT Am. 9 §17.1, §17.2, ENTITY-CORE-PROTOCOL §6.8: a caller naming, without supplying it, a description the host holds for another caller is 404 entity_not_found, and no run is written (WL-32)")
 	r.Declare("wl_3_a_repeated_key_starts_one_run", "PROPOSAL-SYSTEM-WORKLOAD-WHAT-A-PEER-HOSTS-A-DESCRIPTION-BY-HASH-AN-INSTANCE-UNDER-A-SUPERVISOR-AND-DEPLOYING-IS-REPLACING-IT §4.1: a repeated idempotency_key starts nothing and answers what it caused; the same key with other parameters is 400 invalid_params (WL-3)")
 	r.Declare("wl_4_two_keys_are_two_runs", "PROPOSAL-SYSTEM-WORKLOAD-WHAT-A-PEER-HOSTS-A-DESCRIPTION-BY-HASH-AN-INSTANCE-UNDER-A-SUPERVISOR-AND-DEPLOYING-IS-REPLACING-IT §4.1: one description applied under two idempotency_keys is two runs, never one answered from the other (WL-4)")
 	r.Declare("wl_7_an_input_the_caller_cannot_read_is_refused", "PROPOSAL-SYSTEM-WORKLOAD-WHAT-A-PEER-HOSTS-A-DESCRIPTION-BY-HASH-AN-INSTANCE-UNDER-A-SUPERVISOR-AND-DEPLOYING-IS-REPLACING-IT §4.2, ENTITY-CORE-PROTOCOL §6.8: an input bundle the host holds and the caller cannot get is 403 with no run written; a second caller granted get over the held bundle is admitted (WL-7; two principals)")
-	r.Declare("wl_33_reach_is_an_allowance", "PROPOSAL-SYSTEM-WORKLOAD-WHAT-A-PEER-HOSTS-A-DESCRIPTION-BY-HASH-AN-INSTANCE-UNDER-A-SUPERVISOR-AND-DEPLOYING-IS-REPLACING-IT Am. 12 §20.1, §20.2: a description requesting reach under an entry with no allowances.reach is 403 with no run written (WL-33, its refusing arm; the admitting arm and the one-origin arm are not reached)")
+	r.Declare("wl_9_an_output_is_its_bundle_name", "PROPOSAL-SYSTEM-WORKLOAD-WHAT-A-PEER-HOSTS-A-DESCRIPTION-BY-HASH-AN-INSTANCE-UNDER-A-SUPERVISOR-AND-DEPLOYING-IS-REPLACING-IT §3.3 (WL-9; the bundle name of APP-CONVENTION-SOFTWARE-TREE §2.2): a one-file output's recorded name is the bundle name of the bytes the run wrote, as this validator derives it itself (FILE-BUNDLE cross-derivation); two runs of two descriptions writing identical bytes name one hash; the same bytes executable name another, the executable entry's name")
+	r.Declare("wl_33_reach_is_an_allowance", "PROPOSAL-SYSTEM-WORKLOAD-WHAT-A-PEER-HOSTS-A-DESCRIPTION-BY-HASH-AN-INSTANCE-UNDER-A-SUPERVISOR-AND-DEPLOYING-IS-REPLACING-IT Am. 12 §20.1, §20.2: a description requesting reach under an entry with no allowances.reach is 403 with no run written (WL-33's refusing arm); where -workload-posture-identities names them, an entry allowing reach {connect: \"any\"} admits it, and an entry naming one origin refuses \"any\" and admits that origin (202, or 400 unsupported_mode from a runner that cannot enforce a list)")
+	r.Declare("wl_41_a_group_is_never_provenance", "PROPOSAL-SYSTEM-WORKLOAD-WHAT-A-PEER-HOSTS-A-DESCRIPTION-BY-HASH-AN-INSTANCE-UNDER-A-SUPERVISOR-AND-DEPLOYING-IS-REPLACING-IT Am. 16 §24, Am. 15 §23.1: an apply naming the instance provenance/{name} is 400 invalid_params, and no instance and no run is written under host/workload/provenance/ (a group is never a name app/builds/ binds beside its groups, so a grant over app/builds/provenance/* reads no run). Control: the same apply under an ordinary group is admitted (WL-41)")
 
 	peer := string(client.RemotePeerID())
 	uri := "entity://" + peer + "/host/workload"
@@ -140,6 +202,55 @@ func runHostWorkload(ctx context.Context, client *PeerClient) []CheckResult {
 			return principal{}, fmt.Errorf("the principal's capability: %w", err)
 		}
 		return principal{cl, c, sig, done}, nil
+	}
+
+	// postures are the -workload-posture-identities, each connected as
+	// itself, presenting a capability that holds exactly its connection
+	// grant's host/workload entry, with what that entry allows.
+	type posture struct {
+		name string
+		p    principal
+		a    wlAllowances
+	}
+	var postures []posture
+	var postureErr error
+	for _, id := range workloadPostures {
+		kp, err := crypto.LoadIdentity(id)
+		if err != nil {
+			postureErr = fmt.Errorf("posture identity %q: %w", id, err)
+			break
+		}
+		cl, err := connectAsKeypair(ctx, client.addr, kp)
+		if err != nil {
+			postureErr = fmt.Errorf("posture identity %q: authenticate: %w", id, err)
+			break
+		}
+		g, ok := workloadEntryOf(cl.Grants())
+		if !ok {
+			cl.Close()
+			postureErr = fmt.Errorf("posture identity %q holds no host/workload entry with allowances: the target was not started granting it one (--workload-grant %s=<KIND>, --workload-reach)", id, id)
+			break
+		}
+		c, sig, err := cl.CreateDispatchCapabilityWithGrants([]types.GrantEntry{g})
+		if err != nil {
+			cl.Close()
+			postureErr = fmt.Errorf("posture identity %q: capability: %w", id, err)
+			break
+		}
+		postures = append(postures, posture{id, principal{cl, c, sig, func() { cl.Close() }}, wlAllowancesOf(g)})
+	}
+	defer func() {
+		for _, x := range postures {
+			x.p.done()
+		}
+	}()
+	postureWith := func(ok func(wlAllowances) bool) (posture, bool) {
+		for _, x := range postures {
+			if ok(x.a) {
+				return x, true
+			}
+		}
+		return posture{}, false
 	}
 
 	type answer struct {
@@ -298,7 +409,17 @@ func runHostWorkload(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck(why)
 			}
 		}
-		return PassCheck("absent and another kind refused with nothing written; the named kind admitted. NOT REACHED: [\"*\"] admits, since no posture of this target puts a \"*\" entry in a policy")
+		if postureErr != nil {
+			return FailCheck(postureErr.Error())
+		}
+		star, ok := postureWith(func(a wlAllowances) bool { return a.anyKind })
+		if !ok {
+			return PassCheck("absent and another kind refused with nothing written; the named kind admitted. NOT REACHED: [\"*\"] admits; name an identity the target granted --workload-grant <P>=* in -workload-posture-identities to reach it")
+		}
+		if why := admitted(apply(star.p, name("24-star"), "24-star", desc, nil, desc, stack), fmt.Sprintf("payload_kinds %v (%s's own entry)", star.a.kinds, star.name)); why != "" {
+			return FailCheck(why)
+		}
+		return PassCheck("absent and another kind refused with nothing written; the named kind admitted; an entry naming [\"*\"] admitted container-stack")
 	})
 
 	r.Run("wl_31_a_caller_with_no_write_runs_what_it_supplies", func() CheckOutcome {
@@ -474,6 +595,131 @@ func runHostWorkload(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck("the caller who cannot get the held input was refused with nothing written; a caller who can was admitted")
 	})
 
+	r.Run("wl_9_an_output_is_its_bundle_name", func() CheckOutcome {
+		if out, ok := r.Require("wl_handler_present"); !ok {
+			return out
+		}
+		if probeErr != nil {
+			return FailCheck(probeErr.Error())
+		}
+		data := []byte("wl-9: these bytes, at " + stamp + "\n")
+		blob, _, err := content.BuildCanonical(data)
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		derive := func(exec bool) (hash.Hash, error) {
+			h, _, err := filebundle.Name(filebundle.Entries{"": filebundle.File(blob.ContentHash, exec)})
+			return h, err
+		}
+		plain, err := derive(false)
+		if err != nil {
+			return FailCheck("derive the plain name: " + err.Error())
+		}
+		executable, err := derive(true)
+		if err != nil {
+			return FailCheck("derive the executable name: " + err.Error())
+		}
+		// The bytes go through printf %s from env, so the shell adds nothing.
+		runOne := func(arm string, exec bool) (hash.Hash, string) {
+			st := map[string]any{}
+			for k, v := range probe {
+				st[k] = v
+			}
+			script := `printf %s "$WL_BYTES" > /wl-out`
+			if exec {
+				script += " && chmod 0755 /wl-out"
+			}
+			st["command"] = []string{"/bin/sh", "-c", script}
+			st["env"] = map[string]string{"WL": "9-" + arm, "WL_BYTES": string(data)}
+			st["mounts"] = map[string]any{"out": map[string]any{"dir": "out", "at": "/wl-out", "is": "file"}}
+			stack, err := wlEntity(wlTypeStack, st)
+			if err != nil {
+				return hash.Hash{}, err.Error()
+			}
+			desc, err := wlEntity(wlTypeDescription, map[string]any{"payload_kind": wlKindContainer, "payload": stack.ContentHash})
+			if err != nil {
+				return hash.Hash{}, err.Error()
+			}
+			p, err := as(named)
+			if err != nil {
+				return hash.Hash{}, err.Error()
+			}
+			defer p.done()
+			n := name("9-" + arm)
+			a := apply(p, n, "9-"+arm, desc, nil, desc, stack)
+			if why := admitted(a, "the WL-9 job "+arm); why != "" {
+				return hash.Hash{}, why
+			}
+			wlWaitEnded(ctx, client, n, a.run, 60*time.Second)
+			rec, err := wlRun(ctx, client, n, a.run)
+			if err != nil {
+				return hash.Hash{}, err.Error()
+			}
+			if rec.EndedAt == nil || rec.ExitCode == nil || *rec.ExitCode != 0 {
+				return hash.Hash{}, fmt.Sprintf("run %s (%s) is %s, ended %v, exit %v: want a run that wrote its output and ended 0", a.run, arm, rec.State, rec.EndedAt != nil, rec.ExitCode)
+			}
+			h, ok := rec.Outputs["out"]
+			if !ok {
+				return hash.Hash{}, fmt.Sprintf("run %s (%s) records no output \"out\" (outputs %v)", a.run, arm, rec.Outputs)
+			}
+			return h, ""
+		}
+		first, why := runOne("first", false)
+		if why != "" {
+			return FailCheck(why)
+		}
+		if first != plain {
+			return FailCheck(fmt.Sprintf("the run recorded output %s for %d bytes it wrote, not executable; this validator names those bytes %s (FILE-BUNDLE §2.2, derivation 1): two implementations name one file two ways", first, len(data), plain))
+		}
+		second, why := runOne("second", false)
+		if why != "" {
+			return FailCheck(why)
+		}
+		if second != first {
+			return FailCheck(fmt.Sprintf("two runs of two descriptions writing identical bytes recorded %s and %s, want one hash (WL-9)", first, second))
+		}
+		exec, why := runOne("exec", true)
+		if why != "" {
+			return FailCheck(why)
+		}
+		if exec == first {
+			return FailCheck(fmt.Sprintf("the same bytes written executable recorded %s, the plain name: the flag is part of the name (WL-9)", exec))
+		}
+		if exec != executable {
+			return FailCheck(fmt.Sprintf("the same bytes written executable recorded %s; this validator names them %s", exec, executable))
+		}
+		return PassCheck("a one-file output is named as this validator names the same bytes; two runs writing them name one hash; executable, they name the executable entry's hash")
+	})
+
+	r.Run("wl_41_a_group_is_never_provenance", func() CheckOutcome {
+		if out, ok := r.Require("wl_handler_present"); !ok {
+			return out
+		}
+		desc, stack, err := job(map[string]string{"WL": "41"}, nil)
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		p, err := as(named)
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		defer p.done()
+		n := "provenance/" + name("41")
+		refused := apply(p, n, "41", desc, nil, desc, stack)
+		if refused.err != nil || refused.status != 400 || refused.code != "invalid_params" {
+			return FailCheck(fmt.Sprintf("an apply naming the group provenance answered %d %s run %q (%v), want 400 invalid_params: app/builds/ binds provenance beside its groups, so a grant over app/builds/provenance/* would read this group's runs (WORKLOAD §24)", refused.status, refused.code, refused.run, refused.err))
+		}
+		if w := nothingWritten(n); w != "" {
+			return FailCheck("the apply naming the group provenance was refused, but " + w)
+		}
+		// Control: one segment other than provenance, the same apply.
+		g := name("41g") + "/inst"
+		if why := admitted(apply(p, g, "41g", desc, nil, desc, stack), "the same apply under an ordinary group"); why != "" {
+			return FailCheck("control: " + why + " — the refusal above is not attributable to the name provenance")
+		}
+		return PassCheck("a group named provenance is 400 invalid_params with nothing written; the same apply under an ordinary group is admitted")
+	})
+
 	r.Run("wl_33_reach_is_an_allowance", func() CheckOutcome {
 		if out, ok := r.Require("wl_handler_present"); !ok {
 			return out
@@ -491,7 +737,38 @@ func runHostWorkload(ctx context.Context, client *PeerClient) []CheckResult {
 		if why := refusedClean(apply(p, n, "33-none", desc, nil, desc, stack), n, "reach \"any\" under an entry with no allowances.reach"); why != "" {
 			return FailCheck(why)
 		}
-		return PassCheck("reach \"any\" under an entry with no allowances.reach was refused, nothing written. NOT REACHED: reach {connect: \"any\"} admits, and one origin refuses \"any\" — no posture of this target puts allowances.reach in a policy, so a peer refusing every reach also passes")
+		if postureErr != nil {
+			return FailCheck(postureErr.Error())
+		}
+		var reached []string
+		if x, ok := postureWith(func(a wlAllowances) bool { return a.reach == "any" }); ok {
+			if why := admitted(apply(x.p, name("33-any"), "33-any", desc, nil, desc, stack), fmt.Sprintf("reach \"any\" under %s's entry allowing reach {connect: \"any\"}", x.name)); why != "" {
+				return FailCheck(why)
+			}
+			reached = append(reached, "reach any admits any")
+		}
+		if x, ok := postureWith(func(a wlAllowances) bool { return a.reach == "list" }); ok {
+			n := name("33-one-any")
+			if why := refusedClean(apply(x.p, n, "33-one-any", desc, nil, desc, stack), n, fmt.Sprintf("reach \"any\" under %s's entry naming only %v", x.name, x.a.origins)); why != "" {
+				return FailCheck(why)
+			}
+			listed, listedStack, err := job(map[string]string{"WL": "33-list"}, map[string]any{"reach": map[string]any{"connect": x.a.origins}})
+			if err != nil {
+				return FailCheck(err.Error())
+			}
+			// Admitted by the entry: 202, or 400 unsupported_mode from a
+			// runner that cannot enforce a list (§20.1's last bullet).
+			// Never 403: the entry holds every origin requested.
+			a := apply(x.p, name("33-one-list"), "33-one-list", listed, nil, listed, listedStack)
+			if a.err != nil || !(a.status == 202 && a.run != "" || a.status == 400 && a.code == "unsupported_mode") {
+				return FailCheck(fmt.Sprintf("reach %v under %s's entry naming exactly those origins answered %d %s run %q (%v), want 202, or 400 unsupported_mode from a runner that cannot enforce a list; never 403: the entry admits it (Am. 12 §20.1)", x.a.origins, x.name, a.status, a.code, a.run, a.err))
+			}
+			reached = append(reached, fmt.Sprintf("one origin refuses any and admits itself (%d %s)", a.status, a.code))
+		}
+		if len(reached) < 2 {
+			return PassCheck(fmt.Sprintf("reach \"any\" under an entry with no allowances.reach was refused, nothing written; reached %v. NOT REACHED: an arm whose entry no -workload-posture-identities identity holds (reach any, reach one origin), so a peer refusing every reach passes what is not reached", reached))
+		}
+		return PassCheck(fmt.Sprintf("reach \"any\" under an entry with no allowances.reach was refused, nothing written; %v", reached))
 	})
 
 	return r.Results()
@@ -555,6 +832,7 @@ type wlRunRecord struct {
 	Runner   map[string]hash.Hash `cbor:"runner"`
 	ExitCode *int64               `cbor:"exit_code"`
 	EndedAt  *uint64              `cbor:"ended_at"`
+	Outputs  map[string]hash.Hash `cbor:"outputs"`
 }
 
 func wlRun(ctx context.Context, client *PeerClient, name, id string) (wlRunRecord, error) {

@@ -24,8 +24,8 @@ const (
 	rowRevFrontierBehindSince  = "rev_frontier_behind_since_is_served"
 	rowRevCheckoutLeavesALive  = "rev_checkout_leaves_a_live_write"
 	revAm16                    = "PROPOSAL-FOLLOWING-IS-FETCH-GOING-IN-IS-MERGE-AND-TWO-PEERS-MERGING-ONE-PAIR-OF-HEADS-MAKE-ONE-VERSION Amendment 16"
-	revSinceBehindDecl         = "EXTENSION-REVISION §4.4.6, as amended by " + revAm16 + " (section 28.1), its row REV-SINCE-BEHIND: the responder's head W is a commit on the cross-link X = {A, B}; the caller holds M, a commit on X2 = {A, B, C}, and fetches with since [M]: X is returned with W, and no ancestor of M is. A frontier page at X under the same since returns X"
-	revFrontierBehindSinceDecl = "EXTENSION-REVISION §4.4.6, as amended by " + revAm16 + " (section 28.2), its row REV-FRONTIER-BEHIND-SINCE: a caller fetches with since [M] and frontier [Q], Q a strict ancestor of M: Q is returned, and no ancestor of Q is"
+	revSinceBehindDecl         = "EXTENSION-REVISION 4.0 §4.4.6, §11.2a (restated; from " + revAm16 + " section 28.1), its row REV-SINCE-BEHIND: the responder's head W is a commit on the cross-link X = {A, B}; the caller holds M, a commit on X2 = {A, B, C}, and fetches with since [M]: X is returned with W, and no ancestor of M is. A frontier page at X under the same since returns X"
+	revFrontierBehindSinceDecl = "EXTENSION-REVISION 4.0 §4.4.6, §11.2a (from " + revAm16 + " section 28.2), its row REV-FRONTIER-BEHIND-SINCE: a caller fetches with since [M] and frontier [Q], Q a strict ancestor of M: Q is returned, and no ancestor of Q is"
 	revCheckoutLeavesALiveDecl = "EXTENSION-REVISION §4.4.12, §4.4.4 invariant (2), as amended by " + revAm16 + " (sections 28.3, 28.4), its row REV-CHECKOUT-LEAVES-A-LIVE-WRITE: the committed head binds e1 at p, the target binds e2, and an uncommitted put has bound e3: after checkout the live tree binds e3 at p, and the next version records it. Control: a path with no live write is the target's"
 )
 

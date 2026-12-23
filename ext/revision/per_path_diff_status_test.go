@@ -169,18 +169,18 @@ func TestDiff_AnEmptiedReadableSetIs200(t *testing.T) {
 
 // TestStatus_AnswersPerPath — status's pending count, its keep-both paths and
 // its conflict count are per path: what is under data/private/ is not the
-// caller's to see.
+// caller's to see. 4.0 §2.5: the conflicts are the live tree's records under
+// data/.conflicts/, counted where the caller may read the path they name.
 func TestStatus_AnswersPerPath(t *testing.T) {
 	r := newPrivateDiffRig(t)
-	ph := testPH(r.hctx, "data/")
 	// Uncommitted: one private edit, one public edit.
 	storeEntity(t, r.hctx, "data/private/changed", "test/document", map[string]string{"c": "private pending"})
 	storeEntity(t, r.hctx, "data/pub/pending", "test/document", map[string]string{"c": "pub pending"})
 	// A keep-both sidecar and a conflict on each side.
 	storeEntity(t, r.hctx, "data/private/k.keep-both-abcd", "test/document", map[string]string{"c": "private sidecar"})
 	storeEntity(t, r.hctx, "data/pub/k.keep-both-abcd", "test/document", map[string]string{"c": "pub sidecar"})
-	storeEntity(t, r.hctx, conflictPath(ph, "private/changed"), "test/document", map[string]string{"c": "private conflict"})
-	storeEntity(t, r.hctx, conflictPath(ph, "pub/changed"), "test/document", map[string]string{"c": "pub conflict"})
+	storeEntity(t, r.hctx, "data/"+conflictsDir+"private/changed", "test/document", map[string]string{"c": "private conflict"})
+	storeEntity(t, r.hctx, "data/"+conflictsDir+"pub/changed", "test/document", map[string]string{"c": "pub conflict"})
 
 	status := func(cap entity.Entity) types.RevisionStatusData {
 		resp := r.do(t, cap, "status", types.RevisionStatusParamsData{Prefix: "data/"})
@@ -195,14 +195,15 @@ func TestStatus_AnswersPerPath(t *testing.T) {
 	}
 	full := status(fullDataCap(t))
 	// Pending, to the full reader: private/changed, pub/pending, the two
-	// sidecars, and the two deletion markers v1's trie binds (pub/gone,
-	// private/gone) that the live index does not.
-	if full.Pending != 6 || len(full.KeepBothPaths) != 2 || full.Conflicts != 2 {
-		t.Fatalf("control: full reader's status: pending %d, keep-both %v, conflicts %d; want 6, 2, 2", full.Pending, full.KeepBothPaths, full.Conflicts)
+	// sidecars, the two deletion markers v1's trie binds (pub/gone,
+	// private/gone) that the live index does not, and the two records head
+	// does not bind.
+	if full.Pending != 8 || len(full.KeepBothPaths) != 2 || full.Conflicts != 2 {
+		t.Fatalf("control: full reader's status: pending %d, keep-both %v, conflicts %d; want 8, 2, 2", full.Pending, full.KeepBothPaths, full.Conflicts)
 	}
 	s := status(noPrivateCap(t))
-	if s.Pending != 3 {
-		t.Errorf("pending = %d, want 3 (pub/pending, its sidecar, pub/gone; data/private/ is not the caller's to count)", s.Pending)
+	if s.Pending != 5 {
+		t.Errorf("pending = %d, want 5 (pub/pending, its sidecar, pub/gone and the two records, which sit under data/.conflicts/; data/private/ is not the caller's to count)", s.Pending)
 	}
 	for _, p := range s.KeepBothPaths {
 		if strings.Contains(p, "private/") {

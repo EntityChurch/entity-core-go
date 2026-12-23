@@ -383,7 +383,7 @@ func (r *pfRig) goInWith(local, remote hash.Hash, res pfResolver) hash.Hash {
 		return m.cover[0]
 	}
 	d := r.version(m.root, true, m.cover...)
-	if v, ok := w.ownResolutions(d, m.open, res); ok {
+	if v, ok := w.ownResolutions(d, m.open, handlerOwn(res)); ok {
 		return v
 	}
 	if w.err != nil {
@@ -457,5 +457,23 @@ func TestPerFile_RevOwnHandlersDisagreeEnds(t *testing.T) {
 	rec := r.record(P, "p")
 	if rec == nil || len(rec.Frontier) != 2 {
 		t.Fatal("the two resolutions are not left open for a person")
+	}
+}
+
+// pfResolver is a peer's own handler at an open path (§9.3, §10.2): the
+// entity it resolves (base, local, remote) to, or false.
+type pfResolver func(path string, base, local, remote hash.Hash) (hash.Hash, bool)
+
+// handlerOwn is a configuration whose every path names one handler, resolved
+// by res.
+func handlerOwn(res pfResolver) pfOwnConfig {
+	if res == nil {
+		return pfOwnConfig{}
+	}
+	return pfOwnConfig{
+		entry: func(string, []string) (mergeStrategy, string, bool) { return strategyHandler, "own", true },
+		resolve: func(p, _ string, b, l, r hash.Hash) (hash.Hash, bool) {
+			return res(p, b, l, r)
+		},
 	}
 }

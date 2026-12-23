@@ -153,19 +153,21 @@ func errCode(t *testing.T, resp *handler.Response) string {
 	return ed.Code
 }
 
-// REV-PULL-PER-CALL-RULE, end to end through pull (two in-memory peers; the
-// outbound fetch/fetch-entities route to the remote's handler). A match-all
-// preserve-on-conflict config on the follower; the follower deletes f, the
-// remote edits it. A pull carrying deletion_resolution: deletion-wins lands the
-// delete; the same pull without it keeps the edit. This is the half the wire
-// does not drive: pull forwarding the rule to its merge.
-func TestPull_ForwardsThePerCallRuleToItsMerge(t *testing.T) {
+// EXTENSION-REVISION 4.0 §5.1, end to end through pull (two in-memory peers;
+// the outbound fetch/fetch-entities route to the remote's handler): "a
+// per-call value never reaches a path the sync merge decided". The follower
+// deletes f, the remote edits it; the default preserve-on-conflict decides
+// the edit with no record, so a pull carrying deletion_resolution:
+// deletion-wins keeps the edit, as the same pull without it does. Restated
+// from the retired REV-PULL-PER-CALL-RULE, whose per-call deletion-wins landed
+// the delete; the asked merge over an open path is REV-ASKED-MERGE-DECIDES.
+func TestPull_APerCallRuleNeverReachesADecidedPath(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		resolution string
 		wantDelete bool
 	}{
-		{"per-call deletion-wins", string(deletionStrategyDeletionWins), true},
+		{"per-call deletion-wins", string(deletionStrategyDeletionWins), false},
 		{"no per-call rule", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -41,20 +41,3 @@ func bind(hctx *handler.HandlerContext, path string, h hash.Hash, op string) (*s
 	}
 	return cr, nil
 }
-
-// bindMerged is the marker-aware version of bind, mirroring
-// applyMergedBindingToTree's signature. Used by revert/checkout/cherry-pick/
-// merge when applying merged trie bindings to the live tree.
-func bindMerged(hctx *handler.HandlerContext, path string, h hash.Hash, op string) (*store.CascadeResult, *handler.Response) {
-	// Core rev 6 S-7: a reserved subtree is left as it is, in either
-	// direction (a binding or a deletion marker).
-	if isReservedPath(path) {
-		return nil, nil
-	}
-	cr, err := applyMergedBindingToTree(hctx, path, h, op)
-	if err != nil {
-		resp, _ := handler.NewErrorResponse(500, "storage_error", fmt.Sprintf("%s: bind %s: %v", op, path, err))
-		return nil, resp
-	}
-	return cr, nil
-}

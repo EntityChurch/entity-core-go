@@ -330,24 +330,6 @@ func collectCarriedTrie(carried map[hash.Hash]entity.Entity, root hash.Hash, out
 	}
 }
 
-// admitResolved is A-67 §1's `resolve` row: the resolved hash is admitted only
-// if it is bound at the conflict's original path or at its conflict path, and
-// the principal may `get` that path. Anything else — including a hash held in
-// the store and bound nowhere the operation names — answers as not held. New
-// content is written first (core `put`, which takes the entity), then
-// resolved by its hash.
-func admitResolved(hctx *handler.HandlerContext, originalPath, conflictPath string, resolved hash.Hash) bool {
-	if resolved.IsZero() {
-		return false
-	}
-	for _, p := range []string{originalPath, conflictPath} {
-		if bound, ok := hctx.LocationIndex.Get(p); ok && bound == resolved && principalMayGet(hctx, p) {
-			return true
-		}
-	}
-	return false
-}
-
 // pathReader is core -L Amendment 3 item 6 at the RESPONDER: what of a
 // trie this peer serves to the principal. A leaf is readable exactly when the
 // principal may `get` a path it is bound at in that trie ({prefix}{key}),

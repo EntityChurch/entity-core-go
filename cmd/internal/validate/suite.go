@@ -917,6 +917,8 @@ func (s *ValidationSuite) RunCategory(ctx context.Context, category string) (*Re
 		} else {
 			report.AddAll(skipCategory(catHostWorkload, hostWorkloadNotGranted))
 		}
+	case catRepos:
+		report.AddAll(runRepos(ctx, client))
 	case catHostFilesystem:
 		if hostFilesystemGranted(client.Grants()) {
 			report.AddAll(runLocalFiles(ctx, client))
@@ -1170,7 +1172,7 @@ func (s *ValidationSuite) RunConvergence(ctx context.Context, peerAddrs []string
 	report.AddAll(runContentExchange(ctx, clients))
 
 	// REVISION DRAFT 2, the two-peer row: FOLLOWING Am. 5 §15's
-	// REV-RULE-ORDER-FROM-BASE. A is the target, B a second peer; each
+	// REV-RULE-ORDER-IN-THE-STATE. A is the target, B a second peer; each
 	// follows the other and goes in under the base's rule record alone.
 	report.AddAll(runRevisionMultiPeer(ctx, clients))
 

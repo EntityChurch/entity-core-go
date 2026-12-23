@@ -20,7 +20,6 @@ import (
 // it can place.
 func sinceBehindRig(t *testing.T) (p *revPair, A, B, C, X1, X2, W, M hash.Hash) {
 	t.Helper()
-	needDefault(t)
 	p = newRevPair(t)
 	r, setHead := remoteRig(t, p)
 	_, A, B, C, _, _, X1, X2 = crossLinks(r)

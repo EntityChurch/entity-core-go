@@ -1,0 +1,11 @@
+--- a/bindings/sdk-conventions/workload/src/bundle.rs	2026-12-19 13:45:23.194482201 -0600
++++ b/bindings/sdk-conventions/workload/src/bundle.rs	2026-12-19 13:45:23.204964671 -0600
+@@ -542,7 +542,7 @@
+         ));
+     }
+     let mode = fresh.mode();
+-    let owner_exec = mode & 0o100 != 0;
++    let owner_exec = mode & 0o100 != 0 && false;
+     let executable = match modes {
+         Modes::Kept | Modes::Unprobed => owner_exec,
+         Modes::NotKept => {

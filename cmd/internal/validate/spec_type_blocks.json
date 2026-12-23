@@ -12096,6 +12096,19 @@
       "ByteSize": null,
       "Constraints": null
      },
+     "strategy": {
+      "TypeRef": "primitive/string",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
      "version": {
       "TypeRef": "system/hash",
       "Optional": false,
@@ -12336,19 +12349,6 @@
       "ByteSize": null,
       "Constraints": null
      },
-     "merge_order": {
-      "TypeRef": "primitive/string",
-      "Optional": true,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
      "prefix": {
       "TypeRef": "system/tree/path",
       "Optional": false,
@@ -12523,135 +12523,6 @@
    },
    "source": "EXTENSION-REVISION.md"
   },
-  "system/revision/conflict": {
-   "def": {
-    "Name": "system/revision/conflict",
-    "Extends": "",
-    "Fields": {
-     "base": {
-      "TypeRef": "system/hash",
-      "Optional": true,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
-     "caller_side": {
-      "TypeRef": "primitive/string",
-      "Optional": false,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
-     "local": {
-      "TypeRef": "system/hash",
-      "Optional": true,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
-     "path": {
-      "TypeRef": "system/tree/path",
-      "Optional": false,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
-     "remote": {
-      "TypeRef": "system/hash",
-      "Optional": true,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
-     "strategy": {
-      "TypeRef": "primitive/string",
-      "Optional": false,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
-     "supersedes": {
-      "TypeRef": "system/hash",
-      "Optional": true,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
-     "version_local": {
-      "TypeRef": "system/hash",
-      "Optional": false,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
-     "version_remote": {
-      "TypeRef": "system/hash",
-      "Optional": false,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     }
-    },
-    "Layout": null,
-    "TypeParams": null,
-    "TypeArgs": null
-   },
-   "source": "EXTENSION-REVISION.md"
-  },
   "system/revision/diff-params": {
    "def": {
     "Name": "system/revision/diff-params",
@@ -12708,6 +12579,19 @@
     "Name": "system/revision/entry",
     "Extends": "",
     "Fields": {
+     "derived": {
+      "TypeRef": "primitive/bool",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
      "parents": {
       "TypeRef": "",
       "Optional": false,
@@ -13865,6 +13749,19 @@
      "prefix": {
       "TypeRef": "system/tree/path",
       "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "strategy": {
+      "TypeRef": "primitive/string",
+      "Optional": true,
       "ArrayOf": null,
       "MapOf": null,
       "UnionOf": null,
@@ -19955,6 +19852,7 @@
   "system/encryption/key-backup": "EXTENSION-ENCRYPTION.md: field kdf_params: an inline anonymous struct, which a field-spec cannot name",
   "system/group/governance-spec": "EXTENSION-GROUP.md: a union type (oneof), which this parser does not read",
   "system/registry/service-advertisement": "EXTENSION-REGISTRY.md: unexpected \"+ {endpoint: primitive/s\"",
+  "system/revision/conflict": "EXTENSION-REVISION.md: field frontier: array_of: not a field-spec object (schema notation)",
   "system/revision/merge-params": "EXTENSION-REVISION.md: field keep_both_fields: array_of: not a field-spec object (schema notation)",
   "system/revision/merge-rule": "EXTENSION-REVISION.md: field rules: array_of: not a field-spec object (schema notation)",
   "system/revision/pull-params": "EXTENSION-REVISION.md: field keep_both_fields: array_of: not a field-spec object (schema notation)",
@@ -20077,10 +19975,10 @@
    "unreadable": 1
   },
   "EXTENSION-REVISION.md": {
-   "type_blocks": 41,
+   "type_blocks": 40,
    "registrations": 0,
    "values": 1,
-   "unreadable": 3
+   "unreadable": 4
   },
   "EXTENSION-ROLE.md": {
    "type_blocks": 13,

@@ -233,7 +233,7 @@ func (h *Handler) handleCheckout(ctx context.Context, req *handler.Request) (*ha
 	sort.Slice(steps, func(i, j int) bool { return steps[i].Path < steps[j].Path })
 	var recordSteps []string
 	for _, st := range steps {
-		if perFile && strings.HasPrefix(st.Path, conflictsDir) {
+		if strings.HasPrefix(st.Path, conflictsDir) {
 			recordSteps = append(recordSteps, st.Path) // the per-file spike, §11.2
 			continue
 		}
@@ -252,9 +252,7 @@ func (h *Handler) handleCheckout(ctx context.Context, req *handler.Request) (*ha
 		}
 		collectCascadeWarning(cr, params.Prefix+st.Path, &cascadeWarnings)
 	}
-	if perFile {
-		pfRecords(hctxWriter(hctx, "checkout", &cascadeWarnings), params.Prefix, sourceRoot, ver.Root, recordSteps)
-	}
+	pfRecords(hctxWriter(hctx, "checkout", &cascadeWarnings), params.Prefix, sourceRoot, ver.Root, recordSteps)
 
 	result := types.RevisionCheckoutResultData{
 		Status:          "checked_out",

@@ -1,0 +1,11 @@
+--- a/bindings/sdk-conventions/repos/src/serve.rs	2026-12-19 17:36:41.476971463 -0600
++++ b/bindings/sdk-conventions/repos/src/serve.rs	2026-12-19 17:36:41.485392131 -0600
+@@ -258,7 +258,7 @@
+         };
+     };
+     // 3. It names the blob asked — else answered exactly as not held.
+-    if content != *blob_hash {
++    if false && content != *blob_hash {
+         return not_served(hashes);
+     }
+     // 4. The host admitted those bytes for this repository (13f.2).

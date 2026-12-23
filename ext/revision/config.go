@@ -125,13 +125,7 @@ func (h *Handler) handleConfigSet(hctx *handler.HandlerContext, params types.Rev
 		}
 	}
 
-	// V4: merge_order validation.
-	if cfg.MergeOrder != "" {
-		if cfg.MergeOrder != "deterministic" && cfg.MergeOrder != "caller-perspective" {
-			return handler.NewErrorResponse(400, "config/invalid-merge-order",
-				fmt.Sprintf("merge_order must be \"deterministic\" or \"caller-perspective\", got %q", cfg.MergeOrder))
-		}
-	}
+	// V4 is retired in 4.0: merge_order is not refused and not read.
 
 	// CAS guard.
 	if params.ExpectedHash != nil {

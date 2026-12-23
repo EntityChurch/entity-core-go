@@ -594,11 +594,10 @@ PASS3_ONLY="registry_issuer,substitute"
 # honest — the surface is UNARMED on this target, not covered.
 PASS4_ONLY="relay_store_bounds"
 
-# revision_perfile is the per-file merge's rows (arch's per-file proposal).
-# Per-file is a build switch at every seat that has it (rust FEATURES=perfile, go
-# -tags spike_perfile), so against the default target the category is SKIP
-# not-asked. It is scored in PASS 11, against a peer of the same type built
-# per-file.
+# revision_perfile is EXTENSION-REVISION 4.0's per-file rows. go's default
+# build is per-file (4.0); rust and python still build it apart (FEATURES=perfile,
+# PERFILE=1), so their default target FAILs the category. It is scored in PASS 11,
+# against a peer of the same type built per-file, the same way for every type.
 PERFILE_ONLY="revision_perfile"
 
 # PASS 6 and PASS 8 — every surface again, over a second and a third binding.
@@ -1199,15 +1198,14 @@ fi
 
 # PASS 11 — revision_perfile against a per-file build of the target's type.
 #
-# Per-file is a build, not a flag: go builds it with -tags spike_perfile (its
-# peer binary is keyed by GOFLAGS, so this start never rebuilds the default
-# binary another pass's peer runs), rust with FEATURES=perfile (its image is
+# go's default build is per-file (EXTENSION-REVISION 4.0). rust builds it with
+# FEATURES=perfile (its image is
 # tagged and labelled apart; peer-manager refuses an image whose label is not
 # the build asked for), python with PERFILE=1 (tagged entity-core-py-perfile,
 # labelled org.entity.revision.perfile=1, refused the same way). A type with no
 # per-file build is NOT RUN, never exit 0.
-# The category runs only under -perfile, which says the target is per-file; a
-# peer that is not fails every row rather than skipping them.
+# The category runs against every target; a peer that is not per-file fails
+# every row.
 RC11=0
 SKIP11=0
 echo
@@ -1215,7 +1213,7 @@ if [ "$TYPE" = "go" ] || [ "$TYPE" = "rust" ] || [ "$TYPE" = "python" ]; then
     echo "==> PASS 11 — revision_perfile: $TYPE built per-file"
     PF_TARGET="vcpf-${STAMP}"
     if [ "$TYPE" = "go" ]; then
-        PF_ADDR=$(GOFLAGS=-tags=spike_perfile go run ./cmd/peer-manager start --name "$PF_TARGET" --type "$TYPE" --debug \
+        PF_ADDR=$(go run ./cmd/peer-manager start --name "$PF_TARGET" --type "$TYPE" --debug \
             "${HASH_ARGS_PEER[@]}" \
             "${CH_PEER[@]}" \
             | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
@@ -1239,7 +1237,6 @@ if [ "$TYPE" = "go" ] || [ "$TYPE" = "rust" ] || [ "$TYPE" = "python" ]; then
             -addr "$PF_ADDR" \
             "${HASH_ARGS_VALIDATE[@]}" \
             "${CH_VALIDATE[@]}" \
-            -perfile \
             -category revision_perfile
         RC11=$?
     fi

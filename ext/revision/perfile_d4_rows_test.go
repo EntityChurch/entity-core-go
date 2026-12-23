@@ -178,7 +178,7 @@ func TestPerFile_RevDisplayEndedUnbound(t *testing.T) {
 	}
 	r.recordNames(got, "p", shown, k2)
 	// The transcription's half runs only where the spike is on.
-	if s, ok := r.step(elsewhere, got, copyPath); perFile && (!ok || !types.IsDeletionMarker(s.To) || s.From != kept) {
+	if s, ok := r.step(elsewhere, got, copyPath); !ok || !types.IsDeletionMarker(s.To) || s.From != kept {
 		t.Fatal("the transcription does not unbind the ended copy where live holds it (§11.3)")
 	}
 
@@ -364,11 +364,62 @@ func TestPerFile_RevOwnHandlerRequest(t *testing.T) {
 	if P != Q {
 		t.Fatalf("two peers with one configuration minted two resolutions: %s, %s", P, Q)
 	}
+	// One hash is not enough: two peers that both left p open sit on one
+	// derived version too (rust -18-j §1). The head is the write, p closed.
+	if pe, _ := loadVersionFromStore(r.cs, P); pe.Derived || calls == 0 || r.record(P, "p") != nil {
+		t.Fatalf("the one hash is not a resolution: derived %v, %d calls, record %v", pe.Derived, calls, r.record(P, "p") != nil)
+	}
 	c := r.commit(base, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 3})})
 	calls = 0
 	three := r.goInWith(r.goIn(a, b), c, local)
 	if calls != 0 || r.record(three, "p") == nil {
 		t.Fatalf("a frontier of three entities reached the handler (%d calls) or closed", calls)
+	}
+
+	// R-18j-1: "exactly two entities", not two writes. Two writes of one
+	// entity are one value (§2.2), so a frontier {a: e1, a2: e1, b: e2} is
+	// two entities and reaches the handler. Mutation mut_owncountswrites.
+	a2 := r.commit(base, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 1}), "q": r.ent(map[string]any{"q": 1})})
+	if a2 == a {
+		t.Fatal("rig: the second write of one entity is the same version")
+	}
+	calls = 0
+	twoOfOne := r.goInWith(r.goIn(a, a2), b, local)
+	if calls != 1 || r.record(twoOfOne, "p") != nil {
+		t.Fatalf("a frontier of three writes and two entities: %d handler calls, open %v; want one call and p closed", calls, r.record(twoOfOne, "p") != nil)
+	}
+}
+
+// R-18j-2 (§11.3, §19.3): a peer's own resolution of a keep-both unit
+// unbinds its kept copies, as an asked merge does; it never binds the marker
+// there. Mutation mut_owncopiesmarked.
+func TestPerFile_RevOwnResolutionUnbindsCopies(t *testing.T) {
+	r := newPfRig(t)
+	base := r.commit(hash.Hash{}, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 0}), mergeRulePath: r.rule("keep-both", "")})
+	e1, e2 := r.ent(map[string]any{"x": 1}), r.ent(map[string]any{"x": 2})
+	a := r.commit(base, map[string]hash.Hash{"p": e1})
+	b := r.commit(base, map[string]hash.Hash{"p": e2})
+	d := r.goIn(a, b)
+	var copies []string
+	for _, e := range []hash.Hash{e1, e2} {
+		if c := keepBothName("p", e); !r.at(d, c).IsZero() {
+			copies = append(copies, c)
+		}
+	}
+	if r.record(d, "p") == nil || len(copies) == 0 {
+		t.Fatal("rig: keep-both left no open unit with a kept copy")
+	}
+	merged := r.ent(map[string]any{"x": 3})
+	v := r.goInWith(a, b, func(string, hash.Hash, hash.Hash, hash.Hash) (hash.Hash, bool) { return merged, true })
+	if r.at(v, "p") != merged || r.record(v, "p") != nil {
+		t.Fatal("the own resolution did not resolve p")
+	}
+	ve, _ := loadVersionFromStore(r.cs, v)
+	for _, c := range copies {
+		// at() reads the marker as absent; an ended display binds nothing.
+		if h, found, err := newPfWalk(r.cs, nil).lookup(ve.Root, c); err != nil || found {
+			t.Fatalf("the own resolution still binds %s at the kept copy %s (%v); an ended display is unbound, never the marker (§11.3)", h, c, err)
+		}
 	}
 }
 
@@ -541,4 +592,83 @@ func TestPerFile_ADerivedHeadIsNoAncestorOfTheNext(t *testing.T) {
 	if e, _ := loadVersionFromStore(r.cs, d2); len(e.Parents) != 3 {
 		t.Fatalf("the next derived head has parents %v, want the cover {A, B, C}", e.Parents)
 	}
+}
+
+// goInOwn is goIn at a peer whose own configuration is own.
+func (r *pfRig) goInOwn(local, remote hash.Hash, own pfOwnConfig) hash.Hash {
+	r.t.Helper()
+	w := newPfWalk(r.cs, r.cache)
+	m := w.syncMerge([]hash.Hash{local, remote})
+	if w.err != nil || len(m.cover) < 2 {
+		r.t.Fatalf("rig: the sync merge: cover %d, %v", len(m.cover), w.err)
+	}
+	d := r.version(m.root, true, m.cover...)
+	if v, ok := w.ownResolutions(d, m.open, own); ok {
+		return v
+	}
+	if w.err != nil {
+		r.t.Fatal(w.err)
+	}
+	return d
+}
+
+// §9.3's built-in arm and §11.5's delete arm (rust -18-j §1): a peer's own
+// built-in entry decides as the rule record would with it in, and a delete in
+// the frontier goes to the peer's own deletion_resolution, never to its
+// handler. Mutation mut_ownhandleronly (go before rust -18-j).
+func TestPerFile_RevOwnBuiltinAndDeletion(t *testing.T) {
+	entry := func(s mergeStrategy) func(string, []string) (mergeStrategy, string, bool) {
+		return func(string, []string) (mergeStrategy, string, bool) { return s, "own", true }
+	}
+	t.Run("three-way resolves what manual left open", func(t *testing.T) {
+		r := newPfRig(t)
+		base := r.commit(hash.Hash{}, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 0, "y": 0}), mergeRulePath: r.rule("manual", "")})
+		a := r.commit(base, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 1, "y": 0})})
+		b := r.commit(base, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 0, "y": 1})})
+		v := r.goInOwn(a, b, pfOwnConfig{entry: entry(strategyThreeWay)})
+		ve, _ := loadVersionFromStore(r.cs, v)
+		if ve.Derived || r.record(v, "p") != nil || r.at(v, "p") != r.ent(map[string]any{"x": 1, "y": 1}) {
+			t.Fatalf("a peer's own three-way did not resolve p by fields: derived %v, open %v", ve.Derived, r.record(v, "p") != nil)
+		}
+	})
+	t.Run("source-wins has no side and leaves it open", func(t *testing.T) {
+		r := newPfRig(t)
+		base := r.commit(hash.Hash{}, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 0}), mergeRulePath: r.rule("manual", "")})
+		a := r.commit(base, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 1})})
+		b := r.commit(base, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 2})})
+		if v := r.goInOwn(a, b, pfOwnConfig{entry: entry(strategySourceWins)}); r.record(v, "p") == nil {
+			t.Fatal("a peer's own source-wins decided a going-in, which has no side (§10.2)")
+		}
+	})
+	t.Run("a delete goes to deletion_resolution, never the handler", func(t *testing.T) {
+		r := newPfRig(t)
+		base := r.commit(hash.Hash{}, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 0}), mergeRulePath: r.rule("three-way", "three-way-fallthrough")})
+		a := r.commit(base, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 1})})
+		b := r.commit(base, map[string]hash.Hash{"p": {}})
+		calls := 0
+		v := r.goInOwn(a, b, pfOwnConfig{
+			entry:    entry(strategyHandler),
+			deletion: func(string) (string, bool) { return "deletion-wins", true },
+			resolve: func(string, string, hash.Hash, hash.Hash, hash.Hash) (hash.Hash, bool) {
+				calls++
+				return hash.Hash{}, false
+			},
+		})
+		if calls != 0 {
+			t.Fatalf("a frontier holding a delete was handed to the handler (%d calls)", calls)
+		}
+		if r.record(v, "p") != nil || !r.at(v, "p").IsZero() {
+			t.Fatalf("the peer's own deletion-wins did not decide p: open %v, binds %s", r.record(v, "p") != nil, r.at(v, "p"))
+		}
+	})
+	t.Run("no configuration is no resolution", func(t *testing.T) {
+		r := newPfRig(t)
+		base := r.commit(hash.Hash{}, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 0, "y": 0}), mergeRulePath: r.rule("manual", "")})
+		a := r.commit(base, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 1, "y": 0})})
+		b := r.commit(base, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 0, "y": 1})})
+		none := func(string, []string) (mergeStrategy, string, bool) { return "", "", false }
+		if v := r.goInOwn(a, b, pfOwnConfig{entry: none}); r.record(v, "p") == nil {
+			t.Fatal("with nothing configured the peer resolved p: the default three-way is no configuration (§9.3)")
+		}
+	})
 }
