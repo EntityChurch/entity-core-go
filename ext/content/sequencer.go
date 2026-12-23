@@ -21,7 +21,6 @@ import (
 	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
-	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -290,9 +289,11 @@ func missingFromStore(cs store.ContentStore, hashes []hash.Hash) []hash.Hash {
 	return out
 }
 
+// blobChunkHashes is the chunk list EnsureClosure fetches. A malformed blob
+// (v3.9 R1 §2.1) is refused: its chunk list is not used for selection.
 func blobChunkHashes(blobEnt entity.Entity) ([]hash.Hash, error) {
-	var blob types.ContentBlobData
-	if err := ecf.Decode(blobEnt.Data, &blob); err != nil {
+	blob, err := DecodeWellFormed(blobEnt)
+	if err != nil {
 		return nil, fmt.Errorf("decode blob: %w", err)
 	}
 	return blob.Chunks, nil

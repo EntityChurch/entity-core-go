@@ -116,6 +116,9 @@ func TestResumeDeliverToAuthoredByThisPeerIsBounded_B466(t *testing.T) {
 			hctx.CallerCapability = b466Cap(t, local, local, resource)
 		}
 		hctx.DeliverTokenGrant = inboxDeliverTokenGrant
+		hctx.MintDeliverToken = func(string, ...handler.ExecuteOption) (handler.DeliverToken, *handler.Response) {
+			return handler.DeliverToken{}, nil
+		}
 		hctx.Execute = func(_ context.Context, _, _ string, _ entity.Entity, _ ...handler.ExecuteOption) (*handler.Response, error) {
 			res, _ := entity.NewEntity("primitive/any", cbor.RawMessage{0xf6})
 			return &handler.Response{Status: 200, Result: res}, nil

@@ -17,41 +17,66 @@ import (
 
 // --- helpers ---
 
-// mergeResolution merges resolution data into params (both are CBOR maps).
-func mergeResolution(params, resolution cbor.RawMessage) (cbor.RawMessage, error) {
-	var paramsMap map[string]interface{}
-	if err := cbor.Unmarshal(params, &paramsMap); err != nil {
-		var genericMap map[interface{}]interface{}
-		if err2 := cbor.Unmarshal(params, &genericMap); err2 != nil {
-			return nil, fmt.Errorf("params must be a map for resolution merge")
-		}
-		paramsMap = make(map[string]interface{})
-		for k, v := range genericMap {
-			paramsMap[fmt.Sprint(k)] = v
-		}
-	}
+// resolutionPresent reports whether a resume request carries a resolution:
+// present and not CBOR null.
+func resolutionPresent(r cbor.RawMessage) bool {
+	return len(r) > 0 && !(len(r) == 1 && r[0] == 0xf6)
+}
 
-	var resMap map[string]interface{}
-	if err := cbor.Unmarshal(resolution, &resMap); err != nil {
-		var genericMap map[interface{}]interface{}
-		if err2 := cbor.Unmarshal(resolution, &genericMap); err2 != nil {
-			return nil, fmt.Errorf("resolution must be a map")
-		}
-		resMap = make(map[string]interface{})
-		for k, v := range genericMap {
-			resMap[fmt.Sprint(k)] = v
-		}
-	}
+// isCBORMap reports whether b encodes a CBOR map (major type 5).
+func isCBORMap(b cbor.RawMessage) bool {
+	return len(b) > 0 && b[0]>>5 == 5
+}
 
-	for k, v := range resMap {
-		paramsMap[k] = v
+// shallowMergeResolution is §2.1's Merge mode at resume (CONTINUATION §3.7
+// R3): shallow_merge(suspended params or {}, resolution) — the top-level key
+// union, no recursion, the resolution's keys winning. Absent or null
+// suspended params merge as {} (§2.1 Merge (empty scaffold)). Either side not
+// a map is an error the caller answers 400 invalid_params. Values are carried
+// as their bytes, never decoded and re-encoded.
+func shallowMergeResolution(base, resolution cbor.RawMessage) (cbor.RawMessage, error) {
+	if !resolutionPresent(base) {
+		base = cbor.RawMessage{0xa0}
 	}
-
-	result, err := ecf.Encode(paramsMap)
+	if !isCBORMap(base) {
+		return nil, fmt.Errorf("the suspended params are not a map; a resolution cannot merge into them (CONTINUATION §2.1 Merge mode)")
+	}
+	if !isCBORMap(resolution) {
+		return nil, fmt.Errorf("resolution must be a map (CONTINUATION §2.1 Merge mode)")
+	}
+	var baseMap, resMap map[string]cbor.RawMessage
+	if ecf.Decode(base, &baseMap) == nil && ecf.Decode(resolution, &resMap) == nil {
+		if baseMap == nil {
+			baseMap = make(map[string]cbor.RawMessage, len(resMap))
+		}
+		for k, v := range resMap {
+			baseMap[k] = v
+		}
+		out, err := ecf.Encode(baseMap)
+		if err != nil {
+			return nil, fmt.Errorf("encode merged params: %w", err)
+		}
+		return cbor.RawMessage(out), nil
+	}
+	// A map keyed by something other than text: merge on the decoded keys.
+	var baseAny, resAny map[interface{}]interface{}
+	if err := cbor.Unmarshal(base, &baseAny); err != nil {
+		return nil, fmt.Errorf("the suspended params do not decode as a map: %w", err)
+	}
+	if err := cbor.Unmarshal(resolution, &resAny); err != nil {
+		return nil, fmt.Errorf("resolution does not decode as a map: %w", err)
+	}
+	if baseAny == nil {
+		baseAny = make(map[interface{}]interface{}, len(resAny))
+	}
+	for k, v := range resAny {
+		baseAny[k] = v
+	}
+	out, err := ecf.Encode(baseAny)
 	if err != nil {
 		return nil, fmt.Errorf("encode merged params: %w", err)
 	}
-	return cbor.RawMessage(result), nil
+	return cbor.RawMessage(out), nil
 }
 
 // readEntity reads an entity at the given path from the location index + content store.

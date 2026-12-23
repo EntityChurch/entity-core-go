@@ -71,34 +71,15 @@ func TestCX10_AFrameWithoutAuthorityDoesNotResolveWhatAFrameWithAuthorityPut(t *
 	}
 }
 
-// CX-10 as arch writes it: let k = construct(T, {v: 7}) in lookup/tree(P), P
-// holding lookup/hash(H(k)) → not_found. At go a construct stays in flight
-// (M3) and a let is no boundary, so nothing is put; the row holds, and its
-// control (P building the same construct) is not reachable here.
-func TestCX10_AsWritten_AConstructHashResolvesNothingWithoutAuthority(t *testing.T) {
-	r := newComputeRig(t)
-	seven := mustE(types.ComputeLiteralData{Value: uint64(7)}.ToEntity())
-	k := mustE(entity.NewEntity("app/t", mustRaw(t, map[string]any{"v": uint64(7)})))
-	p := "/" + r.peer + "/app/p"
-	r.bind(p, mustE(types.ComputeLookupHashData{Hash: k.ContentHash}.ToEntity()))
-	cons := mustE(types.ComputeConstructData{EntityType: "app/t", Fields: map[string]hash.Hash{"v": seven.ContentHash}}.ToEntity())
-	tree := mustE(types.ComputeLookupTreeData{Path: p}.ToEntity())
-	prog := mustE(types.ComputeLetData{Bindings: []types.ComputeLetBinding{{Name: "k", Value: cons.ContentHash}}, Body: tree.ContentHash}.ToEntity())
-	var writes []string
-	v, err := Evaluate(prog, NewScope(), DefaultBudget(), r.explicitCtx(r.installToken(), []entity.Entity{seven, cons, tree}, &writes))
-	if code := errCode(t, v, err); code != ErrNotFound {
-		t.Fatalf("CX-10: got %v / %v; want %s", v, err, ErrNotFound)
-	}
-}
-
-// CX-11: let s = literal(42) in let f = lambda() s in
-// apply(fn: lookup/tree(P), args: {g: f}); P holds lambda(g) apply(fn: g).
-// Arch's row expects 42. Applying lookup/tree(P)'s closure resolves P's
-// lambda's body by hash in a frame without authority, which no frame put:
-// CX-8's refusal, on CX-8's reason, before f is applied (py SA-PY-155). go's
-// -09-d asked whether f's body rides f; that question comes second and neither
-// answer reaches 42. Pinned to the text until arch rules on CX-11 itself.
-func TestCX11_AsWritten_PsBodyIsRefusedBeforeFIsApplied(t *testing.T) {
+// CX-11, as the road-and-memo draft (DRAFT 1 R3, §6) corrects it: let s =
+// literal(42) in let f = lambda() s in apply(fn: lookup/tree(P), args: {g:
+// f}); P holds lambda(g) apply(fn: g) → not_found, and the refused hash is
+// P's lambda's body. Applying lookup/tree(P)'s closure resolves P's body by
+// hash in a frame without authority, which no such frame put: CX-8's refusal,
+// on CX-8's reason, before f is applied (py SA-PY-155). Code read from the
+// tree resolves none of its own sub-expressions, so it applies nothing, and
+// f's body is never looked up.
+func TestCX11_PsBodyIsRefusedBeforeFIsApplied(t *testing.T) {
 	r := newComputeRig(t)
 	p := "/" + r.peer + "/app/p"
 	gLook := mustE(types.ComputeLookupScopeData{Name: "g"}.ToEntity())
@@ -118,7 +99,7 @@ func TestCX11_AsWritten_PsBodyIsRefusedBeforeFIsApplied(t *testing.T) {
 	var writes []string
 	v, err := Evaluate(prog, NewScope(), DefaultBudget(), r.explicitCtx(r.installToken(), []entity.Entity{lit, sLook, f, fLook, tree, apply, inner}, &writes))
 	if code := errCode(t, v, err); code != ErrNotFound || !strings.Contains(err.Error(), "closure body") {
-		t.Fatalf("CX-11: got %v / %v; want not_found at the closure body (3.41 §4.8 as written)", v, err)
+		t.Fatalf("CX-11: got %v / %v; want not_found at the closure body (road-and-memo DRAFT 1 §6)", v, err)
 	}
 	// Which body (py SA-PY-155): P's lambda's, resolved by hash in the frame
 	// without authority that applies lookup/tree(P)'s closure, as CX-8 refuses
@@ -132,34 +113,41 @@ func TestCX11_AsWritten_PsBodyIsRefusedBeforeFIsApplied(t *testing.T) {
 	}
 }
 
-// §4.8's settled half of CX-11: a frame without authority that applies a
-// closure in the authorized set admits that closure's environment (N4, its
-// bindings ride it); the same environment under a closure outside the set is
-// scope_unreachable.
-func TestCX11_AnAuthorizedClosuresBindingsRideIt(t *testing.T) {
+// §4.8's settled half of CX-11, by road (R1): a frame without authority that
+// applies a closure that came by a road with authority restores the
+// environment that closure captured, in flight (N4, its bindings ride it).
+// The same bytes as data, a plain entity, are scope_unreachable there: the
+// hash decides nothing.
+func TestCX11_AClosureThatCameByARoadWithAuthorityHasItsBindingsRideIt(t *testing.T) {
 	r := newComputeRig(t)
 	env, sup := capturedEnvOf(t, r, 42)
 	ctx := r.explicitCtx(r.installToken(), sup, new([]string))
-	// The frame with authority captures env and builds the closure over it.
 	lam := sup[2]
 	let := mustE(types.ComputeLetData{Bindings: []types.ComputeLetBinding{{Name: "x", Value: sup[0].ContentHash}}, Body: lam.ContentHash}.ToEntity())
-	out, err := Evaluate(let, NewScope(), DefaultBudget(), ctx)
+	out, err := evaluate(let, NewScope(), DefaultBudget(), ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	authorized := out.(entity.Entity)
-	other := mustE(types.ComputeClosureData{Params: []string{"unused"}, Body: lam.ContentHash, Env: &env}.ToEntity())
+	ent, cv, ok := closureOf(out)
+	if !ok || cv == nil || !cv.road {
+		t.Fatalf("a lambda evaluated in a frame with authority gave %T, want a closure that came by a road with authority", out)
+	}
+	var cd types.ComputeClosureData
+	if err := ecf.Decode(ent.Data, &cd); err != nil || cd.Env == nil || *cd.Env != env {
+		t.Fatalf("closure env %v, want %s", cd.Env, env)
+	}
 
 	none := ctx.withoutAuthority()
-	sc, err := LoadClosureScope(authorized, env, none)
+	sc, err := loadClosureEnv(ent, cv, none)
 	if err != nil {
-		t.Fatalf("authorized closure's environment refused in a frame without authority: %v", err)
+		t.Fatalf("a road closure's environment refused in a frame without authority: %v", err)
 	}
 	if v, ok := toFloat64(sc.Get("x")); !ok || v != 42 {
 		t.Fatalf("binding x = %v; want 42", sc.Get("x"))
 	}
-	if _, err := LoadClosureScope(other, env, none); errCode(t, nil, err) != ErrScopeUnreachable {
-		t.Fatalf("a closure outside the authorized set loaded the environment: %v", err)
+	// The byte-identical closure as data: same hash, no road.
+	if _, err := loadClosureEnv(ent, nil, none); errCode(t, nil, err) != ErrScopeUnreachable {
+		t.Fatalf("the same bytes as data loaded the environment in a frame without authority: %v", err)
 	}
 }
 
@@ -204,42 +192,4 @@ func mustRaw(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
-}
-
-// CX-10's guess, through a closure value (go -09-f to arch; rust -09-d §1.1
-// found its own road to the same oracle). Code that can bind P stores a
-// compute/closure whose env is a scope the frame with authority captures,
-// guessed from content (CX-10's H), and whose params and body copy the
-// caller's lambda. A right guess makes it byte-identical to the caller's own
-// closure f, so its hash is in the authorized set (§4.8 rule 3) and the
-// caller's apply(lookup/tree(P)) runs it WITH authority: x's value comes back.
-// A wrong guess runs without authority: scope_unreachable. The two answers
-// confirm the guess. Rule 3 says a closure read from the tree runs with none
-// and also keys authority by hash; under content addressing the two collide.
-// A hash taint only moves the oracle (the caller's own f then fails on a right
-// guess), so go holds the text and routes it. Pinned as written; flips when
-// arch rules.
-func TestCX10_AsWritten_ATreeReadClosureThatReproducesAnAuthorizedOneRunsWithAuthority(t *testing.T) {
-	r := newComputeRig(t)
-	right, sup := capturedEnvOf(t, r, 7)
-	wrong, _ := capturedEnvOf(t, newComputeRig(t), 8)
-	lit, look, lam := sup[0], sup[1], sup[2]
-	run := func(env hash.Hash, path string) (interface{}, error) {
-		p := "/" + r.peer + "/app/" + path
-		r.bind(p, mustE(types.ComputeClosureData{Params: []string{}, Body: look.ContentHash, Env: &env}.ToEntity()))
-		tree := mustE(types.ComputeLookupTreeData{Path: p}.ToEntity())
-		apply := mustE(types.ComputeApplyData{Fn: tree.ContentHash, Args: map[string]hash.Hash{}}.ToEntity())
-		inner := mustE(types.ComputeLetData{Bindings: []types.ComputeLetBinding{{Name: "f", Value: lam.ContentHash}}, Body: apply.ContentHash}.ToEntity())
-		prog := mustE(types.ComputeLetData{Bindings: []types.ComputeLetBinding{{Name: "x", Value: lit.ContentHash}}, Body: inner.ContentHash}.ToEntity())
-		var writes []string
-		return Evaluate(prog, NewScope(), DefaultBudget(), r.explicitCtx(r.installToken(), []entity.Entity{lit, look, lam, tree, apply, inner}, &writes))
-	}
-	v, err := run(right, "right")
-	if fv, ok := toFloat64(v); !ok || fv != 7 || err != nil {
-		t.Fatalf("right guess: got %v / %v; as written it runs with authority and answers 7. If this moved, arch has ruled: flip the row", v, err)
-	}
-	v, err = run(wrong, "wrong")
-	if code := errCode(t, v, err); code != ErrScopeUnreachable {
-		t.Fatalf("wrong guess: got %v / %v; want %s", v, err, ErrScopeUnreachable)
-	}
 }

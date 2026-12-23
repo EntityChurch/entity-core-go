@@ -119,8 +119,7 @@ func TestHoleA67_ContentGetInlineIncludeFollowsUnadmittedChunk(t *testing.T) {
 	env.cs.Put(chunk)
 	env.nsLI.Set("private/chunk", chunk.ContentHash)
 
-	blob, _ := types.ContentBlobData{TotalSize: 20, ChunkSize: 20, Chunking: types.ChunkingFixed,
-		Chunks: []hash.Hash{chunk.ContentHash}}.ToEntity()
+	blob, _, _ := BuildCanonical([]byte("someone else's chunk"))
 	env.cs.Put(blob)
 	env.nsLI.Set(ns+"/"+hex.EncodeToString(blob.ContentHash.Bytes()), blob.ContentHash)
 

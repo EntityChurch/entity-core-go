@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -188,9 +187,11 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 	if blobEnt.Type != types.TypeContentBlob {
 		return
 	}
-	var blobData types.ContentBlobData
-	if err := ecf.Decode(blobEnt.Data, &blobData); err != nil {
-		h.logf("localfiles: reverse write decode blob error for %s: %v", treePath, err)
+	// CONTENT v3.9 R1 §2.1: a malformed blob is not reassembled. Nothing is
+	// written; there are no bytes this blob names that a reader may trust.
+	blobData, err := content.DecodeWellFormed(blobEnt)
+	if err != nil {
+		h.logf("localfiles: reverse write blob for %s is not usable (nothing written): %v", treePath, err)
 		return
 	}
 	incomingChunkSize := blobData.ChunkSize

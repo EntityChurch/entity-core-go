@@ -204,21 +204,22 @@ func evalApplyClosure(d types.ComputeApplyData, scope *Scope, budget *Budget, ct
 		return nil, err
 	}
 
-	// If the resolved entity is already a closure (value type), use it directly.
-	// Otherwise evaluate it (e.g., a lambda expression produces a closure).
-	var closureEnt entity.Entity
+	// If the resolved entity is already a closure (value type), it was
+	// reached by a hash in the supplied graph and takes this frame's road
+	// (§2.3 SA-1). Otherwise evaluate it (a lambda produces a closure, a
+	// lookup/scope returns one as it was bound, a lookup/tree one as data).
+	var fnValue interface{}
 	if fnTarget.Type == types.TypeComputeClosure {
-		closureEnt = fnTarget
+		fnValue = ctx.reachedByHash(fnTarget)
 	} else {
-		fnValue, err := evalOperand(fnTarget, scope, budget, ctx)
+		fnValue, err = evalOperand(fnTarget, scope, budget, ctx)
 		if err != nil {
 			return nil, err
 		}
-		var ok bool
-		closureEnt, ok = fnValue.(entity.Entity)
-		if !ok || closureEnt.Type != types.TypeComputeClosure {
-			return nil, newComputeError(ErrTypeMismatch, "Apply target is not a closure")
-		}
+	}
+	closureEnt, cv, ok := closureOf(fnValue)
+	if !ok {
+		return nil, newComputeError(ErrTypeMismatch, "Apply target is not a closure")
 	}
 
 	var closureData types.ComputeClosureData
@@ -226,17 +227,13 @@ func evalApplyClosure(d types.ComputeApplyData, scope *Scope, budget *Budget, ct
 		return nil, err
 	}
 
-	// §4.8 rule 3 (arch B-474 K3): a closure this evaluation did not build
-	// from supplied code — read from the tree, returned by a dispatch,
-	// received as a value, built in a frame without authority — runs with
-	// none. Its arguments are still evaluated in the applying frame.
-	bodyCtx := closureFrame(closureEnt, ctx)
+	// §4.8 rule 3 (R1): a closure that did not come by a road with authority
+	// — read from the tree, returned by a dispatch, received as a value,
+	// built in a frame without authority — runs with none, whatever its hash.
+	// Its arguments are still evaluated in the applying frame.
+	bodyCtx := closureFrame(cv, ctx)
 
-	var envHash hash.Hash
-	if closureData.Env != nil {
-		envHash = *closureData.Env
-	}
-	newScope, err := LoadClosureScope(closureEnt, envHash, bodyCtx)
+	newScope, err := loadClosureEnv(closureEnt, cv, bodyCtx)
 	if err != nil {
 		return nil, err
 	}
@@ -266,16 +263,6 @@ func evalApplyClosure(d types.ComputeApplyData, scope *Scope, budget *Budget, ct
 		return nil, err
 	}
 	return tailCall{entity: bodyTarget, scope: newScope, ctx: bodyCtx}, nil
-}
-
-// closureFrame is the context a closure's body runs in (§4.8 rule 3): the
-// applying frame when that frame has authority and the closure's hash is in
-// the evaluation's authorized set, and a frame without authority otherwise.
-func closureFrame(closureEnt entity.Entity, ctx *EvalContext) *EvalContext {
-	if ctx.closureRunsWithAuthority(closureEnt.ContentHash) {
-		return ctx
-	}
-	return ctx.withoutAuthority()
 }
 
 // resolveInputFieldTypes loads the input_type's TypeDefinition from

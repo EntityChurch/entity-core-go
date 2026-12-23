@@ -222,6 +222,9 @@ trap 'exit 129' HUP
 # writable root so write/delete and the frame-budget chunking check can run.
 mkdir -p "$FILES_DIR/docs"
 printf 'entity-core-go validate-complete fixture\n' > "$FILES_DIR/docs/fixture.txt"
+# PASS 7's A and B each get a root of their own: CONTENT v3.9 OC-8's two-peer
+# row writes the same bytes at both and carries A's blob to B.
+mkdir -p "$FILES_DIR/mpa" "$FILES_DIR/mpb"
 
 # The peer-issued fixture registry (PROPOSAL-PEER-ISSUED-REGISTRY-BACKEND §6).
 #
@@ -968,9 +971,11 @@ echo
 echo "==> PASS 7/7 — multi-peer: $TYPE as A, go as B and C"
 MP_A=$(go run ./cmd/peer-manager start --name "vcmpa-${STAMP}" --type "$TYPE" --debug \
     --http-addr "127.0.0.1:${MP_HA}" \
+    --files "docs:${FILES_DIR}/mpa:local/files/docs/" \
     "${HASH_ARGS_PEER[@]}" "${CH_PEER[@]}" | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
 MP_B=$(go run ./cmd/peer-manager start --name "vcmpb-${STAMP}" --type go --debug \
     --http-addr "127.0.0.1:${MP_HB}" \
+    --files "docs:${FILES_DIR}/mpb:local/files/docs/" \
     --inbox-relay-registry "vcmpa-${STAMP}" \
     "${HASH_ARGS_PEER[@]}" "${CH_PEER[@]}" | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
 MP_C=$(go run ./cmd/peer-manager start --name "vcmpc-${STAMP}" --type go --debug \

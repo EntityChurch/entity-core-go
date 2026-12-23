@@ -298,6 +298,14 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 // mint for at all — another peer's inbox, no handler — is not bounded here:
 // the mint refuses it at advance, as before.
 func boundDeliverToByInstaller(hctx *handler.HandlerContext, deliverTo *types.DeliverySpec) *handler.Response {
+	authority, own := hctx.ActAuthority()
+	return boundDeliverTo(hctx, deliverTo, authority, own)
+}
+
+// boundDeliverTo is boundDeliverToByInstaller's rule against a named
+// authority: own is the peer's own act, which is not bounded; a zero
+// authority otherwise has none and is refused.
+func boundDeliverTo(hctx *handler.HandlerContext, deliverTo *types.DeliverySpec, authority entity.Entity, own bool) *handler.Response {
 	refuse := func(msg string) *handler.Response {
 		resp, _ := handler.NewErrorResponse(403, "scope_exceeds_authority", msg)
 		return resp
@@ -308,7 +316,6 @@ func boundDeliverToByInstaller(hctx *handler.HandlerContext, deliverTo *types.De
 	if strings.Contains(deliverTo.URI, "*") || strings.Contains(deliverTo.EffectiveOperation(), "*") {
 		return refuse("deliver_to " + deliverTo.URI + " " + deliverTo.EffectiveOperation() + " names a pattern; its deliver_token must name one path and one operation (EXTENSION-CONTINUATION §3.6a)")
 	}
-	authority, own := hctx.ActAuthority()
 	if own {
 		return nil
 	}

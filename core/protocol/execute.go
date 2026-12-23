@@ -40,7 +40,9 @@ func (d *Dispatcher) DispatchEnvelope(ctx context.Context, env entity.Envelope, 
 		if err != nil {
 			return resp, err
 		}
-		return d.SignWireResponse(resp, RequestName(env), connState.ActiveHashFormat)
+		// A member-types refusal answers a request like any other: -M Am. 1
+		// §9.2 binds M2 to every refusal from member types on.
+		return d.SignWireResponseFor(resp, env, connState)
 	}
 	if err != nil || connState == nil {
 		return resp, err
@@ -53,13 +55,29 @@ func (d *Dispatcher) DispatchEnvelope(ctx context.Context, env entity.Envelope, 
 	// DRAFT 6: the name is the envelope's. Every caller of DispatchEnvelope
 	// decoded through wire.DecodeFrame (canonical), and dispatchEnvelope's
 	// ValidateAll bound every hash, so the envelope is established here.
-	signed, err := d.SignWireResponse(resp, RequestName(env), connState.ActiveHashFormat)
-	if err != nil || !responderIdentityOwed(env, connState) {
+	return d.SignWireResponseFor(resp, env, connState)
+}
+
+// SignWireResponseFor signs resp as this peer's answer to the established
+// envelope req (SignWireResponse, naming RequestName(req)) on a connection in
+// connState (nil: the floor format, no session peer), and applies core -M M2
+// as Amendment 1 §9.2 rules it: a response that carries request and answers a
+// request whose author is not the session's peer carries the responder's
+// identity entity — the 202, and every refusal from member types on. Every
+// reply path that names an envelope goes through here, so no refusal arm can
+// leave the identity out.
+func (d *Dispatcher) SignWireResponseFor(resp, req entity.Envelope, connState *ConnectionState) (entity.Envelope, error) {
+	format := hash.AlgorithmSHA256
+	if connState != nil {
+		format = connState.ActiveHashFormat
+	}
+	signed, err := d.SignWireResponse(resp, RequestName(req), format)
+	if err != nil || !responderIdentityOwed(req, connState) {
 		return signed, err
 	}
-	// core -M M2: a response whose reader is not the session's peer — the
-	// request's author is another identity, or it is delivered elsewhere —
-	// carries the responder's system/peer, the key it verifies under.
+	// The response's reader is not the session's peer: the request's author
+	// is another identity, or it is delivered elsewhere. It carries the
+	// responder's system/peer, the key it verifies under.
 	if id, ok := d.localIdentityEntity(); ok {
 		signed.Include(id)
 	}
@@ -69,16 +87,26 @@ func (d *Dispatcher) DispatchEnvelope(ctx context.Context, env entity.Envelope, 
 // responderIdentityOwed is -M M2's condition: the request carries deliver_to,
 // or its author is not the session's peer (an author this peer cannot place
 // counts as not the session's peer: carrying the identity is never wrong).
+// The members are read raw, so a request refused at member types — whose
+// root does not decode as an EXECUTE — is judged by the same test (-M Am. 1
+// §9.2).
 func responderIdentityOwed(env entity.Envelope, connState *ConnectionState) bool {
-	ed, err := types.ExecuteDataFromEntity(env.Root)
-	if err != nil {
-		return false
-	}
-	if ed.DeliverTo != nil {
+	var m map[string]cbor.RawMessage
+	if ecf.Decode(env.Root.Data, &m) != nil {
 		return true
 	}
-	author, ok := env.FindIncluded(ed.Author)
+	if dt, ok := m["deliver_to"]; ok && !isCBORNull(dt) {
+		return true
+	}
+	var authorHash hash.Hash
+	if raw, ok := m["author"]; !ok || ecf.Decode(raw, &authorHash) != nil {
+		return true
+	}
+	author, ok := env.FindIncluded(authorHash)
 	if !ok {
+		return true
+	}
+	if connState == nil {
 		return true
 	}
 	pd, err := types.PeerDataFromEntity(author)
@@ -808,6 +836,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	hctx.GoAsync = d.submitAsync
 	hctx.AdmitCarried = d.AdmitCarried
 	hctx.DeliverTokenGrant = d.DeliverTokenGrant
+	hctx.MintDeliverToken = d.makeDeliverTokenMint(hctx)
 
 	req := &handler.Request{
 		Path:      handlerPath,
@@ -954,6 +983,7 @@ func (d *Dispatcher) dispatchToHandler(ctx context.Context, handlerPath string, 
 	hctx.GoAsync = d.submitAsync
 	hctx.AdmitCarried = d.AdmitCarried
 	hctx.DeliverTokenGrant = d.DeliverTokenGrant
+	hctx.MintDeliverToken = d.makeDeliverTokenMint(hctx)
 
 	req := &handler.Request{
 		Path:      handlerPath,
@@ -1414,4 +1444,10 @@ func absoluteURIPathInvalid(uri string) bool {
 		return false
 	}
 	return store.ValidateAbsolutePath(p) != nil
+}
+
+// isCBORNull reports whether raw is CBOR null or undefined: a member present
+// as null is the member absent (§3.2).
+func isCBORNull(raw cbor.RawMessage) bool {
+	return len(raw) == 1 && (raw[0] == 0xf6 || raw[0] == 0xf7)
 }

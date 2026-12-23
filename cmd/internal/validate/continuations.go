@@ -931,6 +931,7 @@ func runContinuations(ctx context.Context, client *PeerClient) []CheckResult {
 	cleanupPath("system/continuation/suspended/validate-resume", ctx, client)
 	cleanupPath("system/validate/cont-test/resumed", ctx, client)
 	runResumeBoundsRow(ctx, r, client)
+	runResumeDraftRows(ctx, r, client)
 
 	r.Run("abandon_write_suspended", func() CheckOutcome {
 		peerID := string(client.RemotePeerID())

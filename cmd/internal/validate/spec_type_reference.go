@@ -68,7 +68,20 @@ type proposedBlock struct {
 // FAILs, until the proposal folds ("defer the gate, never the
 // implementation"); each entry leaves this map when its fold lands and the
 // regenerated spec_type_blocks.json carries the same block.
-var specProposedBlocks = map[string]proposedBlock{}
+var specProposedBlocks = map[string]proposedBlock{
+	// CONTENT v3.9 R1: the blob gains a required `sizes`. Leaves this map
+	// when EXTENSION-CONTENT v3.9 folds and spec_type_blocks.json carries it.
+	"system/content/blob": {
+		def: types.TypeDefinition{Name: "system/content/blob", Fields: map[string]types.FieldSpec{
+			"total_size": {TypeRef: "primitive/uint"},
+			"chunk_size": {TypeRef: "primitive/uint"},
+			"chunking":   {TypeRef: "primitive/uint"},
+			"chunks":     {ArrayOf: &types.FieldSpec{TypeRef: "system/hash"}},
+			"sizes":      {ArrayOf: &types.FieldSpec{TypeRef: "primitive/uint"}},
+		}},
+		proposal: "PROPOSAL-THE-BLOB-CARRIES-ITS-CHUNK-SIZES-SO-A-READER-CAN-SEEK-AND-A-HANDLER-SERVES-ONLY-WHAT-THE-REQUEST-NAMES DRAFT 2 R1",
+	},
+}
 
 // referenceBlock is the block the census measures name against: an active
 // proposal's where one is held, else the spec text's.

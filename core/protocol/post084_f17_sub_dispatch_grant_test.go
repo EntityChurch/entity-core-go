@@ -74,7 +74,13 @@ func TestPost084F17_ASubDispatchHandsTheChildTheAuthorityItWasCheckedAgainst(t *
 	if child.hctx.SubDispatchGrant.ContentHash != under.ContentHash {
 		t.Fatalf("the child was handed SubDispatchGrant %s, want the capability its check ran against %s", child.hctx.SubDispatchGrant.ContentHash, under.ContentHash)
 	}
-	if child.hctx.CallerCapability.ContentHash != caller.ContentHash {
-		t.Fatal("the propagated caller capability changed")
+	// -C Amendment 6 row 64: the child's checks run under that same
+	// authority, and the initiator propagates for attribution only. This
+	// asserted the child's CallerCapability was the caller's until row 64.
+	if child.hctx.CallerCapability.ContentHash != under.ContentHash {
+		t.Fatalf("the child's checks run under %s, want the sub-dispatch's authority %s (row 64)", child.hctx.CallerCapability.ContentHash, under.ContentHash)
+	}
+	if child.hctx.AttributionCapability().ContentHash != caller.ContentHash {
+		t.Fatal("the propagated initiator (attribution) changed")
 	}
 }

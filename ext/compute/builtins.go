@@ -121,7 +121,7 @@ func mustStringArg(args map[string]hash.Hash, key string, scope *Scope, ctx *Eva
 	if !ok {
 		return ""
 	}
-	v, err := Evaluate(ent, scope, NewBudget(64, 16), ctx)
+	v, err := evaluate(ent, scope, NewBudget(64, 16), ctx)
 	if err != nil {
 		return ""
 	}
@@ -214,36 +214,40 @@ func resolveCollection(d types.ComputeApplyData, scope *Scope, budget *Budget, c
 	return arr, nil
 }
 
-// resolveClosureArg evaluates an arg hash to a compute/closure entity. A
-// compute/lambda is evaluated first to produce the closure.
-func resolveClosureArg(args map[string]hash.Hash, key string, scope *Scope, budget *Budget, ctx *EvalContext) (entity.Entity, error) {
+// resolveClosureArg evaluates an arg hash to a compute/closure value, with
+// the road it came by (§4.8 rule 3, R1). A compute/lambda is evaluated first
+// to produce the closure; a closure reached by hash takes this frame's road.
+func resolveClosureArg(args map[string]hash.Hash, key string, scope *Scope, budget *Budget, ctx *EvalContext) (interface{}, error) {
 	h, ok := args[key]
 	if !ok {
-		return entity.Entity{}, newComputeError(ErrInvalidExpression, "missing "+key+" arg")
+		return nil, newComputeError(ErrInvalidExpression, "missing "+key+" arg")
 	}
 	target, err := resolveOrError(h, ctx, key)
 	if err != nil {
-		return entity.Entity{}, err
+		return nil, err
 	}
 	if target.Type == types.TypeComputeClosure {
-		return target, nil
+		return ctx.reachedByHash(target), nil
 	}
-	val, err := Evaluate(target, scope, budget, ctx)
+	val, err := evaluate(target, scope, budget, ctx)
 	if err != nil {
-		return entity.Entity{}, err
+		return nil, err
 	}
-	ent, ok := val.(entity.Entity)
-	if !ok || ent.Type != types.TypeComputeClosure {
-		return entity.Entity{}, newComputeError(ErrTypeMismatch,
-			fmt.Sprintf("%s must resolve to a closure, got %T", key, val))
+	if _, _, ok := closureOf(val); !ok {
+		return nil, newComputeError(ErrTypeMismatch,
+			fmt.Sprintf("%s must resolve to a closure, got %T", key, unroad(val)))
 	}
-	return ent, nil
+	return val, nil
 }
 
 // invokeClosure runs a closure with the given pre-evaluated argument values.
 // Mirrors evalApplyClosure but for in-process invocation where values (not
 // hashes) are already in hand — used by map/filter/fold to call fn per element.
-func invokeClosure(closureEnt entity.Entity, args []interface{}, scope *Scope, budget *Budget, ctx *EvalContext) (interface{}, error) {
+func invokeClosure(fn interface{}, args []interface{}, scope *Scope, budget *Budget, ctx *EvalContext) (interface{}, error) {
+	closureEnt, cv, ok := closureOf(fn)
+	if !ok {
+		return nil, newComputeError(ErrTypeMismatch, "Apply target is not a closure")
+	}
 	var closureData types.ComputeClosureData
 	if err := ecf.Decode(closureEnt.Data, &closureData); err != nil {
 		return nil, err
@@ -253,13 +257,9 @@ func invokeClosure(closureEnt entity.Entity, args []interface{}, scope *Scope, b
 			fmt.Sprintf("closure expects %d args, got %d", len(closureData.Params), len(args)))
 	}
 	// §4.8 rule 3, as at evalApplyClosure: map/filter/fold apply a closure
-	// with the authority its hash earns, never more.
-	bodyCtx := closureFrame(closureEnt, ctx)
-	var envHash hash.Hash
-	if closureData.Env != nil {
-		envHash = *closureData.Env
-	}
-	newScope, err := LoadClosureScope(closureEnt, envHash, bodyCtx)
+	// with the authority its road earns, never more, and never by its hash.
+	bodyCtx := closureFrame(cv, ctx)
+	newScope, err := loadClosureEnv(closureEnt, cv, bodyCtx)
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +270,7 @@ func invokeClosure(closureEnt entity.Entity, args []interface{}, scope *Scope, b
 	if err != nil {
 		return nil, err
 	}
-	return Evaluate(bodyTarget, newScope, budget, bodyCtx)
+	return evaluate(bodyTarget, newScope, budget, bodyCtx)
 }
 
 // isShortCircuitLimitCode reports whether a compute/error code SHORT-CIRCUITS
@@ -472,7 +472,7 @@ func builtinFold(d types.ComputeApplyData, scope *Scope, budget *Budget, ctx *Ev
 	// eval-limit code (budget/cascade) aborts, keyed on the code (§8.4/D6).
 	// `collection`, by contrast, is CONSUMED — resolveCollection short-circuits a
 	// value-form error collection (§7.2), unchanged.
-	acc, err := containClosureResult(Evaluate(initialTarget, scope, budget, ctx))
+	acc, err := containClosureResult(evaluate(initialTarget, scope, budget, ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -538,7 +538,7 @@ func builtinStore(d types.ComputeApplyData, scope *Scope, budget *Budget, ctx *E
 	if err != nil {
 		return nil, err
 	}
-	valueVal, err := Evaluate(valueTarget, scope, budget, ctx)
+	valueVal, err := evaluate(valueTarget, scope, budget, ctx)
 
 	// §2.4 (v3.23 ruling B; N1 §2.3 / §2148): SA-9 store is a WRITE /
 	// materialization site, not a consumed position — a compute/error reaching
@@ -628,5 +628,10 @@ func builtinStore(d types.ComputeApplyData, scope *Scope, budget *Budget, ctx *E
 		return nil, newComputeError(ErrPermissionDenied,
 			fmt.Sprintf("store dispatch to system/tree:put failed: status %d", resp.Status))
 	}
+	// §4.2 created_by_evaluation (road-and-memo DRAFT 1 R3; py SA-PY-156): a
+	// value a store this evaluation ran wrote is one of its own steps,
+	// whichever mechanism wrote it. Here system/tree:put wrote it, outside
+	// the recordingStore, so the evaluation records it in this frame's kind.
+	ctx.recordCreated(valueEnt.ContentHash)
 	return resp.Result, nil
 }

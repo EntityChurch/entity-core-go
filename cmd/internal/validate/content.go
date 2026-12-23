@@ -14,7 +14,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/content"
-	"go.entitychurch.org/entity-core-go/ext/content/chunker"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -74,6 +73,9 @@ func runContent(ctx context.Context, client *PeerClient) []CheckResult {
 	// peer's budget can be configured for a check set.
 	r.Declare("defer-content", "CONTENT §6.2 / frame-budget proposal DRAFT 2 D-1, D-4 MUST — what does not fit is deferred, and re-asking for it completes the set")
 	r.Declare("defer-terminal", "CONTENT §6.2 / frame-budget proposal DRAFT 2 D-1 MUST — a hash the responder does not hold is missing, never deferred, at every budget")
+
+	// CONTENT v3.9: the chunker check set, OC-1…OC-8 (content_chunker_oc.go).
+	declareContentChunkerSet(r)
 
 	// --- Step 1: Handler manifest + advertised ops ---
 
@@ -280,27 +282,16 @@ func runContent(ctx context.Context, client *PeerClient) []CheckResult {
 		// ~48 MiB of chunks behind one request.
 		const fileCount = 12
 		const fileSize = 4*1024*1024 + 31
-		const chunkLen = 1024 * 1024
 		contentURI := fmt.Sprintf("entity://%s/system/content", client.RemotePeerID())
 		nsTarget := &types.ResourceTarget{Targets: []string{"system/content"}}
 		allChunks := make([]hash.Hash, 0, fileCount*8)
 		for i := 0; i < fileCount; i++ {
-			body := make([]byte, fileSize)
-			for j := range body {
-				// j>>16 makes every 64 KiB block, and so every fixed
-				// 1 MiB chunk, distinct: without it the chunks of one
-				// file repeat and dedup below the budget.
-				body[j] = byte(i ^ (j >> 8) ^ (j >> 16) ^ (j & 0xFF))
-			}
-			var ranges []chunker.ChunkRange
-			for off := uint64(0); off < fileSize; off += chunkLen {
-				end := off + chunkLen
-				if end > fileSize {
-					end = fileSize
-				}
-				ranges = append(ranges, chunker.ChunkRange{Start: off, End: end})
-			}
-			blobEnt, chunkEnts, err := content.BuildBlob(body, ranges, types.ChunkingFixed, chunkLen)
+			// The OC generator (content_chunker_oc.go): pseudo-random
+			// bytes, so no chunk of one seed repeats in another and the
+			// set does not dedup below the budget. Chunked canonically, as
+			// every producer writes (CONTENT v3.9 OC1).
+			body := ocGenerate(fmt.Sprintf("defer-content/%d", i), fileSize)
+			blobEnt, chunkEnts, err := content.BuildCanonical(body)
 			if err != nil {
 				return FailCheck(fmt.Sprintf("build seed blob %d: %v", i, err))
 			}
@@ -455,6 +446,8 @@ func runContent(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck("descriptor integrity check: body↔path anchor mismatch rejected (§5.3 MUST)")
 	})
 
+	runContentChunkerSet(ctx, r, client)
+
 	return r.Results()
 }
 
@@ -508,21 +501,13 @@ func exerciseInlineInclude(totalSize uint64) (uint, int) {
 	kp, _ := crypto.Generate()
 	nsLI := store.NewNamespacedIndex(raw, string(kp.PeerID()))
 
-	payload := make([]byte, totalSize)
-	chunkEnt, err := types.ContentChunkData{Payload: payload}.ToEntity()
-	if err != nil {
+	// The canonical blob of totalSize zero bytes: one chunk at either
+	// threshold size, since both are below FastCDC's min_size (256 KiB).
+	blobEnt, chunkEnts, err := content.BuildCanonical(make([]byte, totalSize))
+	if err != nil || len(chunkEnts) != 1 {
 		return 0, -1
 	}
-	chunkHash, _ := cs.Put(chunkEnt)
-	blobEnt, err := types.ContentBlobData{
-		TotalSize: totalSize,
-		ChunkSize: totalSize,
-		Chunking:  types.ChunkingFixed,
-		Chunks:    []hash.Hash{chunkHash},
-	}.ToEntity()
-	if err != nil {
-		return 0, -1
-	}
+	chunkHash, _ := cs.Put(chunkEnts[0])
 	blobHash, _ := cs.Put(blobEnt)
 	// Bound under the namespace as ingest binds them (§6.4.2): get admits
 	// only a hash bound at {namespace}/{hex(H)} (A-67 / core -L).

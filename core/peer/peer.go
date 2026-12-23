@@ -436,7 +436,15 @@ func New(opts ...Option) (*Peer, error) {
 	p.acceptTLS13 = cfg.acceptTLS13
 	// S-6: connect:renew counts against §4.10(h)'s handshake rate — the same
 	// counter the transport accept path admits a handshake through.
-	ch.SetRenewAdmit(func(src string) bool { return p.handshakes.admitSource(sourceKeyOf(src)) })
+	// At the dialing end the source is the session's peer (-M Am. 1 §9.4),
+	// counted as itself; at the responder it is an address, keyed as the
+	// accept path keys it.
+	ch.SetRenewAdmit(func(src string) bool {
+		if strings.HasPrefix(src, protocol.PeerSourcePrefix) {
+			return p.handshakes.admitSource(src)
+		}
+		return p.handshakes.admitSource(sourceKeyOf(src))
+	})
 
 	// Wire remote execute.
 	dispatcher.RemoteExecute = p.remoteExecute

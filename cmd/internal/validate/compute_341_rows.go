@@ -15,14 +15,13 @@ const (
 	rowCX10 = "cx10_code_without_authority_does_not_resolve_a_scope_authority_captured"
 	rowCX12 = "cx12_capturing_a_closure_authorizes_nothing"
 
-	cx10Ref = "EXTENSION-COMPUTE 3.41 §4.2 created_by_evaluation, §4.8 — row CX-10 at the shape every kernel reaches: let x = literal(7) in let f = lambda() x in lookup/tree(P), P holding lookup/hash(H), H the scope f captured → compute/error not_found (in a frame without authority, Tier 1 admits only what such a frame put; H is computable from a guess at x). Control: the same let with lookup/hash(H) in place of lookup/tree(P) resolves H (the frame with authority created it)"
+	cx10Ref = "EXTENSION-COMPUTE 3.41 §4.2 created_by_evaluation, §4.8; " + cxRoadDraft + " §6 row CX-10 (restated; the construct control is retired) — let x = literal(7) in let f = lambda() lookup/scope(x) in lookup/tree(P), P holding lookup/hash(H), H the hash of the scope f captured → compute/error not_found (in a frame without authority, Tier 1 admits only what such a frame put; H is computable from a guess at x). Control: the same let with lookup/hash(H) in place of lookup/tree(P) resolves H (the frame with authority created it)"
 	cx12Ref = "EXTENSION-COMPUTE 3.41 §4.8 rule 3 — row CX-12: let c = lookup/tree(P) in let h = lambda() apply(c) in apply(h), P holding a lambda whose body reads S → compute/error not_found, S's value nowhere (capturing a closure in a scope authorizes nothing). Control: the same lambda applied by hash → S's value (CX-8's control)"
 )
 
 // computeCreatedByFrameRows are COMPUTE 3.41's wire rows (arch -09-d §2).
-// CX-11 is not here: its expected 42 is unreachable as 3.41 is written. P's
-// lambda's body is refused (CX-8's reason) before the closure handed to it is
-// applied (py SA-PY-155; go -09-f to arch).
+// CX-10 is the road-and-memo draft's restated row. CX-11, as that draft
+// corrects it, is in compute_road_memo_rows.go with CX-13…CX-16.
 func computeCreatedByFrameRows(ctx context.Context, r *CheckRunner, client *PeerClient, peerID, tp string) {
 	r.Declare(rowCX10, cx10Ref)
 	r.Declare(rowCX12, cx12Ref)

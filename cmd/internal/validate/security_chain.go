@@ -259,6 +259,8 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	r.Run(rowKeyTypeMulti, func() CheckOutcome { return probeKeyTypeMulti(client) })
 	r.Declare(rowRespIdent, respIdentRef)
 	r.Run(rowRespIdent, func() CheckOutcome { return probeRespIdent(client) })
+	r.Declare(rowRespIdent2, respIdent2Ref)
+	r.Run(rowRespIdent2, func() CheckOutcome { return probeRespIdent2(client) })
 	r.Run("presented_capability_minted_under_403", func() CheckOutcome {
 		if admitSkip != "" {
 			return SkipCheck(admitSkip)

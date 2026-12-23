@@ -41,12 +41,15 @@ const (
 	ChunkingFastCDC uint64 = 1 // §3.6 FastCDC/NC2
 )
 
-// Protocol-level chunk-size constants per §10.1.
+// Chunk-size constants per §10.1.
 //
-// DefaultChunkSize is 1 MiB per CONTENT v3.6 §3.5 (A2 cutover). The §5.5
-// chunk_size MUST prerequisite is satisfied (Amendment 3 fix landed in
-// de743ec) — incoming blobs encode their chunk_size and the stat-cache
-// keys on it, so existing 4 MiB blobs remain valid.
+// DefaultChunkSize is the one target every producer writes (CONTENT v3.9,
+// PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-… OC1: FastCDC at 1 MiB, §10.1's
+// CHUNK_SIZE). A reader still accepts any declared pair, so a blob made at
+// another size reassembles; it shares no chunk with the canonical blob of
+// the same bytes. MinChunkSize survives only as §4.3's 64 KiB inline-include
+// threshold, and MaxChunkSize as a bound nothing produces against: the
+// one-chunker proposal retires both from §10.1.
 const (
 	DefaultChunkSize uint64 = 1 * 1024 * 1024 // 1 MiB target (CONTENT v3.6 §3.5)
 	MinChunkSize     uint64 = 64 * 1024       // 64 KiB — also the §4.3 inline-include threshold
@@ -54,13 +57,21 @@ const (
 )
 
 // ContentBlobData is the data payload for system/content/blob (§2.1).
-// All four fields are structural and deterministic for given content and
+// Every field is structural and deterministic for given content and
 // chunking parameters. The blob carries no semantic metadata.
+//
+// Sizes is CONTENT v3.9 R1 (PROPOSAL-THE-BLOB-CARRIES-ITS-CHUNK-SIZES-…
+// DRAFT 2 §1.2): Sizes[i] is the byte length of the chunk Chunks[i] names.
+// It is required, so it is never omitempty: empty content is written
+// `chunks: [], sizes: []` (the one-chunker proposal's OC4), and a blob
+// without it is not a v3.9 blob. A decoded blob whose Sizes is nil did not
+// carry the member; content.CheckWellFormed refuses it.
 type ContentBlobData struct {
 	TotalSize uint64      `cbor:"total_size"`
 	ChunkSize uint64      `cbor:"chunk_size"`
 	Chunking  uint64      `cbor:"chunking"`
 	Chunks    []hash.Hash `cbor:"chunks"`
+	Sizes     []uint64    `cbor:"sizes"`
 }
 
 // ToEntity creates a system/content/blob entity.

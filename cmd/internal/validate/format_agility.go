@@ -446,6 +446,7 @@ func runFormatAgility(ctx context.Context, client *PeerClient) []CheckResult {
 	// §7.3 One encoding on the wire (keystone -08-e G-K08e-6).
 	runVarintWireRow(ctx, r, client)
 	runParamsFormatRows(ctx, r, client)
+	runConnectParamsFormatRow(ctx, r, client) // -L Am. 1 §9.2 (l_am1_connect_params_rows.go)
 	return r.Results()
 }
 

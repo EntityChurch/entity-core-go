@@ -483,7 +483,7 @@ func (h *ConnectHandler) handleRenew(req *handler.Request, cs *ConnectionState) 
 	if cs == nil || !cs.Completed || cs.RemoteIdentityHash.IsZero() {
 		return nil, fmt.Errorf("renew before establishment: nothing is answered (S-2)")
 	}
-	if h.renewAdmit != nil && !h.renewAdmit(cs.ObservedAddress) {
+	if h.renewAdmit != nil && !h.renewAdmit(RenewSource(cs)) {
 		return handler.NewErrorResponse(429, "rate_limited", "renew counts against the handshake rate (§4.10(h), S-6)")
 	}
 	var pub []byte

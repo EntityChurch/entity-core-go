@@ -26,6 +26,7 @@ func TestChainPassRowsAgainstThisTree(t *testing.T) {
 		rowKeyTypeGranter: func() CheckOutcome { return probeKeyTypeGranter(client) },
 		rowKeyTypeMulti:   func() CheckOutcome { return probeKeyTypeMulti(client) },
 		rowRespIdent:      func() CheckOutcome { return probeRespIdent(client) },
+		rowRespIdent2:     func() CheckOutcome { return probeRespIdent2(client) },
 	} {
 		if o := probe(); o.Severity() != Pass {
 			t.Errorf("%s: %s", name, o.message)

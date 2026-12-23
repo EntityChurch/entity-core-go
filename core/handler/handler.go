@@ -163,21 +163,21 @@ type ExecuteOpts struct {
 	Capability entity.Entity
 	DeliverTo  *types.DeliverySpec
 	Bounds     *types.BoundsData
-	// CallerCapabilityOverride re-roots the propagated chain initiator for
-	// this dispatch and everything below it.
+	// CallerCapabilityOverride re-roots the chain initiator for this
+	// dispatch and everything below it: the child's CallerCapability (its
+	// checks' authority) and its PropagatedCallerCapability (attribution) both
+	// become this capability.
 	//
-	// CallerCapability normally propagates unchanged — it is the chain
-	// INITIATOR, and Level 2 (`CheckPathCapability`, V7 §6.3) consults it.
-	// That is right for an ordinary sub-dispatch, which is work done on behalf
-	// of the caller. It is wrong for a continuation advance:
+	// Without it the initiator propagates unchanged for attribution only, and
+	// every check at the child runs under the sub-dispatch's authority (the
+	// explicit Capability, else the dispatching handler's grant; -C
+	// Amendment 6 row 64). A continuation advance re-roots:
 	// EXTENSION-CONTINUATION §3.6b [MUST] makes the advance a NEW CHAIN ROOT
-	// running under its own `dispatch_capability`, and forbids the onward
-	// dispatch running under the authority of the delivery that triggered it —
-	// §6.8's confused deputy, and worse, because the continuation's effective
-	// authority would otherwise depend on which peer delivered the trigger and
-	// how broad that peer's connection grant happened to be.
+	// running under its own `dispatch_capability`, the standing capability a
+	// principal armed (§6.8 row 1), and forbids the onward dispatch running
+	// under the authority of the delivery that triggered it.
 	//
-	// Zero value = propagate unchanged (every other dispatch site).
+	// Zero value = no re-root (every other dispatch site).
 	CallerCapabilityOverride entity.Entity
 	// IncludedChain carries extra entities that MUST travel in a cross-peer
 	// dispatched EXECUTE's `included` map beyond what the general V7
@@ -213,6 +213,23 @@ type ExecuteOpts struct {
 	// peer recognizes, scope, every link's validity, every link's revocation.
 	// See WithStoredCapability.
 	StoredCapability bool
+	// DeliverToken is a result deliver_token already minted for DeliverTo
+	// through HandlerContext.MintDeliverToken. The dispatcher presents it
+	// instead of minting one, after checking it is the token it would have
+	// minted (EXTENSION-CONTINUATION §3.6a). It lets a handler whose dispatch
+	// consumes state mint before it consumes, so a mint that refuses leaves
+	// the state in place: a resume (CONTINUATION §3.7 R4, resume draft DRAFT 1).
+	// Nil (the ordinary case): the dispatcher mints at dispatch.
+	DeliverToken *DeliverToken
+}
+
+// DeliverToken is a minted result deliver_token (EXTENSION-CONTINUATION
+// §3.6a) and the two entities that travel with it in `included`: its
+// signature and the granter's identity.
+type DeliverToken struct {
+	Capability entity.Entity
+	Signature  entity.Entity
+	Identity   entity.Entity
 }
 
 // ApplyOpts processes variadic ExecuteOptions into an ExecuteOpts struct.
@@ -248,6 +265,13 @@ func WithStoredCapability(cap entity.Entity) ExecuteOption {
 // WithDeliverTo attaches a delivery spec to the dispatched EXECUTE.
 func WithDeliverTo(spec *types.DeliverySpec) ExecuteOption {
 	return func(o *ExecuteOpts) { o.DeliverTo = spec }
+}
+
+// WithDeliverToken presents a deliver_token minted by
+// HandlerContext.MintDeliverToken for this dispatch's deliver_to. See
+// ExecuteOpts.DeliverToken.
+func WithDeliverToken(t DeliverToken) ExecuteOption {
+	return func(o *ExecuteOpts) { o.DeliverToken = &t }
 }
 
 // WithCallerCapability re-roots the propagated chain initiator for this
@@ -449,16 +473,36 @@ type HandlerContext struct {
 	// LocalIdentityHash is the content hash of this peer's own system/peer
 	// entity — the identity a handler acts as.
 	LocalIdentityHash hash.Hash
-	CallerCapability  entity.Entity
-	HandlerGrant      entity.Entity
+	// CallerCapability is the principal capability every check this dispatch
+	// runs is judged under: at a wire or SDK entry, the caller's verified
+	// capability (§5.2 state (a)); at an in-process sub-dispatch, the
+	// sub-dispatch's authority (§5.2 state (b): SubDispatchGrant, the explicit
+	// capability the dispatching handler supplied, else its own grant), never
+	// the capability propagated from further up the chain (core §6.8
+	// *Propagated caller capability is not a dispatch gate*; -C Amendment 6
+	// row 64). A continuation's re-root (WithCallerCapability) sets it to the
+	// standing capability the principal armed. Zero only on the peer's own
+	// act (PeerOwnAct) or at no authority (NoAuthority).
+	CallerCapability entity.Entity
+	// PropagatedCallerCapability is the chain initiator's capability, carried
+	// unchanged down every in-process sub-dispatch for ATTRIBUTION only (§6.8
+	// *Context propagation*: the emit pathway's caller_capability). It
+	// authorizes nothing, and no check reads it (-C Amendment 6 row 64; gate:
+	// TestNoCheckReadsThePropagatedCallerCapability). Zero at an entry, where
+	// CallerCapability is the initiator; read it through
+	// AttributionCapability.
+	PropagatedCallerCapability entity.Entity
+	HandlerGrant               entity.Entity
 	// SubDispatchGrant is the capability an in-process sub-dispatch's
 	// handler-level check ran against (§6.8, which authority the handler-level
 	// check runs against): the explicit capability the parent supplied, else
-	// the executing (parent) handler's own grant. It is the authority of an
-	// access a handler makes on its own behalf, when no caller capability
-	// propagates (core -F F17: a register mints under it, never under a null
-	// read as the peer's own act). Zero at a wire or SDK entry, where the
-	// caller's capability is the authority.
+	// the executing (parent) handler's own grant. It is the authority of every
+	// check and every act at an in-process sub-dispatch (§5.2 state (b); -C
+	// Amendment 6 row 64), and the dispatcher hands it to the child as its
+	// CallerCapability too (core -F F17: a register mints under it, never
+	// under a null read as the peer's own act). At an SDK entry it is the
+	// entry's explicit capability; zero at a wire entry, where the caller's
+	// verified capability is the authority.
 	SubDispatchGrant entity.Entity
 	// ServeBound is §6.8 row 1's ceiling — `ctx.serve_bound` (ENTITY-CORE-PROTOCOL
 	// §6.3, 0.8.3.3): how far a caller may DIRECT this handler. It is the manifest's
@@ -553,6 +597,13 @@ type HandlerContext struct {
 	// caller's capability (§3.6a v1.27) against exactly what will be minted.
 	// Nil when the dispatcher wires none.
 	DeliverTokenGrant func(deliverTo *types.DeliverySpec) (types.GrantEntry, error)
+	// MintDeliverToken mints now the result deliver_token a dispatch of uri
+	// with opts (which carry WithDeliverTo) would carry, as the dispatcher
+	// mints it at dispatch: granted to the peer that services uri, bounded by
+	// the dispatch window of the capability opts present (§3.6a). It answers
+	// the refusal the dispatcher would. Present the token with
+	// WithDeliverToken. Nil when the dispatcher wires none.
+	MintDeliverToken func(uri string, opts ...ExecuteOption) (DeliverToken, *Response)
 	// ConnectionState holds *protocol.ConnectionState for connect handlers.
 	// Typed as interface{} to avoid import cycle (handler cannot import protocol).
 	ConnectionState interface{}
@@ -978,8 +1029,10 @@ func (hctx *HandlerContext) mutationContext(writePath, operation string) *store.
 	// (W6) — i.e., handler-authorized writes within externally-triggered chains.
 	// Absent when redundant (caller-authorized, where capability IS the caller's
 	// grant) and absent for autonomous operations (no external caller).
-	if !hctx.CallerCapability.ContentHash.IsZero() && hctx.CallerCapability.ContentHash != ctx.CapabilityHash {
-		ctx.CallerCapabilityHash = hctx.CallerCapability.ContentHash
+	// The initiator is the propagated value (attribution, §6.8), not the
+	// sub-dispatch's authority (-C Amendment 6 row 64).
+	if initiator := hctx.AttributionCapability(); !initiator.ContentHash.IsZero() && initiator.ContentHash != ctx.CapabilityHash {
+		ctx.CallerCapabilityHash = initiator.ContentHash
 	}
 	if hctx.Bounds != nil {
 		ctx.ChainID = hctx.Bounds.ChainID
@@ -1071,20 +1124,34 @@ func (hctx *HandlerContext) CallerGranterFrame() (crypto.PeerID, error) {
 // ActAuthority is the authority an act taken at this dispatch runs under, read
 // from the dispatch's explicit state (core §5.2: *supplied explicitly, never
 // inferred*; §6.2 *Mints at a caller's request*; -F F17; B-466). own is the
-// peer's own act (PeerOwnAct), bounded by nothing. Otherwise authority is the
-// caller's presented capability or, absent one, the executing handler's own
-// grant (SubDispatchGrant: a handler acting on its own behalf), and the act is
-// bounded by it as §6.2 rules 1–3 say. A zero authority with own false is an
-// act at no authority: refuse it. The author never decides: it says who signed
-// or sent a request, not under what authority it runs.
+// peer's own act (PeerOwnAct), bounded by nothing. At an in-process
+// sub-dispatch the authority is the sub-dispatch's (SubDispatchGrant: §5.2
+// state (b), the explicit capability the dispatching handler supplied, else
+// its own grant), never the propagated caller capability (§6.8; -C Amendment 6
+// row 64: the confused-deputy door). Otherwise, at an entry, it is the
+// caller's presented capability. The act is bounded by it as §6.2 rules 1–3
+// say. A zero authority with own false is an act at no authority: refuse it.
+// The author never decides: it says who signed or sent a request, not under
+// what authority it runs.
 func (hctx *HandlerContext) ActAuthority() (authority entity.Entity, own bool) {
 	if hctx.PeerOwnAct() {
 		return entity.Entity{}, true
 	}
-	if !hctx.CallerCapability.ContentHash.IsZero() {
-		return hctx.CallerCapability, false
+	if !hctx.SubDispatchGrant.ContentHash.IsZero() {
+		return hctx.SubDispatchGrant, false
 	}
-	return hctx.SubDispatchGrant, false
+	return hctx.CallerCapability, false
+}
+
+// AttributionCapability is the chain initiator's capability, for attribution
+// only (§6.8 *Context propagation*; the emit pathway): the propagated value
+// at a sub-dispatch, CallerCapability at an entry. It authorizes nothing (-C
+// Amendment 6 row 64).
+func (hctx *HandlerContext) AttributionCapability() entity.Entity {
+	if !hctx.PropagatedCallerCapability.ContentHash.IsZero() {
+		return hctx.PropagatedCallerCapability
+	}
+	return hctx.CallerCapability
 }
 
 // AuthorityFrame is the namespace authority's resource patterns are read in:

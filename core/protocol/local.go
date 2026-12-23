@@ -174,6 +174,7 @@ func (d *Dispatcher) DispatchLocalExecute(ctx context.Context, req LocalExecuteR
 	rootCtx.GoAsync = d.submitAsync
 	rootCtx.AdmitCarried = d.AdmitCarried
 	rootCtx.DeliverTokenGrant = d.DeliverTokenGrant
+	rootCtx.MintDeliverToken = d.makeDeliverTokenMint(rootCtx)
 	// Entry-point dispatch (the in-process equivalent of wire EXECUTE):
 	// the caller's capability is the L1 gate, mirroring execute.go:133's
 	// FindMatchingGrant check at wire entry. V7 v7.49 §6.8's "gate on the
@@ -317,17 +318,15 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 				if uerr != nil {
 					return handler.NewErrorResponse(400, "invalid_request", "sub-dispatch uri: "+uerr.Error())
 				}
-				dtCap, dtSig, dtIdent, mintErr := d.mintDeliverToken(crypto.PeerID(targetURI.PeerID), execOpts.DeliverTo,
-					dispatchWindow(execOpts, callerCtx), includedByHash(execOpts.IncludedChain))
-				if errors.Is(mintErr, ecerrors.ErrCapabilityExpired) {
-					return handler.NewErrorResponse(403, "capability_expired", mintErr.Error())
+				// A token minted ahead (a resume mints before it consumes,
+				// CONTINUATION §3.7 R4) is presented once checked; else minted.
+				dt, refused := d.resultDeliverToken(crypto.PeerID(targetURI.PeerID), execOpts, callerCtx,
+					"the result delivery (a stored grant is never presented, B C-10)")
+				if refused != nil {
+					return refused, nil
 				}
-				if mintErr != nil {
-					return handler.NewErrorResponse(400, "missing_deliver_token",
-						"cannot authorize the result delivery (a stored grant is never presented, B C-10): "+mintErr.Error())
-				}
-				ad = &AsyncDelivery{DeliverTo: execOpts.DeliverTo, DeliverToken: dtCap}
-				deliverTokenExtras(ad, dtCap, dtSig, dtIdent)
+				ad = &AsyncDelivery{DeliverTo: execOpts.DeliverTo, DeliverToken: dt.Capability}
+				deliverTokenExtras(ad, dt.Capability, dt.Signature, dt.Identity)
 				d.debugf("deliver_token: minted for %s scoped to %s:%s",
 					targetURI.PeerID, execOpts.DeliverTo.URI, execOpts.DeliverTo.EffectiveOperation())
 			}
@@ -416,8 +415,12 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			grantToCheck = callerCtx.HandlerGrant
 		}
 		if grantToCheck.Type == "" {
-			resp, _ := handler.NewErrorResponse(403, "missing_handler_grant",
-				"sub-dispatch refused: parent has no HandlerGrant and no explicit capability was supplied")
+			// §5.2 state (c) ABSENT: MUST deny 403, and a refusal of absent
+			// authority is capability_denied (§5.2a, "Capability absent").
+			// This answered the undefined code missing_handler_grant until
+			// 2026-12-09 (-C Amendment 6 row 63's control).
+			resp, _ := handler.NewErrorResponse(403, "capability_denied",
+				"sub-dispatch refused: parent has no HandlerGrant and no explicit capability was supplied (§5.2 state (c))")
 			return resp, nil
 		}
 		// -H H2: decodable as a capability includes its type. On this road a
@@ -525,19 +528,33 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		// (childResource was resolved above, before the L1 resource-dimension
 		// check, and is reused here as the child context's authorization target.)
 
-		// CallerCapability is the chain initiator and propagates unchanged
-		// across sub-dispatches (V7 §6.8, PROPOSAL-ENTITY-NATIVE-HANDLER-DISPATCH §6.2).
-		// WithCapability only affects the level-1 cap check above — it must NOT
-		// overwrite the propagated initiator, which history attribution relies on.
-		childCallerCap := callerCtx.CallerCapability
+		// -C Amendment 6 row 64 (§5.2 state (b); §6.8): every check the child
+		// runs is judged under the sub-dispatch's authority — the capability the
+		// check above ran against, the explicit one the dispatching handler
+		// supplied or else its own grant — never the propagated caller
+		// capability. So that is the child's CallerCapability, the field every
+		// check reads. The initiator still propagates, unchanged, for
+		// attribution only (PropagatedCallerCapability; §6.8 *Context
+		// propagation*). Until 2026-12-09 the child's CallerCapability WAS the
+		// propagated initiator, so a handler whose grant is narrower than its
+		// caller sub-dispatched revoke/configure (and every other checked
+		// operation) with its caller's authority: the confused-deputy door §6.8
+		// forbids, and wire-invisible.
+		childCallerCap := grantToCheck
+		childPropagated := callerCtx.AttributionCapability()
+		// The origin rides with it (core -C Amendment 1): a sub-dispatch of the
+		// peer's own act is the peer's own act (§6.8 row 3, no check), unless
+		// it re-roots at a presented capability, which makes it that
+		// capability's request.
+		childOrigin := callerCtx.Origin
+		if callerCtx.PeerOwnAct() {
+			childCallerCap = entity.Entity{}
+		}
 		// EXTENSION-CONTINUATION §3.6b: a continuation advance is a new chain
 		// root and re-roots the initiator at its own dispatch_capability.
-		// The origin rides with it (core -C Amendment 1): a sub-dispatch of the
-		// peer's own act is the peer's own act, unless it re-roots at a
-		// presented capability, which makes it that capability's request.
-		childOrigin := callerCtx.Origin
 		if execOpts.CallerCapabilityOverride.Type != "" {
 			childCallerCap = execOpts.CallerCapabilityOverride
+			childPropagated = execOpts.CallerCapabilityOverride
 			childOrigin = handler.OriginRequest
 		}
 
@@ -553,20 +570,22 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			LocalPeerID:       callerCtx.LocalPeerID,
 			LocalIdentityHash: callerCtx.LocalIdentityHash,
 			CallerCapability:  childCallerCap,
-			HandlerGrant:      childHandlerGrant,
-			SubDispatchGrant:  grantToCheck,
-			ServeBound:        childServeBound,
-			ServeBoundOf:      d.serveBoundOf,
-			ConstraintKeysOf:  d.constraintKeysOf,
-			MatchingGrant:     &matchingGrant,
-			Resource:          childResource,
-			Store:             callerCtx.Store,
-			LocationIndex:     callerCtx.LocationIndex,
-			CapabilityIndex:   callerCtx.CapabilityIndex,
-			HandlerPattern:    pattern,
-			RequestID:         callerCtx.RequestID,
-			Bounds:            childBounds,
-			ChainDepth:        childDepth,
+			// Attribution only (§6.8): nothing reads it to authorize.
+			PropagatedCallerCapability: childPropagated,
+			HandlerGrant:               childHandlerGrant,
+			SubDispatchGrant:           grantToCheck,
+			ServeBound:                 childServeBound,
+			ServeBoundOf:               d.serveBoundOf,
+			ConstraintKeysOf:           d.constraintKeysOf,
+			MatchingGrant:              &matchingGrant,
+			Resource:                   childResource,
+			Store:                      callerCtx.Store,
+			LocationIndex:              callerCtx.LocationIndex,
+			CapabilityIndex:            callerCtx.CapabilityIndex,
+			HandlerPattern:             pattern,
+			RequestID:                  callerCtx.RequestID,
+			Bounds:                     childBounds,
+			ChainDepth:                 childDepth,
 			// ReactiveTrigger is sourced per-dispatch from the option, NOT
 			// inherited from callerCtx: it marks only the one advance the
 			// delivery mechanism initiated (PROPOSAL-CONTINUATION-STANDING-MODEL
@@ -581,6 +600,7 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		childCtx.GoAsync = d.submitAsync
 		childCtx.AdmitCarried = d.AdmitCarried
 		childCtx.DeliverTokenGrant = d.DeliverTokenGrant
+		childCtx.MintDeliverToken = d.makeDeliverTokenMint(childCtx)
 
 		req := &handler.Request{
 			Path:      handlerPath,
@@ -650,17 +670,11 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			// so the token is minted for this delivery — this peer is both the
 			// inbox's owner and the deliverer, so it is the grantee. It used to
 			// be callerCtx.HandlerGrant.
-			deliverTokenEntity, dtSig, dtIdent, mintErr := d.mintDeliverToken(d.LocalPeerID, execOpts.DeliverTo,
-				dispatchWindow(execOpts, callerCtx), includedByHash(execOpts.IncludedChain))
-			if errors.Is(mintErr, ecerrors.ErrCapabilityExpired) {
-				resp, _ := handler.NewErrorResponse(403, "capability_expired", mintErr.Error())
-				return resp, nil
+			dt, refused := d.resultDeliverToken(d.LocalPeerID, execOpts, callerCtx, "the local delivery")
+			if refused != nil {
+				return refused, nil
 			}
-			if mintErr != nil {
-				resp, _ := handler.NewErrorResponse(400, "missing_deliver_token",
-					"cannot authorize the local delivery: "+mintErr.Error())
-				return resp, nil
-			}
+			deliverTokenEntity, dtSig, dtIdent := dt.Capability, dt.Signature, dt.Identity
 			extendedIncluded := make(map[hash.Hash]entity.Entity, len(callerCtx.Included)+3)
 			for h, ent := range callerCtx.Included {
 				extendedIncluded[h] = ent

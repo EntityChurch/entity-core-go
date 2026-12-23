@@ -52,7 +52,7 @@ func evalDataArg(args map[string]hash.Hash, key string, scope *Scope, budget *Bu
 	if err != nil {
 		return nil, err
 	}
-	return Evaluate(target, scope, budget, ctx)
+	return evaluate(target, scope, budget, ctx)
 }
 
 // builtinRange returns [0 … n-1], empty when n is 0 (§3.5). Single-argument
@@ -228,7 +228,7 @@ func builtinConcat(d types.ComputeApplyData, scope *Scope, budget *Budget, ctx *
 // check. int/uint collapse to one "integer" tag — they are annotations, not
 // distinct value types (§2.2).
 func elementTypeTag(v interface{}) string {
-	switch t := v.(type) {
+	switch t := unroad(v).(type) {
 	case nil:
 		return "null"
 	case bool:

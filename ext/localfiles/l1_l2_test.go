@@ -323,7 +323,7 @@ func TestGetRequest_ServesABlobCutAtAnotherChunkSize(t *testing.T) {
 func TestL2_ARecordWhoseBlobIsNotHeldIsNotReboundWhenItsBytesLand(t *testing.T) {
 	m := newL1Mount(t)
 	body := []byte("bytes that arrive after their record\n")
-	blobEnt, _, err := content.BuildBlob(body, chunker.ChunkFastCDC(body, types.DefaultChunkSize), types.ChunkingFastCDC, types.DefaultChunkSize)
+	blobEnt, _, err := content.BuildCanonical(body)
 	if err != nil {
 		t.Fatal(err)
 	}

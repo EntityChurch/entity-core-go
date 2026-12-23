@@ -16,7 +16,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/content"
-	"go.entitychurch.org/entity-core-go/ext/content/chunker"
 	"go.entitychurch.org/entity-core-go/ext/localfiles"
 
 	"github.com/fxamacker/cbor/v2"
@@ -1270,8 +1269,7 @@ func decodeBlobChunks(ent entity.Entity) ([]hash.Hash, error) {
 // cross_handler_dedup_blob_hash to assert that the local/files:read
 // path converges on the same value.
 func localBuildBlobHash(data []byte) hash.Hash {
-	ranges := chunker.ChunkFastCDC(data, types.DefaultChunkSize)
-	blobEnt, _, _ := content.BuildBlob(data, ranges, types.ChunkingFastCDC, types.DefaultChunkSize)
+	blobEnt, _, _ := content.BuildCanonical(data)
 	return blobEnt.ContentHash
 }
 

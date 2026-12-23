@@ -17,7 +17,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/content"
-	"go.entitychurch.org/entity-core-go/ext/content/chunker"
 )
 
 // handleRead reads a file from the filesystem, stores it in the tree, and returns it (§4.1).
@@ -56,11 +55,10 @@ func (h *Handler) handleRead(ctx context.Context, req *handler.Request) (*handle
 		return handler.NewErrorResponse(500, "io_error", "read: "+err.Error())
 	}
 
-	// CONTENT v3.6 §3.6 — chunk + persist via shared chunker. BuildBlob
-	// returns chunk entities by reference so we can compose the §4.3
-	// inline-include map below without re-decoding the blob.
-	ranges := chunker.ChunkFastCDC(rawBytes, types.DefaultChunkSize)
-	blobEnt, chunkEntities, err := content.BuildBlob(rawBytes, ranges, types.ChunkingFastCDC, types.DefaultChunkSize)
+	// CONTENT v3.9 — the canonical blob (one chunker, sizes recorded).
+	// BuildCanonical returns chunk entities by reference so we can compose
+	// the §4.3 inline-include map below without re-decoding the blob.
+	blobEnt, chunkEntities, err := content.BuildCanonical(rawBytes)
 	if err != nil {
 		return handler.NewErrorResponse(500, "internal_error", "build blob: "+err.Error())
 	}
@@ -184,8 +182,7 @@ func (h *Handler) handleWrite(ctx context.Context, req *handler.Request) (*handl
 
 	if hasBytes {
 		rawBytes = params.Bytes
-		ranges := chunker.ChunkFastCDC(rawBytes, types.DefaultChunkSize)
-		blobEnt, chunkEntities, err = content.BuildBlob(rawBytes, ranges, types.ChunkingFastCDC, types.DefaultChunkSize)
+		blobEnt, chunkEntities, err = content.BuildCanonical(rawBytes)
 		if err != nil {
 			return handler.NewErrorResponse(500, "internal_error", "build blob: "+err.Error())
 		}
@@ -643,6 +640,16 @@ func admitContentBlob(hctx *handler.HandlerContext, blobHash hash.Hash) (entity.
 		}
 		return notHeld()
 	}
+	// CONTENT v3.9 R1 §2.1: a malformed blob (sizes absent, one per chunk
+	// not, a zero size, a wrong sum) is not used for reassembly. Refused
+	// before anything is persisted, as a blob that is not a blob is: the
+	// caller named content that cannot be written as named. A held blob in
+	// that shape is refused the same way, since naming it discloses nothing
+	// the caller's own bytes did not.
+	if err := content.CheckWellFormed(blob); err != nil {
+		resp, rerr := handler.NewErrorResponse(400, "invalid_params", "content names a malformed blob: "+err.Error())
+		return entity.Entity{}, resp, rerr
+	}
 	var toPersist []entity.Entity
 	if supplied {
 		toPersist = append(toPersist, blobEnt)
@@ -680,8 +687,8 @@ func admitContentBlob(hctx *handler.HandlerContext, blobHash hash.Hash) (entity.
 // reassembly is byte-concatenation in chunks-list order; FastCDC is
 // symmetric and produces no boundary metadata to interpret.
 func reassembleBlob(cs store.ContentStore, blobEnt entity.Entity) ([]byte, error) {
-	var blob types.ContentBlobData
-	if err := ecf.Decode(blobEnt.Data, &blob); err != nil {
+	blob, err := content.DecodeWellFormed(blobEnt)
+	if err != nil {
 		return nil, fmt.Errorf("decode blob: %w", err)
 	}
 	buf := make([]byte, 0, blob.TotalSize)
@@ -693,6 +700,9 @@ func reassembleBlob(cs store.ContentStore, blobEnt entity.Entity) ([]byte, error
 		var chunk types.ContentChunkData
 		if err := ecf.Decode(ent.Data, &chunk); err != nil {
 			return nil, fmt.Errorf("decode chunk %d: %w", i, err)
+		}
+		if err := content.CheckChunk(blob, i, chunk.Payload); err != nil {
+			return nil, err
 		}
 		buf = append(buf, chunk.Payload...)
 	}
@@ -790,8 +800,10 @@ func modeToKeep(fsPath string) os.FileMode {
 // closes the "10 GB OOMs the receiver" cliff DOMAIN-LOCAL-FILES v1.3
 // Amendment 1 L4 named.
 func streamReassembleToFile(get func(hash.Hash) (entity.Entity, bool), blobEnt entity.Entity, fsPath string) error {
-	var blob types.ContentBlobData
-	if err := ecf.Decode(blobEnt.Data, &blob); err != nil {
+	// CONTENT v3.9 R1: a malformed blob is never reassembled, and every
+	// chunk's length is checked against the blob's sizes as it streams.
+	blob, err := content.DecodeWellFormed(blobEnt)
+	if err != nil {
 		return fmt.Errorf("decode blob: %w", err)
 	}
 	dir := filepath.Dir(fsPath)
@@ -815,6 +827,11 @@ func streamReassembleToFile(get func(hash.Hash) (entity.Entity, bool), blobEnt e
 			tmp.Close()
 			cleanup()
 			return fmt.Errorf("decode chunk %d: %w", i, err)
+		}
+		if err := content.CheckChunk(blob, i, chunk.Payload); err != nil {
+			tmp.Close()
+			cleanup()
+			return err
 		}
 		n, werr := tmp.Write(chunk.Payload)
 		if werr != nil {

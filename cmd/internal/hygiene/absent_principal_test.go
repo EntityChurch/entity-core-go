@@ -27,11 +27,10 @@ var absentCapTest = regexp.MustCompile(`(CallerCapability|ctx\.Capability)\.Cont
 var absentCapAllowed = map[string]string{
 	"core/handler/handler.go:PeerOwnAct":                    "the predicate itself",
 	"core/handler/handler.go:NoAuthority":                   "the predicate itself",
-	"core/handler/handler.go:ActAuthority":                  "zero is never an own act: PeerOwnAct is tested first, and a zero caller falls to SubDispatchGrant; a zero result is an act at no authority, which every caller refuses (B-466)",
+	"core/handler/handler.go:AttributionCapability":         "attribution only: a zero propagated value falls to the entry's caller capability; it authorizes nothing (-C Am. 6 row 64)",
 	"core/handler/handler.go:CheckPathCapability":           "zero passes only under PeerOwnAct, else 403",
 	"core/handler/handler.go:CheckCallerPathIn":             "zero passes only under PeerOwnAct, else 403",
 	"core/handler/handler.go:selectCapability":              "attribution only: which authority a write is recorded under",
-	"core/handler/handler.go:mutationContext":               "attribution only: records the caller hash when present",
 	"core/handler/handler.go:principalMay":                  "zero admits only under PeerOwnAct, else denies every read",
 	"core/tree/operations.go:checkPathPerm":                 "zero returns PeerOwnAct()",
 	"ext/capability/handler.go:handleRequest":               "zero refuses 401",

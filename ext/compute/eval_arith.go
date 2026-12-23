@@ -68,7 +68,9 @@ func evalCompare(ent entity.Entity, scope *Scope, budget *Budget, ctx *EvalConte
 	// [2^63, 2^64). When neither operand is a numeric-cast(uint), the
 	// comparator uses signed interpretation per rule 9.
 	unsignedHint := castIntent(leftTarget) || castIntent(rightTarget)
-	return applyCompareWithIntent(d.Op, left, right, unsignedHint)
+	// A closure compares as its entity, by content hash: the road is not
+	// part of the value (§4.8).
+	return applyCompareWithIntent(d.Op, unroad(left), unroad(right), unsignedHint)
 }
 
 func evalLogic(ent entity.Entity, scope *Scope, budget *Budget, ctx *EvalContext) (interface{}, error) {

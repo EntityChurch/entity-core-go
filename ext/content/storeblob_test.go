@@ -8,7 +8,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
-	"go.entitychurch.org/entity-core-go/ext/content/chunker"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -22,8 +21,7 @@ import (
 func TestStoreBlob_IsNotServableUntilIngestBindsItAtBindingPath(t *testing.T) {
 	env := newTestEnv(t)
 	body := []byte("store-only is not servable")
-	h, err := StoreBlob(body, []chunker.ChunkRange{{Start: 0, End: uint64(len(body))}},
-		types.ChunkingFastCDC, types.DefaultChunkSize, env.cs)
+	h, err := StoreCanonical(body, env.cs)
 	if err != nil {
 		t.Fatal(err)
 	}

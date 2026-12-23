@@ -1,13 +1,17 @@
 package protocol
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -271,4 +275,110 @@ func (d *Dispatcher) issuanceBind() func(string, hash.Hash) error {
 		return nil
 	}
 	return d.LocationIndex.Set
+}
+
+// resultDeliverToken is the deliver_token a dispatch carrying
+// execOpts.DeliverTo presents to servicing, the peer that executes it and
+// authors the delivery: the one execOpts carries, minted ahead by
+// HandlerContext.MintDeliverToken, else one minted now. what names the
+// delivery in a refusal. A mint the dispatcher cannot make is refused here,
+// before anything is dispatched: 403 capability_expired when the dispatch
+// window has ended (§6.2 Mints at a caller's request, rule 2), else
+// 400 missing_deliver_token.
+func (d *Dispatcher) resultDeliverToken(servicing crypto.PeerID, execOpts handler.ExecuteOpts, callerCtx *handler.HandlerContext, what string) (handler.DeliverToken, *handler.Response) {
+	window := dispatchWindow(execOpts, callerCtx)
+	included := includedByHash(execOpts.IncludedChain)
+	if t := execOpts.DeliverToken; t != nil {
+		if err := d.isTheTokenWeWouldMint(*t, servicing, execOpts.DeliverTo, window, included); err != nil {
+			resp, _ := handler.NewErrorResponse(400, "missing_deliver_token", "cannot authorize "+what+": "+err.Error())
+			return handler.DeliverToken{}, resp
+		}
+		return *t, nil
+	}
+	capEnt, sigEnt, identEnt, err := d.mintDeliverToken(servicing, execOpts.DeliverTo, window, included)
+	if errors.Is(err, ecerrors.ErrCapabilityExpired) {
+		resp, _ := handler.NewErrorResponse(403, "capability_expired", err.Error())
+		return handler.DeliverToken{}, resp
+	}
+	if err != nil {
+		resp, _ := handler.NewErrorResponse(400, "missing_deliver_token", "cannot authorize "+what+": "+err.Error())
+		return handler.DeliverToken{}, resp
+	}
+	return handler.DeliverToken{Capability: capEnt, Signature: sigEnt, Identity: identEnt}, nil
+}
+
+// isTheTokenWeWouldMint checks a deliver_token minted ahead of its dispatch
+// against what mintDeliverToken would mint for it now: rooted at this peer
+// and signed by it, granted to the servicing peer, carrying exactly the one
+// grant DeliverTokenGrant gives deliverTo, and ending no later than the
+// dispatch window. A token minted for another dispatch is not presented.
+func (d *Dispatcher) isTheTokenWeWouldMint(t handler.DeliverToken, servicing crypto.PeerID, deliverTo *types.DeliverySpec, window entity.Entity, included map[hash.Hash]entity.Entity) error {
+	td, err := types.CapabilityTokenDataFromEntity(t.Capability)
+	if err != nil {
+		return fmt.Errorf("deliver_token minted ahead: %w", err)
+	}
+	// The identity mintDeliverToken roots and signs under.
+	local, err := d.LocalKeypair.IdentityEntity()
+	if err != nil {
+		return fmt.Errorf("deliver_token minted ahead: local identity: %w", err)
+	}
+	if granter, single := td.Granter.SingleHash(); !single || granter != local.ContentHash || td.Parent != nil {
+		return fmt.Errorf("deliver_token minted ahead is not rooted at this peer")
+	}
+	if t.Signature.Type != types.TypeSignature || t.Identity.ContentHash != local.ContentHash {
+		return fmt.Errorf("deliver_token minted ahead travels without this peer's signature and identity")
+	}
+	if sd, err := types.SignatureDataFromEntity(t.Signature); err != nil || sd.Target != t.Capability.ContentHash || sd.Signer != local.ContentHash {
+		return fmt.Errorf("deliver_token minted ahead: its signature is not this peer's over it")
+	}
+	granteeHash, err := ResolveRemoteIdentityHash(servicing, nil)
+	if err != nil || td.Grantee != granteeHash {
+		return fmt.Errorf("deliver_token minted ahead is not granted to the servicing peer %s", servicing)
+	}
+	grant, err := d.DeliverTokenGrant(deliverTo)
+	if err != nil {
+		return err
+	}
+	want, _ := ecf.Encode([]types.GrantEntry{grant})
+	got, _ := ecf.Encode(td.Grants)
+	if !bytes.Equal(want, got) {
+		return fmt.Errorf("deliver_token minted ahead does not grant this dispatch's deliver_to %s %s", deliverTo.URI, deliverTo.EffectiveOperation())
+	}
+	if end, ok := d.dispatchWindowEnd(window, included); ok && (td.ExpiresAt == nil || *td.ExpiresAt > end) {
+		return fmt.Errorf("deliver_token minted ahead outlives the dispatch window (§3.6a)")
+	}
+	return nil
+}
+
+// servicingPeer is the peer that executes a dispatch of uri: the peer uri
+// names when it is another, else this one. It is the branch makeLocalExecute
+// takes, so a token minted ahead names the peer the dispatch reaches.
+func (d *Dispatcher) servicingPeer(uri string) (crypto.PeerID, error) {
+	if !isRemoteURI(uri, d.LocalPeerID) {
+		return d.LocalPeerID, nil
+	}
+	parsed, err := entity.ParseURI(uri)
+	if err != nil {
+		return "", err
+	}
+	return crypto.PeerID(parsed.PeerID), nil
+}
+
+// makeDeliverTokenMint is HandlerContext.MintDeliverToken for callerCtx: the
+// mint makeLocalExecute makes at dispatch, made ahead of it.
+func (d *Dispatcher) makeDeliverTokenMint(callerCtx *handler.HandlerContext) func(uri string, opts ...handler.ExecuteOption) (handler.DeliverToken, *handler.Response) {
+	return func(uri string, opts ...handler.ExecuteOption) (handler.DeliverToken, *handler.Response) {
+		execOpts := handler.ApplyOpts(opts)
+		execOpts.DeliverToken = nil
+		if execOpts.DeliverTo == nil {
+			resp, _ := handler.NewErrorResponse(500, "internal_error", "MintDeliverToken: the options carry no deliver_to")
+			return handler.DeliverToken{}, resp
+		}
+		servicing, err := d.servicingPeer(uri)
+		if err != nil {
+			resp, _ := handler.NewErrorResponse(400, "invalid_request", "sub-dispatch uri: "+err.Error())
+			return handler.DeliverToken{}, resp
+		}
+		return d.resultDeliverToken(servicing, execOpts, callerCtx, "the result delivery")
+	}
 }

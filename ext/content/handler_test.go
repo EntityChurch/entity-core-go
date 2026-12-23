@@ -175,23 +175,18 @@ func (e *testEnv) makeBlobWithSize(t *testing.T, size uint64) hash.Hash {
 	for i := range payload {
 		payload[i] = byte(i % 256)
 	}
-	chunkEnt, err := types.ContentChunkData{Payload: payload}.ToEntity()
+	// The canonical blob (CONTENT v3.9): one chunk at the sizes this
+	// helper is asked for, all below FastCDC's 256 KiB min_size.
+	blobEnt, chunkEnts, err := BuildCanonical(payload)
 	if err != nil {
-		t.Fatalf("chunk ToEntity: %v", err)
+		t.Fatalf("BuildCanonical: %v", err)
 	}
-	chunkHash, err := e.cs.Put(chunkEnt)
-	if err != nil {
-		t.Fatalf("Put chunk: %v", err)
-	}
-	e.bindInNamespace(t, "system/content", chunkHash)
-	blobEnt, err := types.ContentBlobData{
-		TotalSize: size,
-		ChunkSize: size,
-		Chunking:  types.ChunkingFixed,
-		Chunks:    []hash.Hash{chunkHash},
-	}.ToEntity()
-	if err != nil {
-		t.Fatalf("blob ToEntity: %v", err)
+	for _, chunkEnt := range chunkEnts {
+		chunkHash, err := e.cs.Put(chunkEnt)
+		if err != nil {
+			t.Fatalf("Put chunk: %v", err)
+		}
+		e.bindInNamespace(t, "system/content", chunkHash)
 	}
 	blobHash, err := e.cs.Put(blobEnt)
 	if err != nil {

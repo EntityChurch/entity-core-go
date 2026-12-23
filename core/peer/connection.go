@@ -1302,6 +1302,9 @@ func (c *Connection) PerformConnect(ctx context.Context) error {
 	c.mu.Lock()
 	c.outbound = true
 	c.mu.Unlock()
+	if c.connState != nil {
+		c.connState.Initiator = true
+	}
 
 	kp := c.peer.keypair
 	addr := c.conn.RemoteAddr()
@@ -2213,20 +2216,22 @@ func (c *Connection) signRefusal(request hash.Hash) func(entity.Envelope, error)
 // read best-effort — whether or not the EXECUTE's members decode (§5.2's
 // order puts the drain before member types).
 func (c *Connection) drainRefusal(env entity.Envelope) (entity.Envelope, error) {
-	return c.sessionClosing(bestEffortRequestID(env.Root), protocol.RequestName(env))
+	return c.sessionClosing(env)
 }
 
 // sessionClosing is buildSessionClosingResponse signed by this peer and
 // naming the request it answers (carried-request DRAFT 3 §3a): a response
 // like any other. Unsigned, a caller over a binding that is not secure
 // discards it and waits out its deadline, and a §9 F108 row has nothing to
-// keep.
-func (c *Connection) sessionClosing(requestID string, request hash.Hash) (entity.Envelope, error) {
-	resp, err := buildSessionClosingResponse(requestID)
+// keep. It names the envelope, so core -M M2 applies as to any other answer:
+// to a request whose author is not the session's peer it carries this peer's
+// identity (Amendment 1 §9.2).
+func (c *Connection) sessionClosing(env entity.Envelope) (entity.Envelope, error) {
+	resp, err := buildSessionClosingResponse(bestEffortRequestID(env.Root))
 	if err != nil || c.peer == nil || c.peer.dispatcher == nil {
 		return resp, err
 	}
-	return c.peer.dispatcher.SignWireResponse(resp, request, c.activeFormat())
+	return c.peer.dispatcher.SignWireResponseFor(resp, env, c.connState)
 }
 
 // activeFormat is the content_hash_format this connection's wire surface is

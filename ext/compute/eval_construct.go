@@ -32,7 +32,7 @@ func evalField(ent entity.Entity, scope *Scope, budget *Budget, ctx *EvalContext
 	//                      §1.4 (the field value is whatever's in .data, which
 	//                      for entity-typed fields is a bare system/hash ref).
 	//   bare record/map:   N.5 record navigation (flat).
-	switch t := target.(type) {
+	switch t := unroad(target).(type) {
 	case *constructedValue:
 		val, exists := t.fields[d.Name]
 		if !exists {
@@ -96,6 +96,8 @@ type constructedValue struct {
 // If a future op (compute/record, compute/merge) does, materialize() must be
 // extended to recurse into map values the same way it does for array elements.
 func materialize(v interface{}, cs store.ContentStore) (interface{}, error) {
+	// A closure crosses as its entity: the road is never materialized (§4.8).
+	v = unroad(v)
 	switch t := v.(type) {
 	case *constructedValue:
 		dataMap := make(map[string]interface{}, len(t.fields))

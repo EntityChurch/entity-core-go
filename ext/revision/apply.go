@@ -344,6 +344,7 @@ func peerOwnAct(hctx *handler.HandlerContext) *handler.HandlerContext {
 	own := *hctx
 	own.Origin = handler.OriginPeer
 	own.CallerCapability = entity.Entity{}
+	own.PropagatedCallerCapability = entity.Entity{}
 	own.Author = hctx.LocalPeerID
 	own.AuthorHash = hctx.LocalIdentityHash
 	return &own

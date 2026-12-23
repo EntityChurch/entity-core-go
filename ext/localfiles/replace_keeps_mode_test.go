@@ -8,7 +8,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
-	"go.entitychurch.org/entity-core-go/core/types"
+	"go.entitychurch.org/entity-core-go/ext/content"
 )
 
 // TestAReplacingWriteKeepsTheFilesMode is workbench -08-e CG-08e-1: both
@@ -20,14 +20,11 @@ func TestAReplacingWriteKeepsTheFilesMode(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX permission bits")
 	}
-	chunk, err := types.ContentChunkData{Payload: []byte("#!/bin/sh\necho two\n")}.ToEntity()
+	blob, chunks, err := content.BuildCanonical([]byte("#!/bin/sh\necho two\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	blob, err := types.ContentBlobData{TotalSize: uint64(len("#!/bin/sh\necho two\n")), ChunkSize: 1 << 20, Chunks: []hash.Hash{chunk.ContentHash}}.ToEntity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	chunk := chunks[0]
 	get := func(h hash.Hash) (entity.Entity, bool) { return chunk, h == chunk.ContentHash }
 
 	for _, tc := range []struct {

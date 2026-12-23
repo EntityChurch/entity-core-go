@@ -68,6 +68,12 @@ type ConnectionState struct {
 	// never connection-state-of-record.
 	ObservedAddress string
 
+	// Initiator is true on the end that dialed this connection. It decides
+	// §4.10(h)'s per-source limb for a connect:renew this end serves: at the
+	// dialing end the source is the session's peer, not an address (core -M
+	// Amendment 1 §9.4; RenewSource).
+	Initiator bool
+
 	// SessionBinding is the session's h (core post-0.8.3.25 S-1) when this
 	// connection runs over an encrypted session, and nil on a plaintext
 	// (nonce-handshake) connection. Session mode changes the connect
@@ -411,6 +417,23 @@ func handshakeTokenLive(expiresAt, lifetime *uint64, now uint64) bool {
 	return expiresAt != nil && now+*lifetime/2 < *expiresAt && *expiresAt <= now+*lifetime
 }
 
+// PeerSourcePrefix marks a renew source that is a session's peer rather than
+// an address (RenewSource): no address string a transport reports begins
+// with it, so the two never share a per-source bucket.
+const PeerSourcePrefix = "peer:"
+
+// RenewSource is the source a connect:renew counts against in §4.10(h)'s
+// per-source limb: at the responder, the address it accepted the session
+// from; at the dialing end, the session's peer (core -M Amendment 1 §9.4:
+// "at the dialing end, the per-source limb's source is the session's peer").
+func RenewSource(cs *ConnectionState) string {
+	if cs.Initiator {
+		return PeerSourcePrefix + string(cs.RemotePeerID)
+	}
+	return cs.ObservedAddress
+}
+
+// SetRenewAdmit wires §4.10(h)'s counter; admit is handed RenewSource.
 func (h *ConnectHandler) SetRenewAdmit(admit func(source string) bool) {
 	h.renewAdmit = admit
 }

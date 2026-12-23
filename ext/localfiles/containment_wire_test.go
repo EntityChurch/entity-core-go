@@ -7,9 +7,7 @@ import (
 	"testing"
 
 	"go.entitychurch.org/entity-core-go/core/handler"
-	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/content"
-	"go.entitychurch.org/entity-core-go/ext/content/chunker"
 )
 
 // The §8.3 containment audit AT THE HANDLER, not at the helper.
@@ -205,8 +203,7 @@ func TestReadRefusesEscapingSymlinkedDirectory(t *testing.T) {
 	// Name the token that would be present if it leaked — the blob and chunk
 	// entities handleRead would have written, derived through the SAME
 	// chunker+BuildBlob path so this cannot drift from what the handler does.
-	ranges := chunker.ChunkFastCDC(secret, types.DefaultChunkSize)
-	blobEnt, chunkEntities, berr := content.BuildBlob(secret, ranges, types.ChunkingFastCDC, types.DefaultChunkSize)
+	blobEnt, chunkEntities, berr := content.BuildCanonical(secret)
 	if berr != nil {
 		t.Fatalf("build expected blob: %v", berr)
 	}
@@ -256,8 +253,7 @@ func TestReadInsideRootStoresTheBlobUnderTheDerivedHash(t *testing.T) {
 		t.Fatalf("ordinary in-root read returned %d, want success — the control cannot speak for the leak test if the read never happened", resp.Status)
 	}
 
-	ranges := chunker.ChunkFastCDC(body, types.DefaultChunkSize)
-	blobEnt, chunkEntities, berr := content.BuildBlob(body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize)
+	blobEnt, chunkEntities, berr := content.BuildCanonical(body)
 	if berr != nil {
 		t.Fatalf("build expected blob: %v", berr)
 	}

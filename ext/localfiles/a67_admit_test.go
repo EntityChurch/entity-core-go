@@ -264,7 +264,9 @@ func TestA67_LocalFilesWriteByContent_ASuppliedNonBlobIsInvalidParams(t *testing
 func TestA67_LocalFilesWriteByContent_ASuppliedNonChunkPersistsNothing(t *testing.T) {
 	f := newContentWriteFixture(t, "x\n")
 	notChunk, _ := entity.NewEntity("test/marker", cbor.RawMessage{0x61, 'c'})
-	blobE, err := types.ContentBlobData{TotalSize: 1, ChunkSize: 1, Chunks: []hash.Hash{notChunk.ContentHash}}.ToEntity()
+	// Well-formed (v3.9 R1: one size per chunk, summing to total_size), so
+	// the row it drives is the wrong-type chunk, not a malformed blob.
+	blobE, err := types.ContentBlobData{TotalSize: 1, ChunkSize: 1, Chunks: []hash.Hash{notChunk.ContentHash}, Sizes: []uint64{1}}.ToEntity()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,7 @@ import (
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
+	"go.entitychurch.org/entity-core-go/ext/content"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -188,12 +189,7 @@ func runCryptoAgility(ctx context.Context, client *PeerClient) []CheckResult {
 		// MUST be refused. Nothing was pinned to the old subject — the SHA-384
 		// side of this check never had a cross-impl expected value (that is the
 		// v767 corpus's job), only the structural properties re-asserted below.
-		ent, err := types.ContentBlobData{
-			TotalSize: 64,
-			ChunkSize: 64,
-			Chunking:  0,
-			Chunks:    nil,
-		}.ToEntity()
+		ent, _, err := content.BuildCanonical(make([]byte, 64))
 		if err != nil {
 			return FailCheck(fmt.Sprintf("HASH-FORMAT-SHA-384-1: build SHA-384 agility subject entity: %v", err))
 		}

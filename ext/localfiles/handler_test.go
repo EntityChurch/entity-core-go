@@ -14,7 +14,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/content"
-	"go.entitychurch.org/entity-core-go/ext/content/chunker"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -68,8 +67,7 @@ func makeWriteParamsContent(blobHash hash.Hash, createDirs bool) entity.Entity {
 // stage a reverse-write file entity.
 func ingestTestBlob(t *testing.T, cs store.ContentStore, data []byte) hash.Hash {
 	t.Helper()
-	ranges := chunker.ChunkFastCDC(data, types.DefaultChunkSize)
-	blobEnt, chunkEntities, err := content.BuildBlob(data, ranges, types.ChunkingFastCDC, types.DefaultChunkSize)
+	blobEnt, chunkEntities, err := content.BuildCanonical(data)
 	if err != nil {
 		t.Fatalf("build blob: %v", err)
 	}

@@ -57,6 +57,7 @@ func runPReplacedTokenRows(ctx context.Context, client *PeerClient) []CheckResul
 	r.Run(rowRootNoRecord, func() CheckOutcome { return probeRootPresentedAfterRecordDropped(ctx, client) })
 	r.Declare(rowAuthGrant1, authGrant1Ref)
 	r.Run(rowAuthGrant1, func() CheckOutcome { return probeAuthGrant1(ctx, client) })
+	runRenewRows(ctx, r, client) // -M Am. 1 §9.4 (m1_renew_rows.go)
 	return r.Results()
 }
 
@@ -117,6 +118,9 @@ type grantCatcher struct {
 	mu     sync.Mutex
 	auths  int
 	grants []heldToken
+	// conns are the sessions the harness accepted, so a row can send down
+	// the session the target dialed (RENEW-DIALER-1).
+	conns []*peer.Connection
 }
 
 func (g *grantCatcher) note(evt peer.WireEvent) {
@@ -214,7 +218,12 @@ func startGrantCatcher(kp crypto.Keypair) (*grantCatcher, error) {
 			if err != nil {
 				return
 			}
-			go p.ServeConn(raw)
+			go func() {
+				c := p.ServeConn(raw)
+				g.mu.Lock()
+				g.conns = append(g.conns, c)
+				g.mu.Unlock()
+			}()
 		}
 	}()
 	return g, nil
@@ -229,13 +238,20 @@ func startGrantCatcher(kp crypto.Keypair) (*grantCatcher, error) {
 // so at a peer with no relay handler the rows that need a dial were
 // INCONCLUSIVE everywhere (keystone -08-e G-K08e-3).
 func dialHarness(ctx context.Context, client *PeerClient, g *grantCatcher, want int) error {
+	return dialHarnessUntil(ctx, client, g, func() bool { return len(g.delivered()) >= want })
+}
+
+// dialHarnessUntil is dialHarness waiting for ready instead of a count of
+// delivered grants: a row that needs only the session (a dialer that may send
+// no grant, RENEW-EMPTY-1) waits for its authenticate.
+func dialHarnessUntil(ctx context.Context, client *PeerClient, g *grantCatcher, ready func() bool) error {
 	if _, err := client.TreePut(ctx, transportProfilePath(g.hexID), tcpProfileEntityFor(g.id, g.addr)); err != nil {
 		return fmt.Errorf("publish the harness peer's transport profile on the target: %w", err)
 	}
 	waitDelivered := func() bool {
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
-			if len(g.delivered()) >= want {
+			if ready() {
 				return true
 			}
 			time.Sleep(50 * time.Millisecond)

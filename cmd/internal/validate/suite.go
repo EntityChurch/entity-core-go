@@ -1135,6 +1135,11 @@ func (s *ValidationSuite) RunConvergence(ctx context.Context, peerAddrs []string
 	// convergence-to-latest + bounded amplification.
 	report.AddAll(runConvergentMirror(ctx, clients))
 
+	// CONTENT v3.9 OC-8, two peers (the one-chunker proposal's fold
+	// condition): A and B write one blob for the same bytes and exchange it.
+	// Needs a writable local/files root at both.
+	report.AddAll(runContentExchange(ctx, clients))
+
 	// EXTENSION-RELAY v1.0 three-peer behavioral gate: terminal-hop forward
 	// (A → B(relay) → C), §6.2.1 offline-stranger fallback (A → B with C
 	// unreachable, then C polls), and §3.5 forged-redirection defense (bad-

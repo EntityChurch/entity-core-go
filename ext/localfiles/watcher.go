@@ -12,7 +12,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/content"
-	"go.entitychurch.org/entity-core-go/ext/content/chunker"
 
 	"github.com/fsnotify/fsnotify"
 )
@@ -359,11 +358,10 @@ func (w *watcher) flush() {
 				continue
 			}
 
-			// CONTENT v3.6 §3.6 — chunk + persist via shared chunker. Edit
-			// stability does the cost-of-edit work: a 1-byte change re-uses
-			// almost all chunks; only the boundary-disturbed chunk is new.
-			ranges := chunker.ChunkFastCDC(rawBytes, types.DefaultChunkSize)
-			blobEnt, chunkEntities, err := content.BuildBlob(rawBytes, ranges, types.ChunkingFastCDC, types.DefaultChunkSize)
+			// CONTENT v3.9 — the canonical blob. Edit stability does the
+			// cost-of-edit work: a 1-byte change re-uses almost all chunks;
+			// only the boundary-disturbed chunk is new.
+			blobEnt, chunkEntities, err := content.BuildCanonical(rawBytes)
 			if err != nil {
 				w.logf("localfiles: watcher build blob error for %s: %v", fsPath, err)
 				continue
