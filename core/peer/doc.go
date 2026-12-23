@@ -8,7 +8,7 @@
 //	peer, err := peer.New(
 //	    peer.WithIdentity(keypair),
 //	    peer.WithListenAddr("127.0.0.1:9000"),
-//	    peer.WithHandler("local/files/*", filesHandler),
+//	    peer.WithHandler("host/filesystem", filesHandler),
 //	)
 //
 // Dependencies: all other packages

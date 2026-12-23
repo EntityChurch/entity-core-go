@@ -11,7 +11,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
-	"go.entitychurch.org/entity-core-go/ext/localfiles"
+	"go.entitychurch.org/entity-core-go/ext/hostfilesystem"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -41,9 +41,9 @@ const (
 )
 
 const (
-	lfCTSizesDeclaration = "EXTENSION-CONTENT 3.9 §2.1 Well-formed and §3.3 (folded from PROPOSAL-THE-BLOB-CARRIES-ITS-CHUNK-SIZES-SO-A-READER-CAN-SEEK-AND-A-HANDLER-SERVES-ONLY-WHAT-THE-REQUEST-NAMES R1, row CT-SIZES; the code ruled at the fold, go R-T1): a content-mode local/files write carrying a blob with no sizes, a size missing, a wrong sum, or a chunk whose length is not its size answers 400 invalid_params and lands no file; control: the same chunks under a well-formed blob land"
-	lfCTScopeDeclaration = "EXTENSION-CONTENT 3.9 §4.4 step 1 (folded from PROPOSAL-THE-BLOB-CARRIES-ITS-CHUNK-SIZES-SO-A-READER-CAN-SEEK-AND-A-HANDLER-SERVES-ONLY-WHAT-THE-REQUEST-NAMES R2, row CT-SCOPE): local/files get-request at resource A naming a blob only resource B references serves none of B's chunks, and still none after the caller binds at A a file entry (app/file-bundle/file) naming B's blob; control: the same request at B is served"
-	lfCS5Declaration     = "EXTENSION-CONTENT 3.9 §3.3 (folded from PROPOSAL-A-CHUNK-SIZE-IS-THE-SENDER-S-CLAIM-A-CHUNKER-REFUSES-WHAT-IT-CANNOT-COMPUTE-AND-A-RECOMPUTE-THAT-CANNOT-RUN-ANSWERS-DIFFERS C2, row CS-5): a blob declaring chunking 1 at chunk_size 0, well-formed, carried in a content-mode local/files write, is accepted and reassembled (200, the file holds its bytes): reassembly does not read the declared pair"
+	lfCTSizesDeclaration = "EXTENSION-CONTENT 3.9 §2.1 Well-formed and §3.3 (folded from PROPOSAL-THE-BLOB-CARRIES-ITS-CHUNK-SIZES-SO-A-READER-CAN-SEEK-AND-A-HANDLER-SERVES-ONLY-WHAT-THE-REQUEST-NAMES R1, row CT-SIZES; the code ruled at the fold, go R-T1): a content-mode host/filesystem write carrying a blob with no sizes, a size missing, a wrong sum, or a chunk whose length is not its size answers 400 invalid_params and lands no file; control: the same chunks under a well-formed blob land"
+	lfCTScopeDeclaration = "EXTENSION-CONTENT 3.9 §4.4 step 1 (folded from PROPOSAL-THE-BLOB-CARRIES-ITS-CHUNK-SIZES-SO-A-READER-CAN-SEEK-AND-A-HANDLER-SERVES-ONLY-WHAT-THE-REQUEST-NAMES R2, row CT-SCOPE): host/filesystem get-request at resource A naming a blob only resource B references serves none of B's chunks, and still none after the caller binds at A a file entry (app/file-bundle/file) naming B's blob; control: the same request at B is served"
+	lfCS5Declaration     = "EXTENSION-CONTENT 3.9 §3.3 (folded from PROPOSAL-A-CHUNK-SIZE-IS-THE-SENDER-S-CLAIM-A-CHUNKER-REFUSES-WHAT-IT-CANNOT-COMPUTE-AND-A-RECOMPUTE-THAT-CANNOT-RUN-ANSWERS-DIFFERS C2, row CS-5): a blob declaring chunking 1 at chunk_size 0, well-formed, carried in a content-mode host/filesystem write, is accepted and reassembled (200, the file holds its bytes): reassembly does not read the declared pair"
 )
 
 func declareLocalFilesContentV39(r *CheckRunner) {
@@ -218,7 +218,7 @@ func runLocalFilesContentV39(ctx context.Context, r *CheckRunner, client *PeerCl
 		// the probe runs right after the bind, and the row confirms the
 		// caller's binding still held when the probe was answered.
 		time.Sleep(2500 * time.Millisecond)
-		rec, err := localfiles.BundleFileData{Content: hB}.ToEntity()
+		rec, err := hostfilesystem.BundleFileData{Content: hB}.ToEntity()
 		if err != nil {
 			return FailCheck("build record: " + err.Error())
 		}

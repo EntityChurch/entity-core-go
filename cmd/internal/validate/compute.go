@@ -3641,6 +3641,10 @@ func runCompute(ctx context.Context, client *PeerClient) []CheckResult {
 	// the rows: CX-11 (corrected, with the literal(42) arm), CX-13…CX-18.
 	computeRoadAndMemoRows(ctx, r, client, peerID, tp)
 
+	// binding-admits §25.1, §26: ARM-REPLAY-2 at the installed subgraph.
+	runARMReplay2Compute(ctx, client, r, tp)
+	runARMReplay1Compute(ctx, client, r, tp)
+
 	return r.Results()
 }
 

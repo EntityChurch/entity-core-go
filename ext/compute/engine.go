@@ -408,6 +408,16 @@ func (e *Engine) HandleUninstall(ctx context.Context, req *handler.Request) (*ha
 	if resp != nil {
 		return resp, nil
 	}
+	// An absolute subject passes through and is this peer's or no
+	// installation here; only a peer-relative one is qualified. Qualifying an
+	// absolute one named /{peer}//{peer}/… and answered 404 for the
+	// installation it named.
+	if ns, bare := store.SplitNamespace(subgraphPath); ns != "" {
+		if ns != e.localPeerID {
+			return handler.NewErrorResponse(404, ErrNotFound, "No installed subgraph at path: "+subgraphPath)
+		}
+		subgraphPath = bare
+	}
 
 	qualifiedPath := store.QualifyPath(e.localPeerID, subgraphPath)
 	sgHash, ok := hctx.LocationIndex.Get(qualifiedPath)

@@ -1,4 +1,4 @@
-// bench-localfiles measures local/files:write / :read latency + throughput
+// bench-localfiles measures host/filesystem:write / :read latency + throughput
 // against a running peer. One-shot benchmark probe for the v1.2 reliability
 // pass — runs a fixed matrix of payload sizes per peer and reports per-op
 // timing. Not part of the conformance gate; intentionally minimal.
@@ -17,7 +17,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/types"
-	"go.entitychurch.org/entity-core-go/ext/localfiles"
+	"go.entitychurch.org/entity-core-go/ext/hostfilesystem"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -25,7 +25,7 @@ import (
 func main() {
 	addr := flag.String("addr", "127.0.0.1:9002", "peer address")
 	label := flag.String("label", "peer", "label printed in the per-op rows")
-	prefix := flag.String("prefix", "local/files/bench/", "tree-path prefix (must match a configured root)")
+	prefix := flag.String("prefix", "host/filesystem/bench/", "tree-path prefix (must match a configured root)")
 	channel := flag.String("channel", "ecs", validate.ChannelUsage)
 	flag.Parse()
 	if err := validate.UseChannel(*channel); err != nil {
@@ -61,7 +61,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	uri := fmt.Sprintf("entity://%s/local/files", client.RemotePeerID())
+	uri := fmt.Sprintf("entity://%s/host/filesystem", client.RemotePeerID())
 
 	fmt.Printf("%-8s  %12s  %10s  %12s  %10s  %12s\n", "label", "size", "write_ms", "write_MB/s", "read_ms", "read_MB/s")
 	for _, sz := range sizes {
@@ -85,9 +85,9 @@ func runOnce(ctx context.Context, client *validate.PeerClient, uri, path string,
 	resource := &types.ResourceTarget{Targets: []string{path}}
 
 	// Write
-	wr := localfiles.WriteRequestData{Bytes: body, CreateDirs: true}
+	wr := hostfilesystem.WriteRequestData{Bytes: body, CreateDirs: true}
 	raw, _ := ecf.Encode(wr)
-	paramsEnt, _ := entity.NewEntity(localfiles.TypeWriteRequest, cbor.RawMessage(raw))
+	paramsEnt, _ := entity.NewEntity(hostfilesystem.TypeWriteRequest, cbor.RawMessage(raw))
 
 	// Warm the connection with one trivial op to amortize any first-call cost.
 	listPath := path[:len(path)-len("0.bin")] // approximate parent dir

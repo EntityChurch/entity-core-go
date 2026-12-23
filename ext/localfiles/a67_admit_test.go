@@ -220,7 +220,7 @@ func TestA67_LocalFilesWriteByContent_ArmB_Supplied(t *testing.T) {
 	closure := g.closure()
 	_, hctx2, dir2 := newTestHandler(t)
 	g.hctx, g.dir = hctx2, dir2
-	g.h = NewHandler(nil)
+	g.h = testHandler(nil)
 	if err := g.h.AddRoot("test", RootConfigData{Prefix: "local/files/test/", FilesystemRoot: dir2}, hctx2.Store, hctx2.LocationIndex); err != nil {
 		t.Fatal(err)
 	}

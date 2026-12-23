@@ -23,7 +23,7 @@ func twoFolders(t *testing.T) (*Handler, *handler.HandlerContext, string, string
 	shared, private := t.TempDir(), t.TempDir()
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	if err := h.AddRoot("shared", RootConfigData{Prefix: "local/files/shared/", FilesystemRoot: shared}, cs, li); err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestGetRequest_AFileThatMovedIsNotServed(t *testing.T) {
 
 // The manifest declares get-request, and a mis-typed request is refused.
 func TestGetRequest_IsDeclaredAndTyped(t *testing.T) {
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	op, ok := h.Manifest().Operations["get-request"]
 	if !ok || op.InputType != TypeGetRequest || op.OutputType != types.TypeContentGetResponse {
 		t.Fatalf("manifest get-request = %+v, %v", op, ok)

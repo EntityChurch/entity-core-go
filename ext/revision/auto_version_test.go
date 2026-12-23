@@ -52,6 +52,9 @@ func newAutoVersionFixture(t *testing.T) *autoVersionFixture {
 	events := make(chan store.TreeChangeEvent, 512)
 	done := make(chan struct{})
 	notifying := store.NewNotifyingLocationIndex(raw, events, done)
+	// A committed write ends every proof at its path but the one it binds, as
+	// the peer wires it (core/peer; binding-admission §25.1).
+	notifying.AddCommitObserver(handler.RetentionEndObserver(cs))
 
 	tracker := tree.NewRootTracker(cs, pid, nil)
 	av := NewAutoVersioner(cs, tracker, nil)

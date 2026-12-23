@@ -1,6 +1,8 @@
 package revision
 
 import (
+	"github.com/fxamacker/cbor/v2"
+
 	"context"
 	"fmt"
 	"testing"
@@ -478,5 +480,64 @@ func TestARMReplay1_AnApplyRecordPutBackAfterItsCompletionCompletesNothing(t *te
 	f.av.Load() // the next restart
 	if head, ok := f.head("data/"); ok {
 		t.Fatalf("an apply record put back after its completion completed again: head is %s, want none, where the put left it", head)
+	}
+}
+
+// TestARMReplay2_AnApplyRecordAnotherWriterEndedAndBoundBackCompletesNothing is
+// ARM-REPLAY-2 at REVISION's apply record (binding-admission §25.1, §26). Its
+// trigger is a restart, which no wire operation reaches, so it is driven here.
+// A stopped apply's record is replaced by another writer's put, or removed,
+// and its old bytes are bound back; the restart completes nothing. Control:
+// the record left in place completes.
+//
+// Mutation, executed 2026-12-13: the fixture without RetentionEndObserver (a
+// write pipeline with no commit observer) → both arms complete the apply, red.
+// REVISION's own removals end the proof themselves (ARM-REPLAY-1); a foreign
+// write is not one of them, so only the observer ends it.
+func TestARMReplay2_AnApplyRecordAnotherWriterEndedAndBoundBackCompletesNothing(t *testing.T) {
+	for _, arm := range []string{"control", "put", "remove"} {
+		t.Run(arm, func(t *testing.T) {
+			f := newAutoVersionFixture(t)
+			drain(t, f)
+			h := NewHandler()
+			h.SetAutoVersioner(f.av)
+			v, _, _ := stoppedApply(t, f, h, 6)
+			ph := f.prefixHash("data/")
+			recHash, ok := f.li.Get(applyingPath(ph))
+			if !ok {
+				t.Fatal("rig: no apply record after the stop")
+			}
+			switch arm {
+			case "put":
+				ent, err := entity.NewEntity("test/arm-replay-2", cbor.RawMessage{0x61, 'x'})
+				if err != nil {
+					t.Fatal(err)
+				}
+				other, err := f.cs.Put(ent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.li.Set(applyingPath(ph), other)
+			case "remove":
+				f.li.Remove(applyingPath(ph))
+			}
+			if arm != "control" {
+				drain(t, f)
+				f.li.Set(applyingPath(ph), recHash)
+				drain(t, f)
+			}
+
+			f.av.Load() // the restart: the trigger
+			head, _ := f.head("data/")
+			if arm == "control" {
+				if head != v {
+					t.Fatalf("control: head is %s after the restart, want the version %s", head, v)
+				}
+				return
+			}
+			if head == v {
+				t.Fatalf("an apply record another writer's %s ended, bound back, completed on the restart", arm)
+			}
+		})
 	}
 }

@@ -56,7 +56,7 @@
 // equality:
 //
 //	Go      `system/`-relative   keys `attestation`, `peer/published-root/…`
-//	rust    peer-relative        keys `system/attestation`, `local/files`
+//	rust    peer-relative        keys `system/attestation`, `host/filesystem`
 //	python  absolute             keys `/{peer_id}/system/signature/…`
 //
 // Go and rust differ by exactly the `system/` segment; python trims nothing.
@@ -197,7 +197,7 @@ func classifyKeyConvention(keys []string, peerID string) string {
 	case peerRel > 0:
 		verdict = fmt.Sprintf("peer-relative — the universal `/` prefix, covering the whole peer tree incl. non-system subtrees (%d matched)", peerRel)
 	case systemRel > 0:
-		verdict = fmt.Sprintf("`system/`-relative — the `system/` prefix, which EXCLUDES non-system subtrees such as local/files (%d matched)", systemRel)
+		verdict = fmt.Sprintf("`system/`-relative — the `system/` prefix, which EXCLUDES non-system subtrees such as host/filesystem (%d matched)", systemRel)
 	}
 	return fmt.Sprintf("%s; first keys %v", verdict, sample)
 }

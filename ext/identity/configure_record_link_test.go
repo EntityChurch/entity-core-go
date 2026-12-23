@@ -45,7 +45,11 @@ func newRecordFixture(t *testing.T) *recordFixture {
 	f.kp, _ = crypto.Generate()
 	f.local, _ = f.kp.IdentityEntity()
 	f.cs = store.NewMemoryContentStore()
-	f.li = store.NewNamespacedIndex(store.NewMemoryLocationIndex(), string(f.kp.PeerID()))
+	// A committed write ends every proof at its path but the one it binds, as
+	// the peer wires it (core/peer; binding-admission §25.1).
+	notifying := store.NewNotifyingLocationIndex(store.NewMemoryLocationIndex(), nil, nil)
+	notifying.AddCommitObserver(handler.RetentionEndObserver(f.cs))
+	f.li = store.NewNamespacedIndex(notifying, string(f.kp.PeerID()))
 	f.cs.Put(f.local)
 	f.att = attestation.NewHandler()
 	f.att.SetupStore(f.cs, f.li, f.kp.PeerID())

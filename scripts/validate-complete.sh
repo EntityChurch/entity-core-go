@@ -113,6 +113,16 @@ if [ -n "$_ENV_TYPE" ] && [ "$_ENV_TYPE" != "$TYPE" ]; then
     exit 2
 fi
 STAMP="c$$"
+# The validator's named identity, for the two passes that need one: PASS 10
+# grants it host/process with the programs its rows start (a grant with no
+# allowances starts none, process Am. 5 16.4), and PASS 7b arms it as admin.
+# Every other pass runs as the default identity under the open-access grant,
+# which covers host/filesystem (EXTENSION-HOST-FILESYSTEM 0.2: the grant is
+# read as the core reads it). Seeding a policy entry for the validator's
+# identity caps its capability `request` (core §6.2: at request the entry is
+# the per-peer ceiling), so a narrow seed in pass 1 fails every row that mints
+# outside it.
+ADMIN_ID=framework-admin
 # The tree this run measures. peer-manager builds entity-peer from the working
 # tree at every start, so a Go file changed mid-run — an edit, a stash, a
 # checkout — puts a different binary under a later pass. The run then measured
@@ -409,7 +419,7 @@ echo "    $REF_ADDR"
 #                          startup warning.
 #                      Closure scope satisfies both: the signed root's closure is
 #                      served, everything else 404s.
-#   --files            a writable LOCAL-FILES root
+#   --files            a writable HOST-FILESYSTEM root (go; rust and python: LOCAL-FILES)
 #   --publish-descriptors
 #                      arms DOMAIN-LOCAL-FILES §10.5 V3 (file reads write
 #                      system/content/descriptor/{hash} into the tree). Without
@@ -494,12 +504,24 @@ for probe in "${FREE_PROBES[@]}"; do
     fi
 done
 
+# files_args <type> <dir>: a writable root named docs at <dir>. go serves
+# EXTENSION-HOST-FILESYSTEM: the root is a name (its prefix host/filesystem/docs/
+# by construction), reached under the connection's open-access grant.
+# rust and python still serve local/files and take its three-part form.
+files_args() {
+    if [ "$1" = "go" ]; then
+        printf '%s\n' --files "docs:$2"
+    else
+        printf '%s\n' --files "docs:$2:local/files/docs/"
+    fi
+}
+
 echo "==> target peer ($TYPE) with every surface enabled"
 TARGET_ADDR=$(go run ./cmd/peer-manager start --name "$TARGET" --type "$TYPE" --debug \
     --signaling-node --validate --publish-root \
     --http-poll-addr "127.0.0.1:${POLL_PORT}" \
     --serve-closure-root \
-    --files "docs:${FILES_DIR}/docs:local/files/docs/" \
+    $(files_args "$TYPE" "${FILES_DIR}/docs") \
     --publish-descriptors \
     "${PI_ARGS_PEER[@]}" \
     "${TARGET_HASH_ARGS[@]}" \
@@ -624,7 +646,7 @@ binding_pass() {
         --signaling-node --validate --publish-root \
         --http-poll-addr "127.0.0.1:${port}" \
         --serve-closure-root \
-        --files "docs:${fdir}/docs:local/files/docs/" \
+        $(files_args "$TYPE" "${fdir}/docs") \
         --publish-descriptors \
         "${pi_peer[@]}" \
         "${HASH_ARGS_PEER[@]}" \
@@ -962,11 +984,11 @@ echo
 echo "==> PASS 7/7 — multi-peer: $TYPE as A, go as B and C"
 MP_A=$(go run ./cmd/peer-manager start --name "vcmpa-${STAMP}" --type "$TYPE" --debug \
     --http-addr "127.0.0.1:${MP_HA}" \
-    --files "docs:${FILES_DIR}/mpa:local/files/docs/" \
+    $(files_args "$TYPE" "${FILES_DIR}/mpa") \
     "${HASH_ARGS_PEER[@]}" "${CH_PEER[@]}" | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
 MP_B=$(go run ./cmd/peer-manager start --name "vcmpb-${STAMP}" --type go --debug \
     --http-addr "127.0.0.1:${MP_HB}" \
-    --files "docs:${FILES_DIR}/mpb:local/files/docs/" \
+    $(files_args go "${FILES_DIR}/mpb") \
     --inbox-relay-registry "vcmpa-${STAMP}" \
     "${HASH_ARGS_PEER[@]}" "${CH_PEER[@]}" | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
 MP_C=$(go run ./cmd/peer-manager start --name "vcmpc-${STAMP}" --type go --debug \
@@ -1048,7 +1070,6 @@ rotate_pass "PASS 7c-C — relay rotation: $TYPE as C (the destination), go as A
 # its setup while K, M and N connect as strangers and are gated (handoff
 # 2026-08-14-d §2). -only scores exactly those seven; a selector that matches
 # no check is an error. A missing admin identity fails the pass, never skips it.
-ADMIN_ID=framework-admin
 RC7B=0
 echo
 echo "==> PASS 7b — role recognize-on-attest: $TYPE as A, restrictive posture (--admin-identity $ADMIN_ID)"
@@ -1123,7 +1144,53 @@ if [ "${KEEP:-0}" != "1" ]; then
     go run ./cmd/peer-manager stop "$AF_TARGET" >/dev/null 2>&1 || true
 fi
 
-echo "PASS 0 $(outcome "${SKIP0:-0}" "$RC0") (conformance corpora, static) · PASS 0b $(outcome "${SKIP0B:-0}" "$RC0B") (conformance register, static) · PASS 1 exit $RC1 (all surfaces, closure scope) · PASS 1b exit $RC1B (core profile, same target) · PASS 2 exit $RC2 (serving_mode, namespace scope) · PASS 3 exit $RC3 (registry_issuer, registry posture) · PASS 4 exit $RC4 (relay_store_bounds, §8.1 armed) · PASS 5 $(outcome "${SKIP5:-0}" "$RC5") (serving_cap_scope, cap-token scope) · PASS 6 $(outcome "${SKIP6:-0}" "$RC6") (every surface, plain) · PASS 7 exit $RC7 (multi-peer, $TYPE as A) · PASS 7c-B exit $RC7CB (relay rotation, $TYPE as the relay) · PASS 7c-C exit $RC7CC (relay rotation, $TYPE as the destination) · PASS 7b exit $RC7B (role gating and relay destination grant, restrictive posture) · PASS 8 $(outcome "${SKIP8:-0}" "$RC8") (every surface, tls13) · PASS 9 exit $RC9 (active_format, SHA-384 home negotiated down)"
+# PASS 10 — host_process: EXTENSION-HOST-PROCESS (the process draft) against a
+# target started with the bridge and two host/process entries for the
+# validator's identity: one naming the programs its rows start, one with
+# programs ["*"] (Am. 5 16.4). The peer's floor comes first in the connection
+# grant and starts nothing, so the rows present a child holding the entry
+# they need (core §5.2: the first covering entry authorizes). The open-access grant the other passes
+# run under reaches the bridge but carries no allowances, so it starts no
+# program (process Am. 5 16.4): the category is in no other pass (not in
+# ValidationSuite.Run) and moves no other pass's check_set_digest. go and rust serve it (rust -13-k §4: the same flag
+# names); peer-manager refuses --host-process for python, and this pass says
+# NOT RUN rather than score a peer without the posture.
+RC10=0
+SKIP10=0
+echo
+if [ "$TYPE" = "go" ] || [ "$TYPE" = "rust" ]; then
+    echo "==> PASS 10 — host_process: $TYPE with the bridge installed, a grant naming its programs for $ADMIN_ID"
+    HP_TARGET="vchp-${STAMP}"
+    HP_ADDR=$(go run ./cmd/peer-manager start --name "$HP_TARGET" --type "$TYPE" --debug \
+        --host-process \
+        --host-process-grant "$ADMIN_ID=/bin/sh,/bin/echo,/nonexistent/host-process-program:terminal" \
+        --host-process-grant "$ADMIN_ID=*" \
+        "${HASH_ARGS_PEER[@]}" \
+        "${CH_PEER[@]}" \
+        | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
+    set +e
+    if [ -z "$HP_ADDR" ]; then
+        echo "ERROR: the PASS 10 peer did not start" >&2
+        RC10=1
+    else
+        go run ./cmd/validate-peer \
+            -addr "$HP_ADDR" \
+            -identity "$ADMIN_ID" \
+            "${HASH_ARGS_VALIDATE[@]}" \
+            "${CH_VALIDATE[@]}" \
+            -category host_process
+        RC10=$?
+    fi
+    set -e
+    if [ "${KEEP:-0}" != "1" ]; then
+        go run ./cmd/peer-manager stop "$HP_TARGET" >/dev/null 2>&1 || true
+    fi
+else
+    echo "==> PASS 10 — host_process: NOT RUN ($TYPE's binary does not serve host/process yet)"
+    SKIP10=1
+fi
+
+echo "PASS 0 $(outcome "${SKIP0:-0}" "$RC0") (conformance corpora, static) · PASS 0b $(outcome "${SKIP0B:-0}" "$RC0B") (conformance register, static) · PASS 1 exit $RC1 (all surfaces, closure scope) · PASS 1b exit $RC1B (core profile, same target) · PASS 2 exit $RC2 (serving_mode, namespace scope) · PASS 3 exit $RC3 (registry_issuer, registry posture) · PASS 4 exit $RC4 (relay_store_bounds, §8.1 armed) · PASS 5 $(outcome "${SKIP5:-0}" "$RC5") (serving_cap_scope, cap-token scope) · PASS 6 $(outcome "${SKIP6:-0}" "$RC6") (every surface, plain) · PASS 7 exit $RC7 (multi-peer, $TYPE as A) · PASS 7c-B exit $RC7CB (relay rotation, $TYPE as the relay) · PASS 7c-C exit $RC7CC (relay rotation, $TYPE as the destination) · PASS 7b exit $RC7B (role gating and relay destination grant, restrictive posture) · PASS 8 $(outcome "${SKIP8:-0}" "$RC8") (every surface, tls13) · PASS 9 exit $RC9 (active_format, SHA-384 home negotiated down) · PASS 10 $(outcome "${SKIP10:-0}" "$RC10") (host_process, the bridge installed and granted)"
 NOT_RUN=$(( ${SKIP0:-0} + ${SKIP0B:-0} + ${SKIP5:-0} + ${SKIP6:-0} + ${SKIP8:-0} ))
 if [ "$NOT_RUN" -gt 0 ]; then
     echo "⚠ $NOT_RUN of the twelve passes did NOT RUN against this $TYPE peer. Quote this run as"
@@ -1132,7 +1199,7 @@ fi
 echo "Every pass prints its check_set_digest under its Summary line. A published number is that pass's"
 echo "P/W/F/S, this go commit and that digest (GUIDE-CONFORMANCE rule 7); a pass whose digest line reads"
 echo "UNAVAILABLE has no second anchor and is not publishable."
-echo "Zero failures AND zero skips is the bar for passes 1, 2, 3, 4, 5, 6, 7, 7b and 9 — read each COVERAGE"
+echo "Zero failures AND zero skips is the bar for passes 1, 2, 3, 4, 5, 6, 7, 7b, 9 and 10 — read each COVERAGE"
 echo "block for anything that did not run, and close it rather than allowlisting it."
 echo
 echo "PASS 1b is the one pass that legitimately reports skips (~100), and the distinction"
@@ -1147,5 +1214,5 @@ if [ "$TREE_AT_END" != "$TREE_AT_START" ]; then
     echo "  either tree: re-run it with the tree left alone (docs may change; Go, go.mod and HEAD may not)."
     exit 1
 fi
-[ "$RC0" -eq 0 ] && [ "$RC0B" -eq 0 ] && [ "$RC1" -eq 0 ] && [ "$RC1B" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "$RC3" -eq 0 ] && [ "$RC4" -eq 0 ] && [ "$RC5" -eq 0 ] && [ "$RC6" -eq 0 ] && [ "$RC7" -eq 0 ] && [ "$RC7C" -eq 0 ] && [ "$RC7B" -eq 0 ] && [ "$RC8" -eq 0 ] && [ "$RC9" -eq 0 ] || exit 1
+[ "$RC0" -eq 0 ] && [ "$RC0B" -eq 0 ] && [ "$RC1" -eq 0 ] && [ "$RC1B" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "$RC3" -eq 0 ] && [ "$RC4" -eq 0 ] && [ "$RC5" -eq 0 ] && [ "$RC6" -eq 0 ] && [ "$RC7" -eq 0 ] && [ "$RC7C" -eq 0 ] && [ "$RC7B" -eq 0 ] && [ "$RC8" -eq 0 ] && [ "$RC9" -eq 0 ] && [ "$RC10" -eq 0 ] || exit 1
 exit 0

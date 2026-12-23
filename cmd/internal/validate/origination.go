@@ -462,7 +462,7 @@ func runOrigination(ctx context.Context, target *PeerClient, referenceAddr strin
 	r.Declare("reference_ready", "harness precondition (not a spec vector) — the reference peer completed its connectivity checks and is usable as the A-role counterpart")
 	r.Declare("chain_sync", "sub-suite DRIVER (not a spec vector) — runs the chain-sync sub-suite; its checks are scored under their own categories, this only reports that the sub-suite executed")
 	r.Declare("psync", "sub-suite DRIVER (not a spec vector) — runs the prefix extract+merge sync sub-suite; its checks are scored under their own categories")
-	r.Declare("filesync", "sub-suite DRIVER (not a spec vector) — runs the file-sync sub-suite; SKIPs unless the local/files handler is present on both peers")
+	r.Declare("filesync", "sub-suite DRIVER (not a spec vector) — runs the file-sync sub-suite; SKIPs unless the host/filesystem handler is present on both peers")
 	r.Declare(rowDialNamedPeer, dialNamedPeerRef)
 	r.Declare(rowFailedSend, failedSendRef)
 
@@ -592,7 +592,7 @@ func runOrigination(ctx context.Context, target *PeerClient, referenceAddr strin
 				return SkipCheck("skipped -- rexec must pass first")
 			}
 			if !target.GrantsAllow("local/sync/test") || !reference.GrantsAllow("local/sync/test") {
-				return SkipCheck("skipped -- local/files handler not present on both peers")
+				return SkipCheck("skipped -- host/filesystem handler not present on both peers")
 			}
 			fsChecks := checkFileSync(ctx, target, reference, suffix)
 			fsChecks = append(fsChecks, checkBidirectionalFileSync(ctx, target, reference, suffix)...)

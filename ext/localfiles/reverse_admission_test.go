@@ -59,7 +59,7 @@ func newReverseFixture(t *testing.T) *reverseFixture {
 	dir := t.TempDir()
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	if err := h.AddRoot("rev", RootConfigData{Prefix: "local/files/rev/", FilesystemRoot: dir}, cs, li); err != nil {
 		t.Fatal(err)
 	}

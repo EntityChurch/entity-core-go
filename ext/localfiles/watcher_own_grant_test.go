@@ -32,7 +32,7 @@ import (
 func TestARootTheGrantDoesNotCoverIsNotMounted(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	filesOwnGrant(t, h, cs, li)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

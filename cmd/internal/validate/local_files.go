@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,14 +17,38 @@ import (
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/content"
-	"go.entitychurch.org/entity-core-go/ext/localfiles"
+	"go.entitychurch.org/entity-core-go/ext/hostfilesystem"
 
 	"github.com/fxamacker/cbor/v2"
 )
 
-const catLocalFiles = "local_files"
+const catHostFilesystem = "host_filesystem"
 
-// runLocalFiles validates the local/files domain handler (v1.2 on
+// hostFilesystemNotGranted is why the category does not run.
+const hostFilesystemNotGranted = "the connection grant's handlers cover host/filesystem in no entry; start the target with --files <root>:/dir and a grant over it (--host-filesystem-grant <this identity>=<root>)"
+
+// hostFilesystemGranted reports whether some entry of the connection grant
+// has handlers covering host/filesystem, read as the core reads a pattern
+// (capability.MatchesPattern; a wildcard covers it, Am. 3 14.1).
+func hostFilesystemGranted(grants []types.GrantEntry) bool {
+	for _, g := range grants {
+		excluded := false
+		for _, x := range g.Handlers.Exclude {
+			excluded = excluded || capability.MatchesPattern("host/filesystem", x)
+		}
+		if excluded {
+			continue
+		}
+		for _, h := range g.Handlers.Include {
+			if capability.MatchesPattern("host/filesystem", h) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// runLocalFiles validates the host/filesystem domain handler (v1.2 on
 // CONTENT v3.6) against a remote peer. The category exercises:
 //
 //   - Handler manifest + per-operation registration (§3.1)
@@ -32,18 +57,18 @@ const catLocalFiles = "local_files"
 //   - v1.2 file-entity shape: Content as system/hash; no encoding sidecar
 //   - CONTENT v3.6 §4.3 inline-include boundary on read (64 KiB)
 //   - Cross-handler dedup: a locally-built blob hash equals what a
-//     local/files:read produces for the same bytes (Go-impl tests the
+//     host/filesystem:read produces for the same bytes (Go-impl tests the
 //     intra-impl convergence; against a sibling peer, this becomes the
 //     cross-impl gate)
 //   - Edit stability: a 1-byte mid-file edit reuses almost all chunks
 //   - Content-mode write (dedup): write by blob-hash reference
 func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
-	r := NewCheckRunner(catLocalFiles)
+	r := NewCheckRunner(catHostFilesystem)
 
-	// Discover a WRITABLE local/files root the target actually advertises,
+	// Discover a WRITABLE host/filesystem root the target actually advertises,
 	// over the wire, and run the read/write/list/delete round-trip against
 	// THAT root's real tree prefix — instead of assuming a hardcoded
-	// `local/files/test/` mount. Two predictability wins:
+	// `host/filesystem/test/` mount. Two predictability wins:
 	//   - When the peer has no writable root (the common case — most runs
 	//     aren't testing files), the round-trip is reported as a single clean
 	//     WARN, not a wall of 404 FAILs that read like a conformance
@@ -57,82 +82,83 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 
 	// --- Declarations ---
 
-	r.Declare("handler_manifest_present", "LOCAL-FILES §3.1")
-	r.Declare("handler_manifest_decode", "LOCAL-FILES §3.1")
-	r.Declare("handler_op_read", "LOCAL-FILES §3.1")
-	r.Declare("handler_op_write", "LOCAL-FILES §3.1")
-	r.Declare("handler_op_list", "LOCAL-FILES §3.1")
-	r.Declare("handler_op_delete", "LOCAL-FILES §3.1")
-	r.Declare("handler_op_watch", "LOCAL-FILES §3.1")
+	r.Declare("handler_manifest_present", "EXTENSION-HOST-FILESYSTEM §3.1")
+	r.Declare("handler_manifest_decode", "EXTENSION-HOST-FILESYSTEM §3.1")
+	r.Declare("handler_op_read", "EXTENSION-HOST-FILESYSTEM §3.1")
+	r.Declare("handler_op_write", "EXTENSION-HOST-FILESYSTEM §3.1")
+	r.Declare("handler_op_list", "EXTENSION-HOST-FILESYSTEM §3.1")
+	r.Declare("handler_op_delete", "EXTENSION-HOST-FILESYSTEM §3.1")
+	r.Declare("handler_op_watch", "EXTENSION-HOST-FILESYSTEM §3.1")
 
-	r.Declare("type_file", "LOCAL-FILES §10")
-	r.Declare("type_directory", "LOCAL-FILES §10")
-	r.Declare("type_directory_entry", "LOCAL-FILES §10")
-	r.Declare("type_deleted", "LOCAL-FILES §10")
-	r.Declare("type_root_config", "LOCAL-FILES §10")
-	r.Declare("type_watcher_config", "LOCAL-FILES §10")
-	r.Declare("type_write_request", "LOCAL-FILES §10")
-	r.Declare("type_watch_request", "LOCAL-FILES §10")
+	r.Declare("type_file", "EXTENSION-HOST-FILESYSTEM §11")
+	r.Declare("type_directory", "EXTENSION-HOST-FILESYSTEM §11")
+	r.Declare("type_directory_entry", "EXTENSION-HOST-FILESYSTEM §11")
+	r.Declare("type_deleted", "EXTENSION-HOST-FILESYSTEM §11")
+	r.Declare("type_root_config", "EXTENSION-HOST-FILESYSTEM §11")
+	r.Declare("type_watcher_config", "EXTENSION-HOST-FILESYSTEM §11")
+	r.Declare("type_write_request", "EXTENSION-HOST-FILESYSTEM §11")
+	r.Declare("type_watch_request", "EXTENSION-HOST-FILESYSTEM §11")
 
-	r.Declare("root_config_present", "LOCAL-FILES §2.6")
+	r.Declare("root_config_present", "EXTENSION-HOST-FILESYSTEM §2.5")
+	declareHFSRows(r, roundTripRootOK)
 
 	if roundTripRootOK {
-		r.Declare("read_setup_write", "LOCAL-FILES v1.3 §5.4")
-		r.Declare("read_status_200", "LOCAL-FILES v1.3 §5.3")
-		r.Declare("read_result_type", "LOCAL-FILES v1.3 §5.1")
-		r.Declare("read_content_hash", "LOCAL-FILES v1.3 §5.1")
+		r.Declare("read_setup_write", "EXTENSION-HOST-FILESYSTEM §4.3")
+		r.Declare("read_status_200", "EXTENSION-HOST-FILESYSTEM §4.1")
+		r.Declare("read_result_type", "EXTENSION-HOST-FILESYSTEM §4.1")
+		r.Declare("read_content_hash", "EXTENSION-HOST-FILESYSTEM §4.1")
 		r.Declare("read_blob_in_included", "CONTENT v3.6 §4.3")
 		r.Declare("read_chunks_in_included_small", "CONTENT v3.6 §4.3")
 
-		r.Declare("write_status_200", "LOCAL-FILES v1.3 §5.4")
-		r.Declare("write_written_flag", "LOCAL-FILES v1.3 §5.4")
-		r.Declare("write_read_back_blob_hash", "LOCAL-FILES v1.3 §5.4")
+		r.Declare("write_status_200", "EXTENSION-HOST-FILESYSTEM §4.3")
+		r.Declare("write_written_flag", "EXTENSION-HOST-FILESYSTEM §4.3")
+		r.Declare("write_read_back_blob_hash", "EXTENSION-HOST-FILESYSTEM §4.3")
 		r.Declare(rowBoundRecordIsBundleEntry, lfL1Declaration)
 		r.Declare(rowUnchangedBytesNotRebound, lfL2Declaration)
 		r.Declare(rowCS3, lfCS3Declaration)
 		r.Declare(rowCS4, lfCS4Declaration)
 		r.Declare(rowCS6, lfCS6Declaration)
 		declareLocalFilesContentV39(r) // CT-SIZES, CT-SCOPE, CS-5
-		r.Declare("write_content_mode_dedup", "LOCAL-FILES v1.3 §5.4")
-		r.Declare("write_content_mode_held_not_admitted", "LOCAL-FILES v1.3 §4.3")
-		r.Declare("write_blob_in_included", "LOCAL-FILES v1.3 §10.1 MUST")
-		r.Declare("write_chunks_in_included_small", "LOCAL-FILES v1.3 §10.1 MUST")
-		r.Declare("write_inline_include_above_boundary", "LOCAL-FILES v1.3 §10.1 MUST")
-		r.Declare("write_rejects_neither_set", "LOCAL-FILES v1.4 §3.2 presence rule, Appendix A (400 missing_input)")
-		r.Declare("write_rejects_both_set", "LOCAL-FILES v1.4 §3.2 presence rule, Appendix A (400 ambiguous_input)")
-		r.Declare("write_content_mode_unknown_blob", "LOCAL-FILES v1.3 §4.3")
+		r.Declare("write_content_mode_dedup", "EXTENSION-HOST-FILESYSTEM §4.3")
+		r.Declare("write_content_mode_held_not_admitted", "EXTENSION-HOST-FILESYSTEM §4.3")
+		r.Declare("write_blob_in_included", "EXTENSION-HOST-FILESYSTEM §10.1 MUST")
+		r.Declare("write_chunks_in_included_small", "EXTENSION-HOST-FILESYSTEM §10.1 MUST")
+		r.Declare("write_inline_include_above_boundary", "EXTENSION-HOST-FILESYSTEM §10.1 MUST")
+		r.Declare("write_rejects_neither_set", "EXTENSION-HOST-FILESYSTEM §3.2 presence rule, Appendix A (400 missing_input)")
+		r.Declare("write_rejects_both_set", "EXTENSION-HOST-FILESYSTEM §3.2 presence rule, Appendix A (400 ambiguous_input)")
+		r.Declare("write_content_mode_unknown_blob", "EXTENSION-HOST-FILESYSTEM §4.3")
 		r.Declare("write_empty_file", "CONTENT v3.6 §3.6 boundary case; LOCAL-FILES §4.3 presence, not non-emptiness")
 
-		r.Declare("list_status_200", "LOCAL-FILES §4.2")
-		r.Declare("list_result_type", "LOCAL-FILES §4.2")
-		r.Declare("list_has_children", "LOCAL-FILES §4.2")
+		r.Declare("list_status_200", "EXTENSION-HOST-FILESYSTEM §4.2")
+		r.Declare("list_result_type", "EXTENSION-HOST-FILESYSTEM §4.2")
+		r.Declare("list_has_children", "EXTENSION-HOST-FILESYSTEM §4.2")
 
-		r.Declare("delete_status_200", "LOCAL-FILES §4.4")
-		r.Declare("delete_result_type", "LOCAL-FILES §4.4")
-		r.Declare("delete_confirmed", "LOCAL-FILES §4.4")
+		r.Declare("delete_status_200", "EXTENSION-HOST-FILESYSTEM §4.4")
+		r.Declare("delete_result_type", "EXTENSION-HOST-FILESYSTEM §4.4")
+		r.Declare("delete_confirmed", "EXTENSION-HOST-FILESYSTEM §4.4")
 
-		r.Declare("content_dedup_same_blob_hash", "LOCAL-FILES v1.3 §5.1")
+		r.Declare("content_dedup_same_blob_hash", "EXTENSION-HOST-FILESYSTEM §4.1")
 		r.Declare("cross_handler_dedup_blob_hash", "CONTENT v3.6 §3.7")
 		r.Declare("inline_include_boundary_below", "CONTENT v3.6 §4.3")
 		r.Declare("inline_include_boundary_above", "CONTENT v3.6 §4.3")
 		r.Declare("edit_stability_chunk_reuse", "CONTENT v3.6 §3.6")
 	} else {
-		r.Declare("local_files_roundtrip_available", "LOCAL-FILES v1.3 §2.6")
+		r.Declare("roundtrip_available", "EXTENSION-HOST-FILESYSTEM §2.5")
 	}
 
 	// v1.3 behavioral gates (Phase 4-bis per spec §10.5):
-	r.Declare("v1_oversized_bytes_mode_graceful", "DOMAIN-LOCAL-FILES v1.3 §10.5 V1")
-	r.Declare("v2_watcher_fires_on_disk_edit", "DOMAIN-LOCAL-FILES v1.3 §10.5 V2 + §10.1 MUST-iff-declared")
-	r.Declare("v3_descriptor_publish_exercised", "DOMAIN-LOCAL-FILES v1.3 §10.5 V3")
-	r.Declare("v4_leaf_symlink_rejected", "DOMAIN-LOCAL-FILES v1.3 §10.5 V4 + §8.3 MUST + §865 error-code pin")
-	r.Declare("v4a_list_symlinked_dir_rejected", "DOMAIN-LOCAL-FILES §8.3 — `list` through a symlinked DIRECTORY escaping the root MUST be 403 path_traversal_rejected. Not a variation on V4: the escape is a directory, which a leaf-only defense passes straight through. This is the literal original finding.")
-	r.Declare("v4b_write_leaf_symlink_rejected", "DOMAIN-LOCAL-FILES §8.3 — `write` through a leaf symlink MUST be 403 path_traversal_rejected (following it clobbers a file outside the sandbox)")
-	r.Declare("v4c_delete_leaf_symlink_rejected", "DOMAIN-LOCAL-FILES §8.3 — `delete` through a leaf symlink MUST be 403 path_traversal_rejected (following it unlinks the target, not the link)")
+	r.Declare("v1_oversized_bytes_mode_graceful", "EXTENSION-HOST-FILESYSTEM §10.5 V1")
+	r.Declare("v2_watcher_fires_on_disk_edit", "EXTENSION-HOST-FILESYSTEM §10.5 V2 + §10.1 MUST-iff-declared")
+	r.Declare("v3_descriptor_publish_exercised", "EXTENSION-HOST-FILESYSTEM §10.5 V3")
+	r.Declare("v4_leaf_symlink_rejected", "EXTENSION-HOST-FILESYSTEM §10.5 V4 + §8.3 MUST + §865 error-code pin")
+	r.Declare("v4a_list_symlinked_dir_rejected", "EXTENSION-HOST-FILESYSTEM §8.3 — `list` through a symlinked DIRECTORY escaping the root MUST be 403 path_traversal_rejected. Not a variation on V4: the escape is a directory, which a leaf-only defense passes straight through. This is the literal original finding.")
+	r.Declare("v4b_write_leaf_symlink_rejected", "EXTENSION-HOST-FILESYSTEM §8.3 — `write` through a leaf symlink MUST be 403 path_traversal_rejected (following it clobbers a file outside the sandbox)")
+	r.Declare("v4c_delete_leaf_symlink_rejected", "EXTENSION-HOST-FILESYSTEM §8.3 — `delete` through a leaf symlink MUST be 403 path_traversal_rejected (following it unlinks the target, not the link)")
 
 	// --- Step 1: Handler manifest ---
 
 	r.Run("handler_manifest_present", func() CheckOutcome {
-		return optionalManifestPresent(ctx, client, r, "system/handler/local/files", "local/files")
+		return optionalManifestPresent(ctx, client, r, "system/handler/host/filesystem", "host/filesystem")
 	})
 
 	r.Run("handler_manifest_decode", func() CheckOutcome {
@@ -156,9 +182,9 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			}
 			handlerData := r.Load("handler_data").(types.HandlerInterfaceData)
 			if _, exists := handlerData.Operations[op]; !exists {
-				return FailCheck("local/files handler missing operation: " + op)
+				return FailCheck("host/filesystem handler missing operation: " + op)
 			}
-			return PassCheck("local/files handler has operation: " + op)
+			return PassCheck("host/filesystem handler has operation: " + op)
 		})
 	}
 
@@ -176,20 +202,20 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 		if _, exists := handlerData.Operations["watch"]; !exists {
 			return WarnCheck("watch not in manifest — per v1.3 §10.1 L2 MUST-iff-declared this is conformant; behavioral V2 also skips with WARN")
 		}
-		return PassCheck("local/files handler has operation: watch")
+		return PassCheck("host/filesystem handler has operation: watch")
 	})
 
 	// --- Step 2: Type registration ---
 
 	typeChecks := []struct{ name, path string }{
-		{"file", "system/type/local/files/file"},
-		{"directory", "system/type/local/files/directory"},
-		{"directory_entry", "system/type/local/files/directory/entry"},
-		{"deleted", "system/type/local/files/deleted"},
-		{"root_config", "system/type/local/files/root-config"},
-		{"watcher_config", "system/type/local/files/watcher-config"},
-		{"write_request", "system/type/local/files/write-request"},
-		{"watch_request", "system/type/local/files/watch-request"},
+		{"file", "system/type/host/filesystem/file"},
+		{"directory", "system/type/host/filesystem/directory"},
+		{"directory_entry", "system/type/host/filesystem/directory/entry"},
+		{"deleted", "system/type/host/filesystem/deleted"},
+		{"root_config", "system/type/host/filesystem/root-config"},
+		{"watcher_config", "system/type/host/filesystem/watcher-config"},
+		{"write_request", "system/type/host/filesystem/write-request"},
+		{"watch_request", "system/type/host/filesystem/watch-request"},
 	}
 	for _, tc := range typeChecks {
 		tc := tc
@@ -205,11 +231,11 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 	// --- Step 3: Root config presence ---
 
 	r.Run("root_config_present", func() CheckOutcome {
-		entries, _, err := client.TreeListing(ctx, "system/config/local/files/")
-		if err != nil || len(entries) == 0 {
-			return WarnCheck("no root config entities found at system/config/local/files/")
+		roots := advertisedRoots(ctx, client)
+		if len(roots) == 0 {
+			return WarnCheck("no root configuration found under system/config/host/filesystem/")
 		}
-		return PassCheck(fmt.Sprintf("found %d root config(s) at system/config/local/files/", len(entries)))
+		return PassCheck(fmt.Sprintf("found %d root configuration(s) under system/config/host/filesystem/", len(roots)))
 	})
 
 	// --- Step 4: Read round-trip ---
@@ -249,11 +275,11 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			if err != nil {
 				return FailCheck("decode result entity: " + err.Error())
 			}
-			if resultEnt.Type != localfiles.TypeFile {
-				return FailCheck(fmt.Sprintf("expected %s, got %s", localfiles.TypeFile, resultEnt.Type))
+			if resultEnt.Type != hostfilesystem.TypeFile {
+				return FailCheck(fmt.Sprintf("expected %s, got %s", hostfilesystem.TypeFile, resultEnt.Type))
 			}
 			r.Store("read_result_entity", resultEnt)
-			return PassCheck("read result type is local/files/file")
+			return PassCheck("read result type is host/filesystem/file")
 		})
 
 		r.Run("read_content_hash", func() CheckOutcome {
@@ -261,7 +287,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return out
 			}
 			resultEnt := r.Load("read_result_entity").(entity.Entity)
-			var fileData localfiles.FileData
+			var fileData hostfilesystem.FileData
 			if err := ecf.Decode(resultEnt.Data, &fileData); err != nil {
 				return FailCheck("decode file data: " + err.Error())
 			}
@@ -276,7 +302,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			if out, ok := r.Require("read_content_hash"); !ok {
 				return out
 			}
-			fileData := r.Load("read_file_data").(localfiles.FileData)
+			fileData := r.Load("read_file_data").(hostfilesystem.FileData)
 			env := r.Load("read_env").(entity.Envelope)
 			if _, ok := env.Included[fileData.Content]; !ok {
 				return FailCheck("§4.3: blob entity should be present in response Included")
@@ -288,7 +314,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			if out, ok := r.Require("read_blob_in_included"); !ok {
 				return out
 			}
-			fileData := r.Load("read_file_data").(localfiles.FileData)
+			fileData := r.Load("read_file_data").(hostfilesystem.FileData)
 			env := r.Load("read_env").(entity.Envelope)
 			blob, err := decodeBlob(env.Included[fileData.Content])
 			if err != nil {
@@ -331,7 +357,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			}
 			resp := r.Load("write_resp").(types.ExecuteResponseData)
 			resultEnt, _ := decodeResultEntity(resp.Result)
-			var fileData localfiles.FileData
+			var fileData hostfilesystem.FileData
 			if err := ecf.Decode(resultEnt.Data, &fileData); err != nil {
 				return FailCheck("decode write file data: " + err.Error())
 			}
@@ -351,7 +377,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck("read-back failed")
 			}
 			ent, _ := decodeResultEntity(respData.Result)
-			var fd localfiles.FileData
+			var fd hostfilesystem.FileData
 			if err := ecf.Decode(ent.Data, &fd); err != nil {
 				return FailCheck("decode read-back: " + err.Error())
 			}
@@ -387,7 +413,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 		runLocalFilesContentV39(ctx, r, client, roundTripBase)
 
 		// Write-side inline-include: DOMAIN-LOCAL-FILES v1.3 §10.1 promotes
-		// CONTENT v3.6 §4.3 SHOULD → MUST at the local/files surface for BOTH
+		// CONTENT v3.6 §4.3 SHOULD → MUST at the host/filesystem surface for BOTH
 		// read and write. Read-side checks above; these three close the write
 		// half of the surface.
 		r.Run("write_blob_in_included", func() CheckOutcome {
@@ -396,7 +422,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck("write failed: " + fmt.Sprintf("status=%d err=%v", respData.Status, err))
 			}
 			ent, _ := decodeResultEntity(respData.Result)
-			var fd localfiles.FileData
+			var fd hostfilesystem.FileData
 			if err := ecf.Decode(ent.Data, &fd); err != nil {
 				return FailCheck("decode file data: " + err.Error())
 			}
@@ -413,7 +439,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck("write failed")
 			}
 			ent, _ := decodeResultEntity(respData.Result)
-			var fd localfiles.FileData
+			var fd hostfilesystem.FileData
 			if err := ecf.Decode(ent.Data, &fd); err != nil {
 				return FailCheck("decode file data: " + err.Error())
 			}
@@ -440,7 +466,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck("write failed")
 			}
 			ent, _ := decodeResultEntity(respData.Result)
-			var fd localfiles.FileData
+			var fd hostfilesystem.FileData
 			if err := ecf.Decode(ent.Data, &fd); err != nil {
 				return FailCheck("decode file data: " + err.Error())
 			}
@@ -467,10 +493,10 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 		r.Run("write_rejects_neither_set", func() CheckOutcome {
 			// Spec v1.4 §3.2, Appendix A: neither-set ⇒ 400 missing_input —
 			// the code, never a label in the message.
-			d := localfiles.WriteRequestData{CreateDirs: true}
+			d := hostfilesystem.WriteRequestData{CreateDirs: true}
 			raw, _ := ecf.Encode(d)
-			paramsEnt, _ := entity.NewEntity(localfiles.TypeWriteRequest, cbor.RawMessage(raw))
-			uri := fmt.Sprintf("entity://%s/local/files", client.RemotePeerID())
+			paramsEnt, _ := entity.NewEntity(hostfilesystem.TypeWriteRequest, cbor.RawMessage(raw))
+			uri := fmt.Sprintf("entity://%s/host/filesystem", client.RemotePeerID())
 			env, _, err := client.SendExecute(ctx, uri, "write", paramsEnt, &types.ResourceTarget{Targets: []string{roundTripBase + "edge-neither.txt"}})
 			if err != nil {
 				return FailCheck("wire error: " + err.Error())
@@ -487,10 +513,10 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			// Use a real blob hash to make the request well-formed except for
 			// the both-set violation (avoids ambiguity with "unknown blob").
 			realHash := localBuildBlobHash([]byte("for both-set test"))
-			d := localfiles.WriteRequestData{Bytes: []byte("conflicting"), Content: &realHash, CreateDirs: true}
+			d := hostfilesystem.WriteRequestData{Bytes: []byte("conflicting"), Content: &realHash, CreateDirs: true}
 			raw, _ := ecf.Encode(d)
-			paramsEnt, _ := entity.NewEntity(localfiles.TypeWriteRequest, cbor.RawMessage(raw))
-			uri := fmt.Sprintf("entity://%s/local/files", client.RemotePeerID())
+			paramsEnt, _ := entity.NewEntity(hostfilesystem.TypeWriteRequest, cbor.RawMessage(raw))
+			uri := fmt.Sprintf("entity://%s/host/filesystem", client.RemotePeerID())
 			env, _, err := client.SendExecute(ctx, uri, "write", paramsEnt, &types.ResourceTarget{Targets: []string{roundTripBase + "edge-both.txt"}})
 			if err != nil {
 				return FailCheck("wire error: " + err.Error())
@@ -536,7 +562,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck(fmt.Sprintf("§4.3: a present, empty `bytes` is a zero-byte write (presence, not len > 0), want 200, got %d %q", respData.Status, errorCodeOf(respData)))
 			}
 			ent, _ := decodeResultEntity(respData.Result)
-			var fd localfiles.FileData
+			var fd hostfilesystem.FileData
 			if err := ecf.Decode(ent.Data, &fd); err != nil {
 				return FailCheck("decode file data: " + err.Error())
 			}
@@ -599,7 +625,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck(fmt.Sprintf("content-mode write returned status %d", respData.Status))
 			}
 			ent, _ := decodeResultEntity(respData.Result)
-			var fd localfiles.FileData
+			var fd hostfilesystem.FileData
 			if err := ecf.Decode(ent.Data, &fd); err != nil {
 				return FailCheck("decode dedup file data: " + err.Error())
 			}
@@ -629,11 +655,11 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			}
 			resp := r.Load("list_resp").(types.ExecuteResponseData)
 			resultEnt, _ := decodeResultEntity(resp.Result)
-			if resultEnt.Type != localfiles.TypeDirectory {
-				return FailCheck(fmt.Sprintf("expected %s, got %s", localfiles.TypeDirectory, resultEnt.Type))
+			if resultEnt.Type != hostfilesystem.TypeDirectory {
+				return FailCheck(fmt.Sprintf("expected %s, got %s", hostfilesystem.TypeDirectory, resultEnt.Type))
 			}
 			r.Store("list_result_entity", resultEnt)
-			return PassCheck("list result type is local/files/directory")
+			return PassCheck("list result type is host/filesystem/directory")
 		})
 
 		r.Run("list_has_children", func() CheckOutcome {
@@ -641,7 +667,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return out
 			}
 			resultEnt := r.Load("list_result_entity").(entity.Entity)
-			var dirData localfiles.DirectoryData
+			var dirData hostfilesystem.DirectoryData
 			if err := ecf.Decode(resultEnt.Data, &dirData); err == nil && len(dirData.Children) > 0 {
 				return PassCheck(fmt.Sprintf("directory listing has %d entries", len(dirData.Children)))
 			}
@@ -669,10 +695,10 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			}
 			resp := r.Load("delete_resp").(types.ExecuteResponseData)
 			resultEnt, _ := decodeResultEntity(resp.Result)
-			if resultEnt.Type != localfiles.TypeDeleted {
-				return FailCheck(fmt.Sprintf("expected %s, got %s", localfiles.TypeDeleted, resultEnt.Type))
+			if resultEnt.Type != hostfilesystem.TypeDeleted {
+				return FailCheck(fmt.Sprintf("expected %s, got %s", hostfilesystem.TypeDeleted, resultEnt.Type))
 			}
-			return PassCheck("delete result type is local/files/deleted")
+			return PassCheck("delete result type is host/filesystem/deleted")
 		})
 
 		r.Run("delete_confirmed", func() CheckOutcome {
@@ -701,7 +727,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 
 			entA, _ := decodeResultEntity(respA.Result)
 			entB, _ := decodeResultEntity(respB.Result)
-			var fdA, fdB localfiles.FileData
+			var fdA, fdB hostfilesystem.FileData
 			ecf.Decode(entA.Data, &fdA)
 			ecf.Decode(entB.Data, &fdB)
 
@@ -719,7 +745,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return out
 			}
 			// Build the same blob locally via the same shared substrate. A
-			// conformant peer's local/files:read must produce the byte-identical
+			// conformant peer's host/filesystem:read must produce the byte-identical
 			// blob hash. Tests intra-impl convergence; against a sibling peer,
 			// this becomes the CONTENT §3.7 cross-impl gate.
 			respData, _, err := localFilesExecuteSimple(ctx, client, "read", roundTripBase+"dedup-a.txt")
@@ -727,16 +753,16 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return SkipCheck("read failed")
 			}
 			ent, _ := decodeResultEntity(respData.Result)
-			var fd localfiles.FileData
+			var fd hostfilesystem.FileData
 			if err := ecf.Decode(ent.Data, &fd); err != nil {
 				return FailCheck("decode file data: " + err.Error())
 			}
 
 			expected := localBuildBlobHash([]byte(dedupBody))
 			if fd.Content != expected {
-				return FailCheck(fmt.Sprintf("local/files:read blob hash %x diverges from local-built %x", fd.Content.Digest[:8], expected.Digest[:8]))
+				return FailCheck(fmt.Sprintf("host/filesystem:read blob hash %x diverges from local-built %x", fd.Content.Digest[:8], expected.Digest[:8]))
 			}
-			return PassCheck("local/files:read converges with ext/content substrate on blob hash")
+			return PassCheck("host/filesystem:read converges with ext/content substrate on blob hash")
 		})
 
 		// --- Step 9: Inline-include boundary at 64 KiB ---
@@ -752,7 +778,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck("read failed")
 			}
 			resultEnt, _ := decodeResultEntity(respData.Result)
-			var fd localfiles.FileData
+			var fd hostfilesystem.FileData
 			if err := ecf.Decode(resultEnt.Data, &fd); err != nil {
 				return FailCheck("decode file data: " + err.Error())
 			}
@@ -783,7 +809,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck("read failed")
 			}
 			resultEnt, _ := decodeResultEntity(respData.Result)
-			var fd localfiles.FileData
+			var fd hostfilesystem.FileData
 			if err := ecf.Decode(resultEnt.Data, &fd); err != nil {
 				return FailCheck("decode file data: " + err.Error())
 			}
@@ -825,7 +851,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck("base read failed")
 			}
 			entA, _ := decodeResultEntity(respA.Result)
-			var fdA localfiles.FileData
+			var fdA hostfilesystem.FileData
 			ecf.Decode(entA.Data, &fdA)
 
 			// Read-back included blob carries the chunk list.
@@ -854,7 +880,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck("edited read failed")
 			}
 			entB, _ := decodeResultEntity(respB.Result)
-			var fdB localfiles.FileData
+			var fdB hostfilesystem.FileData
 			ecf.Decode(entB.Data, &fdB)
 			blobB, ok := envB.Included[fdB.Content]
 			if !ok {
@@ -889,11 +915,11 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			return PassCheck(fmt.Sprintf("edit stability: 1-byte edit reused %d / %d chunks", reused, len(editChunks)))
 		})
 	} else {
-		r.Run("local_files_roundtrip_available", func() CheckOutcome {
-			return WarnCheck("no writable local/files root advertised by target — " +
+		r.Run("roundtrip_available", func() CheckOutcome {
+			return WarnCheck("no writable host/filesystem root advertised by target — " +
 				"read/write/list/delete round-trip skipped. Most runs don't mount files, " +
 				"so this is expected; to exercise it, start the peer with " +
-				"`--files <name>:/dir:local/files/<prefix>/` (the FULL tree prefix).")
+				"`--files <name>:/dir:host/filesystem/<prefix>/` (the FULL tree prefix).")
 		})
 	}
 
@@ -906,7 +932,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 		// 20 MiB random — above the V7 default 16 MiB frame max.
 		body := make([]byte, 20*1024*1024)
 		_, _ = rand.Read(body)
-		respData, _, err := localFilesExecuteWrite(ctx, client, body, nil, true, "local/files/test/v1-oversize.bin")
+		respData, _, err := localFilesExecuteWrite(ctx, client, body, nil, true, "host/filesystem/test/v1-oversize.bin")
 		if err != nil {
 			// Wire-layer rejection is the graceful path — connection stays
 			// alive, caller gets a diagnosable error. The conformant property
@@ -954,11 +980,11 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 		// Start watch on the root (idempotent; if a watcher was already
 		// running, the handler restarts it; either way the new file is
 		// covered by the active watcher).
-		wr := localfiles.WatchRequestData{RootName: rootName, Action: "start"}
+		wr := hostfilesystem.WatchRequestData{Action: "start"}
 		rawWR, _ := ecf.Encode(wr)
-		watchParams, _ := entity.NewEntity(localfiles.TypeWatchRequest, cbor.RawMessage(rawWR))
-		uri := fmt.Sprintf("entity://%s/local/files", client.RemotePeerID())
-		watchResource := &types.ResourceTarget{Targets: []string{"local/files"}}
+		watchParams, _ := entity.NewEntity(hostfilesystem.TypeWatchRequest, cbor.RawMessage(rawWR))
+		uri := fmt.Sprintf("entity://%s/host/filesystem", client.RemotePeerID())
+		watchResource := &types.ResourceTarget{Targets: []string{"host/filesystem/" + rootName}} // §4.5: the resource names the root
 		watchEnv, _, werr := client.SendExecute(ctx, uri, "watch", watchParams, watchResource)
 		if werr != nil {
 			return FailCheck(fmt.Sprintf("§10.5 V2: watch op errored: %v", werr))
@@ -1004,7 +1030,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			return FailCheck(fmt.Sprintf("§10.5 V3: read failed (status=%d err=%v)", respData.Status, err))
 		}
 		fileEnt, _ := decodeResultEntity(respData.Result)
-		var fd localfiles.FileData
+		var fd hostfilesystem.FileData
 		if err := ecf.Decode(fileEnt.Data, &fd); err != nil {
 			return FailCheck("§10.5 V3: decode file entity: " + err.Error())
 		}
@@ -1030,7 +1056,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 
 	// V4: leaf-symlink rejection — cross-impl behavioral gate for the
 	// L5 MUST per DOMAIN-LOCAL-FILES v1.3 §8.3. Plant a symlink in the
-	// peer's mount pointing outside the root; attempt `local/files:read`
+	// peer's mount pointing outside the root; attempt `host/filesystem:read`
 	// on the symlink's tree path; assert 403 with the normatively-pinned
 	// `path_traversal_rejected` error code. Convergent fix shape across
 	// Rust C-1 + Python F-4 + Go's audit (commit ba21372). Requires the
@@ -1127,80 +1153,89 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 		})
 	})
 
+	runHFSRows(ctx, r, client, roundTripBase, roundTripRootOK)
+
 	return r.Results()
+}
+
+// rootConfigPrefixes is where a target keeps its root configurations, in
+// the order the validator looks: Am. 3 14.5's subtree, then 0.1's layout, in
+// which a root's configuration sat directly under the namespace. Discovery
+// only: nothing is scored on which one a target uses.
+var rootConfigPrefixes = []string{"system/config/host/filesystem/root/", "system/config/host/filesystem/"}
+
+// advertisedRoot is one root configuration a target holds.
+type advertisedRoot struct {
+	name string
+	cfg  hostfilesystem.RootConfigData
+}
+
+// advertisedRoots reads every root configuration the target holds, from the
+// first layout that has any (rootConfigPrefixes).
+func advertisedRoots(ctx context.Context, client *PeerClient) []advertisedRoot {
+	for _, prefix := range rootConfigPrefixes {
+		entries, _, err := client.TreeListing(ctx, prefix)
+		if err != nil || len(entries) == 0 {
+			continue
+		}
+		var roots []advertisedRoot
+		for name := range entries {
+			if name == "" || strings.Contains(name, "/") || hostfilesystem.ValidRootName(name) != nil {
+				continue
+			}
+			ent, _, gerr := client.TreeGet(ctx, prefix+name)
+			if gerr != nil || ent.Type != hostfilesystem.TypeRootConfig {
+				continue
+			}
+			var cfg hostfilesystem.RootConfigData
+			if derr := ecf.Decode(ent.Data, &cfg); derr != nil {
+				continue
+			}
+			roots = append(roots, advertisedRoot{name: name, cfg: cfg})
+		}
+		if len(roots) > 0 {
+			return roots
+		}
+	}
+	return nil
+}
+
+// writableFromHere reports whether the validator process can write into dir:
+// V2 and V3 bypass the handler and need the same machine.
+func writableFromHere(dir, tag string) bool {
+	if info, serr := os.Stat(dir); serr != nil || !info.IsDir() {
+		return false
+	}
+	probe := filepath.Join(dir, "."+tag+"-probe-"+fmt.Sprint(time.Now().UnixNano()))
+	if werr := os.WriteFile(probe, []byte{}, 0644); werr != nil {
+		return false
+	}
+	_ = os.Remove(probe)
+	return true
 }
 
 // discoverLocalFilesRoot finds a root whose filesystem_root is accessible
 // from the validator process (same machine). Returns (name, fs_root,
 // tree_prefix, ok). Used by V2 / V3 which need to bypass the handler.
 func discoverLocalFilesRoot(ctx context.Context, client *PeerClient) (string, string, string, bool) {
-	entries, _, err := client.TreeListing(ctx, "system/config/local/files/")
-	if err != nil || len(entries) == 0 {
-		return "", "", "", false
-	}
-	for name := range entries {
-		if strings.Contains(name, "/") || name == "" || name == "watch" {
-			continue // skip the watch/ sub-namespace and any compound keys
+	for _, r := range advertisedRoots(ctx, client) {
+		if r.cfg.FilesystemRoot != "" && writableFromHere(r.cfg.FilesystemRoot, "v2") {
+			return r.name, r.cfg.FilesystemRoot, hostfilesystem.RootPrefix(r.name), true
 		}
-		ent, _, gerr := client.TreeGet(ctx, "system/config/local/files/"+name)
-		if gerr != nil {
-			continue
-		}
-		var cfg localfiles.RootConfigData
-		if derr := ecf.Decode(ent.Data, &cfg); derr != nil {
-			continue
-		}
-		if cfg.FilesystemRoot == "" || cfg.Prefix == "" {
-			continue
-		}
-		if info, serr := os.Stat(cfg.FilesystemRoot); serr != nil || !info.IsDir() {
-			continue
-		}
-		probe := filepath.Join(cfg.FilesystemRoot, ".v2-probe-"+fmt.Sprint(time.Now().UnixNano()))
-		if werr := os.WriteFile(probe, []byte{}, 0644); werr != nil {
-			continue // not writable from validator process
-		}
-		_ = os.Remove(probe)
-		return name, cfg.FilesystemRoot, cfg.Prefix, true
 	}
 	return "", "", "", false
 }
 
 // discoverWritableLocalFilesPrefix returns the tree prefix of the first
-// writable local/files root the target advertises at
-// system/config/local/files/, for the over-the-wire read/write round-trip.
-//
-// Unlike discoverLocalFilesRoot, this does NOT require the validator process
-// to have local filesystem access to the peer's mount — the round-trip writes
-// happen over the wire, so all it needs is a root that is (a) not read_only
-// and (b) has a non-empty tree prefix. Returns ("", false) when the target
-// advertises no writable root (no --files mount), which the caller surfaces as
-// a clean WARN rather than a cascade of 404s.
+// writable root the target advertises, for the over-the-wire read/write
+// round-trip. It needs no local access to the peer's directory, only a root
+// that is not read_only. ("", false) when the target advertises none, which
+// the caller surfaces as a clean WARN rather than a cascade of 404s.
 func discoverWritableLocalFilesPrefix(ctx context.Context, client *PeerClient) (string, bool) {
-	entries, _, err := client.TreeListing(ctx, "system/config/local/files/")
-	if err != nil || len(entries) == 0 {
-		return "", false
-	}
-	for name := range entries {
-		if strings.Contains(name, "/") || name == "" || name == "watch" {
-			continue // skip the watch/ sub-namespace and any compound keys
+	for _, r := range advertisedRoots(ctx, client) {
+		if !r.cfg.ReadOnly {
+			return hostfilesystem.RootPrefix(r.name), true
 		}
-		ent, _, gerr := client.TreeGet(ctx, "system/config/local/files/"+name)
-		if gerr != nil {
-			continue
-		}
-		var cfg localfiles.RootConfigData
-		if derr := ecf.Decode(ent.Data, &cfg); derr != nil {
-			continue
-		}
-		if cfg.Prefix == "" || cfg.ReadOnly {
-			continue
-		}
-		prefix := cfg.Prefix
-		if !strings.HasSuffix(prefix, "/") {
-			prefix += "/"
-		}
-		return prefix, true
 	}
 	return "", false
 }
@@ -1208,37 +1243,10 @@ func discoverWritableLocalFilesPrefix(ctx context.Context, client *PeerClient) (
 // discoverDescriptorPublishingRoot finds a root with publish_descriptors=true.
 // Returns the same shape as discoverLocalFilesRoot.
 func discoverDescriptorPublishingRoot(ctx context.Context, client *PeerClient) (string, string, string, bool) {
-	entries, _, err := client.TreeListing(ctx, "system/config/local/files/")
-	if err != nil || len(entries) == 0 {
-		return "", "", "", false
-	}
-	for name := range entries {
-		if strings.Contains(name, "/") || name == "" || name == "watch" {
-			continue
+	for _, r := range advertisedRoots(ctx, client) {
+		if r.cfg.PublishDescriptors && r.cfg.FilesystemRoot != "" && writableFromHere(r.cfg.FilesystemRoot, "v3") {
+			return r.name, r.cfg.FilesystemRoot, hostfilesystem.RootPrefix(r.name), true
 		}
-		ent, _, gerr := client.TreeGet(ctx, "system/config/local/files/"+name)
-		if gerr != nil {
-			continue
-		}
-		var cfg localfiles.RootConfigData
-		if derr := ecf.Decode(ent.Data, &cfg); derr != nil {
-			continue
-		}
-		if !cfg.PublishDescriptors {
-			continue
-		}
-		if cfg.FilesystemRoot == "" || cfg.Prefix == "" {
-			continue
-		}
-		if info, serr := os.Stat(cfg.FilesystemRoot); serr != nil || !info.IsDir() {
-			continue
-		}
-		probe := filepath.Join(cfg.FilesystemRoot, ".v3-probe-"+fmt.Sprint(time.Now().UnixNano()))
-		if werr := os.WriteFile(probe, []byte{}, 0644); werr != nil {
-			continue
-		}
-		_ = os.Remove(probe)
-		return name, cfg.FilesystemRoot, cfg.Prefix, true
 	}
 	return "", "", "", false
 }
@@ -1271,7 +1279,7 @@ func decodeBlobChunks(ent entity.Entity) ([]hash.Hash, error) {
 
 // localBuildBlobHash returns the blob entity hash that the shared
 // CONTENT v3.6 substrate would produce for the given bytes. Used by
-// cross_handler_dedup_blob_hash to assert that the local/files:read
+// cross_handler_dedup_blob_hash to assert that the host/filesystem:read
 // path converges on the same value.
 func localBuildBlobHash(data []byte) hash.Hash {
 	blobEnt, _, _ := content.BuildCanonical(data)
@@ -1289,7 +1297,7 @@ func localFilesExecuteWrite(ctx context.Context, client *PeerClient, bodyBytes [
 // blob and chunks it names (A-67 §15.5: a held blob is not admitted by its
 // hash alone).
 func localFilesExecuteWriteCarrying(ctx context.Context, client *PeerClient, bodyBytes []byte, contentRef *hash.Hash, createDirs bool, resourcePath string, carried map[hash.Hash]entity.Entity) (types.ExecuteResponseData, entity.Envelope, error) {
-	wr := localfiles.WriteRequestData{
+	wr := hostfilesystem.WriteRequestData{
 		Bytes:      bodyBytes,
 		Content:    contentRef,
 		CreateDirs: createDirs,
@@ -1298,12 +1306,12 @@ func localFilesExecuteWriteCarrying(ctx context.Context, client *PeerClient, bod
 	if err != nil {
 		return types.ExecuteResponseData{}, entity.Envelope{}, fmt.Errorf("encode write request: %w", err)
 	}
-	paramsEnt, err := entity.NewEntity(localfiles.TypeWriteRequest, cbor.RawMessage(raw))
+	paramsEnt, err := entity.NewEntity(hostfilesystem.TypeWriteRequest, cbor.RawMessage(raw))
 	if err != nil {
 		return types.ExecuteResponseData{}, entity.Envelope{}, fmt.Errorf("build params entity: %w", err)
 	}
 	resource := &types.ResourceTarget{Targets: []string{resourcePath}}
-	uri := fmt.Sprintf("entity://%s/local/files", client.RemotePeerID())
+	uri := fmt.Sprintf("entity://%s/host/filesystem", client.RemotePeerID())
 	var env entity.Envelope
 	if len(carried) > 0 {
 		env, _, err = client.SendExecuteWithIncluded(ctx, uri, "write", paramsEnt, resource, carried)
@@ -1330,7 +1338,7 @@ func localFilesExecuteSimple(ctx context.Context, client *PeerClient, operation,
 		return types.ExecuteResponseData{}, entity.Envelope{}, fmt.Errorf("build params entity: %w", err)
 	}
 	resource := &types.ResourceTarget{Targets: []string{resourcePath}}
-	uri := fmt.Sprintf("entity://%s/local/files", client.RemotePeerID())
+	uri := fmt.Sprintf("entity://%s/host/filesystem", client.RemotePeerID())
 	env, _, err := client.SendExecute(ctx, uri, operation, paramsEnt, resource)
 	if err != nil {
 		return types.ExecuteResponseData{}, entity.Envelope{}, err
@@ -1345,7 +1353,7 @@ func localFilesExecuteSimple(ctx context.Context, client *PeerClient, operation,
 // symlinkEscapeCase describes one §8.3 containment probe: plant a symlink
 // escaping the peer root and drive one operation at it.
 type symlinkEscapeCase struct {
-	op      string // local/files operation to drive
+	op      string // host/filesystem operation to drive
 	dirLink bool   // link to a DIRECTORY (list) rather than a file
 	label   string // vector label for messages
 	why     string // why this callsite matters, quoted on failure

@@ -75,7 +75,7 @@ func TestInstallRetentionEndsAtItsEvent(t *testing.T) {
 	// observed: whether the peer's commit observer is wired, as the peer
 	// wires it. Without it, only the compute handler's own release ends a
 	// retention.
-	rig := func(t *testing.T, observed bool) (held func() bool, call func(op string, presented entity.Entity), remove func(), cs *store.MemoryContentStore) {
+	rig := func(t *testing.T, observed bool) (held func() bool, call func(op string, presented entity.Entity), remove func(), cs *store.MemoryContentStore, li store.LocationIndex) {
 		cs = store.NewMemoryContentStore()
 		cs.Put(identity)
 		cs.Put(midID)
@@ -83,7 +83,7 @@ func TestInstallRetentionEndsAtItsEvent(t *testing.T) {
 		if observed {
 			nli.AddCommitObserver(handler.RetentionEndObserver(cs))
 		}
-		li := store.NewNamespacedIndex(nli, peer)
+		li = store.NewNamespacedIndex(nli, peer)
 		expr := mustE(types.ComputeLiteralData{Value: uint64(7)}.ToEntity())
 		cs.Put(expr)
 		li.Set(exprPath, expr.ContentHash)
@@ -122,11 +122,11 @@ func TestInstallRetentionEndsAtItsEvent(t *testing.T) {
 				t.Fatalf("no subgraph bound at %s to remove", subgraph)
 			}
 		}
-		return held, call, remove, cs
+		return held, call, remove, cs, li
 	}
 
 	t.Run("uninstall", func(t *testing.T) {
-		held, call, _, cs := rig(t, false)
+		held, call, _, cs, _ := rig(t, false)
 		if held() {
 			t.Fatal("control: before any install, L is held")
 		}
@@ -144,8 +144,46 @@ func TestInstallRetentionEndsAtItsEvent(t *testing.T) {
 		}
 	})
 
+	// ARM-REPLAY-1 at uninstall, through a rebuild (binding-admission §24.1,
+	// §25.1, enumerated by enders): the subgraph record uninstall ended, its
+	// old bytes bound back, is not registered by the next start's rebuild.
+	// The running engine forgot it at uninstall, so the rebuild is the only
+	// road on which the proof decides; no wire row reaches it. No commit
+	// observer: uninstall's own release must end the proof. Control: an
+	// installation left in place is registered. Mutation, executed
+	// 2026-12-13: HandleUninstall without its ReleaseBound → red.
+	t.Run("arm-replay-1 uninstall then a rebuild", func(t *testing.T) {
+		for _, uninstall := range []bool{false, true} {
+			_, call, _, cs, li := rig(t, false)
+			call("install", l)
+			old, ok := li.Get(subgraph)
+			if !ok {
+				t.Fatalf("rig: install bound no subgraph at %s", subgraph)
+			}
+			if uninstall {
+				call("uninstall", l)
+				if _, ok := li.Get(subgraph); ok {
+					t.Fatal("rig: uninstall left the subgraph bound")
+				}
+				li.Set(subgraph, old) // the old bytes, bound back
+			}
+			restarted := NewEngine(cs, li, nil)
+			restarted.SetLocalPeerID(peer)
+			restarted.RebuildDependencyIndex()
+			restarted.mu.Lock()
+			registered := len(restarted.dependencyIndex[exprPath]) > 0
+			restarted.mu.Unlock()
+			switch {
+			case !uninstall && !registered:
+				t.Fatal("control: an installation left in place was not registered by the rebuild")
+			case uninstall && registered:
+				t.Fatal("a subgraph record uninstall ended, its old bytes bound back, was registered again by the rebuild: the proof outlived its record")
+			}
+		}
+	})
+
 	t.Run("replacement", func(t *testing.T) {
-		held, call, _, _ := rig(t, false)
+		held, call, _, _, _ := rig(t, false)
 		call("install", l)
 		call("install", l)
 		if !held() {
@@ -162,7 +200,7 @@ func TestInstallRetentionEndsAtItsEvent(t *testing.T) {
 	})
 
 	t.Run("removal", func(t *testing.T) {
-		held, call, remove, _ := rig(t, true)
+		held, call, remove, _, _ := rig(t, true)
 		call("install", l)
 		if !held() {
 			t.Fatal("control: after an install under L, L is not held")

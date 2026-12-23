@@ -48,7 +48,7 @@ func newL1MountAt(t *testing.T, prefix string) *l1Mount {
 	dir := t.TempDir()
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	if err := h.AddRoot("rev", RootConfigData{Prefix: prefix, FilesystemRoot: dir}, cs, li); err != nil {
 		t.Fatal(err)
 	}

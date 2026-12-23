@@ -1218,3 +1218,59 @@ Two lessons, one per side:
 Gates: `an_ambient_send_carries_the_grant_its_target_delivered` (`revision`), and
 `TestAnAcceptorCarriesOnlyACapabilityItHoldsFromTheDialer` (`core/peer`), each red with the fix undone. Promotion: a
 first bite of "the far end of a probe judges nothing". It is a candidate, not a rule.
+
+## 2026-12-13 — a deny row is refused first by whatever check is cheapest: RATIFIED (second and third bites)
+
+The rule above (*a deny row must be refusable ONLY by the rule it names*, candidate since 2026-10-05) bit twice in one
+row, `host_process.proc_2a_wildcard_entry_refused`, and the wire mutation (the bridge's literal rule deleted) is what
+showed it both times:
+- **The extension's own later check refused first.** The row asked a wildcard-only child to `run` a program; a
+  wildcard entry names no `allowances.programs`, so 13.3 refused it with §4.1 gone. Moved to `input` to the
+  validator's own process: owner-admitted, no allowances, nothing left to refuse it but §4.1.
+- **Dispatch refused first.** The child's resource was `*`. In a capability the *validator* signs, `*` canonicalizes
+  to the validator's namespace (PR-8), not the target's, so dispatch answered `403 capability_denied` before the
+  handler was asked. `/*/*`.
+- A third row (`proc_signal_ends_the_group`) passed with its rule removed because the peer ends the record when the
+  leader exits, so the orphan never showed. It now looks for the orphan (an argv marker, a `/proc` scan by a second run).
+
+**Ratified. Enforcement: every new wire deny row is mutation-run against a rebuilt peer before it is committed, and a
+survivor is read as a row defect first** (`~/.cache/scratch/hp-mut/wiremut.py` is the shape: apply, restart through
+peer-manager, run the category, restore from a copy).
+
+Also this session: **L-10 broke a unit fixture that the gate cannot see.** `ext/revision/follow`'s mesh test mounted a
+root without `SetOwnState` and sat red on `dev` for a day; the close-out quoted the gate (which runs no unit tests)
+and not the suite. A close-out names both: `go test ./core/... ./ext/... ./cmd/...` and the gate's per-pass exits.
+
+## 2026-12-13 — a row that leans on a second rule fails for that rule's reason; and HEAD stays still for a gate
+
+**A row must fail only on its own rule.** `proc_2b` (§15.1, consent at every link) ended its control by closing the
+process at the owner's `seq` 0. Under the mutation "one sequence per process" (§15.4, PROC-14's rule) that close was
+taken as a repeat, the process never ended, and `proc_2b` went red for PROC-14's reason. Each mutation reds exactly
+its own row, or the red does not say which rule broke. The fix was to judge the control by its answer and end the
+process by signal. **Method: run every mutation against the whole category, not only the row it targets, and read
+which rows went red.**
+
+**The gate refuses a moving tree, and it is right to.** A commit to Go code landed while `validate-complete.sh` was
+running (`38279714`, a seed-file refusal). The script's tree check printed *"The Go tree changed while this gate ran …
+not a measurement of either tree"* and exited 1. Every pass had read 0. Docs may change during a run; Go files,
+`go.mod` and **HEAD** may not, so packets wait for the gate too. Build branch work in a linked worktree
+(`~/.cache/scratch/<name>`), which moves neither.
+
+## A green suite says nothing about what an operation costs: count it (2026-12-13, candidate)
+
+Arch asked for REVISION's and a root's cost under a burst (arch `-13-n` §3a), and nobody had measured either. The
+first count found five go defects that every test and the full gate had passed: the watcher losing files written into
+a new directory, no overflow recovery, `BuildTrie` storing 23× its trie in unreferenced intermediates, a carried
+deletion marker rebuilding the version trie on every later version, and the marker puts storing intermediates too.
+Deleting one 200-file directory under `auto_version` wrote 1.45M trie nodes in 42 s; after the fixes, 923 in 2.3 s.
+None of it was a wrong answer: every root, every binding and every wire reply was right. **A test checks the answer.
+Only a count of what was written, and how long the tree took to match the disk, sees a cost or a loss that eventually
+looks right.**
+
+**The rule.** Before saying anything about what an operation costs, or that a watcher "keeps up", run the gated
+measurements and quote their numbers with the commit: `ext/hostfilesystem/burst_cost_test.go` (`MEASURE_BURST=1`;
+`TestBurstDiag_ADirectoryCopiedIn` names each path a burst loses) and `ext/revision/follow/link_cost_test.go`
+(`LINK_COST=1`; `TestRevisionCost_WhoRewritesTheTrieOnADelete` splits the cost by posture). Count entities by type
+with a wrapping store; a rebuild that writes the same root is not free if it writes other nodes. The defects' own
+gates are ordinary tests (`TestWatchedWalk_…`, `TestWatcher_AnOverflowRescansTheRoot`, `TestBuildTrie_Writes…`,
+`TestTriePutAll_…`, `TestEmitDeletionMarkers_ACarriedMarkerDoesNotRebuildTheTrie`); the measurements are not gates.

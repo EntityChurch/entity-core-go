@@ -44,10 +44,11 @@ import (
 	discoverymdns "go.entitychurch.org/entity-core-go/ext/discovery/mdns"
 	"go.entitychurch.org/entity-core-go/ext/handlers"
 	"go.entitychurch.org/entity-core-go/ext/history"
+	"go.entitychurch.org/entity-core-go/ext/hostfilesystem"
+	"go.entitychurch.org/entity-core-go/ext/hostprocess"
 	"go.entitychurch.org/entity-core-go/ext/httplive"
 	"go.entitychurch.org/entity-core-go/ext/identity"
 	"go.entitychurch.org/entity-core-go/ext/inbox"
-	"go.entitychurch.org/entity-core-go/ext/localfiles"
 	extnetwork "go.entitychurch.org/entity-core-go/ext/network"
 	"go.entitychurch.org/entity-core-go/ext/publishedroot"
 	"go.entitychurch.org/entity-core-go/ext/query"
@@ -75,11 +76,19 @@ func main() {
 	addr := flag.String("addr", "", "TCP listen address (overrides config.toml)")
 	debug := flag.Bool("debug", false, "enable debug protocol logging")
 	acceptTLS13 := flag.Bool("accept-tls13", true, "answer a tls13 ClientHello on this peer's listeners (channel DRAFT 3 §4.2: TLS 1.3, X25519MLKEM768 only, ALPN entity-core/1, binding value = the RFC 9266 exporter). A secure binding, served beside ecs by default; false closes a ClientHello with no byte. A dial speaks tls13 only to an address that names it (tls13://host:port).")
+	hostProcess := flag.Bool("host-process", false, "install EXTENSION-HOST-PROCESS at host/process: this peer starts programs, as the account it runs as, for a caller whose grant names host/process and the program literally. That is remote code execution for every such grant, and a shell is this peer's whole authority (its key is readable by the account). Off by default; installing is the owner's act")
+	var hostProcessGrants stringsFlag
+	var hostFilesystemGrants stringsFlag
+	var filesExclude stringsFlag
+	flag.Var(&filesExclude, "files-exclude", "EXTENSION-HOST-FILESYSTEM §8.4: keep a path (it holds a /) or a name pattern (`.ssh`, `*.pem`) out of every root: refused, never listed, never watched. Repeatable")
+	filesExcludeOwnState := flag.Bool("files-exclude-own-state", true, "EXTENSION-HOST-FILESYSTEM §8.4: put this peer's own state (~/.entity and its store) on the exclusion list. On by default; =false serves it through any root that contains it")
+	flag.Var(&hostFilesystemGrants, "host-filesystem-grant", "grant one peer EXTENSION-HOST-FILESYSTEM on this peer, as <PEER_ID>=<ROOT>[,<ROOT>…]: every operation over each named root. Repeatable. A §6.9a seed entry for that peer, merged with any -host-process-grant for it")
+	flag.Var(&hostProcessGrants, "host-process-grant", "grant one peer EXTENSION-HOST-PROCESS on this peer, as <PEER_ID>=<PROGRAM>[,<PROGRAM>…][:terminal]: every operation over that peer's own processes, the programs by absolute path (13.3 allowances.programs), :terminal to let spawn open one. Repeatable; requires -host-process. A §6.9a seed entry for that peer, so it reaches the caller in the connection grant this peer signs at the handshake; as any seed entry it is written only where none is bound. The same flag as rust's --host-process-grant")
 	acceptPlain := flag.Bool("accept-plain", false, "answer a plain open on this peer's listeners (channel DRAFT 3 §4.4): the session with NO confidentiality — paths, operations and identities cross in the clear; identity, declarations, authority and requests stay signed. Off, a plain open is closed with no byte. ecs, the floor, is always served. A dial speaks plain only to an address that names it (plain://host:port).")
 	openAccess := flag.Bool("open-access", false, "[DEPRECATED in v7.74; removed in v7.75] grant full access to connecting peers (degenerate seed policy default → *). Migrate to --seed-policy / WithSeedPolicy.")
 	seedPolicyFile := flag.String("seed-policy-file", "", "path to a seed-policy JSON file in the KEYSTONE CANONICAL format ({\"version\":1,\"entries\":[{\"grantee\":\"<self|default|hex|base58>\",\"grants\":[<§3.6 grant>...]}]}) — protocol-generator/shared/seed-policy/seed-policy.schema.json, per V7 v7.74 §6.9a; the v7.75 replacement for --open-access. Seeds system/capability/policy/{grantee} entries at L0. A per-identity hex grantee grants ONLY that peer, so unknown peers stay gated by the initial-grant policy — the posture a recognize-on-attest gating check needs. `self` entries are ignored (the peer-owner cap is materialized from --name).")
 	readyFile := flag.String("ready-file", "", "write JSON {addr, peer_id} to this file when ready")
-	filesRoot := flag.String("files", "", "expose filesystem directory (format: name:/path:tree/prefix/)")
+	filesRoot := flag.String("files", "", "EXTENSION-HOST-FILESYSTEM: expose a directory as root `name` (format: name:/path); its tree prefix is host/filesystem/{name}/. A grant naming host/filesystem literally is still needed to reach it (-host-filesystem-grant)")
 	publishDescriptors := flag.Bool("publish-descriptors", false, "DOMAIN-LOCAL-FILES v1.3 §10.5 V3: when set, the --files root is configured with publish_descriptors=true so file reads write `system/content/descriptor/{hash}` entities into the local tree. Arms local_files.v3_descriptor_publish_exercised.")
 	historyFlag := flag.String("history", "", "enable history recording (format: pattern[:max_depth], e.g. \"*:1000\" or \"project/*\")")
 	clockTickMs := flag.Uint64("clock-tick-ms", 0, "enable periodic clock tick emission every N ms (EXTENSION-CLOCK §2.5 tick_interval; 0 = disabled, the spec default). Writes system/clock/tick/latest, which subscribers watch via system/clock/tick/*")
@@ -234,6 +243,16 @@ func main() {
 	}
 	if *seedPolicyFile != "" {
 		opts = append(opts, peer.WithSeedPolicyFromFile(*seedPolicyFile))
+	}
+	if len(hostProcessGrants) > 0 && !*hostProcess {
+		log.Fatalf("-host-process-grant requires -host-process (the grant names a handler this peer would not serve)")
+	}
+	if len(hostProcessGrants)+len(hostFilesystemGrants) > 0 {
+		seeds, err := hostBridgeSeeds(hostProcessGrants, hostFilesystemGrants)
+		if err != nil {
+			log.Fatalf("%v", err)
+		}
+		opts = append(opts, peer.WithSeedPolicy(seeds))
 	}
 
 	// Wire query extension: index maintainer + sync hook + handler.
@@ -596,10 +615,30 @@ func main() {
 	// can rehydrate via filesH.Load() on restart per GUIDE-RESTART-AND-
 	// PERSISTENCE §3 (A.6). The --files flag adds an additional explicit
 	// root after Load runs.
-	filesH := localfiles.NewHandler(debugLog)
+	filesH := hostfilesystem.NewHandler(debugLog)
+	// The operator's exclusion list (EXTENSION-HOST-FILESYSTEM §8.4, Am. 3
+	// 14.2): -files-exclude entries, plus this peer's own state as a ready
+	// entry unless -files-exclude-own-state=false. Every peer this binary
+	// runs keeps its keys, grants and store under ~/.entity, and an explicit
+	// --storage-path may sit elsewhere. Asked for and not placeable, the list
+	// stays undeclared and every root is refused: the operator's setting is
+	// never silently dropped.
+	if exclude, err := filesExclusions(filesExclude, *filesExcludeOwnState, *storagePath); err != nil {
+		log.Printf("WARNING: host/filesystem serves no root: %v", err)
+	} else if err := filesH.SetExclusions(exclude...); err != nil {
+		log.Fatalf("host/filesystem exclusion list: %v", err)
+	}
+	var hostProcH *hostprocess.Handler
+	if *hostProcess {
+		hostProcH = hostprocess.NewHandler(debugLog)
+		opts = append(opts,
+			peer.WithHandler(hostprocess.HandlerPattern, hostProcH),
+			peer.WithCloseFunc(func() { _ = hostProcH.Close() }),
+		)
+	}
 	filesEvents := make(chan store.TreeChangeEvent, 256)
 	opts = append(opts,
-		peer.WithHandler("local/files", filesH),
+		peer.WithHandler(filesH.Manifest().Pattern, filesH),
 		peer.WithTreeEventSink(filesEvents),
 		peer.WithCloseFunc(func() { _ = filesH.Close() }),
 	)
@@ -632,6 +671,12 @@ func main() {
 	// Bind the network handler to the peer (EnsureConnected/evict seams +
 	// self-authored lifecycle subscribe/advance).
 	networkH.Bind(p)
+	if hostProcH != nil {
+		hostProcH.Bind(p.Store(), p.LocationIndex(), p.PeerID(), p.Identity().ContentHash)
+		// §5.4: a process somebody watches is not idle.
+		hostProcH.SetWatchProbe(engine.Watching)
+		log.Printf("host/process installed: programs run for a grant whose allowances name them (EXTENSION-HOST-PROCESS Am. 5 16.4)")
+	}
 
 	// Wire compute engine after peer construction (needs peer ID + notifying index).
 	computeEngine.SetLocalPeerID(string(p.PeerID()))
@@ -952,26 +997,25 @@ func main() {
 	// (via Load) and explicit --files roots share the same reverse-write
 	// pump that bridges tree mutations back to the filesystem.
 	filesH.StartReverseWrite(engineCtx, filesEvents, p.Store(), p.LocationIndex(), string(p.PeerID()))
-	// Rehydrate any persisted root configs (system/config/local/files/*)
+	// Rehydrate any persisted root configs (system/config/host/filesystem/*)
 	// and restart their fsnotify watchers. No-op on a fresh peer; idempotent
 	// on re-runs. GUIDE-RESTART-AND-PERSISTENCE §3 / A.6.
 	if err := filesH.Load(engineCtx, p.Store(), p.LocationIndex(), p.Identity().ContentHash); err != nil {
-		log.Printf("WARNING: local-files Load failed: %v", err)
+		log.Printf("WARNING: host-filesystem Load failed: %v", err)
 	}
 	if *filesRoot != "" {
-		rootName, rootPath, rootPrefix, err := parseFilesFlag(*filesRoot)
+		rootName, rootPath, err := parseFilesFlag(*filesRoot)
 		if err != nil {
 			log.Fatalf("parse --files flag: %v", err)
 		}
-		cfg := localfiles.RootConfigData{
-			Prefix:             rootPrefix,
+		cfg := hostfilesystem.RootConfigData{
 			FilesystemRoot:     rootPath,
 			PublishDescriptors: *publishDescriptors,
 		}
 		if err := filesH.AddRoot(rootName, cfg, p.Store(), p.LocationIndex()); err != nil {
 			log.Fatalf("add files root: %v", err)
 		}
-		if err := filesH.StartWatching(engineCtx, rootName, p.Store(), p.LocationIndex(), p.Identity().ContentHash); errors.Is(err, localfiles.ErrRootNotCovered) {
+		if err := filesH.StartWatching(engineCtx, rootName, p.Store(), p.LocationIndex(), p.Identity().ContentHash); errors.Is(err, hostfilesystem.ErrRootNotCovered) {
 			log.Printf("WARNING: %v", err)
 		} else {
 			if err != nil {
@@ -979,7 +1023,7 @@ func main() {
 			} else {
 				log.Printf("File watcher started for %s", rootName)
 			}
-			log.Printf("Local files: %s → %s (tree prefix: %s)", rootName, rootPath, rootPrefix)
+			log.Printf("host/filesystem: root %s → %s (tree prefix: %s)", rootName, rootPath, hostfilesystem.RootPrefix(rootName))
 		}
 	}
 
@@ -1195,12 +1239,21 @@ func loadNamedPeer(name string) (opts []peer.Option, listenAddr string, staticRe
 }
 
 // parseFilesFlag parses the --files flag value in "name:/path:tree/prefix/" format.
-func parseFilesFlag(value string) (name, fsPath, prefix string, err error) {
-	parts := strings.SplitN(value, ":", 3)
-	if len(parts) != 3 {
-		return "", "", "", fmt.Errorf("expected format name:/path:tree/prefix/, got %q", value)
+// parseFilesFlag reads -files name:/path. A root carries no prefix: its tree
+// prefix is host/filesystem/{name}/ by construction (EXTENSION-HOST-FILESYSTEM
+// §2.5), so a third part is refused rather than ignored.
+func parseFilesFlag(value string) (name, fsPath string, err error) {
+	name, fsPath, ok := strings.Cut(value, ":")
+	if !ok || name == "" || fsPath == "" {
+		return "", "", fmt.Errorf("expected format name:/path, got %q", value)
 	}
-	return parts[0], parts[1], parts[2], nil
+	if strings.Contains(fsPath, ":") {
+		return "", "", fmt.Errorf("-files %q: a root names no tree prefix (it is host/filesystem/%s/); expected name:/path", value, name)
+	}
+	if err := hostfilesystem.ValidRootName(name); err != nil {
+		return "", "", fmt.Errorf("-files %q: %w", value, err)
+	}
+	return name, fsPath, nil
 }
 
 // validateChunkEFlags enforces the impl plan §3 flag combination rules.
@@ -1665,4 +1718,73 @@ func splitCSV(value string) []string {
 		}
 	}
 	return out
+}
+
+// sqliteFiles is every file a SQLite store at path writes: the database and
+// the journal, write-ahead log and shared-memory files beside it. The store's
+// directory is not named, since it may be any directory (EXTENSION-HOST-FILESYSTEM §8.4, L-10).
+func sqliteFiles(path string) []string {
+	if path == "" {
+		return nil
+	}
+	return []string{path, path + "-journal", path + "-wal", path + "-shm"}
+}
+
+// stringsFlag is a repeatable string flag.
+// filesExclusions is the exclusion list entity-peer declares: the operator's
+// entries, and the peer's own state when ownState asks for it. An error when
+// the own state is asked for and cannot be placed.
+func filesExclusions(entries []string, ownState bool, storagePath string) ([]string, error) {
+	list := append([]string(nil), entries...)
+	if !ownState {
+		return list, nil
+	}
+	entityDir, err := config.EntityDir()
+	if err != nil {
+		return nil, fmt.Errorf("the peer's own state cannot be placed (%v); -files-exclude-own-state=false serves roots without it", err)
+	}
+	return append(append(list, entityDir), sqliteFiles(storagePath)...), nil
+}
+
+type stringsFlag []string
+
+func (f *stringsFlag) String() string     { return strings.Join(*f, ",") }
+func (f *stringsFlag) Set(v string) error { *f = append(*f, v); return nil }
+
+// hostBridgeSeeds is one §6.9a seed entry per grantee holding every
+// -host-process-grant and -host-filesystem-grant for it: a seed entry is
+// written only where none is bound, so a second entry for the same peer would
+// be dropped unseen.
+func hostBridgeSeeds(processSpecs, filesystemSpecs []string) ([]peer.SeedPolicyEntry, error) {
+	byGrantee := map[crypto.PeerID][]types.GrantEntry{}
+	var order []crypto.PeerID
+	add := func(id crypto.PeerID, entries []types.GrantEntry) {
+		if _, seen := byGrantee[id]; !seen {
+			order = append(order, id)
+		}
+		byGrantee[id] = append(byGrantee[id], entries...)
+	}
+	for _, spec := range processSpecs {
+		g, err := hostprocess.ParseOwnerGrant(spec)
+		if err != nil {
+			return nil, err
+		}
+		entries, err := g.Entries()
+		if err != nil {
+			return nil, err
+		}
+		add(g.Grantee, entries)
+	}
+	for _, spec := range filesystemSpecs {
+		g, err := hostfilesystem.ParseOwnerGrant(spec)
+		if err != nil {
+			return nil, err
+		}
+		add(g.Grantee, g.Entries())
+	}
+	out := make([]peer.SeedPolicyEntry, 0, len(order))
+	for _, id := range order {
+		out = append(out, peer.SeedPolicyForPeerID(id, byGrantee[id]))
+	}
+	return out, nil
 }

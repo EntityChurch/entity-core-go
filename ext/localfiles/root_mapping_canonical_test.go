@@ -42,7 +42,7 @@ func TestRootMappingMatchesInCanonicalAbsoluteForm(t *testing.T) {
 	}
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	if err := h.AddRoot("rel", RootConfigData{Prefix: "local/files/rel", FilesystemRoot: rel}, cs, li); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestRootOverlapIsCheckedInOneForm(t *testing.T) {
 			{"local/files/a/b/", abs("local/files/a/")},
 		} {
 			for _, rehydrate := range []bool{false, true} {
-				h := NewHandler(nil)
+				h := testHandler(nil)
 				if known {
 					h.localNS = local
 				}
@@ -128,7 +128,7 @@ func TestRootOverlapIsCheckedInOneForm(t *testing.T) {
 			}
 		}
 
-		h := NewHandler(nil)
+		h := testHandler(nil)
 		if known {
 			h.localNS = local
 		}

@@ -1,4 +1,4 @@
-// Command probe-files issues a single local/files operation against a peer for
+// Command probe-files issues a single host/filesystem operation against a peer for
 // diagnostics.
 //
 // Usage: probe-files [-channel=ecs|plain] <addr> <operation> <tree-path> [content].
@@ -15,7 +15,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/types"
-	"go.entitychurch.org/entity-core-go/ext/localfiles"
+	"go.entitychurch.org/entity-core-go/ext/hostfilesystem"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -40,9 +40,9 @@ func main() {
 		fmt.Fprintf(os.Stderr, "  write  <tree-path> <content>    Write content to a file\n")
 		fmt.Fprintf(os.Stderr, "  delete <tree-path>              Delete a file\n")
 		fmt.Fprintf(os.Stderr, "\nExamples:\n")
-		fmt.Fprintf(os.Stderr, "  probe-files localhost:9002 list local/files/shared/\n")
-		fmt.Fprintf(os.Stderr, "  probe-files localhost:9002 read local/files/shared/readme.txt\n")
-		fmt.Fprintf(os.Stderr, "  probe-files localhost:9002 write local/files/shared/new.txt 'hello world'\n")
+		fmt.Fprintf(os.Stderr, "  probe-files localhost:9002 list host/filesystem/shared/\n")
+		fmt.Fprintf(os.Stderr, "  probe-files localhost:9002 read host/filesystem/shared/readme.txt\n")
+		fmt.Fprintf(os.Stderr, "  probe-files localhost:9002 write host/filesystem/shared/new.txt 'hello world'\n")
 		os.Exit(2)
 	}
 	addr := os.Args[1]
@@ -85,18 +85,18 @@ func main() {
 			os.Exit(2)
 		}
 		body := []byte(os.Args[4])
-		raw, _ := ecf.Encode(localfiles.WriteRequestData{
+		raw, _ := ecf.Encode(hostfilesystem.WriteRequestData{
 			Bytes:      body,
 			CreateDirs: true,
 		})
-		paramsEntity, _ = entity.NewEntity(localfiles.TypeWriteRequest, cbor.RawMessage(raw))
+		paramsEntity, _ = entity.NewEntity(hostfilesystem.TypeWriteRequest, cbor.RawMessage(raw))
 	default:
 		raw, _ := ecf.Encode(map[string]interface{}{})
 		paramsEntity, _ = entity.NewEntity("primitive/map", cbor.RawMessage(raw))
 	}
 
 	resource := &types.ResourceTarget{Targets: []string{treePath}}
-	uri := fmt.Sprintf("entity://%s/local/files", peerID)
+	uri := fmt.Sprintf("entity://%s/host/filesystem", peerID)
 
 	env, _, err := client.SendExecute(ctx, uri, operation, paramsEntity, resource)
 	if err != nil {

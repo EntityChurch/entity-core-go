@@ -22,7 +22,7 @@ func filesOwnGrant(t testing.TB, h *Handler, cs store.ContentStore, li store.Loc
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := peer.InstallHandlerGrant(kp, id, cs, li, handlerPattern, NewHandler(nil).Manifest().InternalScope); err != nil {
+	if _, err := peer.InstallHandlerGrant(kp, id, cs, li, handlerPattern, testHandler(nil).Manifest().InternalScope); err != nil {
 		t.Fatal(err)
 	}
 	h.mu.Lock()

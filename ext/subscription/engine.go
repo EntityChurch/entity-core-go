@@ -194,6 +194,37 @@ func (e *Engine) MaxSubscribersPerPrefix() uint64 {
 	return e.maxSubscribersPerPrefix
 }
 
+// Watching reports whether a live subscription on this peer would deliver a
+// change at the qualified path: its pattern covers the path, its record is
+// still the one subscribe wrote (or it is the peer's own), no limit has ended
+// it, and the capability it was made under is live. It changes nothing and
+// grants nothing: it is the question a bridge asks before it hangs up a
+// process somebody is watching (host/process §5.4).
+func (e *Engine) Watching(path string) bool {
+	for _, id := range e.matchSubscriptions(path) {
+		e.mu.RLock()
+		sub, ok := e.subscriptions[id]
+		var data types.SubscriptionData
+		var action limitAction
+		var own bool
+		if ok {
+			data, own = sub.data, sub.peerOwn
+			action, _ = e.checkLimits(sub)
+		}
+		e.mu.RUnlock()
+		if !ok || action == limitTerminate {
+			continue
+		}
+		if own {
+			return true
+		}
+		if e.recordArmed(id) && e.subscriberLive(data) == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // SubscriberCountForPrefix counts active subscriptions for a given qualified pattern.
 func (e *Engine) SubscriberCountForPrefix(pattern string) int {
 	e.mu.RLock()
@@ -498,6 +529,33 @@ func (e *Engine) subscribeWrote(cs store.ContentStore, local crypto.PeerID, path
 	return handler.RecordWritten(cs, abs, bound)
 }
 
+// recordArmed reports whether the record bound at system/subscription/{id} is
+// one subscribe wrote and still the one it wrote last there (subscribeWrote).
+// Anything else, including a store failure, is not armed.
+func (e *Engine) recordArmed(id string) bool {
+	e.mu.RLock()
+	li, cs, local := e.locationIndex, e.store, e.localPeer
+	e.mu.RUnlock()
+	if li == nil || cs == nil {
+		return false
+	}
+	path := handlerPattern + "/" + id
+	bound, ok := li.Get(path)
+	if !ok {
+		return false
+	}
+	ent, ok := cs.Get(bound)
+	if !ok || ent.Type != types.TypeSubscription {
+		return false
+	}
+	sub, err := types.SubscriptionDataFromEntity(ent)
+	if err != nil || sub.SubscriptionID != id {
+		return false
+	}
+	armed, err := e.subscribeWrote(cs, local, path, bound, sub)
+	return err == nil && armed
+}
+
 // IsPeerOwn reports whether id names an armed subscription of the peer's own.
 func (e *Engine) IsPeerOwn(id string) bool {
 	_, ok := e.peerOwnSubscriber(id)
@@ -655,6 +713,17 @@ func (e *Engine) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult {
 
 		// Check event filter.
 		if !containsEvent(sub.data.Events, eventStr) {
+			continue
+		}
+
+		// The trigger reads the proof (binding-admission §25.1, §26): a
+		// subscription whose record another writer replaced or removed has
+		// ended, and its old bytes bound back do not re-arm it. The running
+		// registration is not the proof; the record still being the one
+		// subscribe last wrote is. A peer-own subscription has no record.
+		if !sub.peerOwn && !e.recordArmed(subID) {
+			e.debugf("subscription %s ended: its record is no longer the one subscribe last wrote", subID)
+			e.Remove(subID)
 			continue
 		}
 
@@ -1177,11 +1246,18 @@ func (e *Engine) terminateSubscription(subscriptionID, reason string) {
 	}
 
 	// Any end §3 gives a subscription ends its retention of the delivery
-	// token's chain (companion DRAFT 8 item 20): every generation at its path
-	// (the peer's commit observer ends them on the removal too), and the
-	// pre-generation effect.
-	if q, ok := e.locationIndex.(interface{ Qualify(string) string }); ok {
-		if err := store.ReleaseExcept(store.DurableContent(e.store), store.BoundPrefix(q.Qualify(path)), ""); err != nil {
+	// token's chain (companion DRAFT 8 item 20), and with it the proof that
+	// subscribe wrote the record (binding-admission §24.1, §25.1): every
+	// written mark and every generation at its path, by this ender itself,
+	// whatever index the engine has and whether or not a commit observer is
+	// wired; and the pre-generation effect. A release that depended on the
+	// index re-armed the entry at the next start when its bytes were bound
+	// back.
+	e.mu.RLock()
+	abs := capability.Canonicalize(path, e.localPeer)
+	e.mu.RUnlock()
+	for _, prefix := range []string{store.WrittenPrefix(abs), store.BoundPrefix(abs)} {
+		if err := store.ReleaseExcept(store.DurableContent(e.store), prefix, ""); err != nil {
 			e.debugf("terminating subscription %s: release: %v", subscriptionID, err)
 		}
 	}

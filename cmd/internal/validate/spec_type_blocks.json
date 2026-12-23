@@ -1126,6 +1126,541 @@
    },
    "source": "ENTITY-NATIVE-TYPE-SYSTEM.md"
   },
+  "host/filesystem/deleted": {
+   "def": {
+    "Name": "host/filesystem/deleted",
+    "Extends": "",
+    "Fields": {
+     "existed": {
+      "TypeRef": "primitive/bool",
+      "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "path": {
+      "TypeRef": "primitive/string",
+      "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     }
+    },
+    "Layout": null,
+    "TypeParams": null,
+    "TypeArgs": null
+   },
+   "source": "EXTENSION-HOST-FILESYSTEM.md"
+  },
+  "host/filesystem/directory": {
+   "def": {
+    "Name": "host/filesystem/directory",
+    "Extends": "",
+    "Fields": {
+     "children": {
+      "TypeRef": "",
+      "Optional": true,
+      "ArrayOf": {
+       "TypeRef": "host/filesystem/directory/entry",
+       "Optional": false,
+       "ArrayOf": null,
+       "MapOf": null,
+       "UnionOf": null,
+       "TypeParam": "",
+       "TypeArgs": null,
+       "Default": null,
+       "KeyType": "",
+       "ByteSize": null,
+       "Constraints": null
+      },
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "modified_at": {
+      "TypeRef": "primitive/uint",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "path": {
+      "TypeRef": "primitive/string",
+      "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     }
+    },
+    "Layout": null,
+    "TypeParams": null,
+    "TypeArgs": null
+   },
+   "source": "EXTENSION-HOST-FILESYSTEM.md"
+  },
+  "host/filesystem/directory/entry": {
+   "def": {
+    "Name": "host/filesystem/directory/entry",
+    "Extends": "",
+    "Fields": {
+     "entity_path": {
+      "TypeRef": "system/tree/path",
+      "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "entry_type": {
+      "TypeRef": "primitive/string",
+      "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "modified_at": {
+      "TypeRef": "primitive/uint",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "name": {
+      "TypeRef": "primitive/string",
+      "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "size": {
+      "TypeRef": "primitive/uint",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     }
+    },
+    "Layout": null,
+    "TypeParams": null,
+    "TypeArgs": null
+   },
+   "source": "EXTENSION-HOST-FILESYSTEM.md"
+  },
+  "host/filesystem/file": {
+   "def": {
+    "Name": "host/filesystem/file",
+    "Extends": "",
+    "Fields": {
+     "content": {
+      "TypeRef": "system/hash",
+      "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "media_type": {
+      "TypeRef": "primitive/string",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "modified_at": {
+      "TypeRef": "primitive/uint",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "path": {
+      "TypeRef": "primitive/string",
+      "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "size": {
+      "TypeRef": "primitive/uint",
+      "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "written": {
+      "TypeRef": "primitive/bool",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     }
+    },
+    "Layout": null,
+    "TypeParams": null,
+    "TypeArgs": null
+   },
+   "source": "EXTENSION-HOST-FILESYSTEM.md"
+  },
+  "host/filesystem/root-config": {
+   "def": {
+    "Name": "host/filesystem/root-config",
+    "Extends": "",
+    "Fields": {
+     "exclude": {
+      "TypeRef": "",
+      "Optional": true,
+      "ArrayOf": {
+       "TypeRef": "primitive/string",
+       "Optional": false,
+       "ArrayOf": null,
+       "MapOf": null,
+       "UnionOf": null,
+       "TypeParam": "",
+       "TypeArgs": null,
+       "Default": null,
+       "KeyType": "",
+       "ByteSize": null,
+       "Constraints": null
+      },
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "filesystem_root": {
+      "TypeRef": "primitive/string",
+      "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "include": {
+      "TypeRef": "",
+      "Optional": true,
+      "ArrayOf": {
+       "TypeRef": "primitive/string",
+       "Optional": false,
+       "ArrayOf": null,
+       "MapOf": null,
+       "UnionOf": null,
+       "TypeParam": "",
+       "TypeArgs": null,
+       "Default": null,
+       "KeyType": "",
+       "ByteSize": null,
+       "Constraints": null
+      },
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "publish_descriptors": {
+      "TypeRef": "primitive/bool",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "read_only": {
+      "TypeRef": "primitive/bool",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     }
+    },
+    "Layout": null,
+    "TypeParams": null,
+    "TypeArgs": null
+   },
+   "source": "EXTENSION-HOST-FILESYSTEM.md"
+  },
+  "host/filesystem/watch-request": {
+   "def": {
+    "Name": "host/filesystem/watch-request",
+    "Extends": "",
+    "Fields": {
+     "action": {
+      "TypeRef": "primitive/string",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "debounce_ms": {
+      "TypeRef": "primitive/uint",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     }
+    },
+    "Layout": null,
+    "TypeParams": null,
+    "TypeArgs": null
+   },
+   "source": "EXTENSION-HOST-FILESYSTEM.md"
+  },
+  "host/filesystem/watcher-config": {
+   "def": {
+    "Name": "host/filesystem/watcher-config",
+    "Extends": "",
+    "Fields": {
+     "debounce_ms": {
+      "TypeRef": "primitive/uint",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "error_message": {
+      "TypeRef": "primitive/string",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "root_name": {
+      "TypeRef": "primitive/string",
+      "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "status": {
+      "TypeRef": "primitive/string",
+      "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     }
+    },
+    "Layout": null,
+    "TypeParams": null,
+    "TypeArgs": null
+   },
+   "source": "EXTENSION-HOST-FILESYSTEM.md"
+  },
+  "host/filesystem/write-request": {
+   "def": {
+    "Name": "host/filesystem/write-request",
+    "Extends": "",
+    "Fields": {
+     "bytes": {
+      "TypeRef": "primitive/bytes",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "content": {
+      "TypeRef": "system/hash",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "create_dirs": {
+      "TypeRef": "primitive/bool",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "media_type": {
+      "TypeRef": "primitive/string",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     }
+    },
+    "Layout": null,
+    "TypeParams": null,
+    "TypeArgs": null
+   },
+   "source": "EXTENSION-HOST-FILESYSTEM.md"
+  },
   "local/files/deleted": {
    "def": {
     "Name": "local/files/deleted",
@@ -19244,6 +19779,12 @@
    "type_blocks": 6,
    "registrations": 0,
    "values": 2,
+   "unreadable": 0
+  },
+  "EXTENSION-HOST-FILESYSTEM.md": {
+   "type_blocks": 8,
+   "registrations": 0,
+   "values": 5,
    "unreadable": 0
   },
   "EXTENSION-IDENTITY.md": {

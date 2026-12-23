@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"os"
 	"path/filepath"
 	"testing"
@@ -77,4 +78,58 @@ func TestWithSeedPolicyFromFile_RejectsWrongVersion(t *testing.T) {
 		}
 	}()
 	WithSeedPolicyFromFile(p)(&config{})
+}
+
+// TestWithSeedPolicyFromFile_ReadsGrantDataAsKeystoneShapesIt is keystone's
+// grant_data (seed-policy README §3, K-13h-1): a grant's allowances and
+// constraints are objects whose values are a string, an array of strings or
+// a boolean, read onto the CBOR map one to one. Anything else refuses the
+// file, null included: never coerced, never dropped. Until 2026-12-13 go read
+// both keys with no error and dropped them, so a host/process grant naming
+// programs started a peer whose grant named none.
+//
+// Mutations: drop the grant_data read → the allowances arm reads an empty
+// map, red; read null as absent → the null arm parses, red.
+func TestWithSeedPolicyFromFile_ReadsGrantDataAsKeystoneShapesIt(t *testing.T) {
+	grant := func(extra string) string {
+		return `{"version":1,"entries":[{"grantee":"default","grants":[{"handlers":{"include":["host/process"]},"resources":{"include":["host/process/*"]},"operations":{"include":["run"]}` + extra + `}]}]}`
+	}
+	read := func(doc string) (c *config, panicked any) {
+		p := filepath.Join(t.TempDir(), "seed.json")
+		if err := os.WriteFile(p, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c = &config{}
+		defer func() { panicked = recover() }()
+		WithSeedPolicyFromFile(p)(c)
+		return c, nil
+	}
+	c, bad := read(grant(`,"allowances":{"programs":["/bin/sh","/bin/cat"],"terminal":true,"none":[]},"constraints":{"mode":"ro"}`))
+	if bad != nil {
+		t.Fatalf("a grant_data the shape admits was refused: %v", bad)
+	}
+	var allow struct {
+		Programs []string `cbor:"programs"`
+		Terminal bool     `cbor:"terminal"`
+		None     []string `cbor:"none"`
+	}
+	if err := ecf.Decode(c.seedPolicy[0].Grants[0].Allowances, &allow); err != nil || len(allow.Programs) != 2 || !allow.Terminal || allow.None == nil {
+		t.Fatalf("allowances read as %+v (%v), want both programs, terminal, an empty array", allow, err)
+	}
+	var cons map[string]string
+	if err := ecf.Decode(c.seedPolicy[0].Grants[0].Constraints, &cons); err != nil || cons["mode"] != "ro" {
+		t.Fatalf("constraints read as %v (%v)", cons, err)
+	}
+	for name, extra := range map[string]string{
+		"null allowances":         `,"allowances":null`,
+		"a null value":            `,"allowances":{"terminal":null}`,
+		"a number":                `,"constraints":{"max_bytes":1}`,
+		"a nested object":         `,"allowances":{"x":{"y":"z"}}`,
+		"an array holding a bool": `,"allowances":{"programs":["/bin/sh",true]}`,
+		"not an object":           `,"allowances":["/bin/sh"]`,
+	} {
+		if _, bad := read(grant(extra)); bad == nil {
+			t.Errorf("%s was read; keystone's grant_data refuses it", name)
+		}
+	}
 }

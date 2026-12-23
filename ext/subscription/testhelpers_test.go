@@ -36,7 +36,51 @@ func registerTestSub(t *testing.T, e *Engine, d types.SubscriptionData) {
 			}
 		}
 	}
+	bindTestSubRecord(t, e, d)
 	e.Register(d)
+}
+
+// bindTestSubRecord binds d at system/subscription/{id} as subscribe does: its
+// retention generation under the delivery authority and the written mark on
+// the record, so the delivery-time proof (recordArmed) reads it as armed.
+func bindTestSubRecord(t *testing.T, e *Engine, d types.SubscriptionData) {
+	t.Helper()
+	if e.store == nil || e.locationIndex == nil {
+		t.Fatal("rig: registerTestSub needs an engine with a store and a tree")
+	}
+	ent, err := d.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := e.store.Put(ent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := handlerPattern + "/" + d.SubscriptionID
+	ret, err := handler.BeginBoundRetentionIn(e.store, e.locationIndex, e.localPeer, path, handler.DeliveryAuthority(d.DeliverToken, d.SubscriberCapability))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// subscribe keeps the deliver token's and the subscriber capability's
+	// chains under the generation; a generation retaining nothing is none.
+	for _, kept := range []hash.Hash{d.DeliverToken, d.SubscriberCapability} {
+		if !kept.IsZero() {
+			if err := store.Retain(store.DurableContent(e.store), kept, ret.Effect()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	mark, err := handler.BeginWrittenRecordIn(e.store, e.locationIndex, e.localPeer, path, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.locationIndex.Set(path, h)
+	if err := mark.Bound(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ret.Bound(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // MintSubscriberCap mints the capability a subscriber carries into subscribe:

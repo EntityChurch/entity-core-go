@@ -290,6 +290,40 @@ func WithSeedPolicyFromFile(path string) Option {
 		if doc.Version != 1 {
 			panic(fmt.Errorf("WithSeedPolicyFromFile: %s: unsupported version %d (schema requires version 1)", path, doc.Version))
 		}
+		// A grant's `constraints` and `allowances` (keystone seed-policy README
+		// §3, `$defs/grant_data`, K-13h-1): an object of string keys whose
+		// values are a string, an array of strings, or a boolean, mapped one to
+		// one onto the CBOR map a grant entry carries. Anything else, null
+		// included, refuses the file, naming the key: never coerced, never
+		// dropped. (An absent constraint widens a grant; a null read as absent
+		// would widen it silently.)
+		var keys struct {
+			Entries []struct {
+				Grants []map[string]json.RawMessage `json:"grants"`
+			} `json:"entries"`
+		}
+		if err := json.Unmarshal(raw, &keys); err != nil {
+			panic(fmt.Errorf("WithSeedPolicyFromFile: parse %s: %w", path, err))
+		}
+		for i, e := range keys.Entries {
+			for j, g := range e.Grants {
+				for _, k := range []string{"constraints", "allowances"} {
+					v, ok := g[k]
+					if !ok {
+						continue
+					}
+					m, err := seedGrantData(v)
+					if err != nil {
+						panic(fmt.Errorf("WithSeedPolicyFromFile: %s: entries[%d].grants[%d].%s: %w", path, i, j, k, err))
+					}
+					if k == "constraints" {
+						doc.Entries[i].Grants[j].Constraints = m
+					} else {
+						doc.Entries[i].Grants[j].Allowances = m
+					}
+				}
+			}
+		}
 		for _, e := range doc.Entries {
 			// "self" is the peer-owner capability — materialized eagerly at
 			// peer-init from the owner identity (WithOwnerIdentity), not from a
@@ -304,6 +338,47 @@ func WithSeedPolicyFromFile(path string) Option {
 			})
 		}
 	}
+}
+
+// seedGrantData is keystone's grant_data shape read into the CBOR map a grant
+// entry carries: a JSON object of string keys whose values are a string, an
+// array of strings (empty allowed), or a boolean. Anything else is an error
+// naming the key: null, a number, a nested object, an array holding a
+// non-string.
+func seedGrantData(v json.RawMessage) (cbor.RawMessage, error) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(v, &obj); err != nil || obj == nil {
+		return nil, fmt.Errorf("must be an object of string keys (keystone grant_data)")
+	}
+	out := make(map[string]any, len(obj))
+	for key, raw := range obj {
+		var str string
+		var arr []json.RawMessage
+		var b bool
+		switch {
+		case json.Unmarshal(raw, &str) == nil && len(raw) > 0 && raw[0] == '"':
+			out[key] = str
+		case json.Unmarshal(raw, &b) == nil && (string(raw) == "true" || string(raw) == "false"):
+			out[key] = b
+		case json.Unmarshal(raw, &arr) == nil && arr != nil:
+			strs := make([]string, 0, len(arr))
+			for _, el := range arr {
+				var s string
+				if len(el) == 0 || el[0] != '"' || json.Unmarshal(el, &s) != nil {
+					return nil, fmt.Errorf("%q: an array holds only strings (keystone grant_data)", key)
+				}
+				strs = append(strs, s)
+			}
+			out[key] = strs
+		default:
+			return nil, fmt.Errorf("%q: %s is not a string, an array of strings, or a boolean (keystone grant_data; null and numbers are refused)", key, string(raw))
+		}
+	}
+	enc, err := ecf.Encode(out)
+	if err != nil {
+		return nil, err
+	}
+	return cbor.RawMessage(enc), nil
 }
 
 // WithIdentityBindingChecker installs the EXTENSION-IDENTITY §12.3 / IA23

@@ -107,6 +107,7 @@ var definedStatusCodes = map[string][]string{
 		"bind_already_exists",            // EXTENSION-REGISTRY §6.5 (local-name, allow_supersede=false)
 		"quorum_chain_forked",            // EXTENSION-QUORUM §6.6 (companion DRAFT 12 item 38; proposed, not yet folded)
 		"shallow_history",                // EXTENSION-REVISION §3.3 (PROPOSAL-FOLLOWING-IS-FETCH-… R-3, §11.3; proposed, folds at 3.18)
+		"input_gap",                      // EXTENSION-HOST-PROCESS §5.3 (the process draft names the code, not its status; 409 at go and rust, a reading routed to arch; proposed)
 	},
 	"429": {
 		"rate_limited",    // §3.3 default (X-10)
@@ -171,11 +172,13 @@ var variableStatusSites = map[string]int{
 	"core/protocol/execute.go":            4, // RequestStructureRefusal → 400 invalid_request; stepRefusal (RequestDeadlineRefusal) → 403 request_expired; refusalEnvelope and stepRefusal.response, which emit a stepRefusal for both dispatch roads — every one is a literal `&stepRefusal{<status>, "<code>", …}` this scan reads (resolutionRefusal 404 handler_not_found / 500 internal_error, handlerStep 403 permission_denied, noRunnableBody 501 unsupported_operation), plus the deadline's above. local.go's grant site moved into handlerStep 2026-12-09
 	"ext/compute/engine.go":               1, // auditError: 400/403/404/500 only
 	"ext/identity/configure.go":           1, // configureErr: 400/403/404/500 only; its 404s are quorum_not_found and binding_cert_not_found (EXTENSION-IDENTITY), re-traced 2026-12-09
-	"ext/localfiles/get_request.go":       1, // getRequestErr: 403 filesystem_refused, 409 hash_mismatch (TREE Appendix A, LOCAL-FILES v1.6 §3.5), 500 io_error/internal_error/storage_error only
+	"ext/hostfilesystem/get_request.go":   1, // getRequestErr: 403 filesystem_refused, 409 hash_mismatch (TREE Appendix A, LOCAL-FILES v1.6 §3.5), 500 io_error/internal_error/storage_error only
+	"ext/localfiles/get_request.go":       1, // the frozen copy of the line above (ext/localfiles/frozen.go)
 	"ext/identity/ops.go":                 2, // lifecycleRefusal: 400 attestation_not_verified, 404 attestation_not_found only (companion DRAFT 15 items 52, 55)
 	"ext/query/handler.go":                1, // errorResp: 400 only
 	"ext/registry/peerissued/register.go": 6, // 401 signature_invalid, 409 replay_detected (held), 403, 400
 	"ext/signaling/node/node.go":          1, // 413, 429 bucket_full, 400
+	"ext/hostprocess/authority.go":        1, // refusal: a helper only; every caller passes a literal <status>, "<code>" pair this scan reads
 }
 
 func TestErrorCodesAtDefaultedStatusesAreDefined(t *testing.T) {

@@ -31,11 +31,14 @@ var blobProducerSites = map[string]struct {
 	n    int
 	what string
 }{
-	"ext/content/builder.go":                           {8, "BuildBlob and StoreBlob (definitions, and StoreBlob's call of BuildBlob), the blob literal BuildBlob writes, BuildCanonical's ChunkFastCDC + BuildBlob at the one target, and CanonicalBlobHashIn's ChunkFastCDC + blob literal: the same canonical blob hashed in a named format and stored nowhere (FILES A14-2's floor key; a reader checking W6)"},
-	"ext/content/chunker/fixed.go":                     {1, "ChunkFixed's definition: §3.2, kept so a reader can reproduce a declared chunking 0"},
-	"ext/content/chunker/fastcdc.go":                   {1, "ChunkFastCDC's definition"},
-	"ext/localfiles/record.go":                         {4, "chunkRanges/blobHashOf: the L-2/§5.5 recompute at the bound blob's OWN declared pair (a reader comparing, never a writer), and boundBlob's default pair holder"},
-	"ext/localfiles/get_request.go":                    {1, "reindex: re-chunks the disk at the NAMED blob's declared pair to compare it with the request (§3.2 item 3), and serves only what equals it"},
+	"ext/content/builder.go":            {8, "BuildBlob and StoreBlob (definitions, and StoreBlob's call of BuildBlob), the blob literal BuildBlob writes, BuildCanonical's ChunkFastCDC + BuildBlob at the one target, and CanonicalBlobHashIn's ChunkFastCDC + blob literal: the same canonical blob hashed in a named format and stored nowhere (FILES A14-2's floor key; a reader checking W6)"},
+	"ext/content/chunker/fixed.go":      {1, "ChunkFixed's definition: §3.2, kept so a reader can reproduce a declared chunking 0"},
+	"ext/content/chunker/fastcdc.go":    {1, "ChunkFastCDC's definition"},
+	"ext/hostfilesystem/record.go":      {4, "chunkRanges/blobHashOf: the L-2/§5.5 recompute at the bound blob's OWN declared pair (a reader comparing, never a writer), and boundBlob's default pair holder"},
+	"ext/hostfilesystem/get_request.go": {1, "reindex: re-chunks the disk at the NAMED blob's declared pair to compare it with the request (§3.2 item 3), and serves only what equals it"},
+	// ext/localfiles is the frozen copy kept for entity-workbench-go (frozen.go): the same two sites, unchanged.
+	"ext/localfiles/record.go":                         {4, "frozen copy of ext/hostfilesystem/record.go's sites (ext/localfiles/frozen.go)"},
+	"ext/localfiles/get_request.go":                    {1, "frozen copy of ext/hostfilesystem/get_request.go's site (ext/localfiles/frozen.go)"},
 	"cmd/internal/validate/content_chunker_oc.go":      {1, "ocExpectedBlob: rebuilds the expected canonical blob from the pinned sizes with no chunker (the OC oracle)"},
 	"cmd/internal/validate/local_files_content_v39.go": {1, "CS-5: sends a blob declaring chunk_size 0 on purpose (the reader must accept any pair); CT-SIZES' malformed blobs are written as maps"},
 	"cmd/internal/validate/local_files_chunk_size.go":  {1, "CS-3/CS-4/CS-6: the chunk-size proposal's rows send a blob declaring a pair no producer writes, on purpose"},

@@ -61,7 +61,7 @@ func TestHandlerClose_StopsAllWatchers(t *testing.T) {
 func TestHandlerClose_NoWatchers(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	cfg := RootConfigData{Prefix: "local/files/test/", FilesystemRoot: t.TempDir()}
 	if err := h.AddRoot("test", cfg, cs, li); err != nil {
 		t.Fatalf("add root: %v", err)

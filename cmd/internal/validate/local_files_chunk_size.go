@@ -13,7 +13,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/content"
 	"go.entitychurch.org/entity-core-go/ext/content/chunker"
-	"go.entitychurch.org/entity-core-go/ext/localfiles"
+	"go.entitychurch.org/entity-core-go/ext/hostfilesystem"
 )
 
 // The local-files rows CS-3, CS-4 and CS-6: DOMAIN-LOCAL-FILES 1.6 §5.3 and
@@ -55,7 +55,7 @@ func csRemoteWrite(ctx context.Context, client *PeerClient, path string, data []
 	for _, c := range chunks {
 		carried[c.ContentHash] = c
 	}
-	rec, err := localfiles.BundleFileData{Content: blob.ContentHash}.ToEntity()
+	rec, err := hostfilesystem.BundleFileData{Content: blob.ContentHash}.ToEntity()
 	if err != nil {
 		return fmt.Errorf("build record: %w", err)
 	}
@@ -93,7 +93,7 @@ func csDiskFile(ctx context.Context, client *PeerClient, path string) ([]byte, u
 	if err != nil {
 		return nil, 0, err
 	}
-	var fd localfiles.FileData
+	var fd hostfilesystem.FileData
 	if err := ecf.Decode(ent.Data, &fd); err != nil {
 		return nil, 0, fmt.Errorf("decode read result: %w", err)
 	}

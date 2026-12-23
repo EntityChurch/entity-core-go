@@ -399,3 +399,18 @@ failure.
 as a response. The sentinel is visible only in-package; every caller above it classifies by status and code
 (workbench `-10-f` §5: `errors.Is` was false for every remote refusal). A packet that names a sentinel names the
 boundary it holds at.
+
+## A packet that offers arch options sets the question; ask what each extension owns first (2026-12-13, candidate)
+
+Go's `-13-i` put the folder question to arch as *a root-config field, or a synchronizer between two prefixes*, then
+built the field (`9c6f31e3`) against arch's **uncommitted** working tree. Arch's audit of that day
+(`AUDIT-2026-12-13-b-the-folder-mount-arc-…` A3.3) names this shape: *"go's packet offered field or synchronizer,
+and arch chose between them instead of asking what each extension owns."* The operator settled it in two sentences
+from core §6.8, which was on disk the whole time: a handler's grant is fixed in its manifest, so a root anywhere but
+its own tree needs the whole tree. The field was reverted the same day (`7c71fe23`).
+
+**The rule.** Before a packet offers arch a choice of mechanisms, state for each what extension owns the paths it
+writes and which grant authorizes each write (the same question as "for every write it causes, which token
+authorizes it?" in `AGENTS.md`). If one option needs a handler grant its manifest cannot name, say so in the packet;
+that usually decides it. Build against arch's committed text; a working-tree draft can be reversed within the hour.
+No gate: this is a writing rule.

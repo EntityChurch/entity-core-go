@@ -2531,5 +2531,9 @@ func runContinuations(ctx context.Context, client *PeerClient) []CheckResult {
 	// -41-B G7 (DRAFT 6) G7-c and the extension proposal's E1-a.
 	runContinuationG7cE1aRows(ctx, client, r)
 
+	// binding-admits §25.1, §26: ARM-REPLAY-2 at the forward continuation and the join.
+	runARMReplay2Continuation(ctx, client, r)
+	runARMReplay1Continuation(ctx, client, r)
+
 	return r.Results()
 }

@@ -24,7 +24,7 @@ func newTestHandler(t *testing.T) (*Handler, *handler.HandlerContext, string) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	cfg := RootConfigData{
 		Prefix:         "local/files/test/",
 		FilesystemRoot: tmpDir,
@@ -439,7 +439,7 @@ func TestWriteReadOnly(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	cfg := RootConfigData{
 		Prefix:         "local/files/ro/",
 		FilesystemRoot: tmpDir,
@@ -513,7 +513,7 @@ func TestListExclude(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	cfg := RootConfigData{
 		Prefix:         "local/files/ex/",
 		FilesystemRoot: tmpDir,
@@ -654,7 +654,7 @@ func TestReverseWrite(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	cfg := RootConfigData{
 		Prefix:         "local/files/rev/",
 		FilesystemRoot: tmpDir,
@@ -707,7 +707,7 @@ func TestReverseWriteSkipsIdentical(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	cfg := RootConfigData{
 		Prefix:         "local/files/skip/",
 		FilesystemRoot: tmpDir,
@@ -758,7 +758,7 @@ func TestReverseWriteSkipsIdentical(t *testing.T) {
 
 // TestManifest verifies the handler manifest has expected operations.
 func TestManifest(t *testing.T) {
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	m := h.Manifest()
 
 	if m.Pattern != "local/files" {
@@ -787,7 +787,7 @@ func TestLoadRehydratesRootsFromTree(t *testing.T) {
 	li := store.NewMemoryLocationIndex()
 
 	// First Handler: register a root and persist its config to the tree.
-	h1 := NewHandler(nil)
+	h1 := testHandler(nil)
 	cfg := RootConfigData{
 		Prefix:         "local/files/test/",
 		FilesystemRoot: tmpDir,
@@ -798,7 +798,7 @@ func TestLoadRehydratesRootsFromTree(t *testing.T) {
 
 	// Simulate a restart: drop the handler, build a fresh one against the
 	// same store + index, call Load. The new handler should see the root.
-	h2 := NewHandler(nil)
+	h2 := testHandler(nil)
 	var zero hash.Hash
 	if err := h2.Load(context.Background(), cs, li, zero); err != nil {
 		t.Fatalf("load: %v", err)
@@ -960,7 +960,7 @@ func TestWatchRequestDataToEntityRoundtrip(t *testing.T) {
 // TestUnknownOperation verifies that a registered handler emits
 // 501 unsupported_operation for an operation it does not implement (§3.3, 0.8.2.6).
 func TestUnknownOperation(t *testing.T) {
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	hctx := &handler.HandlerContext{}
 
 	resp, err := h.Handle(context.Background(), &handler.Request{

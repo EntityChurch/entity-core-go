@@ -31,13 +31,13 @@ func TestLoadRehydratesFromPeerQualifiedPath(t *testing.T) {
 
 	// First lifetime: AddRoot persists the config (at a qualified path via the
 	// namespaced index).
-	h1 := NewHandler(nil)
+	h1 := testHandler(nil)
 	if err := h1.AddRoot("downloads", cfg, cs, li); err != nil {
 		t.Fatalf("AddRoot: %v", err)
 	}
 
 	// Restart: a fresh handler rehydrates from the same store + index.
-	h2 := NewHandler(nil)
+	h2 := testHandler(nil)
 	if err := h2.Load(context.Background(), cs, li, hash.Hash{}); err != nil {
 		t.Fatalf("Load: %v", err)
 	}

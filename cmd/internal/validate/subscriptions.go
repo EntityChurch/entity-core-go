@@ -1304,6 +1304,8 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 
 	runDT2Arrival(ctx, client, r)
 	runSubDeliveryLiveness(ctx, client, r)
+	runARMReplay2Subscription(ctx, client, r)
+	runARMReplay1Subscription(ctx, client, r)
 
 	return r.Results()
 }

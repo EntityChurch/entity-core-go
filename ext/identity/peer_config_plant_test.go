@@ -88,3 +88,59 @@ func TestPeerConfigPlantedByPutConfersNothing(t *testing.T) {
 		}
 	})
 }
+
+// TestARMReplay2_APeerConfigAnotherWriterEndedAndBoundBackMintsNothing is
+// ARM-REPLAY-2 at IDENTITY's peer_config (binding-admission §22.2, §25.1,
+// §26), in process: the fixture's tree carries the commit observer as the
+// peer's does. A peer_config configure wrote at a caller's request is replaced
+// by another writer's put, or removed, and its old bytes are bound back; a
+// controller then arrives and is minted nothing. Control: the record left in
+// place mints.
+//
+// Mutation, executed 2026-12-13: the fixture without RetentionEndObserver →
+// both arms mint, red.
+func TestARMReplay2_APeerConfigAnotherWriterEndedAndBoundBackMintsNothing(t *testing.T) {
+	for _, arm := range []string{"control", "put", "remove"} {
+		t.Run(arm, func(t *testing.T) {
+			f := newRecordFixture(t)
+			cc := f.callerCap(nil)
+			f.configureUnder(cc)
+			old, ok := f.li.Get(identityPeerConfigPath)
+			if !ok {
+				t.Fatal("rig: configure bound no peer_config")
+			}
+			switch arm {
+			case "put":
+				other, err := types.IdentityPeerConfigData{TrustsQuorum: f.qID}.ToEntity()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.cs.Put(other); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.li.Set(identityPeerConfigPath, other.ContentHash); err != nil {
+					t.Fatal(err)
+				}
+			case "remove":
+				if _, _, err := f.li.Remove(identityPeerConfigPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if arm != "control" {
+				if err := f.li.Set(identityPeerConfigPath, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, minted := f.controllerCap(f.controllerArrives(cc))
+			if arm == "control" {
+				if !minted {
+					t.Fatal("control: a controller arriving under the record configure wrote was minted no cap")
+				}
+				return
+			}
+			if minted {
+				t.Fatalf("a peer_config another writer's %s ended, bound back, minted a controller cap on arrival", arm)
+			}
+		})
+	}
+}

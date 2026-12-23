@@ -389,12 +389,15 @@ func (s *ValidationSuite) Run(ctx context.Context) (*Report, error) {
 		return skipCategory(catQuery, "connection grants do not cover query operations")
 	})
 
-	// Category 11: Local files — domain handler operations.
-	runCat(catLocalFiles, func() []CheckResult {
-		if grantsAllow(client.Grants(), "local/files", "local/files/*", "read") {
+	// Category 11: EXTENSION-HOST-FILESYSTEM — a host's directories as roots.
+	// A wildcard never reaches it (§7.1), so the category runs only on a
+	// connection grant with an entry naming host/filesystem literally; without
+	// one it says so, as a skip the gate counts as a failure.
+	runCat(catHostFilesystem, func() []CheckResult {
+		if hostFilesystemGranted(client.Grants()) {
 			return runLocalFiles(ctx, client)
 		}
-		return skipCategory(catLocalFiles, "connection grants do not cover local/files operations")
+		return skipCategory(catHostFilesystem, hostFilesystemNotGranted)
 	})
 
 	// Category 14: Compute extension (eval, install, reactive mode).
@@ -889,11 +892,17 @@ func (s *ValidationSuite) RunCategory(ctx context.Context, category string) (*Re
 		report.AddAll(runSecurity(ctx, client))
 	case catMultiSig:
 		report.AddAll(runMultiSig(ctx, client))
-	case catLocalFiles:
-		if grantsAllow(client.Grants(), "local/files", "local/files/*", "read") {
+	case catHostProcess:
+		if hostProcessGranted(client.Grants()) {
+			report.AddAll(runHostProcess(ctx, client))
+		} else {
+			report.AddAll(skipCategory(catHostProcess, hostProcessNotGranted))
+		}
+	case catHostFilesystem:
+		if hostFilesystemGranted(client.Grants()) {
 			report.AddAll(runLocalFiles(ctx, client))
 		} else {
-			report.AddAll(skipCategory(catLocalFiles, "connection grants do not cover local/files operations"))
+			report.AddAll(skipCategory(catHostFilesystem, hostFilesystemNotGranted))
 		}
 	case catQuery:
 		if grantsAllow(client.Grants(), "system/query", "system/validate/query/*", "find") {
@@ -1138,7 +1147,7 @@ func (s *ValidationSuite) RunConvergence(ctx context.Context, peerAddrs []string
 	// CONTENT 3.9 §3.6.5 OC-8, two peers (the one-chunker proposal's fold
 	// condition, met): A and B write one blob for the same bytes and
 	// exchange it.
-	// Needs a writable local/files root at both.
+	// Needs a writable host/filesystem root at both.
 	report.AddAll(runContentExchange(ctx, clients))
 
 	// REVISION DRAFT 2, the two-peer row: FOLLOWING Am. 5 §15's

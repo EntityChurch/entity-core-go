@@ -173,7 +173,7 @@ func BenchmarkCurrentDiskBlobHash_Cold(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		// Force a cache miss every iteration by using a fresh handler.
-		h := NewHandler(nil)
+		h := testHandler(nil)
 		if _, err := h.currentDiskBlobHash(path, types.ChunkingFastCDC, types.DefaultChunkSize); err != nil {
 			b.Fatal(err)
 		}
@@ -194,7 +194,7 @@ func BenchmarkCurrentDiskBlobHash_Warm(b *testing.B) {
 		b.Fatal(err)
 	}
 	time.Sleep(15 * time.Millisecond) // ensure mtime is in the past
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	// Warm the cache.
 	if _, err := h.currentDiskBlobHash(path, types.ChunkingFastCDC, types.DefaultChunkSize); err != nil {
 		b.Fatal(err)
@@ -222,7 +222,7 @@ func TestCurrentDiskBlobHashUsesCacheSecondCall(t *testing.T) {
 	// Sleep so the file's mtime is firmly in the past.
 	time.Sleep(15 * time.Millisecond)
 
-	h := NewHandler(nil)
+	h := testHandler(nil)
 
 	first, err := h.currentDiskBlobHash(path, types.ChunkingFastCDC, types.DefaultChunkSize)
 	if err != nil {

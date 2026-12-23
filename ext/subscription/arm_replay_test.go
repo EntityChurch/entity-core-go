@@ -3,7 +3,9 @@ package subscription
 import (
 	"context"
 	"testing"
+	"time"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -119,5 +121,92 @@ func TestARMReplay1_ARecordARenewalReplacedOrUnsubscribeConsumedIsNotReArmed(t *
 	putBack(path, e2)
 	if wrote(path, r2, d2) {
 		t.Fatal("a subscription record put back after unsubscribe consumed it is read as the one subscribe wrote: a restart re-arms it")
+	}
+}
+
+// TestARMReplay1_AnEntryItsLimitEndedIsNotReArmedByARestart is ARM-REPLAY-1 at
+// SUBSCRIPTION's limit end (binding-admission §24.1, §25.1, enumerated by
+// enders): an entry terminateSubscription ended, its old bytes bound back, is
+// not armed by the next start's Load. The running engine forgot it at the
+// end, so a restart is the only road on which the proof decides. No commit
+// observer: the ender must end the proof itself. Control: an entry left in
+// place is armed by Load.
+//
+// Red before: terminateSubscription released the generations only through an
+// index that could qualify a path, and never the written mark, so on any
+// other index both survived and Load re-armed the entry (measured
+// 2026-12-13 on this rig, whose index cannot qualify).
+func TestARMReplay1_AnEntryItsLimitEndedIsNotReArmedByARestart(t *testing.T) {
+	for _, ended := range []bool{false, true} {
+		// The rig of TestLoadRedecide_ARemoteSubscribersSubscriptionSurvivesARestart:
+		// a remote subscriber, its capability signed by this peer and carried.
+		r := newLeanRig(t)
+		remoteKP, err := crypto.Generate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		remote, err := remoteKP.IdentityEntity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.engine.store.Put(r.identity)
+		now := uint64(time.Now().UnixMilli())
+		exp := now + 3_600_000
+		c, err := types.CapabilityTokenData{
+			Grants: subscribeGrant(), Granter: types.SingleSigGranter(r.identity.ContentHash), Grantee: remote.ContentHash,
+			CreatedAt: now - 1, ExpiresAt: &exp,
+		}.ToEntity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.record(t, c)
+		sig, err := types.SignatureData{Target: c.ContentHash, Signer: r.identity.ContentHash, Signature: r.kp.Sign(c.ContentHash.Bytes())}.ToEntity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		deliverURI, token, included := remoteInboxToken(t, remoteKP, remote, r.identity, "n")
+		included[c.ContentHash] = c
+		included[sig.ContentHash] = sig
+		maxEvents := uint64(1)
+		params, _ := types.SubscriptionRequestData{
+			DeliverTo: types.DeliverySpec{URI: deliverURI, Operation: "receive"}, DeliverToken: token.ContentHash,
+			Limits: &types.SubscriptionLimitsData{MaxEvents: &maxEvents},
+		}.ToEntity()
+		hctx := &handler.HandlerContext{
+			AuthorHash: remote.ContentHash, LocalPeerID: r.kp.PeerID(), LocalIdentityHash: r.identity.ContentHash,
+			Store: r.engine.store, LocationIndex: r.engine.locationIndex,
+			Resource:         &types.ResourceTarget{Targets: []string{"local/data/*"}},
+			Included:         included,
+			CallerCapability: c,
+			CarriedSignatures: map[hash.Hash][]handler.CarriedSignature{c.ContentHash: {{
+				Path:      types.InvariantSignaturePath(string(r.kp.PeerID()), c.ContentHash),
+				Signature: sig, Signer: r.identity,
+			}}},
+		}
+		resp, err := r.engine.HandleSubscribe(context.Background(), &handler.Request{
+			Path: "system/subscription", Operation: "subscribe", Params: params, Context: hctx})
+		if err != nil || resp.Status != 200 {
+			t.Fatalf("subscribe: %v %+v", err, resp)
+		}
+		id := onlySubscription(t, r)
+		path := "system/subscription/" + id
+		rec, ok := r.engine.locationIndex.Get(path)
+		if !ok {
+			t.Fatalf("rig: no entry at %s", path)
+		}
+		if ended {
+			r.engine.terminateSubscription(id, "max_events_reached")
+			if _, ok := r.engine.locationIndex.Get(path); ok {
+				t.Fatal("rig: the limit end left the entry bound")
+			}
+			r.engine.locationIndex.Set(path, rec) // the old bytes, bound back
+		}
+		_, armedAfter := armed(restart(r), id)
+		switch {
+		case !ended && !armedAfter:
+			t.Fatal("control: an entry left in place was not armed after a restart")
+		case ended && armedAfter:
+			t.Fatal("an entry its limit ended, its old bytes bound back, was armed again after a restart: the proof outlived its record")
+		}
 	}
 }

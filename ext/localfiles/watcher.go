@@ -2,6 +2,7 @@ package localfiles
 
 import (
 	"context"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -63,10 +64,11 @@ func newWatcher(root *RootMapping, debounceMs uint64, cs store.ContentStore, li 
 		return nil, err
 	}
 
-	// Add the root directory and subdirectories.
-	err = filepath.Walk(root.FSRoot, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
+	// Add the root directory and subdirectories, each before it is read
+	// (watchedWalk).
+	err = watchedWalk(root.FSRoot, func(path string, info os.FileInfo) error {
+		if skip, ok := root.skipOwnState(path, info); ok {
+			return skip
 		}
 		if info.IsDir() {
 			name := info.Name()
@@ -123,6 +125,9 @@ func (w *watcher) initialScan() {
 		if err != nil || info == nil {
 			return nil
 		}
+		if skip, ok := w.root.skipOwnState(path, info); ok {
+			return skip
+		}
 		w.queueScanned(path, info)
 		if info.IsDir() && matchesExclude(info.Name(), w.root.Exclude) && path != w.root.FSRoot {
 			return filepath.SkipDir
@@ -162,9 +167,9 @@ func (w *watcher) queueScanned(path string, info os.FileInfo) {
 // already holds: a directory moved in arrives as one event, and fsnotify
 // reports nothing about its contents. The caller holds w.mu.
 func (w *watcher) seedDir(dir string) {
-	_ = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info == nil {
-			return nil
+	_ = watchedWalk(dir, func(path string, info os.FileInfo) error {
+		if skip, ok := w.root.skipOwnState(path, info); ok {
+			return skip
 		}
 		if info.IsDir() {
 			if matchesExclude(info.Name(), w.root.Exclude) {
@@ -174,6 +179,24 @@ func (w *watcher) seedDir(dir string) {
 		}
 		w.queueScanned(path, info)
 		return nil
+	})
+}
+
+// watchedWalk walks dir, calling fn on a directory BEFORE it is read, so a
+// watch fn adds is in place when its entries are listed. filepath.Walk reads
+// first, and a file created in between was in neither: the first files of a
+// directory copied in were lost for good. The one fix this frozen package
+// takes, ported from ext/hostfilesystem (frozen.go); entries are Lstat'd.
+func watchedWalk(dir string, fn func(path string, info os.FileInfo) error) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		return fn(path, info)
 	})
 }
 

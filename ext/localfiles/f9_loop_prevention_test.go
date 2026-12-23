@@ -48,7 +48,7 @@ func TestReverseWrite_GenuineSecondUpdateLands(t *testing.T) {
 	tmpDir := t.TempDir()
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	if err := h.AddRoot("rev", RootConfigData{Prefix: "local/files/rev/", FilesystemRoot: tmpDir}, cs, li); err != nil {
 		t.Fatalf("AddRoot: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestReverseWrite_DeleteWithinBurstLands(t *testing.T) {
 	tmpDir := t.TempDir()
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	if err := h.AddRoot("rev", RootConfigData{Prefix: "local/files/rev/", FilesystemRoot: tmpDir}, cs, li); err != nil {
 		t.Fatalf("AddRoot: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestF9_LoopClosedByContentCheck(t *testing.T) {
 	tmpDir := t.TempDir()
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	if err := h.AddRoot("rev", RootConfigData{Prefix: "local/files/rev/", FilesystemRoot: tmpDir}, cs, li); err != nil {
 		t.Fatalf("AddRoot: %v", err)
 	}

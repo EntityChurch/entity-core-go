@@ -14,7 +14,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/ext/content"
-	"go.entitychurch.org/entity-core-go/ext/localfiles"
+	"go.entitychurch.org/entity-core-go/ext/hostfilesystem"
 )
 
 // The disk half of the follow (DOMAIN-LOCAL-FILES v1.6 DRAFT 4 §11a L-1,
@@ -39,10 +39,15 @@ type mountedPeer struct {
 
 func newMountedPeer(t *testing.T, name string) mountedPeer {
 	t.Helper()
+	// A person's folder mounted at its own prefix: a root is at
+	// host/filesystem/{root}/ and nowhere else (HOST-FILESYSTEM proposal Am. 4
+	// §15.1; F-7's mount row withdrawn, FILES Am. 19). A folder is kept the
+	// same as a root by a link DRAFT 2 has not chosen (§15.3).
+	t.Skip("a root mounted at a person's folder is withdrawn (HOST-FILESYSTEM proposal Am. 4 §15.1); held until §15.3's link exists")
 	events := make(chan store.TreeChangeEvent, 256)
 	m := newMeshPeer(t, name, peer.WithTreeEventSink(events))
 	dir := t.TempDir()
-	h := localfiles.NewHandler(log.New(testLogWriter{t, name}, "", 0))
+	h := hostfilesystem.NewHandler(log.New(testLogWriter{t, name}, "", 0))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	h.StartReverseWrite(ctx, events, m.cs, m.li, string(m.p.PeerID()))
@@ -52,7 +57,13 @@ func newMountedPeer(t *testing.T, name string) mountedPeer {
 	if _, err := peer.InstallHandlerGrant(m.kp, m.p.Identity(), m.cs, m.li, h.Manifest().Pattern, h.Manifest().InternalScope); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.AddRoot("f1", localfiles.RootConfigData{Prefix: folder, FilesystemRoot: dir}, m.cs, m.li); err != nil {
+	// L-10: an embedder declares the peer's own state before any root. These
+	// peers keep their store in memory; their state directory is a temp dir
+	// beside the root, never inside it.
+	if err := h.SetExclusions(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.AddRoot("f1", hostfilesystem.RootConfigData{FilesystemRoot: dir}, m.cs, m.li); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.StartWatching(ctx, "f1", m.cs, m.li, m.p.Identity().ContentHash); err != nil {
@@ -91,13 +102,13 @@ func still(t *testing.T, peers []*meshPeer, what string) {
 }
 
 // recordAt is the file entry a path binds (FILES A14-1).
-func recordAt(t *testing.T, m *meshPeer, name string) localfiles.BundleFileData {
+func recordAt(t *testing.T, m *meshPeer, name string) hostfilesystem.BundleFileData {
 	t.Helper()
 	e, ok := m.cs.Get(m.files()[name])
 	if !ok {
 		t.Fatalf("[%s] %s binds nothing held", m.name, name)
 	}
-	rec, err := localfiles.BundleFileDataFromEntity(e)
+	rec, err := hostfilesystem.BundleFileDataFromEntity(e)
 	if err != nil {
 		t.Fatalf("[%s] %s: %v", m.name, name, err)
 	}
@@ -125,7 +136,7 @@ func TestMesh_AFileMadeOnOneDiskIsOneRecordOnBothAndDoesNotBounceBack(t *testing
 			continue
 		}
 		e, _ := a.cs.Get(h)
-		var d localfiles.DeclarationData
+		var d hostfilesystem.DeclarationData
 		if ecf.Decode(e.Data, &d) == nil && d.MediaType != nil {
 			t.Errorf("the declaration beside n.txt carries a media type nobody declared: %q", *d.MediaType)
 		}

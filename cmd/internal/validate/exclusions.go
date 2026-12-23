@@ -127,8 +127,10 @@ func DeclaredExclusions() []DeclaredExclusion {
 			Why: "Open-only is a host's mark on its own dispatch: no wire field produces it, so no " +
 				"conformance client can put a pull into open-only mode. No seam is added to make it " +
 				"reachable, since its only purpose would be the test (§3s.2).",
-			SatisfiedBy: "in-process: TestDialOnly_IsReadBeforeTheOutboundGate (core/protocol/nodial_test.go) — " +
-				"a handler whose grant does not reach the remote sub-dispatches under the open-only option " +
+			SatisfiedBy: "in-process: TestDialOnly_IsReadBeforeTheOutboundGate (core/protocol/nodial_test.go), " +
+				"in the posture FOLLOWING §17.2 states for this row — a follower whose owner narrowed its stored " +
+				"REVISION grant to name no peers (under the declared peers: [\"*\"] no follower is refused by its " +
+				"own grant): a handler whose grant does not reach the remote sub-dispatches under the open-only option " +
 				"with no session open → 503 no_open_connection, and nothing is sent; with a session open, " +
 				"or without the option, the outbound gate judges and refuses 403.",
 			Mutation: "EXECUTED 2026-12-12 at go, by hand (not in the unit suite: that would need the seam " +

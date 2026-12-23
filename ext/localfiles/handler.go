@@ -33,6 +33,11 @@ type Handler struct {
 	statCache *statCache // L7 stat-cache per §10.2 SHOULD (Git racy-clean shape)
 	modes     *modeProbe // FILES A14-7: which file systems keep modes
 
+	// ownState is the peer's own state, canonical, and ownStateKnown whether
+	// it has been declared (SetOwnState, L-10). Guarded by mu.
+	ownState      []string
+	ownStateKnown bool
+
 	// stopReverse ends the reverse-write loop; reversing counts it (Close).
 	stopReverse context.CancelFunc
 	reversing   sync.WaitGroup
@@ -454,6 +459,10 @@ func (h *Handler) addRootInMemory(name string, cfg RootConfigData) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	ownState, err := h.ownStateLocked()
+	if err != nil {
+		return err
+	}
 	// Idempotent: overwrite an existing same-named root rather than failing
 	// the overlap check against itself.
 	if _, exists := h.roots[name]; !exists {
@@ -463,6 +472,7 @@ func (h *Handler) addRootInMemory(name string, cfg RootConfigData) error {
 	}
 
 	h.roots[name] = &RootMapping{
+		ownState:           ownState,
 		Name:               name,
 		Prefix:             prefix,
 		FSRoot:             absRoot,

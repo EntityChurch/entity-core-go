@@ -53,18 +53,105 @@ func BuildTrie(cs store.ContentStore, bindings []Binding) (hash.Hash, error) {
 // Every node is Put into cs, which keys by the full hash (format byte
 // included), so nodes of two formats in one store never alias. An alg this
 // build does not run is an error.
+//
+// Only the nodes the final root reaches are written. The build puts one
+// binding at a time, and each put authors a path of nodes the next put
+// replaces; those intermediates depend on the order of bindings, which
+// callers take from a map, so every build of the same set authored a fresh
+// set nobody references. Measured 2026-12-13 (go -13-n §3a): rebuilding a
+// 1554-entry trie wrote ~3000 such nodes, ~7300 at 3504 entries, on every
+// auto-version that rebuilt it. The root is unchanged: it is canonical.
 func BuildTrieFormat(cs store.ContentStore, bindings []Binding, alg byte) (hash.Hash, error) {
-	rootHash, err := StoreTrieNodeFormat(cs, EmptyNode(), alg)
+	o := &buildOverlay{base: cs, nodes: map[hash.Hash]entity.Entity{}}
+	rootHash, err := StoreTrieNodeFormat(o, EmptyNode(), alg)
 	if err != nil {
 		return hash.Hash{}, err
 	}
+	return o.putAll(rootHash, bindings, alg)
+}
+
+// TriePutAll puts every binding on root, in the process's home format, and
+// writes only the nodes the resulting root reaches: TriePut once per binding
+// writes the path each put authors, which the next put replaces. The root is
+// the one TriePut in sequence gives.
+func TriePutAll(cs store.ContentStore, root hash.Hash, bindings []Binding) (hash.Hash, error) {
+	if len(bindings) == 0 {
+		return root, nil
+	}
+	o := &buildOverlay{base: cs, nodes: map[hash.Hash]entity.Entity{}}
+	return o.putAll(root, bindings, entity.DefaultHashAlgorithm())
+}
+
+// putAll puts each binding on root through the overlay, then flushes what the
+// final root reaches.
+func (o *buildOverlay) putAll(root hash.Hash, bindings []Binding, alg byte) (hash.Hash, error) {
+	var err error
 	for _, b := range bindings {
-		rootHash, err = triePut(cs, rootHash, b.Path, b.Hash, alg)
-		if err != nil {
+		if root, err = triePut(o, root, b.Path, b.Hash, alg); err != nil {
 			return hash.Hash{}, err
 		}
 	}
-	return rootHash, nil
+	if err := o.flush(root); err != nil {
+		return hash.Hash{}, err
+	}
+	return root, nil
+}
+
+// buildOverlay is the store a build writes through: every node it authors is
+// held here, reads fall through to the store beneath, and flush writes the
+// store only the nodes the final root reaches.
+type buildOverlay struct {
+	base  store.ContentStore
+	nodes map[hash.Hash]entity.Entity
+}
+
+func (o *buildOverlay) Put(e entity.Entity) (hash.Hash, error) {
+	o.nodes[e.ContentHash] = e
+	return e.ContentHash, nil
+}
+
+func (o *buildOverlay) Get(h hash.Hash) (entity.Entity, bool) {
+	if e, ok := o.nodes[h]; ok {
+		return e, true
+	}
+	return o.base.Get(h)
+}
+
+func (o *buildOverlay) Has(h hash.Hash) bool {
+	_, ok := o.nodes[h]
+	return ok || o.base.Has(h)
+}
+
+func (o *buildOverlay) Remove(h hash.Hash) bool {
+	_, ok := o.nodes[h]
+	delete(o.nodes, h)
+	return ok
+}
+
+func (o *buildOverlay) Len() int { return o.base.Len() + len(o.nodes) }
+
+// flush writes every node the build authored that root reaches, each after
+// the nodes it links, so the store never holds a node whose links it lacks.
+// A node not held here is already in the store beneath.
+func (o *buildOverlay) flush(root hash.Hash) error {
+	e, ok := o.nodes[root]
+	if !ok {
+		return nil
+	}
+	delete(o.nodes, root)
+	node, err := types.SnapshotNodeDataFromEntity(e)
+	if err != nil {
+		return err
+	}
+	for _, entry := range node.Data {
+		if entry.Link != nil {
+			if err := o.flush(*entry.Link); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = o.base.Put(e)
+	return err
 }
 
 // CollectAllBindings walks the HAMT rooted at nodeHash and returns every

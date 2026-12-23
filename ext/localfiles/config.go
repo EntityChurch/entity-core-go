@@ -18,6 +18,10 @@ type RootMapping struct {
 	Exclude            []string // Glob patterns to exclude (applies to files and dirs)
 	Include            []string // Glob patterns to include — empty means all (applies to files only)
 	PublishDescriptors bool     // DOMAIN-LOCAL-FILES v1.3 §10.5 V3: publish system/content/descriptor entities on read
+
+	// ownState is the peer's own state (L-10), never reached through this
+	// root whatever it contains. Set from the handler's declaration.
+	ownState []string
 }
 
 // AddRoot adds a root mapping and stores the config entity in the tree.
@@ -36,11 +40,16 @@ func (h *Handler) AddRoot(name string, cfg RootConfigData, cs store.ContentStore
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	ownState, err := h.ownStateLocked()
+	if err != nil {
+		return err
+	}
 	if err := h.checkOverlapLocked(prefix); err != nil {
 		return err
 	}
 
 	h.roots[name] = &RootMapping{
+		ownState:           ownState,
 		Name:               name,
 		Prefix:             prefix,
 		FSRoot:             absRoot,
@@ -213,6 +222,13 @@ func parentContained(root *RootMapping, fsPath, label string) (string, error) {
 		}
 	}
 
+	// The root itself is its canonical form: joining its own last component
+	// unresolved refused a root named by a link (a symlinked directory
+	// mounted directly) at its top.
+	if filepath.Clean(fsPath) == filepath.Clean(root.FSRoot) {
+		return canonical, nil
+	}
+
 	// For the target path, we resolve the parent (file may not exist yet).
 	parentDir := filepath.Dir(fsPath)
 	canonicalParent, err := filepath.EvalSymlinks(parentDir)
@@ -234,6 +250,12 @@ func parentContained(root *RootMapping, fsPath, label string) (string, error) {
 	// ordinary file), or a bare `../peerroot-backup/x` join. Require either
 	// exact equality with the root or a separator at the boundary.
 	if resolvedPath != canonical && !strings.HasPrefix(resolvedPath, canonical+string(filepath.Separator)) {
+		return "", fmt.Errorf("path traversal rejected: %q escapes root %q", label, root.FSRoot)
+	}
+	// L-10: the peer's own state is outside every root, whatever the root
+	// contains, and is refused in the same words, so the refusal does not
+	// say where the state lives.
+	if isOwnState(root.ownState, resolvedPath) {
 		return "", fmt.Errorf("path traversal rejected: %q escapes root %q", label, root.FSRoot)
 	}
 	return resolvedPath, nil

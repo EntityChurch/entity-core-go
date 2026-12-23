@@ -395,10 +395,9 @@ type GrantEntry struct {
 	Operations CapabilityScope  `cbor:"operations" json:"operations"`
 	Peers      *CapabilityScope `cbor:"peers,omitempty" json:"peers,omitempty"`
 	// NOTE: constraints/allowances are raw CBOR in memory; over JSON they would
-	// encode as base64, not the keystone schema's object shape. They are
-	// intentionally omitted from JSON here (the seed-policy convention grants
-	// that use them are not yet cross-impl aligned — flagged in the 2026-08-14
-	// cross-impl seed-policy report). The operator-admin/floor grants carry none.
+	// encode as base64, not the keystone schema's object shape, so they are
+	// omitted from JSON here. A seed-policy file's grant_data is read onto them
+	// by core/peer's seedGrantData, in keystone's ruled shape (K-13h-1).
 	Constraints cbor.RawMessage `cbor:"constraints,omitempty" json:"-"` // primitive/map — narrowing fields
 	Allowances  cbor.RawMessage `cbor:"allowances,omitempty" json:"-"`  // primitive/map — expanding fields
 

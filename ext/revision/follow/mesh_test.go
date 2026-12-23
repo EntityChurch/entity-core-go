@@ -48,12 +48,16 @@ type meshPeer struct {
 
 func newMeshPeer(t *testing.T, name string, extra ...peer.Option) *meshPeer {
 	t.Helper()
+	return newMeshPeerOn(t, name, store.NewMemoryContentStore(), store.NewMemoryLocationIndex(), extra...)
+}
+
+// newMeshPeerOn is newMeshPeer over the stores given.
+func newMeshPeerOn(t *testing.T, name string, cs store.ContentStore, li store.LocationIndex, extra ...peer.Option) *meshPeer {
+	t.Helper()
 	kp, err := crypto.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cs := store.NewMemoryContentStore()
-	li := store.NewMemoryLocationIndex()
 	rt := tree.NewRootTracker(cs, "", nil)
 	av := revision.NewAutoVersioner(cs, rt, nil)
 	engine := subscription.NewEngine(cs, li, nil)

@@ -264,7 +264,7 @@ func runContent(ctx context.Context, client *PeerClient) []CheckResult {
 		// one last (past the overflow): defer-terminal judges them.
 		//
 		// Strategy: ingest a large chunk (1 MiB) into the peer many
-		// times by writing distinct large blobs through local/files,
+		// times by writing distinct large blobs through host/filesystem,
 		// collect their content hashes, then issue a single
 		// system/content:get request asking for all of them at once.
 		// At 1 MiB per chunk + 24+ chunks, the response would exceed
@@ -276,7 +276,7 @@ func runContent(ctx context.Context, client *PeerClient) []CheckResult {
 		// system/content/{hex(H)} (§6.4.2). A get admits only a hash
 		// bound under its namespace (A-67 / core -L: a hash the caller
 		// names is authority to nothing), so chunks written through
-		// local/files are, correctly, `missing` from system/content:get
+		// host/filesystem are, correctly, `missing` from system/content:get
 		// and cannot seed this check. Each envelope (~4 MiB: one blob,
 		// four 1 MiB chunks) fits one 16 MiB frame; twelve of them put
 		// ~48 MiB of chunks behind one request.

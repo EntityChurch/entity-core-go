@@ -362,6 +362,10 @@ func (h *Handler) handleList(ctx context.Context, req *handler.Request) (*handle
 
 	var children []DirectoryEntryData
 	for _, entry := range entries {
+		// L-10: the peer's own state is not listed, and not counted.
+		if root.ownStateEntry(fsPath, entry.Name()) {
+			continue
+		}
 		if matchesExclude(entry.Name(), root.Exclude) {
 			continue
 		}

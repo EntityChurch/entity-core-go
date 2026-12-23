@@ -23,7 +23,7 @@ func TestStartWatchingPersistsWatcherState(t *testing.T) {
 	li := store.NewNamespacedIndex(store.NewMemoryLocationIndex(), "2KHyyndBo6LW3FigmdHPQdkvscNpngeNS3FAGoRfoMoYwN")
 	tmpDir := t.TempDir()
 
-	h := NewHandler(nil)
+	h := testHandler(nil)
 	if err := h.AddRoot("downloads", RootConfigData{Prefix: "local/files/downloads/", FilesystemRoot: tmpDir}, cs, li); err != nil {
 		t.Fatalf("AddRoot: %v", err)
 	}

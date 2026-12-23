@@ -227,6 +227,10 @@ func dirIsEmpty(root *RootMapping, fsPath string) bool {
 		return false
 	}
 	for _, e := range entries {
+		// L-10: the peer's own state is not there to a reader.
+		if root.ownStateEntry(fsPath, e.Name()) {
+			continue
+		}
 		if isModeProbe(e.Name()) || matchesExclude(e.Name(), root.Exclude) {
 			continue
 		}

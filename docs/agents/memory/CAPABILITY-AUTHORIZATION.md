@@ -731,6 +731,22 @@ old bytes keeps it too. Gates: `TestEveryOwnWriteOfAnArmedRecordMarksIt` (cmd/in
 four packages begins a mark); the `TestARMReplay1_*` rows in continuation, compute, subscription and revision;
 `TestWrittenRecord_TheMarkEndsWithTheRecord` (core, memory and sqlite).
 
+**Second bite, another shape (2026-12-13): a running registration is not the proof.** ARM-REPLAY-2 on the wire
+(another writer's `put` or removal, old bytes bound back, the trigger driven) failed SUBSCRIPTION. The proof was right;
+nothing read it while running. The engine delivered from what `subscribe` registered, so **an owner removing
+`system/subscription/{id}` did not cancel the subscription**. ARM-REPLAY-1's in-process row asked `Load` only, the one
+road that does read the record. Fixed: `OnTreeChange` reads the proof at each delivery (`recordArmed`). The same session
+found a third shape: `terminateSubscription` ended the generation only on an index that could `Qualify`, and never the
+mark, so on another index a limit-ended entry re-armed at the next start. **An ender's release may not depend on the
+type of index it was handed.**
+
+**So, for any armed record: the trigger reads the proof, and every ender ends it itself.** Ask of each site: does
+the trigger read the stored record, or a copy registered earlier? And does each ender release the proof whatever is
+or is not wired around it? Gates: the eight wire rows `{continuation,compute,subscription}_arm_replay_{1,2}_*`
+(`cmd/internal/validate/arm_replay_{1,2}.go`), `TestARMReplay1_AnEntryItsLimitEndedIsNotReArmedByARestart`, and the
+`TestARMReplay2_*` rows in revision, network and identity. Those three rigs now wire `RetentionEndObserver` as the peer
+does: a rig without it tested a peer go does not ship.
+
 ## `x/*` does not cover `x`: a grant for a tree of paths names its root too (TREE §3.4.1, 2026-12-11) — ANTI-PATTERN, first bite
 
 Arch ruled the root tracker writes under the tree's grant, `put` on `system/tree/root/*`. But `RootStoragePath("/")`
@@ -742,3 +758,72 @@ pattern.** Gate: `TestRootTracker_WritesTheRootsUnderTheTreeHandlersGrant`, whic
 A second lesson came from the same session. Arch's list of `ext/` sites sending around the outbound gate named three,
 and the source scan found a fourth (`follow.Start`, through `RemoteExecuteWithIncluded`). **Build the gate first,
 then fix what it finds.** The list is what someone saw; the gate is what exists.
+
+## A consent rule read at the leaf is defeated by self-delegation (host/process §4.1, 2026-12-13) — ⛔ WITHDRAWN the same day
+
+> **Withdrawn, 2026-12-13 (arch `AUDIT-2026-12-13-the-host-extensions-re-judge-the-grant-…`, the operator's ruling).**
+> The rule below is a handler re-deciding what a grant says, which core §5.2 forbids: *a handler applies the terms of
+> the entry that authorized the access, and any further decision from the caller's grants is made by
+> `check_permission`, `check_grant_covers` or `check_path_permission`, never by matching grant fields itself.* The
+> "hole" it closed was the broad grant working: a holder of `/{peer}/host/process/*` already reaches every process the
+> grant names, and a leaf it delegates itself gains nothing. **The account stays as the record of how go built a rule
+> twice without reading the core sentence against it.** The successor entry is the next one.
+
+
+The process bridge admitted only a *literal* entry naming `host/process`, and judged the presented capability's
+entries. A caller holding `{*, /*/*, *}` from the peer delegated itself `{host/process, /{peer}/host/process/{id},
+input}`: literal leaf, wildcard parent, a valid narrowing, so dispatch admitted the chain, and the bridge typed the
+bytes into another owner's shell. §4.1's literal rule exists for the **granter's** consent; a leaf the holder writes
+carries none. This is the "granter = X reads the ROOT" rule (PD-2) in a second shape, so the invariant in `AGENTS.md`
+now says it once for both: **who granted or consented is a chain test.** Allowances held the line for `run`/`spawn`
+only because core G3 forbids widening them; any operation without one was open. Fix: walk `capability.ChainOf`,
+require a literal admitting entry at every link. Gate: `TestALiteralLeafUnderAWildcardParentAdmitsNothing`
+(`ext/hostprocess`), red before the fix. Routed to rust (G-13f-1) and arch (A-13f-1); held off the wire until ruled.
+
+**Third shape, the same day (rust G-13k-1, arch Am. 4 §15.1):** the fix walked the chain for the *literal* question
+and then asked the *owner's-path* question (`grantNamesPath`) of `links[0]` only, with a comment saying the links
+above had admitted the operation. A holder of the namespace grant (`/{peer}/host/process/*`) delegated itself an
+entry naming another owner's process path and typed into it: `200`. Admitting the operation is one question; naming
+the path is another, and each is consent. **The rule is every question at every link, answered by one entry of that
+link**, and a comment asserting what the links above checked is the smell. Fix `f7b81e64`; wire row
+`proc_2b_every_question_at_every_link` (a second identity, granted by policy, delegating itself under each parent).
+The mechanism is now `core/handler.LiteralChain` (branch `host-filesystem`), shared with host/filesystem §7.1, so
+a third extension inherits the walk rather than re-deriving it.
+
+## An extension never re-judges a grant: before any rule that reads a caller's grant fields, read core §5.2 (2026-12-13) — CANDIDATE, second bite
+
+**What happened.** host/process (§4.1, Am. 4 §15.1) and HOST-FILESYSTEM 0.1 (§7.1) each had the handler walk the
+presented chain and refuse entries the core admitted, on a "consent" theory: a broad grant written before the
+extension existed could not have meant it. Go built both (`LiteralChain`, `namesHostProcess`, `namesHostFilesystem`),
+found two "holes" in its own walk, patched each with more walk, and ratified the result in `AGENTS.md`. Core §5.2's
+MUST had landed four days earlier. The operator had struck the same shape on 11-22 (a `*` grant not counting for four
+`system/*` families). Two builds agreeing was the evidence; it is no evidence (`L18`).
+
+**The rule.** A handler decides what the core cannot: its own domain (a disk path's containment, what an `allowances`
+key means, OS behaviour). It never decides again what a grant already says. Grant too broad → the grant is fixed, or
+guidance says so; an extension that wants different capability semantics proposes a core amendment. **Before writing
+or building any rule that reads a caller's grants, open core §5.2 and ask: does the core already decide this?**
+
+**Enforcement:** `TestNoHandlerReJudgesAGrant` (`cmd/internal/hygiene`, branch `host-process-am5` `230f34df`):
+`ext/` and `core/handler` may not walk the presented chain (`ChainOf`) or rewrite a grant entry's scope, the two
+shapes the withdrawn rule took. `LiteralChain` is deleted. Mutation: restore it → 7 sites red. A narrower syntactic
+reading than "no `ext/` package reads `Grants`": compute and role read grant fields for their own domain (a token's
+constraints, a requested scope's templates), and that is not re-judging.
+
+## The first entry that covers an operation decides what it starts (process Am. 5, 2026-12-13) — CANDIDATE, first bite
+
+**What happened.** With admission the core's, host/process reads `allowances` from the entry dispatch hands it
+(`hctx.MatchingGrant`: the first entry of the presented capability that passes `check_permission`, core §5.2).
+`allowances` are not part of that check. Go's own PASS 10 then read 3 P · 17 F: the validator's handshake grant is
+the floor **unioned** with its policy entry, floor first (`AssembleInboundGrants`, core §4.4), and under open access
+the floor is `{*, /*/*, *}` with no allowances. That entry covers every `run`, so it authorized every `run`, and it
+starts nothing. The bridge was right; the rows presented the wrong capability. The same rule inverted rust's and
+go's shared G-13i-1 ("every admitting entry is judged alone").
+
+**The rule.** When an operation reads `allowances` (or `constraints`) from the authorizing entry, the caller presents
+a capability whose **first covering entry** is the one it means: a child holding that entry. Never send such an
+operation under a connection grant whose floor covers everything. Whether the union's order is defined is arch's
+(go `-13-l` A-13l-1); go keeps floor-first.
+
+**Gate:** `TestTheFirstCoveringEntrysAllowancesApply` (`ext/hostprocess`) pins the bridge; the wire rows present a
+child (`host_process.go`, `child`/`execAs`). Nothing yet stops a new row from sending under the connection grant.

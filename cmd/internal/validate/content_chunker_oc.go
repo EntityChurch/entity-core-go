@@ -12,7 +12,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
-	"go.entitychurch.org/entity-core-go/ext/localfiles"
+	"go.entitychurch.org/entity-core-go/ext/hostfilesystem"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -22,7 +22,7 @@ import (
 // PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-
 // WHOEVER-WROTE-THEM §4 (its §8 is the fold record; arch ROUTING-2026-12-09-h
 // §3). They drive the PEER's producer over the
-// wire: the validator writes each case's bytes through local/files `write`
+// wire: the validator writes each case's bytes through host/filesystem `write`
 // (the one road on which a peer chunks bytes a client hands it) and reads the
 // blob the write answers with (LOCAL-FILES §10.1: the blob rides `included`).
 // §2.1's `sizes` puts each chunk's length in the blob, so the peer's
@@ -66,14 +66,14 @@ const (
 // Declare's spec ref from source and cannot evaluate a concatenation).
 const (
 	ocDecl1  = "EXTENSION-CONTENT 3.9 §3.6.1 and §3.6.5 gear table surface (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-1): gear_table[i] = uint64_le(SHA-256(\"FastCDC\" || byte(i))[0:8]); the first 16 entries are pinned in ocGearFirst16. In-process: a peer publishes no gear table; OC-2..OC-7 measure the peer's table through its boundaries"
-	ocDecl2  = "EXTENSION-CONTENT 3.9 §1.3, §2.1 and §3.6.5 empty content (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-2; sizes folded from PROPOSAL-THE-BLOB-CARRIES-ITS-CHUNK-SIZES-SO-A-READER-CAN-SEEK-AND-A-HANDLER-SERVES-ONLY-WHAT-THE-REQUEST-NAMES R1): input zeros(0), written through local/files write. The peer's blob is total_size 0, chunking 1, chunk_size 1048576, chunks [], sizes []; SHA-256 blob hash pinned"
-	ocDecl3  = "EXTENSION-CONTENT 3.9 §3.6.3 and §3.6.5 the min_size skip (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-3): inputs sha256-ctr(\"OC-3/a/14\", 262144) and sha256-ctr(\"OC-3/b/10\", 262145), each written through local/files write. Each is ONE chunk: the last piece at or below min_size (262144) is never split. Sizes and SHA-256 blob hashes pinned"
-	ocDecl4  = "EXTENSION-CONTENT 3.9 §3.6.3 and §3.6.5 the mask switch (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-4, its seeds and OC-4/d accepted at the fold, go R-T4): inputs sha256-ctr(\"OC-4/a/436876\", 1048575), sha256-ctr(\"OC-4/b/268103\", 1048576), sha256-ctr(\"OC-4/c/947419\", 1048577), sha256-ctr(\"OC-4/d/713332\", 1048578), each written through local/files write. Each seed puts a mask_l-only fingerprint on a byte next to the mask switch: a, b, c are one chunk (that byte is still phase 1), d is [1048577, 1] (that byte is phase 2). Sizes and SHA-256 blob hashes pinned"
-	ocDecl5  = "EXTENSION-CONTENT 3.9 §3.6.3 and §3.6.5 the forced cut (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-5): inputs zeros(2097152), zeros(2097153), zeros(5242880), each written through local/files write. Every cut is forced at max_size (2097152), then the remainder: sizes [2097152], [2097152, 1], [2097152, 2097152, 1048576]; SHA-256 blob hashes pinned"
-	ocDecl6  = "EXTENSION-CONTENT 3.9 §3.6.3 and §3.6.5 FastCDC boundary surface (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-6, interop-critical): input sha256-ctr(\"OC-6\", 10485760), written through local/files write. Every boundary, byte offset by byte offset: the peer's sizes equal the pinned list, and its blob equals the pinned SHA-256 blob hash"
-	ocDecl7  = "EXTENSION-CONTENT 3.9 §3.6.3 and §3.6.5 edit stability (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-7, interop-critical): input insert(sha256-ctr(\"OC-6\", 10485760), 4000000, 0x5A), written through local/files write. Every boundary is pinned, and only the chunks around the insertion differ from OC-6's: the peer's own OC-6 and OC-7 blobs share every other chunk"
-	ocDecl8  = "EXTENSION-CONTENT 3.9 §1.3 and §3.6.5 one blob across producers (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-8, one peer: two producing roads, go R-T2): input sha256-ctr(\"OC-8\", 3145735). Written through local/files write at two paths and read back through local/files read (the disk-index road), the peer answers ONE blob, equal to the pinned SHA-256 blob hash; its chunks, fetched through get-request (EXTENSION-CONTENT §4.2), are each the length sizes names (§2.1, §3.3) and reassemble to the input; a content-mode write carrying that blob lands the same bytes"
-	ocDecl8x = "EXTENSION-CONTENT 3.9 §1.3 and §3.6.5 one blob across producers (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-8, two peers; the fold's exchange condition): input sha256-ctr(\"OC-8\", 3145735) written through local/files write at peer A and at peer B gives one blob hash; A's blob and chunks, fetched through A's get-request, carried in a content-mode write to B, land the same bytes at B, and B's read answers the same blob"
+	ocDecl2  = "EXTENSION-CONTENT 3.9 §1.3, §2.1 and §3.6.5 empty content (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-2; sizes folded from PROPOSAL-THE-BLOB-CARRIES-ITS-CHUNK-SIZES-SO-A-READER-CAN-SEEK-AND-A-HANDLER-SERVES-ONLY-WHAT-THE-REQUEST-NAMES R1): input zeros(0), written through host/filesystem write. The peer's blob is total_size 0, chunking 1, chunk_size 1048576, chunks [], sizes []; SHA-256 blob hash pinned"
+	ocDecl3  = "EXTENSION-CONTENT 3.9 §3.6.3 and §3.6.5 the min_size skip (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-3): inputs sha256-ctr(\"OC-3/a/14\", 262144) and sha256-ctr(\"OC-3/b/10\", 262145), each written through host/filesystem write. Each is ONE chunk: the last piece at or below min_size (262144) is never split. Sizes and SHA-256 blob hashes pinned"
+	ocDecl4  = "EXTENSION-CONTENT 3.9 §3.6.3 and §3.6.5 the mask switch (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-4, its seeds and OC-4/d accepted at the fold, go R-T4): inputs sha256-ctr(\"OC-4/a/436876\", 1048575), sha256-ctr(\"OC-4/b/268103\", 1048576), sha256-ctr(\"OC-4/c/947419\", 1048577), sha256-ctr(\"OC-4/d/713332\", 1048578), each written through host/filesystem write. Each seed puts a mask_l-only fingerprint on a byte next to the mask switch: a, b, c are one chunk (that byte is still phase 1), d is [1048577, 1] (that byte is phase 2). Sizes and SHA-256 blob hashes pinned"
+	ocDecl5  = "EXTENSION-CONTENT 3.9 §3.6.3 and §3.6.5 the forced cut (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-5): inputs zeros(2097152), zeros(2097153), zeros(5242880), each written through host/filesystem write. Every cut is forced at max_size (2097152), then the remainder: sizes [2097152], [2097152, 1], [2097152, 2097152, 1048576]; SHA-256 blob hashes pinned"
+	ocDecl6  = "EXTENSION-CONTENT 3.9 §3.6.3 and §3.6.5 FastCDC boundary surface (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-6, interop-critical): input sha256-ctr(\"OC-6\", 10485760), written through host/filesystem write. Every boundary, byte offset by byte offset: the peer's sizes equal the pinned list, and its blob equals the pinned SHA-256 blob hash"
+	ocDecl7  = "EXTENSION-CONTENT 3.9 §3.6.3 and §3.6.5 edit stability (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-7, interop-critical): input insert(sha256-ctr(\"OC-6\", 10485760), 4000000, 0x5A), written through host/filesystem write. Every boundary is pinned, and only the chunks around the insertion differ from OC-6's: the peer's own OC-6 and OC-7 blobs share every other chunk"
+	ocDecl8  = "EXTENSION-CONTENT 3.9 §1.3 and §3.6.5 one blob across producers (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-8, one peer: two producing roads, go R-T2): input sha256-ctr(\"OC-8\", 3145735). Written through host/filesystem write at two paths and read back through host/filesystem read (the disk-index road), the peer answers ONE blob, equal to the pinned SHA-256 blob hash; its chunks, fetched through get-request (EXTENSION-CONTENT §4.2), are each the length sizes names (§2.1, §3.3) and reassemble to the input; a content-mode write carrying that blob lands the same bytes"
+	ocDecl8x = "EXTENSION-CONTENT 3.9 §1.3 and §3.6.5 one blob across producers (folded from PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-WHOEVER-WROTE-THEM, row OC-8, two peers; the fold's exchange condition): input sha256-ctr(\"OC-8\", 3145735) written through host/filesystem write at peer A and at peer B gives one blob hash; A's blob and chunks, fetched through A's get-request, carried in a content-mode write to B, land the same bytes at B, and B's read answers the same blob"
 )
 
 // ocGearFirst16 is OC-1: gear_table[0..15] per §3.6.1, as 64-bit unsigned
@@ -256,7 +256,7 @@ func ocBoundaries(sizes []uint64) []uint64 {
 	return out
 }
 
-// ocWriteRaw writes data at path through local/files write in bytes mode,
+// ocWriteRaw writes data at path through host/filesystem write in bytes mode,
 // the member written raw so a zero-length write is `bytes: h”` and never
 // absent (WriteRequestData's omitempty drops an empty slice).
 func ocWriteRaw(ctx context.Context, client *PeerClient, path string, data []byte) (types.ExecuteResponseData, entity.Envelope, error) {
@@ -264,11 +264,11 @@ func ocWriteRaw(ctx context.Context, client *PeerClient, path string, data []byt
 	if err != nil {
 		return types.ExecuteResponseData{}, entity.Envelope{}, err
 	}
-	params, err := entity.NewEntity(localfiles.TypeWriteRequest, cbor.RawMessage(raw))
+	params, err := entity.NewEntity(hostfilesystem.TypeWriteRequest, cbor.RawMessage(raw))
 	if err != nil {
 		return types.ExecuteResponseData{}, entity.Envelope{}, err
 	}
-	uri := fmt.Sprintf("entity://%s/local/files", client.RemotePeerID())
+	uri := fmt.Sprintf("entity://%s/host/filesystem", client.RemotePeerID())
 	env, _, err := client.SendExecute(ctx, uri, "write", params, &types.ResourceTarget{Targets: []string{path}})
 	if err != nil {
 		return types.ExecuteResponseData{}, entity.Envelope{}, err
@@ -277,7 +277,7 @@ func ocWriteRaw(ctx context.Context, client *PeerClient, path string, data []byt
 	return resp, env, err
 }
 
-// ocPeerBlob is the blob a local/files write or read answered with: the
+// ocPeerBlob is the blob a host/filesystem write or read answered with: the
 // result's content hash and the blob entity from `included`.
 func ocPeerBlob(resp types.ExecuteResponseData, env entity.Envelope) (hash.Hash, types.ContentBlobData, error) {
 	if resp.Status != 200 {
@@ -287,7 +287,7 @@ func ocPeerBlob(resp types.ExecuteResponseData, env entity.Envelope) (hash.Hash,
 	if err != nil {
 		return hash.Hash{}, types.ContentBlobData{}, fmt.Errorf("decode result: %w", err)
 	}
-	var fd localfiles.FileData
+	var fd hostfilesystem.FileData
 	if err := ecf.Decode(res.Data, &fd); err != nil {
 		return hash.Hash{}, types.ContentBlobData{}, fmt.Errorf("decode file result: %w", err)
 	}
@@ -380,7 +380,7 @@ func declareContentChunkerSet(r *CheckRunner) {
 
 // ocNoRoot is why the set cannot reach a peer's producer. A skip counts as a
 // failure: the rows did not run.
-const ocNoRoot = "the peer advertises no writable local/files root, the one road on which a peer chunks bytes a client hands it, so the chunker set cannot reach its producer (start the peer with a files root)"
+const ocNoRoot = "the peer advertises no writable host/filesystem root, the one road on which a peer chunks bytes a client hands it, so the chunker set cannot reach its producer (start the peer with a files root)"
 
 // ocPath is where a case is written under base.
 func ocPath(base, id, suffix string) string {
@@ -408,7 +408,7 @@ func ocWriteAndJudge(ctx context.Context, client *PeerClient, c ocCase, data []b
 }
 
 // runContentChunkerSet runs OC-1…OC-8's one-peer rows against the peer's
-// local/files producer.
+// host/filesystem producer.
 func runContentChunkerSet(ctx context.Context, r *CheckRunner, client *PeerClient) {
 	base, haveRoot := discoverWritableLocalFilesPrefix(ctx, client)
 	var cleanup []string
@@ -536,7 +536,7 @@ func ocEditStability(oc6, oc7 types.ContentBlobData) string {
 	return ""
 }
 
-// ocFetchChunks asks local/files get-request at path for every chunk of
+// ocFetchChunks asks host/filesystem get-request at path for every chunk of
 // blob, re-asking for `deferred` until the set is whole, and checks each
 // chunk's length against sizes (CONTENT 3.9 §3.3: a reader checks every chunk it receives).
 func ocFetchChunks(ctx context.Context, client *PeerClient, path string, blob hash.Hash, b types.ContentBlobData) (map[hash.Hash]entity.Entity, string) {
@@ -603,13 +603,13 @@ func ocReassembles(b types.ContentBlobData, chunks map[hash.Hash]entity.Entity, 
 	return ""
 }
 
-// lfGetRequest sends local/files get-request at path for hashes of blob.
+// lfGetRequest sends host/filesystem get-request at path for hashes of blob.
 func lfGetRequest(ctx context.Context, client *PeerClient, path string, blob hash.Hash, hashes []hash.Hash) (types.ExecuteResponseData, entity.Envelope, error) {
-	params, err := localfiles.GetRequestData{BlobHash: blob, Hashes: hashes}.ToEntity()
+	params, err := hostfilesystem.GetRequestData{BlobHash: blob, Hashes: hashes}.ToEntity()
 	if err != nil {
 		return types.ExecuteResponseData{}, entity.Envelope{}, err
 	}
-	uri := fmt.Sprintf("entity://%s/local/files", client.RemotePeerID())
+	uri := fmt.Sprintf("entity://%s/host/filesystem", client.RemotePeerID())
 	env, _, err := client.SendExecute(ctx, uri, "get-request", params, &types.ResourceTarget{Targets: []string{path}})
 	if err != nil {
 		return types.ExecuteResponseData{}, entity.Envelope{}, err
@@ -634,7 +634,7 @@ func runContentExchange(ctx context.Context, clients []*PeerClient) []CheckResul
 		baseA, okA := discoverWritableLocalFilesPrefix(ctx, a)
 		baseB, okB := discoverWritableLocalFilesPrefix(ctx, b)
 		if !okA || !okB {
-			return SkipCheck(fmt.Sprintf("peer A writable local/files root: %v, peer B: %v — %s", okA, okB, ocNoRoot))
+			return SkipCheck(fmt.Sprintf("peer A writable host/filesystem root: %v, peer B: %v — %s", okA, okB, ocNoRoot))
 		}
 		c := ocCases[rowOC8][0]
 		data := c.in.bytes()

@@ -57,6 +57,20 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Changed in ways that can break an existing caller
 
+- **`local/files` never reaches the peer's own state through a root, and a
+  root is configured only once the peer has said where that state is.** A
+  root may contain the peer's key material, store or configuration (a home
+  directory, a data disk, `/`). A path that resolves to that state, or beneath
+  it, is now refused by every operation as a path outside the root is
+  (`403 path_traversal_rejected`, in the same words), whether named directly
+  or through a link. A listing omits it, and a watch neither watches nor
+  reports it. An embedder of `ext/localfiles` calls `Handler.SetOwnState`
+  before `AddRoot` or `Load`, with every path the peer (or another peer on the
+  host) reads or writes as itself, or with none for a peer that keeps no state
+  on disk. Until it does, `AddRoot` and `Load` configure no root and return
+  `ErrOwnStateUnknown`. `entity-peer` declares `~/.entity` and, under
+  `--storage sqlite`, the database with its journal, write-ahead log and
+  shared-memory files.
 - **A mounted path binds a file-bundle entry, not `app/files/file`**
   (`APP-CONVENTION-FILES` Amendment 14). The local-files bridge binds a file
   as `app/file-bundle/file` `{content, ? executable: true}`, a link as
@@ -656,9 +670,33 @@ Development lands on `dev`; `master` carries the last release.
   `restore-subscriptions` for the records they remove. Neither depends on a
   commit observer any more. Without one, the apply record bound back after its
   completion completed again.
+- **A subscription whose record another writer replaced or removed delivers
+  nothing more**, and its old record bound back does not revive it. The
+  running subscription delivered from what `subscribe` registered and never
+  re-read its record, so removing `system/subscription/{id}` by a tree write
+  did not cancel it. Each delivery now checks that the record is still the one
+  `subscribe` last wrote, and a subscription whose record is not is ended.
+- **A subscription that reached its `max_events` or duration limit stays ended
+  across a restart.** Ending it released what proved `subscribe` wrote its
+  record only on some location indexes, so on others its record bound back
+  was armed again at the next start.
+- **A `local/files` root named by a link lists at its top.** When the root's own
+  directory was a symbolic link, its top was refused as a path traversal.
+- **`system/compute:uninstall` accepts the subgraph path in absolute form**
+  (`/{peer}/system/compute/processes/{id}`). It qualified the path a second
+  time and answered `404 not_found` for an installation that was there.
 
 ### Validator
 
+- **A record ended and its old bytes bound back arms nothing, at every site a
+  wire caller can reach.** Eight checks: `continuation`, `compute` and
+  `subscriptions` each gain one row for the record's own ends (an advance's
+  decrement and consume, a second `install`, a join's round and exhaustion,
+  `uninstall`, `unsubscribe`, a `max_events` limit, a renewal), and one row for
+  another writer's `put` or removal. Each binds the old bytes back, drives the
+  site's trigger, and expects nothing dispatched; each has a control in which
+  the record left in place dispatches, and reports every arm that failed.
+  The `uninstall` arm addresses the subgraph by its absolute path.
 - **The validator delivers a grant in `authenticate`**, as a peer that dials
   does (§4.4), so a request the target sends back over the validator's session
   has a capability to carry.

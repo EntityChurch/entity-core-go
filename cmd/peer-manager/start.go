@@ -161,7 +161,7 @@ func cmdStart(args []string) {
 	adminIdentity := fs.String("admin-identity", "", "seed a restrictive peer where ONLY this named identity (from ~/.entity/identities/) gets broad write access — unknown peers stay gated by the initial-grant policy. Implies --open-access=false. This is the admin-seeded-restrictive posture the recognize-on-attest / anonymous-deny gating checks need: the validator (run with the same -identity) can stage its setup, but K/M/N are gated so the gate is observable.")
 	debug := fs.Bool("debug", false, "enable debug logging")
 	storage := fs.String("storage", "", "storage backend: memory (default), sqlite (go + rust)")
-	files := fs.String("files", "", "expose filesystem directory (format: name:/path:tree/prefix/) — supported by all three impls' --files flag")
+	files := fs.String("files", "", "expose a filesystem directory as a root. go (EXTENSION-HOST-FILESYSTEM): name:/path, the tree prefix being host/filesystem/{name}/; rust, python (local/files, until they move): name:/path:tree/prefix/")
 	history := fs.String("history", "*", "history recording pattern (default: \"*\" records all; use \"\" to disable)")
 	clockTickMs := fs.Uint64("clock-tick-ms", 0, "EXTENSION-CLOCK §2.5 tick_interval: emit a periodic clock tick every N ms (Go peers only; 0 = disabled, the spec default). Forwarded as --clock-tick-ms to entity-peer.")
 	relayStoreRetentionMs := fs.Uint64("relay-store-retention-ms", 0, "EXTENSION-RELAY §8.1 (v1.3) Mode-S store retention ceiling in ms (Go relay only; 0 = no ceiling). When set, the relay clamps a long/null store-entry expires_at to now+ceiling and publishes it as limits.max_retention_ms in its advertise. Forwarded as --relay-store-retention-ms to entity-peer.")
@@ -189,6 +189,14 @@ func cmdStart(args []string) {
 	hashType := fs.String("hash-type", "sha256", "content_hash_format / home format the peer authors content + substrate under: sha256 (default, 0x00) | sha384 (0x01). V7 v7.70 §1.2. Honored by all three: Go --hash-type, Rust `hash_type` (cmd/entity-peer/src/main.rs, on both `peer start` and `peer issue-binding`), Python --hash-type. NOTE: sha384 is accepted by all three CLIs. The two spec pins that blocked it are GONE as of 2026-08-10 (verified in spec text 2026-08-11): EXTENSION-NETWORK §6.5.3.1 has no 33-byte pin left, and EXTENSION-SIGNALING §6.3 carries an explicit \"Corrected 2026-08-10\" dropping the fixed-33 requirement on inner_content_hash — it is authored content and follows the signing peer's home format. §3.1's 33-byte rendezvous_key is deliberate and NOT the defect: it is pinned to the SHA-256 floor because a rendezvous key is a reproduced lookup token, not authored content. GO NOW RUNS SHA-384 END TO END, MEASURED 2026-08-12 (e): `HASH_TYPE=sha384 ./scripts/validate-complete.sh` → 1571 · 0F · 0S · 0W / 633 / 55 / 19, exit 0 on all four passes. This sentence read \"UNMEASURED SINCE THAT CORRECTION — re-measure before relying on it\" for two days, and the honest part of that warning was warranted: the first run found 1 F plus two more defects hidden behind it, all of them §4.5a item 1a identity-format violations in our own code. Fixed; see WORK-STATUS G-9. See docs/validation/spec-issues/2026-08-10-the-33-byte-hash-*."+siblingSurfaceVerifiedAt())
 	inboxRelayRegistry := fs.String("inbox-relay-registry", "", "EXTENSION-RELAY §3.5 REGISTRY-served inbox-relay decl chain (Go-only initially): comma-separated peer-names of registries to consult (in order). The names are translated to peer-ids from state. Forwarded as --inbox-relay-registry to entity-peer.")
 	acceptTLS13 := fs.Bool("accept-tls13", true, "go and rust: the peer's listener answers a tls13 ClientHello (channel DRAFT 3 §4.2; go's -accept-tls13 and rust's --accept-tls13, on by default). false starts a peer that closes tls13 with no byte. python has not built tls13 (SA-PY-97); the flag is ignored for it, since it serves no tls13 either way.")
+	hostProcess := fs.Bool("host-process", false, "EXTENSION-HOST-PROCESS: install the host/process bridge, which starts programs as the account the peer runs as for a caller whose grant names host/process and the program literally. Go (-host-process) and rust (--host-process, rust -13-k §4, the same flag names); py has not built it, so asking for it there refuses to start rather than run a peer without the posture asked for. A rust peer runs in its container, so the programs a grant names are the container's.")
+	var hostProcessGrants repeatedFlag
+	var hostFilesystemGrants repeatedFlag
+	var filesExclude repeatedFlag
+	fs.Var(&filesExclude, "files-exclude", "go (EXTENSION-HOST-FILESYSTEM §8.4): keep a path or a name pattern out of every root. Repeatable; forwarded as -files-exclude")
+	filesExcludeOwnState := fs.Bool("files-exclude-own-state", true, "go (EXTENSION-HOST-FILESYSTEM §8.4): put the peer's own state on the exclusion list (the default); =false serves it through a root that contains it")
+	fs.Var(&hostFilesystemGrants, "host-filesystem-grant", "EXTENSION-HOST-FILESYSTEM: grant one peer every operation over named roots, as <IDENTITY|PEER_ID>=<ROOT>[,<ROOT>…]. IDENTITY is resolved as --host-process-grant resolves it; forwarded as the peer's -host-filesystem-grant. Go only today: rust and py have not built host/filesystem, so asking on either refuses to start. Repeatable.")
+	fs.Var(&hostProcessGrants, "host-process-grant", "with --host-process: grant one peer host/process, as <IDENTITY|PEER_ID>=<PROGRAM>[,<PROGRAM>…][:terminal]. IDENTITY names a validator identity under ~/.entity/identities (as --admin-identity does) and is resolved to its peer id; the value is forwarded as the peer's -host-process-grant. Repeatable.")
 	acceptPlain := fs.Bool("accept-plain", false, "go, python and rust: the peer's listener also answers plain, the session with no confidentiality (channel DRAFT 3 §4.4; each seat's --accept-plain). ecs is served either way. Dial it with validate-peer -channel plain.")
 	validate := fs.Bool("validate", false, "GUIDE-CONFORMANCE §7a: enable system/validate/echo + system/validate/dispatch-outbound test handlers (unblocks concurrency.t1_2_concurrent_reentry). MUST NOT be on in production. Honored by all three: Go -validate, Rust `validate` (cmd/entity-peer/src/main.rs), Python --validate (entity-cli argparse; handlers in packages/entity-handlers/src/entity_handlers/conformance.py). This was the one 'honored by all three' claim in this file carrying NO pin at all — unfalsifiable rather than merely stale."+siblingSurfaceVerifiedAt())
 	signalingNode := fs.Bool("signaling-node", false, "EXTENSION-SIGNALING §4/§5: serve the system/signaling rendezvous node (offer/collect/advertise) for the punch gate. Honored by all three: Go -signaling-node, Rust `signaling_node` (cmd/entity-peer/src/main.rs), Python --signaling-node. Off by default everywhere — a peer is a signaling CLIENT by default and only a deployed introducer serves. The flag registers the handler but grants nobody access, so it needs an admission posture: Go/Python get the default --open-access, Rust gets --debug-grants (passed unconditionally; rust has no --open-access, `debug_grants` is its equivalent)."+siblingSurfaceVerifiedAt())
@@ -244,10 +252,13 @@ func cmdStart(args []string) {
 		serveCapScope:       *serveCapScope,
 		validate:            *validate,
 		acceptPlain:         *acceptPlain,
+		hostProcess:         *hostProcess,
 		acceptTLS13:         *acceptTLS13,
 		signalingNode:       *signalingNode,
 		publishRoot:         *publishRoot,
 		publishDescriptors:  *publishDescriptors,
+		filesExclude:        filesExclude,
+		filesExposeOwnState: !*filesExcludeOwnState,
 		publishPrefix:       *publishPrefix,
 		peerIssuedRegistry:  *peerIssuedRegistry,
 		substituteAllowHTTP: *peerIssuedRegistry != "" && strings.Contains(*peerIssuedRegistry, "http://"),
@@ -327,6 +338,40 @@ func cmdStart(args []string) {
 		*openAccess = false
 	}
 
+	// A posture asked for and not served is refused, never dropped: a peer
+	// started without host/process answers its rows 404, which reads as the
+	// peer's defect rather than the start's.
+	if len(hostProcessGrants) > 0 && !*hostProcess {
+		fmt.Fprintf(os.Stderr, "Error: --host-process-grant requires --host-process\n")
+		os.Exit(1)
+	}
+	for i, g := range hostProcessGrants {
+		resolved, err := resolveGrantee(g)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: --host-process-grant: %v\n", err)
+			os.Exit(1)
+		}
+		hostProcessGrants[i] = resolved
+	}
+	pollFlags.hostProcessGrants = hostProcessGrants
+	for i, g := range hostFilesystemGrants {
+		resolved, err := resolveGrantee(g)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: --host-filesystem-grant: %v\n", err)
+			os.Exit(1)
+		}
+		hostFilesystemGrants[i] = resolved
+	}
+	pollFlags.hostFilesystemGrants = hostFilesystemGrants
+	if len(hostFilesystemGrants) > 0 && *peerType != "go" {
+		fmt.Fprintf(os.Stderr, "Error: --host-filesystem-grant is served by go only today; a %s peer would start without host/filesystem\n", *peerType)
+		os.Exit(1)
+	}
+	if *hostProcess && *peerType == "python" {
+		fmt.Fprintf(os.Stderr, "Error: --host-process is served by go and rust today; a %s peer would start without it\n", *peerType)
+		os.Exit(1)
+	}
+
 	switch *peerType {
 	case "go":
 		entry = startGoPeer(*name, *addr, *debug, *openAccess, *files, *history, *storage, *httpAddr, *httpPath, *wsAddr, *wsPath, *keyType, *hashType, registryPeerIDs, *clockTickMs, *relayStoreRetentionMs, *relayMaxStorageBytes, ka, pollFlags, logFile, seedPolicyFile, lf)
@@ -390,12 +435,17 @@ type chunkEFlags struct {
 	serveCapScope    string
 	// Beyond Chunk E, but plumbed alongside since the orchestrator path
 	// (validate-peers-green.sh) brings them up as a bundle.
-	validate           bool
-	acceptPlain        bool
-	acceptTLS13        bool
-	signalingNode      bool
-	publishRoot        bool
-	publishDescriptors bool
+	validate             bool
+	acceptPlain          bool
+	hostProcess          bool
+	hostProcessGrants    []string // resolved to <PEER_ID>=…
+	hostFilesystemGrants []string // resolved to <PEER_ID>=…
+	filesExclude         []string // -files-exclude, each forwarded
+	filesExposeOwnState  bool     // -files-exclude-own-state=false
+	acceptTLS13          bool
+	signalingNode        bool
+	publishRoot          bool
+	publishDescriptors   bool
 	// publishPrefix is the EXTENSION-TREE §3.3a subtree --publish-root commits
 	// to. Empty means "use the peer's own default".
 	publishPrefix string
@@ -574,6 +624,21 @@ func startGoPeer(name, addr string, debug, openAccess bool, files, history, stor
 	}
 	if poll.acceptPlain {
 		cmdArgs = append(cmdArgs, "-accept-plain")
+	}
+	if poll.hostProcess {
+		cmdArgs = append(cmdArgs, "-host-process")
+	}
+	for _, g := range poll.hostProcessGrants {
+		cmdArgs = append(cmdArgs, "-host-process-grant", g)
+	}
+	for _, g := range poll.hostFilesystemGrants {
+		cmdArgs = append(cmdArgs, "-host-filesystem-grant", g)
+	}
+	for _, e := range poll.filesExclude {
+		cmdArgs = append(cmdArgs, "-files-exclude", e)
+	}
+	if poll.filesExposeOwnState {
+		cmdArgs = append(cmdArgs, "-files-exclude-own-state=false")
 	}
 	if !poll.acceptTLS13 {
 		cmdArgs = append(cmdArgs, "-accept-tls13=false")
@@ -931,6 +996,16 @@ func startRustPeer(name, addr string, debug bool, storage, history, files, httpA
 		// rust 17/19 (the two manual-mode rows, which is the arch-ruled
 		// register-result gap, not an arming gap).
 		fmt.Fprintf(os.Stderr, "Warning: --issuer-policy-mode ignored for this peer type (Go's CLI arming mechanism only; rust and python register the handler unconditionally and are armed over the wire by the validator's own set-issuer-policy call, so no coverage is lost)\n")
+	}
+	// EXTENSION-HOST-PROCESS (rust -13-k §4): the same flag names as go's, in
+	// clap's double-dash form. Each grant is already resolved to a peer id
+	// derived from the key, never the legacy form an identity file records,
+	// which rust refuses. The programs run inside the container.
+	if poll.hostProcess {
+		cmdArgs = append(cmdArgs, "--host-process")
+	}
+	for _, g := range poll.hostProcessGrants {
+		cmdArgs = append(cmdArgs, "--host-process-grant", g)
 	}
 	// §2.3 keepalive overrides ([historical] Rust 99ff398 — same flag names as Go and
 	// Python in clap's double-dash dialect; omitted fields keep spec defaults).
@@ -1305,4 +1380,28 @@ func remoteTransportPath(peerID string) (string, error) {
 		return "", fmt.Errorf("peer_id %q: %w", peerID, err)
 	}
 	return "system/peer/transport/" + types.PeerIdentityHashHex(h) + "/primary", nil
+}
+
+// repeatedFlag is a repeatable string flag.
+type repeatedFlag []string
+
+func (f *repeatedFlag) String() string     { return strings.Join(*f, ",") }
+func (f *repeatedFlag) Set(v string) error { *f = append(*f, v); return nil }
+
+// resolveGrantee turns <IDENTITY|PEER_ID>=<rest> into <PEER_ID>=<rest>: a
+// value that is already a peer id passes as given; otherwise it names an
+// identity under ~/.entity/identities, which must load.
+func resolveGrantee(spec string) (string, error) {
+	who, rest, ok := strings.Cut(spec, "=")
+	if !ok {
+		return "", fmt.Errorf("%q: expected <IDENTITY|PEER_ID>=…", spec)
+	}
+	if crypto.IsCanonicalPeerID(crypto.PeerID(who)) {
+		return spec, nil
+	}
+	kp, err := crypto.LoadIdentity(who)
+	if err != nil {
+		return "", fmt.Errorf("%q: %q is neither a peer id nor an identity: %w", spec, who, err)
+	}
+	return string(kp.PeerID()) + "=" + rest, nil
 }

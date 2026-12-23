@@ -2048,7 +2048,7 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 			return SkipCheck("skipped — remote execute not supported")
 		}
 		if !a.GrantsAllow("local/sync/test") || !b.GrantsAllow("local/sync/test") {
-			return SkipCheck("local/files handler not present on both peers")
+			return SkipCheck("host/filesystem handler not present on both peers")
 		}
 
 		peerAID := string(a.RemotePeerID())
@@ -2122,7 +2122,7 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 		srcPrefix := r.Load("filesync_srcPrefix").(string)
 
 		fileContent := "cross-peer file sync test " + suffix
-		testEntity := mustCreateEntity("local/files/file", map[string]interface{}{
+		testEntity := mustCreateEntity("host/filesystem/file", map[string]interface{}{
 			"path":    "fsync-test.txt",
 			"content": fileContent,
 			"size":    len(fileContent),
@@ -2182,7 +2182,7 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 			return SkipCheck("skipped — remote execute not supported")
 		}
 		if !a.GrantsAllow("local/sync/test") || !b.GrantsAllow("local/sync/test") {
-			return SkipCheck("local/files handler not present on both peers")
+			return SkipCheck("host/filesystem handler not present on both peers")
 		}
 
 		peerAID := string(a.RemotePeerID())
@@ -2286,7 +2286,7 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 		}
 		srcPrefix := r.Load("bisync_srcPrefix").(string)
 
-		fileA := mustCreateEntity("local/files/file", map[string]interface{}{
+		fileA := mustCreateEntity("host/filesystem/file", map[string]interface{}{
 			"path":    "from-a.txt",
 			"content": "written on peer A " + suffix,
 		})
@@ -2300,7 +2300,7 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 		}
 		srcPrefix := r.Load("bisync_srcPrefix").(string)
 
-		fileB := mustCreateEntity("local/files/file", map[string]interface{}{
+		fileB := mustCreateEntity("host/filesystem/file", map[string]interface{}{
 			"path":    "from-b.txt",
 			"content": "written on peer B " + suffix,
 		})
@@ -3947,7 +3947,7 @@ func checkFileSync(ctx context.Context, a, b *PeerClient, suffix string) []Check
 		"continuation chain + subscription set up for local/sync/"))
 
 	fileContent := "cross-peer file sync test " + suffix
-	testEntity := mustCreateEntity("local/files/file", map[string]interface{}{
+	testEntity := mustCreateEntity("host/filesystem/file", map[string]interface{}{
 		"path":    "fsync-test.txt",
 		"content": fileContent,
 		"size":    len(fileContent),
@@ -4090,7 +4090,7 @@ func checkBidirectionalFileSync(ctx context.Context, a, b *PeerClient, suffix st
 		"bidirectional sync set up (A→B + B→A from previous test)"))
 
 	// --- Test A→B: Write on A, check B ---
-	fileA := mustCreateEntity("local/files/file", map[string]interface{}{
+	fileA := mustCreateEntity("host/filesystem/file", map[string]interface{}{
 		"path":    "from-a.txt",
 		"content": "written on peer A " + suffix,
 	})
@@ -4099,7 +4099,7 @@ func checkBidirectionalFileSync(ctx context.Context, a, b *PeerClient, suffix st
 		"wrote from-a.txt to A's tree"))
 
 	// --- Test B→A: Write on B, check A ---
-	fileB := mustCreateEntity("local/files/file", map[string]interface{}{
+	fileB := mustCreateEntity("host/filesystem/file", map[string]interface{}{
 		"path":    "from-b.txt",
 		"content": "written on peer B " + suffix,
 	})

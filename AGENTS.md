@@ -90,10 +90,10 @@ TYPES=go,rust,python ./scripts/test-cross-peer.sh                        # conve
 - **Diagnostics first** (`docs/architecture/guides/USING-DIAGNOSTICS.md`): when something fails, reach for `validate-peer -category $CAT -verbose 2>trace.log` + the peers' `~/.entity/logs/{name}.log` **before** reading code or writing analysis. Wire evidence is upstream of theory. Never `-verbose` the full suite to a TTY (~130 MB) — always narrow with `-category` first. For in-process Go work, use `peer.WithDispatchHook` / `WithWireHook` / `WithBindingHook` for tap observability without rebuild churn. (Negative-path tests like `security`/`multisig.escalation_*` legitimately emit 403s in the responder log — map `request_id` → test name.)
 - **Never ad-hoc-filter validate-peer output.** Use `-failures-only`, `-exclude`, `-category`, `-json` — never a throwaway `python3 -c` / shell script to tally or "confirm" the tool's own output. The summary table already gives per-category P/W/F counts; to compare peers, run it N times and read the tables.
 
-> **Running the gate to a true exit 0, and authoring wire/oracle checks that discriminate** —
-> reading the gate's real exit (a pipe masks it), pass-0b baseline drift, the `POLL_PORT`/`PI_PORT`
-> collisions, `make test-starved`, carry-the-teeth, and the rest of the hard-won check-authoring
-> lore — are in `docs/agents/memory/CONFORMANCE-GATE-AND-ORACLE-AUTHORING.md`.
+> **Before writing a validator row, open `docs/agents/memory/CONFORMANCE-GATE-AND-ORACLE-AUTHORING.md`;**
+> **after any `r.Declare` edit run `go run ./cmd/conformance-register -check`** (literal declarations,
+> a `§` on a normative doc first). It also holds the gate's real exit, `POLL_PORT`/`PI_PORT`
+> collisions, `make test-starved` and carry-the-teeth.
 
 ## Code style & conventions
 
@@ -177,7 +177,7 @@ These broke Python/Rust interop before. Treat them as load-bearing — a regress
 - **§4.4 `default_connection_grants` are load-bearing.** When a handler is advertised in the default grants and the spec says peers "depend on" it, the disposition is **implement the handler** — never drop the advertised grant. Spec is contract, not aspiration.
 - **An entity resolved from a wire-supplied `included` map BY HASH for an authority decision MUST have its map key bound to its recomputed content hash at the trust boundary** — self-consistency (`Validate`) is NOT that binding, and skipping it is a capability/identity FORGERY. Bind at the boundary (`entity.VerifyIncludedKeyBinding`: each entry self-consistent AND `key == ContentHash`), not per-call-site. The attack, the sites, and the teeth: `docs/agents/memory/CAPABILITY-AUTHORIZATION.md`.
 - **A signature is judged by §3.5's read recipe, not where it sits:** `target`, `signer` = its key's identity hash, strict verify on `key_type`, `algorithm` ignored (`capability.IsSignatureBy`). Every reader verifies; nothing carried is stored (`KeepCarriedSignature`). `PROTOCOL-WIRE-INVARIANTS.md`.
-- **A presented/delegated capability’s "granter = X" test is on the chain ROOT granter — enforce it via `VerifyChain(cap, included, X)`, never a leaf-granter equality check** (a re-attenuated credential’s leaf granter is the delegator, not the minter). The confused-deputy oracle class (PD-2 E1/E3/F70): `docs/agents/memory/CAPABILITY-AUTHORIZATION.md`.
+- **A handler never re-judges a grant (core §5.2).** It applies the first authorizing entry; any further decision from the caller's grants goes through `check_permission`/`check_grant_covers`/`check_path_permission`, never a field match. A rule refusing what the core admits is a core amendment, not an extension's: go built one twice (withdrawn 12-13); gate `TestNoHandlerReJudgesAGrant`. "granter = X" still reads the ROOT (`VerifyChain`, PD-2). `CAPABILITY-AUTHORIZATION.md`.
 
 > **The lessons behind these invariants** — the DR-3 raw-message blindness, the byte-identity
 > decisions, the `included`-map key-binding forgery, the shared-matcher and sentinel traps, and

@@ -151,15 +151,14 @@ func emitDeletionMarkers(cs store.ContentStore, parentRoot, liveRoot hash.Hash, 
 	}
 	markerHash := types.CanonicalDeletionMarkerHash()
 
-	// Collect live's bindings as the base of the new trie.
-	liveBindings, err := tree.CollectAllBindings(cs, liveRoot, "")
-	if err != nil {
-		return hash.Hash{}, err
-	}
-	newBindings := make([]tree.Binding, 0, len(liveBindings)+len(removed))
-	for path, h := range liveBindings {
-		newBindings = append(newBindings, tree.Binding{Path: path, Hash: h})
-	}
+	// The new trie is live's, with each removed path put on it: the trie is
+	// canonical, so this is the root a rebuild over live's bindings plus
+	// these gives, at O(removed × depth) instead of O(live). A marker a
+	// parent carries is in `removed` on every later version (live never
+	// binds one), so the rebuild ran on every version after any delete:
+	// measured 2026-12-13 (go -13-n §3a), ~7300 nodes per version of a
+	// 3504-entry folder, 1.45M for one deleted 200-file directory.
+	var puts []tree.Binding
 
 	// Add canonical marker bindings for each removed path — but only for paths
 	// that are genuinely gone from the live index. A path that diffs as
@@ -189,14 +188,13 @@ func emitDeletionMarkers(cs store.ContentStore, parentRoot, liveRoot hash.Hash, 
 				continue
 			}
 		}
+		put := markerHash
 		if stillLive {
-			newBindings = append(newBindings, tree.Binding{Path: path, Hash: liveHash})
-			continue
+			put = liveHash
 		}
-		newBindings = append(newBindings, tree.Binding{Path: path, Hash: markerHash})
+		puts = append(puts, tree.Binding{Path: path, Hash: put})
 	}
-
-	return tree.BuildTrie(cs, newBindings)
+	return tree.TriePutAll(cs, liveRoot, puts)
 }
 
 // deletionStrategy enumerates the deletion-vs-entity conflict resolution
