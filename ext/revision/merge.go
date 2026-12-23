@@ -138,6 +138,10 @@ func (h *Handler) mergeAs(ctx context.Context, req *handler.Request, sup supplie
 		}
 	}
 
+	if perFile && (params.DryRun == nil || !*params.DryRun) { // the per-file spike (perfile.go); false in every build without its tag
+		return h.pfGoIn(ctx, hctx, params, localHead, params.RemoteVersion), nil
+	}
+
 	if !hasLocalHead {
 		return h.fastForward(ctx, hctx, params, hash.Hash{}, params.RemoteVersion)
 	}
@@ -252,89 +256,21 @@ func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext
 		}
 	}
 
-	// The merge base (FOLLOWING R-3): one version, the same at every peer,
-	// or 409 shallow_history where the history is not held far enough to
-	// know it. Independent histories merge against the empty trie.
-	ba := mergeBase(hctx.Store, localHead, remoteVersion)
-	if !ba.shallow.IsZero() {
-		return shallowHistory("merge", ba.shallow), nil
-	}
-	ancestor := ba.base
-
-	// Load all three versions' trie roots.
-	localVer, _ := loadVersion(hctx, localHead)
-	remoteVer, _ := loadVersion(hctx, remoteVersion)
-
-	var ancestorVer types.RevisionEntryData
-	if !ancestor.IsZero() {
-		ancestorVer, _ = loadVersion(hctx, ancestor)
-	} else {
-		// No common ancestor: use empty trie root as base.
-		// Everything in both sides is "added" — overlapping paths are conflicts.
-		emptyRoot, err := tree.BuildTrie(hctx.Store, nil)
-		if err != nil {
-			resp, _ := handler.NewErrorResponse(500, "internal_error", "failed to create empty trie root")
-			return resp, nil
-		}
-		ancestorVer = types.RevisionEntryData{Root: emptyRoot}
-	}
-
-	// Determine merge ordering.
-	cfg, hasCfg := loadConfig(hctx, ph)
-	mergeOrder := "deterministic"
-	if hasCfg && cfg.MergeOrder != "" {
-		mergeOrder = cfg.MergeOrder
-	}
-
-	// Normalize merge sides for deterministic ordering.
-	mergeLocalRoot, mergeRemoteRoot := localVer.Root, remoteVer.Root
-	mergeLocalHead, mergeRemoteVersion := localHead, remoteVersion
-	if mergeOrder == "deterministic" {
-		mergeLocalHead, mergeRemoteVersion = normalizeMergeSides(localHead, remoteVersion)
-		if mergeLocalHead != localHead {
-			mergeLocalRoot, mergeRemoteRoot = remoteVer.Root, localVer.Root
-		}
-	}
-
 	dryRun := params.DryRun != nil && *params.DryRun
 
-	// The merge's rule: per-call fields, then the merge base's rule record
-	// (FOLLOWING R-4 step 0), read from the base and never from either head.
-	override, rerr := overrideFor(hctx.Store, params, ancestor, ancestorVer.Root,
-		map[hash.Hash]hash.Hash{localHead: localVer.Root, remoteVersion: remoteVer.Root})
-	if se, ok := rerr.(*shallowHistoryError); ok {
-		return shallowHistory("merge", se.version), nil
-	}
-	if rerr != nil {
-		return walkFailure("merge", rerr), nil
-	}
-
-	// Recursive three-way merge — skips unchanged subtrees via hash comparison.
 	// A dry run stores no merged entity (FOLLOWING DRAFT 2 §11.1 item 4).
 	var mergeCS store.ContentStore = hctx.Store
 	if dryRun {
 		mergeCS = newScratchContent(hctx.Store)
 	}
-	mergedBindings, deletions, conflicts, werr := trieMergeBindings(
-		ctx,
-		mergeCS, hctx, params.Prefix, override,
-		ancestorVer.Root, mergeLocalRoot, mergeRemoteRoot,
-		mergeLocalHead, mergeRemoteVersion,
-	)
-	if werr != nil {
-		// EXTENSION-TREE §3.8 R1: no merge of the half that resolved.
-		if iw, ok := tree.AsIncompleteWalk(werr); ok {
-			werr = iw.WithDeclarer(ancestorVer.Root, ancestor)
-		}
-		return walkFailure("merge", werr), nil
+	out, err := mergeOf(ctx, mergeCS, hctx, params, localHead, remoteVersion)
+	if se, ok := err.(*shallowHistoryError); ok {
+		return shallowHistory("merge", se.version), nil
 	}
-	// H-9: the ordered `local` side is the caller's own head only when the
-	// order kept it there.
-	callerSide := types.ConflictSideLocal
-	if mergeLocalHead != localHead {
-		callerSide = types.ConflictSideRemote
+	if err != nil {
+		return walkFailure("merge", err), nil
 	}
-	stampCallerSide(conflicts, callerSide)
+	mergedBindings, deletions, conflicts := out.merged, out.deletions, out.conflicts
 
 	var cascadeWarnings []types.RevisionCascadeWarningData
 
@@ -462,14 +398,91 @@ func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext
 	return &handler.Response{Status: 200, Result: resultEntity}, nil
 }
 
-// stampCallerSide records on every conflict which ordered side is the head of
-// the peer running the operation (EXTENSION-REVISION 3.17 H-9, PROPOSAL-A-
-// KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX
-// §3e.1). Every operation that writes a system/revision/conflict calls it.
-func stampCallerSide(conflicts []types.RevisionConflictData, side string) {
+// stampCallerSide records on every conflict which side is the head of the
+// peer running the operation (EXTENSION-REVISION 3.17 H-9, PROPOSAL-A-KEPT-
+// VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX
+// §3e.1): `local` where the conflict's local entity is from callerHead. Since
+// FOLLOWING Am. 11 §22.3 the sides are ordered per path, by content, so the
+// answer is per conflict. Every operation that writes a
+// system/revision/conflict calls it.
+func stampCallerSide(conflicts []types.RevisionConflictData, callerHead hash.Hash) {
 	for i := range conflicts {
-		conflicts[i].CallerSide = side
+		conflicts[i].CallerSide = types.ConflictSideRemote
+		if conflicts[i].VersionLocal == callerHead {
+			conflicts[i].CallerSide = types.ConflictSideLocal
+		}
 	}
+}
+
+// mergeOutcome is a three-way merge's result before anything is applied.
+type mergeOutcome struct {
+	base      resolvedBase
+	merged    map[string]hash.Hash
+	deletions []string
+	conflicts []types.RevisionConflictData
+}
+
+// mergeOf is the three-way merge of the caller's head mine with theirs, as
+// a merge (performMerge) and a fast-forward's classification of a merge it
+// moves over (classifyMerge) both run it: one base (§3.3, FOLLOWING Am. 11
+// §22.4), one order (§2.4, §22.3), one rule (R-4 step 0, the base's rule
+// record), and caller_side naming mine's side per conflict. cs receives
+// what the merge stores; a merge that will not apply passes a scratch store.
+// Errors: *shallowHistoryError, or a walk that could not read a trie.
+func mergeOf(ctx context.Context, cs store.ContentStore, hctx *handler.HandlerContext, params types.RevisionMergeParamsData, mine, theirs hash.Hash) (mergeOutcome, error) {
+	mineVer, ok := loadVersionFromStore(cs, mine)
+	if !ok {
+		return mergeOutcome{}, &tree.IncompleteWalkError{Missing: mine}
+	}
+	theirVer, ok := loadVersionFromStore(cs, theirs)
+	if !ok {
+		return mergeOutcome{}, &tree.IncompleteWalkError{Missing: theirs}
+	}
+	base, err := resolveMergeBase(ctx, cs, hctx, params.Prefix, mine, theirs)
+	if err != nil {
+		return mergeOutcome{}, err
+	}
+
+	cfg, hasCfg := loadConfig(hctx, PrefixHash(params.Prefix))
+	mergeOrder := "deterministic"
+	if hasCfg && cfg.MergeOrder != "" {
+		mergeOrder = cfg.MergeOrder
+	}
+	// Under deterministic the heads are still ordered (normalize_merge_sides),
+	// and since §22.3 that order decides nothing at a path: byContent orders
+	// each path's two entities. Under caller-perspective the caller's head is
+	// local everywhere.
+	orderedLocal, orderedRemote := mine, theirs
+	localRoot, remoteRoot := mineVer.Root, theirVer.Root
+	if mergeOrder == "deterministic" {
+		orderedLocal, orderedRemote = normalizeMergeSides(mine, theirs)
+		if orderedLocal != mine {
+			localRoot, remoteRoot = theirVer.Root, mineVer.Root
+		}
+	}
+
+	// The merge's rule: per-call fields, then the merge base's rule record
+	// (FOLLOWING R-4 step 0), read from the base — a virtual base's root —
+	// and never from either head.
+	override, err := overrideFor(cs, params, base.name, base.root,
+		map[hash.Hash]hash.Hash{mine: mineVer.Root, theirs: theirVer.Root})
+	if err != nil {
+		return mergeOutcome{}, err
+	}
+	override.byContent = mergeOrder == "deterministic"
+
+	// Recursive three-way merge — skips unchanged subtrees via hash comparison.
+	merged, deletions, conflicts, err := trieMergeBindings(ctx, cs, hctx, params.Prefix, override,
+		base.root, localRoot, remoteRoot, orderedLocal, orderedRemote)
+	if err != nil {
+		// EXTENSION-TREE §3.8 R1: no merge of the half that resolved.
+		if iw, ok := tree.AsIncompleteWalk(err); ok {
+			err = iw.WithDeclarer(base.root, base.name)
+		}
+		return mergeOutcome{}, err
+	}
+	stampCallerSide(conflicts, mine)
+	return mergeOutcome{base: base, merged: merged, deletions: deletions, conflicts: conflicts}, nil
 }
 
 // normalizeMergeSides returns heads in deterministic order (lower hash first).

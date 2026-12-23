@@ -316,6 +316,12 @@ func mergeBindingAtPath(
 			merged[relativeKey] = hashBase
 		}
 
+	case override.inventsNothing && mutInnerBase && (localChanged || remoteChanged):
+		// mut_innerbase: no clean take inside an inner merge (§24.3's row).
+		if !hashBase.IsZero() {
+			merged[relativeKey] = hashBase
+		}
+
 	case !localChanged && remoteChanged:
 		if bindRemote != nil {
 			merged[relativeKey] = hashRemote
@@ -342,6 +348,45 @@ func mergeBindingAtPath(
 			return
 		}
 
+		// FOLLOWING Am. 11 §22.3: the two sides at this path are ordered by
+		// their entities, never by the heads' version hashes, which encode
+		// the order merges ran in. `low`, the smaller content hash, is
+		// `local`; each side keeps its own version. A side that binds
+		// nothing ranks after one that binds an entity, so the entity holds
+		// the path wherever a conflict is left (the default
+		// deletion_resolution's answer for a side that lacks a binding).
+		if override.byContent && !mutVersionRank && contentAfter(cs, hashLocal, hashRemote) {
+			hashLocal, hashRemote = hashRemote, hashLocal
+			bindLocal, bindRemote = bindRemote, bindLocal
+			localVersion, remoteVersion = remoteVersion, localVersion
+		}
+
+		// A virtual base's inner merge decides nothing (FOLLOWING Am. 13
+		// §24.3): where both members changed a path and differ, the inner
+		// base's entity, or nothing, and no binding beside it. No strategy,
+		// field merge, deletion resolution or handler runs, so every peer
+		// computes one virtual base whatever its rule or capability. The
+		// one-sided and equal cases above are §24.3's clean take.
+		inventNothing := func() {
+			if mutBindLow { // go's G-16a-1 repair (mut_bindlow.go); false in every build without the tag
+				if bindLocal != nil {
+					merged[relativeKey] = hashLocal
+				} else {
+					delete(merged, relativeKey)
+				}
+				return
+			}
+			if hashBase.IsZero() {
+				delete(merged, relativeKey)
+			} else {
+				merged[relativeKey] = hashBase
+			}
+		}
+		if override.inventsNothing && !mutInnerDecides && !mutBindLow {
+			inventNothing()
+			return
+		}
+
 		// Deletion-vs-entity conflict per PROPOSAL-DELETION-MARKERS A.8
 		// Amendment 4: if exactly one side is the canonical deletion marker,
 		// apply the configured deletion_resolution strategy.
@@ -350,6 +395,10 @@ func mergeBindingAtPath(
 			override.deletionStrategyFor(hctx, configPrefix, relativeKey),
 			relativeKey, hashLocal, hashRemote, localVersion, remoteVersion,
 		); result.HasConflict {
+			if override.inventsNothing && len(result.SidecarBindings) > 0 {
+				inventNothing()
+				return
+			}
 			merged[relativeKey] = result.ResolvedHash
 			for _, sb := range result.SidecarBindings {
 				merged[sb.Path] = sb.Hash
@@ -359,18 +408,49 @@ func mergeBindingAtPath(
 
 		choice := override.strategyFor(hctx, configPrefix, relativeKey, hashLocal, hashRemote)
 		var result mergeStrategyResult
+		if choice.strategy == strategyKeepBoth && !mutKeepBothMarker &&
+			types.IsDeletionMarker(hashLocal) != types.IsDeletionMarker(hashRemote) {
+			// §24.4: keep-both never ranks a deletion marker. A delete
+			// against an edit (left to the strategy by
+			// three-way-fallthrough) binds the edit, with nothing beside it
+			// and no conflict: the only content to keep is the edit.
+			if types.IsDeletionMarker(hashLocal) {
+				merged[relativeKey] = hashRemote
+			} else {
+				merged[relativeKey] = hashLocal
+			}
+			return
+		}
 		if choice.strategy == strategyKeepBoth {
 			result = applyKeepBoth(cs, override.keepBoth(), relativeKey, hashBase, hashLocal, hashRemote, localVersion, remoteVersion)
 		} else {
 			result = applyMergeStrategy(ctx, hctx, cs, choice, relativeKey, hashBase, hashLocal, hashRemote)
 		}
 
+		if override.inventsNothing && (!result.resolved || len(result.additionalBindings) > 0) {
+			inventNothing()
+			return
+		}
 		if result.resolved {
 			merged[relativeKey] = result.hash
 			for _, ab := range result.additionalBindings {
 				merged[ab.Path] = ab.Hash
 			}
 		} else {
+			// §23.3: an open delete against an edit binds the edit. The
+			// conflict's local is the edit and its remote is absent; each
+			// version field still names its side's version. A delete reaches
+			// here as the deletion marker, which has a content hash, so
+			// §22.3's order alone would bind the marker wherever the edit
+			// sorts after it.
+			if !mutVersionRank && types.IsDeletionMarker(hashLocal) != types.IsDeletionMarker(hashRemote) {
+				if types.IsDeletionMarker(hashLocal) {
+					hashLocal, hashRemote = hashRemote, hashLocal
+					bindLocal = bindRemote
+					localVersion, remoteVersion = remoteVersion, localVersion
+				}
+				bindRemote = nil
+			}
 			conflict := types.RevisionConflictData{
 				Path:          relativeKey,
 				Strategy:      string(choice.strategy),
@@ -393,6 +473,19 @@ func mergeBindingAtPath(
 			}
 		}
 	}
+}
+
+// contentAfter reports whether l sorts after r in §22.3's order at a path:
+// two entities by floor-format content hash as unsigned bytes (contentLess),
+// and a side that binds nothing (zero) after any entity.
+func contentAfter(cs store.ContentStore, l, r hash.Hash) bool {
+	switch {
+	case l.IsZero():
+		return !r.IsZero()
+	case r.IsZero():
+		return false
+	}
+	return contentLess(cs, r, l)
 }
 
 // hashFromPtr returns the hash value from a pointer, or zero hash if nil.

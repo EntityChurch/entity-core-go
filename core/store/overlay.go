@@ -148,6 +148,22 @@ func (x *overlayIndex) RemoveWithContext(path string, ctx *MutationContext) (has
 	return h, ok, nil, err
 }
 
+// SetIfWithContext / RemoveIfWithContext write the inner index, whose
+// bindings the condition is about.
+func (x *overlayIndex) SetIfWithContext(path string, expected, h hash.Hash, ctx *MutationContext) (*CascadeResult, error) {
+	if cw, ok := x.inner.(ConditionalWriter); ok {
+		return cw.SetIfWithContext(path, expected, h, ctx)
+	}
+	return nil, ErrConditionalUnsupported
+}
+
+func (x *overlayIndex) RemoveIfWithContext(path string, expected hash.Hash, ctx *MutationContext) (*CascadeResult, error) {
+	if cw, ok := x.inner.(ConditionalWriter); ok {
+		return cw.RemoveIfWithContext(path, expected, ctx)
+	}
+	return nil, ErrConditionalUnsupported
+}
+
 type overlayContent struct {
 	inner ContentStore
 	o     *RequestOverlay

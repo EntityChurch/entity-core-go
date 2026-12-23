@@ -176,7 +176,7 @@ func (a *AutoVersioner) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerR
 		defer end()
 	}
 	for _, cfg := range matches {
-		a.fireHeld(cfg, parentDepth)
+		a.fireHeld(cfg, parentDepth, evt.Context)
 	}
 	return nil
 }
@@ -208,7 +208,7 @@ func (a *AutoVersioner) enterSection() func() {
 // head. The caller holds the head section (§6A invariant (2)).
 // parentDepth is the cascade depth of the triggering event; nested writes use
 // parentDepth+1 so cascade depth enforcement works end-to-end.
-func (a *AutoVersioner) fireHeld(cfg types.RevisionConfigData, parentDepth uint64) {
+func (a *AutoVersioner) fireHeld(cfg types.RevisionConfigData, parentDepth uint64, trigger *store.MutationContext) {
 	prefix := cfg.Prefix
 	ph := PrefixHash(prefix)
 
@@ -361,6 +361,23 @@ func (a *AutoVersioner) fireHeld(cfg types.RevisionConfigData, parentDepth uint6
 			}
 		}
 
+		// The per-file spike (perfile.go): a version's records are its
+		// parent's less those of the units it writes, never what the live
+		// tree holds under .conflicts/ (DRAFT 4 §11.2), and the live tree
+		// follows once head has moved. False in every build without its tag.
+		var droppedRecords []string
+		var restoredRecords map[string]hash.Hash
+		if perFile && hasHead {
+			if parentVer, ok := loadVersionFromStore(a.cs, currentHead); ok {
+				r, d, rs, err := writerRecords(a.cs, parentVer.Root, versionRoot)
+				if err != nil {
+					a.debugf("fire %s: the version's conflict records: %v (no emit)", prefix, err)
+					return
+				}
+				versionRoot, droppedRecords, restoredRecords = r, d, rs
+			}
+		}
+
 		// Dedup per §6.1: if current head already has the same trie root, no-op.
 		// Re-check each iteration — a concurrent writer may have advanced
 		// head to a version whose root matches ours, making our emit
@@ -432,6 +449,30 @@ func (a *AutoVersioner) fireHeld(cfg types.RevisionConfigData, parentDepth uint6
 						a.refused(prefix, "branch", err)
 						a.debugf("fire %s: branch bind failed: %v", prefix, err)
 					}
+				}
+			}
+		}
+
+		// The live tree's records follow the new head (§11.2, `commit
+		// (records)`): under the write's author and capability, never under
+		// REVISION's own grant, which covers no binding in the prefix. A
+		// write with no context (peer init) serves nobody and leaves them,
+		// which decides nothing: a present record is never a write.
+		if (len(droppedRecords) > 0 || len(restoredRecords) > 0) && trigger != nil {
+			unitCtx := &store.MutationContext{
+				AuthorHash:           trigger.AuthorHash,
+				CapabilityHash:       trigger.CapabilityHash,
+				CallerCapabilityHash: trigger.CallerCapabilityHash,
+				HandlerPattern:       handlerPattern,
+				Operation:            "auto-version",
+				CascadeDepth:         &nestedDepth,
+			}
+			for _, rel := range droppedRecords {
+				removeLive(raw, prefix+rel, unitCtx)
+			}
+			for rel, rec := range restoredRecords {
+				if err := writeWithContext(raw, prefix+rel, rec, unitCtx); err != nil && pfTrace != nil {
+					pfTrace("restore record " + prefix + rel + ": " + err.Error())
 				}
 			}
 		}

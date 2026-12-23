@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
@@ -66,6 +67,10 @@ func applyingPath(ph string) string {
 // "record" (after head advances, before the record is removed).
 var applyStopHook func(at string, i int) bool
 
+// applyGapHook is a test seam: called with each path the apply has decided
+// to bind (its live value read and found to be `from`'s), before the write.
+var applyGapHook func(path string)
+
 var errApplyStopped = errors.New("apply stopped (test seam)")
 
 func stopAt(at string, i int) bool { return applyStopHook != nil && applyStopHook(at, i) }
@@ -76,8 +81,17 @@ type applyWriter struct {
 	get    func(path string) (hash.Hash, bool)
 	set    func(path string, h hash.Hash) error
 	remove func(path string) error
-	cs     store.ContentStore
-	cas    func(path string, expected, new hash.Hash) error
+	// setIf and removeIf write a binding only while the path still holds
+	// what the apply read there (zero: nothing). A mismatch is
+	// *store.CasError: a live write landed between the read and the write
+	// (A-16c-1).
+	setIf    func(path string, expected, h hash.Hash) error
+	removeIf func(path string, expected hash.Hash) error
+	// list, when set, is every live binding under a prefix, keyed by its
+	// path below that prefix (the per-file spike's record sweep, §11.2).
+	list func(prefix string) map[string]hash.Hash
+	cs   store.ContentStore
+	cas  func(path string, expected, new hash.Hash) error
 	// bindOK, when set, is checked before each binding: a completion's
 	// row-1 check against the apply's capability (§3j.2). False stops the
 	// apply with errApplyWithdrawn. A first apply checked every binding
@@ -118,12 +132,24 @@ func transcriptionDiff(cs store.ContentStore, from, to hash.Hash) ([]transcripti
 		}
 		from = empty
 	}
-	added, _, changed, _, err := tree.TrieDiff(cs, from, to)
+	added, removed, changed, _, err := tree.TrieDiff(cs, from, to)
 	if err != nil {
 		// EXTENSION-TREE §3.8 R1: a half-read trie is not a shorter apply.
 		return nil, err
 	}
 	out := make([]transcriptionStep, 0, len(added)+len(changed))
+	if perFile {
+		// The per-file spike (perfile.go): a display (a kept copy, a record)
+		// from binds and the target does not has ended, and is unbound like
+		// a marker, only where live still holds from's value (§11.3). Any
+		// other path the target omits keeps what it had: absence is no
+		// opinion (§10.5).
+		for p, h := range removed {
+			if isDisplayPath(p) && !mutPfDisplayKept {
+				out = append(out, transcriptionStep{Path: p, From: h, To: types.CanonicalDeletionMarkerHash()})
+			}
+		}
+	}
 	for p, h := range added {
 		out = append(out, transcriptionStep{Path: p, To: h})
 	}
@@ -228,6 +254,7 @@ func applyVersion(w applyWriter, prefix, ph string, from, target, capability has
 		}
 		return err
 	}
+	var recordSteps []string
 	for i, b := range steps {
 		if stopAt("bind", i) {
 			return errApplyStopped
@@ -236,7 +263,14 @@ func applyVersion(w applyWriter, prefix, ph string, from, target, capability has
 		if isReservedPath(p) {
 			continue
 		}
+		if perFile && strings.HasPrefix(b.Path, conflictsDir) {
+			recordSteps = append(recordSteps, b.Path) // §11.2: pfRecords, below
+			continue
+		}
 		cur, bound := w.get(p)
+		if pfTrace != nil && strings.Contains(b.Path, conflictsDir) && !liveHolds(cur, bound, b.To) && !liveHolds(cur, bound, b.From) {
+			pfTrace(fmt.Sprintf("transcribe %s→%s: skip %s: live %v(%v) from %v to %v", from, target, b.Path, cur, bound, b.From, b.To))
+		}
 		if liveHolds(cur, bound, b.To) || !liveHolds(cur, bound, b.From) {
 			// Already the target's value, or a live write the transcription
 			// did not read from `from`: neither is rebound.
@@ -245,14 +279,35 @@ func applyVersion(w applyWriter, prefix, ph string, from, target, capability has
 		if w.bindOK != nil && !w.bindOK(p) {
 			return errApplyWithdrawn
 		}
+		if applyGapHook != nil {
+			applyGapHook(p)
+		}
+		// The write is conditional on the read above: a put is not in the
+		// head section, so one can land between the two, and an
+		// unconditional write lost it at S5/5 (A-16c-1). A mismatch is that
+		// live write, which stands, as the check above leaves one it sees.
+		var read hash.Hash
+		if bound {
+			read = cur
+		}
 		if types.IsDeletionMarker(b.To) {
-			err = w.remove(p)
+			err = w.removeIf(p, read)
 		} else {
-			err = w.set(p, b.To)
+			err = w.setIf(p, read, b.To)
+		}
+		var cas *store.CasError
+		if errors.As(err, &cas) {
+			if pfTrace != nil && strings.Contains(b.Path, conflictsDir) {
+				pfTrace("transcribe: CAS lost at " + b.Path)
+			}
+			continue
 		}
 		if err != nil {
 			return fmt.Errorf("bind %s: %w", p, err)
 		}
+	}
+	if perFile {
+		pfRecords(w, prefix, fromRoot, tv.Root, recordSteps)
 	}
 	if stopAt("head", len(steps)) {
 		return errApplyStopped
@@ -468,6 +523,27 @@ func hctxWriter(hctx *handler.HandlerContext, op string, warnings *[]types.Revis
 				collectCascadeWarning(cr, p, warnings)
 			}
 			return err
+		},
+		setIf: func(p string, expected, h hash.Hash) error {
+			cr, err := hctx.TreeSetIf(p, expected, h, op)
+			if err == nil {
+				collectCascadeWarning(cr, p, warnings)
+			}
+			return err
+		},
+		removeIf: func(p string, expected hash.Hash) error {
+			cr, err := hctx.TreeRemoveIf(p, expected, op)
+			if err == nil {
+				collectCascadeWarning(cr, p, warnings)
+			}
+			return err
+		},
+		list: func(pre string) map[string]hash.Hash {
+			out := map[string]hash.Hash{}
+			for _, e := range hctx.LocationIndex.List(pre) {
+				out[trimPrefix(e.Path, pre, hctx.LocalPeerID)] = e.Hash
+			}
+			return out
 		},
 		release: hctx.ReleaseBound,
 		cs:      hctx.Store,

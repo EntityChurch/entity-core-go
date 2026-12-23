@@ -473,6 +473,20 @@ type mergeOverride struct {
 	record *ruleRecord
 	// sides holds the two ordered heads' bindings for a beside read.
 	sides *headBindings
+
+	// byContent: at a path both sides changed, the side whose entity has the
+	// smaller content hash is `local` (FOLLOWING Am. 11 §22.3). Set under
+	// merge_order deterministic and in every inner merge of a virtual base;
+	// unset where the caller's own head is the local side by meaning
+	// (caller-perspective, cherry-pick, revert).
+	byContent bool
+	// inventsNothing: a virtual base's inner merge, which decides nothing
+	// (Am. 13 §24.3). Where both sides changed a path and differ, the path
+	// binds the base's entity, or nothing, and no binding beside it, and no
+	// rule is read. Under mut_innerdecides and mut_bindlow the strategy runs
+	// first and a clean resolution is kept (mut_bindlow: `low` otherwise).
+	// Unset under mut_innerresult (Am. 12 §23.2).
+	inventsNothing bool
 }
 
 // deletionStrategyFor is the per-call deletion_resolution if set, else the

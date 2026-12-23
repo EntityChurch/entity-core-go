@@ -1,6 +1,7 @@
 package revision
 
 import (
+	"bytes"
 	"encoding/hex"
 	"sort"
 	"strings"
@@ -304,6 +305,36 @@ func floorHex(cs store.ContentStore, h hash.Hash) (string, bool) {
 	return hex.EncodeToString(fh.Bytes()), true
 }
 
+// floorKey is h's key in §22.3's order at a path: the entity's content hash
+// in the floor format, as unsigned bytes. A binding homed at another format
+// is re-derived from its body; one whose body is not held keeps its own
+// bytes (rust's `floor_order_key`, R-16f-1). Comparing a.Bytes() as homed
+// ranked every SHA-384 side after every SHA-256 one by its algorithm code.
+func floorKey(cs store.ContentStore, h hash.Hash) []byte {
+	if h.Algorithm == hash.AlgorithmSHA256 || cs == nil {
+		return h.Bytes()
+	}
+	ent, ok := cs.Get(h)
+	if !ok {
+		return h.Bytes()
+	}
+	fh, err := hash.ComputeFormat(hash.AlgorithmSHA256, ent.Type, ent.Data)
+	if err != nil {
+		return h.Bytes()
+	}
+	return fh.Bytes()
+}
+
+// contentLess orders two entities by §22.3: floor-format content hash as
+// unsigned bytes. One entity homed at two formats has one floor key; its
+// own bytes then break the tie, so the order stays total.
+func contentLess(cs store.ContentStore, a, b hash.Hash) bool {
+	if c := bytes.Compare(floorKey(cs, a), floorKey(cs, b)); c != 0 {
+		return c < 0
+	}
+	return hashLess(a, b)
+}
+
 // uintField is `field` of the entity's data when it is a primitive/uint (a
 // CBOR unsigned integer); ok is false otherwise.
 func uintField(cs store.ContentStore, h hash.Hash, field string) (uint64, bool) {
@@ -346,11 +377,18 @@ func (k keepBothRule) rank(cs store.ContentStore, ent, head hash.Hash) (uint64, 
 
 // ranked orders the two colliding entities: the side that keeps the path
 // first. With an order, the greater unsigned rank; where either side lacks
-// one, or they are equal, the deterministic order — the smaller version
-// hash, whatever this peer's merge_order says (KEPT §3p.1).
+// one, or they are equal, `low` — the smaller CONTENT hash, whatever this
+// peer's merge_order says (KEPT §3p.1 row three, as FOLLOWING Am. 11 §22.3
+// rules it). It was the smaller version hash, and a version hash is minted by
+// merging: at three or more peers the side keeping the name flipped from
+// merge to merge and the mesh never reached one root (G-15q-1).
 func (k keepBothRule) ranked(cs store.ContentStore, l, r, lVer, rVer hash.Hash) (first, second hash.Hash) {
 	first, second = l, r
-	if hashLess(rVer, lVer) {
+	if mutVersionRank {
+		if hashLess(rVer, lVer) {
+			first, second = r, l
+		}
+	} else if contentLess(cs, r, l) {
 		first, second = r, l
 	}
 	if k.order == "" {

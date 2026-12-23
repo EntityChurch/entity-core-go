@@ -94,70 +94,18 @@ func (h *Handler) classifyFastForward(ctx context.Context, hctx *handler.Handler
 // configuration, under this call's per-call rule when one was given (H-7) —
 // ordered as performMerge orders it, with caller_side naming mine's side.
 func classifyMerge(ctx context.Context, hctx *handler.HandlerContext, params types.RevisionMergeParamsData, mine, theirs, declaredBy hash.Hash) ([]types.RevisionConflictData, error) {
-	mineVer, ok := loadVersion(hctx, mine)
-	if !ok {
-		return nil, &tree.IncompleteWalkError{Missing: mine, DeclaredBy: declaredBy}
-	}
-	theirVer, ok := loadVersion(hctx, theirs)
-	if !ok {
-		return nil, &tree.IncompleteWalkError{Missing: theirs, DeclaredBy: declaredBy}
-	}
-	var base types.RevisionEntryData
-	ba := mergeBase(hctx.Store, mine, theirs)
-	if !ba.shallow.IsZero() {
-		return nil, &shallowHistoryError{version: ba.shallow}
-	}
-	if ancestor := ba.base; !ancestor.IsZero() {
-		if base, ok = loadVersion(hctx, ancestor); !ok {
-			return nil, &tree.IncompleteWalkError{Missing: ancestor, DeclaredBy: declaredBy}
-		}
-	} else {
-		emptyRoot, err := tree.BuildTrie(hctx.Store, nil)
-		if err != nil {
-			return nil, err
-		}
-		base = types.RevisionEntryData{Root: emptyRoot}
-	}
-
-	ph := PrefixHash(params.Prefix)
-	cfg, hasCfg := loadConfig(hctx, ph)
-	mergeOrder := "deterministic"
-	if hasCfg && cfg.MergeOrder != "" {
-		mergeOrder = cfg.MergeOrder
-	}
-	orderedLocal, orderedRemote := mine, theirs
-	localRoot, remoteRoot := mineVer.Root, theirVer.Root
-	if mergeOrder == "deterministic" {
-		orderedLocal, orderedRemote = normalizeMergeSides(mine, theirs)
-		if orderedLocal != mine {
-			localRoot, remoteRoot = theirVer.Root, mineVer.Root
+	for _, v := range []hash.Hash{mine, theirs} {
+		if _, ok := loadVersion(hctx, v); !ok {
+			return nil, &tree.IncompleteWalkError{Missing: v, DeclaredBy: declaredBy}
 		}
 	}
 	// Only the conflicts are wanted: what a resolved path would store is
 	// held in scratch and dropped (FOLLOWING DRAFT 2 §11.1 item 4).
-	// The rule the merge applied: the same base's rule record (R-4).
-	override, err := overrideFor(hctx.Store, params, ba.base, base.Root,
-		map[hash.Hash]hash.Hash{mine: mineVer.Root, theirs: theirVer.Root})
+	out, err := mergeOf(ctx, newScratchContent(hctx.Store), hctx, params, mine, theirs)
 	if err != nil {
 		return nil, err
 	}
-	_, _, conflicts, err := trieMergeBindings(
-		ctx, newScratchContent(hctx.Store), hctx, params.Prefix,
-		override,
-		base.Root, localRoot, remoteRoot, orderedLocal, orderedRemote,
-	)
-	if err != nil {
-		if iw, ok := tree.AsIncompleteWalk(err); ok {
-			err = iw.WithDeclarer(base.Root, declaredBy)
-		}
-		return nil, err
-	}
-	callerSide := types.ConflictSideLocal
-	if orderedLocal != mine {
-		callerSide = types.ConflictSideRemote
-	}
-	stampCallerSide(conflicts, callerSide)
-	return conflicts, nil
+	return out.conflicts, nil
 }
 
 // recordFollowerConflicts writes §3f.2's two effects after the fast-forward

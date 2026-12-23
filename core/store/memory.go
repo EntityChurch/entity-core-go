@@ -137,6 +137,32 @@ func (i *MemoryLocationIndex) CompareAndSwap(path string, expected, new hash.Has
 	return nil
 }
 
+// SetIfWithContext binds h at path only while path holds expected
+// (ConditionalWriter); the index has no hooks, so ctx is unused.
+func (i *MemoryLocationIndex) SetIfWithContext(path string, expected, h hash.Hash, _ *MutationContext) (*CascadeResult, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	cur, ok := i.paths[path]
+	if _, err := HoldsExpected(cur, ok, expected); err != nil {
+		return nil, err
+	}
+	i.paths[path] = h
+	return nil, nil
+}
+
+// RemoveIfWithContext unbinds path only while it holds expected
+// (ConditionalWriter); a zero expected is met by an unbound path.
+func (i *MemoryLocationIndex) RemoveIfWithContext(path string, expected hash.Hash, _ *MutationContext) (*CascadeResult, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	cur, ok := i.paths[path]
+	if _, err := HoldsExpected(cur, ok, expected); err != nil {
+		return nil, err
+	}
+	delete(i.paths, path)
+	return nil, nil
+}
+
 func (i *MemoryLocationIndex) CompareAndRemove(path string, expected hash.Hash) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()

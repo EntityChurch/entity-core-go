@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -210,6 +211,16 @@ type Scenario struct {
 	Onset  bool
 	Events map[int][]Event
 	Checks []string // K1…K7
+	// Deletes: under SamePath, the last writer deletes the path on odd
+	// rounds instead of writing it (S16).
+	Deletes bool
+	// DeletionResolution is every follow's per-call deletion_resolution;
+	// empty is preserve-on-conflict.
+	DeletionResolution string
+	// Strategy is every follow's per-call strategy; empty is keep-both.
+	// Under manual a conflict stays open, and K5 counts a write named in
+	// the peer's own open conflict there as held (FOLLOWING Am. 13 §24.5).
+	Strategy string
 }
 
 // Write is one put, and what is known about it.
@@ -241,6 +252,9 @@ type Result struct {
 	Elapsed   time.Duration
 	// OnsetRound is M3: the first round that did not stand still (-1: none).
 	OnsetRound int
+	// K6 is each peer's (cross-links it minted at its root, content
+	// versions under its head), where the heads reached one root.
+	K6 [][2]int
 	// Heads is each peer's head, its root and its parents', when the run
 	// did not settle or a component named two heads: for triage.
 	Heads []string
@@ -268,6 +282,7 @@ type world struct {
 	gen     int
 	mu      sync.Mutex
 	writes  []*Write
+	deletes []*Write // a delete's Hash is the deletion marker
 	mut     string
 }
 
@@ -277,6 +292,9 @@ func harnessMutation() string { return os.Getenv("MANY_PEER_HARNESS_MUTATION") }
 // wiring mutation, or "none".
 func mutation() string {
 	var m []string
+	if codeBase != "" {
+		m = append(m, "base:"+codeBase)
+	}
 	if codeMutation != "" {
 		m = append(m, codeMutation)
 	}
@@ -291,6 +309,20 @@ func mutation() string {
 
 // codeMutation is set by a mut_* build tag's file.
 var codeMutation string
+
+// codeBase is set by a base switch's build tag file: "per-file" under
+// -tags spike_perfile (the per-file DRAFT 2 spike, arch -16-f A-16f-1). Under
+// it the rule travels in the folder (.merge-rule, written once at setup), a
+// follow passes no per-call rule, and a conflict is the record bound at
+// .conflicts/{path} in the folder, not the peer-local store.
+var codeBase string
+
+func perFileBase() bool { return codeBase == "per-file" }
+
+// fetchCountReport, set in a counting build (fetchcount_test.go), returns
+// what this process's fetch responders served since its last call and
+// resets the counts (arch -16-n A-16n-1).
+var fetchCountReport func() string
 
 func (w *world) late(i int) bool {
 	for _, l := range w.s.Late {
@@ -332,13 +364,20 @@ func (w *world) startEdge(e [2]int) {
 	}
 	x, y := w.peers[e[0]], w.peers[e[1]]
 	w.gen++
-	f, err := Start(context.Background(), y.p, Spec{
+	spec := Spec{
 		Name:               fmt.Sprintf("f-%s-%d", x.name, w.gen),
 		Prefix:             folder,
 		Remote:             x.p.PeerID(),
-		Strategy:           "keep-both",
-		DeletionResolution: "preserve-on-conflict",
-	})
+		Strategy:           w.strategy(),
+		DeletionResolution: w.deletionResolution(),
+	}
+	if perFileBase() {
+		spec.Strategy, spec.DeletionResolution = "", ""
+	}
+	// No retry: a first pull racing the remote's going-in is the product's
+	// to get right (per-file DRAFT 5 §12.4; go -16-j G-16j-4 had a counted
+	// harness retry here, taken out at arch -16-n A-16n-2).
+	f, err := Start(context.Background(), y.p, spec)
 	if err != nil {
 		w.t.Fatalf("[%s] follow %s: %v", y.name, x.name, err)
 	}
@@ -401,6 +440,9 @@ func (w *world) writeAt(p, r, i int) (string, string) {
 	}
 	switch o {
 	case SamePath:
+		if ws := w.writers(); w.s.Deletes && r%2 == 1 && len(ws) > 0 && p == ws[len(ws)-1] {
+			return fmt.Sprintf("shared/s%d.txt", i), "" // a delete
+		}
 		return fmt.Sprintf("shared/s%d.txt", i), fmt.Sprintf("seed %d round %d write %d at p%d", w.rng.Int63(), r, i, p)
 	case SameEdit:
 		return fmt.Sprintf("same/e%d.txt", i), fmt.Sprintf("round %d edit %d", r, i)
@@ -409,8 +451,31 @@ func (w *world) writeAt(p, r, i int) (string, string) {
 	}
 }
 
+func (w *world) strategy() string {
+	if w.s.Strategy != "" {
+		return w.s.Strategy
+	}
+	return "keep-both"
+}
+
+func (w *world) deletionResolution() string {
+	if w.s.DeletionResolution != "" {
+		return w.s.DeletionResolution
+	}
+	return "preserve-on-conflict"
+}
+
+// put writes text at path, or deletes path where text is empty.
 func (w *world) put(p int, path, text string, round int) {
 	m := w.peers[p]
+	if text == "" {
+		if m.remove(w.t, path) {
+			w.mu.Lock()
+			w.deletes = append(w.deletes, &Write{Peer: p, Round: round, Path: path, Hash: types.CanonicalDeletionMarkerHash()})
+			w.mu.Unlock()
+		}
+		return
+	}
 	e := file(text)
 	prev, had := m.files()[path]
 	m.put(w.t, path, &e)
@@ -538,9 +603,43 @@ func (w *world) heads() []string {
 				}
 			}
 		}
-		out = append(out, line+" · files "+describe(c.files()))
+		out = append(out, line+" · files "+describe(c.files())+liveVsRoot(c))
 	}
 	return out
+}
+
+// liveVsRoot names each path where the live folder and the head's trie
+// differ (a marker is unbound): a transcription or emit that left live
+// behind the version it advanced head to.
+func liveVsRoot(c *costPeer) string {
+	d, ok := entryOf(c, c.head())
+	if !ok {
+		return ""
+	}
+	root, err := tree.CollectAllBindings(c.cs, d.Root, "")
+	if err != nil {
+		return " · root unreadable: " + err.Error()
+	}
+	live := c.files()
+	var diff []string
+	for k, v := range root {
+		if types.IsDeletionMarker(v) {
+			continue
+		}
+		if live[k] != v {
+			diff = append(diff, fmt.Sprintf("%s (live %s, root %s)", k, short(live[k]), short(v)))
+		}
+	}
+	for k, v := range live {
+		if r, ok := root[k]; !ok || types.IsDeletionMarker(r) {
+			diff = append(diff, fmt.Sprintf("%s (live %s, root unbound)", k, short(v)))
+		}
+	}
+	sort.Strings(diff)
+	if len(diff) == 0 {
+		return ""
+	}
+	return " · LIVE≠ROOT " + strings.Join(diff, "; ")
 }
 
 // ancestor reports whether a is head or an ancestor of it, in cs.
@@ -573,6 +672,160 @@ func ancestor(c *costPeer, a, head hash.Hash) bool {
 	return false
 }
 
+// entryOf is the version entry for v in c's store.
+func entryOf(c *costPeer, v hash.Hash) (types.RevisionEntryData, bool) {
+	e, ok := c.cs.Get(v)
+	if !ok {
+		return types.RevisionEntryData{}, false
+	}
+	d, err := types.RevisionEntryDataFromEntity(e)
+	return d, err == nil
+}
+
+func rootOf(c *costPeer, v hash.Hash) hash.Hash {
+	d, _ := entryOf(c, v)
+	return d.Root
+}
+
+// isCrossLink: a version with parents whose every parent has its root (a
+// cross-link, FOLLOWING Am. 10 §21.3). Every other version is a content
+// version: a write, a merge of two different roots, a first version.
+func isCrossLink(c *costPeer, d types.RevisionEntryData) bool {
+	if len(d.Parents) == 0 {
+		return false
+	}
+	for _, p := range d.Parents {
+		if pd, ok := entryOf(c, p); !ok || pd.Root != d.Root {
+			return false
+		}
+	}
+	return true
+}
+
+// crossLinksMinted counts, per peer, the cross-links at its head's root
+// that it held first of all the peers.
+func crossLinksMinted(peers []*costPeer) []int {
+	out := make([]int, len(peers))
+	for i, c := range peers {
+		root := rootOf(c, c.head())
+		for _, v := range c.cs.heldVersions() {
+			d, ok := entryOf(c, v)
+			if !ok || d.Root != root || !isCrossLink(c, d) {
+				continue
+			}
+			mine, _ := c.cs.heldSince(v)
+			first := true
+			for j, o := range peers {
+				if j == i {
+					continue
+				}
+				if at, ok := o.cs.heldSince(v); ok && (at.Before(mine) || (at.Equal(mine) && j < i)) {
+					first = false
+					break
+				}
+			}
+			if first {
+				out[i]++
+			}
+		}
+	}
+	return out
+}
+
+// contentUnder counts the content versions in head's ancestry, head included.
+func contentUnder(c *costPeer, head hash.Hash) int {
+	seen := map[hash.Hash]bool{}
+	stack := []hash.Hash{head}
+	n := 0
+	for len(stack) > 0 {
+		v := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if v.IsZero() || seen[v] {
+			continue
+		}
+		seen[v] = true
+		d, ok := entryOf(c, v)
+		if !ok {
+			continue
+		}
+		if !isCrossLink(c, d) {
+			n++
+		}
+		stack = append(stack, d.Parents...)
+	}
+	return n
+}
+
+// namedInOwnConflict: c records an open conflict at wr's path whose local
+// or remote is wr's entity (§24.5). Conflict entities are peer-local, so
+// only c's own record counts: one held by another peer is not shown here.
+func namedInOwnConflict(c *costPeer, wr Write) bool {
+	if perFileBase() {
+		rec, ok := c.records()[wr.Path]
+		return ok && rec.Names(wr.Hash)
+	}
+	cf, ok := c.conflicts()[wr.Path]
+	return ok && (cf.Local == wr.Hash || cf.Remote == wr.Hash)
+}
+
+// namedInOwnChain: wr's entity is named by a conflict c superseded at wr's
+// path, and not by the one open there. Reported, never counted: §24.5's K5
+// reads the open record.
+func namedInOwnChain(c *costPeer, wr Write) bool {
+	chain := c.conflictChain(wr.Path)
+	for i, cf := range chain {
+		if i > 0 && (cf.Local == wr.Hash || cf.Remote == wr.Hash) {
+			return true
+		}
+	}
+	return false
+}
+
+// logConflicts reports, per peer, each conflict that peer records open, how
+// many writes K5 counted held only through it (§24.5), and for each write
+// K5 finds lost there, whether a conflict the peer superseded still names it.
+func (w *world) logConflicts() {
+	if perFileBase() {
+		w.logRecords()
+		return
+	}
+	reach := w.s.Graph.reach()
+	for y, c := range w.peers {
+		cfs := c.conflicts()
+		viaConflict := 0
+		for _, wr := range w.writes {
+			if !wr.Superseded && !holds(c, wr.Hash) && namedInOwnConflict(c, *wr) {
+				viaConflict++
+			}
+			if wr.Superseded || !reach[wr.Peer][y] || holds(c, wr.Hash) || namedInOwnConflict(c, *wr) {
+				continue
+			}
+			where := "in no conflict record at this peer, open or superseded"
+			if namedInOwnChain(c, *wr) {
+				where = "only in a conflict this peer superseded"
+			}
+			w.t.Logf("K5: p%d's round-%d write at %s (%s) is, at p%d, %s (chain of %d)", wr.Peer, wr.Round, wr.Path, short(wr.Hash), y, where, len(c.conflictChain(wr.Path)))
+		}
+		paths := make([]string, 0, len(cfs))
+		for p := range cfs {
+			paths = append(paths, p)
+		}
+		sort.Strings(paths)
+		for _, p := range paths {
+			cf := cfs[p]
+			w.t.Logf("K5: p%d records an open conflict at %s (local %s, remote %s)", y, p, short(cf.Local), short(cf.Remote))
+		}
+		w.t.Logf("K5: p%d, %d open conflict(s), %d write(s) held only in its own conflict record", y, len(cfs), viaConflict)
+	}
+}
+
+func short(h hash.Hash) string {
+	if h.IsZero() {
+		return "absent"
+	}
+	return fmt.Sprintf("%x", h.Bytes()[1:5])
+}
+
 func holds(c *costPeer, h hash.Hash) bool {
 	for _, v := range c.files() {
 		if v == h {
@@ -582,7 +835,32 @@ func holds(c *costPeer, h hash.Hash) bool {
 	return false
 }
 
+// oneHeadWithin polls until every component of g names one head, up to
+// limit, and reports how long that took.
+func (w *world) oneHeadWithin(g Graph, limit time.Duration) (time.Duration, bool) {
+	start := time.Now()
+	for {
+		one := true
+		for _, comp := range g.components() {
+			h0 := w.peers[comp[0]].head()
+			for _, y := range comp[1:] {
+				if w.peers[y].head() != h0 {
+					one = false
+				}
+			}
+		}
+		if one {
+			return time.Since(start), true
+		}
+		if time.Since(start) > limit {
+			return limit, false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 const (
+	tLate   = 30 * time.Second
 	tSettle = 60 * time.Second
 	tStill  = 1500 * time.Millisecond
 	tQuiet  = 2 * time.Second
@@ -594,6 +872,9 @@ func runScenario(t *testing.T, s Scenario, seed int64) Result {
 	w := &world{t: t, s: s, rng: rand.New(rand.NewSource(seed)), active: map[[2]int]*Follow{},
 		offline: map[int]bool{}, joined: map[int]bool{}}
 	res := Result{S: s, Seed: seed, Mutation: mutation(), Claims: map[string]string{}, OnsetRound: -1}
+	if fetchCountReport != nil {
+		fetchCountReport() // the counts are process-wide: start this run's at zero
+	}
 	for i := 0; i < s.Graph.N; i++ {
 		w.peers = append(w.peers, newCostPeer(t, fmt.Sprintf("p%d", i)))
 	}
@@ -614,6 +895,9 @@ func runScenario(t *testing.T, s Scenario, seed int64) Result {
 	})
 	for _, e := range w.wired() {
 		w.startEdge(e)
+	}
+	if perFileBase() {
+		w.setRule()
 	}
 	v0 := w.versions()
 	for r := 0; r < s.Rounds; r++ {
@@ -663,6 +947,9 @@ func runScenario(t *testing.T, s Scenario, seed int64) Result {
 	g := s.Graph
 	reach := g.reach()
 	res.Writes = len(w.writes)
+	if s.Deletes {
+		w.t.Logf("%s: %d deletes landed", s.ID, len(w.deletes))
+	}
 	res.Versions = make([]int, len(w.peers))
 	res.After = make([]int, len(w.peers))
 	for i, p := range w.peers {
@@ -678,6 +965,10 @@ func runScenario(t *testing.T, s Scenario, seed int64) Result {
 			res.Claims[k] = "FAIL: " + why
 		}
 	}
+	w.supersededFromHistory()
+	if s.Strategy == "manual" || perFileBase() {
+		w.logConflicts()
+	}
 	for _, k := range s.Checks {
 		switch k {
 		case "K1", "K5":
@@ -689,8 +980,9 @@ func runScenario(t *testing.T, s Scenario, seed int64) Result {
 					continue
 				}
 				for y, c := range w.peers {
-					if reach[wr.Peer][y] && !holds(c, wr.Hash) {
-						fail(k, fmt.Sprintf("p%d does not hold p%d's round-%d write at %s", y, wr.Peer, wr.Round, wr.Path))
+					if reach[wr.Peer][y] && !holds(c, wr.Hash) && !(k == "K5" && namedInOwnConflict(c, *wr)) {
+						fail(k, fmt.Sprintf("p%d does not hold p%d's round-%d write at %s (%x, after %x)", y, wr.Peer, wr.Round, wr.Path, wr.Hash.Bytes()[1:5], wr.After.Bytes()[1:5]))
+						w.traceLost(y, wr)
 					}
 				}
 			}
@@ -736,9 +1028,31 @@ func runScenario(t *testing.T, s Scenario, seed int64) Result {
 				}
 			}
 		case "K6":
-			for i := range w.peers {
-				if res.After[i] > res.Writes {
-					fail(k, fmt.Sprintf("p%d minted %d versions after the last write, more than the %d written", i, res.After[i], res.Writes))
+			// Restated by arch -15-r §2: once every peer's heads have one
+			// root, the cross-links each mints ≤ the content versions under
+			// its head. A cross-link is attributed to the peer that held it
+			// first: a version exists at its minter before any peer can
+			// fetch it. (Two peers minting one cross-link apart is one mint
+			// here, so the count can only be low by such coincidences.)
+			oneRoot := true
+			for _, comp := range g.components() {
+				r0 := rootOf(w.peers[comp[0]], w.peers[comp[0]].head())
+				for _, y := range comp[1:] {
+					if rootOf(w.peers[y], w.peers[y].head()) != r0 {
+						oneRoot = false
+					}
+				}
+			}
+			if !oneRoot {
+				fail(k, "not reached: the heads of one component never had one root (K3)")
+				break
+			}
+			minted := crossLinksMinted(w.peers)
+			for i, c := range w.peers {
+				content := contentUnder(c, c.head())
+				res.K6 = append(res.K6, [2]int{minted[i], content})
+				if minted[i] > content {
+					fail(k, fmt.Sprintf("p%d minted %d cross-links at its root, more than the %d content versions under its head", i, minted[i], content))
 				}
 			}
 		case "K7":
@@ -762,8 +1076,31 @@ func runScenario(t *testing.T, s Scenario, seed int64) Result {
 	}
 	if !ok || strings.HasPrefix(res.Claims["K3"], "FAIL") {
 		res.Heads = w.heads()
+		for y, c := range w.peers {
+			if strings.Contains(liveVsRoot(c), ".conflicts/") {
+				for p := range c.files() {
+					if strings.HasPrefix(p, ".conflicts/") {
+						w.traceLost(y, &Write{Path: p})
+					}
+				}
+			}
+		}
+	}
+	// A red K3 is LATE or NEVER, and the two are different findings: on
+	// 2026-12-16 three "split" S5/5 runs were five peers reaching one head
+	// seconds after the stillness window, behind merges stalled for up to
+	// 23 s. Keep watching for tLate and say which. The claim stays FAIL.
+	if strings.HasPrefix(res.Claims["K3"], "FAIL") {
+		if after, one := w.oneHeadWithin(g, tLate); one {
+			res.Claims["K3"] += fmt.Sprintf(" (late: one head %s after the verdict)", after.Round(10*time.Millisecond))
+		} else {
+			res.Claims["K3"] += fmt.Sprintf(" (never: still two heads %s after the verdict)", tLate)
+		}
 	}
 	res.Elapsed = time.Since(start)
+	if fetchCountReport != nil {
+		t.Logf("fetch: %s", fetchCountReport())
+	}
 	return res
 }
 
@@ -829,9 +1166,21 @@ func (r Result) row() string {
 			onset = fmt.Sprintf("round %d", r.OnsetRound)
 		}
 	}
-	return fmt.Sprintf("| %s | %s | %d | %s | %s | %d | %s | %s | %s | %d | %s | %s | %s |",
+	// K6: the peer that minted the most cross-links at its root, against
+	// the content versions under its head.
+	k6 := "—"
+	if len(r.K6) > 0 {
+		best := r.K6[0]
+		for _, c := range r.K6[1:] {
+			if c[0] > best[0] {
+				best = c
+			}
+		}
+		k6 = fmt.Sprintf("%d/%d", best[0], best[1])
+	}
+	return fmt.Sprintf("| %s | %s | %d | %s | %s | %d | %s | %s | %s | %d | %s | %s | %s | %s |",
 		r.S.ID, r.Mutation, r.Seed, strings.Join(cs, " "), workload(r.S), r.Writes,
-		perWrite(minted), perWrite(r.Bytes), perWrite(r.Entities), after,
+		perWrite(minted), perWrite(r.Bytes), perWrite(r.Entities), after, k6,
 		r.SettleDur.Round(10*time.Millisecond), onset, r.Elapsed.Round(100*time.Millisecond))
 }
 
@@ -849,7 +1198,7 @@ func workload(s Scenario) string {
 	return w
 }
 
-const reportHeader = "| id | mutation | seed | claims | workload | writes | M1 versions/write | M1 bytes/write | M1 entities/write | minted after last write | M2 settle | M3 onset | elapsed |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+const reportHeader = "| id | mutation | seed | claims | workload | writes | M1 versions/write | M1 bytes/write | M1 entities/write | minted after last write | K6 cross-links minted / content under head | M2 settle | M3 onset | elapsed |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
 
 // report holds every result of a test binary's run, written at the end.
 var report struct {
@@ -929,4 +1278,153 @@ func writeReport(t *testing.T) {
 		t.Errorf("write the report: %v", err)
 	}
 	t.Logf("report written to %s", path)
+}
+
+// traceLost logs every change peer y's sync hooks saw at a lost write's path
+// (A-16c-1): the value replaced, the value bound and the operation, with the
+// lost write marked, so the change that took it off the path is named.
+func (w *world) traceLost(y int, wr *Write) {
+	short := func(h hash.Hash) string {
+		switch {
+		case h.IsZero():
+			return "--------"
+		case h == wr.Hash:
+			return "LOST    "
+		}
+		return fmt.Sprintf("%x", h.Bytes()[1:5])
+	}
+	evs := w.peers[y].trace.at(wr.Path)
+	w.t.Logf("K5 trace: p%d at %s, %d changes (LOST = p%d's round-%d write %x):", y, wr.Path, len(evs), wr.Peer, wr.Round, wr.Hash.Bytes()[1:5])
+	for i, e := range evs {
+		w.t.Logf("  %3d %s %s -> %s  %s", i, e.at.Format("15:04:05.000000"), short(e.prev), short(e.next), e.op)
+	}
+}
+
+// supersededFromHistory marks every write a later put overwrote, read from
+// the put's own version: the binding at its path in that version's parent.
+// put's read of the path before writing races a merge landing between the
+// read and the write; what the write replaced is then a write it never saw,
+// and K5 would count it lost. Each case the read missed is logged.
+func (w *world) supersededFromHistory() {
+	mark := func(why, path string, prev hash.Hash) {
+		for _, o := range w.writes {
+			if o.Path == path && o.Hash == prev && !o.Superseded {
+				o.Superseded = true
+				w.t.Logf("K5: %s replaced p%d's round-%d write at %s", why, o.Peer, o.Round, path)
+			}
+		}
+	}
+	// Every delete binds the one marker hash, so a delete is not found by its
+	// hash: each one-parent version under the deleter's head that binds the
+	// marker where its parent did not is one of its deletes.
+	done := map[string]bool{}
+	for _, d := range w.deletes {
+		key := fmt.Sprintf("%d %s", d.Peer, d.Path)
+		if done[key] {
+			continue
+		}
+		done[key] = true
+		for _, prev := range deletedBy(w.peers[d.Peer], d.Path) {
+			mark(fmt.Sprintf("a delete at p%d", d.Peer), d.Path, prev)
+		}
+	}
+	for _, wr := range w.writes {
+		c := w.peers[wr.Peer]
+		prev, ok := overwrittenBy(c, wr)
+		if !ok {
+			// The read before the put is all K5 has for this write.
+			w.t.Logf("K5: no version of p%d's round-%d put at %s under its head; supersession read before the put only", wr.Peer, wr.Round, wr.Path)
+			continue
+		}
+		if prev.IsZero() || prev == wr.Hash {
+			continue
+		}
+		mark(fmt.Sprintf("p%d's round-%d put, which its read before the put did not see,", wr.Peer, wr.Round), wr.Path, prev)
+	}
+}
+
+// deletedBy is every entity a delete at path replaced in c's history: the
+// binding in the parent of each one-parent version that binds the deletion
+// marker there where its parent does not.
+func deletedBy(c *costPeer, path string) []hash.Hash {
+	marker := types.CanonicalDeletionMarkerHash()
+	at := func(v hash.Hash) hash.Hash {
+		d, ok := entryOf(c, v)
+		if !ok {
+			return hash.Hash{}
+		}
+		h, _, _ := tree.TrieGet(c.cs, d.Root, path)
+		return h
+	}
+	var out []hash.Hash
+	seen := map[hash.Hash]bool{}
+	stack := []hash.Hash{c.head()}
+	for len(stack) > 0 {
+		v := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if v.IsZero() || seen[v] {
+			continue
+		}
+		seen[v] = true
+		d, ok := entryOf(c, v)
+		if !ok {
+			continue
+		}
+		if len(d.Parents) == 1 && at(v) == marker {
+			if prev := at(d.Parents[0]); prev != marker && !prev.IsZero() {
+				out = append(out, prev)
+			}
+		}
+		stack = append(stack, d.Parents...)
+	}
+	return out
+}
+
+// overwrittenBy is what wr's put replaced at its path: the binding there in
+// the parent of the version that put made (one parent, binding wr there,
+// the parent not; a first version replaced nothing). False when no such
+// version is found under c's head.
+func overwrittenBy(c *costPeer, wr *Write) (hash.Hash, bool) {
+	at := func(v hash.Hash) (hash.Hash, bool) {
+		d, ok := entryOf(c, v)
+		if !ok {
+			return hash.Hash{}, false
+		}
+		h, found, err := tree.TrieGet(c.cs, d.Root, wr.Path)
+		if err != nil {
+			return hash.Hash{}, false
+		}
+		if !found {
+			return hash.Hash{}, true
+		}
+		return h, true
+	}
+	seen := map[hash.Hash]bool{}
+	stack := []hash.Hash{c.head()}
+	for len(stack) > 0 {
+		v := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if v.IsZero() || seen[v] {
+			continue
+		}
+		seen[v] = true
+		d, ok := entryOf(c, v)
+		if !ok {
+			continue
+		}
+		if len(d.Parents) == 0 {
+			if h, ok := at(v); ok && h == wr.Hash {
+				return hash.Hash{}, true // a first version: it replaced nothing
+			}
+		}
+		if len(d.Parents) == 1 {
+			if h, ok := at(v); ok && h == wr.Hash {
+				if ph, ok := at(d.Parents[0]); ok && ph != wr.Hash {
+					return ph, true
+				}
+			}
+		}
+		stack = append(stack, d.Parents...)
+	}
+	return hash.Hash{}, false
 }

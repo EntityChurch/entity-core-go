@@ -32,6 +32,10 @@ type countingStore struct {
 	byType map[string]int
 	// bytes is the data bytes of every entity held for the first time.
 	bytes int
+	// versions is every system/revision/entry held, in the order first held,
+	// and when each was first held.
+	versions []hash.Hash
+	firstAt  map[hash.Hash]time.Time
 }
 
 func newCountingStore() *countingStore {
@@ -43,6 +47,13 @@ func (c *countingStore) Put(e entity.Entity) (hash.Hash, error) {
 		c.mu.Lock()
 		c.byType[e.Type]++
 		c.bytes += len(e.Data)
+		if e.Type == types.TypeRevisionEntry {
+			c.versions = append(c.versions, e.ContentHash)
+			if c.firstAt == nil {
+				c.firstAt = map[hash.Hash]time.Time{}
+			}
+			c.firstAt[e.ContentHash] = time.Now()
+		}
 		c.mu.Unlock()
 	}
 	return c.MemoryContentStore.Put(e)
@@ -52,6 +63,20 @@ func (c *countingStore) heldBytes() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.bytes
+}
+
+func (c *countingStore) heldVersions() []hash.Hash {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]hash.Hash(nil), c.versions...)
+}
+
+// heldSince is when v was first held here; ok false if it never was.
+func (c *countingStore) heldSince(v hash.Hash) (time.Time, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	at, ok := c.firstAt[v]
+	return at, ok
 }
 
 func (c *countingStore) snapshot() map[string]int {

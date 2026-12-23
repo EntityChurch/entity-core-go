@@ -231,6 +231,26 @@ func (x *ownCodeIndex) RemoveWithContext(path string, ctx *store.MutationContext
 	return h, ok, nil, err
 }
 
+func (x *ownCodeIndex) SetIfWithContext(path string, expected, h hash.Hash, ctx *store.MutationContext) (*store.CascadeResult, error) {
+	if err := x.judgeBind(path, opOf(ctx), h); err != nil {
+		return nil, err
+	}
+	if cw, ok := x.inner.(store.ConditionalWriter); ok {
+		return cw.SetIfWithContext(path, expected, h, ctx)
+	}
+	return nil, store.ErrConditionalUnsupported
+}
+
+func (x *ownCodeIndex) RemoveIfWithContext(path string, expected hash.Hash, ctx *store.MutationContext) (*store.CascadeResult, error) {
+	if err := x.judgeUnbind(path, opOf(ctx)); err != nil {
+		return nil, err
+	}
+	if cw, ok := x.inner.(store.ConditionalWriter); ok {
+		return cw.RemoveIfWithContext(path, expected, ctx)
+	}
+	return nil, store.ErrConditionalUnsupported
+}
+
 func (x *ownCodeIndex) Get(path string) (hash.Hash, bool)        { return x.inner.Get(path) }
 func (x *ownCodeIndex) Has(path string) bool                     { return x.inner.Has(path) }
 func (x *ownCodeIndex) List(prefix string) []store.LocationEntry { return x.inner.List(prefix) }

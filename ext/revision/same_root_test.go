@@ -1,9 +1,12 @@
 package revision
 
 import (
+	"fmt"
+	"math/rand"
 	"testing"
 
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -214,4 +217,82 @@ func crossLinkOfUnstored(t *testing.T, root hash.Hash, parents ...hash.Hash) has
 		t.Fatal(err)
 	}
 	return e.ContentHash
+}
+
+// maximalByPairs is coverWalk.maximal as it was before 2026-12-16: every
+// pair asked of checkRelationship, each a fresh walk of the whole history.
+// The memoized walk must give the same members and the same shallow answer.
+func maximalByPairs(cs store.ContentStore, set []hash.Hash) ([]hash.Hash, hash.Hash) {
+	uniq := map[hash.Hash]bool{}
+	var members []hash.Hash
+	for _, m := range set {
+		if !uniq[m] {
+			uniq[m] = true
+			members = append(members, m)
+		}
+	}
+	var out []hash.Hash
+	for _, a := range members {
+		covered := false
+		for _, b := range members {
+			if a == b {
+				continue
+			}
+			rel, shallow := checkRelationship(cs, a, b)
+			if !shallow.IsZero() {
+				return nil, shallow
+			}
+			if rel == relBehind {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			out = append(out, a)
+		}
+	}
+	return tree.SortedParents(out), hash.Hash{}
+}
+
+// The memoized maximal answers as the pairwise one did, over random DAGs
+// with versions not held (shallow boundaries) among them.
+func TestSameRoot_MaximalMatchesThePairwiseWalk(t *testing.T) {
+	rng := rand.New(rand.NewSource(7))
+	shallowSeen, coveredSeen := 0, 0
+	for trial := 0; trial < 400; trial++ {
+		r := newDagRig()
+		var vs []hash.Hash
+		for i := 0; i < 24; i++ {
+			var ps []hash.Hash
+			for k := 0; k < len(vs) && len(ps) < 3; k++ {
+				if rng.Intn(4) == 0 {
+					ps = append(ps, vs[rng.Intn(len(vs))])
+				}
+			}
+			held := trial%3 != 0 || rng.Intn(8) != 0
+			vs = append(vs, r.version(t, held, ps...))
+		}
+		var set []hash.Hash
+		for k := 0; k < 2+rng.Intn(6); k++ {
+			c := vs[len(vs)/2+rng.Intn(len(vs)/2)]
+			if _, ok := loadVersionFromStore(r.cs, c); ok {
+				set = append(set, c)
+			}
+		}
+		want, wantShallow := maximalByPairs(r.cs, set)
+		w := newCoverWalk(r.cs)
+		got := w.maximal(set)
+		if w.shallow != wantShallow || fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("trial %d: memoized %v shallow %s; pairwise %v shallow %s", trial, got, w.shallow, want, wantShallow)
+		}
+		if !wantShallow.IsZero() {
+			shallowSeen++
+		} else if len(want) < len(set) {
+			coveredSeen++
+		}
+	}
+	if shallowSeen == 0 || coveredSeen == 0 {
+		t.Fatalf("the rig reached shallow %d times and a covered member %d times; both must be exercised", shallowSeen, coveredSeen)
+	}
+	t.Logf("400 trials: %d shallow, %d with a covered member", shallowSeen, coveredSeen)
 }

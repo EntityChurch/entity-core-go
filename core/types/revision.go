@@ -76,6 +76,10 @@ const (
 type RevisionEntryData struct {
 	Root    hash.Hash   `cbor:"root"`
 	Parents []hash.Hash `cbor:"parents"`
+	// Derived marks a version whose root is the sync merge of its parents
+	// (the per-file DRAFT 2 §9.2). Written only when true, so no version
+	// minted without it changes hash. Set only by the per-file spike.
+	Derived bool `cbor:"derived,omitempty"`
 }
 
 func (d RevisionEntryData) ToEntity() (entity.Entity, error) {

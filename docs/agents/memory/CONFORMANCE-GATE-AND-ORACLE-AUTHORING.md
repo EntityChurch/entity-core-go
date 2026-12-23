@@ -594,6 +594,13 @@ continuing P1" with P2's exact content was P2. Both were caught only by planting
 - **Second time, different shape**, so by the ladder this is past candidate. **Owed before it is claimed as a
   discipline: an enforcement point.** Until then: a row or test whose arms must differ asserts their hashes differ
   before relying on it, and every new test is run against its planted defect.
+- **Third time (2026-12-16, the per-file spike).** `REV-NO-SPURIOUS-CONFLICT` built "two sides that both settled
+  `doc`" as two commits writing one entity on one parent: **one version**, so the later edit descended from both and
+  the row passed with the frontier's descent check removed. G-16a-1's real shape is two merges that each show the
+  conflict *with other changes*. The same day the first `REV-OWN-HANDLERS-DISAGREE-ENDS` passed with go's own
+  G-16g-1 guard removed, because the shape it drew was stopped by a different rule (G-16g-2's one base). Both were
+  found only by running each row against its removed rule (`perfile_rows_test.go`, the four in the spike's report).
+  The row now asserts `h1 != h2` before relying on it.
 
 ## A row a seat refuses at the request shape measures the shape (2026-11-04)
 
@@ -1367,4 +1374,100 @@ not shown.
 
 **And a third composition, found by the scenario set the same day:** a conflict tiebreak keyed on the version hash (a
 value each merge changes) makes two merges of the same contents land on different roots. Two peers converge anyway;
-four in a mesh alternate between two roots forever (go `-15-q` G-15q-1, S14). Pending arch's ruling; no rule here yet.
+four in a mesh alternate between two roots forever (go `-15-q` G-15q-1, S14). **Ruled as FOLLOWING Am. 11 §22.2: a
+merge decides from content, never from a hash a merge minted**; built at go `e48e9113`, K3 0/10 red at every scenario.
+
+## A red many-peer claim is LATE or NEVER: trace one before calling it (2026-12-16, ratified: second bite)
+
+**First bite (12-15 (e)):** a whole-catalog run showed storms in seven scenarios; isolated reruns separated load from
+mechanism, and one dumped storm named it. **Second bite, a different shape (12-16):** after Am. 11, S5/5 read K3 red
+1/10 unloaded and 3/10 under load, with heads quiet and different. Traced: every peer's last pull was
+`converged_identical` to one head, reached seconds *after* the 1.5 s stillness verdict, because go's Am. 10 cover walk
+was quadratic in history and held merges for up to 23 s (fixed `7efd7e03`; a CPU profile found it in one run). The
+red was a performance defect reading as a convergence defect. **Enforcement:** the harness keeps watching for 30 s
+after a red K3 and appends `(late: one head Ns after the verdict)` or `(never: …)` (`oneHeadWithin`,
+`ext/revision/follow/scenario_test.go`); the claim stays FAIL either way. The `never` arm is shown under
+`mut_versionrank`; the `late` arm has not yet fired on a real run. **A many-peer claim's red rate is a measurement of
+the harness's timing as well as the rule: before routing one, read the annotation and profile one run.**
+
+## A row deciding between two orders draws its fixture where they disagree, and is re-drawn when the rule moves (2026-12-16, candidate)
+
+REV-KEEP-BOTH-ORDER-BESIDE's fallback arms asserted the version-hash order, and its fixture was drawn on that order
+alone. When Am. 11 moved the fallback to the content order, the row passed whenever the two orders happened to agree
+and failed when they did not: gate PASS 8 red at `7efd7e03`, PASS 1 and 6 green, the same commit. A row whose fixture
+does not separate the rule from its predecessor cannot tell a kernel that built the change from one that did not. It
+is drawn now where the two orders disagree (`keepBothSides`, `cmd/internal/validate/revision_draft2_rule.go`).
+**When a rule a row decides changes, grep the validator for the old discriminator** (`hash order` found the second
+row, REV-RULE-ORDER-FROM-BASE) **and re-draw every fixture where old and new disagree.** Kin to *"a for-every MUST is
+driven at a non-cheapest X"*.
+
+## A rate compared against another rate is measured interleaved, and a variant measured is a variant committed (2026-12-16, candidate)
+
+**Interleave.** On 12-16 (b) §22.4's base read K5 red 2/15 and K3 1/15 at S5/5, against 0/10 the day before. The
+window held a background run of go's own and a rust `cargo test --release` (load 25–30 on 32 threads). Run back to back
+in six batches on the same seeds, §22.4 read **0/30**, §23.2 **7/30** and the repair **8/30**. **A rate is a
+measurement of the window as well as the rule.** Two rates are compared only when they were run interleaved
+(prebuilt test binaries, one batch of each in turn), never across windows or across days.
+
+**Commit the variant.** On 12-16 (a) go's G-16a-1 repair was measured from a scratch patch that was not kept, and
+arch's next ask was to trace it. Rebuilt as `mut_bindlow`, it showed that §23.2 shares its failure, and the evidence
+now stays runnable. **A rule variant measured for a packet is committed as a build-tagged mutation**
+(`ext/revision/mutations.go`), including a withdrawn rule (`mut_innerresult`). Nothing measured is thrown away, and
+the next ask can be run instead of rebuilt.
+
+**A harness's read-then-write races what it measures.** K5 marked a write superseded from the files read *before* the
+put. A merge landing between the read and the write left the entity the put really replaced unmarked, and K5 counted
+it lost. K5 now reads what each put or delete replaced from the put's own version (`supersededFromHistory`). A put
+whose version is not found is logged, never silently passed. **When a harness judges the peer by state it read
+around an operation the peer runs concurrently, read the peer's own record of that operation instead.**
+
+## A write decided from a read is one step with that read, and only a write landed INSIDE the gap tests it (2026-12-16 (c), ratified: second bite)
+
+**First bite (harness, same day):** K5 read the folder before a put and judged the put by that read; a merge landing
+in between made K5 count a superseded write as lost. **Second bite, different shape (the implementation):**
+`applyVersion` read each path, bound it only if it still held `from`'s value (G-20d-7), then wrote. A put is not in
+the head section, so one landed between the read and the write, was overwritten, and its auto-version then found the
+tree equal to the merged head and emitted nothing: **a write no version at any peer ever held** (S5/5, 1/10–1/40; the
+tell in the harness is *"no version of the put under its head"*). Every in-process row passed, because each landed its
+live write **between two paths**, where the read sees it.
+
+**The rule:** a write whose condition was decided from a read commits in the same step as a re-check of that read
+(`store.ConditionalWriter`: `SetIfWithContext` / `RemoveIfWithContext`, under `NotifyingLocationIndex.bindMu`), and
+a mismatch is the concurrent write, which stands. A wrapper that cannot do it refuses (`ErrConditionalUnsupported`);
+it never falls back to an unconditional write. **A row for such a condition lands its competing write inside the gap**,
+through a seam (`applyGapHook`), or it proves nothing. **To find one in a many-peer run:** the per-peer sync-hook trace
+(`treeTrace`, printed by K5) names the operation that took a value off its path, with the value it replaced.
+Enforcement: `TestRevApplyBindingIsConditionalInTheGap`, `TestNotifyingSetIfSeesAWriteThatLandedAfterTheRead` (red
+with the locked re-read removed). **Known instance not converted:** `checkout`'s force-state binds (go `-16-f` §2).
+
+## A strategy that keeps every side cannot show a write lost: run a conflict claim where nothing is kept beside (2026-12-16 (d), ratified: second bite)
+
+**First bite (12-16 (b), report §4):** S16 ran every follow under `keep-both`, so a delete against an edit never stayed
+open and §23.3 (an open delete against an edit binds the edit) was never exercised. The scenario was green and could not
+discriminate the rule it was written for. **Second bite, a different shape (12-16 (d)):** with S16 moved to `manual`
+(FOLLOWING Am. 13 §24.5) and K5 counting only the path and the peer's own open conflict record, S16 read K5 red 12/20
+and a new S14/manual (no deletes) 10/10, under Am. 13 and under the rule before it alike. The newest save of a writer
+was shown nowhere at that writer: an older save of its own was at the path, and its conflict record named two older
+saves. Under `keep-both` K5 had counted the copy beside the path, so the same loss read green for days.
+
+**The rule:** a claim about what a peer keeps (K5, a lost write) is measured under a strategy that keeps nothing beside
+the path (`manual`), and counts only what that peer can show its user: the binding at the path and its own open
+conflict record. A strategy that keeps every side is a second scenario, never the only one. **Enforcement:** S16 runs
+`manual` and S14/manual is in the catalog (`ext/revision/follow/scenario_catalog_test.go`); K5's `namedInOwnConflict`
+reads only the peer's own record (`scenario_test.go`).
+
+## A mutation reproduces the code it replaces, read at its commit — never a ruling's paraphrase of it (candidate, 2026-12-16)
+
+- **A row's mutation tag that encodes how a ruling DESCRIBES a withdrawn build can be green exactly where the build and
+  the rule differ, so the row "passes its mutation" while testing a reading nobody built.** Per-file DRAFT 4 §11.5 ruled
+  against go's G-16i-2 as *"the marker bound only where a cover member binds it"*, and drew its row's mutation that way.
+  Go's code at `03fdf336` bound the marker where a writing cover member binds the path *at all*. The first
+  `mut_pfcover` followed the ruling's words; rewritten to the code, it is GREEN at the ruling's own example (`Y` binds
+  `e₃`, so the old build bound the marker too) and RED only at an ended display a commit elsewhere carries
+  (`TestPerFile_RevDisplayEndedUnbound`). **Enforcement: write the mutation from `git show <commit>:<file>` of the
+  build being replaced, and run the row's example under it before reporting the example discriminates. If it does not,
+  say so to the seat that drew it.** Tags: `mut_pfabsence`, `mut_pfcover`, `mut_pfrecordwrite`, `mut_pfdisplaykept`
+  (`ext/revision/mutations.go`).
+- **A run under `systemd-run --scope -p MemoryMax=…` that the shell reports as `Terminated` (exit 143) was killed by
+  its memory cap.** The kernel's memcg OOM kill reads like a timeout. `journalctl --since -15min | grep oom-kill` says
+  which. Run each shape of a cost measurement in its own capped process: shapes in one process sum their heaps.

@@ -9,6 +9,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
+	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -62,9 +63,18 @@ func (r *dagRig) versionOrdered(t *testing.T, other hash.Hash, before bool, pare
 	return hash.Hash{}
 }
 
-// REV-CRISS-CROSS (FOLLOWING R-3 §3.3): two maximal common ancestors; the
-// base is the smaller, from either side, whatever the walk meets first.
-func TestMergeBase_CrissCrossTakesTheSmallestMaximal(t *testing.T) {
+// one is the merge base where M has one member; zero otherwise.
+func (b baseAnswer) one() hash.Hash {
+	if len(b.members) == 1 {
+		return b.members[0]
+	}
+	return hash.Hash{}
+}
+
+// REV-CRISS-CROSS (FOLLOWING R-3 §3.3): two maximal common ancestors are M,
+// from either side, whatever the walk meets first. Since Am. 11 §22.4 they
+// merge into a virtual base (virtual_base_test.go); the walk names both.
+func TestMergeBase_CrissCrossNamesBothMaximal(t *testing.T) {
 	r := newDagRig()
 	root := r.version(t, true)
 	x := r.version(t, true, root)
@@ -73,14 +83,11 @@ func TestMergeBase_CrissCrossTakesTheSmallestMaximal(t *testing.T) {
 	m2 := r.version(t, true, y, x)
 	a := r.version(t, true, m1)
 	b := r.version(t, true, m2)
-	want := x
-	if hashLess(y, x) {
-		want = y
-	}
+	want := tree.SortedParents([]hash.Hash{x, y})
 	for _, pair := range [][2]hash.Hash{{a, b}, {b, a}, {m1, m2}, {m2, m1}} {
 		ba := mergeBase(r.cs, pair[0], pair[1])
-		if !ba.shallow.IsZero() || ba.base != want {
-			t.Fatalf("mergeBase = %+v; want base %s, the smaller of the two maximal common ancestors", ba, want)
+		if !ba.shallow.IsZero() || len(ba.members) != 2 || ba.members[0] != want[0] || ba.members[1] != want[1] {
+			t.Fatalf("mergeBase = %+v; want M = %v, both maximal common ancestors, sorted", ba, want)
 		}
 	}
 }
@@ -98,7 +105,7 @@ func TestMergeBase_NeverANonMaximalCommonAncestor(t *testing.T) {
 	b := r.version(t, true, b3)
 	a := r.version(t, true, root, c)
 	for _, pair := range [][2]hash.Hash{{a, b}, {b, a}} {
-		if ba := mergeBase(r.cs, pair[0], pair[1]); ba.base != c || !ba.shallow.IsZero() {
+		if ba := mergeBase(r.cs, pair[0], pair[1]); ba.one() != c || !ba.shallow.IsZero() {
 			t.Fatalf("mergeBase = %+v; want %s (root is below it)", ba, c)
 		}
 	}
@@ -109,7 +116,7 @@ func TestMergeBase_IndependentHistories(t *testing.T) {
 	r := newDagRig()
 	a := r.version(t, true, r.version(t, true))
 	b := r.version(t, true, r.version(t, true))
-	if ba := mergeBase(r.cs, a, b); !ba.base.IsZero() || !ba.shallow.IsZero() {
+	if ba := mergeBase(r.cs, a, b); !ba.one().IsZero() || !ba.shallow.IsZero() {
 		t.Fatalf("mergeBase = %+v; want neither base nor shallow", ba)
 	}
 	if rel, sv := checkRelationship(r.cs, a, b); rel != relDiverged || !sv.IsZero() {
@@ -131,7 +138,7 @@ func TestMergeBase_ABoundaryOutsideTheCommonSetDecides(t *testing.T) {
 			switch {
 			case !holdMid && ba.shallow != theirs:
 				t.Fatalf("mergeBase = %+v; want shallow %s, the version whose parent is not held", ba, theirs)
-			case holdMid && (ba.base != root || !ba.shallow.IsZero()):
+			case holdMid && (ba.one() != root || !ba.shallow.IsZero()):
 				t.Fatalf("control: mergeBase = %+v; want base %s", ba, root)
 			}
 		}
@@ -167,7 +174,7 @@ func TestMergeBase_ACommonBoundaryThatMayHideAnAncestorDecides(t *testing.T) {
 	// Control: Y1's parent held → base B at both orders.
 	r, a, b, bb, _, _ = build(t, true)
 	for _, pair := range [][2]hash.Hash{{a, b}, {b, a}} {
-		if ba := mergeBase(r.cs, pair[0], pair[1]); ba.base != bb || !ba.shallow.IsZero() {
+		if ba := mergeBase(r.cs, pair[0], pair[1]); ba.one() != bb || !ba.shallow.IsZero() {
 			t.Fatalf("control: mergeBase = %+v; want base %s (B)", ba, bb)
 		}
 	}
@@ -182,7 +189,7 @@ func TestMergeBase_ABoundaryBelowTheBaseDecidesNothing(t *testing.T) {
 	bb := r.version(t, true, low)
 	a := r.version(t, true, bb)
 	b := r.version(t, true, bb)
-	if ba := mergeBase(r.cs, a, b); ba.base != bb || !ba.shallow.IsZero() {
+	if ba := mergeBase(r.cs, a, b); ba.one() != bb || !ba.shallow.IsZero() {
 		t.Fatalf("mergeBase = %+v; want base %s and nothing named", ba, bb)
 	}
 }
@@ -236,7 +243,7 @@ func TestCheckRelationship_ABoundaryBothWalksReachHidesNeitherHead(t *testing.T)
 		if rel, sv := checkRelationship(r.cs, pair[0], pair[1]); rel != relDiverged || !sv.IsZero() {
 			t.Fatalf("relationship = %q %s; want diverged: X is reached by both walks", rel, sv)
 		}
-		if ba := mergeBase(r.cs, pair[0], pair[1]); ba.base != x || !ba.shallow.IsZero() {
+		if ba := mergeBase(r.cs, pair[0], pair[1]); ba.one() != x || !ba.shallow.IsZero() {
 			t.Fatalf("mergeBase = %+v; want base %s (X)", ba, x)
 		}
 	}

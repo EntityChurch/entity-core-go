@@ -10,7 +10,7 @@ import (
 // Returns up to limit versions (0 = unlimited) and their hashes in order visited.
 // If since is non-zero, returns nothing at or behind it (walkHistoryFrom).
 func walkHistory(cs store.ContentStore, head hash.Hash, limit int, since hash.Hash) ([]types.RevisionEntryData, []hash.Hash) {
-	versions, hashes, _ := walkHistoryFrom(cs, []hash.Hash{head}, limit, since)
+	versions, hashes, _ := walkHistoryFrom(cs, []hash.Hash{head}, limit, sinceOf(since))
 	return versions, hashes
 }
 
@@ -33,7 +33,7 @@ func walkHistory(cs store.ContentStore, head hash.Hash, limit int, since hash.Ha
 // (REV-FETCH-BUDGET-1). A plain breadth-first cut did not: H → {A, B},
 // A → C, B → D → C, cut after C, gave the frontier {D}, and D's page
 // returned C again.
-func walkHistoryFrom(cs store.ContentStore, starts []hash.Hash, limit int, since hash.Hash) ([]types.RevisionEntryData, []hash.Hash, bool) {
+func walkHistoryFrom(cs store.ContentStore, starts []hash.Hash, limit int, since []hash.Hash) ([]types.RevisionEntryData, []hash.Hash, bool) {
 	behind := behindSince(cs, since)
 
 	// The walked set: held versions reachable from a start, not behind since.
@@ -107,16 +107,19 @@ func walkHistoryFrom(cs store.ContentStore, starts []hash.Hash, limit int, since
 	return versions, hashes, len(hashes) < len(entries)
 }
 
-// behindSince is `since` and every held version reachable from it by parent
-// links (KEPT §3g.1). A zero `since` is behind nothing. An ancestor that is
+// behindSince is every member of `since` and every held version reachable
+// from one by parent links (KEPT §3g.1): behind the list is behind any member
+// (per-file DRAFT 5 §12.4). No member, or a zero one, is behind nothing. An ancestor that is
 // not held cannot be walked past, and is not returned by any walk either.
-func behindSince(cs store.ContentStore, since hash.Hash) map[hash.Hash]bool {
+func behindSince(cs store.ContentStore, since []hash.Hash) map[hash.Hash]bool {
 	behind := make(map[hash.Hash]bool)
-	if since.IsZero() {
-		return behind
+	var queue []hash.Hash
+	for _, s := range since {
+		if !s.IsZero() && !behind[s] {
+			behind[s] = true
+			queue = append(queue, s)
+		}
 	}
-	behind[since] = true
-	queue := []hash.Hash{since}
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
@@ -132,4 +135,12 @@ func behindSince(cs store.ContentStore, since hash.Hash) map[hash.Hash]bool {
 		}
 	}
 	return behind
+}
+
+// sinceOf is a single since as a list: none when zero.
+func sinceOf(h hash.Hash) []hash.Hash {
+	if h.IsZero() {
+		return nil
+	}
+	return []hash.Hash{h}
 }

@@ -93,6 +93,20 @@ func (h *Handler) handleCommit(ctx context.Context, req *handler.Request) (*hand
 			trieRoot = augmented
 		}
 
+		// The per-file spike: a writing version's records are its base
+		// state's, less those of the units it writes (per-file DRAFT 5
+		// §12.3, [MUST], checked on receipt), as auto-version's are. The
+		// live tree's records are not yet kept in step here (§11.2's
+		// `commit (records)` row, owed); a leftover decides nothing.
+		if perFile && haveVer {
+			r, _, _, err := writerRecords(hctx.Store, currentVer.Root, trieRoot)
+			if err != nil {
+				resp, _ := handler.NewErrorResponse(500, "internal_error", "the version's conflict records: "+err.Error())
+				return resp, nil
+			}
+			trieRoot = r
+		}
+
 		// Dedup per EXTENSION-REVISION §6.2: if the current head already has
 		// the same trie root, return it without creating a redundant entry.
 		// Prevents trivial no-op commits, especially under auto-version ON.

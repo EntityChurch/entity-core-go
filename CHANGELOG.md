@@ -727,6 +727,16 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Fixed
 
+- **A file saved while `system/revision` `merge` or `checkout` is writing the
+  folder is never overwritten.** Each operation changes a file only while it
+  still holds what the operation read there, checked and written in one step.
+  Before, a save that landed between that read and the write was lost:
+  `merge` could overwrite it, and `checkout` overwrote or removed every file
+  it changed without checking. A save the operation leaves in place is
+  versioned by the next auto-version. `checkout` now also leaves alone a
+  file edited before it ran that no version holds yet, as `merge` already
+  did.
+
 - **Every write under a versioned prefix gets a version, even while a merge,
   checkout, cherry-pick or revert of another prefix is running.** A write
   that one of these operations made into a prefix another one was

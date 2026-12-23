@@ -468,7 +468,7 @@ same binding is no arrival. The row binds the pointer in the later sync, and the
 lesson:** a ruling that keeps a statement *"until it verifies"* is only half built if nothing can make it verify —
 drive the *until*, not only the keep.
 
-## A read that failed is not an absence — and the error channel has to exist before a caller can use it (2026-11-20)
+## A read that failed is not an absence — and the error channel has to exist before a caller can use it (2026-11-20; second bite 2026-12-16) — RATIFIED
 
 **Symptom:** a revocation, a sweep or an admission decision answers as though nothing were there, while the store
 actually failed the read. `SqliteLocationIndex.Get` and `SqliteContentStore.Get` folded every SQL error, and every
@@ -493,6 +493,18 @@ reasonable, and the defect was in the interface. Compile-time assertions in `cor
 
 **Not yet a check:** nothing finds an authority-deciding call site that still uses plain `Get`. That is the remaining
 gap, and the next bite should make it a gate.
+
+**Second bite, another shape (2026-12-16, the per-file spike):** not a store that folds errors, but a walk that read
+`cs.Get`'s `false` as "no such thing". At a receiver computing a derived version, a record entity not yet held read as
+*no record*; the writing version's write set left out the record's unit, the cache kept it, and the version minted on
+it was refused `derived_mismatch` by every other peer (S5/5, 3 runs in 10). The rule record had the same read: a miss
+was the default rule. Found by tracing (a fresh uncached walk agreed with the minter; the first differing cache entry
+was that write set), not by reading. **A content-addressed result computed from a read that missed is not wrong once:
+it is wrong under a hash, and a cache keeps it.**
+
+**Gate (this shape, this walk):** every content read in `ext/revision/perfile.go` goes through `pfWalk.get`, which
+fails the walk `incomplete_walk` on a miss: `TestPerFile_EveryWalkReadIsChecked` (source-reading, fails if it matches
+nothing) and `TestPerFile_AMissingReadFailsTheWalk`. The authority-deciding plain `Get`s elsewhere still have no gate.
 
 ## The wire surface is authored under the connection's active format, never the home — and only a mixed-format run can see it (2026-11-22)
 
@@ -694,3 +706,53 @@ up the finding: the site may be the smaller half.
 
 **Gate:** `TestWatchedWalk_AnIncompleteWalkSaysSo` (`ext/hostfilesystem`). The Am. 6 build consumes `walkIncomplete`.
 
+
+## A content-addressed result is computed from what names it, and nothing else (2026-12-16, the per-file spike)
+
+Three defects in one spike, each the same shape: the minted bytes depended on something the version does not name.
+
+- **The merge read the heads; the version names the cover.** go's first sync merge computed the state from the two
+  heads it was asked to merge, and minted `{root, parents: cover}`. A checking peer recomputes from the parents, which
+  are the cover. Where the two inputs disagree (a kept copy both heads display), every other peer refused the version
+  `409 derived_mismatch` and the mesh never reached one head (S5/3 10/10). **The §9.2 check caught it the first run**;
+  that is what the check is for. Fixed by computing over the cover (`syncMerge`, `heads = out.cover`).
+- **A trie bound the deletion marker without holding it.** A peer that had never deleted anything bound the marker's
+  hash in a merged trie; the next peer's fetch walked it and got `incomplete_walk`, forever. `putMarker` before any
+  `TriePutAll` that binds it. (`emitDeletionMarkers` always did this; a new trie writer has to.)
+- **Absence in the target is not deletion, and a display is not a write.** The transcription preserves a path the
+  local trie binds and the target does not (in-flight writes). Under per-file, such a path is a display that ended (a
+  kept copy, a record), and each peer kept whichever ones it had shown: same head, different live folders (K3).
+  Under per-file the transcription unbinds it, conditionally on live still holding the old value.
+
+**Check:** the harness's `liveVsRoot` names every path where a peer's live folder differs from its head's trie; K3
+prints it. A live tree that is not its head's trie is a transcription that left something behind.
+
+**And the authority half:** the writer rule (§4: a write to a conflict unit drops its record) was first done by
+`removeLive` under REVISION's own grant, and refused `own_code_write_denied`, correctly: REVISION's grant covers no
+binding in the prefix. The removal is part of the writer's write, so it carries that write's author and capability
+(`fireHeld`'s `trigger`). Routed to arch to confirm (go -16-i).
+
+## A head replaced by a version that does not descend from it breaks every site that places a version by ancestry — and a fallback that answers without an error hides it (2026-12-16, per-file DRAFT 5 §12.4) — candidate
+
+A version whose parents are its cover (a 3.20 §21 cross-link; a per-file derived version) is no ancestor of the one
+that replaces it: `{A, B}` then `{A, B, C}`. Everything in REVISION that compares a version with a head, or names one
+as a position, assumed the new head descends from the old. Three sites, each failing differently:
+
+- **`fetch-entities` admission** refuses the old head's root (`404 snapshot_not_found`) to a follower that read it a
+  moment earlier: loud, and found first (G-16j-4). Fixed at go under the spike by computing a derived tree at receipt
+  (`receiveDerived`), never fetching it.
+- **`since`** that the responder cannot place is dropped by H-15, and the walk serves the whole history. **No error,
+  so nothing reported it, under landed 3.21 too:** S8 dropped 24–33% of its `since`s, and those pulls carried 73–83%
+  of every version served. It was found only by counting (`fetchObserved`, `-tags fetchcount`), when arch asked for
+  the number before the fix (go -16-k). Fixed under the spike by a `since` list, the pointer's cover.
+- **The relationship** answers `diverged` where one head covers the other; push refuses, and pulling first re-mints
+  the same version. Read, not run (go's push is 501).
+
+**The habit:** when a fallback replaces a refusal (a watermark dropped, a cache missed, a default taken), give it a
+counter before you trust the build, and read the counter on a real many-peer run. "Not a fault, the walk runs as if
+none were given" is true of one request and says nothing about how often. **And** when a new kind of version can
+replace a head without descending from it, enumerate every ancestry read by subject (§12.4's table), not by waiting
+for a run to hit the next one.
+
+**Check:** `TestPerFile_RevSinceIsACover`, `TestPerFile_RevPullRacesGoingIn`, `TestPerFile_RevPushOverADerivedHead`
+(spike), each red under its `mut_pf*` tag. The 3.21 cross-link case has no gate yet: it waits on arch's G-16k-1.

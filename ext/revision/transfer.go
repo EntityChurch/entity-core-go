@@ -22,8 +22,10 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 	}
 
 	var params types.RevisionFetchParamsData
+	var sinceIn []hash.Hash
 	if len(req.Params.Data) > 0 {
-		if err := ecf.Decode(req.Params.Data, &params); err != nil {
+		var err error
+		if params, sinceIn, err = decodeFetchParams(req.Params.Data); err != nil {
 			resp, _ := handler.NewErrorResponse(400, "invalid_params", "could not decode fetch params")
 			return resp, nil
 		}
@@ -36,7 +38,7 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 	// `remote` set: the follower half, which receives and writes the
 	// remote-tracking reference (handleFetchClient, pull.go).
 	if params.Remote != "" {
-		return h.handleFetchClient(ctx, hctx, params)
+		return h.handleFetchClient(ctx, hctx, params, sinceIn)
 	}
 	params.Prefix = resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
 	ph := PrefixHash(params.Prefix)
@@ -95,12 +97,26 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 	// history is a watermark this peer cannot place, not a fault: the walk
 	// runs as if none were given, and has_more stays exact. A version held
 	// here for another history would otherwise cut its ancestors out of this
-	// one's walk.
-	since := params.Since
-	if !since.IsZero() {
-		if _, held := loadVersion(hctx, since); !held || !reachableFrom(hctx, versionAnchors(hctx, ph), since) {
-			since = hash.Hash{}
+	// one's walk. `since` is a list (per-file DRAFT 5 §12.4): a member this
+	// peer cannot place is dropped alone.
+	var since []hash.Hash
+	sinceDropped := false
+	var anchors []hash.Hash
+	for _, s := range sinceIn {
+		if s.IsZero() {
+			continue
 		}
+		if anchors == nil {
+			anchors = versionAnchors(hctx, ph)
+		}
+		if _, held := loadVersion(hctx, s); !held || !reachableFrom(hctx, anchors, s) {
+			if fetchDropWhy != nil {
+				fetchDropWhy(hctx, ph, s, held)
+			}
+			sinceDropped = true
+			continue
+		}
+		since = append(since, s)
 	}
 	_, versionHashes, hasMore := walkHistoryFrom(hctx.Store, starts, limit, since)
 
@@ -119,6 +135,10 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 			break
 		}
 		used += size
+	}
+
+	if fetchObserved != nil {
+		fetchObserved(len(params.Frontier) > 0, len(sinceIn) > 0, sinceDropped, len(versionHashes))
 	}
 
 	included := make(map[hash.Hash]entity.Entity)
@@ -167,6 +187,15 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 	}
 	return &handler.Response{Status: 200, Result: envEntity}, nil
 }
+
+// fetchObserved, when set, is told of every fetch page served: whether it
+// continued a walk (frontier given), whether a since was given and whether
+// it was dropped as unplaceable (H-15), and how many versions were served.
+// Nil in every build but a counting one (fetchcount.go; arch -16-n A-16n-1).
+var fetchObserved func(page, sinceGiven, sinceDropped bool, served int)
+
+// fetchDropWhy, when set, is told why a since was dropped (diagnostic).
+var fetchDropWhy func(hctx *handler.HandlerContext, ph string, since hash.Hash, held bool)
 
 // handleFetchEntities implements fetch-entities per EXTENSION-REVISION v2.1 §4.4.7.
 // Hash-validated incremental entity retrieval.

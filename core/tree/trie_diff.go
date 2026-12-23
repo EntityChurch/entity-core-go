@@ -25,9 +25,11 @@ import (
 //
 // A zero root is the empty trie.
 //
-// Cost: O(changes) — the hash-equality early-exit at every node skips
-// entire unchanged subtrees. For a single binding change in an N-binding
-// tree, the diff visits ~log_32(N) positions.
+// Cost: O(tree), not O(changes). The hash-equality early-exit skips
+// diffing an identical subtree, but counting `unchanged` walks it to its
+// leaves: one changed binding in 20,000 reads ~1,200 nodes
+// (TestTrieChanges_ReadsTheChangeNotTheTree). A caller that does not read
+// the count wants TrieChanges, which reads ~log_32(N).
 func TrieDiff(cs store.ContentStore, rootA, rootB hash.Hash) (
 	added map[string]hash.Hash,
 	removed map[string]hash.Hash,
@@ -75,6 +77,40 @@ func TrieDiff(cs store.ContentStore, rootA, rootB hash.Hash) (
 
 	if err := diffNodes(cs, nodeA, nodeB, rootA, rootB, added, removed, changed, &unchanged); err != nil {
 		return fail(err)
+	}
+	return
+}
+
+// TrieChanges is TrieDiff without the count of unchanged bindings: a
+// subtree whose link is identical on both sides is skipped without being
+// read. TrieDiff's count walks every such subtree to its leaves, so its cost
+// is the size of the tree, not of the change; TrieChanges' is O(changes).
+// A node the changes need that does not resolve still fails it (§3.8 R1); a
+// node only inside an identical subtree is not read.
+func TrieChanges(cs store.ContentStore, rootA, rootB hash.Hash) (
+	added map[string]hash.Hash,
+	removed map[string]hash.Hash,
+	changed map[string]types.DiffChangeData,
+	err error,
+) {
+	if rootA == rootB {
+		return map[string]hash.Hash{}, map[string]hash.Hash{}, map[string]types.DiffChangeData{}, nil
+	}
+	if rootA.IsZero() || rootB.IsZero() {
+		added, removed, changed, _, err = TrieDiff(cs, rootA, rootB)
+		return
+	}
+	nodeA, err := loadDeclared(cs, rootA, hash.Hash{})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	nodeB, err := loadDeclared(cs, rootB, hash.Hash{})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	added, removed, changed = map[string]hash.Hash{}, map[string]hash.Hash{}, map[string]types.DiffChangeData{}
+	if err := diffNodes(cs, nodeA, nodeB, rootA, rootB, added, removed, changed, nil); err != nil {
+		return nil, nil, nil, err
 	}
 	return
 }
@@ -144,6 +180,9 @@ func diffEntries(
 	case entryA.IsLink() && entryB.IsLink():
 		// Hash equality → entire subtree identical, count and skip.
 		if *entryA.Link == *entryB.Link {
+			if unchanged == nil { // TrieChanges: nothing to count, nothing to read
+				return nil
+			}
 			child, err := loadDeclared(cs, *entryA.Link, hashA)
 			if err != nil {
 				return err
@@ -213,7 +252,9 @@ func diffBuckets(
 			j++
 		default:
 			if bucketA[i].ValueHash == bucketB[j].ValueHash {
-				*unchanged++
+				if unchanged != nil {
+					*unchanged++
+				}
 			} else {
 				changed[bucketA[i].Key] = types.DiffChangeData{
 					BaseHash:   bucketA[i].ValueHash,

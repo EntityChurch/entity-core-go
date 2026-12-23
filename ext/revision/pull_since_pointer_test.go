@@ -41,8 +41,12 @@ func TestPullSince_WalksFromTheLastHeadTakenFromThatRemote(t *testing.T) {
 	var served []hash.Hash
 	p.wrap = func(op string, params entity.Entity, resp *handler.Response) *handler.Response {
 		if op == "fetch" {
-			fp, _ := types.RevisionFetchParamsDataFromEntity(params)
-			sent = fp.Since
+			// Either form (per-file DRAFT 5 §12.4: a list under the spike).
+			_, list, _ := decodeFetchParams(params.Data)
+			sent = hash.Hash{}
+			if len(list) == 1 {
+				sent = list[0]
+			}
 			fr, _ := fetchResultOf(t, resp)
 			served = fr.Versions
 		}

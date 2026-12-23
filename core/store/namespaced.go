@@ -92,6 +92,30 @@ func (n *NamespacedIndex) SetWithContext(path string, h hash.Hash, ctx *Mutation
 	return nil, n.inner.Set(abs, h)
 }
 
+// SetIfWithContext / RemoveIfWithContext canonicalize the path and delegate
+// to the inner ConditionalWriter; an inner index without one refuses.
+func (n *NamespacedIndex) SetIfWithContext(path string, expected, h hash.Hash, ctx *MutationContext) (*CascadeResult, error) {
+	abs, ok := n.canonicalizeChecked(path)
+	if !ok {
+		return nil, errInvalidPath(path)
+	}
+	if cw, ok := n.inner.(ConditionalWriter); ok {
+		return cw.SetIfWithContext(abs, expected, h, ctx)
+	}
+	return nil, ErrConditionalUnsupported
+}
+
+func (n *NamespacedIndex) RemoveIfWithContext(path string, expected hash.Hash, ctx *MutationContext) (*CascadeResult, error) {
+	abs, ok := n.canonicalizeChecked(path)
+	if !ok {
+		return nil, errInvalidPath(path)
+	}
+	if cw, ok := n.inner.(ConditionalWriter); ok {
+		return cw.RemoveIfWithContext(abs, expected, ctx)
+	}
+	return nil, ErrConditionalUnsupported
+}
+
 func (n *NamespacedIndex) Get(path string) (hash.Hash, bool) {
 	abs, ok := n.canonicalizeChecked(path)
 	if !ok {

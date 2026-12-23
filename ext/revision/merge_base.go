@@ -6,6 +6,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
+	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -63,24 +64,40 @@ func heldAncestry(cs store.ContentStore, head hash.Hash) (anc, boundaries map[ha
 
 // baseAnswer is what the merge base walk found for two heads.
 type baseAnswer struct {
-	// base is the merge base: the smallest-hash maximal common ancestor.
-	// Zero, with shallow zero, means the two histories share no version.
-	base hash.Hash
+	// members is §3.3's M, the maximal common ancestors, sorted as unsigned
+	// bytes. Empty, with shallow zero, means the two histories share no
+	// version. One member is the merge base; more than one merge into a
+	// virtual base (FOLLOWING Am. 11 §22.4, resolveMergeBase).
+	members []hash.Hash
 	// shallow, when non-zero, means there is no answer: the walk reached a
 	// shallow boundary that decides (§12.1), and shallow is the smallest
 	// deciding boundary — §11.3's `version`.
 	shallow hash.Hash
 }
 
-// mergeBase is FOLLOWING R-3 (§3.3, as Amendments 1 and 2 rule it): the merge
-// base of a and b is one version, a function of the two heads and the DAG.
+// mergeBase is FOLLOWING R-3 (§3.3, as Amendments 1 and 2 rule it) for two
+// heads: maximalCommon of {a} and {b}.
+func mergeBase(cs store.ContentStore, a, b hash.Hash) baseAnswer {
+	if a == b {
+		if _, ok := loadVersionFromStore(cs, a); !ok {
+			return baseAnswer{shallow: a}
+		}
+		return baseAnswer{members: []hash.Hash{a}}
+	}
+	return maximalCommon(cs, []hash.Hash{a}, []hash.Hash{b})
+}
+
+// maximalCommon is §3.3's M for two sides, each a set of versions read as
+// one: a head, or a virtual version whose ancestry is the union of its
+// members' (FOLLOWING Am. 11 §22.4, the inner merge's base "found by this
+// same rule over the DAG").
 //
-// C is every version that is an ancestor of both heads (each head included),
-// M the members of C that are an ancestor of no other member. The base is the
-// member of M whose hash is smallest as unsigned bytes. No walk order enters
-// the answer: the old bidirectional BFS returned whichever common ancestor it
-// met first, so two kernels — or one kernel walking twice from swapped sides —
-// could merge one pair of heads against two bases.
+// C is every version that is an ancestor of both sides (a side's own
+// members included), M the members of C that are an ancestor of no other
+// member. No walk order enters the answer: the old bidirectional BFS
+// returned whichever common ancestor it met first, so two kernels — or one
+// kernel walking twice from swapped sides — could merge one pair of heads
+// against two bases.
 //
 // Where history is not held there may be no answer (§12.1). A boundary is a
 // version the walk reached whose parents are not all held. A boundary decides
@@ -90,15 +107,9 @@ type baseAnswer struct {
 // another. A boundary below every member of M decides nothing. Where any
 // boundary decides, the answer is the smallest deciding one, and the caller
 // answers 409 shallow_history naming it.
-func mergeBase(cs store.ContentStore, a, b hash.Hash) baseAnswer {
-	if a == b {
-		if _, ok := loadVersionFromStore(cs, a); !ok {
-			return baseAnswer{shallow: a}
-		}
-		return baseAnswer{base: a}
-	}
-	ancA, bndA := heldAncestry(cs, a)
-	ancB, bndB := heldAncestry(cs, b)
+func maximalCommon(cs store.ContentStore, as, bs []hash.Hash) baseAnswer {
+	ancA, bndA := heldAncestryOf(cs, as)
+	ancB, bndB := heldAncestryOf(cs, bs)
 
 	common := make(map[hash.Hash]bool)
 	for h := range ancA {
@@ -158,7 +169,30 @@ func mergeBase(cs store.ContentStore, a, b hash.Hash) baseAnswer {
 	if len(deciding) > 0 {
 		return baseAnswer{shallow: smallestHash(deciding)}
 	}
-	return baseAnswer{base: smallestHash(maximal)}
+	members := make([]hash.Hash, 0, len(maximal))
+	for m := range maximal {
+		members = append(members, m)
+	}
+	return baseAnswer{members: tree.SortedParents(members)}
+}
+
+// heldAncestryOf is heldAncestry over a set of versions read as one.
+func heldAncestryOf(cs store.ContentStore, heads []hash.Hash) (anc, boundaries map[hash.Hash]bool) {
+	if len(heads) == 1 {
+		return heldAncestry(cs, heads[0])
+	}
+	anc = make(map[hash.Hash]bool)
+	boundaries = make(map[hash.Hash]bool)
+	for _, h := range heads {
+		a, b := heldAncestry(cs, h)
+		for x := range a {
+			anc[x] = true
+		}
+		for x := range b {
+			boundaries[x] = true
+		}
+	}
+	return anc, boundaries
 }
 
 // Relationships check_relationship answers (EXTENSION-REVISION §3.4).
@@ -227,6 +261,11 @@ func checkRelationship(cs store.ContentStore, local, remote hash.Hash) (rel stri
 	case remote.IsZero():
 		return relAhead, hash.Hash{}
 	}
+	if perFile && !mutPfRelAncestry {
+		if rel, ok := relationshipByCover(cs, local, remote); ok {
+			return rel, hash.Hash{}
+		}
+	}
 	foundLocal, bndR := findVersion(cs, local, remote)
 	if foundLocal {
 		return relBehind, hash.Hash{}
@@ -250,6 +289,46 @@ func checkRelationship(cs store.ContentStore, local, remote hash.Hash) (rel stri
 		return "", smallestHash(oneWalk)
 	}
 	return relDiverged, hash.Hash{}
+}
+
+// relationshipByCover is per-file DRAFT 5 §12.4's relationship where either
+// head is a derived version: v is at or behind h when every member of v's
+// cover is h or an ancestor of h. A derived version's parents are its cover
+// (§10.4), so it is no ancestor of the derived version that replaces it, and
+// by ancestry a remote at D1 = {A, B} would be diverged from a local at
+// D2 = {A, B, C}. A writing version's cover is itself: between two writing
+// versions this is ancestry, and it answers nothing (ok false), leaving the
+// question to the walk below, as does a cover not found (diverged or shallow).
+func relationshipByCover(cs store.ContentStore, local, remote hash.Hash) (string, bool) {
+	lc, ld := coverOf(cs, local)
+	rc, rd := coverOf(cs, remote)
+	if !ld && !rd {
+		return "", false
+	}
+	atOrBehind := func(cover []hash.Hash, h hash.Hash) bool {
+		for _, m := range cover {
+			if found, _ := findVersion(cs, m, h); !found {
+				return false
+			}
+		}
+		return true
+	}
+	switch {
+	case atOrBehind(lc, remote):
+		return relBehind, true
+	case atOrBehind(rc, local):
+		return relAhead, true
+	}
+	return "", false
+}
+
+// coverOf is v's cover and whether v is derived: a derived version's parents,
+// otherwise v itself. A version not held is its own cover.
+func coverOf(cs store.ContentStore, v hash.Hash) ([]hash.Hash, bool) {
+	if e, ok := loadVersionFromStore(cs, v); ok && e.Derived && len(e.Parents) > 0 {
+		return e.Parents, true
+	}
+	return []hash.Hash{v}, false
 }
 
 // Relationship is §3.4's check_relationship over the versions cs holds, for a

@@ -141,7 +141,7 @@ func (h *Handler) handleRevert(ctx context.Context, req *handler.Request) (*hand
 		return walkFailure("revert", werr), nil
 	}
 	// H-9: the local side is this peer's head, never reordered.
-	stampCallerSide(conflicts, types.ConflictSideLocal)
+	stampCallerSide(conflicts, localHead)
 
 	// Build the version's trie from the merged state.
 	projectedBindings := make([]tree.Binding, 0, len(mergedBindings))

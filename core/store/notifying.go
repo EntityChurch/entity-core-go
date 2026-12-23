@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"log"
+	"sync"
 	"sync/atomic"
 
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -62,6 +63,13 @@ type NotifyingLocationIndex struct {
 	// commits (AddPreBindHook).
 	commitObservers []func(TreeChangeEvent)
 	preBindHooks    []NamedPreBindHook
+
+	// bindMu makes each write's read of the path and its commit to inner one
+	// step against every other write through this index, so a conditional
+	// write's check holds at its commit (ConditionalWriter, A-16c-1). It is
+	// held around the inner index's calls only: never across a pre-bind
+	// hook, an observer or the cascade, which may write again.
+	bindMu sync.Mutex
 }
 
 // NamedPreBindHook runs before a binding commits, with the event the write
@@ -201,7 +209,18 @@ func (n *NotifyingLocationIndex) SetWithContext(path string, h hash.Hash, ctx *M
 	return n.setInternal(path, h, ctx)
 }
 
+// SetIfWithContext is SetWithContext, committed only while path holds
+// expected (ConditionalWriter).
+func (n *NotifyingLocationIndex) SetIfWithContext(path string, expected, h hash.Hash, ctx *MutationContext) (*CascadeResult, error) {
+	return n.setCond(path, h, ctx, &expected)
+}
+
 func (n *NotifyingLocationIndex) setInternal(path string, h hash.Hash, ctx *MutationContext) (*CascadeResult, error) {
+	return n.setCond(path, h, ctx, nil)
+}
+
+// setCond binds h at path; with cond non-nil, only while path holds *cond.
+func (n *NotifyingLocationIndex) setCond(path string, h hash.Hash, ctx *MutationContext, cond *hash.Hash) (*CascadeResult, error) {
 	// Check cascade depth BEFORE committing the binding.
 	if ctx != nil && ctx.CascadeDepth != nil && *ctx.CascadeDepth >= n.maxCascadeDepth {
 		names := make([]string, len(n.namedHooks))
@@ -220,6 +239,11 @@ func (n *NotifyingLocationIndex) setInternal(path string, h hash.Hash, ctx *Muta
 	// No-op suppression: if the binding already points to this hash, skip
 	// the cascade and emit entirely (SYSTEM-COMPOSITION §1.1).
 	if existed && prev == h {
+		if cond != nil {
+			if _, err := HoldsExpected(prev, existed, *cond); err != nil {
+				return nil, err
+			}
+		}
 		return nil, nil
 	}
 
@@ -228,10 +252,27 @@ func (n *NotifyingLocationIndex) setInternal(path string, h hash.Hash, ctx *Muta
 		pending.PreviousHash, pending.ChangeType = prev, ChangeModified
 	}
 	after := n.preBind(pending)
+	// The read the event reports, the condition and the commit are one step.
+	n.bindMu.Lock()
+	prev, existed = n.inner.Get(path)
+	if cond != nil {
+		if _, err := HoldsExpected(prev, existed, *cond); err != nil {
+			n.bindMu.Unlock()
+			after()
+			return nil, err
+		}
+	}
+	if existed && prev == h {
+		n.bindMu.Unlock()
+		after()
+		return nil, nil
+	}
 	if err := n.inner.Set(path, h); err != nil {
+		n.bindMu.Unlock()
 		after()
 		return nil, err
 	}
+	n.bindMu.Unlock()
 
 	var evt TreeChangeEvent
 	if existed {
@@ -300,8 +341,30 @@ func (n *NotifyingLocationIndex) RemoveWithContext(path string, ctx *MutationCon
 	return n.removeInternal(path, ctx)
 }
 
+// RemoveIfWithContext is RemoveWithContext, committed only while path holds
+// expected (ConditionalWriter). A zero expected is met by an unbound path,
+// and removes nothing.
+func (n *NotifyingLocationIndex) RemoveIfWithContext(path string, expected hash.Hash, ctx *MutationContext) (*CascadeResult, error) {
+	_, _, cr, err := n.removeCond(path, ctx, &expected)
+	return cr, err
+}
+
 func (n *NotifyingLocationIndex) removeInternal(path string, ctx *MutationContext) (hash.Hash, bool, *CascadeResult, error) {
+	return n.removeCond(path, ctx, nil)
+}
+
+// removeCond unbinds path; with cond non-nil, only while path holds *cond.
+func (n *NotifyingLocationIndex) removeCond(path string, ctx *MutationContext, cond *hash.Hash) (hash.Hash, bool, *CascadeResult, error) {
+	n.bindMu.Lock()
+	if cond != nil {
+		cur, bound := n.inner.Get(path)
+		if _, err := HoldsExpected(cur, bound, *cond); err != nil {
+			n.bindMu.Unlock()
+			return hash.Hash{}, false, nil, err
+		}
+	}
 	h, ok, err := n.inner.Remove(path)
+	n.bindMu.Unlock()
 	if err != nil {
 		return hash.Hash{}, false, nil, err
 	}
@@ -389,7 +452,10 @@ func (n *NotifyingLocationIndex) CompareAndSwap(path string, expected, new hash.
 		ChangeType:   ChangeModified,
 	}
 	after := n.preBind(evt)
-	if err := n.inner.CompareAndSwap(path, expected, new); err != nil {
+	n.bindMu.Lock()
+	err := n.inner.CompareAndSwap(path, expected, new)
+	n.bindMu.Unlock()
+	if err != nil {
 		after()
 		return err
 	}
@@ -403,7 +469,10 @@ func (n *NotifyingLocationIndex) CompareAndSwap(path string, expected, new hash.
 // CompareAndRemove forwards to the inner index. On success it emits a Deleted
 // event and runs the sync-phase cascade. On CAS failure no event is emitted.
 func (n *NotifyingLocationIndex) CompareAndRemove(path string, expected hash.Hash) error {
-	if err := n.inner.CompareAndRemove(path, expected); err != nil {
+	n.bindMu.Lock()
+	err := n.inner.CompareAndRemove(path, expected)
+	n.bindMu.Unlock()
+	if err != nil {
 		return err
 	}
 	evt := TreeChangeEvent{

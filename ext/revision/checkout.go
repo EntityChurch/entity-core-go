@@ -2,6 +2,10 @@ package revision
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -198,17 +202,13 @@ func (h *Handler) handleCheckout(ctx context.Context, req *handler.Request) (*ha
 		collectCascadeWarning(cr, activeBranchPath(ph), &cascadeWarnings)
 	}
 
-	// Apply the diff computed above (before head advanced).
-	var cr *store.CascadeResult
-	var resp *handler.Response
-	// Apply via marker-aware helper per PROPOSAL-DELETION-MARKERS Amendment 3.
-	for path, h := range added {
-		cr, resp = bindMerged(hctx, params.Prefix+path, h, "checkout")
-		if resp != nil {
-			return resp, nil
-		}
-		collectCascadeWarning(cr, params.Prefix+path, &cascadeWarnings)
-	}
+	// Apply the diff computed above (before head advanced). Every binding is
+	// conditional, and the check and the write are one step (§4.4.4
+	// invariant (2); FOLLOWING §25.2, A-16j-2): a path moves only while live
+	// still holds the committed head's value there, so a live write, made
+	// before the checkout or inside one path's read and write, stands and is
+	// versioned by the next auto-version.
+	//
 	// `removed` = paths in sourceRoot but absent from targetRoot. Unlike
 	// three-way merge (where absence is preserve under Amendment 3),
 	// checkout is a force-state operation: the user explicitly chose
@@ -220,20 +220,32 @@ func (h *Handler) handleCheckout(ctx context.Context, req *handler.Request) (*ha
 	// And `revert`, which augments parent's trie with explicit markers so
 	// that "added by V_target" paths route through the standard marker
 	// translation rather than through this loop.)
-	for path := range removed {
-		var err error
-		cr, err = removeUnlessReserved(hctx, params.Prefix+path, "checkout")
-		if err != nil {
-			return nil, err
-		}
-		collectCascadeWarning(cr, params.Prefix+path, &cascadeWarnings)
+	steps := make([]transcriptionStep, 0, len(added)+len(removed)+len(changed))
+	for path, h := range added {
+		steps = append(steps, transcriptionStep{Path: path, To: h})
+	}
+	for path, h := range removed {
+		steps = append(steps, transcriptionStep{Path: path, From: h, To: types.CanonicalDeletionMarkerHash()})
 	}
 	for path, ch := range changed {
-		cr, resp = bindMerged(hctx, params.Prefix+path, ch.TargetHash, "checkout")
-		if resp != nil {
+		steps = append(steps, transcriptionStep{Path: path, From: ch.BaseHash, To: ch.TargetHash})
+	}
+	sort.Slice(steps, func(i, j int) bool { return steps[i].Path < steps[j].Path })
+	var recordSteps []string
+	for _, st := range steps {
+		if perFile && strings.HasPrefix(st.Path, conflictsDir) {
+			recordSteps = append(recordSteps, st.Path) // the per-file spike, §11.2
+			continue
+		}
+		cr, err := bindIfLiveHolds(hctx, params.Prefix+st.Path, st.From, st.To, "checkout")
+		if err != nil {
+			resp, _ := handler.NewErrorResponse(500, "storage_error", fmt.Sprintf("checkout: bind %s: %v", params.Prefix+st.Path, err))
 			return resp, nil
 		}
-		collectCascadeWarning(cr, params.Prefix+path, &cascadeWarnings)
+		collectCascadeWarning(cr, params.Prefix+st.Path, &cascadeWarnings)
+	}
+	if perFile {
+		pfRecords(hctxWriter(hctx, "checkout", &cascadeWarnings), params.Prefix, sourceRoot, ver.Root, recordSteps)
 	}
 
 	result := types.RevisionCheckoutResultData{
@@ -252,4 +264,40 @@ func (h *Handler) handleCheckout(ctx context.Context, req *handler.Request) (*ha
 		Status: 200,
 		Result: resultEntity,
 	}, nil
+}
+
+// bindIfLiveHolds moves path from `from` (the value the transcription read
+// from its source version; zero: none) to `to` (zero or a deletion marker:
+// unbound), only while live still holds `from`, and in one step with that
+// check (§4.4.4 invariant (2); FOLLOWING §25.2). Live already at `to`, a live
+// value that is not `from`'s, and a write landing after the read (a
+// *store.CasError) are all left as they are: each is a live write, which
+// stands. A reserved path is never touched.
+func bindIfLiveHolds(hctx *handler.HandlerContext, path string, from, to hash.Hash, op string) (*store.CascadeResult, error) {
+	if isReservedPath(path) {
+		return nil, nil
+	}
+	cur, bound := hctx.LocationIndex.Get(path)
+	if liveHolds(cur, bound, to) || !liveHolds(cur, bound, from) {
+		return nil, nil
+	}
+	if applyGapHook != nil {
+		applyGapHook(path)
+	}
+	var read hash.Hash
+	if bound {
+		read = cur
+	}
+	var cr *store.CascadeResult
+	var err error
+	if to.IsZero() || types.IsDeletionMarker(to) {
+		cr, err = hctx.TreeRemoveIf(path, read, op)
+	} else {
+		cr, err = hctx.TreeSetIf(path, read, to, op)
+	}
+	var cas *store.CasError
+	if errors.As(err, &cas) {
+		return nil, nil
+	}
+	return cr, err
 }

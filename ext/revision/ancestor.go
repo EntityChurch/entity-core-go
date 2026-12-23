@@ -58,12 +58,17 @@ func (h *Handler) handleFindAncestor(ctx context.Context, req *handler.Request) 
 		}
 	}
 	// FOLLOWING R-3 (§3.3 item 2): find-ancestor returns the merge base, and
-	// answers 409 shallow_history where the merge would (§11.3, §12.1).
-	ba := mergeBase(hctx.Store, params.VersionA, params.VersionB)
-	if !ba.shallow.IsZero() {
-		return shallowHistory("find-ancestor", ba.shallow), nil
+	// answers 409 shallow_history where the merge would (§11.3, §12.1). On a
+	// criss-cross that is the virtual base's name (Am. 11 §22.4), computed
+	// in scratch: a read stores nothing.
+	base, err := resolveMergeBase(ctx, newScratchContent(hctx.Store), hctx, params.Prefix, params.VersionA, params.VersionB)
+	if se, ok := err.(*shallowHistoryError); ok {
+		return shallowHistory("find-ancestor", se.version), nil
 	}
-	result := types.RevisionAncestorResultData{Ancestor: ba.base}
+	if err != nil {
+		return walkFailure("find-ancestor", err), nil
+	}
+	result := types.RevisionAncestorResultData{Ancestor: base.name}
 
 	resultEntity, err := result.ToEntity()
 	if err != nil {

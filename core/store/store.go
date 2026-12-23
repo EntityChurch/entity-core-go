@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -354,4 +355,42 @@ func (e *CasError) Error() string {
 type ContextualWriter interface {
 	SetWithContext(path string, h hash.Hash, ctx *MutationContext) (*CascadeResult, error)
 	RemoveWithContext(path string, ctx *MutationContext) (hash.Hash, bool, *CascadeResult, error)
+}
+
+// ConditionalWriter is an optional interface for a write that commits only
+// if the path still holds what the caller read: expected's binding, or no
+// binding where expected is the zero hash. The read and the write are one
+// step, so no other write to the path lands between them. A mismatch commits
+// nothing, fires no event and returns *CasError (NotFound or Actual).
+//
+// It is how an operation that read a path and decided from that read writes
+// it without clobbering a concurrent write: an apply binding a version's
+// trie into a live tree that puts are also writing (REVISION, A-16c-1).
+// RemoveIfWithContext with a zero expected is satisfied by an unbound path
+// and removes nothing.
+type ConditionalWriter interface {
+	SetIfWithContext(path string, expected, h hash.Hash, ctx *MutationContext) (*CascadeResult, error)
+	RemoveIfWithContext(path string, expected hash.Hash, ctx *MutationContext) (*CascadeResult, error)
+}
+
+// ErrConditionalUnsupported is a ConditionalWriter wrapper's answer when the
+// index it wraps cannot write conditionally. A caller that needs the
+// condition fails on it, never falls back to an unconditional write.
+var ErrConditionalUnsupported = errors.New("location index: conditional write not supported")
+
+// HoldsExpected reports whether a binding read as (cur, bound) is what a
+// ConditionalWriter's expected names: no binding for the zero hash, else
+// that hash. On a mismatch it returns the *CasError to report.
+func HoldsExpected(cur hash.Hash, bound bool, expected hash.Hash) (bool, error) {
+	switch {
+	case expected.IsZero() && !bound:
+		return true, nil
+	case expected.IsZero():
+		return false, &CasError{Actual: cur}
+	case !bound:
+		return false, &CasError{NotFound: true}
+	case cur != expected:
+		return false, &CasError{Actual: cur}
+	}
+	return true, nil
 }

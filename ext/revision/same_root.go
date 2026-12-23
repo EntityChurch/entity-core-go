@@ -38,6 +38,100 @@ type coverWalk struct {
 	cs      store.ContentStore
 	memo    map[hash.Hash][]hash.Hash
 	shallow hash.Hash
+	// parents holds each version entry this walk decoded, nil for one not
+	// held; reach holds each member's held ancestry and boundaries. Without
+	// them maximal re-walked and re-decoded the whole history for every
+	// pair of members: 97% of a 5-peer mesh's CPU, enough to hold a merge
+	// for seconds (many-peer phase 1, 2026-12-16).
+	parents map[hash.Hash][]hash.Hash
+	held    map[hash.Hash]bool
+	reach   map[hash.Hash]*coverReach
+}
+
+type coverReach struct {
+	anc, bnd map[hash.Hash]bool
+}
+
+func newCoverWalk(cs store.ContentStore) *coverWalk {
+	return &coverWalk{cs: cs, memo: map[hash.Hash][]hash.Hash{},
+		parents: map[hash.Hash][]hash.Hash{}, held: map[hash.Hash]bool{}, reach: map[hash.Hash]*coverReach{}}
+}
+
+// load is loadVersionFromStore's parents, decoded once per walk.
+func (w *coverWalk) load(v hash.Hash) ([]hash.Hash, bool) {
+	if ps, ok := w.parents[v]; ok || w.held[v] {
+		return ps, w.held[v]
+	}
+	ver, ok := loadVersionFromStore(w.cs, v)
+	if !ok {
+		w.parents[v] = nil
+		return nil, false
+	}
+	w.parents[v], w.held[v] = ver.Parents, true
+	return ver.Parents, true
+}
+
+// reachOf is heldAncestry(v) over the walk's decoded entries: v and every
+// version reachable from it through held versions, and the boundaries the
+// walk reached (held versions with a parent not held; v itself when it is
+// not held). It is findVersion's complete walk, so the pair answer below is
+// checkRelationship's.
+func (w *coverWalk) reachOf(v hash.Hash) *coverReach {
+	if r, ok := w.reach[v]; ok {
+		return r
+	}
+	r := &coverReach{anc: map[hash.Hash]bool{}, bnd: map[hash.Hash]bool{}}
+	w.reach[v] = r
+	if _, ok := w.load(v); !ok {
+		r.bnd[v] = true
+		return r
+	}
+	r.anc[v] = true
+	queue := []hash.Hash{v}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		ps, _ := w.load(cur)
+		for _, p := range ps {
+			if p.IsZero() {
+				continue
+			}
+			if _, ok := w.load(p); !ok {
+				r.bnd[cur] = true
+				continue
+			}
+			if !r.anc[p] {
+				r.anc[p] = true
+				queue = append(queue, p)
+			}
+		}
+	}
+	return r
+}
+
+// behind is checkRelationship(a, b) == behind (a is an ancestor of b), from
+// the two complete walks; shallow is its no-answer: neither found the
+// other, and a boundary only one walk reached could hide either.
+func (w *coverWalk) behind(a, b hash.Hash) (bool, hash.Hash) {
+	ra, rb := w.reachOf(a), w.reachOf(b)
+	if rb.anc[a] {
+		return true, hash.Hash{}
+	}
+	if ra.anc[b] {
+		return false, hash.Hash{}
+	}
+	oneWalk := map[hash.Hash]bool{}
+	for x := range ra.bnd {
+		if !rb.bnd[x] {
+			oneWalk[x] = true
+		}
+	}
+	for x := range rb.bnd {
+		if !ra.bnd[x] {
+			oneWalk[x] = true
+		}
+	}
+	return false, smallestHash(oneWalk)
 }
 
 // under is §21.3's under(v), maximal members only, sorted.
@@ -84,7 +178,8 @@ func (w *coverWalk) under(v hash.Hash) []hash.Hash {
 
 // maximal keeps the members of set that no other member descends from,
 // deduplicated and sorted (so {root, parents: sorted(N)} is one entity at
-// every peer).
+// every peer). Pairs are asked in the order checkRelationship was asked
+// them, so the shallow answer names the same boundary.
 func (w *coverWalk) maximal(set []hash.Hash) []hash.Hash {
 	uniq := map[hash.Hash]bool{}
 	var members []hash.Hash
@@ -101,14 +196,14 @@ func (w *coverWalk) maximal(set []hash.Hash) []hash.Hash {
 			if a == b {
 				continue
 			}
-			rel, shallow := checkRelationship(w.cs, a, b)
+			isBehind, shallow := w.behind(a, b)
+			if isBehind {
+				covered = true
+				break
+			}
 			if !shallow.IsZero() {
 				w.shallow = shallow
 				return nil
-			}
-			if rel == relBehind { // a is an ancestor of b
-				covered = true
-				break
 			}
 		}
 		if !covered {
@@ -127,7 +222,7 @@ func sameRootTarget(cs store.ContentStore, root, local, remote hash.Hash) (x has
 		e, _ := entry.ToEntity()
 		return e.ContentHash, entry, true, hash.Hash{}
 	}
-	w := &coverWalk{cs: cs, memo: map[hash.Hash][]hash.Hash{}}
+	w := newCoverWalk(cs)
 	cover := append(w.under(local), w.under(remote)...)
 	if !w.shallow.IsZero() {
 		return hash.Hash{}, types.RevisionEntryData{}, false, w.shallow

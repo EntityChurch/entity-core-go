@@ -331,3 +331,129 @@ func TestRevApplyBindingIsConditional(t *testing.T) {
 		})
 	}
 }
+
+// TestRevApplyBindingIsConditionalInTheGap — A-16c-1: a live write that lands
+// at path p after the apply has read p and found `from`'s value, and before
+// it binds p, survives. TestRevApplyBindingIsConditional lands its write
+// between two paths, where the read sees it; this lands it inside one path's
+// read and write, the window the S5/5 lost write fell into: a put is not in
+// the head section, so nothing orders it against an apply's bind.
+func TestRevApplyBindingIsConditionalInTheGap(t *testing.T) {
+	for _, at := range []string{"e", "i"} { // a changed path, an added one
+		t.Run(at, func(t *testing.T) {
+			f := newAutoVersionFixture(t)
+			drain(t, f)
+			h := NewHandler()
+			h.SetAutoVersioner(f.av)
+			hctx := newTestContextWithFixture(f)
+			doc := func(v string) hash.Hash { return f.putEntity(t, "", "app/doc", map[string]string{"v": v}) }
+
+			base := map[string]hash.Hash{}
+			for _, p := range []string{"a", "b", "c", "d", "e"} {
+				base[p] = doc("base-" + p)
+			}
+			v0 := versionOf(t, f.cs, base)
+			if resp := mergeSupplied(t, h, hctx, "data/", v0); resp.Status != 200 {
+				t.Fatalf("rig: the first merge answered %d", resp.Status)
+			}
+			target := map[string]hash.Hash{}
+			for p, x := range base {
+				target[p] = x
+			}
+			target["c"], target["e"] = doc("target-c"), doc("target-e")
+			for _, p := range []string{"f", "g", "h", "i", "j"} {
+				target[p] = doc("target-" + p)
+			}
+			v1 := versionOf(t, f.cs, target, v0)
+
+			live := doc("live-" + at)
+			wrote := false
+			applyGapHook = func(p string) {
+				if !wrote && strings.HasSuffix(p, "data/"+at) {
+					if err := f.li.Set("data/"+at, live); err != nil {
+						t.Fatal(err)
+					}
+					wrote = true
+				}
+			}
+			resp := mergeSupplied(t, h, f.underApplier(t, hctx), "data/", v1)
+			applyGapHook = nil
+			if !wrote || resp.Status != 200 {
+				t.Fatalf("rig: the merge answered %d (wrote=%v)", resp.Status, wrote)
+			}
+			if got, ok := f.li.Get("data/" + at); !ok || got != live {
+				t.Errorf("data/%s is %v (bound=%v), want the live write %s: the apply clobbered a write that landed after its read", at, got, ok, live)
+			}
+		})
+	}
+}
+
+// TestRevCheckoutLeavesALiveWrite — REV-CHECKOUT-LEAVES-A-LIVE-WRITE
+// (FOLLOWING §25.5, A-16j-2): the seam of
+// TestRevApplyBindingIsConditionalInTheGap inside a checkout. A put that lands
+// at a path after the checkout has read it and before it binds it stands, at
+// a changed path and at a removed one. Red under an unconditional checkout
+// bind (bindMerged / removeUnlessReserved, as before A-16j-2).
+func TestRevCheckoutLeavesALiveWrite(t *testing.T) {
+	for _, at := range []string{"e", "i"} { // a changed path, a removed one
+		t.Run(at, func(t *testing.T) {
+			f := newAutoVersionFixture(t)
+			drain(t, f)
+			h := NewHandler()
+			h.SetAutoVersioner(f.av)
+			hctx := newTestContextWithFixture(f)
+			doc := func(v string) hash.Hash { return f.putEntity(t, "", "app/doc", map[string]string{"v": v}) }
+
+			base := map[string]hash.Hash{}
+			for _, p := range []string{"a", "b", "c", "d", "e"} {
+				base[p] = doc("base-" + p)
+			}
+			v0 := versionOf(t, f.cs, base)
+			if resp := mergeSupplied(t, h, hctx, "data/", v0); resp.Status != 200 {
+				t.Fatalf("rig: the first merge answered %d", resp.Status)
+			}
+			later := map[string]hash.Hash{}
+			for p, x := range base {
+				later[p] = x
+			}
+			later["c"], later["e"] = doc("later-c"), doc("later-e")
+			for _, p := range []string{"f", "g", "h", "i", "j"} {
+				later[p] = doc("later-" + p)
+			}
+			v1 := versionOf(t, f.cs, later, v0)
+			if resp := mergeSupplied(t, h, hctx, "data/", v1); resp.Status != 200 {
+				t.Fatalf("rig: the second merge answered %d", resp.Status)
+			}
+
+			live := doc("live-" + at)
+			wrote := false
+			applyGapHook = func(p string) {
+				if !wrote && strings.HasSuffix(p, "data/"+at) {
+					if err := f.li.Set("data/"+at, live); err != nil {
+						t.Fatal(err)
+					}
+					wrote = true
+				}
+			}
+			resp, err := h.Handle(context.Background(), makeRequest(t, hctx, "checkout", types.RevisionCheckoutParamsData{Prefix: "data/", Version: v0}))
+			applyGapHook = nil
+			if err != nil || resp.Status != 200 || !wrote {
+				t.Fatalf("rig: the checkout answered %v, %v (wrote=%v)", resp, err, wrote)
+			}
+			if got, ok := f.li.Get("data/" + at); !ok || got != live {
+				t.Errorf("data/%s is %v (bound=%v), want the live write %s: the checkout clobbered a write that landed after its read", at, got, ok, live)
+			}
+			// Control: every other path is the checkout's target.
+			for _, p := range []string{"c", "j"} {
+				got, ok := f.li.Get("data/" + p)
+				if want, in := base[p]; in {
+					if !ok || got != want {
+						t.Errorf("control: data/%s is %v (bound=%v), want v0's %s", p, got, ok, want)
+					}
+				} else if ok {
+					t.Errorf("control: data/%s is still bound (%v); v0 does not bind it", p, got)
+				}
+			}
+		})
+	}
+}

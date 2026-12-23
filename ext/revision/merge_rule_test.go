@@ -304,14 +304,23 @@ func TestRuleRecord_AChangeDecidesFromTheFirstBaseThatHoldsIt(t *testing.T) {
 	mine := p.version(t, map[string]hash.Hash{"doc": doc("mine"), mergeRulePath: newRule}, base)
 	theirs := p.version(t, map[string]hash.Hash{"doc": doc("theirs"), mergeRulePath: oldRule}, base)
 	_, res := p.merge(t, mine, theirs, types.RevisionMergeParamsData{})
-	lo, ro := normalizeMergeSides(mine, theirs)
-	want := doc("theirs")
-	if ro == mine {
-		want = doc("mine")
+	// Under deterministic, source-wins takes `high` and target-wins `low`:
+	// the larger and smaller content hash (FOLLOWING Am. 11 §22.3).
+	low := func(a, b hash.Hash) hash.Hash {
+		if hashLess(b, a) {
+			return b
+		}
+		return a
 	}
-	_ = lo
+	high := func(a, b hash.Hash) hash.Hash {
+		if low(a, b) == a {
+			return b
+		}
+		return a
+	}
+	want := high(doc("mine"), doc("theirs"))
 	if got := p.bindings(t, res.Version)["doc"]; got != want {
-		t.Fatalf("doc = %s; the base's source-wins takes the ordered remote side %s", got, want)
+		t.Fatalf("doc = %s; the base's source-wins takes high, %s", got, want)
 	}
 	// The next pair's base holds the new rule.
 	m1 := res.Version
@@ -321,13 +330,9 @@ func TestRuleRecord_AChangeDecidesFromTheFirstBaseThatHoldsIt(t *testing.T) {
 	merged["doc"] = doc("theirs2")
 	theirs2 := p.version(t, merged, m1)
 	_, res2 := p.merge(t, mine2, theirs2, types.RevisionMergeParamsData{})
-	lo2, _ := normalizeMergeSides(mine2, theirs2)
-	want2 := doc("theirs2")
-	if lo2 == mine2 {
-		want2 = doc("mine2")
-	}
+	want2 := low(doc("mine2"), doc("theirs2"))
 	if got := p.bindings(t, res2.Version)["doc"]; got != want2 {
-		t.Fatalf("second merge: doc = %s; the new base's target-wins takes the ordered local side %s", got, want2)
+		t.Fatalf("second merge: doc = %s; the new base's target-wins takes low, %s", got, want2)
 	}
 }
 
@@ -428,7 +433,7 @@ func TestKeepBoth_Name(t *testing.T) {
 // REV-KEEP-BOTH-ORDER, REV-KEEP-BOTH-ORDER-BESIDE (§3r.1): two records
 // colliding on `content`, the later declared modified_at on the side the hash
 // order ranks second. With the order (per call, or from the base's record)
-// the later one keeps the path; without it, the hash order's. Beside: each
+// the later one keeps the path; without it, low (§22.3). Beside: each
 // side's head declares its own entry under `.d/{entry_hex}/`; two
 // declarations under one entry, the smallest key decides; `../x/` is read as
 // absent.
@@ -449,8 +454,9 @@ func TestKeepBoth_OrderAndBeside(t *testing.T) {
 		}
 		var w world
 		w.p = p
-		// Find a shape where the later time is on the side the hash order
-		// ranks second.
+		// Find a shape where the later time is on the side the content order
+		// ranks second (FOLLOWING Am. 11 §22.3: `low` keeps the path when no
+		// order decides).
 		for i := 0; i < 50; i++ {
 			mineRec := map[string]any{"content": "mine", "n": i}
 			theirsRec := map[string]any{"content": "theirs", "n": i}
@@ -470,7 +476,7 @@ func TestKeepBoth_OrderAndBeside(t *testing.T) {
 				}
 			}
 			mine, theirs, mEnt, tEnt := keepWorld(t, p, map[string]any{"content": "base", "n": i}, mineRec, theirsRec, em, et, rule)
-			if hashLess(mine, theirs) {
+			if hashLess(mEnt, tEnt) {
 				w.mine, w.theirs, w.mEnt, w.tEnt, w.later = mine, theirs, mEnt, tEnt, tEnt
 				return w
 			}
@@ -505,7 +511,7 @@ func TestKeepBoth_OrderAndBeside(t *testing.T) {
 		p.KeepBothOrder = "modified_at"
 		check(t, w, p, w.later)
 		w = build(t, false, hash.Hash{}, nil)
-		check(t, w, kb, w.mEnt) // no order: the smaller version's side
+		check(t, w, kb, w.mEnt) // no order: low, the smaller content hash
 	})
 	t.Run("beside, per call", func(t *testing.T) {
 		w := build(t, true, hash.Hash{}, nil)

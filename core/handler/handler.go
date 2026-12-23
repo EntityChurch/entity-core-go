@@ -850,6 +850,39 @@ func (hctx *HandlerContext) TreeSet(path string, h hash.Hash, operation string) 
 	return cr, err
 }
 
+// TreeSetIf is TreeSet, committed only while path holds expected (the zero
+// hash: no binding). It is for a write decided from a read of the path, which
+// another writer may have changed since (store.ConditionalWriter). A
+// mismatch returns *store.CasError and binds nothing. An index that cannot
+// write conditionally returns store.ErrConditionalUnsupported: the caller
+// needed the condition, so there is no unconditional fallback.
+func (hctx *HandlerContext) TreeSetIf(path string, expected, h hash.Hash, operation string) (*store.CascadeResult, error) {
+	cw, ok := hctx.LocationIndex.(store.ConditionalWriter)
+	if !ok {
+		return nil, store.ErrConditionalUnsupported
+	}
+	cr, err := cw.SetIfWithContext(path, expected, h, hctx.mutationContext(path, operation))
+	if err == nil {
+		hctx.recordCapBinding(path, h)
+		hctx.persistSignerIdentity(path, h)
+	}
+	return cr, err
+}
+
+// TreeRemoveIf is TreeRemove, committed only while path holds expected (the
+// zero hash: no binding, and nothing is removed). Errors as TreeSetIf.
+func (hctx *HandlerContext) TreeRemoveIf(path string, expected hash.Hash, operation string) (*store.CascadeResult, error) {
+	cw, ok := hctx.LocationIndex.(store.ConditionalWriter)
+	if !ok {
+		return nil, store.ErrConditionalUnsupported
+	}
+	cr, err := cw.RemoveIfWithContext(path, expected, hctx.mutationContext(path, operation))
+	if err == nil && !expected.IsZero() {
+		hctx.forgetCapBinding(expected)
+	}
+	return cr, err
+}
+
 // CarriedSignature is one verified signature an envelope's `included`
 // carries: its invariant pointer, the signature, and its signer's
 // system/peer.

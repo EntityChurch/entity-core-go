@@ -94,16 +94,19 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 	// last head it took from that remote, the exact lower bound of what is
 	// new. The pointer is written only after its trie was admitted, so the
 	// remote served it. A caller's own `since` stands.
-	since := params.Since
-	if since.IsZero() {
+	// The pointer is passed as its cover (per-file DRAFT 5 §12.4): a derived
+	// pointer the remote has replaced is reached by nothing there, and a
+	// `since` the remote cannot place is dropped.
+	since := sinceOf(params.Since)
+	if len(since) == 0 {
 		if ptr, ok := hctx.LocationIndex.Get(remotePath(PrefixHash(localPrefix), params.Remote)); ok {
-			since = ptr
+			since = pointerCover(hctx, ptr)
 		}
 	}
 
 	// 1-3. fetch's client half — the outbound fetch, the whole trie, the
 	//      remote-tracking reference — shared with client-mode fetch.
-	tr, resp := h.transfer(ctx, hctx, transferParams{
+	tr, resp := h.transferRereading(ctx, hctx, transferParams{
 		remote:       params.Remote,
 		localPrefix:  localPrefix,
 		remotePrefix: firstNonEmpty(params.RemotePrefix, params.Prefix),
@@ -127,6 +130,31 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 	// 4. Local merge against the freshly-fetched remote head, deepening at a
 	//    shallow boundary (FOLLOWING R-3 §3.3, Am. 3 §13.2, Am. 4 §14.1).
 	return h.pullMerge(ctx, hctx, params, localPrefix, tr)
+}
+
+// pullRereads, when set, is told of each re-read §12.4 makes (a test's
+// counter; nil otherwise).
+var pullRereads func()
+
+// transferRereading is transfer with per-file DRAFT 5 §12.4's one retry: a
+// derived tree this peer could not compute (its parents lie beyond a shallow
+// boundary, §10.3) is fetched, and the remote may have gone in again since
+// its head was read. The transfer re-reads the head and fetches again, at
+// most three times, then answers as before. At go only a one-page transfer
+// (client-mode fetch with a depth) can hold a derived head and not its
+// parents: pull reads every page before it admits anything.
+func (h *Handler) transferRereading(ctx context.Context, hctx *handler.HandlerContext, p transferParams) (*transferResult, *handler.Response) {
+	refused := false
+	p.derivedRefused = &refused
+	tr, resp := h.transfer(ctx, hctx, p)
+	for i := 0; refused && perFile && !mutPfNoReread && i < 3; i++ {
+		refused = false
+		if pullRereads != nil {
+			pullRereads()
+		}
+		tr, resp = h.transfer(ctx, hctx, p)
+	}
+	return tr, resp
 }
 
 // pullMerge is pull's merge half. Where the merge has no answer across a
@@ -268,7 +296,7 @@ func carryReceivedSignatures(hctx *handler.HandlerContext, staged map[hash.Hash]
 // that only the follower can make. go's fetch-params already carries
 // `remote`, so its presence selects the follower half. Without `remote`,
 // fetch is the responder, unchanged (handleFetch).
-func (h *Handler) handleFetchClient(ctx context.Context, hctx *handler.HandlerContext, params types.RevisionFetchParamsData) (*handler.Response, error) {
+func (h *Handler) handleFetchClient(ctx context.Context, hctx *handler.HandlerContext, params types.RevisionFetchParamsData, since []hash.Hash) (*handler.Response, error) {
 	if hctx.Execute == nil {
 		resp, _ := handler.NewErrorResponse(500, "internal_error",
 			"handler context missing Execute hook (required for outbound cross-peer dispatch)")
@@ -285,11 +313,11 @@ func (h *Handler) handleFetchClient(ctx context.Context, hctx *handler.HandlerCo
 	if resp := hctx.CheckCallerPath("pull", localPrefix); resp != nil {
 		return resp, nil
 	}
-	tr, resp := h.transfer(ctx, hctx, transferParams{
+	tr, resp := h.transferRereading(ctx, hctx, transferParams{
 		remote:       params.Remote,
 		localPrefix:  localPrefix,
 		remotePrefix: firstNonEmpty(params.RemotePrefix, params.Prefix),
-		since:        params.Since,
+		since:        since,
 		depth:        params.Depth,
 		frontier:     params.Frontier,
 	})
@@ -338,7 +366,7 @@ type transferParams struct {
 	remote       string
 	localPrefix  string // absolute
 	remotePrefix string
-	since        hash.Hash
+	since        []hash.Hash
 	depth        *uint64
 	// frontier is the cursor of the outbound fetch (KEPT §3f.4). Client-mode
 	// fetch forwards the caller's; pull's later pages set it.
@@ -354,6 +382,10 @@ type transferParams struct {
 	deepenHead hash.Hash
 	// deepenBoundary is the boundary whose parents a deepen asks for.
 	deepenBoundary hash.Hash
+	// derivedRefused, when set, is told that the transfer was refused a
+	// derived version's tree it could not compute (per-file DRAFT 5 §12.4,
+	// the shallow case): the remote went in again, and a re-read may pass.
+	derivedRefused *bool
 }
 
 // transferResult is what one transfer received.
@@ -490,9 +522,51 @@ func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p 
 		starts = p.frontier
 	}
 	toAdmit := versionsToAdmit(hctx, starts, localHistory)
+	// Per-file DRAFT 5 §12.4 site 1: a derived version's tree is computed
+	// from its parents, after every writing version's trie is in, never
+	// fetched. What the computation made is held for this operation, as
+	// what the remote sent is, and persisted where it is bound.
+	derive := perFile && !mutPfDerivedFetch
+	computed := map[hash.Hash]entity.Entity{}
 	for _, v := range toAdmit {
+		if derive && v.Derived {
+			continue
+		}
 		if resp := h.transferTrie(ctx, hctx, p, remoteURI, v.hash, v.Root, admitted, complete, ingest); resp != nil {
 			return nil, resp
+		}
+	}
+	if derive {
+		// Oldest first: a writing version above an older derived version
+		// reads that version's tree as its base state, so it is computed
+		// before anything reads it. Read before it was computed, its records
+		// were not held yet, and the walk took them as absent (go -16-l).
+		var derived []admitEntry
+		for _, v := range toAdmit {
+			if v.Derived {
+				derived = append(derived, v)
+			}
+		}
+		gw := newPfWalk(hctx.Store, nil)
+		sort.SliceStable(derived, func(i, j int) bool { return gw.gen(derived[i].hash) < gw.gen(derived[j].hash) })
+		for _, v := range derived {
+			made, ok, resp := h.receiveDerived(hctx, v.hash, v.RevisionEntryData)
+			if resp != nil {
+				return nil, resp
+			}
+			if ok {
+				for k, e := range made {
+					computed[k] = e
+					stage.Hold(e)
+				}
+				continue
+			}
+			if resp := h.transferTrie(ctx, hctx, p, remoteURI, v.hash, v.Root, admitted, complete, ingest); resp != nil {
+				if p.derivedRefused != nil && snapshotRefused(resp) {
+					*p.derivedRefused = true
+				}
+				return nil, resp
+			}
 		}
 	}
 
@@ -510,7 +584,9 @@ func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p 
 	for bh := range bound {
 		ent, ok := tr.staged[bh]
 		if !ok {
-			continue
+			if ent, ok = computed[bh]; !ok {
+				continue
+			}
 		}
 		if _, err := hctx.Store.Put(ent); err != nil {
 			resp, _ := handler.NewErrorResponse(500, "storage_error",
@@ -720,11 +796,10 @@ func (h *Handler) transferFetch(ctx context.Context, hctx *handler.HandlerContex
 	ingest func(map[hash.Hash]entity.Entity) (int, *handler.Response)) *handler.Response {
 	fetchParams := types.RevisionFetchParamsData{
 		Prefix:   p.remotePrefix,
-		Since:    p.since,
 		Depth:    p.depth,
 		Frontier: p.frontier,
 	}
-	fetchEnt, err := fetchParams.ToEntity()
+	fetchEnt, err := encodeFetchParams(fetchParams, p.since)
 	if err != nil {
 		resp, _ := handler.NewErrorResponse(500, "internal_error",
 			"encode remote fetch params: "+err.Error())
@@ -820,7 +895,7 @@ func (h *Handler) transferRemainingPages(ctx context.Context, hctx *handler.Hand
 // versions that are neither received nor in the local history (nor at or
 // behind `since`, KEPT §3g.1, where the walk returns nothing), in a stable
 // order.
-func pageFrontier(hctx *handler.HandlerContext, received []hash.Hash, localHistory map[hash.Hash]bool, since hash.Hash) []hash.Hash {
+func pageFrontier(hctx *handler.HandlerContext, received []hash.Hash, localHistory map[hash.Hash]bool, since []hash.Hash) []hash.Hash {
 	behind := behindSince(hctx.Store, since)
 	got := make(map[hash.Hash]bool, len(received))
 	for _, v := range received {

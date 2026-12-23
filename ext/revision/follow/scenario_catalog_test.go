@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// catalog is §4's S1–S14 in phase 1's sizes. S13 (the stale directory) needs
+// catalog is §4's S1–S14, and FOLLOWING Am. 12's S16, in phase 1's sizes. S13 (the stale directory) needs
 // a repository and runs in ext/repos (TestScenario_S13). S15 is held for R-2.
 // Each row's Checks are what it asserts; S1's and S7's K2 is the claim §4
 // expects to FAIL in its positive form (a write held where it does not
@@ -61,7 +61,20 @@ func catalog() []Scenario {
 		Scenario{ID: "S12", Title: "the burst", Graph: meshGraph(2),
 			Rounds: s12, PerRound: 5, Overlap: Shared, Burst: true, Onset: true, Checks: []string{"K6", "K7"}},
 		Scenario{ID: "S14", Title: "two writers, one path", Graph: meshGraph(4), Writers: []int{0, 2},
-			Rounds: 5, PerRound: 1, Overlap: SamePath, Burst: true, Checks: []string{"K3", "K4", "K7"}},
+			Rounds: 5, PerRound: 1, Overlap: SamePath, Burst: true, Checks: []string{"K3", "K4", "K5", "K7"}},
+		// S14/manual: S14 with every follow under manual, so a same-path
+		// conflict stays open and nothing is kept beside it. It separates
+		// what §24.5's S16 measures from its deletes.
+		Scenario{ID: "S14/manual", Title: "two writers, one path, manual", Graph: meshGraph(4), Writers: []int{0, 2},
+			Rounds: 6, PerRound: 1, Overlap: SamePath, Burst: true, Strategy: "manual", Checks: []string{"K3", "K4", "K5", "K7"}},
+		// S16 (FOLLOWING Am. 12 §23.8, Am. 13 §24.5): S14 with one writer
+		// deleting the path on odd rounds, every follow under
+		// three-way-fallthrough and manual, so an open delete against an edit
+		// is formed, stays open, and must bind the edit (§23.3). K5 counts a
+		// write named in the peer's own open conflict as held there.
+		Scenario{ID: "S16", Title: "two writers, one deleting", Graph: meshGraph(4), Writers: []int{0, 2},
+			Rounds: 6, PerRound: 1, Overlap: SamePath, Burst: true, Deletes: true,
+			DeletionResolution: "three-way-fallthrough", Strategy: "manual", Checks: []string{"K3", "K4", "K5", "K7"}},
 	)
 	return out
 }

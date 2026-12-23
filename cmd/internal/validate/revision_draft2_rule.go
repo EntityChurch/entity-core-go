@@ -185,7 +185,7 @@ const (
 	revRuleNamesNoHandlerDecl  = "EXTENSION-REVISION §5.1, §2.3, as amended by " + draft2Following + " (R-4, section 4.3 item 5; Am. 1 section 11.2), its row REV-RULE-NAMES-NO-HANDLER: the base's rule record has entries naming a handler — the handler sentinel, a built-in strategy carrying a handler member, a deletion_resolution that is a handler path — and the peer has that handler configured locally: each such entry is skipped, the handler receives no merge-request, and every path takes what the record with those entries removed gives. Control: the same handler configured locally with no record is dispatched"
 	revRuleChangesAtBaseDecl   = "EXTENSION-REVISION §5.1, as amended by " + draft2Following + " (R-4, sections 4.2 and 4.3), its row REV-RULE-CHANGES-AT-BASE: one side changes .merge-rule after the base; the first merge reads the old rule from the base, from either side; the next merge, whose base carries the change, reads the new one"
 	revRuleMarkerDecl          = "EXTENSION-REVISION §5.1, as amended by " + draft2Following + " (Am. 3 section 13.1), its row REV-RULE-MARKER-1: a merge base binding a deletion marker at .merge-rule has no rule record — step 0 is skipped, never 409, and the peer-local config decides the path"
-	revKeepBothOrderBesideDecl = "EXTENSION-REVISION §2.3, as amended by " + draft2Kept + " H-8 (section 3r.1) and " + draft2Following + " (Am. 5 section 15), its row REV-KEEP-BOTH-ORDER-BESIDE: two entries colliding on content, each side's head declaring its own entry under .d/{entry_hex}/, the later modified_at on the side the hash order ranks second — keep-both with keep_both_order modified_at and keep_both_order_beside .d/ puts the later side at the path, passed per call and carried by the merge base's .merge-rule; two declarations under one entry: the smallest key's value decides; without the beside path, or with ../x/ or x/../.d/ (a .. segment is refused, not resolved), the hash order decides"
+	revKeepBothOrderBesideDecl = "EXTENSION-REVISION §2.3, as amended by " + draft2Kept + " H-8 (section 3r.1) and " + draft2Following + " (Am. 5 section 15), its row REV-KEEP-BOTH-ORDER-BESIDE: two entries colliding on content, each side's head declaring its own entry under .d/{entry_hex}/, the later modified_at on the side the content order ranks second — keep-both with keep_both_order modified_at and keep_both_order_beside .d/ puts the later side at the path, passed per call and carried by the merge base's .merge-rule; two declarations under one entry: the smallest key's value decides; without the beside path, or with ../x/ or x/../.d/ (a .. segment is refused, not resolved), low decides, the entry with the smaller content hash, as " + draft2Following + " (Am. 11 section 22.3) rules it, drawn where the version hashes order the two sides the other way"
 	revKeepBothNameDecl        = "EXTENSION-REVISION §2.3, §5.1, as amended by " + draft2Kept + " H-8 (sections 3d.3 item 4 and 3q.1), its row REV-KEEP-BOTH-NAME: notes.txt is kept as notes.keep-both-{hex8}.txt, .profile as .profile.keep-both-{hex8}, Makefile as Makefile.keep-both-{hex8}, hex8 the first eight lowercase hex characters of the content hash digest of the entity that does not keep the path — never beginning with the format code — under SHA-256 and under SHA-384"
 )
 
@@ -575,7 +575,9 @@ func revRuleMarker(ctx context.Context, client *PeerClient) CheckOutcome {
 // local with two declarations (k1: later, k9: earlier than remote's), remote
 // with one. withRecord binds the record carrying the order in the base. The
 // fixture is redrawn until local, the side with the later declared time, is
-// the side the hash order ranks second.
+// the side the content order ranks second (remote is low, FOLLOWING Am. 11
+// §22.3), AND the local version sorts first: a kernel still ranking by
+// version hash keeps local at the path where no order decides.
 func keepBothSides(ctx context.Context, client *PeerClient, tag string, d d2Run, withRecord bool, doc string) (d2Heads, hash.Hash, hash.Hash, error) {
 	mk := func(try int) (map[string]entity.Entity, entity.Entity, entity.Entity) {
 		nonce := fmt.Sprintf("%s-%d", d.nonce, try)
@@ -591,8 +593,11 @@ func keepBothSides(ctx context.Context, client *PeerClient, tag string, d d2Run,
 	decl := func(t uint64) entity.Entity {
 		return mustCreateEntity("test/revision-draft2-declaration", map[string]uint64{"modified_at": t})
 	}
-	for try := 0; try < 24; try++ {
+	for try := 0; try < 64; try++ {
 		base, l, r := mk(try)
+		if !hashBytesLess(r.ContentHash, l.ContentHash) {
+			continue
+		}
 		lh, rh := floorHexOf(l), floorHexOf(r)
 		h, err := diverge(ctx, client, fmt.Sprintf("%s%d", tag, try), base,
 			d2Side{doc: put(l), ".d/" + lh + "/k1": put(decl(300)), ".d/" + lh + "/k9": put(decl(100))},
@@ -600,11 +605,11 @@ func keepBothSides(ctx context.Context, client *PeerClient, tag string, d d2Run,
 		if err != nil {
 			return h, l.ContentHash, r.ContentHash, err
 		}
-		if hashBytesLess(h.remote, h.local) {
+		if hashBytesLess(h.local, h.remote) {
 			return h, l.ContentHash, r.ContentHash, nil
 		}
 	}
-	return d2Heads{}, hash.Hash{}, hash.Hash{}, fmt.Errorf("no draw in 24 put the later declaration on the side the hash order ranks second")
+	return d2Heads{}, hash.Hash{}, hash.Hash{}, fmt.Errorf("no draw in 64 put the later declaration on the side the content order ranks second with the version order the other way")
 }
 
 // floorHexOf is an entity's hash in the floor format (ECFv1-SHA-256), format
@@ -621,10 +626,11 @@ func floorHexOf(e entity.Entity) string {
 }
 
 // REV-KEEP-BOTH-ORDER-BESIDE. The local side holds the later declared time
-// (300 at its smallest key) and is ranked second by hash; the remote's is
-// 200. Arms: per call with the beside path → local at doc; from the record
-// → local; per call without the beside path → the hash order (remote); per
-// call with ../x/ or x/../.d/ → the hash order: a beside with a `..` segment
+// (300 at its smallest key) and its entry is ranked second by content hash;
+// the remote's is 200. Arms: per call with the beside path → local at doc;
+// from the record → local; per call without the beside path → low (remote,
+// FOLLOWING Am. 11 §22.3, where the version order would pick local); per
+// call with ../x/ or x/../.d/ → low: a beside with a `..` segment
 // is read as absent, never resolved. A kernel reading the largest key (100)
 // puts remote there in the first two arms.
 func revKeepBothOrderBeside(ctx context.Context, client *PeerClient) CheckOutcome {
@@ -660,15 +666,15 @@ func revKeepBothOrderBeside(ctx context.Context, client *PeerClient) CheckOutcom
 		if err != nil {
 			return FailCheck("read doc: " + err.Error())
 		}
-		want, wantName := remoteDoc, "the remote side (the hash order's first)"
+		want, wantName := remoteDoc, "the remote side, low: the smaller content hash (FOLLOWING Am. 11 section 22.3; the version order would pick local)"
 		if a.later {
 			want, wantName = localDoc, "the local side, whose declaration at the smallest key under .d/{entry}/ is the later (300)"
 		}
 		if got != want {
-			return FailCheck(fmt.Sprintf("REV-KEEP-BOTH-ORDER-BESIDE FAIL (%s): %s binds %s after a %d %q merge; want %s (%s). The local side declares 300 at k1 and 100 at k9, the remote 200, and the local version sorts second (section 3r.1)", a.name, doc, got, resp.Status, mr.Status, want, wantName))
+			return FailCheck(fmt.Sprintf("REV-KEEP-BOTH-ORDER-BESIDE FAIL (%s): %s binds %s after a %d %q merge; want %s (%s). The local side declares 300 at k1 and 100 at k9, the remote 200, and the local entry is high by content, its version low (section 3r.1, section 22.3)", a.name, doc, got, resp.Status, mr.Status, want, wantName))
 		}
 	}
-	return PassCheck("the later-declared side keeps the path per call and from the record (smallest key decides); with no beside path, ../x/ or x/../.d/ (refused, not resolved), the hash order decides")
+	return PassCheck("the later-declared side keeps the path per call and from the record (smallest key decides); with no beside path, ../x/ or x/../.d/ (refused, not resolved), low by content hash decides, where the version order would not")
 }
 
 // REV-KEEP-BOTH-NAME. Three paths collide on content under a per-call

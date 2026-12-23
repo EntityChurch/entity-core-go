@@ -107,6 +107,7 @@ var definedStatusCodes = map[string][]string{
 		"bind_already_exists",            // EXTENSION-REGISTRY §6.5 (local-name, allow_supersede=false)
 		"quorum_chain_forked",            // EXTENSION-QUORUM §6.6 (companion DRAFT 12 item 38; proposed, not yet folded)
 		"shallow_history",                // EXTENSION-REVISION §3.3 (PROPOSAL-FOLLOWING-IS-FETCH-… R-3, §11.3; proposed, folds at 3.18)
+		"derived_mismatch",               // EXTENSION-REVISION (PROPOSAL-EACH-FILE-IS-DECIDED-BY-ITS-OWN-WRITES-… DRAFT 2 §9.2; proposed, the per-file spike only)
 		"input_gap",                      // EXTENSION-HOST-PROCESS §5.3 (the process draft names the code, not its status; 409 at go and rust, a reading routed to arch; proposed)
 	},
 	"429": {

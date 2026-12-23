@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,6 +48,51 @@ type meshPeer struct {
 	// and get on the folder, and revision config and status.
 	admin, adminSig entity.Entity
 	follows         []*Follow
+	// trace is every change to the folder at this peer, in the order its
+	// sync hooks saw them: the forensic record K5 prints for a lost write.
+	trace *treeTrace
+}
+
+// treeTrace records each change under the folder: path, the value it
+// replaced, the value bound, and the operation that bound it.
+type treeTrace struct {
+	mu     sync.Mutex
+	events []traceEvent
+}
+
+type traceEvent struct {
+	at         time.Time
+	path       string
+	prev, next hash.Hash
+	op         string
+}
+
+func (r *treeTrace) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult {
+	i := strings.Index(evt.Path, "/"+folder)
+	if i < 0 {
+		return nil
+	}
+	op := "?"
+	if c := evt.Context; c != nil {
+		op = c.HandlerPattern + ":" + c.Operation
+	}
+	r.mu.Lock()
+	r.events = append(r.events, traceEvent{time.Now(), evt.Path[i+1+len(folder):], evt.PreviousHash, evt.Hash, op})
+	r.mu.Unlock()
+	return nil
+}
+
+// at is every recorded change at path, in order.
+func (r *treeTrace) at(path string) []traceEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []traceEvent
+	for _, e := range r.events {
+		if e.path == path {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func newMeshPeer(t *testing.T, name string, extra ...peer.Option) *meshPeer {
@@ -67,6 +113,7 @@ func newMeshPeerOn(t *testing.T, name string, cs store.ContentStore, li store.Lo
 	revH := revision.NewHandler()
 	revH.SetAutoVersioner(av)
 	engineCtx, cancelEngine := context.WithCancel(context.Background())
+	trace := &treeTrace{}
 
 	p, err := peer.New(append([]peer.Option{
 		peer.WithIdentity(kp),
@@ -75,6 +122,8 @@ func newMeshPeerOn(t *testing.T, name string, cs store.ContentStore, li store.Lo
 		peer.WithLocationIndex(li),
 		peer.WithConnectionGrants(peer.OpenAccessGrants()),
 		peer.WithRootTracker(rt),
+		// First, so it records each change before a later hook waits.
+		peer.WithNamedSyncHook("test/trace", trace.OnTreeChange),
 		peer.WithNamedSyncHook("tree/root-tracker", rt.OnTreeChange),
 		peer.WithNamedSyncHook("revision/auto-version", av.OnTreeChange),
 		peer.WithNamedSyncHook("subscription/notification", engine.OnTreeChange),
@@ -114,7 +163,7 @@ func newMeshPeerOn(t *testing.T, name string, cs store.ContentStore, li store.Lo
 		_ = p.Close()
 	})
 
-	m := &meshPeer{name: name, p: p, kp: kp, cs: p.Store(), li: p.LocationIndex()}
+	m := &meshPeer{name: name, p: p, kp: kp, cs: p.Store(), li: p.LocationIndex(), trace: trace}
 	local := "/" + string(p.PeerID()) + "/"
 	m.admin, m.adminSig, err = mintRoot(p, p.Identity().ContentHash, []types.GrantEntry{
 		{
@@ -199,12 +248,73 @@ func (m *meshPeer) put(t *testing.T, name string, e *entity.Entity) {
 	}
 }
 
+// remove unbinds name (a put with no entity, core §3.9); auto-versioning
+// records the delete as the deletion marker. A path not bound here answers
+// 404, and that is reported as false, not as a failure.
+func (m *meshPeer) remove(t *testing.T, name string) bool {
+	t.Helper()
+	params, resource, err := tree.CreatePutRequest(folder+name, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, res := m.exec(t, "system/tree", "put", params, resource)
+	switch st {
+	case 200:
+		return true
+	case 404:
+		return false
+	}
+	t.Fatalf("[%s] remove %s answered %d %s", m.name, name, st, errorCode(res))
+	return false
+}
+
 // files is the folder as this peer holds it: name → record hash.
 func (m *meshPeer) files() map[string]hash.Hash {
 	pre := "/" + string(m.p.PeerID()) + "/" + folder
 	out := map[string]hash.Hash{}
 	for _, e := range m.li.List(pre) {
 		out[strings.TrimPrefix(e.Path, pre)] = e.Hash
+	}
+	return out
+}
+
+// conflicts is every open conflict this peer records for the folder, by
+// path in the folder. They are peer-local (REVISION §2.2).
+func (m *meshPeer) conflicts() map[string]types.RevisionConflictData {
+	pre := "/" + string(m.p.PeerID()) + "/system/revision/" + revision.PrefixHash("/"+string(m.p.PeerID())+"/"+folder) + "/conflicts/"
+	out := map[string]types.RevisionConflictData{}
+	for _, e := range m.li.List(pre) {
+		ent, ok := m.cs.Get(e.Hash)
+		if !ok {
+			continue
+		}
+		if c, err := types.RevisionConflictDataFromEntity(ent); err == nil {
+			out[strings.TrimPrefix(e.Path, pre)] = c
+		}
+	}
+	return out
+}
+
+// conflictChain is the conflict this peer records open at path and every
+// conflict it superseded there, newest first (REVISION §2.2, stacking
+// conflicts: the prior entity stays in the content store).
+func (m *meshPeer) conflictChain(path string) []types.RevisionConflictData {
+	var out []types.RevisionConflictData
+	cf, ok := m.conflicts()[path]
+	for seen := 0; ok && seen < 1000; seen++ {
+		out = append(out, cf)
+		if cf.Supersedes.IsZero() {
+			break
+		}
+		ent, held := m.cs.Get(cf.Supersedes)
+		if !held {
+			break
+		}
+		next, err := types.RevisionConflictDataFromEntity(ent)
+		if err != nil {
+			break
+		}
+		cf = next
 	}
 	return out
 }
