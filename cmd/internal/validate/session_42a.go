@@ -286,8 +286,7 @@ func runSession42aRows(r *CheckRunner, addr string, declaredMaxPayload int) {
 	}
 	// The renews here carry a frame-level defect (not canonical, nested past
 	// (d), past (g), a mistyped root member), which §4.7 refuses before any
-	// handler reads the frame, so they stay unsigned: -E E1's proof is read
-	// only once the frame reaches connect:renew, and none of these does.
+	// handler reads the frame.
 	ncRenew := func(remote crypto.PeerID) ([]byte, error) {
 		env, err := unsignedRenewEnvelope()
 		if err != nil {

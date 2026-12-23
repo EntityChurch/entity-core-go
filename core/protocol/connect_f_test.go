@@ -59,6 +59,14 @@ func (r *pRig) setEntry(grants []types.GrantEntry, ttlMs *uint64) {
 // handshake authenticates the remote and returns the token it was delivered.
 func (r *pRig) handshake() entity.Entity {
 	r.t.Helper()
+	tok, _ := r.session()
+	return tok
+}
+
+// session authenticates the remote on a fresh connection and returns the
+// token it was delivered and the connection, established.
+func (r *pRig) session() (entity.Entity, *ConnectionState) {
+	r.t.Helper()
 	helloEnv, _, _ := CreateHelloExecute(r.remoteKP, nil)
 	cstate := NewConnectionState()
 	if _, err := r.d.DispatchEnvelope(context.Background(), helloEnv, cstate); err != nil {
@@ -69,9 +77,14 @@ func (r *pRig) handshake() entity.Entity {
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	return r.grantIn(respEnv, "authenticate"), cstate
+}
+
+func (r *pRig) grantIn(respEnv entity.Envelope, what string) entity.Entity {
+	r.t.Helper()
 	rd, _ := types.ExecuteResponseDataFromEntity(respEnv.Root)
 	if rd.Status != 200 {
-		r.t.Fatalf("authenticate: %d", rd.Status)
+		r.t.Fatalf("%s: %d", what, rd.Status)
 	}
 	var ge entity.Entity
 	var g types.CapabilityGrantData
@@ -94,55 +107,71 @@ func (r *pRig) revoked(tok entity.Entity) bool {
 	return revoked
 }
 
-// TestP_AReplacedHandshakeTokenIsRevoked is core -P §5 row 1, at go: the
+// named is the set capability.IssuedRootsFor names for the remote.
+func (r *pRig) named() map[hash.Hash]bool {
+	r.t.Helper()
+	roots, err := capability.IssuedRootsFor(r.cs, r.li, mustIdentityHash(r.t, r.remoteKP), capability.FreshnessNow())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	out := map[hash.Hash]bool{}
+	for _, h := range roots {
+		out[h] = true
+	}
+	return out
+}
+
+// live is: no marker, the issuance record held, and named for a withdrawal.
+func (r *pRig) live(tok entity.Entity, what string) {
+	r.t.Helper()
+	if r.revoked(tok) {
+		r.t.Errorf("%s is revoked: a mint revokes nothing (core -F F1, §4.2)", what)
+	}
+	if !capability.HoldsIssuanceRecord(r.li, tok.ContentHash) {
+		r.t.Errorf("%s has no issuance record: a mint drops no record because it minted another (core -F F1)", what)
+	}
+	if !r.named()[tok.ContentHash] {
+		r.t.Errorf("%s is not named by IssuedRootsFor: a withdrawal would miss it (core -F F3)", what)
+	}
+}
+
+// TestF1_AScopeChangeLeavesTheEarlierTokenLive is core -F §6 F-1 at go: the
 // operator narrows a remote's entry, the remote reconnects and is delivered
-// T2, and T1 — the wider token T2 replaced — is revoked, so CAP-4's
-// withdrawal (revoke what the slot names) cannot leave it live. Control: T2
-// is live, and a reconnect that reuses T2 revokes nothing.
-func TestP_AReplacedHandshakeTokenIsRevoked(t *testing.T) {
+// T2, and T1 stays live, recorded and named for a withdrawal. Under 0.8.3.38
+// T1 was revoked here; that reached every session using it (-F §1 C1-C3).
+// The slot names the latest token; reuse still hands it back.
+func TestF1_AScopeChangeLeavesTheEarlierTokenLive(t *testing.T) {
 	r := newPRig(t)
 	wide := append(DefaultConnectionGrants(), types.GrantEntry{
 		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
 		Resources:  types.CapabilityScope{Include: []string{"app/*"}},
 		Operations: types.CapabilityScope{Include: []string{"get", "put"}},
 	})
-	r.setEntry(wide, nil) // no ttl_ms: T1 has no expires_at, so it never ends by itself
+	r.setEntry(wide, nil)
 	t1 := r.handshake()
-	if tok, _ := types.CapabilityTokenDataFromEntity(t1); tok.ExpiresAt != nil {
-		t.Fatal("setup: with no ttl_ms the handshake token carries no expires_at")
-	}
-
 	r.setEntry(DefaultConnectionGrants(), nil)
 	t2 := r.handshake()
 	if t2.ContentHash == t1.ContentHash {
 		t.Fatal("setup: a narrowed entry must mint a fresh token")
 	}
-	if !r.revoked(t1) {
-		t.Error("the token a fresh mint replaced is live: a withdrawal that revokes the slot's token (T2) leaves the wider T1 admitting the remote (-P §4.2)")
-	}
-	if r.revoked(t2) {
-		t.Error("control: the replacing token must be live")
-	}
-
-	// CAP-4's withdrawal now ends everything: revoke T2, the one the slot names.
+	r.live(t1, "T1, the earlier token")
+	r.live(t2, "T2")
 	slot, ok := ReadMintedCapability(r.cs, r.li, string(r.d.LocalPeerID), mustIdentityHash(t, r.remoteKP))
 	if !ok || slot.ContentHash != t2.ContentHash {
-		t.Fatal("the slot must name the replacing token")
+		t.Fatal("the slot names the latest token (EXTENSION-NETWORK §6.6 as -F's companion states it)")
 	}
-
-	// Reuse revokes nothing.
 	if again := r.handshake(); again.ContentHash != t2.ContentHash {
-		t.Fatal("setup: an unchanged entry reuses the cached token")
+		t.Fatal("an unchanged entry reuses the cached token")
 	}
-	if r.revoked(t2) {
-		t.Error("a reconnect that reuses the token must not revoke it")
+	if n := len(r.named()); n != 2 {
+		t.Errorf("IssuedRootsFor names %d roots for the remote; want T1 and T2", n)
 	}
 }
 
-// TestP_AHalfLifeRenewalRevokesWhatItReplaces is -P §5 row 2: past half its
-// lifetime a handshake mints fresh, and the token it replaces is revoked
-// even though it has not expired.
-func TestP_AHalfLifeRenewalRevokesWhatItReplaces(t *testing.T) {
+// TestF1_AHalfLifeRenewalLeavesTheEarlierTokenLive is F-2's renewal road by
+// authenticate: past half its lifetime a handshake mints fresh, and the
+// token it supersedes stays live until it expires or is revoked.
+func TestF1_AHalfLifeRenewalLeavesTheEarlierTokenLive(t *testing.T) {
 	r := newPRig(t)
 	const ttl = 400 * time.Millisecond
 	ttlMs := uint64(ttl.Milliseconds())
@@ -153,17 +182,14 @@ func TestP_AHalfLifeRenewalRevokesWhatItReplaces(t *testing.T) {
 	if renewed.ContentHash == first.ContentHash {
 		t.Fatal("setup: past half its lifetime a handshake mints fresh")
 	}
-	if !r.revoked(first) {
-		t.Error("a half-life renewal left the token it replaced live (-P §4.2)")
-	}
-	if r.revoked(renewed) {
-		t.Error("control: the renewed token must be live")
-	}
+	r.live(first, "the superseded token")
+	r.live(renewed, "the renewed token")
 }
 
-// TestP_AnExpiredReplacedTokenTakesNoMarker: a token past its expiry is not
-// outstanding, so its replacement writes no marker for it.
-func TestP_AnExpiredReplacedTokenTakesNoMarker(t *testing.T) {
+// TestF1_NoMintWritesAMarker: no handshake mint writes a revocation marker,
+// expired predecessor or not. (F-3, a renew on one session reaching no other,
+// needs a session and is driven on the wire: validate's F-3 row.)
+func TestF1_NoMintWritesAMarker(t *testing.T) {
 	r := newPRig(t)
 	ttlMs := uint64(100)
 	r.setEntry(DefaultConnectionGrants(), &ttlMs)
@@ -172,8 +198,8 @@ func TestP_AnExpiredReplacedTokenTakesNoMarker(t *testing.T) {
 	if again := r.handshake(); again.ContentHash == first.ContentHash {
 		t.Fatal("setup: an expired token is not reused")
 	}
-	if r.li.Has(capability.RevocationPathFor(first.ContentHash)) {
-		t.Error("an expired token was marked revoked; -P revokes only what is unexpired and unrevoked")
+	if n := len(r.li.List(capability.RevocationsRoot + "/")); n != 0 {
+		t.Errorf("%d revocation marker(s) after two handshake mints; a mint revokes nothing (core -F F1)", n)
 	}
 }
 
@@ -186,15 +212,12 @@ func mustIdentityHash(t *testing.T, kp crypto.Keypair) hash.Hash {
 	return id.ContentHash
 }
 
-// TestB1_ConcurrentAuthenticatesLeaveOneLiveToken is core -39-B row B1-a, at
-// go: one identity runs authenticate on many sessions at once. Each mint is
-// recorded before its response leaves and a pair MAY hold several sessions,
-// so a revoke keyed on what was delivered misses a token another session
-// recorded a moment earlier. After every response, at most one delivered
-// token may be live (§4.2: one live handshake token per remote identity).
-// Fresh rig, so no session starts with a token to reuse: every handshake
-// that reads the slot before another writes it mints.
-func TestB1_ConcurrentAuthenticatesLeaveOneLiveToken(t *testing.T) {
+// TestF1_ConcurrentAuthenticatesRevokeNothingAndEveryTokenIsNamed: one
+// identity authenticates on many sessions at once. Every delivered token is
+// live and every one is named by IssuedRootsFor, so a withdrawal reaches all
+// of them; the slot names one of them. Under 0.8.3.38 this test asserted
+// exactly one live token (-39-B B1).
+func TestF1_ConcurrentAuthenticatesRevokeNothingAndEveryTokenIsNamed(t *testing.T) {
 	for round := 0; round < 20; round++ {
 		r := newPRig(t)
 		const sessions = 16
@@ -212,18 +235,23 @@ func TestB1_ConcurrentAuthenticatesLeaveOneLiveToken(t *testing.T) {
 		close(start)
 		wg.Wait()
 		close(toks)
-		live := map[hash.Hash]bool{}
+		named := r.named()
+		delivered := map[hash.Hash]bool{}
 		for tok := range toks {
-			if !r.revoked(tok) {
-				live[tok.ContentHash] = true
+			delivered[tok.ContentHash] = true
+			if r.revoked(tok) {
+				t.Fatalf("round %d: a delivered token is revoked; a mint revokes nothing (-F F1)", round)
+			}
+			if !named[tok.ContentHash] {
+				t.Fatalf("round %d: a delivered token is not named for withdrawal (-F F3)", round)
 			}
 		}
-		if len(live) != 1 {
-			t.Fatalf("round %d: %d live handshake tokens for one remote identity after %d concurrent authenticates; want exactly 1 (-39-B B1)", round, len(live), sessions)
+		if len(named) != len(delivered) {
+			t.Fatalf("round %d: IssuedRootsFor names %d roots, %d were delivered: every recorded root for the remote was delivered", round, len(named), len(delivered))
 		}
 		slot, ok := ReadMintedCapability(r.cs, r.li, string(r.d.LocalPeerID), mustIdentityHash(t, r.remoteKP))
-		if !ok || !live[slot.ContentHash] {
-			t.Fatalf("round %d: the slot does not name the one live token, so CAP-4's withdrawal would miss it", round)
+		if !ok || !delivered[slot.ContentHash] {
+			t.Fatalf("round %d: the slot does not name a delivered token", round)
 		}
 	}
 }

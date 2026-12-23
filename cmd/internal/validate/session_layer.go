@@ -48,15 +48,13 @@ type rawSession struct {
 	buf     []byte // DATA received, not yet framed
 	sawData bool
 
-	// What the session's own renew needs (-E E1), set by helloAndProof and
-	// an honest authenticate: the responder's hello (its formats), the
-	// identity this session runs as, and the token the granter last
-	// delivered to it.
-	hello     protocol.SessionHello
-	kp        crypto.Keypair
-	authed    bool
-	delivered hash.Hash
-	authResp  entity.Envelope
+	// Set by helloAndProof and an honest authenticate: the responder's hello
+	// (its formats, which the session's renew is authored under), the
+	// identity this session runs as, and the authenticate's answer.
+	hello    protocol.SessionHello
+	kp       crypto.Keypair
+	authed   bool
+	authResp entity.Envelope
 }
 
 // dialRawSession runs the run's binding's initiator over a fresh TCP
@@ -472,9 +470,8 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 	declareSessionFold27(r)
 	declareSessionAmend28(r)
 	declareSessionPost08329(r)
-	declareSessionRenewE1(r)
 	r.Declare("session_unauthored_non_connect_401", "V7 §4.6/§4.7/§6.5 as amended by core post-0.8.3.25 B C-14 (ruled 2026-10-13): an EXECUTE with no author whose target is not system/protocol/connect → 401 authentication_failed — §5.2's signature step is what an absent author fails (was not_session_author under S-12 rev 4)")
-	r.Declare("session_renew_returns_current_grant", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-6 (K-8), signed as PROPOSAL-POST-0.8.4-E E1 requires: connect:renew on an established session returns the current grant, needing neither author nor capability, and carries its token")
+	r.Declare("session_renew_returns_current_grant", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-6 (K-8): connect:renew on an established session returns the current grant, needing neither author nor capability, and carries its token")
 	if Channel == session.ChannelPlain {
 		r.Declare("plain_http_request_line_closed_no_byte", "core channel proposal §4.4 (DRAFT 4) / carried-request §9: a plain responder closes an HTTP request line at the first byte that is not \"ECP\", with no byte sent")
 	}
@@ -685,25 +682,21 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 		// with an integer operation. Until 2026-11-30 only renew was driven,
 		// so a peer answering the other two with a signed response passed.
 		//
-		// The renew is signed (-E E1) by a fresh key naming ZERO_HASH, which
-		// is what a sender holding nothing from this granter names: every
-		// member is honest, so the only thing wrong with it is that the
-		// session is not established. An unsigned renew would have a second
-		// defect a peer could be answering instead.
+		// The renew is a bare one (§3.8: no author, no capability, empty
+		// params), so the only thing wrong with it is that the session is not
+		// established.
 		arms := []struct {
 			name  string
 			build func(rs *rawSession, sh protocol.SessionHello) (entity.Envelope, error)
 		}{
-			{"connect:renew", func(rs *rawSession, _ protocol.SessionHello) (entity.Envelope, error) {
-				kp, _ := crypto.Generate()
-				return preAuthRenew(rs, kp)
+			{"connect:renew", func(*rawSession, protocol.SessionHello) (entity.Envelope, error) {
+				return preAuthRenew()
 			}},
 			{"an authored tree:get", func(_ *rawSession, sh protocol.SessionHello) (entity.Envelope, error) {
 				return preAuthAuthoredGet(sh.PeerID)
 			}},
-			{"connect with an integer operation", func(rs *rawSession, _ protocol.SessionHello) (entity.Envelope, error) {
-				kp, _ := crypto.Generate()
-				env, err := preAuthRenew(rs, kp)
+			{"connect with an integer operation", func(*rawSession, protocol.SessionHello) (entity.Envelope, error) {
+				env, err := preAuthRenew()
 				if err != nil {
 					return entity.Envelope{}, err
 				}
@@ -991,9 +984,9 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 		if err != nil {
 			return FailCheck(err.Error())
 		}
-		// The pipelined renew is honest (signed by kp, ZERO_HASH): had the
-		// authenticate been accepted, it would have been served.
-		piped, err := preAuthRenew(rs, kp)
+		// The pipelined renew is a bare one: had the authenticate been
+		// accepted, it would have been served.
+		piped, err := preAuthRenew()
 		if err != nil {
 			return FailCheck(err.Error())
 		}
@@ -1061,14 +1054,13 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 			return FailCheck(err.Error())
 		}
 		defer rs.close()
-		// Signed, naming the token the authenticate delivered (-E E1).
 		resp, st, code, err := rs.renew()
 		if err != nil {
 			return FailCheck("no answer to renew: " + err.Error())
 		}
 		_, _, rd, err := extractStatusAndCode(resp)
 		if err != nil || st != 200 {
-			return FailCheck(fmt.Sprintf("a signed renew naming the delivered token answered %d/%q, %v", st, code, err))
+			return FailCheck(fmt.Sprintf("a bare renew answered %d/%q, %v", st, code, err))
 		}
 		// The token renew delivers is a capability grant the response carries.
 		// Its lifetime is the session's policy entry's ttl_ms, none without
@@ -1087,7 +1079,6 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 		}
 		return PassCheck("renew answered 200 with the current grant, carrying its token")
 	})
-	runSessionRenewE1(r, addr, client)
 	runSessionAudience(client, r)
 	r.Run("session_close_answers_admitted_then_closes", func() CheckOutcome {
 		rs, _, _, err := establishedRaw(addr)
@@ -1095,7 +1086,7 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 			return FailCheck(err.Error())
 		}
 		defer rs.close()
-		env, err := rs.signedRenew()
+		env, err := rs.bareRenew()
 		if err != nil {
 			return FailCheck(err.Error())
 		}

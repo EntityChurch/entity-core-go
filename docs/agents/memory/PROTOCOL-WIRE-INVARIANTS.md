@@ -331,6 +331,13 @@ head is bound."* go uses `handler.KeepAhead` instead:
 3. The caller binds the reference.
 4. Release.
 
+**The reader's half (2026-12-07).** Binding the signature first closes the publisher's window, not the reader's: a
+reader that fetched manifest N, then asks for N's signature after the head moved to N+1, gets a 404 from a host that
+serves the closure of its current signed root. `v5_outbound_dial` failed that way twice (10-19, and pass 8 at a SHA-384
+home on 12-07: the peer log showed seq 912→915 in 200 ms, from other categories' writes). `Outbound.FetchPublishedRoot`
+now re-reads the manifest on a signature 404, only while the manifest moves, three reads at most. Gates:
+`TestOutboundFetchPublishedRoot_HeadMovedUnderTheSignatureReadIsReRead` and its two bounds.
+
 **Retentions are per effect** (`store.Retain(h, effect)` / `Release(effect)`, `EffectAt(kind, binding path)`). A
 re-install or renewal adds to its path's effect and never releases first, because a failed write would leave a bound
 authority holding nothing. The row that fails a never-releasing peer is `security.signature_keep_released_at_its_end_event`.

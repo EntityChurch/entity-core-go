@@ -131,10 +131,8 @@ func newCarriedPartyAs(addr string, kp crypto.Keypair) (*carriedParty, error) {
 		rs.close()
 		return nil, err
 	}
-	// The grant to author under is the one the authenticate delivered. Until
-	// -E E1 this sent an unsigned renew to learn it; the authenticate's own
-	// answer carries the same grant, and a party that needs no renew does not
-	// depend on one.
+	// The grant to author under is the one the authenticate delivered: its
+	// own answer carries it, so the party needs no renew to learn it.
 	resp := rs.authResp
 	_, tok, ok := responseGrantToken(resp)
 	if !ok {

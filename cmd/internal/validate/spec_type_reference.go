@@ -82,10 +82,6 @@ var specProposedBlocks = map[string]proposedBlock{
 	}}, "PROPOSAL-POST-0.8.4-E DRAFT 2 E2b"},
 	"system/envelope":          {types.TypeDefinition{Name: "system/envelope", Extends: "core/envelope"}, "PROPOSAL-POST-0.8.4-E DRAFT 2 E2b"},
 	"system/protocol/envelope": {types.TypeDefinition{Name: "system/protocol/envelope", Extends: "core/envelope"}, "PROPOSAL-POST-0.8.4-E DRAFT 2 E2b"},
-	// E1: connect:renew's params, a floor type (§3.8).
-	"system/protocol/connect/renew": {types.TypeDefinition{Name: "system/protocol/connect/renew", Fields: map[string]types.FieldSpec{
-		"replaces": {TypeRef: "system/hash"},
-	}}, "PROPOSAL-POST-0.8.4-E DRAFT 2 E1"},
 }
 
 // referenceBlock is the block the census measures name against: an active

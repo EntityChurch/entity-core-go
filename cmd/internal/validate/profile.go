@@ -5,8 +5,7 @@ package validate
 // `core` runs the core-profile category set (CoreProfileCategoryCount; never
 // hand-count it); extension-only
 // categories skip with diagnostic. The two profiles are publication
-// contracts: `core` scores against the type floor (§9.5: 54 types, 55 with
-// core -E E1's renew params, carried ahead of the fold), the
+// contracts: `core` scores against the type floor (§9.5), the
 // CORE-TREE-* vector set (§9.5a), and the core handler set; `full`
 // keeps the historical behavior (every category, every type, every op).
 //
@@ -69,7 +68,7 @@ func inCoreProfile(cat string) bool {
 // isProvisionalType).
 //
 // Source: §9.5, re-derived by TestCoreTypeFloorMatchesSpec (53 entries at
-// v7.72; session-proof made 54 at 0.8.3.26; E1's renew makes 55).
+// v7.72; session-proof made 54 at 0.8.3.26).
 var coreTypeFloor = map[string]bool{
 	// Primitives (8) — V7 §2.4
 	"primitive/any":    true,
@@ -97,7 +96,6 @@ var coreTypeFloor = map[string]bool{
 	// Protocol surface (8) — V7 §3.1, §3.2, §3.3, §3.8
 	"system/protocol/connect/authenticate":  true,
 	"system/protocol/connect/hello":         true,
-	"system/protocol/connect/renew":         true, // core -E E1; ahead of §9.5 (coreTypeFloorRuledAheadOfSpec)
 	"system/protocol/connect/session-proof": true,
 	"system/protocol/error":                 true,
 	"system/protocol/execute":               true,
@@ -149,9 +147,7 @@ var coreTypeFloor = map[string]bool{
 // on a proposal §9.5's text does not yet say, each with its proposal.
 // TestCoreTypeFloorMatchesSpec fails the day §9.5 names one, so an entry here
 // cannot outlive its fold.
-var coreTypeFloorRuledAheadOfSpec = map[string]string{
-	"system/protocol/connect/renew": "PROPOSAL-POST-0.8.4-E DRAFT 2 E1 (§3.8: connect:renew's params; E2a: the unconditional floor is 55 with it)",
-}
+var coreTypeFloorRuledAheadOfSpec = map[string]string{}
 
 // inCoreTypeFloor reports whether a type name is part of the §9.5 Core Type
 // Floor Manifest (with the types carried ahead of it).

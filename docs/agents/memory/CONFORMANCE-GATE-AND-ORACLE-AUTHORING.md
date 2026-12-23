@@ -1046,3 +1046,22 @@ arch. Go's order is rust's. The difference was a field **the peer's start postur
   enforcement point.
 - **Two seats answering different codes is a question about the input before it is a question about order.**
   Check what each seat's parent looks like before routing an order dispute.
+
+## Retiring a rule: sweep the oracle by what a row asserts, not by its name (2026-12-07) — CANDIDATE
+
+**What bit:** core -F withdrew the one-live-handshake-token rule. Go retired the three rows the proposal named
+(`p_replaced_token_rows.go`) and left four more asserting it: the two B1 rows (`b1_live_token_rows.go`) and the two
+redial rows through `judgeRedial` (`redial.go`). All four passed at go, rust and py, because each kernel reuses under
+§4.2 when the scope has not moved. The branch that asserted the withdrawn rule was reached only by a granter that
+mints fresh, so keystone's generated peers were the first to fail them (keystone -07-b found the B1 pair; the
+redial pair turned up in the sweep that followed).
+
+**The rule:** when a rule is withdrawn, grep the oracle for its **observable**, here `capability_revoked` beside
+*replace / fresh / earlier / redial*, not for the rows a proposal lists. And a row with a branch that only one kind
+of peer reaches needs an in-process test that drives that branch: `TestJudgeRedialFreshMintLeavesEarlierLive` changes
+the entry between sessions so the mint is fresh, then asserts PASS, and FAIL after a revoke.
+
+**Gate:** that test, for `judgeRedial`. The sweep itself is still a habit, not a check.
+
+
+- **Before writing a wire row, prove its input reaches the code under test on the wire (candidate, first bite 2026-12-07).** Our `-07-d` §5 handed ourselves a row 30 "wire shape": a delegated child carrying a grant with an unreadable `peers` value, asserting a listing omits the child it covers. No conformant peer's listing filter ever sees it — §5.6 `grant_subset` fails the child's link first (403 `capability_denied`), and a root carrying it is refused at mint — so the row would PASS everywhere and discriminate nothing. Rust's original row was in process, with a capability built directly, which is where the rule is observable. The tell: the row's PASS condition ("X is not shown") is also satisfied by an earlier refusal. Enforcement: every new row carries a control arm that is admitted (here, the `*` control) AND a mutation that turns the row red; a row with no such mutation goes in process, not on the wire (go `2b36fcae`).

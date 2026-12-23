@@ -89,10 +89,9 @@ func runG1cRow(r *CheckRunner, addr string) {
 		if sh, err = rs.helloAndProof(); err != nil {
 			return FailCheck("other arm: " + err.Error())
 		}
-		// The renew is honest (signed, ZERO_HASH, -E E1) but for the envelope
-		// key, so the key is its only defect.
-		rkp, _ := crypto.Generate()
-		renew, err := preAuthRenew(rs, rkp)
+		// The renew is a bare one but for the envelope key, so the key is its
+		// only defect.
+		renew, err := preAuthRenew()
 		if err == nil {
 			err = rs.sendWithEnvelopeKey(renew)
 		}
@@ -118,11 +117,9 @@ func runG1abRow(r *CheckRunner, addr string) {
 			name  string
 			build func(rs *rawSession, sh protocol.SessionHello) (entity.Envelope, error)
 		}{
-			// Signed with ZERO_HASH (-E E1): its only defect is the missing
-			// establishment.
-			{"G1-a connect:renew", func(rs *rawSession, _ protocol.SessionHello) (entity.Envelope, error) {
-				kp, _ := crypto.Generate()
-				return preAuthRenew(rs, kp)
+			// A bare renew: its only defect is the missing establishment.
+			{"G1-a connect:renew", func(*rawSession, protocol.SessionHello) (entity.Envelope, error) {
+				return preAuthRenew()
 			}},
 			{"G1-a an authored tree:get", func(_ *rawSession, sh protocol.SessionHello) (entity.Envelope, error) {
 				return preAuthAuthoredGet(sh.PeerID)

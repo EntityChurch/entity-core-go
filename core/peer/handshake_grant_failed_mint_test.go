@@ -14,8 +14,8 @@ import (
 )
 
 // arch ROUTING-2026-11-29-h at the dialing half: §4.2's "in the same step"
-// holds at both ends, so a dialer grant whose record, signature keep, slot or
-// revocation write fails leaves this peer as it was before the mint.
+// holds at both ends, so a dialer grant whose record, signature keep or slot
+// write fails leaves this peer as it was before the mint.
 
 type failingSetIndex struct {
 	store.LocationIndex
@@ -32,7 +32,7 @@ func (f *failingSetIndex) Set(path string, h hash.Hash) error {
 }
 
 func TestFailedDialerGrant_LeavesTheStateBeforeIt(t *testing.T) {
-	for _, match := range []string{"/system/signature/", "/" + types.TypePeerSession + "/", capability.RevocationsRoot + "/"} {
+	for _, match := range []string{"/system/signature/", "/" + types.TypePeerSession + "/"} {
 		t.Run(match, func(t *testing.T) {
 			p := startPeer(t, WithSession(true))
 			remoteKP, _ := crypto.Generate()
@@ -74,10 +74,9 @@ func TestFailedDialerGrant_LeavesTheStateBeforeIt(t *testing.T) {
 				t.Errorf("a failed dialer grant left %d issuance record(s) bound: an orphaned record is a second live token (-29-h)", after-records)
 			}
 			if p.LocationIndex().Has(capability.RevocationPathFor(t1.ContentHash)) {
-				t.Error("a failed dialer grant revoked the token it would have replaced (-29-h)")
+				t.Error("a failed dialer grant revoked the earlier token (-29-h; a mint revokes nothing, -F F1)")
 			}
-			id, _ := p.keypair.IdentityEntity()
-			_, _, prev, _ := protocol.ReusableHandshakeToken(p.Store(), p.LocationIndex(), p.PeerID(), id, rid, wide, nil, format, capability.FreshnessNow())
+			prev, _ := protocol.ReadMintedCapability(p.Store(), p.LocationIndex(), string(p.PeerID()), rid)
 			if prev.ContentHash != t1.ContentHash {
 				t.Error("after a failed dialer grant the slot must still name the earlier token")
 			}

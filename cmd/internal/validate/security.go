@@ -175,10 +175,9 @@ func runSecurity(ctx context.Context, client *PeerClient) []CheckResult {
 	results = append(results, runCoreRev67Security(ctx, client)...)
 	// Core post-0.8.3.25 rev 12 S-15 (K-37): mints at a caller's request.
 	results = append(results, runS15Rows(ctx, client)...)
-	// Core -P: a handshake token a fresh mint replaces is revoked.
+	// Core -F: a mint revokes nothing, and a withdrawal reaches every root;
+	// with the dialer's-grant and root-without-a-record rows.
 	results = append(results, runPReplacedTokenRows(ctx, client)...)
-	// Core -39-B B1: one live handshake token, however sessions interleave.
-	results = append(results, runB1LiveTokenRows(ctx, client)...)
 
 	return results
 }

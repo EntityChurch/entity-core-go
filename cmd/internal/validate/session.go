@@ -49,7 +49,7 @@ func runSession(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("session_chain_leaf_to_root", "EXTENSION-NETWORK §6.6 (chain leaf→root, length ≥ 1)")
 	r.Declare("session_no_self_session", "EXTENSION-NETWORK §6.6 (no self-session)")
 	r.Declare("session_minted_matches_handshake", "EXTENSION-NETWORK §6.6 (minted_capability = handshake cap)")
-	r.Declare("session_persists_across_redial", "EXTENSION-NETWORK §6.6 with ENTITY-CORE-PROTOCOL §4.2 (the reuse MAY; -P, 0.8.3.38) — after a same-identity redial, minted_capability names the token the redial was delivered; it is the same token at a granter that reuses, and otherwise the one it replaced is 403 capability_revoked (arch -27-j K-27a-4)")
+	r.Declare("session_persists_across_redial", "EXTENSION-NETWORK §6.6 with ENTITY-CORE-PROTOCOL §4.2 (the reuse MAY; core -F F1, a mint revokes nothing) — after a same-identity redial, minted_capability names the token the redial was delivered; it is the same token at a granter that reuses, and otherwise the earlier token is still admitted (arch -27-j K-27a-4)")
 
 	allChecks := []string{
 		"session_entity_landed",
@@ -310,8 +310,8 @@ func runSession(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck("redial handshake failed: " + ch.Message)
 			}
 		}
-		// Whatever the session entity says, the shared client must leave
-		// with a live token: judgeRedial adopts a fresh one.
+		// judgeRedial adopts a fresh token, so a peer that revokes on a
+		// mint fails this row and no later category.
 		verdict := judgeRedial(ctx, client, fresh, first, "redial")
 		ent, _, err := fresh.TreeGet(ctx, sessionPath)
 		if err != nil {
@@ -329,12 +329,12 @@ func runSession(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		// §6.6: the slot names the token the granter delivered last.
 		if want := fresh.CapEntity().ContentHash; data.MintedCapability.Hash != want {
-			return FailCheck(fmt.Sprintf("after the redial minted_capability.hash is %s, but the token the redial was delivered is %s; the slot names the one live handshake token (§6.6, -39-B B1)", data.MintedCapability.Hash, want))
+			return FailCheck(fmt.Sprintf("after the redial minted_capability.hash is %s, but the token the redial was delivered is %s; the slot names the latest token the granter delivered (§6.6; arch -07-a: it is an index, the latest token, not every one)", data.MintedCapability.Hash, want))
 		}
 		if data.MintedCapability.Hash == originalHash {
 			return PassCheck("minted_capability.hash stable across redial: this granter reuses (§4.2's MAY), and the slot names the token both sessions hold")
 		}
-		return PassCheck("minted_capability.hash moved to the redial's token, and the token it replaced is 403 capability_revoked (§4.2, -P)")
+		return PassCheck("minted_capability.hash moved to the redial's token, and the earlier token is still admitted (§4.2; -F F1)")
 	})
 
 	return r.Results()

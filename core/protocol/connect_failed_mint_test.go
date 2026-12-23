@@ -16,7 +16,7 @@ import (
 )
 
 // arch ROUTING-2026-11-29-h (K-29b-2): §4.2's "in the same step" is both or
-// neither. A mint whose record, signature, slot or revocation write fails
+// neither. A mint whose record, signature or slot write fails
 // leaves the granter as it was: no fresh record stays bound, the earlier
 // token is not revoked, and the slot still names it. Until this, every
 // failure after RecordIssuance returned with the record bound, and a slot or
@@ -119,7 +119,6 @@ func TestFailedMint_LeavesTheStateBeforeIt(t *testing.T) {
 	}{
 		{"the signature bind fails", "/system/signature/"},
 		{"the slot write fails", "/" + types.TypePeerSession + "/"},
-		{"the revocation marker fails", capability.RevocationsRoot + "/"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -147,7 +146,7 @@ func TestFailedMint_LeavesTheStateBeforeIt(t *testing.T) {
 				t.Errorf("a failed mint left %d issuance record(s) bound beyond the %d before it: an orphaned record is a token the granter MAY return, a second live one (-29-h)", got-records, records)
 			}
 			if r.revoked(t1) {
-				t.Error("a failed mint revoked the token it would have replaced: a refused operation narrowed the remote's authority (-29-h)")
+				t.Error("a failed mint revoked the earlier token: a refused operation narrowed the remote's authority (-29-h)")
 			}
 			slot, ok := ReadMintedCapability(r.cs, r.li, string(r.d.LocalPeerID), mustIdentityHash(t, r.remoteKP))
 			if !ok || slot.ContentHash != t1.ContentHash {
@@ -155,7 +154,7 @@ func TestFailedMint_LeavesTheStateBeforeIt(t *testing.T) {
 			}
 
 			// Control: with the fault gone, the same authenticate mints,
-			// records one more token, and revokes T1.
+			// records one more token, and leaves T1 live (core -F F1).
 			t2 := r.handshake()
 			if t2.ContentHash == t1.ContentHash {
 				t.Fatal("control: a narrowed entry must mint fresh")
@@ -163,8 +162,8 @@ func TestFailedMint_LeavesTheStateBeforeIt(t *testing.T) {
 			if got := issuanceRecords(r.li); got != records+1 {
 				t.Errorf("control: a successful mint records one token, got %d more", got-records)
 			}
-			if !r.revoked(t1) {
-				t.Error("control: a successful mint revokes the token it replaces")
+			if r.revoked(t1) {
+				t.Error("control: a successful mint revoked the earlier token; a mint revokes nothing (core -F F1)")
 			}
 		})
 	}

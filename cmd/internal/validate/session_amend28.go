@@ -48,14 +48,14 @@ func declareSessionAmend28(r *CheckRunner) {
 	r.Declare("session_amend_d2_member_types_depth", "ENTITY-CORE-PROTOCOL §5.2, §1.8 (0.8.3.29 D-2): member types types every member through the types §3.2 names — params = {} → 400; params whose content_hash does not bind → 400, never 500; resource {targets: 5} → 400 invalid_request; resource {exclude: []} with no targets key → 400 invalid_request, never 403 (G-K32-2) (control: the same get, 200)")
 	r.Declare("session_amend_d4_cause_major", "ENTITY-CORE-PROTOCOL §4.11 (0.8.3.29 D-4): receive-boundary causes are cause-major — an entry failing the entity test and a mis-keyed entry, the first sorting first and then last, are each 400 invalid_request on every run (controls: each alone, invalid_request and hash_mismatch)")
 	r.Declare("session_amend_d5_any_author_signature_suffices", "ENTITY-CORE-PROTOCOL §5.2 (0.8.3.29 D-5): any signature over the root by the author that verifies suffices, and other signatures over the root are ignored — an extra one forged by the author, forged by another signer, or valid by another signer, sorting first and last, is 200 on every run (control: the honest request, 200)")
-	r.Declare("session_amend_d6_connect_operation_is_bare", "ENTITY-CORE-PROTOCOL §4.7 step 4, §4.2a (0.8.3.29 D-6): renew carrying author, author with its signature, or capability → 400 invalid_request (control: the session's signed renew, PROPOSAL-POST-0.8.4-E E1, 200)")
+	r.Declare("session_amend_d6_connect_operation_is_bare", "ENTITY-CORE-PROTOCOL §4.7 step 4, §4.2a (0.8.3.29 D-6): renew carrying author, author with its signature, or capability → 400 invalid_request (control: bare renew, 200)")
 	r.Declare("session_amend_d7_once_on_connect", "ENTITY-CORE-PROTOCOL §4.7 step 4, §2.10 (0.8.3.29 D-7; 0.8.3.40 once leaves the core): once: true on a connect EXECUTE is an unknown member — on an unimplemented connect operation → 501 unsupported_operation (control: 501 without once); on a second authenticate → 409; on renew → served 200, not refused; the first two with author and expires_at added → still 501 and 409, the members judged after them (G-K32-1)")
 	r.Declare("session_amend_d8_refusal_reads_no_request_id", "ENTITY-CORE-PROTOCOL §3.3, §4.11 (0.8.3.29 D-8): a refusal that read no request_id carries request_id present and the empty string — an EXECUTE with no request_id, and one whose request_id is not text, each with a mis-keyed entry → 400 hash_mismatch, request_id \"\" (control: the same frame with a request_id, 400 hash_mismatch)")
 	r.Declare("session_amend_d9_extension_member_not_core_typed", "ENTITY-CORE-PROTOCOL §2.10, §5.2 (0.8.3.29 D-9): core member types judges only §3.2's members — a mistyped deliver_token, or a member no extension defines, under a signature that does not verify → 401, never a member-types 400 (control: the forged request with neither, 401)")
 	r.Declare("session_amend_d10_absent_resource_checked_on_its_prefix", "ENTITY-CORE-PROTOCOL §6.3 item 2 (0.8.3.29 D-10): a get with no resource is checked on its prefix, the root — it answers what targets: [\"\"] answers: under a child narrowed to one subtree both are 403 capability_denied, never a 200 listing; under the session grant both are 200, the same listing (CORE-RESOURCE-TWO-EMPTIES-1 arm (a) unchanged)")
 	r.Declare("session_amend_d11_stated_minimums_member_types", "ENTITY-CORE-PROTOCOL §3.2, §5.2 (0.8.3.29 D-11): the minimums §3.2 states are member types — resource {targets: []} → 400 invalid_request; request_id: \"\" → 400 invalid_request; targets: [P], exclude: [P] is still 400 path_required (control: the get, 200)")
 	r.Declare("session_amend_d12_malformed_hash_wins", "ENTITY-CORE-PROTOCOL §4.11 (0.8.3.29 D-12): inside the hash-format cause a malformed hash wins — an included key of a format nobody runs beside a SHA-256 key of the wrong width, sorting either way, is 400 invalid_request on every run (control: the unsupported key alone, 400 unsupported_content_hash_format)")
-	r.Declare("session_amend_d13_connect_carries_no_authoring_member", "ENTITY-CORE-PROTOCOL §4.7 step 4, §4.2a (0.8.3.29 D-13): renew carrying audience alone, or expires_at alone → 400 invalid_request; an unimplemented connect operation carrying audience → 501 first (control: the session's signed renew, PROPOSAL-POST-0.8.4-E E1, 200)")
+	r.Declare("session_amend_d13_connect_carries_no_authoring_member", "ENTITY-CORE-PROTOCOL §4.7 step 4, §4.2a (0.8.3.29 D-13): renew carrying audience alone, or expires_at alone → 400 invalid_request; an unimplemented connect operation carrying audience → 501 first (control: bare renew, 200)")
 	r.Declare("session_amend_d14_exclude_admitted", "ENTITY-CORE-PROTOCOL §6.5, §5.4 (0.8.3.29 D-14): resource admission admits exclude as well as targets — an exclude entry with a leading ../ is 400 invalid_path, in scope (control: an admissible exclude, 200) and under a child whose operations exclude get (control: 403), never path_required")
 	r.Declare("session_amend_f128_resource_admission_first", "ENTITY-CORE-PROTOCOL §5.2, §6.5 (0.8.3.29 F128; CORE-TREE-PATH-FLEX-1): resource admission precedes handler resolution and scope — a ../ target under a child whose operations exclude get (control: 403 capability_denied) and at a path with no handler (control: 404 handler_not_found) → 400 invalid_path, one answer")
 	r.Declare("session_amend_f135_zero_grantee_401", "ENTITY-CORE-PROTOCOL §3.9, §5.2, §5.5 (0.8.3.29 F135): a child capability whose grantee is the all-zero hash is not a well-formed grantee → 401 (control: the same child granted to the author, 200)")
@@ -571,14 +571,13 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 			return out
 		}
 		defer a.rs.close()
-		// The control is the session's own signed renew (-E E1). Each refusal
-		// below is that renew, re-signed for the token the control delivered,
-		// with one authoring member added: §4.7 step 4 refuses the member
-		// before the handler reads the proof, so it is the only defect.
+		// The control is the session's bare renew. Each refusal below is that
+		// renew with one authoring member added, so the member is its only
+		// defect.
 		if _, st, code, err := a.rs.renew(); err != nil || st != 200 {
-			return undriven(fmt.Errorf("a bare signed renew: answered %d/%q (%v), want 200", st, code, err))
+			return undriven(fmt.Errorf("a bare renew: answered %d/%q (%v), want 200", st, code, err))
 		}
-		control, err := a.rs.signedRenew()
+		control, err := a.rs.bareRenew()
 		if err != nil {
 			return FailCheck(err.Error())
 		}
@@ -626,7 +625,7 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 				return FailCheck(err.Error() + " — a connect operation is the session's own; served, an authored renew is answered as the carrier's")
 			}
 		}
-		return PassCheck("renew with author, with author signed, with capability: each 400 invalid_request (control: the session's signed renew 200)")
+		return PassCheck("renew with author, with author signed, with capability: each 400 invalid_request (control: bare renew 200)")
 	})
 
 	r.Run("session_amend_d7_once_on_connect", func() CheckOutcome {
@@ -659,7 +658,7 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 		if err := expectAnswer(a.rs, second, 409, "", "once: true on a second authenticate"); err != nil {
 			return FailCheck(err.Error() + " — the established-state 409 precedes once at step 4")
 		}
-		renew, err := a.rs.signedRenew()
+		renew, err := a.rs.bareRenew()
 		if err == nil {
 			renew, err = withRootMember(renew, "once", true)
 		}
@@ -1007,7 +1006,7 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 		}
 		defer a.rs.close()
 		if _, st, code, err := a.rs.renew(); err != nil || st != 200 {
-			return undriven(fmt.Errorf("a bare signed renew: answered %d/%q (%v), want 200", st, code, err))
+			return undriven(fmt.Errorf("a bare renew: answered %d/%q (%v), want 200", st, code, err))
 		}
 		exp := capability.FreshnessNow() + protocol.DefaultRequestLifetimeMs
 		for _, c := range []struct {
@@ -1022,12 +1021,12 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 			{"renew carrying audience alone", "renew", "audience", string(a.peer), 400, "invalid_request"},
 			{"renew carrying expires_at alone", "renew", "expires_at", exp, 400, "invalid_request"},
 		} {
-			// A renew here is the session's honest signed one (-E E1) plus
-			// the member, so the member is its only defect.
+			// A renew here is the session's bare one plus the member, so the
+			// member is its only defect.
 			var env entity.Envelope
 			var err error
 			if c.op == "renew" {
-				env, err = a.rs.signedRenew()
+				env, err = a.rs.bareRenew()
 			} else {
 				env, err = connectExec(c.op)
 			}
@@ -1041,7 +1040,7 @@ func runSessionAmend28(r *CheckRunner, addr string) {
 				return FailCheck(err.Error() + " — each of author, capability, audience and expires_at binds a request to an author; on a connect operation nobody signed it")
 			}
 		}
-		return PassCheck("audience alone and expires_at alone on renew: each 400 invalid_request; on an unimplemented connect operation, 501 first (control: the session's signed renew 200)")
+		return PassCheck("audience alone and expires_at alone on renew: each 400 invalid_request; on an unimplemented connect operation, 501 first (control: bare renew 200)")
 	})
 
 	r.Run("session_amend_d14_exclude_admitted", func() CheckOutcome {

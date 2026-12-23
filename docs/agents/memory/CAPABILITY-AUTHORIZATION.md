@@ -520,7 +520,11 @@ stale `minted_capability`. A soft-failed slot write is the same defect by anothe
 is never found by the next mint or by a withdrawal. Make it a hard failure.
 
 **Where:** `protocol.LockSessionSlot` (`core/protocol/session.go`), held by `issueConnectionGrant` and
-`handshakeGrantFor`, and taken inside `WriteHeldSession`. **Gates:** `TestB1_ConcurrentAuthenticatesLeaveOneLiveToken`
-(fails without the lock), and the wire row `security.handshake_tokens_from_concurrent_authenticates_leave_one_live`.
+`handshakeGrantFor`, and taken inside `WriteHeldSession`.
+
+**Superseded 2026-12-07 by core -F:** the rule this lock made atomic (one live token per identity) is withdrawn; a mint
+revokes nothing. The lock stays, because the session entity's two halves are still read-modify-written. The kernel
+test is now `TestF1_ConcurrentAuthenticatesRevokeNothingAndEveryTokenIsNamed`; the wire row is retired (keystone
+-07-b). The general rule above still stands for any *"recording X ends every earlier X"* rule.
 **Not yet earned twice at go**: the earlier lost update (`ext/publishedroot`, 2026-08-23) was goroutine reordering,
 not a record keyed per remote, so this stays a candidate.

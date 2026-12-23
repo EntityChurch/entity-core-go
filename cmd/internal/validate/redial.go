@@ -5,14 +5,14 @@ package validate
 // A stable token across a redial is a property of a granter that takes §4.2's
 // reuse MAY ("A granter MAY return a previously minted token only if…"), and
 // of nothing else; EXTENSION-NETWORK §6.6's "same grants ⇒ same cap" rests on
-// that MAY. A granter that mints fresh is conformant, and by -P (0.8.3.38)
-// it revokes the token the fresh one replaces. So a redial row asserts
-// stability only once it has seen the peer reuse, and otherwise asserts that
-// the prior token is now 403 capability_revoked.
+// that MAY. A granter that mints fresh is conformant, and by core -F F1 the
+// fresh mint revokes nothing: the earlier token stays live until its ttl_ms or
+// a revoke. So a redial row asserts stability only once it has seen the peer
+// reuse, and otherwise asserts that the earlier token is still admitted.
 //
-// A redial under the shared client's key can revoke the shared client's own
-// token, so the shared client adopts the redial's token whenever the two
-// differ: the categories after this one keep a live credential.
+// The shared client adopts the redial's token whenever the two differ, so a
+// peer that still revokes on a mint FAILs this row alone, not every category
+// after it.
 
 import (
 	"context"
@@ -31,7 +31,6 @@ func (c *PeerClient) AdoptCredential(from *PeerClient) {
 	c.capEntity = from.capEntity
 	c.capGrants = from.capGrants
 	c.authenticateIncluded = from.authenticateIncluded
-	c.deliveredToken = from.deliveredToken
 }
 
 // judgeRedial judges second, a fresh session under shared's key, against
@@ -57,10 +56,10 @@ func judgeRedial(ctx context.Context, shared, second *PeerClient, first heldToke
 	if out != nil {
 		return *out
 	}
-	if st == 403 && code == "capability_revoked" {
-		return PassCheck(fmt.Sprintf("%s: this granter mints fresh on a redial, and the token it replaced is 403 capability_revoked (§4.2, -P); the redial's own token is admitted", what))
+	if st >= 200 && st < 300 {
+		return PassCheck(fmt.Sprintf("%s: this granter mints fresh on a redial, and the earlier token is still admitted (-F F1: a mint revokes nothing); the redial's own token is admitted", what))
 	}
-	return FailCheck(fmt.Sprintf("%s: the redial was delivered a fresh token, and the one it replaced, unexpired, answered %d/%q on %s; a granter that mints fresh revokes the token it replaces (§4.2, 0.8.3.38), so it is 403 capability_revoked. A stable token is required only of a granter that reuses", what, st, code, redialProbePath))
+	return FailCheck(fmt.Sprintf("%s: the redial was delivered a fresh token, and the earlier one, unexpired and unrevoked by any operation, answered %d/%q on %s; -F F1: a mint revokes nothing, so it stays admitted. A stable token is required only of a granter that reuses", what, st, code, redialProbePath))
 }
 
 const (
@@ -80,9 +79,8 @@ func sharedCredentialRevoked(ctx context.Context, client *PeerClient, cat string
 	if out != nil || st != 403 || code != "capability_revoked" {
 		return nil
 	}
-	// A renew names the token it replaces and is refused 403 when a marker
-	// revokes it (-E E1 step 3): a session whose token was revoked
-	// re-establishes, so the guard does too when the renew is refused.
+	// A renew that is refused (a granter that does not serve one on this
+	// session) leaves the guard to re-establish instead.
 	if err := client.Renew(ctx); err != nil {
 		if rerr := client.Reconnect(ctx); rerr != nil {
 			return []string{cat + " (connect:renew after it failed: " + err.Error() + "; and re-establishing failed: " + rerr.Error() + ")"}

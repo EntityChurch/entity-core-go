@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -141,6 +142,189 @@ func chainRoot(capEntity entity.Entity, rctx RevocationContext) (entity.Entity, 
 		}
 		current = parent
 	}
+}
+
+// IssuedRootsFor is core -F F3 (§6.2 *Withdrawal reaches live connections*),
+// as Amendment 1 §10.2 widened it: every unexpired, unrevoked root whose
+// grantee is grantee and which this peer holds, through its issuance record or
+// as a link of a chain that a stored entry carrying minted_under persisted.
+// The tokens authenticate and renew delivered, at either end of a handshake,
+// and those request minted, are named alike. A mint revokes nothing (-F F1),
+// so an identity can hold several, and the session slot, which names the
+// latest handshake token only, is never the answer.
+//
+// The records alone are not the index. A record may be dropped at any time
+// (§5.1), and a stored entry carrying minted_under does not read its root's
+// record (§5.1, -F F6), so a handler or policy entry built under a token
+// outlives the token's record. Named through the records only, a complete
+// withdrawal would miss that root and leave what was built under it live.
+//
+// A complete withdrawal is the policy write, then a revoke of every root this
+// names. What was delegated from one, and what was minted under one, ends with
+// it (§5.1, §6.2 rule 3).
+//
+// It fails closed on what it cannot judge. A listing that fails is an error
+// with nothing named. A record whose root is not stored, does not decode, or
+// whose marker read fails is counted and reported in the error, and so is a
+// stored entry that does not decode or whose chain does not resolve to a
+// root; the roots it could judge are still returned: a withdrawal that drops
+// the error would leave a token live without saying so.
+func IssuedRootsFor(cs store.ContentStore, li store.LocationIndex, grantee hash.Hash, now uint64) ([]hash.Hash, error) {
+	if cs == nil || li == nil {
+		return nil, fmt.Errorf("%w: issued roots: no store or tree to read the records from", ecerrors.ErrStorage)
+	}
+	if grantee.IsZero() {
+		return nil, fmt.Errorf("issued roots: no grantee named")
+	}
+	durable := store.DurableIndex(li)
+	entries, err := store.ListChecked(durable, IssuedRoot+"/")
+	if err != nil {
+		return nil, storageErr("issued roots: list", err)
+	}
+	unjudged := 0
+	var candidates []entity.Entity
+	seen := make(map[hash.Hash]struct{}, len(entries))
+	for _, e := range entries {
+		root, ok := cs.Get(e.Hash)
+		if !ok {
+			unjudged++
+			continue
+		}
+		seen[root.ContentHash] = struct{}{}
+		candidates = append(candidates, root)
+	}
+	stored, storedUnjudged, err := storedAuthorityRoots(cs, durable)
+	if err != nil {
+		return nil, err
+	}
+	unjudged += storedUnjudged
+	for _, root := range stored {
+		if _, dup := seen[root.ContentHash]; dup {
+			continue
+		}
+		seen[root.ContentHash] = struct{}{}
+		candidates = append(candidates, root)
+	}
+
+	s := Skew()
+	var out []hash.Hash
+	for _, root := range candidates {
+		data, err := types.CapabilityTokenDataFromEntity(root)
+		if err != nil {
+			unjudged++
+			continue
+		}
+		if data.Grantee != grantee {
+			continue
+		}
+		if CapabilityValidity(data, now, s) == PastEnd {
+			continue
+		}
+		revoked, err := Revocation(root, RevocationContext{ContentStore: cs, LocationIndex: li})
+		if err != nil {
+			unjudged++
+			continue
+		}
+		if !revoked {
+			out = append(out, root.ContentHash)
+		}
+	}
+	if unjudged > 0 {
+		return out, fmt.Errorf("%w: issued roots: %d issuance record(s) or stored entries could not be judged (root not stored, undecodable, chain unresolved, or its marker unreadable); they may name this grantee", ecerrors.ErrStorage, unjudged)
+	}
+	return out, nil
+}
+
+// The bindings at which a stored entry carrying minted_under is persisted:
+// register's handler grants, configure's policy entries (§6.2 *Mints at a
+// caller's request*, rule 3), and IDENTITY's peer_config (repair set §7.6
+// rule 1). Each persists the chain it rests on (§6.5 *a handler that stores
+// authority for later*), so the root is held whether or not its record is.
+const (
+	storedPolicyRoot     = "system/capability/policy"
+	storedPeerConfigPath = "system/identity/peer-config"
+)
+
+// storedAuthorityRoots returns the root of every chain a stored entry
+// carrying minted_under rests on, read from durable state, and a count of the
+// entries it could not judge: a bound entity that is not stored, an entry of
+// its type that does not decode, or a minted_under whose chain does not
+// resolve to a root. An entity of another type at those bindings carries no
+// minted_under and is not counted. A listing that fails is an error.
+func storedAuthorityRoots(cs store.ContentStore, li store.LocationIndex) ([]entity.Entity, int, error) {
+	var bound []store.LocationEntry
+	for _, prefix := range []string{CapabilityGrantsRoot + "/", storedPolicyRoot + "/"} {
+		entries, err := store.ListChecked(li, prefix)
+		if err != nil {
+			return nil, 0, storageErr("issued roots: list stored entries", err)
+		}
+		bound = append(bound, entries...)
+	}
+	if h, ok := li.Get(storedPeerConfigPath); ok {
+		bound = append(bound, store.LocationEntry{Path: storedPeerConfigPath, Hash: h})
+	}
+	durable := store.DurableContent(cs)
+	unjudged := 0
+	var roots []entity.Entity
+	for _, b := range bound {
+		e, ok := durable.Get(b.Hash)
+		if !ok {
+			unjudged++
+			continue
+		}
+		link, carries, err := storedMintedUnder(e)
+		if err != nil {
+			unjudged++
+			continue
+		}
+		if !carries {
+			continue
+		}
+		cur, ok := durable.Get(link)
+		if !ok {
+			unjudged++
+			continue
+		}
+		root, err := chainRoot(cur, RevocationContext{ContentStore: durable, LocationIndex: li})
+		if err != nil {
+			unjudged++
+			continue
+		}
+		roots = append(roots, root)
+	}
+	return roots, unjudged, nil
+}
+
+// storedMintedUnder reads the minted_under of a stored entry. carries is
+// false for an entity of a type that has none, or one that sets none.
+func storedMintedUnder(e entity.Entity) (link hash.Hash, carries bool, err error) {
+	var mu *hash.Hash
+	switch e.Type {
+	case types.TypeCapToken:
+		d, err := types.CapabilityTokenDataFromEntity(e)
+		if err != nil {
+			return hash.Hash{}, false, err
+		}
+		mu = d.MintedUnder
+	case types.TypeCapPolicyEntry:
+		d, err := types.CapabilityPolicyEntryDataFromEntity(e)
+		if err != nil {
+			return hash.Hash{}, false, err
+		}
+		mu = d.MintedUnder
+	case types.TypeIdentityPeerConfig:
+		var d types.IdentityPeerConfigData
+		if err := ecf.Decode(e.Data, &d); err != nil {
+			return hash.Hash{}, false, err
+		}
+		mu = d.MintedUnder
+	default:
+		return hash.Hash{}, false, nil
+	}
+	if mu == nil || mu.IsZero() {
+		return hash.Hash{}, false, nil
+	}
+	return *mu, true, nil
 }
 
 // SweepIssuanceRecords drops every record whose root expired more than S ago

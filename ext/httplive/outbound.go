@@ -145,7 +145,37 @@ type PublishedRoot struct {
 // The signature path is the V7 §5.2 / §975 invariant pointer
 // `{tree_url_prefix}/{signer_peer_id_hex}/system/signature/{published_root_hash_hex}.bin`
 // fetched as a tree-leaf pointer, then content-fetched.
+//
+// The head can move between the manifest read and the signature read: a
+// publisher under write traffic re-publishes, and a host serving the closure
+// of its current signed root no longer serves the previous root's signature.
+// A signature the host does not serve is retried against a fresh manifest,
+// up to publishedRootAttempts reads, and only while the manifest keeps
+// moving. The same manifest served twice without its signature is an error.
 func (o *Outbound) FetchPublishedRoot(ctx context.Context) (PublishedRoot, error) {
+	var prev hash.Hash
+	for attempt := 1; ; attempt++ {
+		pr, err := o.fetchPublishedRootOnce(ctx)
+		if err == nil || !errors.Is(err, errSignatureNotServed) || attempt == publishedRootAttempts {
+			return pr, err
+		}
+		if attempt > 1 && pr.Entity.ContentHash == prev {
+			return pr, err
+		}
+		prev = pr.Entity.ContentHash
+	}
+}
+
+// publishedRootAttempts bounds FetchPublishedRoot's manifest reads when the
+// head moves under a signature read.
+const publishedRootAttempts = 3
+
+// errSignatureNotServed marks a pinned verify whose signature pointer the
+// host answered 404, so FetchPublishedRoot can tell a moved head from every
+// other failure.
+var errSignatureNotServed = errors.New("signature not served for this manifest")
+
+func (o *Outbound) fetchPublishedRootOnce(ctx context.Context) (PublishedRoot, error) {
 	manifestURL, err := o.manifestURL()
 	if err != nil {
 		return PublishedRoot{}, err
@@ -225,6 +255,9 @@ func (o *Outbound) FetchPublishedRoot(ctx context.Context) (PublishedRoot, error
 				data.PeerID, pinnedPeerID)
 		}
 		if err := o.verifySignature(ctx, ent, *pinned); err != nil {
+			if errors.Is(err, ErrOutboundNotFound) {
+				return pr, fmt.Errorf("verify manifest signature: %w: %w", errSignatureNotServed, err)
+			}
 			return pr, fmt.Errorf("verify manifest signature: %w", err)
 		}
 		pr.Verified = true

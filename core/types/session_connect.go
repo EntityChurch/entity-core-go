@@ -24,9 +24,6 @@ const TypeSessionProof = "system/protocol/connect/session-proof"
 const (
 	SessionRoleInitiator = "initiator"
 	SessionRoleResponder = "responder"
-	// SessionRoleRenew is a connect:renew's proof (core -E E1): it keeps a
-	// renew proof from being read as an authenticate proof, and the reverse.
-	SessionRoleRenew = "renew"
 )
 
 // SessionProofData is system/protocol/connect/session-proof: signed by its
@@ -53,37 +50,11 @@ type SessionProofData struct {
 // ToEntity authors the proof at the floor (§4.5a item 1b: the responder's
 // first frame and authenticate cross before a format is negotiated).
 func (d SessionProofData) ToEntity() (entity.Entity, error) {
-	return d.ToEntityFormat(hash.AlgorithmSHA256)
-}
-
-// ToEntityFormat authors the proof under format: a renew's proof crosses
-// after negotiation, under the session's active format (§4.5a item 1).
-func (d SessionProofData) ToEntityFormat(format byte) (entity.Entity, error) {
 	raw, err := ecf.Encode(d)
 	if err != nil {
 		return entity.Entity{}, err
 	}
-	return entity.NewEntityFormat(format, TypeSessionProof, cbor.RawMessage(raw))
-}
-
-// TypeRenew is connect:renew's params (core -E E1, §3.8).
-const TypeRenew = "system/protocol/connect/renew"
-
-// RenewData is system/protocol/connect/renew: the handshake token the renew
-// replaces — the one the granter last delivered to this identity, or
-// ZERO_HASH when it has delivered none. The zero Hash encodes as ZERO_HASH's
-// one spelling (§1.2).
-type RenewData struct {
-	Replaces hash.Hash `cbor:"replaces"`
-}
-
-// ToEntityFormat authors the renew params under the session's active format.
-func (d RenewData) ToEntityFormat(format byte) (entity.Entity, error) {
-	raw, err := ecf.Encode(d)
-	if err != nil {
-		return entity.Entity{}, err
-	}
-	return entity.NewEntityFormat(format, TypeRenew, cbor.RawMessage(raw))
+	return entity.NewEntityFormat(hash.AlgorithmSHA256, TypeSessionProof, cbor.RawMessage(raw))
 }
 
 // SessionHelloData is the responder's declaration, the root of its first

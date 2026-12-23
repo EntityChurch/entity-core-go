@@ -346,8 +346,8 @@ func HandshakeExpiresAt(now uint64, lifetime *uint64) *uint64 {
 // the caller's lifetime and not minted under a clock since set back, minted
 // under this connection's active format (§4.5a item 5), unrevoked, its
 // issuance record held (-K), and the entity at this peer's own signature
-// pointer this peer's signature over it (§3.5's read recipe). prev is what
-// the slot named, reusable or not: the token a fresh mint replaces (-P).
+// pointer this peer's signature over it (§3.5's read recipe). A token it does
+// not hand back is left as it is: a mint revokes nothing (core -F F1).
 func ReusableHandshakeToken(
 	cs store.ContentStore,
 	li store.LocationIndex,
@@ -358,15 +358,14 @@ func ReusableHandshakeToken(
 	lifetime *uint64,
 	format byte,
 	now uint64,
-) (capEnt, sigEnt, prev entity.Entity, ok bool) {
+) (capEnt, sigEnt entity.Entity, ok bool) {
 	mintedCap, has := ReadMintedCapability(cs, li, string(localPeerID), remoteIdentity)
 	if !has {
-		return entity.Entity{}, entity.Entity{}, entity.Entity{}, false
+		return entity.Entity{}, entity.Entity{}, false
 	}
-	prev = mintedCap
 	cachedTok, err := types.CapabilityTokenDataFromEntity(mintedCap)
 	if err != nil {
-		return entity.Entity{}, entity.Entity{}, prev, false
+		return entity.Entity{}, entity.Entity{}, false
 	}
 	grantsMatch, _ := capGrantsEqual(cachedTok.Grants, grants)
 	// Core rev 10 S-7: the token's lifetime is the caller's
@@ -388,7 +387,7 @@ func ReusableHandshakeToken(
 	// without one this peer would refuse it when presented.
 	recorded := capability.HoldsIssuanceRecord(li, mintedCap.ContentHash)
 	if !(grantsMatch && live && formatMatches && notRevoked && recorded) {
-		return entity.Entity{}, entity.Entity{}, prev, false
+		return entity.Entity{}, entity.Entity{}, false
 	}
 	// The entity at our own pointer is handed out only when it is our
 	// signature over the cached token (§3.5's read recipe): the pointer is a
@@ -396,53 +395,13 @@ func ReusableHandshakeToken(
 	// (post-0.8.3.30 C; keystone G-K38-2). Anything else mints fresh.
 	sigHash, sigOK := li.Get(types.InvariantSignaturePath(string(localPeerID), mintedCap.ContentHash))
 	if !sigOK {
-		return entity.Entity{}, entity.Entity{}, prev, false
+		return entity.Entity{}, entity.Entity{}, false
 	}
 	sig, stored := cs.Get(sigHash)
 	if !stored || !capability.IsSignatureBy(sig, localIdentity, mintedCap.ContentHash) {
-		return entity.Entity{}, entity.Entity{}, prev, false
+		return entity.Entity{}, entity.Entity{}, false
 	}
-	return mintedCap, sig, prev, true
-}
-
-// RevokeReplacedHandshakeToken writes a revocation marker (§5.1) for prev,
-// the handshake token this peer last delivered to the remote, when a fresh
-// mint replaces it and it is still unexpired and unrevoked (core -P, §4.2).
-// An absent, expired or already-revoked prev needs nothing; nor does a prev
-// that IS the replacement. bind binds the marker at its path: a handler's
-// TreeSet, or the peer's own index outside any request.
-func RevokeReplacedHandshakeToken(cs store.ContentStore, li store.LocationIndex, bind func(path string, h hash.Hash) error, prev entity.Entity, replacement hash.Hash, now uint64) error {
-	if prev.Type == "" || prev.ContentHash.IsZero() || prev.ContentHash == replacement {
-		return nil
-	}
-	// A token this peer cannot decode is not one it can judge expired. It is
-	// still the one the slot named: end it rather than leave it.
-	if tok, err := types.CapabilityTokenDataFromEntity(prev); err == nil && tok.ExpiresAt != nil && *tok.ExpiresAt <= now {
-		return nil
-	}
-	path := capability.RevocationPathFor(prev.ContentHash)
-	_, marked, err := store.GetChecked(li, path)
-	if err != nil {
-		return err
-	}
-	if marked {
-		return nil
-	}
-	marker, err := types.CapabilityRevocationData{
-		Token:     prev.ContentHash,
-		Reason:    "replaced by a fresh handshake mint (-P)",
-		RevokedAt: capability.FreshnessNow(),
-	}.ToEntity()
-	if err != nil {
-		return fmt.Errorf("%w: revoke the replaced handshake token: build marker: %v", ecerrors.ErrStorage, err)
-	}
-	if _, err := cs.Put(marker); err != nil {
-		return fmt.Errorf("%w: revoke the replaced handshake token: store marker: %v", ecerrors.ErrStorage, err)
-	}
-	if err := bind(path, marker.ContentHash); err != nil {
-		return fmt.Errorf("%w: revoke the replaced handshake token: bind marker: %v", ecerrors.ErrStorage, err)
-	}
-	return nil
+	return mintedCap, sig, true
 }
 
 func handshakeTokenLive(expiresAt, lifetime *uint64, now uint64) bool {
@@ -488,7 +447,7 @@ func (h *ConnectHandler) Manifest() types.HandlerManifestData {
 			// still answers it, but it is not advertised. ping is
 			// EXTENSION-NETWORK's.
 			"authenticate": {InputType: types.TypeAuthenticate, OutputType: types.TypeCapGrant},
-			"renew":        {InputType: types.TypeRenew, OutputType: types.TypeCapGrant},
+			"renew":        {OutputType: types.TypeCapGrant},
 			"ping":         {InputType: types.TypeNetworkPing, OutputType: types.TypeNetworkPong},
 		},
 	}
@@ -503,7 +462,6 @@ func (h *ConnectHandler) RegisterTypes(r *types.TypeRegistry) {
 	r.ReflectType(types.TypeHello, reflect.TypeOf(types.SessionHelloData{}))
 	r.ReflectType(types.TypeAuthenticate, reflect.TypeOf(types.SessionAuthenticateData{}))
 	r.ReflectType(types.TypeSessionProof, reflect.TypeOf(types.SessionProofData{}))
-	r.ReflectType(types.TypeRenew, reflect.TypeOf(types.RenewData{}))
 
 	// Semantic type overrides for peer_id fields.
 	r.OverrideField(types.TypeHello, "peer_id", types.FieldSpec{TypeRef: "system/peer-id"})
@@ -982,7 +940,7 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 			"authenticate.peer_id does not match the hello peer_id for this connection (§4.6)")
 	}
 
-	return h.issueConnectionGrant(req, cs, claimedPeerID, authenticateData.PublicKey, identity.ContentHash, nil)
+	return h.issueConnectionGrant(req, cs, claimedPeerID, authenticateData.PublicKey, identity.ContentHash)
 }
 
 // issueConnectionGrant is the tail of a successful authenticate, shared by the
@@ -991,7 +949,7 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 // persist the session entity, and mark the connection established.
 // remoteIdentityContentHash is the identity hash the proof's signature
 // named — the authored hash, never a re-derivation (v7.69 §1.8).
-func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *ConnectionState, claimedPeerID crypto.PeerID, publicKey []byte, remoteIdentityContentHash hash.Hash, renew *renewStep) (*handler.Response, error) {
+func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *ConnectionState, claimedPeerID crypto.PeerID, publicKey []byte, remoteIdentityContentHash hash.Hash) (*handler.Response, error) {
 	var err error
 	// Create connection capability for the remote peer.
 	// V7.69 §1.8 application — identity references. The connecting peer's
@@ -1030,30 +988,11 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 	// the authoritative idempotency anchor (in-memory mintedCaps deleted
 	// in the pre-§9 R6 land; this is the §9.3 schema landing on top).
 	//
-	// Core -39-B B1 (§4.2): the slot is held from this read to the write
-	// that names the new token, so a concurrent authenticate or renew for
-	// this remote reads what this one records, and reuses it or revokes it.
+	// The slot is held from this read to the write that names the new
+	// token, so a concurrent authenticate or renew for this remote reads
+	// what this one records and reuses it, and neither write loses the
+	// other half of the session entity.
 	defer LockSessionSlot(string(h.localPeerID), remoteIdentityContentHash)()
-	// Core -E E1 step 3, under the lock so two renewals naming one token
-	// resolve to one mint and one 403: replaces is the token this peer last
-	// delivered to the remote, and unrevoked.
-	if renew != nil {
-		var li store.LocationIndex
-		if req.Context != nil {
-			li = req.Context.LocationIndex
-		}
-		if li == nil {
-			return handler.NewErrorResponse(403, "capability_revoked", "renew: the last-delivered record cannot be read (-E E1 step 3)")
-		}
-		holds, err := renewReplacedHolds(req.Context.Store, li, string(h.localPeerID), remoteIdentityContentHash, renew.replaces)
-		if err != nil {
-			return nil, err
-		}
-		if !holds {
-			return handler.NewErrorResponse(403, "capability_revoked",
-				"renew.replaces is not the handshake token this peer last delivered to the renewer, or a marker revokes it (-E E1 step 3)")
-		}
-	}
 	// S-8: validity is judged on F, so the mint stamps by F.
 	now := capability.FreshnessNow()
 	var capEntity, capSigEntity entity.Entity
@@ -1073,18 +1012,9 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 	// identity entity is pinned. An active-format cap carrying a floor-form
 	// Granter reference is the intended shape, not a cross-format leak.
 	responseLocalIdentity := h.localIdentity
-	var (
-		found      bool
-		prevMinted entity.Entity
-	)
-	if renew != nil {
-		// A renew always mints [MUST] (-E Amendment 1 ruling 1: §4.2's
-		// reuse is authenticate's only): a reused token would leave replaces
-		// the last delivered, and the same renew would pass step 3 again.
-		// prevMinted is still what the fresh mint revokes.
-		prevMinted, _ = ReadMintedCapability(req.Context.Store, req.Context.LocationIndex, string(h.localPeerID), remoteIdentityContentHash)
-	} else if req.Context != nil && req.Context.Store != nil && req.Context.LocationIndex != nil {
-		capEntity, capSigEntity, prevMinted, found = ReusableHandshakeToken(
+	var found bool
+	if req.Context != nil && req.Context.Store != nil && req.Context.LocationIndex != nil {
+		capEntity, capSigEntity, found = ReusableHandshakeToken(
 			req.Context.Store, req.Context.LocationIndex, h.localPeerID, h.localIdentity,
 			remoteIdentityContentHash, grants, lifetime, cs.ActiveHashFormat, now)
 		// No re-derivation: under §4.5a item 1a the identity entity is
@@ -1236,27 +1166,10 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 			return fail(fmt.Errorf("%w: authenticate: record the token in the session slot: %v", ecerrors.ErrStorage, err))
 		}
 
-		// Core -P (§4.2): a token a fresh mint replaces is revoked as the new
-		// one is recorded, so the slot names the one live handshake token for
-		// this remote and CAP-4's withdrawal (revoke what the slot names) ends
-		// all of them. Until -P the replaced token was overwritten and left
-		// live, with no expiry absent ttl_ms. A marker that cannot be written
-		// fails the mint, and nothing is delivered.
-		//
-		// This revokes by the SLOT (prevMinted), not by every record for the
-		// remote. That is sound because the slot names every live recorded
-		// handshake token for this remote: each mint records, points the
-		// slot at what it recorded and revokes what the slot named, under
-		// LockSessionSlot, and a mint that fails puts every binding back
-		// (above), so no record outlives a failed step unnamed (-29-h §2).
-		hctx := req.Context
-		bindMarker := func(path string, mh hash.Hash) error {
-			_, err := hctx.TreeSet(path, mh, capability.RevokeTreeOperation)
-			return err
-		}
-		if err := RevokeReplacedHandshakeToken(hctx.Store, li, bindMarker, prevMinted, capEntity.ContentHash, now); err != nil {
-			return fail(fmt.Errorf("authenticate: %w", err))
-		}
+		// Core -F F1 (§4.2): a mint revokes nothing. The token the slot named
+		// before this write stays live until it expires or is revoked, and
+		// its issuance record stays: a withdrawal names it from the records
+		// (capability.IssuedRootsFor), never from the slot.
 		// Amendment 12 §A1/§A3: responder-side connected liveness write,
 		// symmetric with the dialer's write at connection.go. Both ends
 		// of a completed handshake (§6.2) publish a status entity for

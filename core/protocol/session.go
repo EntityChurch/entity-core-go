@@ -18,14 +18,14 @@ import (
 var slotLocks [256]sync.Mutex
 
 // LockSessionSlot holds the per-remote session slot (localPeerID,
-// remoteIdentityHash) until the returned func is called. Core -39-B B1
-// (§4.2): a handshake mint reads the slot, records the fresh token, revokes
-// what the slot named and makes the slot name the new one, all under this
-// lock, so every recorded unexpired, unrevoked handshake token for the remote
-// is the slot's token whenever the lock is free. Without it, concurrent
-// authenticates each read the same prior and leave every mint but one live
-// and named nowhere. WriteHeldSession takes it itself; a caller of
-// WriteMintedSession holds it across its whole mint.
+// remoteIdentityHash) until the returned func is called. A handshake mint
+// reads the slot, records the fresh token and makes the slot name it, under
+// this lock, so a concurrent mint for the remote reuses what this one
+// recorded and neither write of the session entity loses the other's half.
+// The slot names the latest token only: a mint revokes nothing (core -F F1),
+// and a withdrawal names every root from the issuance records.
+// WriteHeldSession takes it itself; a caller of WriteMintedSession holds it
+// across its whole mint.
 func LockSessionSlot(localPeerID string, remoteIdentityHash hash.Hash) func() {
 	f := fnv.New32a()
 	_, _ = f.Write([]byte(types.SessionPath(localPeerID, remoteIdentityHash)))
@@ -118,7 +118,7 @@ func WriteHeldSession(
 // session entity (§9.1 R6-a minted_capability — R3a anchor). Read-
 // modify-write: any existing held_capability is preserved.
 //
-// The caller holds LockSessionSlot across its whole mint (-39-B B1).
+// The caller holds LockSessionSlot across its whole mint.
 //
 // Called by the connect handler after minting a cap for a connecting
 // peer. Lookup of this field on the next handshake gives idempotent

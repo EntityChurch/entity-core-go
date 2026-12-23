@@ -57,19 +57,20 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Changed in ways that can break an existing caller
 
-- **`connect:renew` is signed.** Its params are a `system/protocol/connect/renew`
-  naming the handshake token it replaces (the zero hash when the sender holds
-  none), and its `included` carries the sender's `system/peer`, a session proof
-  with `role: "renew"` over those params, and the signature, all under the
-  session's active format. The granter refuses params of any other shape (`400
-  invalid_request`, which is what the old empty params now get), then checks the
-  proof's binding to this session and its signature (`401
-  authentication_failed`), then that `replaces` is the token it last delivered to
-  that identity and is not revoked (`403 capability_revoked`). An expired
-  `replaces` is accepted. A renew always mints a fresh token, so the same renew
-  presented again is refused.
-  `ConnectHandler` publishes the new type, and `protocol.CreateSessionRenew`
-  builds the request.
+- **A handshake mint revokes nothing.** When `authenticate`, `connect:renew` or
+  the dialing end's grant mints a fresh token for a remote identity, every
+  earlier token of that identity stays valid until it expires or is revoked; its
+  issuance record is kept. A peer at 0.11.0 revoked the earlier token at the
+  fresh mint, which ended it on every session using it, and ended what had been
+  delegated from it, registered under it, or configured under it. A request
+  under such a token, refused `403 capability_revoked` at 0.11.0, is admitted.
+  To withdraw a remote, write its policy entry and then revoke every root
+  `Peer.IssuedRootsFor` names for it.
+- **`protocol.ReusableHandshakeToken` returns three values**, not four: the
+  token, its signature, and whether it may be handed back. It no longer reports
+  the token a fresh mint would replace.
+- **`protocol.RevokeReplacedHandshakeToken` is removed.** Nothing revokes at a
+  mint.
 - **`system/type:validate` takes `type_name`**, not `type_path`. Absent, the
   entity's own type is used; with neither, the answer is `400 invalid_request`.
 - **`system/capability:request` and `delegate` refuse an empty validity
@@ -90,6 +91,48 @@ Development lands on `dev`; `master` carries the last release.
 - **The validity order.** A capability whose `created_at` is later than now plus
   the skew is `capability_not_yet_valid` whatever its interval; it was
   `capability_expired` when its interval was also empty or expired.
+
+### Added
+
+- **`capability.IssuedRootsFor` and `Peer.IssuedRootsFor`** name every
+  unexpired, unrevoked root a peer issued to an identity and holds the issuance
+  record of: handshake tokens from either end, renewals, and the roots
+  `system/capability:request` minted. A record whose root cannot be read is
+  reported as an error, never skipped.
+- **`protocol.CreateSessionRenew`** builds a `connect:renew` for an established
+  session: no author, no capability, empty params, under the session's active
+  format.
+
+### Fixed
+
+- **`httplive.Outbound.FetchPublishedRoot` no longer fails when the publisher
+  moves its head mid-fetch.** Under write traffic a publisher re-publishes, and
+  a host serving the closure of its current signed root stops serving the
+  previous root's signature, so a pinned fetch that read the manifest just
+  before a re-publish failed with a 404 on the signature. The connector now
+  reads the manifest again and verifies the new head, up to three reads and only
+  while the manifest keeps changing. The same manifest served again without its
+  signature is still an error.
+
+### Validator
+
+- Six `security` rows check that a mint revokes nothing and that a withdrawal
+  reaches every root: `handshake_token_scope_change_leaves_earlier_live`,
+  `handshake_token_renewal_leaves_earlier_live`,
+  `renew_on_one_session_reaches_no_other`,
+  `handshake_token_dialer_remint_leaves_earlier_live`,
+  `withdrawal_reaches_every_root` and
+  `remint_ends_nothing_built_under_the_old_token`. They replace the three rows
+  that required the earlier token to be revoked.
+- Retired: `security.handshake_tokens_from_concurrent_authenticates_leave_one_live`
+  and `…_sequential_authenticates_leave_one_live`. Both required at most one
+  live token per identity, so a peer that mints fresh at every handshake failed
+  them; `handshake_token_scope_change_leaves_earlier_live` covers the sequential
+  case with the opposite assertion.
+- `transport_family.r3a_cap_hash_stable_across_reconnect` and
+  `session.session_persists_across_redial`: at a peer that mints fresh on
+  a redial, the earlier token must still be admitted. They required it to be
+  `403 capability_revoked`.
 
 ## [0.11.0] — 2026-12-03
 
