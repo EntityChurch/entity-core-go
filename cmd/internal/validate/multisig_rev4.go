@@ -50,9 +50,9 @@ func executeUnderRoot(client *PeerClient, base map[hash.Hash]entity.Entity, root
 // peerSignerOrSkip returns the peer under test as a constituent, or a SKIP
 // result when its on-disk key is unavailable (M6 needs the peer's signature).
 func peerSignerOrSkip(client *PeerClient, name string) (multiSigSigner, *CheckResult) {
-	peerKP, _, err := crypto.LookupKeypairByPeerID(string(client.RemotePeerID()))
+	peerKP, _, err := harnessPeerKey(client)
 	if err != nil {
-		r := skip(catMultiSig, name, multiSigRev4Ref, "needs the peer's on-disk key (M6 root-at-local); start it with a persistent name: "+err.Error())
+		r := skip(catMultiSig, name, multiSigRev4Ref, "needs a root the peer's own key signed (M6 root-at-local): "+err.Error())
 		return multiSigSigner{}, &r
 	}
 	id, err := peerKP.IdentityEntity()

@@ -84,9 +84,11 @@ func authenticateRequest(env entity.Envelope) (types.ExecuteData, error) {
 	// match in map order let anyone on a binding that is not secure add a
 	// second signature over the root and refuse an honest request about half
 	// the time.
+	// §7.3: a key_type this peer does not verify is 400 unsupported_key_type
+	// where a signature under it must verify (post-0.8.4 -C row 4).
 	ktByte, ktOK := authorData.KeyTypeByte()
-	if !ktOK {
-		return types.ExecuteData{}, fmt.Errorf("%w: author key_type %q not supported", ecerrors.ErrAuthenticationFailed, authorData.KeyType)
+	if !ktOK || !crypto.Verifies(ktByte) {
+		return types.ExecuteData{}, fmt.Errorf("%w: author key_type %q is not one this peer verifies", ecerrors.ErrUnsupportedKeyType, authorData.KeyType)
 	}
 	sawOverRoot, sawByAuthor := false, false
 	for _, e := range env.Included {

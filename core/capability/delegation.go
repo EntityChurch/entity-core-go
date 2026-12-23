@@ -137,12 +137,9 @@ func linkValidity(h hash.Hash, capData types.CapabilityTokenData) error {
 	f, s := FreshnessNow(), Skew()
 	switch CapabilityValidity(capData, f, s) {
 	case NotYetValid:
-		return fmt.Errorf("%w: %w: cap %s (start − S > F)", ecerrors.ErrCapabilityDenied, ecerrors.ErrCapabilityNotYetValid, h)
+		return fmt.Errorf("%w: %w: cap %s (created_at > F + S, or start − S > F)", ecerrors.ErrCapabilityDenied, ecerrors.ErrCapabilityNotYetValid, h)
 	case PastEnd:
-		return fmt.Errorf("%w: %w: cap %s (F ≥ end + S, or an empty interval)", ecerrors.ErrCapabilityDenied, ecerrors.ErrCapabilityExpired, h)
-	}
-	if capData.CreatedAt > f+s {
-		return fmt.Errorf("%w: %w: cap %s is future-dated (created_at > F + S)", ecerrors.ErrCapabilityDenied, ecerrors.ErrCapabilityNotYetValid, h)
+		return fmt.Errorf("%w: %w: cap %s (an empty interval, or F ≥ end + S)", ecerrors.ErrCapabilityDenied, ecerrors.ErrCapabilityExpired, h)
 	}
 	return nil
 }
@@ -367,11 +364,16 @@ func verifyLinkSignatures(current entity.Entity, capData types.CapabilityTokenDa
 		if err != nil {
 			return fmt.Errorf("%w: invalid granter identity: %v", ecerrors.ErrCapabilityDenied, err)
 		}
-		if _, ktOK := granterData.KeyTypeByte(); !ktOK {
-			return fmt.Errorf("%w: granter key_type %q not supported", ecerrors.ErrAuthenticationFailed, granterData.KeyType)
+		// §7.3: a key_type whose verification this peer does not state is
+		// 400 unsupported_key_type where a signature under it must verify; a
+		// signature that does not verify is the walker's unannotated DENY,
+		// 403 capability_denied (post-0.8.4 -C rows 4 and 21). Both read 401
+		// authentication_failed until 2026-12-06.
+		if kt, ktOK := granterData.KeyTypeByte(); !ktOK || !crypto.Verifies(kt) {
+			return fmt.Errorf("%w: granter key_type %q is not one this peer verifies", ecerrors.ErrUnsupportedKeyType, granterData.KeyType)
 		}
 		if !signatureVerifies(current.ContentHash, granterHash, granterData, included) {
-			return fmt.Errorf("%w: signature verification failed", ecerrors.ErrAuthenticationFailed)
+			return fmt.Errorf("%w: no signature over capability %s by its granter verifies", ecerrors.ErrCapabilityDenied, current.ContentHash)
 		}
 		return nil
 	}

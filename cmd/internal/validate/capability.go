@@ -62,7 +62,7 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("request_mint_temporal_ceiling", "V7 §6.2/§5.6 CAP-5 (0.8.1) — request over-long ttl_ms mints a CLAMPED token: 200 AND expires_at == MIN_DEFINED exactly (not a 403, not a `<=` check)")
 	r.Declare("request_policy_entry_scope_ceiling", "V7 §6.2 request step 3 — a request the caller's capability covers but its matched policy entry does not is 403 scope_exceeds_authority; inside both, it mints")
 	r.Declare("request_policy_entry_ttl_ceiling", "V7 §6.2 request step 4 — with no other defined term, the minted expires_at is exactly created_at + policy_entry.ttl_ms, however long the request asks")
-	r.Declare("request_ttl_zero_and_overflow", "V7 §5.6 CAP-6 (0.8.1) — ttl_ms:0 = expire immediately (created_at, before caller cap); overflow term drops out (no wrap, no saturate)")
+	r.Declare("request_ttl_zero_and_overflow", "V7 §5.6 CAP-6 (0.8.1), §6.2 rule 2 as PROPOSAL-POST-0.8.4-A R8 applies it to request — ttl_ms:0 defines an empty interval, so request refuses it 403 capability_expired and writes no issuance record (nothing new under system/capability/issued/); overflow term drops out (no wrap, no saturate)")
 	r.Declare("configure_rejects_base58_partial_prefix", "V7 §6.2 CAP-7 (0.8.1) — partial prefixes rejected in the Base58 encoding too (a truncated peer-id + glob → 400)")
 	r.Declare("ingest_rejects_unrepresentable_expiry", "V7 §6.2 CAP-6a INGEST (0.8.1; rust CAP-6b) — a RECEIVED token whose expires_at, not_before, OR created_at does not fit uint64 (bignum / negative / out of range) is malformed and MUST be refused via the capability_denied disposition (§5.2), NOT fail-open to never-expiring nor a silent decode drop")
 
@@ -819,11 +819,14 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 	})
 
 	// (u) CAP-6: two wire-observable properties of MIN_DEFINED.
-	//   1. ttl_ms == 0 is DEFINED and means expire immediately (created_at),
-	//      NOT "no bound". With a caller cap expiring in 1h, the minted expiry
-	//      MUST be strictly before the caller cap (≈ now). The pre-CAP-6 reading
-	//      (0 == not defined) would clamp to the caller cap instead, so
-	//      minted < caller_exp cleanly distinguishes the two.
+	//   1. ttl_ms == 0 is DEFINED: its bound is created_at, an empty
+	//      interval. Since PROPOSAL-POST-0.8.4-A R8 request is a mint that
+	//      refuses a grant already empty (§6.2 rule 2, "a peer never stores a
+	//      grant that is already empty"), so ttl_ms 0 → 403
+	//      capability_expired and no issuance record is written. Until
+	//      2026-12-06 this arm required a 200 mint expiring ≈ now; the reading
+	//      it guarded against (0 == not defined, clamped to the caller cap, a
+	//      200 with a later expiry) is still refused here, as a 200.
 	//   2. An overflowing created_at+ttl_ms term contributes NO ceiling — it
 	//      drops out, leaving the finite caller cap as the mint expiry. A wrap
 	//      would yield a past/earlier value < caller_exp; asserting == caller_exp
@@ -835,29 +838,14 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 		if len(client.Grants()) == 0 {
 			return SkipCheck("no authenticated grants")
 		}
-		// 1. ttl_ms == 0 → expire immediately.
+		// 1. ttl_ms == 0 → 403 capability_expired, nothing stored (-A R8).
 		callerExp := uint64(time.Now().UnixMilli()) + 3_600_000
 		childCap, childSig, err := buildChildCapWithExpiry(client, capRequestGrant(client), callerExp)
 		if err != nil {
 			return FailCheck("build child cap (zero): " + err.Error())
 		}
-		zero := uint64(0)
-		status, minted, err := requestPresentingCap(client, uri, childCap, childSig, []types.GrantEntry{capRequestGrant(client)}, &zero)
-		nowAfter := uint64(time.Now().UnixMilli())
-		if err != nil {
-			return FailCheck("ttl_ms:0 " + err.Error())
-		}
-		if status != 200 {
-			return FailCheck(fmt.Sprintf("ttl_ms:0 expected 200, got %d", status))
-		}
-		if minted.ExpiresAt == nil {
-			return FailCheck("ttl_ms:0 minted a token with nil expires_at — 0 must be a DEFINED ceiling (created_at), not the 'no bound' spelling (CAP-6 rule 2)")
-		}
-		if *minted.ExpiresAt >= callerExp {
-			return FailCheck(fmt.Sprintf("ttl_ms:0 minted expires_at=%d is NOT before the caller cap %d — 0 was treated as 'no bound' (clamped to caller) instead of expire-immediately (CAP-6 rule 2)", *minted.ExpiresAt, callerExp))
-		}
-		if *minted.ExpiresAt > nowAfter+300_000 {
-			return FailCheck(fmt.Sprintf("ttl_ms:0 minted expires_at=%d is far in the future — expected ≈ created_at (now)", *minted.ExpiresAt))
+		if out := requestTTLZeroRefused(ctx, client, uri, childCap, childSig); out != nil {
+			return *out
 		}
 		// 2. overflow term drops out.
 		callerExp2 := uint64(time.Now().UnixMilli()) + 3_600_000
@@ -938,7 +926,7 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 				// still pins no-wrap.
 			}
 		}
-		return PassCheck("ttl_ms:0 mints an immediately-expired token (created_at, before the caller cap) and an overflowing ttl_ms drops out leaving the caller-cap ceiling — CAP-6" + strongProbe)
+		return PassCheck("ttl_ms:0 → 403 capability_expired with no issuance record written (-A R8), and an overflowing ttl_ms drops out leaving the caller-cap ceiling — CAP-6" + strongProbe)
 	})
 
 	// (v) CAP-7: partial prefixes are rejected in the Base58 encoding too — not
@@ -1295,4 +1283,55 @@ func patternCovers(pattern, target string) bool {
 		}
 	}
 	return false
+}
+
+// requestTTLZeroRefused is request_ttl_zero_and_overflow's first arm
+// (PROPOSAL-POST-0.8.4-A R8): a request presenting childCap with ttl_ms 0
+// defines an empty interval, and request is a mint, so §6.2 rule 2 refuses it
+// 403 capability_expired and nothing is stored. "Nothing stored" is read off
+// system/capability/issued/ before and after, through the client whose
+// authority covers it; a listing that cannot be read leaves that half
+// unmeasured, which is a failure, never a pass.
+func requestTTLZeroRefused(ctx context.Context, client *PeerClient, uri string, childCap, childSig entity.Entity) *CheckOutcome {
+	out := func(o CheckOutcome) *CheckOutcome { return &o }
+	issued := "system/capability/issued/" // capability.IssuedRoot
+	reader := client.recordWriter()
+	before, _, err := reader.TreeListing(ctx, issued)
+	if err != nil {
+		return out(FailCheck("ttl_ms:0: the issuance records under " + issued + " cannot be listed, so \"nothing stored\" is not measured: " + err.Error()))
+	}
+	zero := uint64(0)
+	params, err := types.CapabilityRequestData{Grants: []types.GrantEntry{capRequestGrant(client)}, TTLMs: &zero}.ToEntity()
+	if err != nil {
+		return out(FailCheck("ttl_ms:0: build request params: " + err.Error()))
+	}
+	env, err := buildDelegatedExecute(client, childCap, childSig, uri, "request", params, nil)
+	if err != nil {
+		return out(FailCheck("ttl_ms:0: build delegated request: " + err.Error()))
+	}
+	resp, _, err := client.SendRawEnvelope(env)
+	if err != nil {
+		return out(FailCheck("ttl_ms:0: send: " + err.Error()))
+	}
+	st, code, _, err := extractStatusAndCode(resp)
+	if err != nil {
+		return out(FailCheck("ttl_ms:0: decode the answer: " + err.Error()))
+	}
+	after, _, err := reader.TreeListing(ctx, issued)
+	if err != nil {
+		return out(FailCheck("ttl_ms:0: the issuance records cannot be listed after the request, so \"nothing stored\" is not measured: " + err.Error()))
+	}
+	var fresh []string
+	for k := range after {
+		if _, ok := before[k]; !ok {
+			fresh = append(fresh, k)
+		}
+	}
+	if st != 403 || code != "capability_expired" {
+		return out(FailCheck(fmt.Sprintf("ttl_ms:0 answered %d/%q, want 403/\"capability_expired\" — ttl_ms 0 bounds the grant at created_at, an empty interval, and request is a mint that refuses a grant already empty (§6.2 rule 2, PROPOSAL-POST-0.8.4-A R8)", st, code)))
+	}
+	if len(fresh) > 0 {
+		return out(FailCheck(fmt.Sprintf("ttl_ms:0 was refused 403 capability_expired but %d issuance record(s) appeared under %s (%v): a refused mint stores nothing (-A R8)", len(fresh), issued, fresh)))
+	}
+	return nil
 }

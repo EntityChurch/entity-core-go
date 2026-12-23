@@ -31,6 +31,7 @@ func (c *PeerClient) AdoptCredential(from *PeerClient) {
 	c.capEntity = from.capEntity
 	c.capGrants = from.capGrants
 	c.authenticateIncluded = from.authenticateIncluded
+	c.deliveredToken = from.deliveredToken
 }
 
 // judgeRedial judges second, a fresh session under shared's key, against
@@ -68,8 +69,9 @@ const (
 )
 
 // sharedCredentialRevoked presents client's own token after cat. On 403
-// capability_revoked it names cat and renews, so the next category starts
-// with a live token; any other answer is not this guard's to judge.
+// capability_revoked it names cat and renews — or, when the renew is refused,
+// re-establishes the session — so the next category starts with a live
+// token; any other answer is not this guard's to judge.
 func sharedCredentialRevoked(ctx context.Context, client *PeerClient, cat string) []string {
 	if ctx.Err() != nil || client.CapEntity().ContentHash.IsZero() {
 		return nil
@@ -78,8 +80,13 @@ func sharedCredentialRevoked(ctx context.Context, client *PeerClient, cat string
 	if out != nil || st != 403 || code != "capability_revoked" {
 		return nil
 	}
+	// A renew names the token it replaces and is refused 403 when a marker
+	// revokes it (-E E1 step 3): a session whose token was revoked
+	// re-establishes, so the guard does too when the renew is refused.
 	if err := client.Renew(ctx); err != nil {
-		return []string{cat + " (and connect:renew after it failed: " + err.Error() + ")"}
+		if rerr := client.Reconnect(ctx); rerr != nil {
+			return []string{cat + " (connect:renew after it failed: " + err.Error() + "; and re-establishing failed: " + rerr.Error() + ")"}
+		}
 	}
 	return []string{cat}
 }

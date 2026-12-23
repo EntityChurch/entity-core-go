@@ -58,6 +58,10 @@ type PeerClient struct {
 	capEntity              entity.Entity
 	capGrants              []types.GrantEntry
 	authenticateIncluded   map[hash.Hash]entity.Entity // entities from authenticate response (granter identity, cap sig, etc.)
+	// deliveredToken is the handshake token the granter last delivered to
+	// this client's identity on this session — the authenticate's, then each
+	// renew's — which the next connect:renew names as replaced (-E E1).
+	deliveredToken hash.Hash
 
 	// V7 v7.69 §4.5a — the connection's negotiated active
 	// content_hash_format. Set during PerformHandshake after parsing the
@@ -904,6 +908,8 @@ func (c *PeerClient) finishHandshake(ctx context.Context, checks []CheckResult) 
 		c.capEntity = capEntity
 		// Save all included entities — needed for authenticated requests (granter identity, cap signature, etc.)
 		c.authenticateIncluded = authenticateRespEnv.Included
+		c.deliveredToken = grantData.Token
+		noteDelivered(c.remotePeerID, c.identityEntity.ContentHash, grantData.Token)
 	} else {
 		checks = append(checks, fail(cat, "authenticate_capability_in_included", "V7 §4.4", "capability token entity NOT found in included"))
 		return checks

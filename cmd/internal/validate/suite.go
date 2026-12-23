@@ -108,8 +108,8 @@ func (s *ValidationSuite) SetWSPeers(urls []string) {
 }
 
 // SetProfile selects the V7 v7.72 §9.0 conformance profile the suite
-// scores against. "core" runs the 16-category core-profile set, scores
-// type_system against the §9.5 53-type floor, runs the §9.5a
+// scores against. "core" runs the core-profile category set (CoreProfileCategoryCount), scores
+// type_system against the §9.5 type floor, runs the §9.5a
 // CORE-TREE-* vectors, and applies per-check carve-outs for extension-
 // targeted oracle checks. "full" (default) keeps historical behavior.
 // Empty string is treated as "full". Unknown profile is treated as

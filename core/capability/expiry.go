@@ -122,9 +122,17 @@ func ValidityAt(start uint64, end *uint64, f, s uint64) Validity {
 	return Valid
 }
 
-// CapabilityValidity is the predicate for a capability or chain link: start is
-// not_before when present, else created_at; end is expires_at.
+// CapabilityValidity is the predicate for a capability or chain link, in
+// §5.5's order (post-0.8.4 -E E6): a created_at later than F + S is not yet
+// valid whatever its not_before; then ValidityAt's empty interval, start − S
+// and end + S tests, with start not_before when present, else created_at,
+// and end expires_at. The created_at test ran last, in linkValidity only,
+// until 2026-12-06, so a future-dated link with an expired interval answered
+// capability_expired.
 func CapabilityValidity(c types.CapabilityTokenData, f, s uint64) Validity {
+	if c.CreatedAt > f+s {
+		return NotYetValid
+	}
 	start := c.CreatedAt
 	if c.NotBefore != nil {
 		start = *c.NotBefore

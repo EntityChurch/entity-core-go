@@ -5,7 +5,8 @@ package validate
 // `core` runs the core-profile category set (CoreProfileCategoryCount; never
 // hand-count it); extension-only
 // categories skip with diagnostic. The two profiles are publication
-// contracts: `core` scores against the 53-type floor (§9.5), the
+// contracts: `core` scores against the type floor (§9.5: 54 types, 55 with
+// core -E E1's renew params, carried ahead of the fold), the
 // CORE-TREE-* vector set (§9.5a), and the core handler set; `full`
 // keeps the historical behavior (every category, every type, every op).
 //
@@ -57,15 +58,18 @@ func inCoreProfile(cat string) bool {
 	return coreProfileCategories[cat]
 }
 
-// coreTypeFloor is the 53-type Core Type Floor Manifest per V7 v7.72
-// §9.5 — names verbatim from the spec table. A peer claiming
+// coreTypeFloor is the Core Type Floor Manifest per ENTITY-CORE-PROTOCOL
+// §9.5 — names verbatim from the spec table (54 at 0.8.4.9), plus the types
+// coreTypeFloorRuledAheadOfSpec carries on a proposal §9.5 does not yet say
+// (55 in all: PROPOSAL-POST-0.8.4-E E2a, "the unconditional floor is 55 with
+// E1's type"). A peer claiming
 // `--profile core` MUST publish these and SHOULD NOT publish others.
 // Types outside this floor are treated as matched-if-present, not-a-
 // FAIL-if-absent (same precedent shape as system/substitute/* via
 // isProvisionalType).
 //
-// Source: V7 v7.72 §9.5 (53 entries; cross-verified against
-// core/types/core.go::RegisterCoreTypes — zero re-classifications).
+// Source: §9.5, re-derived by TestCoreTypeFloorMatchesSpec (53 entries at
+// v7.72; session-proof made 54 at 0.8.3.26; E1's renew makes 55).
 var coreTypeFloor = map[string]bool{
 	// Primitives (8) — V7 §2.4
 	"primitive/any":    true,
@@ -90,9 +94,10 @@ var coreTypeFloor = map[string]bool{
 	"system/peer-id":   true,
 	"system/signature": true,
 
-	// Protocol surface (6) — V7 §3.1, §3.2, §3.3, §3.8
+	// Protocol surface (8) — V7 §3.1, §3.2, §3.3, §3.8
 	"system/protocol/connect/authenticate":  true,
 	"system/protocol/connect/hello":         true,
+	"system/protocol/connect/renew":         true, // core -E E1; ahead of §9.5 (coreTypeFloorRuledAheadOfSpec)
 	"system/protocol/connect/session-proof": true,
 	"system/protocol/error":                 true,
 	"system/protocol/execute":               true,
@@ -140,8 +145,16 @@ var coreTypeFloor = map[string]bool{
 	"system/deletion-marker": true,
 }
 
-// inCoreTypeFloor reports whether a type name is part of the V7 §9.5
-// Core Type Floor Manifest (the 53 normative core types).
+// coreTypeFloorRuledAheadOfSpec names the floor types coreTypeFloor carries
+// on a proposal §9.5's text does not yet say, each with its proposal.
+// TestCoreTypeFloorMatchesSpec fails the day §9.5 names one, so an entry here
+// cannot outlive its fold.
+var coreTypeFloorRuledAheadOfSpec = map[string]string{
+	"system/protocol/connect/renew": "PROPOSAL-POST-0.8.4-E DRAFT 2 E1 (§3.8: connect:renew's params; E2a: the unconditional floor is 55 with it)",
+}
+
+// inCoreTypeFloor reports whether a type name is part of the §9.5 Core Type
+// Floor Manifest (with the types carried ahead of it).
 func inCoreTypeFloor(name string) bool {
 	return coreTypeFloor[name]
 }

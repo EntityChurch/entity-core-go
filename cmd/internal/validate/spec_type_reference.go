@@ -49,15 +49,57 @@ var specOpenTypes = map[string]string{
 	"system/peer/published-root":          "the block's seq and published_at become uint (arch's type-block proposal, T-4); the seats are right",
 	"system/type/validate-request":        "the field is type_name, optional (core -38-D D1); every seat renames type_path when it builds -38-D",
 	"system/type/validate-result":         "the core's result becomes {valid, violations?, unevaluated_fields?} (core -38-D D2-D3); the seats follow EXTENSION-TYPE §8.4",
-	"system/envelope":                     "included is optional, as system/protocol/envelope's (core -38-D D4); the block is wrong",
 	"system/continuation/advance-request": "round state has no site in CONTINUATION (A-25z-2 (a), arch's)",
 	"system/continuation/join":            "round state has no site in CONTINUATION (A-25z-2 (b), arch's)",
 	"system/subscription":                 "disclosure and subscriber_capability are the active A-67 draft (§13.1, §14.1), built ahead of the fold",
 	"system/subscription/notification":    "uri is optional in the active A-67 draft (§14.1), built ahead of the fold",
 	"system/compute/subgraph":             "authorized_data_hashes is COMPUTE §3.1's sealed set, absent when empty (arch's type-block proposal, T-4); the block is wrong",
 	"system/encrypted":                    "the six mode fields are in ENCRYPTION §6.1, §7.2, §8.2's per-mode blocks (arch's type-block proposal, T-3)",
-	"core/envelope":                       "NATIVE §5 registers root and included as primitive/any; the core's system/protocol/envelope block types them core/entity (a stale restatement, routed to arch)",
-	"system/protocol/envelope":            "measured through NATIVE §5's core/envelope, whose root is primitive/any against the core block's core/entity (a stale restatement, routed to arch)",
+}
+
+// proposedBlock is a type's block as an active, for-build proposal states it,
+// ahead of the spec text it amends.
+type proposedBlock struct {
+	def      types.TypeDefinition
+	proposal string
+}
+
+// specProposedBlocks are the reference blocks a for-build proposal sets for
+// types the spec text still defines otherwise (or not at all). The census
+// measures against them in place of the text, and a divergence WARNs, never
+// FAILs, until the proposal folds ("defer the gate, never the
+// implementation"); each entry leaves this map when its fold lands and the
+// regenerated spec_type_blocks.json carries the same block.
+var specProposedBlocks = map[string]proposedBlock{
+	// E2b: the three envelope types are one shape. core/envelope types root
+	// and included as core/entity, included optional with key_type
+	// system/hash; the other two extend it with no fields. Replaces the
+	// holds that NATIVE §5's primitive/any core/envelope and -38-D D4's
+	// optional included were open questions.
+	"core/envelope": {types.TypeDefinition{Name: "core/envelope", Fields: map[string]types.FieldSpec{
+		"root":     {TypeRef: "core/entity"},
+		"included": {MapOf: &types.FieldSpec{TypeRef: "core/entity"}, KeyType: "system/hash", Optional: true},
+	}}, "PROPOSAL-POST-0.8.4-E DRAFT 2 E2b"},
+	"system/envelope":          {types.TypeDefinition{Name: "system/envelope", Extends: "core/envelope"}, "PROPOSAL-POST-0.8.4-E DRAFT 2 E2b"},
+	"system/protocol/envelope": {types.TypeDefinition{Name: "system/protocol/envelope", Extends: "core/envelope"}, "PROPOSAL-POST-0.8.4-E DRAFT 2 E2b"},
+	// E1: connect:renew's params, a floor type (§3.8).
+	"system/protocol/connect/renew": {types.TypeDefinition{Name: "system/protocol/connect/renew", Fields: map[string]types.FieldSpec{
+		"replaces": {TypeRef: "system/hash"},
+	}}, "PROPOSAL-POST-0.8.4-E DRAFT 2 E1"},
+}
+
+// referenceBlock is the block the census measures name against: an active
+// proposal's where one is held, else the spec text's.
+func referenceBlock(ref specReferenceFile, refErr error, name string) (types.TypeDefinition, string, bool) {
+	if p, ok := specProposedBlocks[name]; ok {
+		return p.def, "the spec's block as " + p.proposal + " states it (for build, not yet folded)", true
+	}
+	if refErr == nil {
+		if b, ok := ref.Blocks[name]; ok {
+			return b.Def, "the spec's block (" + b.Source + ")", true
+		}
+	}
+	return types.TypeDefinition{}, "", false
 }
 
 // specRuledTypes are types arch ruled the cohort wrong on (arch -27-a §3.2):
@@ -79,18 +121,16 @@ var specRuledTypes = map[string]string{
 func censusReference(local types.TypeDefinition, localReg *types.TypeRegistry) (types.TypeDefinition, string) {
 	ref, err := specReference()
 	lookup := func(name string) (types.TypeDefinition, bool) {
-		if err == nil {
-			if b, ok := ref.Blocks[name]; ok {
-				return b.Def, true
-			}
+		if d, _, ok := referenceBlock(ref, err, name); ok {
+			return d, true
 		}
 		return localReg.Get(name)
 	}
+	if d, src, ok := referenceBlock(ref, err, local.Name); ok {
+		return shapeOnly(flattenDef(d, lookup)), src
+	}
 	if err != nil {
 		return shapeOnly(flattenDef(local, lookup)), "go's descriptor (the spec reference did not load: " + err.Error() + ")"
-	}
-	if b, ok := ref.Blocks[local.Name]; ok {
-		return shapeOnly(flattenDef(b.Def, lookup)), "the spec's block (" + b.Source + ")"
 	}
 	if src, ok := ref.Conflicts[local.Name]; ok {
 		return shapeOnly(flattenDef(local, lookup)), fmt.Sprintf("go's descriptor: the spec defines this type twice with different bodies (%v)", src)
@@ -103,10 +143,8 @@ func censusReference(local types.TypeDefinition, localReg *types.TypeRegistry) (
 func flattenRemote(remote types.TypeDefinition, localReg *types.TypeRegistry) types.TypeDefinition {
 	ref, err := specReference()
 	return shapeOnly(flattenDef(remote, func(name string) (types.TypeDefinition, bool) {
-		if err == nil {
-			if b, ok := ref.Blocks[name]; ok {
-				return b.Def, true
-			}
+		if d, _, ok := referenceBlock(ref, err, name); ok {
+			return d, true
 		}
 		return localReg.Get(name)
 	}))

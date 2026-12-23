@@ -34,9 +34,15 @@ func (h *Handler) handleValidate(ctx context.Context, req *handler.Request) (*ha
 			"validate-request.entity does not decode as an entity: "+err.Error())
 	}
 
-	typeName := dispatch.TypePath
+	// -38-D D1: type_name absent means the entity's own type; both absent
+	// is 400 invalid_request.
+	typeName := dispatch.TypeName
 	if typeName == "" {
 		typeName = subject.Type
+	}
+	if typeName == "" {
+		return handler.NewErrorResponse(400, "invalid_request",
+			"validate-request names no type_name and its entity no type (§3.10)")
 	}
 
 	// Resolve the type definition. Strategy 1 (path-convention) per v1.1

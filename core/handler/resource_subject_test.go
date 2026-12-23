@@ -33,6 +33,8 @@ func TestResourceSubjectCardinality(t *testing.T) {
 		{"self-excluded", &types.ResourceTarget{Targets: []string{p}, Exclude: []string{p}}, "", "path_required"},
 		{"two", &types.ResourceTarget{Targets: []string{p, q}}, "", "ambiguous_resource"},
 		{"pattern", &types.ResourceTarget{Targets: []string{pat}}, "", "malformed_resource"},
+		// -E E7: a trailing / names a listing, never a binding.
+		{"trailing-slash", &types.ResourceTarget{Targets: []string{p + "/"}}, "", "malformed_resource"},
 		{"one-concrete", &types.ResourceTarget{Targets: []string{p}}, p, ""},
 	}
 	for _, tc := range cases {

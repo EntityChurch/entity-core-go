@@ -8,7 +8,6 @@ import (
 	"github.com/fxamacker/cbor/v2"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
-	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -359,9 +358,9 @@ const rowG4aListedSignerUnrunFormat = "chain_multisig_listed_signer_unrun_format
 // made only where a signer is looked up refuses the root with the unrun
 // signer listed first and admits it listed last. The row drives both.
 func probeG4aListedSignerUnrunFormat(client *PeerClient) CheckOutcome {
-	peerKP, _, err := crypto.LookupKeypairByPeerID(string(client.RemotePeerID()))
+	peerKP, _, err := harnessPeerKey(client)
 	if err != nil {
-		return SkipCheck("needs the peer's on-disk key to co-sign the root (M6); start it with a persistent name: " + err.Error())
+		return SkipCheck("needs the peer's key to co-sign the root (M6): " + err.Error())
 	}
 	peerID, err := peerKP.IdentityEntity()
 	if err != nil {

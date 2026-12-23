@@ -82,7 +82,7 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 	for _, localDef := range allLocalTypes {
 		localDef := localDef
 		prefix := "type_" + sanitizeName(localDef.Name)
-		// V7 v7.72 §9.5: under --profile core, types outside the 53-type
+		// V7 v7.72 §9.5: under --profile core, types outside the §9.5
 		// core floor are treated as provisional (matched-if-present,
 		// not-a-FAIL-if-absent). Same precedent shape as the
 		// system/substitute/* family — see isProvisionalType.
@@ -189,6 +189,9 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 			}
 			if q, open := specOpenTypes[localDef.Name]; open && outcome.severity != Pass {
 				return WarnCheck("held, the spec's reading is open: " + q + " — " + outcome.message)
+			}
+			if p, proposed := specProposedBlocks[localDef.Name]; proposed && outcome.severity != Pass {
+				return WarnCheck("held to " + p.proposal + " until it folds: " + outcome.message)
 			}
 			// Provisional family (R1 or v7.72 §9.5 non-floor): retain cross-
 			// impl-agreement coverage but downgrade FAIL→WARN so the

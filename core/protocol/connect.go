@@ -488,7 +488,7 @@ func (h *ConnectHandler) Manifest() types.HandlerManifestData {
 			// still answers it, but it is not advertised. ping is
 			// EXTENSION-NETWORK's.
 			"authenticate": {InputType: types.TypeAuthenticate, OutputType: types.TypeCapGrant},
-			"renew":        {OutputType: types.TypeCapGrant},
+			"renew":        {InputType: types.TypeRenew, OutputType: types.TypeCapGrant},
 			"ping":         {InputType: types.TypeNetworkPing, OutputType: types.TypeNetworkPong},
 		},
 	}
@@ -503,6 +503,7 @@ func (h *ConnectHandler) RegisterTypes(r *types.TypeRegistry) {
 	r.ReflectType(types.TypeHello, reflect.TypeOf(types.SessionHelloData{}))
 	r.ReflectType(types.TypeAuthenticate, reflect.TypeOf(types.SessionAuthenticateData{}))
 	r.ReflectType(types.TypeSessionProof, reflect.TypeOf(types.SessionProofData{}))
+	r.ReflectType(types.TypeRenew, reflect.TypeOf(types.RenewData{}))
 
 	// Semantic type overrides for peer_id fields.
 	r.OverrideField(types.TypeHello, "peer_id", types.FieldSpec{TypeRef: "system/peer-id"})
@@ -981,7 +982,7 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 			"authenticate.peer_id does not match the hello peer_id for this connection (§4.6)")
 	}
 
-	return h.issueConnectionGrant(req, cs, claimedPeerID, authenticateData.PublicKey, identity.ContentHash)
+	return h.issueConnectionGrant(req, cs, claimedPeerID, authenticateData.PublicKey, identity.ContentHash, nil)
 }
 
 // issueConnectionGrant is the tail of a successful authenticate, shared by the
@@ -990,7 +991,7 @@ func (h *ConnectHandler) handleAuthenticate(ctx context.Context, req *handler.Re
 // persist the session entity, and mark the connection established.
 // remoteIdentityContentHash is the identity hash the proof's signature
 // named — the authored hash, never a re-derivation (v7.69 §1.8).
-func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *ConnectionState, claimedPeerID crypto.PeerID, publicKey []byte, remoteIdentityContentHash hash.Hash) (*handler.Response, error) {
+func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *ConnectionState, claimedPeerID crypto.PeerID, publicKey []byte, remoteIdentityContentHash hash.Hash, renew *renewStep) (*handler.Response, error) {
 	var err error
 	// Create connection capability for the remote peer.
 	// V7.69 §1.8 application — identity references. The connecting peer's
@@ -1033,6 +1034,26 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 	// that names the new token, so a concurrent authenticate or renew for
 	// this remote reads what this one records, and reuses it or revokes it.
 	defer LockSessionSlot(string(h.localPeerID), remoteIdentityContentHash)()
+	// Core -E E1 step 3, under the lock so two renewals naming one token
+	// resolve to one mint and one 403: replaces is the token this peer last
+	// delivered to the remote, and unrevoked.
+	if renew != nil {
+		var li store.LocationIndex
+		if req.Context != nil {
+			li = req.Context.LocationIndex
+		}
+		if li == nil {
+			return handler.NewErrorResponse(403, "capability_revoked", "renew: the last-delivered record cannot be read (-E E1 step 3)")
+		}
+		holds, err := renewReplacedHolds(req.Context.Store, li, string(h.localPeerID), remoteIdentityContentHash, renew.replaces)
+		if err != nil {
+			return nil, err
+		}
+		if !holds {
+			return handler.NewErrorResponse(403, "capability_revoked",
+				"renew.replaces is not the handshake token this peer last delivered to the renewer, or a marker revokes it (-E E1 step 3)")
+		}
+	}
 	// S-8: validity is judged on F, so the mint stamps by F.
 	now := capability.FreshnessNow()
 	var capEntity, capSigEntity entity.Entity
@@ -1056,7 +1077,13 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 		found      bool
 		prevMinted entity.Entity
 	)
-	if req.Context != nil && req.Context.Store != nil && req.Context.LocationIndex != nil {
+	if renew != nil {
+		// A renew always mints [MUST] (-E Amendment 1 ruling 1: §4.2's
+		// reuse is authenticate's only): a reused token would leave replaces
+		// the last delivered, and the same renew would pass step 3 again.
+		// prevMinted is still what the fresh mint revokes.
+		prevMinted, _ = ReadMintedCapability(req.Context.Store, req.Context.LocationIndex, string(h.localPeerID), remoteIdentityContentHash)
+	} else if req.Context != nil && req.Context.Store != nil && req.Context.LocationIndex != nil {
 		capEntity, capSigEntity, prevMinted, found = ReusableHandshakeToken(
 			req.Context.Store, req.Context.LocationIndex, h.localPeerID, h.localIdentity,
 			remoteIdentityContentHash, grants, lifetime, cs.ActiveHashFormat, now)

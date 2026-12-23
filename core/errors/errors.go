@@ -124,6 +124,12 @@ var (
 	// dispatch primitive.
 	ErrUnsupportedContentHashFormat = errors.New("unsupported content_hash_format")
 
+	// ErrUnsupportedKeyType indicates a signature that must be verified under
+	// a key_type this peer does not verify: `400 unsupported_key_type`
+	// wherever a signature under it must verify (core §7.3, §1.5), never at
+	// a peer_id's decode (post-0.8.4 -C row 4).
+	ErrUnsupportedKeyType = errors.New("unsupported key_type")
+
 	// ErrFrameTooLarge indicates a wire frame whose length prefix exceeds the
 	// peer's configured maximum payload size. V7 §4.10(a) — §9.1 floor MUST
 	// as of v7.75 (arch fold `414b892`, gate landed 3-way GREEN).

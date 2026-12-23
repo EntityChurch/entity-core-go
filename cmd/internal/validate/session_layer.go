@@ -47,6 +47,16 @@ type rawSession struct {
 	rcv     *session.Receiver
 	buf     []byte // DATA received, not yet framed
 	sawData bool
+
+	// What the session's own renew needs (-E E1), set by helloAndProof and
+	// an honest authenticate: the responder's hello (its formats), the
+	// identity this session runs as, and the token the granter last
+	// delivered to it.
+	hello     protocol.SessionHello
+	kp        crypto.Keypair
+	authed    bool
+	delivered hash.Hash
+	authResp  entity.Envelope
 }
 
 // dialRawSession runs the run's binding's initiator over a fresh TCP
@@ -283,7 +293,11 @@ func (r *rawSession) helloAndProof() (protocol.SessionHello, error) {
 	if err != nil {
 		return protocol.SessionHello{}, fmt.Errorf("no first frame: %w", err)
 	}
-	return protocol.VerifySessionHello(env, "", r.ch.Name, r.binding[:])
+	sh, err := protocol.VerifySessionHello(env, "", r.ch.Name, r.binding[:])
+	if err == nil {
+		r.hello = sh
+	}
+	return sh, err
 }
 
 // authenticate sends kp's session authenticate (optionally reshaped by
@@ -313,6 +327,9 @@ func (r *rawSession) authenticate(kp crypto.Keypair, remote crypto.PeerID, mutat
 		return 0, "", err
 	}
 	st, code, _, err := extractStatusAndCode(resp)
+	if err == nil && st == 200 && mutate == nil {
+		r.noteAuthenticated(kp, resp)
+	}
 	return st, code, err
 }
 
@@ -455,8 +472,9 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 	declareSessionFold27(r)
 	declareSessionAmend28(r)
 	declareSessionPost08329(r)
+	declareSessionRenewE1(r)
 	r.Declare("session_unauthored_non_connect_401", "V7 §4.6/§4.7/§6.5 as amended by core post-0.8.3.25 B C-14 (ruled 2026-10-13): an EXECUTE with no author whose target is not system/protocol/connect → 401 authentication_failed — §5.2's signature step is what an absent author fails (was not_session_author under S-12 rev 4)")
-	r.Declare("session_renew_returns_current_grant", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-6 (K-8): connect:renew on an established session returns the current grant, needing neither author nor capability, and carries its token")
+	r.Declare("session_renew_returns_current_grant", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-6 (K-8), signed as PROPOSAL-POST-0.8.4-E E1 requires: connect:renew on an established session returns the current grant, needing neither author nor capability, and carries its token")
 	if Channel == session.ChannelPlain {
 		r.Declare("plain_http_request_line_closed_no_byte", "core channel proposal §4.4 (DRAFT 4) / carried-request §9: a plain responder closes an HTTP request line at the first byte that is not \"ECP\", with no byte sent")
 	}
@@ -666,14 +684,26 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 		// connect:renew; an AUTHORED EXECUTE at a non-connect path; connect
 		// with an integer operation. Until 2026-11-30 only renew was driven,
 		// so a peer answering the other two with a signed response passed.
+		//
+		// The renew is signed (-E E1) by a fresh key naming ZERO_HASH, which
+		// is what a sender holding nothing from this granter names: every
+		// member is honest, so the only thing wrong with it is that the
+		// session is not established. An unsigned renew would have a second
+		// defect a peer could be answering instead.
 		arms := []struct {
 			name  string
-			build func(sh protocol.SessionHello) (entity.Envelope, error)
+			build func(rs *rawSession, sh protocol.SessionHello) (entity.Envelope, error)
 		}{
-			{"connect:renew", func(sh protocol.SessionHello) (entity.Envelope, error) { return renewEnvelope(sh.PeerID) }},
-			{"an authored tree:get", func(sh protocol.SessionHello) (entity.Envelope, error) { return preAuthAuthoredGet(sh.PeerID) }},
-			{"connect with an integer operation", func(sh protocol.SessionHello) (entity.Envelope, error) {
-				env, err := renewEnvelope(sh.PeerID)
+			{"connect:renew", func(rs *rawSession, _ protocol.SessionHello) (entity.Envelope, error) {
+				kp, _ := crypto.Generate()
+				return preAuthRenew(rs, kp)
+			}},
+			{"an authored tree:get", func(_ *rawSession, sh protocol.SessionHello) (entity.Envelope, error) {
+				return preAuthAuthoredGet(sh.PeerID)
+			}},
+			{"connect with an integer operation", func(rs *rawSession, _ protocol.SessionHello) (entity.Envelope, error) {
+				kp, _ := crypto.Generate()
+				env, err := preAuthRenew(rs, kp)
 				if err != nil {
 					return entity.Envelope{}, err
 				}
@@ -691,7 +721,7 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 				rs.close()
 				return FailCheck(a.name + ": " + err.Error())
 			}
-			env, err := a.build(sh)
+			env, err := a.build(rs, sh)
 			if err == nil {
 				err = rs.sendFrame(env)
 			}
@@ -961,7 +991,9 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 		if err != nil {
 			return FailCheck(err.Error())
 		}
-		piped, err := renewEnvelope(sh.PeerID)
+		// The pipelined renew is honest (signed by kp, ZERO_HASH): had the
+		// authenticate been accepted, it would have been served.
+		piped, err := preAuthRenew(rs, kp)
 		if err != nil {
 			return FailCheck(err.Error())
 		}
@@ -1024,25 +1056,19 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 		return expectCode(rs, 401, "authentication_failed")
 	})
 	r.Run("session_renew_returns_current_grant", func() CheckOutcome {
-		rs, _, sh, err := establishedRaw(addr)
+		rs, _, _, err := establishedRaw(addr)
 		if err != nil {
 			return FailCheck(err.Error())
 		}
 		defer rs.close()
-		env, err := renewEnvelope(sh.PeerID)
-		if err != nil {
-			return FailCheck(err.Error())
-		}
-		if err := rs.sendFrame(env); err != nil {
-			return FailCheck(err.Error())
-		}
-		resp, err := rs.readEnvelope()
+		// Signed, naming the token the authenticate delivered (-E E1).
+		resp, st, code, err := rs.renew()
 		if err != nil {
 			return FailCheck("no answer to renew: " + err.Error())
 		}
-		st, code, rd, err := extractStatusAndCode(resp)
+		_, _, rd, err := extractStatusAndCode(resp)
 		if err != nil || st != 200 {
-			return FailCheck(fmt.Sprintf("renew answered %d/%q, %v", st, code, err))
+			return FailCheck(fmt.Sprintf("a signed renew naming the delivered token answered %d/%q, %v", st, code, err))
 		}
 		// The token renew delivers is a capability grant the response carries.
 		// Its lifetime is the session's policy entry's ttl_ms, none without
@@ -1061,14 +1087,15 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 		}
 		return PassCheck("renew answered 200 with the current grant, carrying its token")
 	})
+	runSessionRenewE1(r, addr, client)
 	runSessionAudience(client, r)
 	r.Run("session_close_answers_admitted_then_closes", func() CheckOutcome {
-		rs, _, sh, err := establishedRaw(addr)
+		rs, _, _, err := establishedRaw(addr)
 		if err != nil {
 			return FailCheck(err.Error())
 		}
 		defer rs.close()
-		env, err := renewEnvelope(sh.PeerID)
+		env, err := rs.signedRenew()
 		if err != nil {
 			return FailCheck(err.Error())
 		}
@@ -1132,40 +1159,6 @@ func preAuthAuthoredGet(remote crypto.PeerID) (entity.Envelope, error) {
 	}
 	a := &carriedParty{kp: kp, id: id, peer: remote}
 	return a.requestWith(capEnt, map[hash.Hash]entity.Entity{capEnt.ContentHash: capEnt, capSig.ContentHash: capSig}, func(*types.ExecuteData) {})
-}
-
-// renewEnvelope is a connect:renew EXECUTE — the session's own, no author.
-func renewEnvelope(remote crypto.PeerID) (entity.Envelope, error) {
-	p, err := buildAnyParams(map[string]interface{}{})
-	if err != nil {
-		return entity.Envelope{}, err
-	}
-	raw, err := ecf.Encode(p)
-	if err != nil {
-		return entity.Envelope{}, err
-	}
-	exec, err := types.ExecuteData{RequestID: protocol.NewRequestID(), URI: "system/protocol/connect",
-		Operation: "renew", Params: cbor.RawMessage(raw)}.ToEntity()
-	if err != nil {
-		return entity.Envelope{}, err
-	}
-	return entity.NewEnvelope(exec, nil), nil
-}
-
-func (r *rawSession) renew(remote crypto.PeerID) (uint, string, error) {
-	env, err := renewEnvelope(remote)
-	if err != nil {
-		return 0, "", err
-	}
-	if err := r.sendFrame(env); err != nil {
-		return 0, "", err
-	}
-	resp, err := r.readEnvelope()
-	if err != nil {
-		return 0, "", err
-	}
-	st, code, _, err := extractStatusAndCode(resp)
-	return st, code, err
 }
 
 func expectCode(rs *rawSession, status uint, code string) CheckOutcome {

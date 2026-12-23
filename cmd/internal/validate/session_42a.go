@@ -284,15 +284,19 @@ func runSession42aRows(r *CheckRunner, addr string, declaredMaxPayload int) {
 		}
 		return piped{rs: rs, writeErr: rs.sendPipelined(auth, tail, oneMessage)}, nil
 	}
+	// The renews here carry a frame-level defect (not canonical, nested past
+	// (d), past (g), a mistyped root member), which §4.7 refuses before any
+	// handler reads the frame, so they stay unsigned: -E E1's proof is read
+	// only once the frame reaches connect:renew, and none of these does.
 	ncRenew := func(remote crypto.PeerID) ([]byte, error) {
-		env, err := renewEnvelope(remote)
+		env, err := unsignedRenewEnvelope()
 		if err != nil {
 			return nil, err
 		}
 		return nonCanonicalFrame(env)
 	}
 	ncRenewPastG := func(remote crypto.PeerID) ([]byte, error) {
-		env, err := renewEnvelope(remote)
+		env, err := unsignedRenewEnvelope()
 		if err != nil {
 			return nil, err
 		}
@@ -469,7 +473,7 @@ func runSession42aRows(r *CheckRunner, addr string, declaredMaxPayload int) {
 	}
 	r.Run("session_42a_p3a_preauth_renew_mistyped_member_no_byte", func() CheckOutcome {
 		return preauthAndControl(func(remote crypto.PeerID) ([]byte, error) {
-			env, err := renewEnvelope(remote)
+			env, err := unsignedRenewEnvelope()
 			if err == nil {
 				env, err = withRootMember(env, "expires_at", "soon")
 			}
@@ -582,7 +586,7 @@ func runSession42aRows(r *CheckRunner, addr string, declaredMaxPayload int) {
 		return prefix[:], nil
 	}
 	pastD := func(remote crypto.PeerID) ([]byte, error) {
-		env, err := renewEnvelope(remote)
+		env, err := unsignedRenewEnvelope()
 		if err == nil {
 			// envelope map → included map → entity map → data: g1dDepth-3 arrays.
 			env, err = withIncluded(env, "app/42a-p1d-depth", append(bytes.Repeat([]byte{0x81}, g1dDepth-3), 0xf6))

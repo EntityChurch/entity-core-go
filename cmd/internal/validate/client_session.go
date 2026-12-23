@@ -164,6 +164,9 @@ func sessionAuthenticateAs(ctx context.Context, addr string, kp crypto.Keypair) 
 	if err != nil {
 		return 0, err.Error(), false
 	}
+	if tok, _, ok := responseGrantToken(resp); ok {
+		noteDelivered(sh.PeerID, identityHashOf(kp), tok)
+	}
 	return status, code, true
 }
 

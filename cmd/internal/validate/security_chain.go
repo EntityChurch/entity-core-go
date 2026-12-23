@@ -51,7 +51,7 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	r.Declare("chain_max_delegation_ttl_denied", "V7 §5.7 (delegation caveats)")
 	r.Declare("chain_operation_exclude_denied", "V7 §5.2/§5.6 (F2)")
 	r.Declare("chain_per_link_temporal_denied", "V7 §5.5 (F3)")
-	r.Declare("chain_mid_link_expiry_denied", "V7 §5.5 (per-link expiry walk, V1)")
+	r.Declare("chain_mid_link_expiry_denied", "V7 §5.5 per-link validity (V1), retargeted by PROPOSAL-POST-0.8.4-A R7 — a 3-link chain whose middle link has an empty interval (not_before after expires_at), every expires_at inside its parent's and the leaf valid → 403 capability_expired (-E E6 orders the empty-interval test first); control: the same chain with a non-empty middle interval, admitted (skipped where the peer is not armed for admission)")
 	r.Declare("chain_parent_exclude_drop_denied", "V7 §5.6 (F4)")
 	r.Declare("chain_malformed_resource_pattern", "V7 §1.11 fail-closed (F5)")
 	r.Declare("chain_content_hash_substitution", "V7 §5.2 (F6)")
@@ -245,6 +245,8 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	// -41-B DRAFT 5 G4-a; -41-C DRAFT 3 G10-a, G11-a.
 	runDraft5ChainRows(r, client, admitSkip)
 	runDraft41CRows(r, client, admitSkip)
+	// post-0.8.4 -A R4, -E E6.
+	runPost084AERows(r, client, admitSkip)
 	// -41-C DRAFT 7 F2-a, F3-a, F4-a, F6-a (keystone A-01b-1).
 	runDraft41CFRows(r, client, admitSkip)
 	// post-0.8.3.30 C §6. Not gated on admit: each writes at the client's own
@@ -712,39 +714,68 @@ func probeContentHashSubstitution(client *PeerClient) CheckResult {
 		"chain_content_hash_substitution", "V7 §5.2 (F6)")
 }
 
-// probeChainMidLinkExpiryDenied (V1, V7 §5.5 per-link temporal):
-// 3-link self-delegated chain whose MIDDLE link expired 1ms ago while the
-// leaf is still valid (expires_at = now + 1h). A chain walk that only
-// validates the leaf's temporal window — or that re-checks expiry at
-// delegation time but not at request time — will accept this; a per-link
-// expiry walk at request-validation time MUST deny.
+// probeChainMidLinkExpiryDenied (V1, V7 §5.5 per-link validity), retargeted
+// by PROPOSAL-POST-0.8.4-A R7: a 3-link self-delegated chain whose MIDDLE
+// link has an empty validity interval (not_before 10 min ahead, expires_at 3
+// min ahead) under a valid leaf → 403 capability_expired. A walk that judges
+// only the leaf's validity admits it.
 //
-// Sibling to probePerLinkTemporal (F3, not_before case). F3 isolated stale
-// future authority; V1 isolates stale past authority on an intermediate link.
-// Arch capability-coverage audit flagged this as gated only
-// transitively by verify_cap_chain; this vector pins it directly.
+// Until 2026-12-06 the middle link was expired by time (expires_at in the
+// past) under a leaf valid for an hour: that leaf expires after its parent,
+// which the chain step refuses (§5.6, 403 capability_denied) before validity,
+// so the row duplicated chain_link_expiring_after_parent_denied and never
+// reached per-link validity. No construction by expires_at alone can isolate
+// it — a leaf expiring with or before an expired parent is itself expired —
+// and an empty interval on the interior link can (R7). Every expires_at here
+// is inside its parent's, so the chain step passes; the leaf is valid; the
+// middle link fails validity's empty-interval test, which (-E E6) is decided
+// before its future start, so the code is capability_expired. The control is
+// the same chain with the middle link's not_before dropped, admitted; a peer
+// not armed for admission skips, as the other admit-gated chain rows do.
 func probeChainMidLinkExpiryDenied(client *PeerClient) CheckResult {
+	const name = "chain_mid_link_expiry_denied"
+	const ref = "V7 §5.5 per-link validity, as PROPOSAL-POST-0.8.4-A R7 isolates it (an empty interval on the interior link) and -E E6 orders it"
 	now := uint64(time.Now().UnixMilli())
-	middleExpired := now - 2*300_000 // middle: expired past every declared skew (S-8: valid until F ≥ end + S, S ≤ 300 s)
-	leafValid := now + 60*60*1000    // leaf: valid for another hour
-	wildcard := types.GrantEntry{
-		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
-		Resources:  types.CapabilityScope{Include: []string{"*"}},
-		Operations: types.CapabilityScope{Include: []string{"*"}},
+	const minute = 60 * 1000
+	rootExp, midExp, leafExp := now+4*minute, now+3*minute, now+2*minute
+	midStart := now + 10*minute
+	caps := func(empty bool) []chainCap {
+		c := validChainCaps(nil, 3)
+		c[0].expiresAt, c[1].expiresAt, c[2].expiresAt = &rootExp, &midExp, &leafExp
+		if empty {
+			c[1].notBefore = &midStart
+		}
+		return c
 	}
-	// Three-link chain: connection cap → root (valid) → middle (expired) → leaf (valid).
-	// buildSelfChainExecute roots at the connection cap; the slice below is everything
-	// downstream of it. Three caps in the slice = three-link delegated chain.
-	env, _, err := buildSelfChainExecute(client, []chainCap{
-		{grant: wildcard}, // root of the self-chain
-		{grant: wildcard, expiresAt: &middleExpired}, // middle: expired
-		{grant: wildcard, expiresAt: &leafValid},     // leaf: valid now
-	}, serverTreeURI(client), "get", &types.ResourceTarget{Targets: []string{"system/type/system/peer"}})
+	// Without admission the chain step answers first (the connection cap
+	// does not cover the links), and validity is never reached.
+	if why := securityAdmitArmed(client); why != "" {
+		return skip(catSecurity, name, ref, why)
+	}
+	ctl, _, err := buildSelfChainExecute(client, caps(false), serverTreeURI(client), "get", admitResource())
 	if err != nil {
-		return fail(catSecurity, "chain_mid_link_expiry_denied", "V7 §5.5", "build: "+err.Error())
+		return fail(catSecurity, name, ref, "build control: "+err.Error())
 	}
-	return withCheck(denyOutcome(client, env, "3-link chain with an expired middle link (leaf still valid)", false),
-		"chain_mid_link_expiry_denied", "V7 §5.5 (per-link expiry walk, V1)")
+	if c := admitOutcome(client, ctl, "R7 control: the same chain with a non-empty middle interval"); c.Severity != Pass {
+		return fail(catSecurity, name, ref, "control failed, so the row cannot discriminate: "+c.Message)
+	}
+	controlNote := "control: the same chain with a non-empty middle interval admitted"
+	env, _, err := buildSelfChainExecute(client, caps(true), serverTreeURI(client), "get", admitResource())
+	if err != nil {
+		return fail(catSecurity, name, ref, "build: "+err.Error())
+	}
+	respEnv, _, err := client.SendRawEnvelope(env)
+	if err != nil {
+		return fail(catSecurity, name, ref, "no answer: "+err.Error())
+	}
+	st, code, _, err := extractStatusAndCode(respEnv)
+	if err != nil {
+		return fail(catSecurity, name, ref, "decode the answer: "+err.Error())
+	}
+	if st != 403 || code != "capability_expired" {
+		return fail(catSecurity, name, ref, fmt.Sprintf("a 3-link chain whose middle link has an empty interval (not_before after expires_at), the leaf valid and every expires_at inside its parent's, answered %d/%q, want 403/\"capability_expired\" (capability_not_yet_valid is the pre-E6 order; capability_denied is the chain step, which this input passes)", st, code))
+	}
+	return pass(catSecurity, name, ref, "an empty interval on the interior link under a valid leaf → 403/\"capability_expired\"; "+controlNote)
 }
 
 // probeCaptokFormDispatchMintedPLPresentedXpeer (V2a, V7 §3.6 / §5.2 PR-8 /

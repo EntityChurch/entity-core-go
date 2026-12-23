@@ -12,7 +12,7 @@ import (
 )
 
 // Core rules that only out-of-profile rows drove (keystone K-27a-2, confirmed by
-// arch -27-j §2): P-6, non-canonical ECF at a write, PATH-TOTAL and
+// arch -27-j §2): P-6, non-canonical ECF at a write, the path boundary and
 // CORE-RESOURCE-EFFECTIVE-1. Their existing rows ride EXTENSION-TREE merge and
 // extract, or EXTENSION-CONTENT get, so --profile core skips them and no
 // in-profile row gates the rule. These drive the same rules through
@@ -23,12 +23,15 @@ import (
 const (
 	catCoreRuleECF = "V7 §4.7/§4.11, ECF §9.2 (0.8.2.27; whole frame 0.8.3.23) — non-canonical ECF at a write, driven through core tree:put"
 	catCoreRuleP6  = "V7 §4.7/§4.11, ECF §3.5/§9.2 (0.8.3.24 P-6) — well-formed CBOR that is not ECF, driven through core tree:put"
-	// CORE-PARAMS-PATH-TOTAL-1's vector carries the path in params, which core
-	// put/get do not (§3.2: paths in resource, options in params). Its rule is
 	// §5.4's boundary property — every path reaching the index is validated,
-	// whatever carried it, and a boundary never asserts on one — so the core
-	// drive is the channel core put/get carry: the resource target.
-	catCoreRulePathTotal = "V7 §1.4/§5.4 (CORE-PARAMS-PATH-TOTAL-1's boundary property; post-0.8.3.29 D-16) — a malformed path on the channel core tree:put/get carry: put → 400 invalid_path, get → 4xx, and the session survives"
+	// whatever carried it, and a boundary never asserts on one — driven on the
+	// channel core put/get carry: the resource target (§3.2: paths in
+	// resource, options in params). Its params-path vector,
+	// CORE-PARAMS-PATH-TOTAL-1, is EXTENSION-TREE's since
+	// PROPOSAL-POST-0.8.4-E E5 (no core operation hands a params path to the
+	// tree), and no core row replaces it; these rows are the resource-target
+	// half of CORE-TREE-PATH-FLEX-1's rejection set.
+	catCoreRulePathTotal = "ENTITY-CORE-PROTOCOL §1.4/§5.4 (the boundary property on the resource target; CORE-TREE-PATH-FLEX-1; post-0.8.3.29 D-16) — a malformed path on the channel core tree:put/get carry: put → 400 invalid_path, get → 4xx, and the session survives"
 	catCoreRuleEffective = "V7 §3.3/§5.2/§6.3 (CORE-RESOURCE-EFFECTIVE-1) — driven through core tree:get (a, b, c; a scoped cap that does not cover P) and tree:put, a resource-requiring op (d, e)"
 )
 
@@ -46,6 +49,7 @@ func runTreeCoreRules(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("core_effective_witness_reads_q", catCoreRuleEffective)
 	r.Declare("core_effective_put_two_targets_ambiguous", catCoreRuleEffective)
 	r.Declare("core_effective_put_pattern_malformed", catCoreRuleEffective)
+	r.Declare("core_effective_put_trailing_slash_malformed", "ENTITY-CORE-PROTOCOL §3.3, §1.4 as amended by PROPOSAL-POST-0.8.4-E DRAFT 2 E7 — a trailing / names a listing, never a binding: tree:put, a resource-requiring op, whose single target ends in / → 400 malformed_resource; control: the same put at the path without the / → 200")
 	names := []string{
 		"core_put_control_valid_200",
 		"core_put_noncanonical_ecf_refused",
@@ -59,6 +63,7 @@ func runTreeCoreRules(ctx context.Context, client *PeerClient) []CheckResult {
 		"core_effective_witness_reads_q",
 		"core_effective_put_two_targets_ambiguous",
 		"core_effective_put_pattern_malformed",
+		"core_effective_put_trailing_slash_malformed",
 	}
 	if !client.Connected() {
 		for _, n := range names {
@@ -342,6 +347,31 @@ func runTreeCoreRules(ctx context.Context, client *PeerClient) []CheckResult {
 			return FailCheck(fmt.Sprintf("RESOURCE-EFFECTIVE e: tree:put at a single pattern target answered %d/%q, want 400 malformed_resource (§3.3: a pattern where a concrete path is required)", st, code))
 		}
 		return PassCheck("(e) tree:put at a single pattern target → 400 malformed_resource")
+	})
+	// -E E7: the concrete-path clause covers a trailing /, which names a
+	// listing (§1.4). get is not driven: a get with a trailing / is the
+	// listing form and requires no binding.
+	r.Run("core_effective_put_trailing_slash_malformed", func() CheckOutcome {
+		concrete := base + "/card/e7"
+		st, code, err := putTargets(&types.ResourceTarget{Targets: []string{concrete}})
+		if err != nil {
+			return FailCheck("control put send: " + err.Error())
+		}
+		if st != 200 {
+			return FailCheck(fmt.Sprintf("control: tree:put at %s answered %d/%q, want 200 — the row cannot discriminate", concrete, st, code))
+		}
+		unbind(concrete)
+		st, code, err = putTargets(&types.ResourceTarget{Targets: []string{concrete + "/"}})
+		if err != nil {
+			return FailCheck("put send: " + err.Error())
+		}
+		if st == 200 {
+			unbind(concrete, concrete+"/")
+		}
+		if st != 400 || code != "malformed_resource" {
+			return FailCheck(fmt.Sprintf("tree:put whose single target ends in / answered %d/%q, want 400 malformed_resource (-E E7: a trailing / names a listing, never a binding; §3.3 concrete-path clause)", st, code))
+		}
+		return PassCheck("tree:put at a single target ending in / → 400 malformed_resource; control: the same path without the / → 200")
 	})
 
 	return r.Results()

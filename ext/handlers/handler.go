@@ -147,9 +147,10 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 	// A single PATTERN target is malformed_resource (§6.2, 0.8.2.20): the
 	// install path names one handler. go read a wildcard here as a handler
 	// pattern until 2026-11-03, and no row sent one.
-	if corecap.IsPattern(eff[0]) {
+	// A target ending in / names a listing, never a binding (§1.4, -E E7).
+	if corecap.IsPattern(eff[0]) || strings.HasSuffix(eff[0], "/") {
 		return handler.NewErrorResponse(400, "malformed_resource",
-			"register requires a concrete install path, not a pattern: "+eff[0])
+			"register requires a concrete install path, not a pattern or a listing: "+eff[0])
 	}
 	pattern, ok := patternFromHandlerResource(eff[0], hctx.LocalPeerID)
 	if !ok {
@@ -374,9 +375,10 @@ func (h *Handler) handleUnregister(ctx context.Context, req *handler.Request) (*
 	// A single PATTERN target is malformed_resource (§6.2, 0.8.2.20): the
 	// install path names one handler. go read a wildcard here as a handler
 	// pattern until 2026-11-03, and no row sent one.
-	if corecap.IsPattern(eff[0]) {
+	// A target ending in / names a listing, never a binding (§1.4, -E E7).
+	if corecap.IsPattern(eff[0]) || strings.HasSuffix(eff[0], "/") {
 		return handler.NewErrorResponse(400, "malformed_resource",
-			"unregister requires a concrete install path, not a pattern: "+eff[0])
+			"unregister requires a concrete install path, not a pattern or a listing: "+eff[0])
 	}
 	pattern, ok := patternFromHandlerResource(eff[0], hctx.LocalPeerID)
 	if !ok {

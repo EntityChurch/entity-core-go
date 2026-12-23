@@ -131,31 +131,15 @@ func newCarriedPartyAs(addr string, kp crypto.Keypair) (*carriedParty, error) {
 		rs.close()
 		return nil, err
 	}
-	env, err := renewEnvelope(sh.PeerID)
-	if err == nil {
-		err = rs.sendFrame(env)
-	}
-	if err != nil {
-		rs.close()
-		return nil, err
-	}
-	_ = rs.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	resp, err := rs.readEnvelope()
-	if err != nil {
-		rs.close()
-		return nil, fmt.Errorf("renew: %w", err)
-	}
-	st, code, rd, err := extractStatusAndCode(resp)
-	var ge entity.Entity
-	var g types.CapabilityGrantData
-	if err != nil || st != 200 || ecf.Decode(rd.Result, &ge) != nil || ecf.Decode(ge.Data, &g) != nil {
-		rs.close()
-		return nil, fmt.Errorf("renew answered %d/%q (%v): no grant to author under", st, code, err)
-	}
-	tok, ok := resp.Included[g.Token]
+	// The grant to author under is the one the authenticate delivered. Until
+	// -E E1 this sent an unsigned renew to learn it; the authenticate's own
+	// answer carries the same grant, and a party that needs no renew does not
+	// depend on one.
+	resp := rs.authResp
+	_, tok, ok := responseGrantToken(resp)
 	if !ok {
 		rs.close()
-		return nil, fmt.Errorf("renew's grant names a token its response does not carry")
+		return nil, fmt.Errorf("the authenticate's 200 carries no grant naming a token it carries: no grant to author under")
 	}
 	return &carriedParty{rs: rs, kp: kp, id: id, token: tok, included: resp.Included, peer: sh.PeerID, hello: sh}, nil
 }

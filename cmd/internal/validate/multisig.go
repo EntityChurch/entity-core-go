@@ -428,10 +428,10 @@ func checkMultiSigValidAccepted(ctx context.Context, client *PeerClient) CheckRe
 	const name = "valid_2of3_peer_signed_accepted"
 	const ref = "V7 §5.5 (multisig M4/M6 accept)"
 
-	peerKP, _, err := crypto.LookupKeypairByPeerID(string(client.RemotePeerID()))
+	peerKP, _, err := harnessPeerKey(client)
 	if err != nil {
 		return skip(catMultiSig, name, ref,
-			"accept-path requires the peer's on-disk key (M6 root-at-local): peer keypair not locally available — ephemeral peer. Start it with a persistent name (peer-manager --name) to exercise this check: "+err.Error())
+			"accept-path requires the peer's on-disk key (M6 root-at-local; the marker isEnvironmentSkip reads): "+err.Error())
 	}
 	peerIdentity, err := peerKP.IdentityEntity()
 	if err != nil {
@@ -469,10 +469,10 @@ func checkMultiSigUnrecordedThenRecorded(ctx context.Context, client *PeerClient
 	const name = "off_protocol_root_unrecorded_denied_then_recorded_accepted"
 	const ref = "core -K DRAFT 2 §3.2, §8 (a root signed outside any operation of the peer's is recorded by the act that signs it)"
 
-	peerKP, _, err := crypto.LookupKeypairByPeerID(string(client.RemotePeerID()))
+	peerKP, _, err := harnessPeerKey(client)
 	if err != nil {
 		return skip(catMultiSig, name, ref,
-			"requires the peer's on-disk key (the root is co-signed with it): peer keypair not locally available — ephemeral peer: "+err.Error())
+			"the root is co-signed with the peer's key: "+err.Error())
 	}
 	peerIdentity, err := peerKP.IdentityEntity()
 	if err != nil {
@@ -665,7 +665,7 @@ func checkMultiSigPrecedenceM3BeatsInvalidSigs(ctx context.Context, client *Peer
 // `signers` AND have signed. That needs the peer's own key, so these rows
 // SKIP on an ephemeral peer exactly as the accept row does.
 func buildM4BelowThresholdExecute(client *PeerClient, operation, resourcePath string) (entity.Envelope, error, bool) {
-	peerKP, _, err := crypto.LookupKeypairByPeerID(string(client.RemotePeerID()))
+	peerKP, _, err := harnessPeerKey(client)
 	if err != nil {
 		return entity.Envelope{}, err, false
 	}
@@ -711,7 +711,7 @@ func checkMultiSigBelowThresholdWrite(ctx context.Context, client *PeerClient) C
 	env, err, haveKey := buildM4BelowThresholdExecute(client, "put", writePath)
 	if !haveKey {
 		return skip(catMultiSig, checkName, specRef,
-			"M4 isolation requires the peer's on-disk key (M6 must be satisfied before M4 is reachable): "+err.Error())
+			"M4 isolation needs the peer's own signature (M6 must be satisfied before M4 is reachable): "+err.Error())
 	}
 	if err != nil {
 		return fail(catMultiSig, checkName, specRef, err.Error())
@@ -742,7 +742,7 @@ func checkMultiSigBelowThreshold(ctx context.Context, client *PeerClient) CheckR
 	env, err, haveKey := buildM4BelowThresholdExecute(client, "get", "system/type/system/peer")
 	if !haveKey {
 		return skip(catMultiSig, checkName, specRef,
-			"M4 isolation requires the peer's on-disk key (M6 must be satisfied before M4 is reachable): "+err.Error())
+			"M4 isolation needs the peer's own signature (M6 must be satisfied before M4 is reachable): "+err.Error())
 	}
 	if err != nil {
 		return fail(catMultiSig, checkName, specRef, err.Error())

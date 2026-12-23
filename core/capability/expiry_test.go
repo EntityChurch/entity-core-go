@@ -56,9 +56,37 @@ func TestCapabilityValidityStartIsNotBeforeElseCreatedAt(t *testing.T) {
 		t.Fatalf("created_at past F+S with no not_before: %s, want not yet valid", got)
 	}
 	nb := uint64(f - 1)
-	withNB := types.CapabilityTokenData{CreatedAt: f + s + 1, NotBefore: &nb, ExpiresAt: &exp}
+	withNB := types.CapabilityTokenData{CreatedAt: f, NotBefore: &nb, ExpiresAt: &exp}
 	if got := CapabilityValidity(withNB, f, s); got != Valid {
 		t.Fatalf("not_before governs start when present: %s, want valid", got)
+	}
+}
+
+// TestCapabilityValidityOrder_E6 is §5.5's order (post-0.8.4 -E E6, -A R9):
+// a created_at later than F + S is not yet valid whatever its not_before and
+// whatever its interval; then an empty interval is expired whatever its
+// start, a future one included; then start − S; then end + S. Mutation: test
+// the interval before created_at → the future-dated empty and expired cases
+// answer expired.
+func TestCapabilityValidityOrder_E6(t *testing.T) {
+	const f, s = 10_000_000, 30_000
+	u := func(v uint64) *uint64 { return &v }
+	cases := []struct {
+		name string
+		c    types.CapabilityTokenData
+		want Validity
+	}{
+		{"future created_at, past not_before", types.CapabilityTokenData{CreatedAt: f + s + 1, NotBefore: u(f - 1), ExpiresAt: u(f + 3_600_000)}, NotYetValid},
+		{"future created_at, expired interval", types.CapabilityTokenData{CreatedAt: f + 3_600_000, NotBefore: u(f - 7_200_000), ExpiresAt: u(f - 3_600_000)}, NotYetValid},
+		{"future created_at, empty interval", types.CapabilityTokenData{CreatedAt: f + 3_600_000, ExpiresAt: u(f + 1_800_000)}, NotYetValid},
+		{"empty interval starting in the future", types.CapabilityTokenData{CreatedAt: f, NotBefore: u(f + 3_600_000), ExpiresAt: u(f + 1_800_000)}, PastEnd},
+		{"start ahead of F + S", types.CapabilityTokenData{CreatedAt: f, NotBefore: u(f + s + 1), ExpiresAt: u(f + 3_600_000)}, NotYetValid},
+		{"at end + S", types.CapabilityTokenData{CreatedAt: f - 7_200_000, ExpiresAt: u(f - s)}, PastEnd},
+	}
+	for _, tc := range cases {
+		if got := CapabilityValidity(tc.c, f, s); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
+		}
 	}
 }
 

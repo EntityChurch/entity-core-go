@@ -64,7 +64,18 @@ func TestCoreProfileCategoriesMatchSpec(t *testing.T) {
 
 	specSet, err := parseCoreCategoriesFromV9(string(body))
 	if err != nil {
-		t.Fatalf("parse §9.0 from spec at %s: %v", abs, err)
+		// PROPOSAL-POST-0.8.4-D moved the oracle-side contract out of §9.0
+		// into the suite's own document, beside the core spec: its §2.
+		suite := filepath.Join(filepath.Dir(abs), "ENTITY-CORE-CONFORMANCE-SUITE.md")
+		sb, rerr := os.ReadFile(suite)
+		if rerr != nil {
+			t.Fatalf("parse §9.0 from spec at %s: %v; and the suite document %s does not read: %v", abs, err, suite, rerr)
+		}
+		specSet, err = parseCoreCategoriesFromSuite(string(sb))
+		if err != nil {
+			t.Fatalf("the category set is neither in §9.0 at %s nor in the suite's §2 at %s: %v", abs, suite, err)
+		}
+		abs = suite
 	}
 	if len(specSet) == 0 {
 		t.Fatalf("parsed zero categories from §9.0 at %s — parser broke or §9.0 was restructured", abs)
@@ -104,6 +115,41 @@ func TestCoreProfileCategoriesMatchSpec(t *testing.T) {
 		t.Fatalf("coreProfileCategories drifted from V7 §9.0:\n  in spec but missing from map: %v\n  in map but not in spec:     %v",
 			missingFromMap, extraInMap)
 	}
+}
+
+// parseCoreCategoriesFromSuite extracts the same sentence from
+// ENTITY-CORE-CONFORMANCE-SUITE.md §2 (Scoring under --profile core), where
+// the oracle-side contract lives since PROPOSAL-POST-0.8.4-D.
+func parseCoreCategoriesFromSuite(spec string) (map[string]bool, error) {
+	start := strings.Index(spec, "## 2. Scoring under `--profile core`")
+	if start < 0 {
+		return nil, &parseErr{"the suite's §2 heading not found"}
+	}
+	end := strings.Index(spec[start:], "\n## 3.")
+	if end < 0 {
+		return nil, &parseErr{"the suite's §3 heading not found (could not bound §2)"}
+	}
+	return categorySentence(spec[start : start+end])
+}
+
+// categorySentence reads the back-ticked names of the "Runs the core-profile
+// category set" sentence in section, to the parenthetical that closes it.
+func categorySentence(section string) (map[string]bool, error) {
+	sentenceStart := strings.Index(section, "Runs the core-profile category set")
+	if sentenceStart < 0 {
+		return nil, &parseErr{`"Runs the core-profile category set" sentence not found`}
+	}
+	sentenceEnd := strings.Index(section[sentenceStart:], ")")
+	if sentenceEnd < 0 {
+		return nil, &parseErr{"could not find end of the category-set sentence"}
+	}
+	sentence := section[sentenceStart : sentenceStart+sentenceEnd]
+	re := regexp.MustCompile("`([a-z_][a-z0-9_]*)`")
+	out := map[string]bool{}
+	for _, m := range re.FindAllStringSubmatch(sentence, -1) {
+		out[m[1]] = true
+	}
+	return out, nil
 }
 
 // parseCoreCategoriesFromV9 extracts the back-ticked category names from
@@ -147,9 +193,9 @@ func parseCoreCategoriesFromV9(spec string) (map[string]bool, error) {
 	return out, nil
 }
 
-// TestCoreTypeFloorMatchesSpec re-derives the 53-type Core Type Floor from
-// V7 §9.5's fenced type blocks and asserts it equals `coreTypeFloor` in
-// profile.go. Same guard as the category drift test, one axis over: the
+// TestCoreTypeFloorMatchesSpec re-derives the Core Type Floor from §9.5's
+// fenced type blocks and asserts it equals `coreTypeFloor` in profile.go,
+// less the types carried ahead of the spec (coreTypeFloorRuledAheadOfSpec). Same guard as the category drift test, one axis over: the
 // type floor was hand-maintained with no spec check (S5 guardrail gap), so
 // a spec edit to §9.5 or a hand-edit to the map could silently diverge.
 func TestCoreTypeFloorMatchesSpec(t *testing.T) {
@@ -182,16 +228,28 @@ func TestCoreTypeFloorMatchesSpec(t *testing.T) {
 		t.Fatalf("parsed %d types from §9.5 at %s, want the %d it states — parser broke or §9.5 was restructured", len(specSet), abs, want)
 	}
 
-	var missingFromMap, extraInMap []string
+	var missingFromMap, extraInMap, folded []string
 	for k := range specSet {
 		if !coreTypeFloor[k] {
 			missingFromMap = append(missingFromMap, k)
 		}
+		if _, ahead := coreTypeFloorRuledAheadOfSpec[k]; ahead {
+			folded = append(folded, k)
+		}
 	}
 	for k := range coreTypeFloor {
-		if !specSet[k] {
+		if _, ahead := coreTypeFloorRuledAheadOfSpec[k]; !specSet[k] && !ahead {
 			extraInMap = append(extraInMap, k)
 		}
+	}
+	for k := range coreTypeFloorRuledAheadOfSpec {
+		if !coreTypeFloor[k] {
+			extraInMap = append(extraInMap, k+" (ruled ahead of the spec, but missing from the map)")
+		}
+	}
+	sort.Strings(folded)
+	if len(folded) > 0 {
+		t.Fatalf("§9.5 now names %v: the proposal has folded, so delete it from coreTypeFloorRuledAheadOfSpec", folded)
 	}
 	sort.Strings(missingFromMap)
 	sort.Strings(extraInMap)

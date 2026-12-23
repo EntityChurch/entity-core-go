@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
@@ -509,7 +510,7 @@ func (hctx *HandlerContext) ResourceSubject(op string) (string, *Response) {
 	msg := map[error]string{
 		ErrPathRequired:      op + " requires a resource target path",
 		ErrAmbiguousResource: op + " requires exactly one effective resource target",
-		ErrMalformedResource: op + " requires a concrete resource path, not a pattern: " + subject,
+		ErrMalformedResource: op + " requires a concrete resource path, not a pattern or a listing: " + subject,
 	}[err]
 	resp, rerr := NewErrorResponse(400, err.Error(), msg)
 	if rerr != nil {
@@ -521,14 +522,17 @@ func (hctx *HandlerContext) ResourceSubject(op string) (string, *Response) {
 // resourceSubject is §3.3's cardinality rule on an effective target list,
 // its one statement (ResourceSubject, KeepAtCallersRequest): empty →
 // ErrPathRequired, more than one → ErrAmbiguousResource, a single pattern →
-// ErrMalformedResource (returned with the pattern, for the message).
+// ErrMalformedResource (returned with the pattern, for the message), and so
+// is a single target ending in / (-E E7).
 func resourceSubject(eff []string) (string, error) {
 	switch {
 	case len(eff) == 0:
 		return "", ErrPathRequired
 	case len(eff) > 1:
 		return "", ErrAmbiguousResource
-	case capability.IsPattern(eff[0]):
+	case capability.IsPattern(eff[0]), strings.HasSuffix(eff[0], "/"):
+		// A trailing / names a listing, never a binding (§1.4): not a
+		// concrete path (post-0.8.4 -E E7).
 		return eff[0], ErrMalformedResource
 	}
 	return eff[0], nil

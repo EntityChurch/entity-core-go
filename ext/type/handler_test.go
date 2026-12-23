@@ -87,7 +87,7 @@ func (e *testEnv) hctx() *handler.HandlerContext {
 // entity, optionally pinning a type path. Returns the decoded result.
 func (e *testEnv) validate(t *testing.T, subject entity.Entity, typePath string) types.ValidateResultData {
 	t.Helper()
-	dispatch := types.ValidateRequestData{TypePath: typePath}
+	dispatch := types.ValidateRequestData{TypeName: typePath}
 	// Re-encode the entity into the dispatch envelope's `entity` field.
 	subjectBytes, err := ecf.Encode(subject)
 	if err != nil {

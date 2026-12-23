@@ -373,8 +373,10 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	//     authorization-domain default: cap structure / chain link /
 	//     attenuation / granter unresolvable / expiry / etc.)
 	//   - ErrAuthenticationFailed → 401 authentication_failed (auth-class
-	//     failures: missing author / signer-author mismatch / signature
-	//     verify fail / unsupported key_type)
+	//     failures: missing author / signer-author mismatch / the author's
+	//     signature does not verify)
+	//   - ErrUnsupportedKeyType  → 400 unsupported_key_type (§7.3: a
+	//     signature under a key_type this peer does not verify)
 	//
 	// An error matching no sentinel still fails closed, as 403 capability_denied
 	// — the §5.2 authorization-domain default above, and a pair §4.7's registry
@@ -415,6 +417,10 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 			// author at the signature step, the capability, a grantee, a
 			// granter, a signer or a parent at the chain step. Never a miss.
 			return d.makeErrorResponse(execData.RequestID, 400, "unsupported_content_hash_format", err.Error())
+		case errors.Is(err, ecerrors.ErrUnsupportedKeyType):
+			// §7.3, §1.5: a signature under a key_type this peer does not
+			// verify, the author's or a chain link's granter's (-C row 4).
+			return d.makeErrorResponse(execData.RequestID, 400, "unsupported_key_type", err.Error())
 		case errors.Is(err, ecerrors.ErrChainTooDeep):
 			// V7 §4.10(b) (v7.75 §9.1 floor MUST): a chain over max depth is a
 			// client-correctable structural excess, not an authz verdict.

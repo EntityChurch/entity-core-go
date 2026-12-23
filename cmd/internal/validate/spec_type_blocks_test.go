@@ -23,7 +23,7 @@ func loadSpecDocs(t *testing.T) map[string]string {
 	}
 	docs := map[string]string{}
 	for _, g := range []string{"entity-core-protocol/specs/*.md", "entity-system-architecture/specs/extensions/*.md",
-		"entity-system-architecture/specs/bridge-extensions/*.md", "entity-system-architecture/specs/sdk/*.md",
+		"entity-system-architecture/specs/bridge-extensions/*.md", "entity-system-architecture/specs/extra-extensions/*.md", "entity-system-architecture/specs/sdk/*.md",
 		"entity-system-architecture/specs/applications/*.md"} {
 		ms, _ := filepath.Glob(filepath.Join(root, g))
 		for _, m := range ms {
@@ -106,9 +106,23 @@ var goDescriptorDrift = map[string]string{
 	"system/encrypted":                    "go carries the six per-mode fields the block lacks (arch T-3)",
 	"system/type/validate-result":         "go publishes EXTENSION-TYPE §8.4's violations and unevaluated_fields; the core block is to match (core -38-D)",
 	"system/type/validate-request":        "go publishes type_path; renamed type_name when go builds core -38-D",
-	"system/envelope":                     "go publishes included optional; the block is to match (core -38-D D4)",
-	"core/envelope":                       "go types root and included core/entity, as the core block does; NATIVE §5 registers primitive/any (routed to arch)",
-	"system/protocol/envelope":            "the same, measured through NATIVE §5's core/envelope (routed to arch)",
+}
+
+// TestProposedBlocksAreNotRuledOrOpen: a type held to a proposal's block is
+// neither ruled (it cannot FAIL before its fold) nor open (the proposal
+// decides it).
+func TestProposedBlocksAreNotRuledOrOpen(t *testing.T) {
+	for n, p := range specProposedBlocks {
+		if p.def.Name != n || p.proposal == "" {
+			t.Errorf("%s: proposed block names %q, proposal %q", n, p.def.Name, p.proposal)
+		}
+		if _, ok := specRuledTypes[n]; ok {
+			t.Errorf("%s is held to a proposal and ruled", n)
+		}
+		if _, ok := specOpenTypes[n]; ok {
+			t.Errorf("%s is held to a proposal and open", n)
+		}
+	}
 }
 
 // TestRuledTypesAreNotGoDrift: a ruled type FAILs at every seat, so go's own

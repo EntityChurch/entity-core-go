@@ -156,9 +156,11 @@ func TestF159_NoVerifyingSignature_StillRefused(t *testing.T) {
 		}
 		plantOtherSigners(t, child.ContentHash, 2, included)
 		plantBadSignatures(t, child.ContentHash, delegate, 2, included)
+		// The walker's unannotated DENY: 403 capability_denied (post-0.8.4
+		// -C row 21), not 401.
 		err := VerifyChain(child, included, a.kp.PeerID())
-		if !errors.Is(err, ecerrors.ErrAuthenticationFailed) {
-			t.Fatalf("want ErrAuthenticationFailed, got %v", err)
+		if !errors.Is(err, ecerrors.ErrCapabilityDenied) {
+			t.Fatalf("want ErrCapabilityDenied, got %v", err)
 		}
 	})
 	t.Run("single-sig link, only others' good ones", func(t *testing.T) {

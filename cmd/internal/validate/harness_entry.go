@@ -2,12 +2,14 @@ package validate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/fxamacker/cbor/v2"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/conformance"
 )
@@ -85,12 +87,47 @@ func (c *PeerClient) Reconnect(ctx context.Context) error {
 	return nil
 }
 
-// Renew is connect:renew on this client's live session (S-6): it needs
-// neither author nor capability, and the peer answers with the grant its
-// handshake would mint now, on its own clock. The client adopts the returned
-// token.
+// Renew is connect:renew on this client's live session (S-6), signed as
+// -E E1 requires: a session proof by this client's identity over the
+// session's binding, its params naming the token the granter last delivered
+// to that identity. The client adopts the returned token.
+//
+// It names the token this client holds. When that answer is 403
+// capability_revoked and another of the harness's sessions under the same
+// identity was delivered a later token (a redial, a probe session), it names
+// that one once: a client with several sessions knows what each was handed.
 func (c *PeerClient) Renew(ctx context.Context) error {
-	env, err := renewEnvelope(c.remotePeerID)
+	err := c.renewNaming(c.deliveredToken)
+	if err == nil || c.identityEntity.ContentHash.IsZero() {
+		return err
+	}
+	var rf renewRefused
+	if errors.As(err, &rf) && rf.code == "capability_revoked" {
+		if last, ok := lastDeliveredTo(c.remotePeerID, c.identityEntity.ContentHash); ok && last != c.deliveredToken {
+			return c.renewNaming(last)
+		}
+	}
+	return err
+}
+
+// renewRefused is a renew the granter answered with something other than 200.
+type renewRefused struct {
+	status uint
+	code   string
+}
+
+func (e renewRefused) Error() string {
+	return fmt.Sprintf("connect:renew answered %d/%q", e.status, e.code)
+}
+
+// renewNaming sends this client's signed renew naming replaces.
+func (c *PeerClient) renewNaming(replaces hash.Hash) error {
+	if c.sessionConn == nil {
+		return fmt.Errorf("connect:renew needs a session: its proof binds the session's binding value (-E E1)")
+	}
+	b := c.sessionConn.Binding()
+	env, err := buildRenew(renewParts{signer: c.keypair, channel: c.sessionConn.Channel(), binding: b[:],
+		replaces: replaces, format: c.activeHashFormat})
 	if err != nil {
 		return err
 	}
@@ -98,26 +135,23 @@ func (c *PeerClient) Renew(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	st, code, rd, err := extractStatusAndCode(resp)
+	st, code, _, err := extractStatusAndCode(resp)
 	if err != nil {
 		return err
 	}
 	if st != 200 {
-		return fmt.Errorf("connect:renew answered %d/%q", st, code)
+		return renewRefused{st, code}
 	}
-	var ge entity.Entity
-	var g types.CapabilityGrantData
-	if ecf.Decode(rd.Result, &ge) != nil || ecf.Decode(ge.Data, &g) != nil || g.Token.IsZero() {
-		return fmt.Errorf("connect:renew's result is not a grant naming a token")
-	}
-	tok, ok := resp.Included[g.Token]
+	g, tok, ok := responseGrantToken(resp)
 	if !ok {
-		return fmt.Errorf("connect:renew's grant names a token its response does not carry")
+		return fmt.Errorf("connect:renew's result is not a grant naming a token its response carries")
 	}
 	td, err := types.CapabilityTokenDataFromEntity(tok)
 	if err != nil {
 		return err
 	}
+	c.deliveredToken = g
+	noteDelivered(c.remotePeerID, c.identityEntity.ContentHash, g)
 	c.capEntity = tok
 	c.capGrants = td.Grants
 	c.authenticateIncluded = resp.Included

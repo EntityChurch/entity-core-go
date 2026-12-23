@@ -122,15 +122,20 @@ func TestValidateResultV1Schema(t *testing.T) {
 	if !ok {
 		t.Fatalf("%s not registered", TypeValidateReq)
 	}
-	tp, ok := req.Fields["type_path"]
+	// -38-D D1 (core §3.10): type_name, a system/type/name, optional; the
+	// entity a core/entity. type_path is EXTENSION-TYPE §8.3's old spelling.
+	tn, ok := req.Fields["type_name"]
 	if !ok {
-		t.Fatal("validate-request missing 'type_path' field")
+		t.Fatal("validate-request missing 'type_name' field")
 	}
-	if !tp.Optional {
-		t.Error("type_path should be optional per §8.3")
+	if !tn.Optional || tn.TypeRef != "system/type/name" {
+		t.Errorf("type_name: want an optional system/type/name, got %+v", tn)
 	}
-	if _, present := req.Fields["type_name"]; present {
-		t.Error("validate-request still carries legacy 'type_name' field")
+	if e := req.Fields["entity"]; e.TypeRef != TypeCoreEntity {
+		t.Errorf("entity: want %s, got %+v", TypeCoreEntity, e)
+	}
+	if _, present := req.Fields["type_path"]; present {
+		t.Error("validate-request still carries the old 'type_path' field")
 	}
 }
 

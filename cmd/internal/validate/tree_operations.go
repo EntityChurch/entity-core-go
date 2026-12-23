@@ -76,8 +76,13 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("diff_walk_withheld_incomplete", "EXTENSION-TREE §3.8 R1/R3 (TREE-WALK-WITHHELD-1, TREE-WALK-PARENT-1)")
 
 	// Step 6: Extract
-	r.Declare("extract_malformed_path_total", "EXTENSION-TREE S6 / V7 §1.4 (CORE-PARAMS-PATH-TOTAL-1)")
-	r.Declare("merge_malformed_target_prefix_total", "EXTENSION-TREE S5 / V7 §1.4 (CORE-PARAMS-PATH-TOTAL-1)")
+	// The params-path rows are EXTENSION-TREE's checks: PROPOSAL-POST-0.8.4-E
+	// DRAFT 2 E5 moves CORE-PARAMS-PATH-TOTAL-1 out of the core suite (it
+	// sends extract, which a core peer answers 501). They run where
+	// EXTENSION-TREE is hosted and skip under --profile core with the other
+	// EXTENSION-TREE §9 ops.
+	r.Declare("extract_malformed_path_total", "EXTENSION-TREE S6 / ENTITY-CORE-PROTOCOL §1.4, §5.4 (the params-path row CORE-PARAMS-PATH-TOTAL-1, moved to EXTENSION-TREE's checks by PROPOSAL-POST-0.8.4-E E5)")
+	r.Declare("merge_malformed_target_prefix_total", "EXTENSION-TREE S5 / ENTITY-CORE-PROTOCOL §1.4, §5.4 (the params-path row CORE-PARAMS-PATH-TOTAL-1, moved to EXTENSION-TREE's checks by PROPOSAL-POST-0.8.4-E E5)")
 	r.Declare("extract_execute", "EXTENSION-TREE S6")
 	r.Declare("extract_result_type", "EXTENSION-TREE S6")
 	r.Declare("extract_envelope_decode", "EXTENSION-TREE S6")
@@ -138,7 +143,8 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("core_tree_put_1", "V7 v7.72 §9.5a (CORE-TREE-PUT-1)")
 	r.Declare("core_tree_put_cas_1", "V7 v7.72 §9.5a (CORE-TREE-PUT-CAS-1)")
 	r.Declare("core_tree_put_cas_2", "V7 v7.72 §9.5a (CORE-TREE-PUT-CAS-2)")
-	r.Declare("core_tree_delete_1", "V7 v7.72 §9.5a (CORE-TREE-DELETE-1) — system/deletion-marker semantics")
+	r.Declare("core_tree_delete_1", "ENTITY-CORE-CONFORMANCE-SUITE CORE-TREE-DELETE-1 as PROPOSAL-POST-0.8.4-E DRAFT 2 E3 re-targets it, ENTITY-CORE-PROTOCOL §6.3 — tree:put with entity absent at a bound path → 200; a subsequent get → 404; a listing omits the path and keeps its sibling; the same put at an unbound path → 404 not_found. (The arm \"emit fires deleted\" is observable only through a subscription, an extension's handler, and is not driven here)")
+	r.Declare("core_tree_deletion_marker_is_ordinary_binding", "PROPOSAL-POST-0.8.4-E DRAFT 2 E3, ENTITY-NATIVE-TYPE-SYSTEM §4.9 — the live tree is type-blind: a system/deletion-marker put at a path is an ordinary binding, so put → 200, get returns the marker, and a listing shows the path")
 	r.Declare("core_tree_listing_1", "V7 v7.72 §9.5a (CORE-TREE-LISTING-1) — §6.3 cap-coverage listing filter (MUST)")
 	r.Declare("core_tree_path_flex_1", "V7 v7.72 §9.5a (CORE-TREE-PATH-FLEX-1) — §1.4 path validation flex set")
 
@@ -1559,21 +1565,18 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 	})
 
 	r.Run("core_tree_delete_1", func() CheckOutcome {
-		// V7 §1.2a + ENTITY-NATIVE-TYPE-SYSTEM §4.9: deletion-marker is a
-		// zero-field content entity. Per v7.72 §9.5a:
-		//   PUT system/deletion-marker at a bound path → 200.
-		//   subsequent GET returns the marker (not the prior entity).
-		//   listing omits the path under the §6.3 filter convention.
-		// If Go's tree handler does not filter deletion-markered paths
-		// from listing today, this vector surfaces that as a §9.1-floor
-		// non-conformance — fix in-cycle per arch v7.72 Amendment 1.
+		// CORE-TREE-DELETE-1 as -E E3 re-targets it: live deletion is put
+		// with entity absent (§6.3). Until 2026-12-06 this row put a
+		// system/deletion-marker and required the listing to omit it — a
+		// filter keyed on one type that E3 removes (the tree layer reads no
+		// entity's type); core_tree_deletion_marker_is_ordinary_binding now
+		// pins the marker's side.
 		base := fmt.Sprintf("system/validate/core-tree/delete-1-%d", rand.Intn(100000))
 		path := base + "/target"
 		siblingPath := base + "/sibling-keep"
+		unboundPath := base + "/never-bound"
+		uri := fmt.Sprintf("entity://%s/system/tree", string(client.RemotePeerID()))
 
-		// Bind a real entity at `path`, plus a sibling at the same prefix
-		// (the sibling stays bound; the listing-omit check verifies that
-		// only the marker-bound path is filtered, not the whole prefix).
 		realData, _ := ecf.Encode(map[string]string{"v": "to-be-deleted"})
 		real, _ := entity.NewEntity("system/validate/core-tree", cbor.RawMessage(realData))
 		if _, err := client.TreePut(ctx, path, real); err != nil {
@@ -1584,59 +1587,93 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 		if _, err := client.TreePut(ctx, siblingPath, sib); err != nil {
 			return FailCheck("seed sibling entity: " + err.Error())
 		}
-
-		// Best-effort cleanup of both paths regardless of outcome.
 		defer func() {
-			uri := fmt.Sprintf("entity://%s/system/tree", string(client.RemotePeerID()))
 			for _, p := range []string{path, siblingPath} {
-				cleanParams, cleanResource, _ := createRemoveRequest(p)
-				if cleanParams.Type != "" {
-					client.SendExecute(ctx, uri, "put", cleanParams, cleanResource)
-				}
+				client.TreeRemove(ctx, p)
 			}
 		}()
 
-		// PUT system/deletion-marker (zero-field content entity per §1.2a).
-		// ecf.Encode of an empty map gives the canonical zero-field shape.
+		// put with entity absent at the bound path → 200.
+		remove := func(p string) (uint, string, error) {
+			params, res, err := createRemoveRequest(p)
+			if err != nil {
+				return 0, "", err
+			}
+			env, _, err := client.SendExecute(ctx, uri, "put", params, res)
+			if err != nil {
+				return 0, "", err
+			}
+			st, code, _, err := extractStatusAndCode(env)
+			return st, code, err
+		}
+		st, code, err := remove(path)
+		if err != nil {
+			return FailCheck("put with entity absent at the bound path: " + err.Error())
+		}
+		if st != 200 {
+			return FailCheck(fmt.Sprintf("put with entity absent at a bound path answered %d/%q, want 200 (§6.3)", st, code))
+		}
+		// A subsequent get → 404.
+		getParams, getRes, err := tree.CreateGetRequest(path, "")
+		if err != nil {
+			return FailCheck("build get: " + err.Error())
+		}
+		getEnv, _, err := client.SendExecute(ctx, uri, "get", getParams, getRes)
+		if err != nil {
+			return FailCheck("get after the delete: " + err.Error())
+		}
+		if st, code, _, err := extractStatusAndCode(getEnv); err != nil || st != 404 {
+			return FailCheck(fmt.Sprintf("get after the delete answered %d/%q (%v), want 404 — the binding is removed", st, code, err))
+		}
+		// A listing omits the path and keeps its sibling.
+		entries, _, err := client.TreeListing(ctx, base+"/")
+		if err != nil {
+			return FailCheck("listing of the delete-1 prefix: " + err.Error())
+		}
+		if _, ok := entries["sibling-keep"]; !ok {
+			return FailCheck(fmt.Sprintf("the listing dropped the sibling that was never deleted; entries=%v", mapKeysStr(entries)))
+		}
+		if _, ok := entries["target"]; ok {
+			return FailCheck(fmt.Sprintf("the listing still shows the deleted path; entries=%v", mapKeysStr(entries)))
+		}
+		// The same put at an unbound path → 404 not_found.
+		st, code, err = remove(unboundPath)
+		if err != nil {
+			return FailCheck("put with entity absent at an unbound path: " + err.Error())
+		}
+		if st != 404 || code != "not_found" {
+			return FailCheck(fmt.Sprintf("put with entity absent at an unbound path answered %d/%q, want 404/\"not_found\" (CORE-TREE-DELETE-1 as -E E3 states it)", st, code))
+		}
+		return PassCheck("put with entity absent: at a bound path → 200, then get → 404 and the listing omits it (its sibling kept); at an unbound path → 404 not_found. The emit arm is not driven here")
+	})
+
+	r.Run("core_tree_deletion_marker_is_ordinary_binding", func() CheckOutcome {
+		base := fmt.Sprintf("system/validate/core-tree/marker-%d", rand.Intn(100000))
+		path := base + "/marked"
+		defer client.TreeRemove(ctx, path)
 		markerData, _ := ecf.Encode(map[string]interface{}{})
 		marker, err := entity.NewEntity("system/deletion-marker", cbor.RawMessage(markerData))
 		if err != nil {
 			return FailCheck("build deletion-marker entity: " + err.Error())
 		}
 		if _, err := client.TreePut(ctx, path, marker); err != nil {
-			return FailCheck("put deletion-marker: " + err.Error())
+			return FailCheck("put a deletion-marker: " + err.Error())
 		}
-
-		// GET — spec says "returns the marker (not the prior entity)". An
-		// impl may also surface 404 if it treats deletion as full removal;
-		// note divergence but treat 404 as a WARN-class finding (v7.70
-		// erratum leaves the GET-after-delete shape open for some impls).
 		got, _, err := client.TreeGet(ctx, path)
-		gotMarker := err == nil && got.Type == "system/deletion-marker"
-		got404 := err != nil // best-effort: any GET error is treated as 404-class for this WARN path
-
-		// Listing should omit the marker-bound path per §6.3 / v7.72 §9.5a.
-		entries, _, listErr := client.TreeListing(ctx, base+"/")
-		if listErr != nil {
-			return FailCheck("listing of delete-1 prefix: " + listErr.Error())
+		if err != nil {
+			return FailCheck("get of the marker-bound path: " + err.Error() + " — under -E E3 the marker is an ordinary binding, and get returns it")
 		}
-		_, sawTarget := entries["target"]
-		_, sawSibling := entries["sibling-keep"]
-		if !sawSibling {
-			return FailCheck(fmt.Sprintf("listing dropped the sibling-keep entry (delete-marker filter is over-broad?); entries=%v", mapKeysStr(entries)))
+		if got.Type != "system/deletion-marker" || got.ContentHash != marker.ContentHash {
+			return FailCheck(fmt.Sprintf("get of the marker-bound path returned %s %s, want the marker %s", got.Type, got.ContentHash, marker.ContentHash))
 		}
-		if sawTarget {
-			// §9.1 listing filter for deletion-markers is not implemented
-			// — flag explicitly so the cohort can fix in-cycle.
-			return FailCheck(fmt.Sprintf("listing still shows deletion-markered path %q — V7 v7.72 §9.5a CORE-TREE-DELETE-1 + V7 §6.3 require listing to omit deletion-marker-bound paths (got entries: %v). Arch v7.72 Amendment 1 §1: fix in-cycle.", "target", mapKeysStr(entries)))
+		entries, _, err := client.TreeListing(ctx, base+"/")
+		if err != nil {
+			return FailCheck("listing of the marker's prefix: " + err.Error())
 		}
-		if gotMarker {
-			return PassCheck("PUT deletion-marker → GET returns marker, listing omits the path (V7 v7.72 §9.5a CORE-TREE-DELETE-1)")
+		if _, ok := entries["marked"]; !ok {
+			return FailCheck(fmt.Sprintf("the listing omits the marker-bound path (entries=%v) — -E E3: the tree layer reads no entity's type, so a listing shows every binding get returns", mapKeysStr(entries)))
 		}
-		if got404 {
-			return WarnCheck("PUT deletion-marker → GET returns 404 (impl treats marker as full removal); listing omit is correct (v7.72 §9.5a CORE-TREE-DELETE-1 passes the listing-filter MUST; the GET-after-delete shape is open across impls per v7.70 §1.2 erratum)")
-		}
-		return WarnCheck(fmt.Sprintf("PUT deletion-marker → GET returned type=%q (expected system/deletion-marker); listing-filter MUST passes — v7.72 §9.5a CORE-TREE-DELETE-1 partial", got.Type))
+		return PassCheck("a deletion-marker put at a path: 200, get returns it, and the listing shows the path (-E E3)")
 	})
 
 	r.Run("core_tree_listing_1", func() CheckOutcome {
@@ -1769,7 +1806,8 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck(fmt.Sprintf("all %d sub-pins passed (V7 §1.4 + §5.4 / v7.72 §9.5a CORE-TREE-PATH-FLEX-1)", len(subs)))
 	})
 
-	// --- CORE-PARAMS-PATH-TOTAL-1: a caller-controlled PARAMS path is a DISTINCT
+	// --- The params-path row (CORE-PARAMS-PATH-TOTAL-1 until -E E5 moved it to
+	// EXTENSION-TREE's checks): a caller-controlled PARAMS path is a DISTINCT
 	// channel from the resource target, so the dispatch resource pre-validator
 	// does not cover it. A malformed extract.paths[] / merge.target_prefix that
 	// reaches the location index MUST be refused (400), never crash the peer (a

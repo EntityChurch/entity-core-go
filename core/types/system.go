@@ -686,11 +686,12 @@ func CapabilityPolicyEntryDataFromEntity(e entity.Entity) (CapabilityPolicyEntry
 	return d, nil
 }
 
-// ValidateRequestData is the data payload for system/type/validate-request.
-// Per EXTENSION-TYPE v1.1 §8.3.
+// ValidateRequestData is the data payload for system/type/validate-request,
+// core §3.10 as -38-D D1 states it: the entity, and the type to check it
+// against, type_name, optional — absent, the entity's own type.
 type ValidateRequestData struct {
 	Entity   cbor.RawMessage `cbor:"entity"`
-	TypePath string          `cbor:"type_path,omitempty"`
+	TypeName string          `cbor:"type_name,omitempty"`
 }
 
 // ToEntity creates a system/type/validate-request entity.

@@ -350,23 +350,11 @@ func (h *Handler) handleListing(hctx *handler.HandlerContext, prefix string, get
 		}
 	}
 
-	// V7 §6.3 + v7.72 §9.5a CORE-TREE-DELETE-1: listing omits paths whose
-	// binding is a system/deletion-marker. Filter is O(1) per child via
-	// IsDeletionMarker (format-relative hash equality, no store I/O).
-	// A direct-child binding that IS a marker AND has no nested children
-	// drops entirely from the listing; if it still has children, the
-	// binding indicator is removed (the entry shows as directory-only).
-	for name, info := range children {
-		if info.hash == nil {
-			continue
-		}
-		if types.IsDeletionMarker(*info.hash) {
-			info.hash = nil
-			if !info.hasChildren {
-				delete(children, name)
-			}
-		}
-	}
+	// Core -E E3: the live tree is type-blind. A system/deletion-marker bound
+	// at a path is an ordinary binding, listed as any other (ENTITY-NATIVE-
+	// TYPE-SYSTEM §4.9); live deletion is put(path, null). Until 2026-12-06 a
+	// listing dropped marker-bound children, so get and list disagreed about
+	// one path.
 
 	// ENTITY-CORE-PROTOCOL §6.3: a listing returns ONLY entries the capability
 	// grants `get` access to, and the `count` field MUST reflect the filtered

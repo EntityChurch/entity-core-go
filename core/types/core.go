@@ -660,9 +660,11 @@ func RegisterCoreTypes(r *TypeRegistry) {
 	r.OverrideField("system/handler/operation-spec", "input_type", FieldSpec{TypeRef: "system/type/name", Optional: true})
 	r.OverrideField("system/handler/operation-spec", "output_type", FieldSpec{TypeRef: "system/type/name", Optional: true})
 
-	// validate-request: type_path field (EXTENSION-TYPE v1.1 §8.3 — optional).
-	r.OverrideField("system/type/validate-request", "type_path",
-		FieldSpec{TypeRef: "system/type/name", Optional: true})
+	// validate-request (core §3.10, -38-D D1): the entity is a core/entity,
+	// and type_name, optional, a system/type/name. EXTENSION-TYPE §8.3
+	// spelled it type_path.
+	r.OverrideField(TypeValidateReq, "entity", FieldSpec{TypeRef: TypeCoreEntity})
+	r.OverrideField(TypeValidateReq, "type_name", FieldSpec{TypeRef: "system/type/name", Optional: true})
 
 	// validate-result: violations array element, violation.kind one_of, etc.
 	r.OverrideField(TypeTypeViolation, "constraint", FieldSpec{TypeRef: "system/type/name", Optional: true})

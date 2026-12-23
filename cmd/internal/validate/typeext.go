@@ -181,7 +181,7 @@ func runType(ctx context.Context, client *PeerClient) []CheckResult {
 	}
 
 	doValidate := func(typeName string, subject entity.Entity) (types.ValidateResultData, error) {
-		dispatch := types.ValidateRequestData{TypePath: typeName}
+		dispatch := types.ValidateRequestData{TypeName: typeName}
 		raw, err := ecf.Encode(subject)
 		if err != nil {
 			return types.ValidateResultData{}, fmt.Errorf("encode subject: %w", err)

@@ -208,9 +208,9 @@ func mintUnsignedLeaf(client *PeerClient, parent hash.Hash) (entity.Entity, erro
 // one the responder holds at a signer's §3.5 pointer (rust -30-d §4: M4's
 // count read the pointer).
 func probeG7aMultiSigStoredSignature(ctx context.Context, client *PeerClient) CheckOutcome {
-	peerKP, _, err := crypto.LookupKeypairByPeerID(string(client.RemotePeerID()))
+	peerKP, _, err := harnessPeerKey(client)
 	if err != nil {
-		return SkipCheck("needs the peer's on-disk key to co-sign the root (M6); start it with a persistent name: " + err.Error())
+		return SkipCheck("needs the peer's key to co-sign the root (M6): " + err.Error())
 	}
 	peerID, err := peerKP.IdentityEntity()
 	if err != nil {

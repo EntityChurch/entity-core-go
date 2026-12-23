@@ -263,6 +263,15 @@ func (h *Handler) handleRequest(ctx context.Context, req *handler.Request) (*han
 	if policyOK {
 		expiresAt = corecap.ClampToEntry(expiresAt, policy) // rev 14 S-15
 	}
+	// §6.2 Mints at a caller's request rule 2, which binds request too
+	// (post-0.8.4 -A R8): a mint whose expires_at would not be later than its
+	// created_at — ttl_ms 0, or a presented capability already past its end —
+	// is refused, and nothing is stored. It minted an empty token until
+	// 2026-12-06.
+	if expiresAt != nil && *expiresAt <= createdAt {
+		return handler.NewErrorResponse(403, "capability_expired",
+			"the token request would mint has an empty validity interval (expires_at not later than created_at): a peer never stores a grant that is already empty (§6.2 rule 2)")
+	}
 
 	childData := types.CapabilityTokenData{
 		Grants:    rr.Grants,
@@ -403,6 +412,12 @@ func (h *Handler) handleDelegate(ctx context.Context, req *handler.Request) (*ha
 	// surface beyond the two clampMintExpiry guards arch's ROUTING-2026-08-17-h §2 named;
 	// CAP-6 rule 2 is stated generally over the §5.6 construction, which delegation is.
 	expiresAt := clampMintExpiry(createdAt, parentData.ExpiresAt, nil, dr.TTLMs)
+	// §6.2 Mints at a caller's request rule 2: delegate is a mint at the
+	// caller's request, so an empty interval is refused and nothing stored.
+	if expiresAt != nil && *expiresAt <= createdAt {
+		return handler.NewErrorResponse(403, "capability_expired",
+			"the delegated token would have an empty validity interval (expires_at not later than created_at): a peer never stores a grant that is already empty (§6.2 rule 2)")
+	}
 
 	parentH := parentEnt.ContentHash
 	childData := types.CapabilityTokenData{

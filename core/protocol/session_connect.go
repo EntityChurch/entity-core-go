@@ -16,6 +16,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -319,6 +320,52 @@ func CreateSessionAuthenticate(kp crypto.Keypair, remote crypto.PeerID, channel 
 	return entity.NewEnvelope(exec, inc), nil
 }
 
+// CreateSessionRenew is a connect:renew on an established session (core -E
+// E1): an EXECUTE on system/protocol/connect with no author and no
+// capability, whose params name the handshake token it replaces — the one
+// the granter delivered to kp's identity, or the zero Hash (ZERO_HASH) when
+// it holds none from that granter — and whose included carries kp's
+// system/peer, its session proof (role "renew", declarations the params'
+// hash) and the signature over it. A renew crosses after negotiation, so the
+// EXECUTE, its params, the proof and the signature are authored under the
+// session's active format; the identity entity is the floor's (§4.5a 1a).
+func CreateSessionRenew(kp crypto.Keypair, channel string, binding []byte, replaces hash.Hash, format byte) (entity.Envelope, error) {
+	identity, err := kp.IdentityEntity()
+	if err != nil {
+		return entity.Envelope{}, err
+	}
+	params, err := types.RenewData{Replaces: replaces}.ToEntityFormat(format)
+	if err != nil {
+		return entity.Envelope{}, err
+	}
+	proof, err := types.SessionProofData{Role: types.SessionRoleRenew, PeerID: string(kp.PeerID()), Channel: channel,
+		Declarations: params.ContentHash, Binding: binding}.ToEntityFormat(format)
+	if err != nil {
+		return entity.Envelope{}, err
+	}
+	sig, err := types.SignatureData{Target: proof.ContentHash, Signer: identity.ContentHash,
+		Signature: kp.Sign(proof.ContentHash.Bytes())}.ToEntityFormat(format)
+	if err != nil {
+		return entity.Envelope{}, err
+	}
+	raw, err := ecf.Encode(params)
+	if err != nil {
+		return entity.Envelope{}, err
+	}
+	exec, err := types.ExecuteData{
+		RequestID: NewRequestID(),
+		URI:       connectPath,
+		Operation: "renew",
+		Params:    cbor.RawMessage(raw),
+	}.ToEntityFormat(format)
+	if err != nil {
+		return entity.Envelope{}, err
+	}
+	return entity.NewEnvelope(exec, map[hash.Hash]entity.Entity{
+		identity.ContentHash: identity, proof.ContentHash: proof, sig.ContentHash: sig,
+	}), nil
+}
+
 // handleSessionAuthenticate is the responder's authenticate on a session
 // (§4.6 as amended by S-2): step 0 declarations (and the peer_id's
 // structure), step 1 session binding, step 2 proof of possession, step 3
@@ -440,13 +487,25 @@ func (h *ConnectHandler) handleSessionAuthenticate(req *handler.Request, cs *Con
 			}
 		}
 	}
-	return h.issueConnectionGrant(req, cs, claimed, ad.PublicKey, identity.ContentHash)
+	return h.issueConnectionGrant(req, cs, claimed, ad.PublicKey, identity.ContentHash, nil)
 }
 
-// handleRenew is system/protocol/connect:renew (S-6): on an established
-// session only, needing neither author nor capability, it returns what the
-// authenticate exchange would deliver now — the granter's CURRENT grant for
-// the session's identity under its current policy.
+// handleRenew is system/protocol/connect:renew (S-6), proved as
+// authenticate is (core -E E1, §4.6): on an established session only, with
+// no author and no capability, its params a system/protocol/connect/renew and
+// its included the renewer's session proof (role "renew") and the signature
+// over it. Params that are not a renew are 400 invalid_request at §4.7 step
+// 4, before the proof (-E Amendment 1). Then -E's order: 1 the proof binds to this session,
+// 2 proof of possession, both 401 authentication_failed; then 3, under the
+// session slot's lock, replaces is the token this peer last delivered to the
+// identity (ZERO_HASH when none) and no marker revokes it, else 403
+// capability_revoked. An expired replaces passes: expiry is what renew is
+// for. A refused renew changes nothing and leaves the session established.
+// What it delivers is the granter's CURRENT grant under its current policy,
+// always freshly minted [MUST] (-E Amendment 1: §4.2's reuse is
+// authenticate's only), so a served renew's bytes fail step 3 if presented
+// again. Params, proof and signature are authored under the session's active
+// format (Amendment 1 ruling 2).
 func (h *ConnectHandler) handleRenew(req *handler.Request, cs *ConnectionState) (*handler.Response, error) {
 	if cs == nil || !cs.Completed || cs.RemoteIdentityHash.IsZero() {
 		return nil, fmt.Errorf("renew before establishment: nothing is answered (S-2)")
@@ -454,15 +513,110 @@ func (h *ConnectHandler) handleRenew(req *handler.Request, cs *ConnectionState) 
 	if h.renewAdmit != nil && !h.renewAdmit(cs.ObservedAddress) {
 		return handler.NewErrorResponse(429, "rate_limited", "renew counts against the handshake rate (§4.10(h), S-6)")
 	}
+	if req.Context == nil || req.Context.Store == nil || req.Context.LocationIndex == nil {
+		return handler.NewErrorResponse(401, "authentication_failed", "renew: no session proof can be read (-E E1 step 1)")
+	}
+	// §4.7 step 4 (Structure), ahead of the proof steps (-E Amendment 1
+	// ruling 3): params that are not a system/protocol/connect/renew whose
+	// replaces is a system/hash are 400 invalid_request.
+	replaces, ok := renewReplaces(req.Params)
+	if !ok {
+		return handler.NewErrorResponse(400, "invalid_request",
+			"renew's params are not a system/protocol/connect/renew {replaces: system/hash} (§4.7 step 4, -E E1)")
+	}
+	// Step 1 — session binding.
+	proof, pd, ok := findProof(req.Context.Included)
+	if !ok || pd.Role != types.SessionRoleRenew || pd.PeerID != string(cs.RemotePeerID) ||
+		!bytes.Equal(pd.Binding, cs.SessionBinding) || !proofChannelHolds(pd, cs.SessionChannel) {
+		return handler.NewErrorResponse(401, "authentication_failed",
+			"the session-proof is absent, or its role, peer_id, binding or channel is not this session's renewer (-E E1 step 1)")
+	}
+	if !renewDeclarationsHold(pd, req.Params) {
+		return handler.NewErrorResponse(401, "authentication_failed",
+			"the session-proof's declarations is not the content hash of the renew's params (-E E1 step 1)")
+	}
+	// Step 2 — proof of possession, against the session's peer's key.
 	var pub []byte
-	if req.Context.Store != nil {
-		if e, ok := req.Context.Store.Get(cs.RemoteIdentityHash); ok {
-			if d, err := types.PeerDataFromEntity(e); err == nil {
-				pub = d.PublicKey
-			}
+	var kt byte
+	if e, ok := req.Context.Store.Get(cs.RemoteIdentityHash); ok {
+		if d, err := types.PeerDataFromEntity(e); err == nil {
+			pub = d.PublicKey
+			kt, _ = crypto.KeyTypeByte(d.KeyType)
 		}
 	}
-	return h.issueConnectionGrant(req, cs, cs.RemotePeerID, pub, cs.RemoteIdentityHash)
+	if pub == nil || !proofSignedBy(req.Context.Included, proof.ContentHash, cs.RemoteIdentityHash, kt, pub) {
+		return handler.NewErrorResponse(401, "authentication_failed",
+			"no signature over the session-proof by the session's peer verifies (-E E1 step 2)")
+	}
+	return h.issueConnectionGrant(req, cs, cs.RemotePeerID, pub, cs.RemoteIdentityHash, &renewStep{replaces: replaces})
+}
+
+// renewStep is what a renew carries into the mint: the token its params name
+// as replaced, judged under the session slot's lock (-E E1 step 3).
+type renewStep struct {
+	replaces hash.Hash // the zero Hash is ZERO_HASH: none delivered
+}
+
+// renewDeclarationsHold is E1 step 1's declarations test: the proof names the
+// content hash of the params it arrived with. A renew crosses after
+// negotiation, so the params are authored under the session's active format,
+// and the hash is recomputed under the format they carry, from their type and
+// data.
+func renewDeclarationsHold(pd types.SessionProofData, params entity.Entity) bool {
+	if pd.Declarations.IsZero() || params.Type == "" {
+		return false
+	}
+	h, err := entity.NewEntityFormat(params.ContentHash.Algorithm, params.Type, params.Data)
+	return err == nil && h.ContentHash == pd.Declarations
+}
+
+// renewReplaces reads a renew's params: a system/protocol/connect/renew whose
+// replaces is a well-formed system/hash. ZERO_HASH's one spelling reads as the
+// zero Hash; any other run of zeros, or a missing member, is not a renew.
+func renewReplaces(params entity.Entity) (hash.Hash, bool) {
+	if params.Type != types.TypeRenew {
+		return hash.Hash{}, false
+	}
+	var m map[string]cbor.RawMessage
+	if ecf.Decode(params.Data, &m) != nil {
+		return hash.Hash{}, false
+	}
+	var b []byte
+	if raw, ok := m["replaces"]; !ok || ecf.Decode(raw, &b) != nil {
+		return hash.Hash{}, false
+	}
+	if hash.IsZeroHashWire(b) {
+		return hash.Hash{}, true
+	}
+	r, err := hash.FromBytes(b)
+	if err != nil || r.IsZero() {
+		return hash.Hash{}, false
+	}
+	return r, true
+}
+
+// renewReplacedHolds is E1 step 3, read under the session slot's lock: the
+// token replaces names is the one this peer last delivered to remote — the
+// slot's minted_capability, which only a fresh mint overwrites and which
+// outlives the token's expiry — or ZERO_HASH when the slot names none, and
+// no revocation marker names it. It reads the slot's hash, never the token
+// entity, which a peer may drop with its issuance record (§5.1).
+func renewReplacedHolds(cs store.ContentStore, li store.LocationIndex, localPeerID string, remote, replaces hash.Hash) (bool, error) {
+	var last hash.Hash
+	if data, _, ok := loadSessionData(cs, li, localPeerID, remote); ok && data.MintedCapability != nil {
+		last = data.MintedCapability.Hash
+	}
+	if replaces != last {
+		return false, nil
+	}
+	if last.IsZero() {
+		return true, nil
+	}
+	_, revoked, err := store.GetChecked(li, capability.RevocationPathFor(last))
+	if err != nil {
+		return false, err
+	}
+	return !revoked, nil
 }
 
 // grantBundle is the authenticate's included with every capability token but

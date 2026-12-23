@@ -55,7 +55,41 @@ fleet version. The fleet shares a cut **date**, never a number.)
 
 Development lands on `dev`; `master` carries the last release.
 
-Nothing yet.
+### Changed in ways that can break an existing caller
+
+- **`connect:renew` is signed.** Its params are a `system/protocol/connect/renew`
+  naming the handshake token it replaces (the zero hash when the sender holds
+  none), and its `included` carries the sender's `system/peer`, a session proof
+  with `role: "renew"` over those params, and the signature, all under the
+  session's active format. The granter refuses params of any other shape (`400
+  invalid_request`, which is what the old empty params now get), then checks the
+  proof's binding to this session and its signature (`401
+  authentication_failed`), then that `replaces` is the token it last delivered to
+  that identity and is not revoked (`403 capability_revoked`). An expired
+  `replaces` is accepted. A renew always mints a fresh token, so the same renew
+  presented again is refused.
+  `ConnectHandler` publishes the new type, and `protocol.CreateSessionRenew`
+  builds the request.
+- **`system/type:validate` takes `type_name`**, not `type_path`. Absent, the
+  entity's own type is used; with neither, the answer is `400 invalid_request`.
+- **`system/capability:request` and `delegate` refuse an empty validity
+  interval.** A mint whose `expires_at` would not be later than its `created_at`
+  (`ttl_ms: 0`, or a presented capability already past its end) is `403
+  capability_expired`, and nothing is stored. It minted an empty token before.
+- **A resource-requiring operation refuses a single target ending in `/`** with
+  `400 malformed_resource`: a trailing `/` names a listing, never a binding.
+  `system/tree:put`, `register` and `unregister` among them; `system/tree:get`,
+  which serves listings, is unchanged.
+- **A listing shows a `system/deletion-marker` bound at a path** like any other
+  binding. The live tree reads no entity's type; deletion is `put` with a null
+  entity.
+- **Refusal codes at the chain step.** A link whose granter's signature does not
+  verify is `403 capability_denied` (it was `401 authentication_failed`). A
+  signature that must be verified under a key type this peer does not verify,
+  the author's or a link granter's, is `400 unsupported_key_type` (it was `401`).
+- **The validity order.** A capability whose `created_at` is later than now plus
+  the skew is `capability_not_yet_valid` whatever its interval; it was
+  `capability_expired` when its interval was also empty or expired.
 
 ## [0.11.0] — 2026-12-03
 
