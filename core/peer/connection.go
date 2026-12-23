@@ -911,6 +911,18 @@ func (c *Connection) serve(ctx context.Context) {
 				if c.silentBeforeEstablishment(entity.Envelope{}) {
 					return // -41-B G1: bytes that do not decode, before establishment
 				}
+				// §4.11's framing row: "a frame cut by a CLOSE is §4.0's
+				// malformed message and ends the session with no byte" (a2-close).
+				// session.Conn turns the CLOSE into io.EOF, which io.ReadFull
+				// reports as ErrUnexpectedEOF, the same error a transport that
+				// ended mid-frame gives; PeerClosed tells them apart. Abort sends
+				// nothing, our CLOSE included. A transport that ended mid-frame
+				// (a2-end) is owed the coded 400 below.
+				if sc, ok := c.conn.(*session.Conn); ok && sc.PeerClosed() {
+					c.debugf("[%s] session: a frame cut by the peer's CLOSE; ending the session with no byte (§4.11, §4.0)", c.conn.RemoteAddr())
+					sc.Abort()
+					return
+				}
 				// A truncated frame (io.ErrUnexpectedEOF): the framing population
 				// of §4.11 too, but the stream is now misaligned, so the close is
 				// forced (SA-PY-62). Best-effort 400 invalid_request, then close.

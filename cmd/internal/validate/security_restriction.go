@@ -83,32 +83,45 @@ func probeUndeclaredConstraintEntrySkipped(client *PeerClient) CheckOutcome {
 }
 
 // probeUnknownCaveatDenied: a link carrying a `delegation_caveats` field the
-// verifier does not implement MUST be denied.
+// verifier does not implement, with a child delegated from it, is denied.
+//
+// The carrier is driven WITH A CHILD (arch -08-r §1). Core -K K1 (draft) admits
+// the carrier itself and refuses a link delegated from it; the reading before
+// -K refuses the carrier. Presenting the child is refused under both, so the row
+// measures what the text decides today and still holds when -K folds. Driving
+// the carrier alone asserted the pre-K reading.
 func probeUnknownCaveatDenied(client *PeerClient) CheckOutcome {
-	const name = "restriction_unknown_caveat_denied"
-	depth := uint64(4)
-	known := &types.DelegationCaveats{MaxDelegationDepth: &depth}
-	ctl, err := mintCaveatLink(client, known, "")
+	send := func(cav map[string]any) (uint, string, error) {
+		ch, err := mintEditedChain(client, 2, func(i int, m map[string]any) {
+			if i == 0 {
+				m["delegation_caveats"] = cav
+			}
+		})
+		if err != nil {
+			return 0, "", fmt.Errorf("mint: %w", err)
+		}
+		env, err := executeWithSelfChain(client, ch, serverTreeURI(client), "get", admitResource())
+		if err != nil {
+			return 0, "", fmt.Errorf("build: %w", err)
+		}
+		st, code, _, err := statusCode(client, env)
+		return st, code, err
+	}
+	st, code, err := send(map[string]any{"max_delegation_depth": uint64(4)})
 	if err != nil {
-		return FailCheck("mint control: " + err.Error())
+		return FailCheck("control: " + err.Error())
 	}
-	ctlEnv, err := executeWithSelfChain(client, ctl, serverTreeURI(client), "get", admitResource())
+	if st < 200 || st >= 300 {
+		return FailCheck(fmt.Sprintf("positive control (carrier with known caveats only, child presented) answered %d/%q, want admitted, so the arm cannot discriminate (%s)", st, code, k29Ref))
+	}
+	st, code, err = send(map[string]any{"max_delegation_depth": uint64(4), "k29_unknown_caveat": uint64(1)})
 	if err != nil {
-		return FailCheck("build control: " + err.Error())
+		return FailCheck("arm: " + err.Error())
 	}
-	if c := admitOutcome(client, ctlEnv, "K-29 positive control: the same link with known caveats only"); c.Severity != Pass {
-		return FailCheck("positive control failed, so the arm cannot discriminate: " + c.Message)
+	if st != 403 || code != "capability_denied" {
+		return FailCheck(fmt.Sprintf("a child delegated from a link whose delegation_caveats carry a field the verifier does not implement: answered %d/%q, want 403/\"capability_denied\" (%s)", st, code, k29Ref))
 	}
-	bad, err := mintCaveatLink(client, known, "k29_unknown_caveat")
-	if err != nil {
-		return FailCheck("mint: " + err.Error())
-	}
-	env, err := executeWithSelfChain(client, bad, serverTreeURI(client), "get", admitResource())
-	if err != nil {
-		return FailCheck("build: " + err.Error())
-	}
-	return toOutcome(withCheck(denyOutcome(client, env,
-		"a link whose delegation_caveats carry a field the verifier does not implement", false), name, k29Ref))
+	return PassCheck("a child under a carrier of an unknown caveat → 403/\"capability_denied\"; control (known caveats only) admitted")
 }
 
 // mintCaveatLink mints one self-delegated tree:get link from the connection

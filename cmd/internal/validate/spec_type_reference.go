@@ -47,8 +47,6 @@ func specReference() (specReferenceFile, error) {
 // Dispositions: arch -27-a §3.1, §3.2.
 var specOpenTypes = map[string]string{
 	"system/peer/published-root":          "the block's seq and published_at become uint (arch's type-block proposal, T-4); the seats are right",
-	"system/type/validate-request":        "the field is type_name, optional (core -38-D D1); every seat renames type_path when it builds -38-D",
-	"system/type/validate-result":         "the core's result becomes {valid, violations?, unevaluated_fields?} (core -38-D D2-D3); the seats follow EXTENSION-TYPE §8.4",
 	"system/continuation/advance-request": "round state has no site in CONTINUATION (A-25z-2 (a), arch's)",
 	"system/continuation/join":            "round state has no site in CONTINUATION (A-25z-2 (b), arch's)",
 	"system/subscription":                 "disclosure and subscriber_capability are the active A-67 draft (§13.1, §14.1), built ahead of the fold",
@@ -70,19 +68,7 @@ type proposedBlock struct {
 // FAILs, until the proposal folds ("defer the gate, never the
 // implementation"); each entry leaves this map when its fold lands and the
 // regenerated spec_type_blocks.json carries the same block.
-var specProposedBlocks = map[string]proposedBlock{
-	// E2b: the three envelope types are one shape. core/envelope types root
-	// and included as core/entity, included optional with key_type
-	// system/hash; the other two extend it with no fields. Replaces the
-	// holds that NATIVE §5's primitive/any core/envelope and -38-D D4's
-	// optional included were open questions.
-	"core/envelope": {types.TypeDefinition{Name: "core/envelope", Fields: map[string]types.FieldSpec{
-		"root":     {TypeRef: "core/entity"},
-		"included": {MapOf: &types.FieldSpec{TypeRef: "core/entity"}, KeyType: "system/hash", Optional: true},
-	}}, "PROPOSAL-POST-0.8.4-E DRAFT 2 E2b"},
-	"system/envelope":          {types.TypeDefinition{Name: "system/envelope", Extends: "core/envelope"}, "PROPOSAL-POST-0.8.4-E DRAFT 2 E2b"},
-	"system/protocol/envelope": {types.TypeDefinition{Name: "system/protocol/envelope", Extends: "core/envelope"}, "PROPOSAL-POST-0.8.4-E DRAFT 2 E2b"},
-}
+var specProposedBlocks = map[string]proposedBlock{}
 
 // referenceBlock is the block the census measures name against: an active
 // proposal's where one is held, else the spec text's.

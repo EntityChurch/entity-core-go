@@ -167,7 +167,49 @@ func runDraft41CRows(r *CheckRunner, client *PeerClient, admitSkip string) {
 		if st != 403 || code != "capability_denied" {
 			return FailCheck(fmt.Sprintf("a link with resources exclude [\"*/secret\"], no resource on the request: answered %d/%q, want 403/\"capability_denied\" (%s)", st, code, f10aRef))
 		}
-		return PassCheck(fmt.Sprintf("exclude [\"*/secret\"], no resource → 403/\"capability_denied\"; control without it → %d/%q", cst, ccode))
+		// rn0 (arch -08-r §1, conformance's rn0): the arm above is refused by
+		// §6.3's root check through §5.2 matches_scope's exclude arm, so a peer
+		// that skips §5.5's structural pass still passes it. Here the sentinel
+		// sits in the entry that admits a capability:request, which reads no
+		// path under that entry, and the request asks for the OTHER entry: no
+		// matcher reads the pattern, so only §5.5's pass can refuse.
+		g0 := validChainCaps(nil, 1)[0].grant
+		e1 := func(exclude []string) types.GrantEntry {
+			e := capRequestGrant(client)
+			e.Resources.Exclude = exclude
+			return e
+		}
+		ask := func(exclude []string) (uint, string, error) {
+			ch, err := mintSelfChain(client, []chainCap{{grant: e1(exclude), extra: []types.GrantEntry{g0}}})
+			if err != nil {
+				return 0, "", fmt.Errorf("mint: %w", err)
+			}
+			params, err := types.CapabilityRequestData{Grants: []types.GrantEntry{g0}}.ToEntity()
+			if err != nil {
+				return 0, "", err
+			}
+			env, err := executeWithSelfChainParams(client, ch, fmt.Sprintf("entity://%s/system/capability", client.RemotePeerID()), "request", params, nil)
+			if err != nil {
+				return 0, "", err
+			}
+			st, code, _, err := statusCode(client, env)
+			return st, code, err
+		}
+		rst, rcode, err := ask(nil)
+		if err != nil {
+			return FailCheck("rn0 control: " + err.Error())
+		}
+		if rst != 200 {
+			return SkipCheck(fmt.Sprintf("arm 1 passed; rn0's control (request [E0] under [E1, E0], no sentinel) answered %d/%q, not 200, so rn0 cannot attribute a refusal to the pattern", rst, rcode))
+		}
+		st, code, err = ask([]string{"*/secret"})
+		if err != nil {
+			return FailCheck("rn0: " + err.Error())
+		}
+		if st != 403 || code != "capability_denied" {
+			return FailCheck(fmt.Sprintf("rn0: capability:request under an entry whose resources exclude [\"*/secret\"], asking for the other entry (no matcher reads the pattern): answered %d/%q, want 403/\"capability_denied\" — only §5.5's structural pass refuses this arm (%s)", st, code, f10aRef))
+		}
+		return PassCheck(fmt.Sprintf("exclude [\"*/secret\"], no resource → 403/\"capability_denied\"; control without it → %d/%q. rn0 (the sentinel in an entry no matcher reads) → 403/\"capability_denied\"; control → 200", cst, ccode))
 	})
 
 	r.Run("put_content_hash_format_byte_alone_400_invalid_request", func() CheckOutcome {

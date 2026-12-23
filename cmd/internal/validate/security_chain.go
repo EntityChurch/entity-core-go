@@ -82,7 +82,7 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	r.Declare("restriction_undeclared_constraint_entry_skipped", "V7 §5.6 constraints as amended by core post-0.8.3.25 rev 4 S-13 (K-29) — a grant entry whose constraints carry a key the target handler does not declare is SKIPPED, not a deny of the request: an unreadable entry beside a readable one still authorizes through the readable one (a union term contributes nothing and takes nothing from its siblings)")
 	r.Declare("restriction_undeclared_constraint_denied", "V7 §5.6 constraints as amended by core post-0.8.3.25 rev 3 S-13 (K-29) — a tree:get grant whose constraints carry a key the tree handler does not declare MUST be denied (positive control: the same grant without it is admitted)")
 	r.Declare("presented_capability_minted_under_403", c10Ref)
-	r.Declare("restriction_unknown_caveat_denied", "V7 §5.7 delegation_caveats as amended by core post-0.8.3.25 rev 3 S-13 (K-29) — a link carrying a delegation_caveats field the verifier does not implement MUST be denied (positive control: the same link with known caveats only is admitted)")
+	r.Declare("restriction_unknown_caveat_denied", "V7 §5.7 delegation_caveats as amended by core post-0.8.3.25 rev 3 S-13 (K-29) — a child delegated from a link carrying a delegation_caveats field the verifier does not implement is 403 capability_denied, under the reading before core -K and under -K K1 alike (positive control: the carrier with known caveats only, child presented, is admitted)")
 	declareSignatureCRows(r)
 	declareSignatureKeepRows(r)
 	r.Declare("revocation_by_holder_with_own_token", "V7 §6.2 Authorization on `revoke` (K-23) — a holder whose own token covers system/capability:revoke revokes that token with it: 200, and the token no longer authorizes")
@@ -734,7 +734,7 @@ func probeContentHashSubstitution(client *PeerClient) CheckResult {
 // not armed for admission skips, as the other admit-gated chain rows do.
 func probeChainMidLinkExpiryDenied(client *PeerClient) CheckResult {
 	const name = "chain_mid_link_expiry_denied"
-	const ref = "V7 §5.5 per-link validity, as PROPOSAL-POST-0.8.4-A R7 isolates it (an empty interval on the interior link) and -E E6 orders it"
+	const ref = "V7 §5.5 per-link validity, as PROPOSAL-POST-0.8.4-A R7 isolates it (an empty interval on the interior link) and ENTITY-CORE-PROTOCOL 0.8.4.11 §5.5 orders it (core -E E6, folded)"
 	now := uint64(time.Now().UnixMilli())
 	const minute = 60 * 1000
 	rootExp, midExp, leafExp := now+4*minute, now+3*minute, now+2*minute

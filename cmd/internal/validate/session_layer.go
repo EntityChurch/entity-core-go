@@ -739,6 +739,7 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 	runG1dRow(r, addr, declaredMaxPayload)
 	// -42-A DRAFT 3 P1, P3, P4.
 	runSession42aRows(r, addr, declaredMaxPayload)
+	runSessionTruncationRows(r, addr)
 	type refusalBuild = func(kp, other crypto.Keypair, sh protocol.SessionHello, b []byte) (entity.Envelope, error)
 	refusalOutcome := func(wantStatus uint, wantCode string, build refusalBuild) CheckOutcome {
 		{

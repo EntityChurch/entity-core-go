@@ -3,6 +3,7 @@ package validate
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -500,8 +501,15 @@ func defOf(name string, v sval) (types.TypeDefinition, bool, error) {
 			} else {
 				return def, true, fmt.Errorf("extends is not a string")
 			}
+		case "layout":
+			for _, l := range v.obj[k].arr {
+				if l.str == nil {
+					return def, true, fmt.Errorf("layout holds a non-string")
+				}
+				def.Layout = append(def.Layout, *l.str)
+			}
 		default:
-			// layout, type_params and anything else: not compared here.
+			// type_params and anything else: not compared here.
 		}
 	}
 	return def, true, nil
@@ -547,8 +555,21 @@ func fieldSpecOf(v sval) (types.FieldSpec, error) {
 			}
 		case "fields":
 			return fs, fmt.Errorf("an inline anonymous struct, which a field-spec cannot name")
+		case "key_type":
+			if e.str == nil {
+				return fs, fmt.Errorf("key_type is not a string")
+			}
+			fs.KeyType = *e.str
+		case "byte_size":
+			n, err := strconv.ParseUint(e.word, 10, 64)
+			if err != nil {
+				return fs, fmt.Errorf("byte_size is not a uint: %q", e.word)
+			}
+			fs.ByteSize = &n
 		default:
-			// default, constraints, key_type, byte_size: not compared here.
+			// default, constraints: not read. No §9.5 floor block writes
+			// either; the floor census (floorBlockDiff) fails a peer that
+			// publishes one on a floor type.
 		}
 	}
 	if fs.TypeRef == "" && fs.ArrayOf == nil && fs.MapOf == nil && fs.UnionOf == nil {

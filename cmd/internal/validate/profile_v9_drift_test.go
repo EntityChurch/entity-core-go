@@ -23,6 +23,7 @@ package validate
 // silent drift, not a runtime dependency.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -212,7 +213,7 @@ func TestCoreTypeFloorMatchesSpec(t *testing.T) {
 		t.Skipf("V7 spec not found at %s (set ENTITY_CORE_V7_SPEC to override): %v", abs, err)
 	}
 
-	specSet, err := parseCoreTypeFloorFromV95(string(body))
+	specSet, specCond, err := parseCoreTypeFloorFromV95(string(body))
 	if err != nil {
 		t.Fatalf("parse §9.5 from spec at %s: %v", abs, err)
 	}
@@ -257,46 +258,92 @@ func TestCoreTypeFloorMatchesSpec(t *testing.T) {
 		t.Fatalf("coreTypeFloor drifted from V7 §9.5:\n  in spec but missing from map: %v\n  in map but not in spec:     %v",
 			missingFromMap, extraInMap)
 	}
+	if len(specCond) == 0 {
+		t.Fatalf("§9.5 at %s names no conditional class: the parser broke, or the class left the text", abs)
+	}
+	for n, h := range specCond {
+		if coreTypeFloorConditional[n] != h {
+			t.Errorf("§9.5's conditional class owes %s on %s; coreTypeFloorConditional says %q", n, h, coreTypeFloorConditional[n])
+		}
+		if coreTypeFloor[n] {
+			t.Errorf("%s is conditional in §9.5 and in the unconditional floor", n)
+		}
+	}
+	for n, h := range coreTypeFloorConditional {
+		if specCond[n] != h {
+			t.Errorf("coreTypeFloorConditional owes %s on %s; §9.5 says %q", n, h, specCond[n])
+		}
+	}
 }
 
-// parseCoreTypeFloorFromV95 extracts the type names from the fenced code
-// blocks in V7 §9.5 (bounded by the §9.5 and §9.5a headings). The blocks
-// contain only whitespace-separated canonical type names; prose back-ticks
-// (single) are ignored — only triple-fenced blocks are read.
-func parseCoreTypeFloorFromV95(spec string) (map[string]bool, error) {
+// parseCoreTypeFloorFromV95 reads V7 §9.5 (bounded by the §9.5 and §9.5a
+// headings) group by group. Each group opens with a bold header naming its
+// count, "**Primitives (8)**", and a conditional group names its handler,
+// "**Type handler (3), when `system/type` is registered**" (0.8.4.11). A
+// group's names are its first fenced block, or, where it has none, the names
+// in single back-ticks up to the next header; every group must hold exactly
+// the count its header states. Unconditional names go in floor, conditional
+// ones in cond with their handler.
+func parseCoreTypeFloorFromV95(spec string) (floor map[string]bool, cond map[string]string, err error) {
 	start := strings.Index(spec, "### 9.5 Core Type Floor Manifest")
 	if start < 0 {
-		return nil, &parseErr{"§9.5 heading not found"}
+		return nil, nil, &parseErr{"§9.5 heading not found"}
 	}
 	end := strings.Index(spec[start:], "### 9.5a")
 	if end < 0 {
-		return nil, &parseErr{"§9.5a heading not found (could not bound §9.5)"}
+		return nil, nil, &parseErr{"§9.5a heading not found (could not bound §9.5)"}
 	}
 	section := spec[start : start+end]
 
 	const fence = "```"
 	tok := regexp.MustCompile(`^[a-z][a-z0-9/_-]*$`)
-	out := make(map[string]bool)
-	rest := section
-	for {
-		i := strings.Index(rest, fence)
-		if i < 0 {
-			break
+	ticked := regexp.MustCompile("`([a-z][a-z0-9/_-]*)`")
+	header := regexp.MustCompile("\\*\\*([A-Za-z][A-Za-z /-]*) \\((\\d+)\\)(?:, when `([a-z][a-z0-9/_-]*)` is registered)?\\*\\*")
+	hdrs := header.FindAllStringSubmatchIndex(section, -1)
+	if len(hdrs) == 0 {
+		return nil, nil, &parseErr{"no \"**Group (N)**\" headers in §9.5"}
+	}
+	floor, cond = map[string]bool{}, map[string]string{}
+	for i, h := range hdrs {
+		label := section[h[2]:h[3]]
+		want, _ := strconv.Atoi(section[h[4]:h[5]])
+		handler := ""
+		if h[6] >= 0 {
+			handler = section[h[6]:h[7]]
 		}
-		rest = rest[i+len(fence):]
-		j := strings.Index(rest, fence)
-		if j < 0 {
-			return nil, &parseErr{"unterminated code fence in §9.5"}
+		body := section[h[1]:]
+		if i+1 < len(hdrs) {
+			body = section[h[1]:hdrs[i+1][0]]
 		}
-		block := rest[:j]
-		rest = rest[j+len(fence):]
-		for _, f := range strings.Fields(block) {
-			if tok.MatchString(f) {
-				out[f] = true
+		var names []string
+		if a := strings.Index(body, fence); a >= 0 {
+			rest := body[a+len(fence):]
+			b := strings.Index(rest, fence)
+			if b < 0 {
+				return nil, nil, &parseErr{"unterminated code fence in §9.5 group " + label}
+			}
+			for _, f := range strings.Fields(rest[:b]) {
+				if tok.MatchString(f) {
+					names = append(names, f)
+				}
+			}
+		} else {
+			for _, m := range ticked.FindAllStringSubmatch(body, -1) {
+				names = append(names, m[1])
+			}
+		}
+		if len(names) != want {
+			return nil, nil, &parseErr{fmt.Sprintf("§9.5 group %q states %d types and lists %d: %v", label, want, len(names), names)}
+		}
+		for _, n := range names {
+			if handler != "" {
+				cond[n] = handler
+			} else {
+				floor[n] = true
 			}
 		}
 	}
-	return out, nil
+	return floor, cond, nil
 }
 
 type parseErr struct{ msg string }

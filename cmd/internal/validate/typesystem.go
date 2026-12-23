@@ -22,26 +22,7 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 	r := NewCheckRunner(catTypeSystem)
 	coreOnly := client.Profile() == ProfileCore
 
-	// Build local registry with all types.
-	localReg := types.NewTypeRegistry()
-	types.RegisterCoreTypes(localReg)
-
-	// Also register handler-specific types the same way handlers do.
-	// Connect types: the connect handler's own registration (landed §3.8),
-	// not a copy of it — a copy kept the pre-session shapes after the
-	// handler moved.
-	(&protocol.ConnectHandler{}).RegisterTypes(localReg)
-	// Tree types.
-	localReg.ReflectType(types.TypeTreeGetRequest, reflect.TypeOf(types.GetRequestData{}))
-	localReg.ReflectType(types.TypeTreePutRequest, reflect.TypeOf(types.PutRequestData{}))
-	localReg.OverrideField(types.TypeTreePutRequest, "entity",
-		types.FieldSpec{TypeRef: types.TypeCoreEntity, Optional: true})
-	localReg.ReflectType(types.TypeTreeListing, reflect.TypeOf(types.ListingData{}))
-	localReg.OverrideField(types.TypeTreeListing, "entries",
-		types.FieldSpec{MapOf: &types.FieldSpec{TypeRef: "system/tree/listing-entry"}})
-	localReg.OverrideField(types.TypeTreeListing, "path",
-		types.FieldSpec{TypeRef: "system/tree/path"})
-
+	localReg := localTypeRegistry()
 	allLocalTypes := localReg.All()
 
 	// --- Declare all checks ---
@@ -79,9 +60,32 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 	// it says (ruled 2026-08-09, arch a19234e).
 	notOwedAbsent := []string{}
 
+	// §9.5's conditional class (0.8.4.11): a type owed where its handler is
+	// registered and matched-if-present where it is not, under either
+	// profile. Registration is the handler's manifest being bound; a manifest
+	// that cannot be read counts as registered, so the type stays owed.
+	handlerRegistered := map[string]bool{}
+	conditionalOwed := func(name string) (owed, conditional bool) {
+		h, ok := coreTypeFloorConditional[name]
+		if !ok {
+			return false, false
+		}
+		reg, seen := handlerRegistered[h]
+		if !seen {
+			exists, err := treeGetExistsClient(ctx, client, "system/handler/"+h)
+			reg = err != nil || exists
+			handlerRegistered[h] = reg
+		}
+		return reg, true
+	}
+
 	for _, localDef := range allLocalTypes {
 		localDef := localDef
 		prefix := "type_" + sanitizeName(localDef.Name)
+		owed, conditional := conditionalOwed(localDef.Name)
+		nonFloor := !conditional && coreOnly && !inCoreTypeFloor(localDef.Name)
+		unowedConditional := conditional && !owed
+		const unowedConditionalReason = "§9.5 conditional class (ENTITY-CORE-PROTOCOL 0.8.4.11): owed where its handler is registered, and the peer binds no manifest for it — matched-if-present"
 		// V7 v7.72 §9.5: under --profile core, types outside the §9.5
 		// core floor are treated as provisional (matched-if-present,
 		// not-a-FAIL-if-absent). Same precedent shape as the
@@ -99,7 +103,7 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 		optionalSection := section67TypesOnly([]string{localDef.Name})
 		optionalDeferredImpl := isOptionalDeferredImplType(localDef.Name)
 		provisional := isProvisionalType(localDef.Name) ||
-			optionalDeferredImpl || (coreOnly && !inCoreTypeFloor(localDef.Name))
+			optionalDeferredImpl || nonFloor || unowedConditional
 
 		r.Run(prefix+"_fetch", func() CheckOutcome {
 			path := localDef.TreePath()
@@ -131,7 +135,9 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 					if optionalDeferredImpl {
 						reason = "the surface is OPTIONAL and its implementation explicitly deferred by the spec that pins the format (EXTENSION-REGISTRY §6a.7, the analog of SUBSTITUTE §2.4) — the format is pinned so no implementation invents its own, NOT so every implementation must ship it. Absence is conformant. Go leads here; this is downstream feedback, not a gap owed"
 					}
-					if coreOnly && !inCoreTypeFloor(localDef.Name) {
+					if unowedConditional {
+						reason = unowedConditionalReason
+					} else if nonFloor {
 						reason = "outside V7 v7.72 §9.5 Core Type Floor — matched-if-present under --profile core, not-a-FAIL-if-absent"
 					}
 					return WarnCheck(fmt.Sprintf("%s absent — %s", localDef.Name, reason))
@@ -171,12 +177,29 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 				}
 				if provisional {
 					reason := "provisional (proposal-stage, not ratified-core floor per R1)"
-					if coreOnly && !inCoreTypeFloor(localDef.Name) {
+					if unowedConditional {
+						reason = unowedConditionalReason
+					} else if nonFloor {
 						reason = "outside V7 v7.72 §9.5 Core Type Floor (--profile core matches if present; absence is not a core FAIL)"
 					}
 					return WarnCheck("remote type definition not available — " + reason)
 				}
 				return FailCheck("remote type definition not available")
+			}
+			// The §9.5 floor: "A core block determines its published entity
+			// [MUST]" — extends only where the block has it, each field-spec
+			// as written. Any difference is a different definition and FAILs,
+			// under either profile (arch -08-r §1). Neither flattened nor
+			// reduced to shape: that is what let an extra field, a missing
+			// optional one and a moved extends pass as WARN. The conditional
+			// class and every type outside the floor keep the census below.
+			if inCoreTypeFloor(localDef.Name) {
+				if diffs, src, ok := floorBlockDiff(localDef.Name, remoteDef.(types.TypeDefinition)); ok {
+					if len(diffs) > 0 {
+						return FailCheck(fmt.Sprintf("§9.5 floor type, against %s: the published definition is not the block (%d difference(s)): %s", src, len(diffs), strings.Join(diffs, "; ")))
+					}
+					return PassCheck("§9.5 floor type: the published definition is the block, " + src + " (extends, field set, each field-spec's members, layout)")
+				}
 			}
 			// The reference is the spec's own block where the spec has one
 			// (arch -26-i R2), and go's descriptor only where it has none;
@@ -199,7 +222,9 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 			// conformance.
 			if provisional && outcome.severity == Fail {
 				reason := "provisional (proposal-stage, not ratified-core floor per R1)"
-				if coreOnly && !inCoreTypeFloor(localDef.Name) {
+				if unowedConditional {
+					reason = unowedConditionalReason
+				} else if nonFloor {
 					reason = "outside V7 v7.72 §9.5 Core Type Floor (--profile core matches if present; divergence is not a core FAIL)"
 				}
 				return WarnCheck(reason + ": " + outcome.message)
@@ -253,6 +278,27 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 	})
 
 	return r.Results()
+}
+
+// localTypeRegistry is go's descriptor set as a go peer publishes it: the
+// core registrations, the connect handler's own, and the tree types.
+func localTypeRegistry() *types.TypeRegistry {
+	localReg := types.NewTypeRegistry()
+	types.RegisterCoreTypes(localReg)
+	// Connect types: the connect handler's own registration (landed §3.8),
+	// not a copy of it — a copy kept the pre-session shapes after the
+	// handler moved.
+	(&protocol.ConnectHandler{}).RegisterTypes(localReg)
+	localReg.ReflectType(types.TypeTreeGetRequest, reflect.TypeOf(types.GetRequestData{}))
+	localReg.ReflectType(types.TypeTreePutRequest, reflect.TypeOf(types.PutRequestData{}))
+	localReg.OverrideField(types.TypeTreePutRequest, "entity",
+		types.FieldSpec{TypeRef: types.TypeCoreEntity, Optional: true})
+	localReg.ReflectType(types.TypeTreeListing, reflect.TypeOf(types.ListingData{}))
+	localReg.OverrideField(types.TypeTreeListing, "entries",
+		types.FieldSpec{MapOf: &types.FieldSpec{TypeRef: "system/tree/listing-entry"}})
+	localReg.OverrideField(types.TypeTreeListing, "path",
+		types.FieldSpec{TypeRef: "system/tree/path"})
+	return localReg
 }
 
 // isProvisionalType reports whether a type name belongs to a surface that
@@ -576,4 +622,94 @@ func section67TypesOnly(missing []string) bool {
 		}
 	}
 	return true
+}
+
+// floorBlockDiff compares a peer's published definition of a §9.5 floor type
+// with the spec's block for it, member by member, with no flattening and no
+// reduction to shape. ok is false when the spec reference has no block for
+// name (the census then measures it as before).
+func floorBlockDiff(name string, remote types.TypeDefinition) (diffs []string, src string, ok bool) {
+	ref, err := specReference()
+	block, src, ok := referenceBlock(ref, err, name)
+	if !ok {
+		return nil, "", false
+	}
+	if block.Extends != remote.Extends {
+		diffs = append(diffs, fmt.Sprintf("extends: block %q, published %q", block.Extends, remote.Extends))
+	}
+	if !reflect.DeepEqual(block.Layout, remote.Layout) && (len(block.Layout) > 0 || len(remote.Layout) > 0) {
+		diffs = append(diffs, fmt.Sprintf("layout: block %v, published %v", block.Layout, remote.Layout))
+	}
+	names := map[string]bool{}
+	for k := range block.Fields {
+		names[k] = true
+	}
+	for k := range remote.Fields {
+		names[k] = true
+	}
+	sorted := make([]string, 0, len(names))
+	for k := range names {
+		sorted = append(sorted, k)
+	}
+	sort.Strings(sorted)
+	for _, k := range sorted {
+		b, inB := block.Fields[k]
+		r, inR := remote.Fields[k]
+		switch {
+		case !inR:
+			diffs = append(diffs, fmt.Sprintf("field %q: in the block (%s), not published", k, formatFieldSpec(b)))
+		case !inB:
+			diffs = append(diffs, fmt.Sprintf("field %q: published (%s), not in the block", k, formatFieldSpec(r)))
+		default:
+			diffs = append(diffs, floorFieldDiff(k, b, r)...)
+		}
+	}
+	return diffs, src, true
+}
+
+// floorFieldDiff names every member of a field-spec where the published one
+// differs from the block's. The block writes no default and no constraints on
+// any floor field, so a published one is a difference.
+func floorFieldDiff(path string, b, r types.FieldSpec) []string {
+	var d []string
+	if b.TypeRef != r.TypeRef {
+		d = append(d, fmt.Sprintf("field %q: type_ref block %q, published %q", path, b.TypeRef, r.TypeRef))
+	}
+	if b.Optional != r.Optional {
+		d = append(d, fmt.Sprintf("field %q: optional block %v, published %v", path, b.Optional, r.Optional))
+	}
+	if b.KeyType != r.KeyType {
+		d = append(d, fmt.Sprintf("field %q: key_type block %q, published %q", path, b.KeyType, r.KeyType))
+	}
+	if (b.ByteSize == nil) != (r.ByteSize == nil) || (b.ByteSize != nil && *b.ByteSize != *r.ByteSize) {
+		d = append(d, fmt.Sprintf("field %q: byte_size differs", path))
+	}
+	if r.Default != nil {
+		d = append(d, fmt.Sprintf("field %q: published a default the block does not write", path))
+	}
+	if len(r.Constraints) > 0 {
+		d = append(d, fmt.Sprintf("field %q: published %d constraint(s) the block does not write", path, len(r.Constraints)))
+	}
+	if r.TypeParam != "" || len(r.TypeArgs) > 0 {
+		d = append(d, fmt.Sprintf("field %q: published type_param/type_args the block does not write", path))
+	}
+	sub := func(name string, bs, rs *types.FieldSpec) {
+		switch {
+		case bs == nil && rs == nil:
+		case bs == nil || rs == nil:
+			d = append(d, fmt.Sprintf("field %q: %s in one and not the other", path, name))
+		default:
+			d = append(d, floorFieldDiff(path+"."+name, *bs, *rs)...)
+		}
+	}
+	sub("array_of", b.ArrayOf, r.ArrayOf)
+	sub("map_of", b.MapOf, r.MapOf)
+	if len(b.UnionOf) != len(r.UnionOf) {
+		d = append(d, fmt.Sprintf("field %q: union_of has %d arms in the block, %d published", path, len(b.UnionOf), len(r.UnionOf)))
+	} else {
+		for i := range b.UnionOf {
+			d = append(d, floorFieldDiff(fmt.Sprintf("%s.union_of[%d]", path, i), b.UnionOf[i], r.UnionOf[i])...)
+		}
+	}
+	return d
 }

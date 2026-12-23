@@ -750,11 +750,15 @@ func atomicWriteFileFrom(fsPath string, r io.Reader) error {
 		cleanup()
 		return err
 	}
+	// The replaced file's mode carries across the rename (workbench -08-e
+	// CG-08e-1): a temp file is created 0600, and a replacing write that
+	// set a literal 0644 cleared an executable bit on every sync. Set on
+	// the temp before the rename, so the path never shows another mode.
+	_ = os.Chmod(tmpPath, modeToKeep(fsPath))
 	if err := os.Rename(tmpPath, fsPath); err != nil {
 		cleanup()
 		return err
 	}
-	_ = os.Chmod(fsPath, 0644)
 	if runtime.GOOS != "windows" {
 		if d, derr := os.Open(dir); derr == nil {
 			_ = d.Sync()
@@ -762,6 +766,17 @@ func atomicWriteFileFrom(fsPath string, r io.Reader) error {
 		}
 	}
 	return nil
+}
+
+// modeToKeep is the permission a write into fsPath leaves it with: the mode
+// of the regular file it replaces, or 0644 for a new file. Only the
+// permission bits carry; a path that is not a regular file (absent, or
+// anything else) takes the default.
+func modeToKeep(fsPath string) os.FileMode {
+	if info, err := os.Lstat(fsPath); err == nil && info.Mode().IsRegular() {
+		return info.Mode().Perm()
+	}
+	return 0644
 }
 
 // streamReassembleToFile writes a blob's reassembled payload to fsPath
@@ -823,11 +838,15 @@ func streamReassembleToFile(get func(hash.Hash) (entity.Entity, bool), blobEnt e
 		cleanup()
 		return err
 	}
+	// The replaced file's mode carries across the rename (workbench -08-e
+	// CG-08e-1): a temp file is created 0600, and a replacing write that
+	// set a literal 0644 cleared an executable bit on every sync. Set on
+	// the temp before the rename, so the path never shows another mode.
+	_ = os.Chmod(tmpPath, modeToKeep(fsPath))
 	if err := os.Rename(tmpPath, fsPath); err != nil {
 		cleanup()
 		return err
 	}
-	_ = os.Chmod(fsPath, 0644)
 	if runtime.GOOS != "windows" {
 		if d, derr := os.Open(dir); derr == nil {
 			_ = d.Sync()

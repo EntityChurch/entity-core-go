@@ -27,9 +27,9 @@ const (
 	// whatever carried it, and a boundary never asserts on one — driven on the
 	// channel core put/get carry: the resource target (§3.2: paths in
 	// resource, options in params). Its params-path vector,
-	// CORE-PARAMS-PATH-TOTAL-1, is EXTENSION-TREE's since
-	// PROPOSAL-POST-0.8.4-E E5 (no core operation hands a params path to the
-	// tree), and no core row replaces it; these rows are the resource-target
+	// CORE-PARAMS-PATH-TOTAL-1, is EXTENSION-TREE 4.18's TREE-PARAMS-PATH-TOTAL-1
+	// since core -E E5 folded at 0.8.4.11 (no core operation hands a params
+	// path to the tree), and no core row replaces it; these rows are the resource-target
 	// half of CORE-TREE-PATH-FLEX-1's rejection set.
 	catCoreRulePathTotal = "ENTITY-CORE-PROTOCOL §1.4/§5.4 (the boundary property on the resource target; CORE-TREE-PATH-FLEX-1; post-0.8.3.29 D-16) — a malformed path on the channel core tree:put/get carry: put → 400 invalid_path, get → 4xx, and the session survives"
 	catCoreRuleEffective = "V7 §3.3/§5.2/§6.3 (CORE-RESOURCE-EFFECTIVE-1) — driven through core tree:get (a, b, c; a scoped cap that does not cover P) and tree:put, a resource-requiring op (d, e)"
@@ -49,7 +49,7 @@ func runTreeCoreRules(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("core_effective_witness_reads_q", catCoreRuleEffective)
 	r.Declare("core_effective_put_two_targets_ambiguous", catCoreRuleEffective)
 	r.Declare("core_effective_put_pattern_malformed", catCoreRuleEffective)
-	r.Declare("core_effective_put_trailing_slash_malformed", "ENTITY-CORE-PROTOCOL §3.3, §1.4 as amended by PROPOSAL-POST-0.8.4-E DRAFT 2 E7 — a trailing / names a listing, never a binding: tree:put, a resource-requiring op, whose single target ends in / → 400 malformed_resource; control: the same put at the path without the / → 200")
+	r.Declare("core_effective_put_trailing_slash_malformed", "ENTITY-CORE-PROTOCOL 0.8.4.11 §3.3, §1.4 (core -E E7, folded) — a trailing / names a listing, never a binding: tree:put, a resource-requiring op, whose single target ends in / → 400 malformed_resource; control: the same put at the path without the / → 200")
 	names := []string{
 		"core_put_control_valid_200",
 		"core_put_noncanonical_ecf_refused",

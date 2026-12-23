@@ -62,9 +62,9 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("request_mint_temporal_ceiling", "V7 §6.2/§5.6 CAP-5 (0.8.1) — request over-long ttl_ms mints a CLAMPED token: 200 AND expires_at == MIN_DEFINED exactly (not a 403, not a `<=` check)")
 	r.Declare("request_policy_entry_scope_ceiling", "V7 §6.2 request step 3 — a request the caller's capability covers but its matched policy entry does not is 403 scope_exceeds_authority; inside both, it mints")
 	r.Declare("request_policy_entry_ttl_ceiling", "V7 §6.2 request step 4 — with no other defined term, the minted expires_at is exactly created_at + policy_entry.ttl_ms, however long the request asks")
-	r.Declare("request_ttl_zero_and_overflow", "V7 §5.6 CAP-6 (0.8.1), §6.2 rule 2 as PROPOSAL-POST-0.8.4-A R8 applies it to request — ttl_ms:0 defines an empty interval, so request refuses it 403 capability_expired and writes no issuance record (nothing new under system/capability/issued/); overflow term drops out (no wrap, no saturate)")
+	r.Declare("request_ttl_zero_and_overflow", "V7 §5.6 CAP-6 (0.8.1), §6.2 rule 2 as core -A R8 (folded at ENTITY-CORE-PROTOCOL 0.8.4.11, §6.2 request step 4) applies it to request — ttl_ms:0 defines an empty interval, so request refuses it 403 capability_expired and writes no issuance record (nothing new under system/capability/issued/); overflow term drops out (no wrap, no saturate)")
 	r.Declare("configure_rejects_base58_partial_prefix", "V7 §6.2 CAP-7 (0.8.1) — partial prefixes rejected in the Base58 encoding too (a truncated peer-id + glob → 400)")
-	r.Declare("ingest_rejects_unrepresentable_expiry", "V7 §6.2 CAP-6a INGEST (0.8.1; rust CAP-6b) — a RECEIVED token whose expires_at, not_before, OR created_at does not fit uint64 (bignum / negative / out of range) is malformed and MUST be refused via the capability_denied disposition (§5.2), NOT fail-open to never-expiring nor a silent decode drop")
+	r.Declare("ingest_rejects_unrepresentable_expiry", "V7 §6.2 CAP-6a INGEST (0.8.1; rust CAP-6b) — a RECEIVED token whose expires_at, not_before, OR created_at does not fit uint64 (bignum / negative / out of range) is malformed and MUST be refused: a bignum (CBOR tag 2/3) is 400 non_canonical_ecf at the frame (ENTITY-CBOR-ENCODING §6, §4.11), a negative is 403 capability_denied at ingest (§5.6; never verification_failed, §3.3)")
 
 	uri := fmt.Sprintf("entity://%s/system/capability", client.RemotePeerID())
 
@@ -820,7 +820,7 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 
 	// (u) CAP-6: two wire-observable properties of MIN_DEFINED.
 	//   1. ttl_ms == 0 is DEFINED: its bound is created_at, an empty
-	//      interval. Since PROPOSAL-POST-0.8.4-A R8 request is a mint that
+	//      interval. Since core -A R8 (folded at ENTITY-CORE-PROTOCOL 0.8.4.11, §6.2 request step 4) request is a mint that
 	//      refuses a grant already empty (§6.2 rule 2, "a peer never stores a
 	//      grant that is already empty"), so ttl_ms 0 → 403
 	//      capability_expired and no issuance record is written. Until
@@ -990,10 +990,11 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 	// NOT treat the unrepresentable field as absent." So this drives the full 3×2
 	// field×shape matrix; a peer that refuses a bignum expires_at but fail-opens on
 	// a bignum not_before/created_at would wrongly pass a single-field probe.
-	// Refusal MUST be the capability_denied disposition of §5.2, "not a decode-layer
-	// silent drop" — so the check tallies disposition (status-bearing refusal vs a
-	// transport-level drop) and reports it in its own PASS message rather than
-	// silently counting a transport timeout as a clean refusal. A present but
+	// Each shape has one answer and the check asserts the (status, code): a
+	// bignum is a CBOR tag, so the frame is not ECF and is refused before
+	// admission (400 non_canonical_ecf); a negative is well-formed ECF and the
+	// ingest refuses the token (403 capability_denied). Until arch -08-r §1 this
+	// counted any non-2xx as denied and never read the code. A present but
 	// unrepresentable field MUST be refused; an ABSENT (null) expires_at stays legal
 	// and is NOT exercised here.
 	r.Run("ingest_rejects_unrepresentable_expiry", func() CheckOutcome {
@@ -1044,18 +1045,25 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 		//           WRONG here — negative means already-past, not never-expiring)
 		over := new(big.Int).Add(new(big.Int).SetUint64(^uint64(0)), big.NewInt(1000))
 		under := big.NewInt(-1)
-		// Disposition tally (CAP-6a §5.2): a conformant refusal is the
-		// capability_denied disposition (a status-bearing 4xx response); a
-		// transport/decode-level drop is a refusal but NOT the required disposition
-		// — surfaced so a silent-drop peer is visible, not counted as clean.
-		denied, dropped := 0, 0
+		// Each arm has ONE answer, and the check asserts it (arch -08-r §1): a
+		// refusal of any shape is not the disposition the text decides.
+		//   bignum   — CBOR tag 2/3 is not ECF (ENTITY-CBOR-ENCODING §6), so the
+		//              FRAME is refused before admission (§4.11): 400
+		//              non_canonical_ecf. The token is never read.
+		//   negative — a well-formed ECF integer that does not fit the uint64 a
+		//              temporal field is; the ingest refuses the token (§5.6
+		//              Ingest): 403 capability_denied. §3.3 forbids
+		//              verification_failed there.
+		// A transport drop answers neither and FAILs.
 		for _, field := range []string{"expires_at", "not_before", "created_at"} {
 			for _, tc := range []struct {
-				name string
-				raw  interface{}
+				name       string
+				raw        interface{}
+				wantStatus uint
+				wantCode   string
 			}{
-				{">2^64 (bignum)", over},
-				{"negative", under},
+				{">2^64 (bignum)", over, 400, "non_canonical_ecf"},
+				{"negative", under, 403, "capability_denied"},
 			} {
 				tok, sig, err := buildTokenWithRawTemporal(client, capRequestGrant(client), field, tc.raw)
 				if err != nil {
@@ -1071,28 +1079,21 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 				}
 				respEnv, _, err := client.SendRawEnvelope(env)
 				if err != nil {
-					// A transport/decode-level rejection IS a refusal — the peer
-					// declined to ingest the token — but it is not the §5.2
-					// capability_denied disposition CAP-6a requires. Counted, not
-					// treated as clean.
-					dropped++
-					continue
+					return FailCheck(fmt.Sprintf("%s=%s: no coded answer (%v); want %d %s", field, tc.name, err, tc.wantStatus, tc.wantCode))
 				}
-				respData, derr := types.ExecuteResponseDataFromEntity(respEnv.Root)
+				st, code, _, derr := extractStatusAndCode(respEnv)
 				if derr != nil {
 					return FailCheck(fmt.Sprintf("decode response (%s=%s): %v", field, tc.name, derr))
 				}
-				if respData.Status >= 200 && respData.Status < 300 {
-					return FailCheck(fmt.Sprintf("peer HONORED a presented cap whose %s is %s — status %d. The undecodable temporal field was collapsed to 'no expiry' (fail-open), making a hostile token a never-expiring capability. CAP-6a ingest requires REFUSAL.", field, tc.name, respData.Status))
+				if st >= 200 && st < 300 {
+					return FailCheck(fmt.Sprintf("peer HONORED a presented cap whose %s is %s — status %d. The unrepresentable temporal field was collapsed to 'no expiry' (fail-open). Want %d %s", field, tc.name, st, tc.wantStatus, tc.wantCode))
 				}
-				denied++
+				if st != tc.wantStatus || code != tc.wantCode {
+					return FailCheck(fmt.Sprintf("%s=%s: got %d %q; want %d %s", field, tc.name, st, code, tc.wantStatus, tc.wantCode))
+				}
 			}
 		}
-		disp := fmt.Sprintf("%d capability_denied, %d transport-drop", denied, dropped)
-		if dropped > 0 {
-			return WarnCheck(fmt.Sprintf("peer refused all 6 field×shape variants (expires_at/not_before/created_at × >2^64/negative) — CAP-6a ingest, not fail-open — but %s: a transport/decode drop is a refusal yet NOT the §5.2 capability_denied disposition CAP-6a mandates (\"not a decode-layer silent drop\")", disp))
-		}
-		return PassCheck(fmt.Sprintf("peer refused all 6 field×shape variants (expires_at/not_before/created_at × >2^64 bignum/negative) via the capability_denied disposition — CAP-6a ingest, not fail-open to never-expiring (%s)", disp))
+		return PassCheck("all 6 field×shape arms (expires_at/not_before/created_at × bignum/negative): bignum → 400 non_canonical_ecf at the frame, negative → 403 capability_denied at ingest")
 	})
 
 	return r.Results()
@@ -1286,7 +1287,7 @@ func patternCovers(pattern, target string) bool {
 }
 
 // requestTTLZeroRefused is request_ttl_zero_and_overflow's first arm
-// (PROPOSAL-POST-0.8.4-A R8): a request presenting childCap with ttl_ms 0
+// (core -A R8 (folded at ENTITY-CORE-PROTOCOL 0.8.4.11, §6.2 request step 4)): a request presenting childCap with ttl_ms 0
 // defines an empty interval, and request is a mint, so §6.2 rule 2 refuses it
 // 403 capability_expired and nothing is stored. "Nothing stored" is read off
 // system/capability/issued/ before and after, through the client whose
@@ -1328,7 +1329,7 @@ func requestTTLZeroRefused(ctx context.Context, client *PeerClient, uri string, 
 		}
 	}
 	if st != 403 || code != "capability_expired" {
-		return out(FailCheck(fmt.Sprintf("ttl_ms:0 answered %d/%q, want 403/\"capability_expired\" — ttl_ms 0 bounds the grant at created_at, an empty interval, and request is a mint that refuses a grant already empty (§6.2 rule 2, PROPOSAL-POST-0.8.4-A R8)", st, code)))
+		return out(FailCheck(fmt.Sprintf("ttl_ms:0 answered %d/%q, want 403/\"capability_expired\" — ttl_ms 0 bounds the grant at created_at, an empty interval, and request is a mint that refuses a grant already empty (§6.2 rule 2, core -A R8 (folded at ENTITY-CORE-PROTOCOL 0.8.4.11, §6.2 request step 4))", st, code)))
 	}
 	if len(fresh) > 0 {
 		return out(FailCheck(fmt.Sprintf("ttl_ms:0 was refused 403 capability_expired but %d issuance record(s) appeared under %s (%v): a refused mint stores nothing (-A R8)", len(fresh), issued, fresh)))

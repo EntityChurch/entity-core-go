@@ -106,10 +106,17 @@ func TestOpenConnectionOnly_NoSessionDialsNothing(t *testing.T) {
 // answered over B's own session, and B counts no handshake from A, even
 // though A knows B's listener: under the mark, reusing the accepted
 // full-duplex session is a MUST (§10.4).
+//
+// Both peers run sessions, as every go CLI does. B's authenticate carries
+// its §4.4 grant for A, A holds it (S-4), and A presents it over B's
+// session, so B answers 200. On the library's pre-session path the dialer
+// sends no grant and B refuses A's request on authority; this row was
+// measured there until 2026-12-08 and reported that refusal as the row's
+// outcome.
 func TestOpenConnectionOnly_TheTargetsSessionCarriesIt(t *testing.T) {
 	var atB authCounter
-	a := startPeer(t)
-	b := startPeer(t, WithWireHook("count", atB.hook), WithRemotePeer(a.PeerID(), a.Addr().String()))
+	a := startPeer(t, WithSession(true))
+	b := startPeer(t, WithSession(true), WithWireHook("count", atB.hook), WithRemotePeer(a.PeerID(), a.Addr().String()))
 	if err := a.RegisterRemote(b.PeerID(), b.Addr().String()); err != nil {
 		t.Fatal(err)
 	}
@@ -118,22 +125,21 @@ func TestOpenConnectionOnly_TheTargetsSessionCarriesIt(t *testing.T) {
 	if resp, err := b.remoteExecute(context.Background(), uriA, "get", reqA, resA); err != nil || resp.Status != 200 {
 		t.Fatalf("B dials A: %v %v", resp, err)
 	}
-	if a.inboundForReentry(b.PeerID()) == nil {
+	in := a.inboundForReentry(b.PeerID())
+	if in == nil {
 		t.Fatal("A holds no accepted session from B")
+	}
+	if _, _, ok := in.OriginatingCapability(); !ok {
+		t.Fatal("A holds no grant from B on B's session: B's authenticate carried none, or A dropped it (§4.4, S-4)")
 	}
 
 	uri, req, res := treeGet(t, b.PeerID())
-	// B answers over its own session. What it answers is B's authority
-	// check, not the transport: an accepted dial-by-address session carries
-	// no grant from B to A, so a request A originates on it with nothing
-	// presented is refused at B (403). The row discriminates the transport:
-	// not refused here as no_open_connection, and no dial.
 	resp, err := a.remoteExecute(handler.ContextOpenConnectionOnly(context.Background()), uri, "get", req, res)
 	if err != nil {
 		t.Fatalf("marked dispatch with only B's session open: %v, want answered by B over it", err)
 	}
-	if code := errorCode(t, resp); resp.Status == 503 || code == "no_open_connection" {
-		t.Fatalf("marked dispatch with only B's session open: %d %q, want it carried by B's session (§10.4 MUST)", resp.Status, code)
+	if resp.Status != 200 {
+		t.Fatalf("marked dispatch with only B's session open: %d %q, want B's 200 under the grant B sent in its authenticate (§10.4 MUST, §4.4)", resp.Status, errorCode(t, resp))
 	}
 	if n := atB.n.Load(); n != 0 {
 		t.Fatalf("B counted %d handshakes from A, want 0: the marked dispatch must ride B's session", n)

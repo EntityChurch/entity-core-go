@@ -261,10 +261,10 @@ if [ "$TYPE" = "go" ] || [ "$TYPE" = "python" ]; then
 fi
 # Core -I (open_connection_only) is a proposal, not folded text, so its rows
 # are opt-in: a kernel's run, and keystone's measurement of the folded core,
-# are not scored on a surface nobody has asked them to build. go builds it.
-# Add a kernel here when it reports -I built; at the fold the rows join the
-# default set and this goes.
-if [ "$TYPE" = "go" ]; then
+# are not scored on a surface nobody has asked them to build. go, rust
+# (6122c006) and python (72fe0ca) build it. Add a kernel here when it reports
+# -I built; at the fold the rows join the default set and this goes.
+if [ "$TYPE" = "go" ] || [ "$TYPE" = "rust" ] || [ "$TYPE" = "python" ]; then
     REQ_CARRIED_VALIDATE+=(-require-open-connection-only)
 fi
 # Live http is fenced at every seat (arch ROUTING-2026-11-16-h §2): PASS 7 still

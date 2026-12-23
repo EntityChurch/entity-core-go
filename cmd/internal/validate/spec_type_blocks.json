@@ -1048,7 +1048,7 @@
       "Optional": true,
       "ArrayOf": null,
       "MapOf": {
-       "TypeRef": "primitive/any",
+       "TypeRef": "core/entity",
        "Optional": false,
        "ArrayOf": null,
        "MapOf": null,
@@ -1064,12 +1064,12 @@
       "TypeParam": "",
       "TypeArgs": null,
       "Default": null,
-      "KeyType": "",
+      "KeyType": "system/hash",
       "ByteSize": null,
       "Constraints": null
      },
      "root": {
-      "TypeRef": "primitive/any",
+      "TypeRef": "core/entity",
       "Optional": false,
       "ArrayOf": null,
       "MapOf": null,
@@ -1086,7 +1086,7 @@
     "TypeParams": null,
     "TypeArgs": null
    },
-   "source": "ENTITY-NATIVE-TYPE-SYSTEM.md"
+   "source": "ENTITY-CORE-PROTOCOL.md"
   },
   "entity": {
    "def": {
@@ -5664,47 +5664,8 @@
   "system/envelope": {
    "def": {
     "Name": "system/envelope",
-    "Extends": "",
-    "Fields": {
-     "included": {
-      "TypeRef": "",
-      "Optional": false,
-      "ArrayOf": null,
-      "MapOf": {
-       "TypeRef": "core/entity",
-       "Optional": false,
-       "ArrayOf": null,
-       "MapOf": null,
-       "UnionOf": null,
-       "TypeParam": "",
-       "TypeArgs": null,
-       "Default": null,
-       "KeyType": "",
-       "ByteSize": null,
-       "Constraints": null
-      },
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
-     "root": {
-      "TypeRef": "core/entity",
-      "Optional": false,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     }
-    },
+    "Extends": "core/envelope",
+    "Fields": null,
     "Layout": null,
     "TypeParams": null,
     "TypeArgs": null
@@ -7300,11 +7261,14 @@
       "TypeArgs": null,
       "Default": null,
       "KeyType": "",
-      "ByteSize": null,
+      "ByteSize": 1,
       "Constraints": null
      }
     },
-    "Layout": null,
+    "Layout": [
+     "format_code",
+     "digest"
+    ],
     "TypeParams": null,
     "TypeArgs": null
    },
@@ -10013,47 +9977,8 @@
   "system/protocol/envelope": {
    "def": {
     "Name": "system/protocol/envelope",
-    "Extends": "",
-    "Fields": {
-     "included": {
-      "TypeRef": "",
-      "Optional": true,
-      "ArrayOf": null,
-      "MapOf": {
-       "TypeRef": "core/entity",
-       "Optional": false,
-       "ArrayOf": null,
-       "MapOf": null,
-       "UnionOf": null,
-       "TypeParam": "",
-       "TypeArgs": null,
-       "Default": null,
-       "KeyType": "",
-       "ByteSize": null,
-       "Constraints": null
-      },
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
-     "root": {
-      "TypeRef": "core/entity",
-      "Optional": false,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     }
-    },
+    "Extends": "core/envelope",
+    "Fields": null,
     "Layout": null,
     "TypeParams": null,
     "TypeArgs": null
@@ -19032,7 +18957,7 @@
      },
      "type_name": {
       "TypeRef": "system/type/name",
-      "Optional": false,
+      "Optional": true,
       "ArrayOf": null,
       "MapOf": null,
       "UnionOf": null,
@@ -19055,7 +18980,7 @@
     "Name": "system/type/validate-result",
     "Extends": "",
     "Fields": {
-     "errors": {
+     "unevaluated_fields": {
       "TypeRef": "",
       "Optional": true,
       "ArrayOf": {
@@ -19084,6 +19009,31 @@
       "TypeRef": "primitive/bool",
       "Optional": false,
       "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "violations": {
+      "TypeRef": "",
+      "Optional": true,
+      "ArrayOf": {
+       "TypeRef": "system/type/violation",
+       "Optional": false,
+       "ArrayOf": null,
+       "MapOf": null,
+       "UnionOf": null,
+       "TypeParam": "",
+       "TypeArgs": null,
+       "Default": null,
+       "KeyType": "",
+       "ByteSize": null,
+       "Constraints": null
+      },
       "MapOf": null,
       "UnionOf": null,
       "TypeParam": "",
@@ -19162,7 +19112,7 @@
     "TypeParams": null,
     "TypeArgs": null
    },
-   "source": "EXTENSION-TYPE.md"
+   "source": "ENTITY-CORE-PROTOCOL.md"
   }
  },
  "conflicts": {},
@@ -19199,14 +19149,14 @@
    "unreadable": 0
   },
   "ENTITY-CORE-PROTOCOL.md": {
-   "type_blocks": 46,
+   "type_blocks": 48,
    "registrations": 0,
    "values": 1,
-   "unreadable": 4
+   "unreadable": 2
   },
   "ENTITY-NATIVE-TYPE-SYSTEM.md": {
    "type_blocks": 1,
-   "registrations": 80,
+   "registrations": 23,
    "values": 0,
    "unreadable": 1
   },
@@ -19338,7 +19288,7 @@
   },
   "EXTENSION-TYPE.md": {
    "type_blocks": 0,
-   "registrations": 27,
+   "registrations": 24,
    "values": 0,
    "unreadable": 0
   },
@@ -19362,13 +19312,6 @@
   }
  },
  "restated": {
-  "system/capability/grant-entry": "ENTITY-NATIVE-TYPE-SYSTEM.md restates ENTITY-CORE-PROTOCOL.md's block with a different shape",
-  "system/capability/revocation": "ENTITY-NATIVE-TYPE-SYSTEM.md restates ENTITY-CORE-PROTOCOL.md's block with a different shape",
-  "system/capability/token": "ENTITY-NATIVE-TYPE-SYSTEM.md restates ENTITY-CORE-PROTOCOL.md's block with a different shape",
-  "system/handler": "ENTITY-NATIVE-TYPE-SYSTEM.md restates ENTITY-CORE-PROTOCOL.md's block with a different shape",
-  "system/protocol/envelope": "ENTITY-NATIVE-TYPE-SYSTEM.md restates ENTITY-CORE-PROTOCOL.md's block with a different shape",
-  "system/tree/put-request": "ENTITY-NATIVE-TYPE-SYSTEM.md restates ENTITY-CORE-PROTOCOL.md's block with a different shape",
-  "system/type/validate-request": "EXTENSION-TYPE.md restates ENTITY-CORE-PROTOCOL.md's block with a different shape",
-  "system/type/validate-result": "EXTENSION-TYPE.md restates ENTITY-CORE-PROTOCOL.md's block with a different shape"
+  "core/envelope": "ENTITY-NATIVE-TYPE-SYSTEM.md restates ENTITY-CORE-PROTOCOL.md's block with a different shape"
  }
 }

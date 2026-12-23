@@ -211,6 +211,10 @@ Development lands on `dev`; `master` carries the last release.
   re-evaluation does not run, writes nothing and leaves the installation
   active; the next change verifies again. A refusal (revoked, expired, not
   held, no issuance record) still freezes it.
+- **A file written into a mounted folder keeps its mode.** Replacing a file
+  there (a sync that writes it again) left it `0644` whatever it was, so an
+  executable file lost its executable bit. The replaced file's permission bits
+  now carry across the write; a new file is still `0644`.
 - **Compute reads `allowances.content_store_access` from the grant entry that
   authorized the evaluation**: the entry dispatch matched for `eval`, and the
   entry `install` matched for a re-evaluation. It was read from no entry, so a
@@ -246,6 +250,14 @@ Development lands on `dev`; `master` carries the last release.
   `session.session_persists_across_redial`: at a peer that mints fresh on
   a redial, the earlier token must still be admitted. They required it to be
   `403 capability_revoked`.
+- `type_system` measures ENTITY-CORE-PROTOCOL 0.8.4.11. `system/type/validate-request`,
+  `validate-result` and `violation` are judged against §3.10's blocks, and a
+  divergence there is a FAIL where it was a WARN. They and
+  `system/signature/keep-request` and `keep-result` are §9.5's conditional
+  class: required at a peer whose `system/type` or `system/signature` handler
+  manifest is bound, and matched if present at one where it is not, under
+  either profile. The three envelope types are judged against the core's
+  `core/envelope` block.
 
 ## [0.11.0] — 2026-12-03
 

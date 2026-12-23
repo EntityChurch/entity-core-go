@@ -9,7 +9,8 @@ package validate
 // multisig_root_forged_local_signature_binds_nothing — need a root the peer's
 // own key signed: M6 admits a multi-granter root only when the local peer is
 // in signers AND signed. No operation of the peer signs a multi-signature
-// root, so PROPOSAL-POST-0.8.4-E DRAFT 2 E5 names the satisfaction mode: the
+// root, so core -E E5 (folded at ENTITY-CORE-PROTOCOL 0.8.4.11;
+// ENTITY-CORE-CONFORMANCE-SUITE 1.3 §8) names the satisfaction mode: the
 // row is "driven by a harness holding the peer's identity key: it co-signs
 // the root outside any operation of the peer, writes its record (§5.1), and
 // presents it". The rows do exactly that; they skip only where this harness
@@ -35,7 +36,7 @@ import (
 const peerKeyEnv = "ENTITY_VALIDATE_PEER_KEY"
 
 // peerKeySkipNote is what a key-dependent row says when the key is absent.
-const peerKeySkipNote = "PROPOSAL-POST-0.8.4-E E5: this row is driven by a harness holding the peer's identity key, and this harness holds none for the peer — start the peer with peer-manager --name on this host, or set " + peerKeyEnv + " to its keypair file"
+const peerKeySkipNote = "ENTITY-CORE-CONFORMANCE-SUITE 1.3 §8 (core -E E5, folded at ENTITY-CORE-PROTOCOL 0.8.4.11): this row is driven by a harness holding the peer's identity key, and this harness holds none for the peer — start the peer with peer-manager --name on this host, or set " + peerKeyEnv + " to its keypair file"
 
 // harnessPeerKey is the peer's identity keypair as this harness holds it, or
 // an error naming every place it looked. A file named by the environment that

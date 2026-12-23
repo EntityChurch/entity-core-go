@@ -363,3 +363,22 @@ A-K42-4 by name, so one search found it.
   ran, at go first and then at the sibling. No gate checks the prose.
 - **Same session:** a commit during a gate run voided the SHA-256 pass. The gate's tree-change check caught it
   (*"This run is not a measurement"*), so the enforcement already exists. Commit before or after a gate, never during.
+
+## A finding measured in process is measured on the pre-session path unless the test says otherwise (2026-12-08, candidate)
+
+**The bite.** Go's `-08-c` §6 item 1 told arch that a request A originates over a session B opened is refused at B for
+authority, and asked arch to rule what NET-OPEN-ONLY-4(b) expects. The evidence was
+`TestOpenConnectionOnly_TheTargetsSessionCarriesIt`, which started both peers with `startPeer(t)`. **`startPeer` does
+not set `WithSession`, so it runs the library's pre-session path** (`builder.go`, `WithSession`: *"no CLI reaches
+[it] … owed deletion"*). On that path the dialer sends no §4.4 `authenticate.grant`, so A held nothing of B's and B
+answered `403` (`grantee != author`). On the session path every go peer runs, the grant is held (`HeldGrant`, S-4) and
+B answers 200. Rust and py both measured 200; their reports were what made go look. **Corrected `35ce80ff`, withdrawn
+in `-08-f` §1.**
+
+**The rule (candidate):** before a `core/peer` test's outcome goes into a packet as go's behaviour, check that the
+test runs `WithSession(true)` on every peer. If it does not, re-run it on sessions first. A refusal, a missing grant or
+a different code on the pre-session path is a fact about dead code.
+
+**The surface is large:** 40 of the 53 `core/peer/*_test.go` files never mention `WithSession`. **The enforcement
+point that would retire this entry** is deleting the pre-session path, or making `startPeer` default to sessions, so
+an in-process test cannot measure a path no peer runs. That is owed, not done.

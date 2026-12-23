@@ -1,6 +1,6 @@
 package validate
 
-// Rows owed by PROPOSAL-POST-0.8.4-A (R4) and PROPOSAL-POST-0.8.4-E (E6),
+// Rows from core -A R4 and -E E6, both folded at ENTITY-CORE-PROTOCOL 0.8.4.11,
 // each on the request path under a chain the harness delegates from its
 // connection cap. Gated on the admit posture, as the -41-C rows are: the
 // chain step must pass for validity or scope to be the step that answers.
@@ -16,8 +16,8 @@ const (
 	rowR4ResourceNotCovered = "authz_resource_not_covered_403_not_404"
 	rowE6EmptyFuture        = "validity_empty_interval_future_not_before_expired"
 
-	r4Ref = "PROPOSAL-POST-0.8.4-A DRAFT 1 R4, ENTITY-CORE-PROTOCOL §6.7 — a capability that covers the resolved handler and the operation but not the resource is answered 403 capability_denied, never the masking 404, whether the path is bound or not"
-	e6Ref = "PROPOSAL-POST-0.8.4-E DRAFT 2 E6, ENTITY-CORE-PROTOCOL §5.5 Validity, §5.2 step 4 — the created_at test, then an empty interval (start ≥ end) is capability_expired, then start − S, then end + S: an empty interval whose not_before is still in the future is 403 capability_expired"
+	r4Ref = "ENTITY-CORE-PROTOCOL 0.8.4.11 §6.7 (core -A R4, folded) — a capability that covers the resolved handler and the operation but not the resource is answered 403 capability_denied, never the masking 404, whether the path is bound or not"
+	e6Ref = "ENTITY-CORE-PROTOCOL 0.8.4.11 §5.5 Validity (core -E E6, folded), §5.2 step 4 — the created_at test, then an empty interval (start ≥ end) is capability_expired, then start − S, then end + S: an empty interval whose not_before is still in the future is 403 capability_expired"
 )
 
 func declarePost084AERows(r *CheckRunner) {

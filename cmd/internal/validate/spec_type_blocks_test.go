@@ -104,8 +104,6 @@ var goDescriptorDrift = map[string]string{
 	"system/subscription/notification":    "go publishes uri optional, per the active A-67 draft",
 	"system/compute/subgraph":             "go carries authorized_data_hashes, absent when empty; the block is to gain it (arch T-4)",
 	"system/encrypted":                    "go carries the six per-mode fields the block lacks (arch T-3)",
-	"system/type/validate-result":         "go publishes EXTENSION-TYPE §8.4's violations and unevaluated_fields; the core block is to match (core -38-D)",
-	"system/type/validate-request":        "go publishes type_path; renamed type_name when go builds core -38-D",
 }
 
 // TestProposedBlocksAreNotRuledOrOpen: a type held to a proposal's block is

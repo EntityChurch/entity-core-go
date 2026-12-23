@@ -635,8 +635,9 @@ func RegisterCoreTypes(r *TypeRegistry) {
 		},
 	})
 
-	// system/handler/manifest extends system/handler/interface (adds scope fields).
-	r.SetExtends("system/handler/manifest", "system/handler/interface")
+	// system/handler/manifest carries no extends: §3.7's block has none, and
+	// §9.5 "a core block determines its published entity" puts extends on the
+	// wire only where the block has it. Its fields are all its own.
 
 	// Phase 6: Post-reflection field type_ref overrides for semantic types.
 	// These update type metadata only — Go structs use string for all of these.

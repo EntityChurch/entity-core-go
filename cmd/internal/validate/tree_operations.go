@@ -76,13 +76,14 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("diff_walk_withheld_incomplete", "EXTENSION-TREE §3.8 R1/R3 (TREE-WALK-WITHHELD-1, TREE-WALK-PARENT-1)")
 
 	// Step 6: Extract
-	// The params-path rows are EXTENSION-TREE's checks: PROPOSAL-POST-0.8.4-E
-	// DRAFT 2 E5 moves CORE-PARAMS-PATH-TOTAL-1 out of the core suite (it
-	// sends extract, which a core peer answers 501). They run where
+	// The params-path rows are EXTENSION-TREE 4.18 §12.1's
+	// TREE-PARAMS-PATH-TOTAL-1, which was the core suite's
+	// CORE-PARAMS-PATH-TOTAL-1 until core -E E5 folded at 0.8.4.11 (it sends
+	// extract, which a core peer answers 501). They run where
 	// EXTENSION-TREE is hosted and skip under --profile core with the other
 	// EXTENSION-TREE §9 ops.
-	r.Declare("extract_malformed_path_total", "EXTENSION-TREE S6 / ENTITY-CORE-PROTOCOL §1.4, §5.4 (the params-path row CORE-PARAMS-PATH-TOTAL-1, moved to EXTENSION-TREE's checks by PROPOSAL-POST-0.8.4-E E5)")
-	r.Declare("merge_malformed_target_prefix_total", "EXTENSION-TREE S5 / ENTITY-CORE-PROTOCOL §1.4, §5.4 (the params-path row CORE-PARAMS-PATH-TOTAL-1, moved to EXTENSION-TREE's checks by PROPOSAL-POST-0.8.4-E E5)")
+	r.Declare("extract_malformed_path_total", "EXTENSION-TREE S6 / ENTITY-CORE-PROTOCOL §1.4, §5.4 (EXTENSION-TREE 4.18 §12.1 TREE-PARAMS-PATH-TOTAL-1; the core suite's CORE-PARAMS-PATH-TOTAL-1 until core -E E5 folded at ENTITY-CORE-PROTOCOL 0.8.4.11)")
+	r.Declare("merge_malformed_target_prefix_total", "EXTENSION-TREE S5 / ENTITY-CORE-PROTOCOL §1.4, §5.4 (EXTENSION-TREE 4.18 §12.1 TREE-PARAMS-PATH-TOTAL-1; the core suite's CORE-PARAMS-PATH-TOTAL-1 until core -E E5 folded at ENTITY-CORE-PROTOCOL 0.8.4.11)")
 	r.Declare("extract_execute", "EXTENSION-TREE S6")
 	r.Declare("extract_result_type", "EXTENSION-TREE S6")
 	r.Declare("extract_envelope_decode", "EXTENSION-TREE S6")
@@ -143,8 +144,8 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("core_tree_put_1", "V7 v7.72 §9.5a (CORE-TREE-PUT-1)")
 	r.Declare("core_tree_put_cas_1", "V7 v7.72 §9.5a (CORE-TREE-PUT-CAS-1)")
 	r.Declare("core_tree_put_cas_2", "V7 v7.72 §9.5a (CORE-TREE-PUT-CAS-2)")
-	r.Declare("core_tree_delete_1", "ENTITY-CORE-CONFORMANCE-SUITE CORE-TREE-DELETE-1 as PROPOSAL-POST-0.8.4-E DRAFT 2 E3 re-targets it, ENTITY-CORE-PROTOCOL §6.3 — tree:put with entity absent at a bound path → 200; a subsequent get → 404; a listing omits the path and keeps its sibling; the same put at an unbound path → 404 not_found. (The arm \"emit fires deleted\" is observable only through a subscription, an extension's handler, and is not driven here)")
-	r.Declare("core_tree_deletion_marker_is_ordinary_binding", "PROPOSAL-POST-0.8.4-E DRAFT 2 E3, ENTITY-NATIVE-TYPE-SYSTEM §4.9 — the live tree is type-blind: a system/deletion-marker put at a path is an ordinary binding, so put → 200, get returns the marker, and a listing shows the path")
+	r.Declare("core_tree_delete_1", "ENTITY-CORE-CONFORMANCE-SUITE CORE-TREE-DELETE-1 as ENTITY-CORE-PROTOCOL 0.8.4.11 §6.10 re-targets it (core -E E3, folded), ENTITY-CORE-PROTOCOL §6.3 — tree:put with entity absent at a bound path → 200; a subsequent get → 404; a listing omits the path and keeps its sibling; the same put at an unbound path → 404 not_found. (The arm \"emit fires deleted\" is observable only through a subscription, an extension's handler, and is not driven here)")
+	r.Declare("core_tree_deletion_marker_is_ordinary_binding", "ENTITY-CORE-PROTOCOL 0.8.4.11 §6.10, §9.5 (core -E E3, folded), ENTITY-NATIVE-TYPE-SYSTEM §4.9 — the live tree is type-blind: a system/deletion-marker put at a path is an ordinary binding, so put → 200, get returns the marker, and a listing shows the path")
 	r.Declare("core_tree_listing_1", "V7 v7.72 §9.5a (CORE-TREE-LISTING-1) — §6.3 cap-coverage listing filter (MUST)")
 	r.Declare("core_tree_path_flex_1", "V7 v7.72 §9.5a (CORE-TREE-PATH-FLEX-1) — §1.4 path validation flex set")
 
@@ -259,6 +260,30 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 		entries := r.Load("listing_entries").(map[string]interface{})
 		prefix := r.Load("listing_prefix").(string)
 
+		// Every entry is the bare system/tree/listing-entry map (type system
+		// §2.8 "MUST NOT wrap"; §3.9 entries is a map_of that named type): a
+		// has_children bool, an optional hash, and never an entity's
+		// {type, data, content_hash} around them. Before arch -08-r §1 no
+		// oracle check read entry shape, and a wrapped entry was skipped here
+		// as "directory-only".
+		for key, val := range entries {
+			m, ok := val.(map[interface{}]interface{})
+			if !ok {
+				return FailCheck(fmt.Sprintf("listing entry %q is %T, not a system/tree/listing-entry map", key, val))
+			}
+			for _, w := range []string{"type", "data", "content_hash"} {
+				if _, wrapped := m[w]; wrapped {
+					return FailCheck(fmt.Sprintf("listing entry %q carries %q: an entry is the bare system/tree/listing-entry map, never wrapped as an entity (type system §2.8 MUST NOT wrap)", key, w))
+				}
+			}
+			if _, ok := m["has_children"].(bool); !ok {
+				return FailCheck(fmt.Sprintf("listing entry %q has no has_children bool (got %T): system/tree/listing-entry requires it", key, m["has_children"]))
+			}
+			if h, present := m["hash"]; present && h != nil && extractListingHash(val).IsZero() {
+				return FailCheck(fmt.Sprintf("listing entry %q: hash is present and does not decode as a system/hash", key))
+			}
+		}
+
 		// For each entity entry (has a non-nil hash), verify TreeGet succeeds.
 		fetched := 0
 		for key, val := range entries {
@@ -280,10 +305,10 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 			}
 		}
 
-		if fetched > 0 {
-			return PassCheck(fmt.Sprintf("all %d listed entities individually fetchable with matching hashes", fetched))
+		if fetched == 0 {
+			return FailCheck(fmt.Sprintf("listing at %s carried no entry with a hash, though put_entity bound test-1 there: nothing was verified", prefix))
 		}
-		return PassCheck("no entity entries in listing to verify")
+		return PassCheck(fmt.Sprintf("%d entries, each a bare system/tree/listing-entry; all %d listed entities individually fetchable with matching hashes", len(entries), fetched))
 	})
 
 	// --- Step 3c: Path format validation ---
@@ -1806,8 +1831,9 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck(fmt.Sprintf("all %d sub-pins passed (V7 §1.4 + §5.4 / v7.72 §9.5a CORE-TREE-PATH-FLEX-1)", len(subs)))
 	})
 
-	// --- The params-path row (CORE-PARAMS-PATH-TOTAL-1 until -E E5 moved it to
-	// EXTENSION-TREE's checks): a caller-controlled PARAMS path is a DISTINCT
+	// --- The params-path row (EXTENSION-TREE 4.18 §12.1
+	// TREE-PARAMS-PATH-TOTAL-1; the core suite's CORE-PARAMS-PATH-TOTAL-1 until
+	// core -E E5 folded at 0.8.4.11): a caller-controlled PARAMS path is a DISTINCT
 	// channel from the resource target, so the dispatch resource pre-validator
 	// does not cover it. A malformed extract.paths[] / merge.target_prefix that
 	// reaches the location index MUST be refused (400), never crash the peer (a

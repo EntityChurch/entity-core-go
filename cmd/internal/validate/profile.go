@@ -58,10 +58,9 @@ func inCoreProfile(cat string) bool {
 }
 
 // coreTypeFloor is the Core Type Floor Manifest per ENTITY-CORE-PROTOCOL
-// §9.5 — names verbatim from the spec table (54 at 0.8.4.9), plus the types
-// coreTypeFloorRuledAheadOfSpec carries on a proposal §9.5 does not yet say
-// (55 in all: PROPOSAL-POST-0.8.4-E E2a, "the unconditional floor is 55 with
-// E1's type"). A peer claiming
+// §9.5 — names verbatim from the spec table (54 at 0.8.4.11), plus any types
+// coreTypeFloorRuledAheadOfSpec carries on a proposal §9.5 does not yet say;
+// the conditional class is coreTypeFloorConditional. A peer claiming
 // `--profile core` MUST publish these and SHOULD NOT publish others.
 // Types outside this floor are treated as matched-if-present, not-a-
 // FAIL-if-absent (same precedent shape as system/substitute/* via
@@ -153,6 +152,19 @@ var coreTypeFloorRuledAheadOfSpec = map[string]string{}
 // Floor Manifest (with the types carried ahead of it).
 func inCoreTypeFloor(name string) bool {
 	return coreTypeFloor[name]
+}
+
+// coreTypeFloorConditional is §9.5's conditional class (ENTITY-CORE-PROTOCOL
+// 0.8.4.11, -38-D folded): each type, with the handler whose registration
+// owes it. Required at a peer that registers the handler, matched-if-present
+// at one that does not, under either profile. Re-derived from §9.5 by
+// TestCoreTypeFloorMatchesSpec.
+var coreTypeFloorConditional = map[string]string{
+	"system/type/validate-request":  "system/type",
+	"system/type/validate-result":   "system/type",
+	"system/type/violation":         "system/type",
+	"system/signature/keep-request": "system/signature",
+	"system/signature/keep-result":  "system/signature",
 }
 
 // extensionCarveOut is core §9.0's oracle-side contract for one check: a
