@@ -74,7 +74,7 @@ func runContent(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("defer-content", "CONTENT §6.2 / frame-budget proposal DRAFT 2 D-1, D-4 MUST — what does not fit is deferred, and re-asking for it completes the set")
 	r.Declare("defer-terminal", "CONTENT §6.2 / frame-budget proposal DRAFT 2 D-1 MUST — a hash the responder does not hold is missing, never deferred, at every budget")
 
-	// CONTENT v3.9: the chunker check set, OC-1…OC-8 (content_chunker_oc.go).
+	// CONTENT 3.9 §3.6.5: the chunker check set, OC-1…OC-8 (content_chunker_oc.go).
 	declareContentChunkerSet(r)
 
 	// --- Step 1: Handler manifest + advertised ops ---
@@ -223,7 +223,7 @@ func runContent(ctx context.Context, client *PeerClient) []CheckResult {
 	// real handler with an in-memory store). ---
 
 	r.Run("inline_include_at_threshold", func() CheckOutcome {
-		_, includedCount := exerciseInlineInclude(types.MinChunkSize)
+		_, includedCount := exerciseInlineInclude(types.InlineThreshold)
 		if includedCount != 2 {
 			return FailCheck(fmt.Sprintf("inline-include at total_size=65,536: included=%d, want 2 (blob + chunk)", includedCount))
 		}
@@ -231,7 +231,7 @@ func runContent(ctx context.Context, client *PeerClient) []CheckResult {
 	})
 
 	r.Run("inline_include_above_threshold", func() CheckOutcome {
-		_, includedCount := exerciseInlineInclude(types.MinChunkSize + 1)
+		_, includedCount := exerciseInlineInclude(types.InlineThreshold + 1)
 		if includedCount != 1 {
 			return FailCheck(fmt.Sprintf("inline-include at total_size=65,537: included=%d, want 1 (blob only)", includedCount))
 		}
@@ -289,7 +289,7 @@ func runContent(ctx context.Context, client *PeerClient) []CheckResult {
 			// The OC generator (content_chunker_oc.go): pseudo-random
 			// bytes, so no chunk of one seed repeats in another and the
 			// set does not dedup below the budget. Chunked canonically, as
-			// every producer writes (CONTENT v3.9 OC1).
+			// every producer writes (CONTENT 3.9 §1.3).
 			body := ocGenerate(fmt.Sprintf("defer-content/%d", i), fileSize)
 			blobEnt, chunkEnts, err := content.BuildCanonical(body)
 			if err != nil {

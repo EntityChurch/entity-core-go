@@ -116,7 +116,7 @@ func absoluteUnder(local, p string) string {
 // stored as it was registered, relative or absolute, and a handler
 // sub-dispatch passes a relative target while a top-level dispatch passes an
 // absolute one: compared verbatim, a mount was reachable from one road and
-// 404 no_root_mapping from the other (workbench §2.2, arch A-28i-3).
+// 404 root_mapping_not_found from the other (workbench §2.2, arch A-28i-3).
 func (root *RootMapping) below(local, treePath string) (string, bool) {
 	prefix := absoluteUnder(local, root.Prefix)
 	p := absoluteUnder(local, treePath)

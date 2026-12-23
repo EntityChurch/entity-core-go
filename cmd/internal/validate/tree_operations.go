@@ -1940,6 +1940,10 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 	results = append(results, runTreePutResult(ctx, client)...)
 	results = append(results, runTreeGetZ6(ctx, client)...)
 
+	// TK-1..TK-4: a trie key is routed, ordered and filtered by its bytes
+	// as bound (tree_trie_keys.go). snapshot_*: skipped under --profile core.
+	results = append(results, runTreeTrieKeys(ctx, client)...)
+
 	// K-27a-2: P-6, non-canonical ECF at a write, PATH-TOTAL and
 	// CORE-RESOURCE-EFFECTIVE-1 through core put/get, so the core profile
 	// gates them (tree_core_rules.go).

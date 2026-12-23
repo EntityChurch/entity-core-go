@@ -10,6 +10,9 @@ package main
 // a gap has not been shown to detect one (doctrine 3).
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -476,5 +479,32 @@ func TestOneLineTruncatesOnARuneBoundary(t *testing.T) {
 		if got := oneLine(s); !utf8.ValidString(got) {
 			t.Errorf("pad %d: oneLine produced invalid UTF-8: %q", pad, got)
 		}
+	}
+}
+
+// TestConstantConcatenationIsFolded: a citation built from string constants
+// (`const ref = draft + " §6 row X"`) is a compile-time constant and reads as
+// its exact value; one built at the Declare call site stays computed.
+func TestConstantConcatenationIsFolded(t *testing.T) {
+	src := `package p
+const ref = draft + " §6 row X, " + (sec)
+const draft = "PROPOSAL-D DRAFT 1"
+const sec = "§4.8"
+const notAString = 1 + 2
+`
+	f, err := parser.ParseFile(token.NewFileSet(), "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consts := collectStringConsts([]*ast.File{f})
+	if got, want := consts["ref"], "PROPOSAL-D DRAFT 1 §6 row X, §4.8"; got != want {
+		t.Errorf("ref folds to %q, want %q", got, want)
+	}
+	if _, ok := consts["notAString"]; ok {
+		t.Error("a non-string constant was collected")
+	}
+	call, _ := parser.ParseExpr(`r.Declare("n", draft + " at the call site")`)
+	if _, ok := literalString(call.(*ast.CallExpr).Args, 1, consts); ok {
+		t.Error("a concatenation at the Declare call site was evaluated")
 	}
 }

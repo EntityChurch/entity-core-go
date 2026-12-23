@@ -447,6 +447,12 @@ func TestDispatchLocalExecuteEntityNative(t *testing.T) {
 	if err := li.Set(pattern, hHash); err != nil {
 		t.Fatalf("bind handler entity at pattern: %v", err)
 	}
+	// Something must be bound at expression_path: an unbound one is §6.1's
+	// No runnable body (501), judged by the dispatcher before the evaluator.
+	// The stub ignores what it is.
+	if err := li.Set(exprPath, hHash); err != nil {
+		t.Fatalf("bind expression_path: %v", err)
+	}
 
 	// Entity-native dispatch fails closed without a handler grant entity
 	// (dispatch.go:341). Validation is skipped here because d.LocalIdentityHash
@@ -567,6 +573,11 @@ func TestMakeLocalExecuteEntityNativeWithDeliverTo(t *testing.T) {
 	}
 	if err := li.Set(pattern, hHash); err != nil {
 		t.Fatalf("bind handler entity: %v", err)
+	}
+	// An unbound expression_path is §6.1's No runnable body (501); the stub
+	// ignores what is bound there.
+	if err := li.Set(hd.ExpressionPath, hHash); err != nil {
+		t.Fatalf("bind expression_path: %v", err)
 	}
 	grantPath := "system/capability/grants/" + pattern
 	if err := li.Set(grantPath, callerCap.ContentHash); err != nil {

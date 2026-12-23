@@ -34,7 +34,7 @@ strings /tmp/trace.log | grep "$PATH"             # everything touching a path
 ```
 
 In a recent debug session this surfaced two distinct failures in 30 seconds:
-- `{code: "no_root_mapping", message: "no root mapping for path: local/files/test/..."}` → peer was misconfigured, not buggy.
+- `{code: "root_mapping_not_found", message: "no root mapping for path: local/files/test/..."}` → peer was misconfigured, not buggy.
 - `{status: "no_change", hash: ..., path: ...}` returned on a first-`set` → revealed cross-invocation test-state leakage.
 
 Neither would have been findable from just `status 404` / `status 200`.

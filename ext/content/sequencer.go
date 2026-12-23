@@ -290,7 +290,7 @@ func missingFromStore(cs store.ContentStore, hashes []hash.Hash) []hash.Hash {
 }
 
 // blobChunkHashes is the chunk list EnsureClosure fetches. A malformed blob
-// (v3.9 R1 §2.1) is refused: its chunk list is not used for selection.
+// (CONTENT 3.9 §2.1) is refused: its chunk list is not used for selection.
 func blobChunkHashes(blobEnt entity.Entity) ([]hash.Hash, error) {
 	blob, err := DecodeWellFormed(blobEnt)
 	if err != nil {

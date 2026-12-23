@@ -12,8 +12,8 @@ const (
 	rowParamsFmt1 = "params_content_hash_unrun_format_400_unsupported_content_hash_format"
 	rowParamsFmt2 = "params_unrun_format_with_a_malformed_member_400_invalid_request"
 
-	paramsFmt1Ref = "ENTITY-CORE-PROTOCOL §5.2 How deep member types goes, §1.2, as core PROPOSAL-POST-0.8.4-L DRAFT 1 L1 and §6 row PARAMS-FMT-1 state it — an otherwise valid request whose params.content_hash is under a reserved format code → 400 unsupported_content_hash_format, carrying request. Control: params.content_hash under SHA-256 that does not bind → 400 invalid_request"
-	paramsFmt2Ref = "ENTITY-CORE-PROTOCOL §5.2 as amended by core PROPOSAL-POST-0.8.4-L DRAFT 1 L1 (malformed wins inside member types), its row PARAMS-FMT-2 — PARAMS-FMT-1's request with uri not text, or with resource.targets not an array → 400 invalid_request. Control: uri text → PARAMS-FMT-1's answer"
+	paramsFmt1Ref = "ENTITY-CORE-PROTOCOL 0.8.4.14 §5.2 How deep member types goes, §1.2, §3.4, §5.2a (the member-types row; core -L L1, folded at 0.8.4.14), row PARAMS-FMT-1 — an otherwise valid request whose params.content_hash is under a reserved format code → 400 unsupported_content_hash_format, carrying request. Control: params.content_hash under SHA-256 that does not bind → 400 invalid_request"
+	paramsFmt2Ref = "ENTITY-CORE-PROTOCOL 0.8.4.14 §5.2 How deep member types goes (malformed wins; core -L L1 and its Am. 1, folded at 0.8.4.14), row PARAMS-FMT-2 and its arm b — PARAMS-FMT-1's request with uri not text, or (arm b) with resource.targets 5 → 400 invalid_request. Control: uri text → PARAMS-FMT-1's answer"
 )
 
 // runParamsFormatRows is -L L1 at the request path: the params member's own

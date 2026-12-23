@@ -129,13 +129,6 @@ type LocalExecuteRequest struct {
 	// Only then does a zero CallerCapability pass a caller check. Unset, a
 	// zero CallerCapability has no authority and every caller check refuses.
 	PeerOwnAct bool
-
-	// OpenConnectionOnly starts the dispatch under core -I's mark
-	// (HandlerContext.OpenConnectionOnly): it, and every sub-dispatch it
-	// causes on this peer, begins no session. A remote target is reached only
-	// over a session already established with it, else 503
-	// no_open_connection. For a pass a timer starts.
-	OpenConnectionOnly bool
 }
 
 // DispatchLocalExecute performs an in-process EXECUTE through the V7 §6.6
@@ -167,8 +160,6 @@ func (d *Dispatcher) DispatchLocalExecute(ctx context.Context, req LocalExecuteR
 		RequestID:         req.RequestID,
 		Bounds:            req.Bounds,
 		Included:          req.Included,
-		// Core -I I1: set where the dispatch starts.
-		OpenConnectionOnly: req.OpenConnectionOnly,
 	}
 	rootCtx.Execute = d.makeLocalExecute(ctx, rootCtx)
 	rootCtx.GoAsync = d.submitAsync
@@ -207,15 +198,6 @@ func (d *Dispatcher) DispatchLocalExecute(ctx context.Context, req LocalExecuteR
 func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *handler.HandlerContext) func(ctx context.Context, uri, operation string, params entity.Entity, opts ...handler.ExecuteOption) (*handler.Response, error) {
 	return func(ctx context.Context, uri, operation string, params entity.Entity, opts ...handler.ExecuteOption) (*handler.Response, error) {
 		execOpts := handler.ApplyOpts(opts)
-
-		// Core -I I1: the mark is inherited from the caller's context, may be
-		// added by the option or by a ctx already carrying it, and is never
-		// removed. It rides ctx into the outbound layer (core/peer reads it
-		// before beginning a session), whatever ctx the handler passed.
-		openOnly := callerCtx.OpenConnectionOnly || execOpts.OpenConnectionOnly || handler.OpenConnectionOnlyFrom(ctx)
-		if openOnly && !handler.OpenConnectionOnlyFrom(ctx) {
-			ctx = handler.ContextOpenConnectionOnly(ctx)
-		}
 
 		// core -C Amendment 1 / H-13: a dispatch that serves no principal and is
 		// not the peer's own act has no authority, so nothing it causes runs —
@@ -391,17 +373,14 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			return d.RemoteExecute(ctx, uri, operation, params, resource, async...)
 		}
 
-		// Resolve handler from the tree (V7 §6.6).
+		// Resolve handler from the tree (V7 §6.6). No handler is 404
+		// handler_not_found, the wire road's answer (§3.3's 404 row, §6.2);
+		// this road answered the domain-shaped 404 not_found until 2026-12-09.
+		// A handler that resolves and cannot run is answered later, by
+		// handlerStep, after this sub-dispatch's permission checks (§6.1).
 		res, errCode, ok := d.resolveHandler(handlerPath)
 		if !ok {
-			switch errCode {
-			case "decode_failed":
-				resp, _ := handler.NewErrorResponse(500, "internal_error", "failed to decode handler entity")
-				return resp, nil
-			default:
-				resp, _ := handler.NewErrorResponse(404, "not_found", "no handler for path: "+handlerPath)
-				return resp, nil
-			}
+			return resolutionRefusal(errCode, handlerPath).response(), nil
 		}
 		pattern := res.pattern
 
@@ -505,24 +484,14 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		// Resolve and validate the child handler's grant — same V7 §6.2 / §6.8
 		// validation as wire-entry dispatch. A handler-internal sub-dispatch
 		// cannot use a foreign grant for the child handler.
-		childHandlerGrant, gErr := d.loadValidatedGrant(pattern)
-		if gErr != nil && !grantAbsenceDeclared(gErr, res) {
-			// 0.8.3.13 / §6.8: a missing or invalid child-handler grant refuses the
-			// sub-dispatch with 403 permission_denied — compiled handlers included
-			// (the old "compiled child without a seeded grant — allow" fall-through
-			// is gone; §6.9 seeds a grant for every handler at init).
-			status, code := gErr.status, gErr.code
-			if code == "missing" || code == "missing_entity" {
-				status, code = 403, "permission_denied"
-			}
-			resp, _ := handler.NewErrorResponse(status, code, gErr.message)
-			return resp, nil
-		}
-		// A resolved child handler with no runnable body → 501 (0.8.3.13).
-		if res.noBody {
-			resp, _ := handler.NewErrorResponse(501, "unsupported_operation",
-				"handler bound at "+handlerPath+" has neither expression_path nor compiled implementation")
-			return resp, nil
+		// 0.8.3.13 / §6.8: a missing or invalid child-handler grant refuses the
+		// sub-dispatch with 403 permission_denied — compiled handlers included
+		// (the old "compiled child without a seeded grant — allow" fall-through
+		// is gone; §6.9 seeds a grant for every handler at init). Then §6.1's
+		// No runnable body, 501. handlerStep is the wire road's decision too.
+		childHandlerGrant, ref := d.handlerStep(res, handlerPath)
+		if ref != nil {
+			return ref.response(), nil
 		}
 
 		// (childResource was resolved above, before the L1 resource-dimension
@@ -593,8 +562,6 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			// chain dispatches as reactive too.
 			ReactiveTrigger: execOpts.ReactiveTrigger,
 			Included:        callerCtx.Included,
-			// Core -I I1: every sub-request inherits the mark.
-			OpenConnectionOnly: openOnly,
 		}
 		childCtx.Execute = d.makeLocalExecute(ctx, childCtx)
 		childCtx.GoAsync = d.submitAsync
@@ -614,13 +581,9 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		// dispatcher honors deliver_to uniformly regardless of handler
 		// shape. The only difference is which line invokes the
 		// implementation.
+		// (handlerStep refused an entity-native handler with no evaluator.)
 		var entityNativeExprPath string
 		if res.handlerData.ExpressionPath != "" {
-			if d.EvaluateExpression == nil {
-				resp, _ := handler.NewErrorResponse(501, "unsupported_operation",
-					"compute extension not wired for entity-native dispatch")
-				return resp, nil
-			}
 			entityNativeExprPath = qualifyIfRelative(string(d.LocalPeerID), res.handlerData.ExpressionPath)
 		}
 		invoke := func(ctx context.Context) (*handler.Response, error) {

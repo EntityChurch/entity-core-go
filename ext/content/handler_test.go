@@ -175,7 +175,7 @@ func (e *testEnv) makeBlobWithSize(t *testing.T, size uint64) hash.Hash {
 	for i := range payload {
 		payload[i] = byte(i % 256)
 	}
-	// The canonical blob (CONTENT v3.9): one chunk at the sizes this
+	// The canonical blob (CONTENT 3.9 §1.3): one chunk at the sizes this
 	// helper is asked for, all below FastCDC's 256 KiB min_size.
 	blobEnt, chunkEnts, err := BuildCanonical(payload)
 	if err != nil {
@@ -197,10 +197,10 @@ func (e *testEnv) makeBlobWithSize(t *testing.T, size uint64) hash.Hash {
 }
 
 // TestInlineIncludeAtThreshold — §4.3 boundary. Total_size = 65,536
-// (exactly MIN_CHUNK_SIZE) MUST inline-include the chunks.
+// (exactly INLINE_THRESHOLD) MUST inline-include the chunks.
 func TestInlineIncludeAtThreshold(t *testing.T) {
 	env := newTestEnv(t)
-	blobHash := env.makeBlobWithSize(t, types.MinChunkSize) // 65,536
+	blobHash := env.makeBlobWithSize(t, types.InlineThreshold) // 65,536
 
 	getReq := types.ContentGetRequestData{Hashes: []hash.Hash{blobHash}}
 	paramEnt, _ := getReq.ToEntity()
@@ -223,7 +223,7 @@ func TestInlineIncludeAtThreshold(t *testing.T) {
 // up with get-request).
 func TestInlineIncludeAboveThreshold(t *testing.T) {
 	env := newTestEnv(t)
-	blobHash := env.makeBlobWithSize(t, types.MinChunkSize+1) // 65,537
+	blobHash := env.makeBlobWithSize(t, types.InlineThreshold+1) // 65,537
 
 	getReq := types.ContentGetRequestData{Hashes: []hash.Hash{blobHash}}
 	paramEnt, _ := getReq.ToEntity()

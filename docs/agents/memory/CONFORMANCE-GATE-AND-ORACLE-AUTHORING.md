@@ -1151,3 +1151,19 @@ siblings resolve through the symlinks already in `~/.cache/scratch/`.
   quoting it. **Before you say a row covers something, find its name in the gate log (`grep -c <row> gate.log`, not
   zero), and when extending a row, check which binding's suite calls it.** The session's own are in
   `session_layer.go`. Mutation-check the new arm against a peer built with the defect (here `maxVarintLen = 2`).
+
+## A spec-sanctioned outcome the gate does not know is a FAIL; and parallel builders share one peer registry (2026-12-09)
+
+- **A row its ruling names not-applicable** (SUITE §5's `keep` rows; `-M` Am. 1 §9.7's RENEW-EMPTY-1) is scored only
+  through `isNotApplicable`'s closed marker list (`cmd/internal/validate/result.go`). A row that SKIPs "not applicable"
+  in its own words is a FAIL in the gate, three times over (passes 1, 6, 8). Add a marker **with the ruling that names
+  the class**, never a looser match. `TestOnlyARuledNotApplicableLeavesTheFigure` holds the line.
+- **Pass 0b and citations built from constants:** the register now folds `const ref = draft + "…"` exactly; a ref
+  citing only a proposal is still non-normative. Cite the amended section "as <draft> amends it" and run
+  `go run ./cmd/conformance-register -check` before handing a row over.
+- **Parallel build agents** (five, 2026-12-09): one worktree each under `~/.cache/scratch/<batch>/`, with symlinks to
+  the siblings there, or every `../entity-core-protocol` spec guard silently skips. Give each a port range and a
+  peer-name prefix. **Forbid `peer-manager stop --all`**, because subagents share the session id and `--all` stops the
+  others' peers. Agents run targeted tests only; the lead merges one branch at a time and runs the full gate once,
+  on the merged tree. That gate found what no branch could: a timing defect between two branches' changes (above, in
+  `PROTOCOL-WIRE-INVARIANTS.md`) and ten rows two agents never ran the register on.

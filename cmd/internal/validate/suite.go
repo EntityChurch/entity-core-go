@@ -1135,8 +1135,9 @@ func (s *ValidationSuite) RunConvergence(ctx context.Context, peerAddrs []string
 	// convergence-to-latest + bounded amplification.
 	report.AddAll(runConvergentMirror(ctx, clients))
 
-	// CONTENT v3.9 OC-8, two peers (the one-chunker proposal's fold
-	// condition): A and B write one blob for the same bytes and exchange it.
+	// CONTENT 3.9 §3.6.5 OC-8, two peers (the one-chunker proposal's fold
+	// condition, met): A and B write one blob for the same bytes and
+	// exchange it.
 	// Needs a writable local/files root at both.
 	report.AddAll(runContentExchange(ctx, clients))
 

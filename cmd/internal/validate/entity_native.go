@@ -2,6 +2,8 @@ package validate
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
@@ -41,6 +43,8 @@ func runEntityNative(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("en_pin_rebound_body_403", "ENTITY-CORE-PROTOCOL §6.1, §6.8 as core proposal post-0.8.4 -J DRAFT 1 J1 amends them, EN-PIN-1: register a handler whose expression_path holds literal(1), rebind the path to literal(99), dispatch → 403 permission_denied, nothing evaluated (control: without the rebinding → 1)")
 	r.Declare("en_pin_reregister_runs_new_body", "ENTITY-CORE-PROTOCOL §6.1, §6.2 as core proposal post-0.8.4 -J DRAFT 1 J1 amends them, EN-PIN-2: as EN-PIN-1, then register again → 99")
 	r.Declare("en_pin_bound_after_register_403", "ENTITY-CORE-PROTOCOL §6.1 as core proposal post-0.8.4 -J DRAFT 1 J1 amends it, EN-PIN-3: register with expression_path unbound, bind it, dispatch → 403 permission_denied (control: dispatch before binding → 501 unsupported_operation, No runnable body)")
+	r.Declare("no_body_handler_written_into_tree_501", "ENTITY-CORE-PROTOCOL §6.1 No runnable body, §6.8 item 1 (the grant-scope condition): a system/handler with no expression_path and an empty grant scope, written into the tree directly (no body bound to it, no grant), dispatched → 501 unsupported_operation, never 404 handler_not_found or 403 permission_denied (control: the same path before the write → 404 handler_not_found)")
+	r.Declare("expression_of_a_kind_not_evaluated_501", "ENTITY-CORE-PROTOCOL §6.1 No runnable body: register a handler whose expression_path holds an entity that is not an expression (primitive/any), dispatch → 501 unsupported_operation, never 400 invalid_expression — the caller sent no expression (control: re-registered over literal(5) → 5)")
 	r.Declare("dispatch_with_deliver_to", "V7 §6.6, PROPOSAL-DISPATCH-CONTRACT-SCOPE A.2")
 	r.Declare("empty_handler_grant_dispatches", "V7 §6.1/§6.8 CAP-1 (0.8.1) — a pure handler registered with an empty scope dispatches (200) and evaluates, the deleted \"and non-empty\" clause")
 	r.Declare("no_scope_handler_admits_nothing", "V7 §6.2 No default grant [MUST] / §6.8 serve bound, as amended by core post-0.8.3.25 B-2/B-6 (ruled 2026-10-13) — a handler registered declaring no scope (no internal_scope, requested_scope or max_scope) and directed at a path its caller can read is refused in evaluation (200 + compute/error{permission_denied}): its absence of scope admits nothing")
@@ -583,6 +587,77 @@ func runEntityNative(ctx context.Context, client *PeerClient) []CheckResult {
 	// not a dispatch-contract dimension — entity-native handlers MUST honor
 	// deliver_to with the same 202 semantics as compiled handlers. Earlier
 	// impls returned 400 async_unsupported; this guards the regression.
+	// §6.1 No runnable body, the shape §6.8 item 1 names: a compiled-shaped
+	// handler (no expression_path) with an empty grant scope written into the
+	// tree directly. No body is bound to it and it holds no grant; its absent
+	// grant admits nothing, so it reaches operation-existence and answers 501.
+	// A fresh slot per run, so the control's 404 is this path's own state.
+	r.Run("no_body_handler_written_into_tree_501", func() CheckOutcome {
+		nonce := make([]byte, 8)
+		if _, err := rand.Read(nonce); err != nil {
+			return FailCheck("nonce: " + err.Error())
+		}
+		slot := root + "/no-body-" + hex.EncodeToString(nonce)
+		rd, err := executeRaw(ctx, client, peerID, slot, "compute", nil)
+		if err != nil {
+			return FailCheck("control dispatch: " + err.Error())
+		}
+		if rd.Status != 404 || enCode(rd) != "handler_not_found" {
+			return SkipCheck(fmt.Sprintf("control: %s before any handler was written answered %d %q, not 404 handler_not_found — something already resolves there, so the 501 could not be attributed to the written handler", slot, rd.Status, enCode(rd)))
+		}
+		hd, err := types.HandlerData{Interface: "system/handler/" + slot}.ToEntity()
+		if err != nil {
+			return FailCheck("build system/handler: " + err.Error())
+		}
+		if _, err := client.TreePut(ctx, slot, hd); err != nil {
+			return FailCheck("write the system/handler into the tree: " + err.Error())
+		}
+		defer func() { _, _ = client.TreeRemove(ctx, slot) }()
+		rd, err = executeRaw(ctx, client, peerID, slot, "compute", nil)
+		if err != nil {
+			return FailCheck("dispatch: " + err.Error())
+		}
+		if rd.Status != 501 || enCode(rd) != "unsupported_operation" {
+			return FailCheck(fmt.Sprintf("a system/handler with no expression_path and an empty grant scope, written into the tree, answered %d %q; want 501 unsupported_operation (core §6.1 No runnable body; §6.8 item 1: its absent grant admits nothing, so not 403 permission_denied; a handler is registered, so not 404)", rd.Status, enCode(rd)))
+		}
+		return PassCheck("no body, empty grant scope, no grant → 501 unsupported_operation; control (nothing written) → 404 handler_not_found")
+	})
+
+	// §6.1 No runnable body, its third shape: the expression register
+	// recorded is held and is not an expression this peer evaluates.
+	r.Run("expression_of_a_kind_not_evaluated_501", func() CheckOutcome {
+		slot := root + "/kind"
+		exprPath := slot + "/expr"
+		notExpr, err := buildAnyParams(map[string]interface{}{"note": "not an expression"})
+		if err != nil {
+			return FailCheck("build entity: " + err.Error())
+		}
+		if _, err := client.TreePut(ctx, exprPath, notExpr); err != nil {
+			return FailCheck("put entity: " + err.Error())
+		}
+		if err := registerHandler(ctx, client, peerID, slot, exprPath, wildcardScope(peerID)); err != nil {
+			return FailCheck("register handler: " + err.Error())
+		}
+		rd, err := executeRaw(ctx, client, peerID, slot, "compute", nil)
+		if err != nil {
+			return FailCheck("dispatch: " + err.Error())
+		}
+		if rd.Status != 501 || enCode(rd) != "unsupported_operation" {
+			return FailCheck(fmt.Sprintf("a handler whose recorded expression is a primitive/any answered %d %q; want 501 unsupported_operation (core §6.1 No runnable body: an expression of a kind this peer cannot evaluate)", rd.Status, enCode(rd)))
+		}
+		lit, _ := types.ComputeLiteralData{Value: uint64(5)}.ToEntity()
+		if _, err := client.TreePut(ctx, exprPath, lit); err != nil {
+			return FailCheck("control: rebind expression_path: " + err.Error())
+		}
+		if err := registerHandler(ctx, client, peerID, slot, exprPath, wildcardScope(peerID)); err != nil {
+			return FailCheck("control: re-register: " + err.Error())
+		}
+		if v, err := callEntityNative(ctx, client, peerID, slot, "compute", nil); err != nil || !numEq(v, 5) {
+			return FailCheck(fmt.Sprintf("control: re-registered over literal(5), dispatch gave %v / %v; want 5 — the 501 is not attributable to the expression's kind", v, err))
+		}
+		return PassCheck("an expression of a kind not evaluated → 501 unsupported_operation; control (literal(5) re-registered) → 5")
+	})
+
 	r.Run("dispatch_with_deliver_to", func() CheckOutcome {
 		slot := root + "/deliver"
 		exprPath := slot + "/expr"

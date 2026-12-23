@@ -116,14 +116,6 @@ type DispatchOutboundData struct {
 	// link. It belongs to the presented arm: without the triple it is
 	// 400 invalid_params. The carrier for core POST-0.8.3.37-A's A-b and A-d.
 	ReentryAncestors []cbor.RawMessage `cbor:"reentry_ancestors"`
-	// OpenConnectionOnly asks this peer to make its sub-dispatch marked
-	// open_connection_only (core -I I1: a handler adds the mark to a
-	// sub-request it dispatches). It is the harness's local entry point for
-	// the mark, behind the same --validate opt-in: the request asks the peer
-	// to run a marked dispatch of its own, and the mark itself is never on
-	// the wire, so the EXECUTE that leaves this peer carries nothing of it.
-	// Absent or false, the dispatch is unmarked, as before.
-	OpenConnectionOnly bool `cbor:"open_connection_only,omitempty"`
 }
 
 // DispatchOutboundResult is the §7a.1 result shape — the downstream
@@ -350,18 +342,13 @@ func (h *DispatchOutboundHandler) Handle(ctx context.Context, req *handler.Reque
 		return resp, nil
 	}
 
-	if d.OpenConnectionOnly {
-		execOpts = append(execOpts, handler.WithOpenConnectionOnly())
-	}
-
 	// Originate one outbound EXECUTE through the §6.13(b) seam. hctx.Execute
 	// routes cross-peer URIs through RemoteExecute (which, on the §6.11
 	// reentry path, reuses the inbound connection — no fresh dial).
 	resp, err := req.Context.Execute(ctx, d.Target, d.Operation, outboundParams, execOpts...)
 	if err != nil {
 		// A send that failed answers the transport's code (§6.12:
-		// connection_broken or recv_timeout), marked or not
-		// (ENTITY-CORE-PROTOCOL 0.8.4.12 §6.8; EXTENSION-NETWORK 1.25 §10.4).
+		// connection_broken or recv_timeout).
 		switch code, _ := handler.TransportErrorCode(err); code {
 		case handler.CodeConnectionBroken:
 			errResp, _ := handler.NewErrorResponse(503, "connection_broken",

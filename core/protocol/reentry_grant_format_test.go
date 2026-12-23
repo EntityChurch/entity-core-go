@@ -28,7 +28,7 @@ func TestReentryGrantFrameFollowsTheActiveFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, active := range []byte{hash.AlgorithmSHA384, hash.AlgorithmSHA256} {
-		env, err := BuildReentryGrantEnvelope(kp, grantee.ContentHash, DefaultConnectionGrants(), active, nil)
+		env, err := BuildReentryGrantEnvelope(kp, grantee.ContentHash, DefaultConnectionGrants(), active, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

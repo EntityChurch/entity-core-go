@@ -348,7 +348,8 @@ func HandshakeExpiresAt(now uint64, lifetime *uint64) *uint64 {
 // token this peer last delivered to remoteIdentity, whether it was dialed
 // (issueConnectionGrant) or dialed out (S-4's session grant). It returns that
 // token and this peer's signature over it, ok, when it may be handed back:
-// the same grants (ECF byte equality over the GrantEntry list), live under
+// the same grants (ECF byte equality over the GrantEntry list) and the same
+// delegation_caveats (core -N §4.4), live under
 // the caller's lifetime and not minted under a clock since set back, minted
 // under this connection's active format (§4.5a item 5), unrevoked, its
 // issuance record held (-K), and the entity at this peer's own signature
@@ -362,6 +363,7 @@ func ReusableHandshakeToken(
 	remoteIdentity hash.Hash,
 	grants []types.GrantEntry,
 	lifetime *uint64,
+	caveats *types.DelegationCaveats,
 	format byte,
 	now uint64,
 ) (capEnt, sigEnt entity.Entity, ok bool) {
@@ -374,6 +376,11 @@ func ReusableHandshakeToken(
 		return entity.Entity{}, entity.Entity{}, false
 	}
 	grantsMatch, _ := capGrantsEqual(cachedTok.Grants, grants)
+	// Core -N §4.4: the same delegation_caveats too, so a carried depth
+	// that changed with the entry takes effect.
+	if grantsMatch {
+		grantsMatch = caveatsEqual(cachedTok.DelegationCaveats, caveats)
+	}
 	// Core rev 10 S-7: the token's lifetime is the caller's
 	// (HandshakeLifetime). A cached one is reused only while it matches: none
 	// when none is due; otherwise more than half its lifetime remaining and
@@ -408,6 +415,17 @@ func ReusableHandshakeToken(
 		return entity.Entity{}, entity.Entity{}, false
 	}
 	return mintedCap, sig, true
+}
+
+// caveatsEqual compares two delegation_caveats by their ECF bytes; absent
+// equals absent only.
+func caveatsEqual(a, b *types.DelegationCaveats) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	ab, aerr := ecf.Encode(a)
+	bb, berr := ecf.Encode(b)
+	return aerr == nil && berr == nil && string(ab) == string(bb)
 }
 
 func handshakeTokenLive(expiresAt, lifetime *uint64, now uint64) bool {
@@ -1000,7 +1018,6 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 		policyStore, policyIndex = req.Context.Store, req.Context.LocationIndex
 	}
 	grants := h.AssembleInboundGrants(policyStore, policyIndex, claimedPeerID, remoteIdentityContentHash)
-	lifetime := h.HandshakeLifetime(policyStore, policyIndex, claimedPeerID, remoteIdentityContentHash)
 	// R3a idempotency, §9.1 R6-a form: read minted_capability from the
 	// per-peer session entity at /{local}/system/peer/session/{remote}.
 	// If the cached cap's resolved grants still match (ECF byte equality
@@ -1018,6 +1035,13 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 	defer LockSessionSlot(string(h.localPeerID), remoteIdentityContentHash)()
 	// S-8: validity is judged on F, so the mint stamps by F.
 	now := capability.FreshnessNow()
+	// The lifetime is read AFTER now, on the same clock: S-15 turns the
+	// entry's absolute expires_at into what is left of it at the moment
+	// HandshakeLifetime reads the clock, and the token expires at now +
+	// lifetime. Read before now, the time spent between (the lock above, the
+	// -N chain resolution) let the token outlive its entry by that much.
+	lifetime := h.HandshakeLifetime(policyStore, policyIndex, claimedPeerID, remoteIdentityContentHash)
+	caveats := h.HandshakeCaveats(policyStore, policyIndex, claimedPeerID, remoteIdentityContentHash) // core -N §4.4
 	var capEntity, capSigEntity entity.Entity
 	// responseLocalIdentity is the local `system/peer` identity entity.
 	//
@@ -1039,7 +1063,7 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 	if req.Context != nil && req.Context.Store != nil && req.Context.LocationIndex != nil {
 		capEntity, capSigEntity, found = ReusableHandshakeToken(
 			req.Context.Store, req.Context.LocationIndex, h.localPeerID, h.localIdentity,
-			remoteIdentityContentHash, grants, lifetime, cs.ActiveHashFormat, now)
+			remoteIdentityContentHash, grants, lifetime, caveats, cs.ActiveHashFormat, now)
 		// No re-derivation: under §4.5a item 1a the identity entity is
 		// floor-authored whatever format the cached cap was minted under, so
 		// h.localIdentity already lines up with the cached cap's Granter by
@@ -1063,6 +1087,8 @@ func (h *ConnectHandler) issueConnectionGrant(req *handler.Request, cs *Connecti
 			CreatedAt: now,
 			Nonce:     capability.NewNonce(),
 			ExpiresAt: HandshakeExpiresAt(now, lifetime),
+			// Core -N §4.4: the depth the entry's minted_under chain leaves.
+			DelegationCaveats: caveats,
 		}
 		capTokenRaw, ctErr := ecf.Encode(capToken)
 		if ctErr != nil {
@@ -1783,7 +1809,7 @@ func (h *ConnectHandler) HandshakeLifetime(store store.ContentStore, index store
 	// entry. The lifetime is relative, so the entry's absolute bound becomes
 	// what is left of it now.
 	if entry.ExpiresAt != nil {
-		now := uint64(time.Now().UnixMilli())
+		now := capability.FreshnessNow() // the mint's clock (S-8)
 		left := uint64(0)
 		if *entry.ExpiresAt > now {
 			left = *entry.ExpiresAt - now
@@ -1792,7 +1818,49 @@ func (h *ConnectHandler) HandshakeLifetime(store store.ContentStore, index store
 			ttl = &left
 		}
 	}
-	return ttl
+	// Core -N §4.4: clamped within the least max_delegation_ttl of the
+	// chain the live entry was minted under.
+	return h.HandshakeCarry(store, index, callerPeerID, callerIdentityHash).ClampLifetime(ttl)
+}
+
+// HandshakeCarry is core -N DRAFT 1's §4.4 sentence: a handshake (or renew)
+// mint is bounded by the caveats of the chain its LIVE policy entry was
+// minted under (§6.2 Mints at a caller's request, rule 4), read as §5.7
+// mint_caveats gives that chain with the entry as its child. So the token
+// sits where the entry sits (CAVEAT-MINT-6: an entry configured under a leaf
+// carrying max_delegation_depth 2 gives the handshake token 1). The floor
+// rides in the same token and is restricted with it. An entry with no
+// minted_under (the peer's own configuration) imposes none; a dead entry
+// bounds nothing it no longer grants.
+//
+// Where the chain DENIES a child — reachable only for an entry written with
+// empty grants, which configure admits under any caveat (N-e) — go carries
+// max_delegation_depth 0 rather than refuse the handshake or carry nothing:
+// the token may be used and not delegated. The draft does not say which (a
+// question routed with this build); this is the one reading that neither
+// breaks the §4.4 floor nor passes authority on. A chain that does not
+// resolve is read the same way, fail closed.
+func (h *ConnectHandler) HandshakeCarry(store store.ContentStore, index store.LocationIndex, callerPeerID crypto.PeerID, callerIdentityHash hash.Hash) capability.MintCarry {
+	entry, _, ok, live := readHandshakePolicyFor(store, index, callerIdentityHash, callerPeerID)
+	if !ok || !live || entry.MintedUnder == nil {
+		return capability.MintCarry{}
+	}
+	zero := uint64(0)
+	under, held := store.Get(*entry.MintedUnder)
+	if !held {
+		return capability.MintCarry{Depth: &zero}
+	}
+	carry, err := capability.MintCaveatsFor(under, capability.StoreResolver(store), capability.FreshnessNow())
+	if err != nil {
+		carry.Depth = &zero
+	}
+	return carry
+}
+
+// HandshakeCaveats is the delegation_caveats a handshake or renew token for
+// the caller carries (HandshakeCarry): the depth that remains, or none.
+func (h *ConnectHandler) HandshakeCaveats(store store.ContentStore, index store.LocationIndex, callerPeerID crypto.PeerID, callerIdentityHash hash.Hash) *types.DelegationCaveats {
+	return h.HandshakeCarry(store, index, callerPeerID, callerIdentityHash).Caveats()
 }
 
 func readHandshakePolicyEntry(store store.ContentStore, index store.LocationIndex, pattern string) (entry types.CapabilityPolicyEntryData, ok, live bool) {

@@ -10,7 +10,7 @@ import (
 // This file is a broad coverage sweep for the FastCDC chunker:
 //
 //   - Size sweep: empty, 1 B, just below / at / just above each significant
-//     boundary (MIN_CHUNK_SIZE, derived min_size, target_size, max_size, and
+//     boundary (derived min_size, target_size, max_size, and
 //     beyond). Pinned at a small 256 KiB target so the sweep stays fast
 //     while still exercising the two-phase scan and the forced boundary.
 //
@@ -155,7 +155,7 @@ func TestSizeSweep(t *testing.T) {
 		1024,         // 1 KiB
 		32 * 1024,    // 32 KiB — below min
 		p.Min - 1,    // 65,535 — just below min
-		p.Min,        // 65,536 — exactly min (the §10.1 MIN_CHUNK_SIZE)
+		p.Min,        // 65,536 — exactly min_size at this target
 		p.Min + 1,    // 65,537 — just above min
 		128 * 1024,   // 128 KiB — between min and target
 		p.Target - 1, // just below target

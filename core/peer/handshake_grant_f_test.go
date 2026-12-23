@@ -30,11 +30,11 @@ func TestF1_TheDialersReplacedGrantStaysLive(t *testing.T) {
 	})
 	format := hash.AlgorithmSHA256
 
-	_, t1, err := p.handshakeGrantFor(remoteKP.PeerID(), rid, wide, nil, format)
+	_, t1, err := p.handshakeGrantFor(remoteKP.PeerID(), rid, wide, nil, nil, format)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, again, err := p.handshakeGrantFor(remoteKP.PeerID(), rid, wide, nil, format)
+	_, again, err := p.handshakeGrantFor(remoteKP.PeerID(), rid, wide, nil, nil, format)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestF1_TheDialersReplacedGrantStaysLive(t *testing.T) {
 	}
 
 	narrow := protocol.DefaultConnectionGrants()
-	_, t2, err := p.handshakeGrantFor(remoteKP.PeerID(), rid, narrow, nil, format)
+	_, t2, err := p.handshakeGrantFor(remoteKP.PeerID(), rid, narrow, nil, nil, format)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestF1_TheDialersReplacedGrantStaysLive(t *testing.T) {
 	// The dialed half reads the same slot: with the same assembly it hands back
 	// t2 rather than minting a third.
 	id, _ := p.keypair.IdentityEntity()
-	got, _, ok := protocol.ReusableHandshakeToken(p.Store(), p.LocationIndex(), p.PeerID(), id, rid, narrow, nil, format, capability.FreshnessNow())
+	got, _, ok := protocol.ReusableHandshakeToken(p.Store(), p.LocationIndex(), p.PeerID(), id, rid, narrow, nil, nil, format, capability.FreshnessNow())
 	if !ok || got.ContentHash != t2.ContentHash {
 		t.Error("the dialed half must reuse the dialer's latest token from the shared slot")
 	}

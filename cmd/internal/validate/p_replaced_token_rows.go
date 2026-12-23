@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fxamacker/cbor/v2"
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
@@ -241,6 +242,48 @@ func dialHarness(ctx context.Context, client *PeerClient, g *grantCatcher, want 
 	return dialHarnessUntil(ctx, client, g, func() bool { return len(g.delivered()) >= want })
 }
 
+// sendDispatchOutboundToHarnessEcho asks the target's dispatch-outbound to
+// send one echo to g's echo, under a credential g minted for the target
+// (capEnt, its granter gID, its signature sig). The target reaches g at the
+// transport profile dialHarnessUntil published. Its answer is not judged:
+// the dial is what the caller needs.
+func (c *PeerClient) sendDispatchOutboundToHarnessEcho(ctx context.Context, g *grantCatcher, capEnt, gID, sig entity.Entity) error {
+	capRaw, err := ecf.Encode(capEnt)
+	if err != nil {
+		return err
+	}
+	granterRaw, err := ecf.Encode(gID)
+	if err != nil {
+		return err
+	}
+	sigRaw, err := ecf.Encode(sig)
+	if err != nil {
+		return err
+	}
+	valueRaw, err := ecf.Encode(map[string]interface{}{"value": "dial-harness"})
+	if err != nil {
+		return err
+	}
+	paramsRaw, err := ecf.Encode(map[string]interface{}{
+		"target":                 fmt.Sprintf("entity://%s/%s", g.id, conformance.PatternEcho),
+		"operation":              "echo",
+		"value":                  cbor.RawMessage(valueRaw),
+		"reentry_capability":     cbor.RawMessage(capRaw),
+		"reentry_granters":       []cbor.RawMessage{granterRaw},
+		"reentry_cap_signatures": []cbor.RawMessage{sigRaw},
+	})
+	if err != nil {
+		return err
+	}
+	paramsEnt, err := entity.NewEntity("primitive/any", cbor.RawMessage(paramsRaw))
+	if err != nil {
+		return err
+	}
+	uri := fmt.Sprintf("entity://%s/%s", c.remotePeerID, conformance.PatternDispatchOutbound)
+	_, _, err = c.SendExecute(ctx, uri, "dispatch", paramsEnt, nil)
+	return err
+}
+
 // dialHarnessUntil is dialHarness waiting for ready instead of a count of
 // delivered grants: a row that needs only the session (a dialer that may send
 // no grant, RENEW-EMPTY-1) waits for its authenticate.
@@ -270,9 +313,8 @@ func dialHarnessUntil(ctx context.Context, client *PeerClient, g *grantCatcher, 
 		if err != nil {
 			return fmt.Errorf("mint the harness peer's credential for the target: %w", err)
 		}
-		b := &ocoCounterpart{kp: g.kp, identity: gID, p: g.peer}
 		for attempt := 0; attempt < 2; attempt++ {
-			_, _ = client.sendDispatchOutboundToB(ctx, b, capEnt, sig, false)
+			_ = client.sendDispatchOutboundToHarnessEcho(ctx, g, capEnt, gID, sig)
 			if waitDelivered() {
 				return nil
 			}

@@ -92,7 +92,11 @@ func probeC9DeadEntryLifetime(ctx context.Context, c *PeerClient, stamp string) 
 		return FailCheck("connect the configured identity: " + err.Error())
 	}
 	if !has || exp == nil || *exp > short {
-		return FailCheck(fmt.Sprintf("positive control: while the entry lives, its token should carry the entry's grant and expire no later than the entry (S-15); grant=%v expires_at=%v, entry expires_at %d", has, exp, short))
+		got := "absent"
+		if exp != nil {
+			got = fmt.Sprintf("%d (%+d ms past the entry)", *exp, int64(*exp)-int64(short))
+		}
+		return FailCheck(fmt.Sprintf("positive control: while the entry lives, its token should carry the entry's grant and expire no later than the entry (S-15); grant=%v expires_at=%s, entry expires_at %d", has, got, short))
 	}
 	if ok, why := revokeAtPeer(c, chain.links[0], chain.included); !ok {
 		return SkipCheck(why)

@@ -237,7 +237,23 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 		return handler.NewErrorResponse(403, "capability_denied",
 			"register: no authority to mint under — not a caller's request, not a handler's own sub-dispatch, and not the peer's own act (-F F17)")
 	}
+	var carry corecap.MintCarry
 	if !ownAct {
+		// Core -N rule 4 (register's pseudocode): the grant is judged as a
+		// delegation from the authority register runs under, before scope.
+		// An empty grant scope passes nothing on and is never refused for a
+		// caveat. The grant carries no delegation_caveats of its own: a
+		// later mint by the handler reads them through its minted_under
+		// (ChainOf), and its lifetime is clamped within the least
+		// max_delegation_ttl below.
+		var cerr error
+		carry, cerr = hctx.MintCaveats(presented, grantData.CreatedAt)
+		if cerr != nil {
+			if len(grantScope) > 0 {
+				return handler.NewErrorResponse(403, "capability_denied", "register: "+cerr.Error())
+			}
+			carry = corecap.MintCarry{}
+		}
 		pd, err := corecap.DecodeCapability(presented)
 		if err != nil {
 			return handler.NewErrorResponse(403, "scope_exceeds_authority",
@@ -262,6 +278,13 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 		if err != nil {
 			return handler.NewErrorResponse(403, "scope_exceeds_authority", err.Error())
 		}
+		// -N rules 2 and 4: MIN_DEFINED(presented.expires_at, now + ttl);
+		// a grant that would already be empty is never stored (rule 2).
+		expires := carry.ClampExpiry(grantData.CreatedAt, bound.ExpiresAt)
+		if expires != nil && *expires <= grantData.CreatedAt {
+			return handler.NewErrorResponse(403, "capability_expired",
+				"register: the grant would expire at its own created_at (§6.2 rules 2 and 4)")
+		}
 		// The stored chain is authority register keeps for later, so it is
 		// held — retained under this grant's generation — and ends when the
 		// grant is no longer bound: unregister, a removal, a replacement
@@ -275,7 +298,7 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 			return handler.NewErrorResponse(500, "internal_error",
 				"failed to persist the chain register mints under (S-15 rule 3): "+err.Error())
 		}
-		grantData.ExpiresAt = bound.ExpiresAt
+		grantData.ExpiresAt = expires
 		grantData.MintedUnder = &bound.MintedUnder
 	}
 	grantEnt, err := grantData.ToEntity()

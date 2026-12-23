@@ -32,7 +32,7 @@ func TestChunkFastCDCZeroTargetReturnsNil(t *testing.T) {
 	}
 }
 
-// TestChunkFastCDCRefusesOutsideItsDomain is the chunk-size proposal's CS-1:
+// TestChunkFastCDCRefusesOutsideItsDomain is CS-1 (CONTENT 3.9 §3.6.2 *Domain*):
 // FastCDC at a target of 0, 1, 2, 3 or ≥ 2^62 is refused promptly.
 func TestChunkFastCDCRefusesOutsideItsDomain(t *testing.T) {
 	data := make([]byte, 4096)

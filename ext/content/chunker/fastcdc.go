@@ -39,7 +39,7 @@ func DeriveFastCDC(target uint64) FastCDCParams {
 
 // InFastCDCDomain reports whether §3.6.2's derivation is defined at target:
 // 4 ≤ target < 2^62, where bits ≥ NC and every mask fits in 64 bits (CONTENT
-// §3.6.2 Domain; the chunk-size proposal's C1). Below it bits − NC is
+// 3.9 §3.6.2 *Domain*; §3.7's chunker-domain row). Below it bits − NC is
 // negative; at or above it mask_s and max_size overflow.
 func InFastCDCDomain(target uint64) bool {
 	return target >= 4 && target < 1<<62
@@ -53,7 +53,7 @@ func InFastCDCDomain(target uint64) bool {
 // byte-identical chunk boundaries for the same input + target_size.
 //
 // A target outside InFastCDCDomain is refused and returns nil, as ChunkFixed
-// refuses zero (C1): §3.6.2 derives nothing there, and a boundary scan over
+// refuses zero (CONTENT 3.9 §3.2, §3.6.2 *Domain*): §3.6.2 derives nothing there, and a boundary scan over
 // zero parameters never advances. A boundary that fails to advance for any other target also
 // returns nil rather than looping. BuildBlob refuses ranges that do not
 // cover their input, so nil fails closed there.

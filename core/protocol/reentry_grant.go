@@ -70,7 +70,11 @@ const (
 //
 // lifetime is ConnectHandler.HandshakeLifetime for the grantee (core rev 10
 // S-7): nil mints no expires_at, which only a key a policy entry names gets.
-func BuildReentryGrantEnvelope(kp crypto.Keypair, granteeHash hash.Hash, grants []types.GrantEntry, activeFormat byte, lifetime *uint64) (entity.Envelope, error) {
+//
+// caveats is ConnectHandler.HandshakeCaveats for the grantee (core -N §4.4):
+// the depth the grantee's policy entry's minted_under chain leaves; nil mints
+// none.
+func BuildReentryGrantEnvelope(kp crypto.Keypair, granteeHash hash.Hash, grants []types.GrantEntry, activeFormat byte, lifetime *uint64, caveats *types.DelegationCaveats) (entity.Envelope, error) {
 	if granteeHash.IsZero() {
 		return entity.Envelope{}, fmt.Errorf("reentry grant: zero grantee (unresolvable_grantee by construction)")
 	}
@@ -104,6 +108,8 @@ func BuildReentryGrantEnvelope(kp crypto.Keypair, granteeHash hash.Hash, grants 
 		CreatedAt: created,
 		Nonce:     capability.NewNonce(),
 		ExpiresAt: HandshakeExpiresAt(created, lifetime),
+		// Core -N §4.4: the same carry as the handshake's.
+		DelegationCaveats: caveats,
 	}
 	capRaw, err := ecf.Encode(capToken)
 	if err != nil {

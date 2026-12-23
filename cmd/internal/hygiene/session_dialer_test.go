@@ -3,18 +3,19 @@ package hygiene
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"testing"
 )
 
-// dialsAPeer matches a tool constructing the validator's client, which dials
-// a peer; turnsOnTheSession matches the call that makes that client run the
-// session over a named binding.
-var (
-	dialsAPeer        = regexp.MustCompile(`validate\.NewPeerClient(WithIdentity|WithKeypair)?\(`)
-	turnsOnTheSession = regexp.MustCompile(`validate\.UseChannel\(`)
+// dialsAPeer is a tool constructing the validator's client, which dials a
+// peer; turnsOnTheSession is the call that makes that client run the session
+// over a named binding. Each is matched through whatever name the file
+// imports cmd/internal/validate under (imports_test.go; until 2026-12-09 the
+// spelling `validate.` only).
+const (
+	dialsAPeer        = `NewPeerClient(WithIdentity|WithKeypair)?\(`
+	turnsOnTheSession = `UseChannel\(`
 )
 
 // TestEveryToolThatDialsRunsTheSession: a cmd/ tool that builds a
@@ -53,8 +54,13 @@ func TestEveryToolThatDialsRunsTheSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			dials = dials || dialsAPeer.Match(b)
-			session = session || turnsOnTheSession.Match(b)
+			names := importNamesOf(t, f, b, "cmd/internal/validate")
+			if re := qualifiedRef(names, dialsAPeer); re != nil {
+				dials = dials || re.Match(b)
+			}
+			if re := qualifiedRef(names, turnsOnTheSession); re != nil {
+				session = session || re.Match(b)
+			}
 		}
 		if dials {
 			dialers++

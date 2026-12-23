@@ -264,15 +264,6 @@ fi
 if [ "$TYPE" = "go" ] || [ "$TYPE" = "python" ]; then
     REQ_CARRIED_VALIDATE+=(-require-fetch-client)
 fi
-# Core -I (open_connection_only) is folded (ENTITY-CORE-PROTOCOL 0.8.4.12,
-# EXTENSION-NETWORK 1.25), but keystone has not built it, so its rows stay
-# opt-in until it does (arch -08-n A-08n-1): keystone's measurement is not
-# scored on a surface it has not taken. go, rust (6122c006) and python
-# (72fe0ca) build it. When keystone reports -I built, the rows join the
-# default set and this goes.
-if [ "$TYPE" = "go" ] || [ "$TYPE" = "rust" ] || [ "$TYPE" = "python" ]; then
-    REQ_CARRIED_VALIDATE+=(-require-open-connection-only)
-fi
 # Live http is fenced at every seat (arch ROUTING-2026-11-16-h §2): PASS 7 still
 # starts each peer with --http-addr, and post_unprotected and
 # cross_peer_http_subscription probe that the fence holds there; their

@@ -18,9 +18,9 @@ const (
 	rowKeyTypeGranter = "keytype_granter_unverifiable_400_unsupported_key_type"
 	rowKeyTypeMulti   = "keytype_multi_granter_unverifiable_signer_not_counted"
 
-	keyTypeAuthorRef  = "ENTITY-CORE-PROTOCOL §1.5, §5.2 step 2, as core PROPOSAL-POST-0.8.4-L DRAFT 1 L2 and §6 row KEYTYPE-AUTHOR-1 state it — a request whose author is a system/peer with key_type ml-dsa-65 (allocated, verified by no peer, §7.3), signed under it → 400 unsupported_key_type, carrying request. Control: the same request, author absent from included → 401 authentication_failed"
-	keyTypeGranterRef = "ENTITY-CORE-PROTOCOL §1.5, §5.5, as core PROPOSAL-POST-0.8.4-L DRAFT 1 L2 and §6 row KEYTYPE-GRANTER-1 state it — a two-link chain whose delegating link's single-sig granter has key_type ml-dsa-65 → 400 unsupported_key_type. Control: the same chain under Ed25519, that link's signature tampered → 403 capability_denied"
-	keyTypeMultiRef   = "ENTITY-CORE-PROTOCOL §5.5 (M4), as core PROPOSAL-POST-0.8.4-L DRAFT 1 L2 and §6 row KEYTYPE-MULTI-1 state it — a 2-of-3 multi-granter root co-signed by the peer and one Ed25519 signer, the third signer's key_type ml-dsa-65, listed first, with a signature by it carried → admitted (a signer whose key_type the peer does not verify is not counted). Control: the Ed25519 signer's signature removed → 403 capability_denied"
+	keyTypeAuthorRef  = "ENTITY-CORE-PROTOCOL 0.8.4.14 §1.5 Where this binds, §5.2 step 2, §5.2a (core -L L2 and its Am. 1, folded at 0.8.4.14), row KEYTYPE-AUTHOR-1 and its arm b — a request whose author is a system/peer with key_type ml-dsa-65 (allocated, verified by no peer, §7.3), signed under it → 400 unsupported_key_type, carrying request; arm b, the author's key_type a string §1.5's table does not list → the same. Control, per arm: the same request, author absent from included → 401 authentication_failed"
+	keyTypeGranterRef = "ENTITY-CORE-PROTOCOL 0.8.4.14 §1.5 Where this binds, §5.2 The order (pass 4), §5.5 (core -L L2, folded at 0.8.4.14), row KEYTYPE-GRANTER-1 — a two-link chain whose delegating link's single-sig granter has key_type ml-dsa-65 → 400 unsupported_key_type. Control: the same chain under Ed25519, that link's signature tampered → 403 capability_denied"
+	keyTypeMultiRef   = "ENTITY-CORE-PROTOCOL 0.8.4.14 §1.5 Where this binds, §5.5 (M4, the multi-sig loop; core -L L2, folded at 0.8.4.14), row KEYTYPE-MULTI-1 — a 2-of-3 multi-granter root co-signed by the peer and one Ed25519 signer, the third signer's key_type ml-dsa-65, listed first, with a signature by it carried → admitted (a signer whose key_type the peer does not verify is not counted). Control: the Ed25519 signer's signature removed → 403 capability_denied"
 )
 
 // unverifiableIdentity is a system/peer with key_type ml-dsa-65: allocated
@@ -29,11 +29,22 @@ const (
 // floor whatever the run's format (§4.5a item 1a): built at the process default,
 // it was refused under 0x01 and the three rows failed at every peer there.
 func unverifiableIdentity() (entity.Entity, error) {
-	pub := make([]byte, 1952)
+	return identityOfKeyType("ml-dsa-65", 1952)
+}
+
+// unlistedKeyType is a key_type string §1.5's table does not list: §7.4's
+// key_type_code maps it to null, so no peer verifies under it (core -L Am. 1,
+// KEYTYPE-AUTHOR-1 arm b).
+const unlistedKeyType = "x-unlisted-key-type"
+
+// identityOfKeyType is a system/peer with key_type keyType and a random key of
+// width n, authored at the floor whatever the run's format (§4.5a item 1a).
+func identityOfKeyType(keyType string, n int) (entity.Entity, error) {
+	pub := make([]byte, n)
 	if _, err := rand.Read(pub); err != nil {
 		return entity.Entity{}, err
 	}
-	raw, err := ecf.Encode(peerMap(pub, "ml-dsa-65", nil))
+	raw, err := ecf.Encode(peerMap(pub, keyType, nil))
 	if err != nil {
 		return entity.Entity{}, err
 	}
@@ -51,44 +62,57 @@ func garbageSignatureBy(target, signer hash.Hash) (entity.Entity, error) {
 }
 
 func probeKeyTypeAuthor(client *PeerClient) CheckOutcome {
+	arm := func(label string, m entity.Entity) (string, bool) {
+		build := func(carryAuthor bool) (entity.Envelope, error) {
+			ch, err := mintSelfChain(client, validChainCaps(nil, 1))
+			if err != nil {
+				return entity.Envelope{}, err
+			}
+			env, err := executeAs(client, ch, m.ContentHash, ch.links[len(ch.links)-1])
+			if err != nil {
+				return entity.Envelope{}, err
+			}
+			sig, err := garbageSignatureBy(env.Root.ContentHash, m.ContentHash)
+			if err != nil {
+				return entity.Envelope{}, err
+			}
+			env.Included[sig.ContentHash] = sig
+			if carryAuthor {
+				env.Included[m.ContentHash] = m
+			}
+			return env, nil
+		}
+		ctl, err := build(false)
+		if err != nil {
+			return label + ": control: build: " + err.Error(), false
+		}
+		if o := scoreNamed(client, ctl, 401, "authentication_failed", false, keyTypeAuthorRef); o.Severity() != Pass {
+			return label + ": control (the author not carried): " + o.message, false
+		}
+		env, err := build(true)
+		if err != nil {
+			return label + ": build: " + err.Error(), false
+		}
+		if o := scoreNamed(client, env, 400, "unsupported_key_type", true, keyTypeAuthorRef); o.Severity() != Pass {
+			return label + ": " + o.message, false
+		}
+		return "", true
+	}
 	m, err := unverifiableIdentity()
 	if err != nil {
 		return FailCheck(err.Error())
 	}
-	build := func(carryAuthor bool) (entity.Envelope, error) {
-		ch, err := mintSelfChain(client, validChainCaps(nil, 1))
-		if err != nil {
-			return entity.Envelope{}, err
-		}
-		env, err := executeAs(client, ch, m.ContentHash, ch.links[len(ch.links)-1])
-		if err != nil {
-			return entity.Envelope{}, err
-		}
-		sig, err := garbageSignatureBy(env.Root.ContentHash, m.ContentHash)
-		if err != nil {
-			return entity.Envelope{}, err
-		}
-		env.Included[sig.ContentHash] = sig
-		if carryAuthor {
-			env.Included[m.ContentHash] = m
-		}
-		return env, nil
+	if msg, ok := arm("an ml-dsa-65 author", m); !ok {
+		return FailCheck(msg)
 	}
-	ctl, err := build(false)
+	u, err := identityOfKeyType(unlistedKeyType, 32)
 	if err != nil {
-		return FailCheck("control: build: " + err.Error())
+		return FailCheck(err.Error())
 	}
-	if o := scoreNamed(client, ctl, 401, "authentication_failed", false, keyTypeAuthorRef); o.Severity() != Pass {
-		return FailCheck("control (the author not carried): " + o.message)
+	if msg, ok := arm("arm b, an author whose key_type §1.5 does not list", u); !ok {
+		return FailCheck(msg)
 	}
-	env, err := build(true)
-	if err != nil {
-		return FailCheck("build: " + err.Error())
-	}
-	if o := scoreNamed(client, env, 400, "unsupported_key_type", true, keyTypeAuthorRef); o.Severity() != Pass {
-		return FailCheck("an ml-dsa-65 author: " + o.message)
-	}
-	return PassCheck("an ml-dsa-65 author → 400 unsupported_key_type, named; control (not carried) → 401 authentication_failed")
+	return PassCheck("an ml-dsa-65 author, and (arm b) an author whose key_type string §1.5 does not list → 400 unsupported_key_type, named; control per arm (not carried) → 401 authentication_failed")
 }
 
 func probeKeyTypeGranter(client *PeerClient) CheckOutcome {

@@ -395,7 +395,8 @@ func (c *Connection) sessionGrantFor(sh protocol.SessionHello) (*types.Capabilit
 	lifetime := c.peer.connectHandler.HandshakeLifetime(c.peer.store, c.peer.locationIndex, sh.PeerID, sh.Identity.ContentHash)
 	// Reused from the per-remote slot, or minted and recorded (-K K3); a
 	// mint revokes nothing (-F F1). On any failure no grant is sent.
-	env, capEnt, err := c.peer.handshakeGrantFor(sh.PeerID, sh.Identity.ContentHash, grants, lifetime, c.connState.ActiveHashFormat)
+	caveats := c.peer.connectHandler.HandshakeCaveats(c.peer.store, c.peer.locationIndex, sh.PeerID, sh.Identity.ContentHash) // core -N §4.4
+	env, capEnt, err := c.peer.handshakeGrantFor(sh.PeerID, sh.Identity.ContentHash, grants, lifetime, caveats, c.connState.ActiveHashFormat)
 	if err != nil {
 		c.debugf("session: no grant for %s: %v", sh.PeerID, err)
 		return nil, nil

@@ -18,7 +18,7 @@
 //   - §4.3 — the 64 KiB inline-include threshold for small content. The
 //     handler-mediated access pattern is the load-bearing case (a domain
 //     handler returning a content-referencing entity also inlines the
-//     chunks when total_size ≤ MIN_CHUNK_SIZE). The system content
+//     chunks when total_size ≤ INLINE_THRESHOLD). The system content
 //     handler's `get` follows the same convention when it resolves a
 //     `system/content/blob` whose total_size is at or below the threshold.
 //
@@ -187,7 +187,7 @@ func requireResource(hctx *handler.HandlerContext, op string) (*handler.Response
 
 // handleGet retrieves entities from the content store by hash. Per §4.3,
 // when a resolved entity is a system/content/blob with total_size at or
-// below MIN_CHUNK_SIZE, its chunks are also inline-included in the
+// below INLINE_THRESHOLD, its chunks are also inline-included in the
 // response envelope.
 //
 // Per CONTENT v3.6 Amendment 1 §6.2 MUST: respects the connection's
@@ -415,7 +415,7 @@ func buildIncludeGroup(hctx *handler.HandlerContext, namespace string, h hash.Ha
 	}
 	if ent.Type == types.TypeContentBlob {
 		var blob types.ContentBlobData
-		if err := ecf.Decode(ent.Data, &blob); err == nil && blob.TotalSize <= types.MinChunkSize {
+		if err := ecf.Decode(ent.Data, &blob); err == nil && blob.TotalSize <= types.InlineThreshold {
 			for _, ch := range blob.Chunks {
 				if _, dup := existing[ch]; dup {
 					continue

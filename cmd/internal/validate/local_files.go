@@ -92,15 +92,16 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 		r.Declare(rowCS3, lfCS3Declaration)
 		r.Declare(rowCS4, lfCS4Declaration)
 		r.Declare(rowCS6, lfCS6Declaration)
+		declareLocalFilesContentV39(r) // CT-SIZES, CT-SCOPE, CS-5
 		r.Declare("write_content_mode_dedup", "LOCAL-FILES v1.3 §5.4")
 		r.Declare("write_content_mode_held_not_admitted", "LOCAL-FILES v1.3 §4.3")
 		r.Declare("write_blob_in_included", "LOCAL-FILES v1.3 §10.1 MUST")
 		r.Declare("write_chunks_in_included_small", "LOCAL-FILES v1.3 §10.1 MUST")
 		r.Declare("write_inline_include_above_boundary", "LOCAL-FILES v1.3 §10.1 MUST")
-		r.Declare("write_rejects_neither_set", "LOCAL-FILES v1.3 §3.2 presence rule")
-		r.Declare("write_rejects_both_set", "LOCAL-FILES v1.3 §3.2 presence rule")
+		r.Declare("write_rejects_neither_set", "LOCAL-FILES v1.4 §3.2 presence rule, Appendix A (400 missing_input)")
+		r.Declare("write_rejects_both_set", "LOCAL-FILES v1.4 §3.2 presence rule, Appendix A (400 ambiguous_input)")
 		r.Declare("write_content_mode_unknown_blob", "LOCAL-FILES v1.3 §4.3")
-		r.Declare("write_empty_file", "CONTENT v3.6 §3.6 boundary case")
+		r.Declare("write_empty_file", "CONTENT v3.6 §3.6 boundary case; LOCAL-FILES §4.3 presence, not non-emptiness")
 
 		r.Declare("list_status_200", "LOCAL-FILES §4.2")
 		r.Declare("list_result_type", "LOCAL-FILES §4.2")
@@ -293,15 +294,15 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			if err != nil {
 				return FailCheck("decode blob from Included: " + err.Error())
 			}
-			if blob.TotalSize > types.MinChunkSize {
-				return SkipCheck("read body exceeds MIN_CHUNK_SIZE; small-file inline path not exercised")
+			if blob.TotalSize > types.InlineThreshold {
+				return SkipCheck("read body exceeds INLINE_THRESHOLD; small-file inline path not exercised")
 			}
 			for _, ch := range blob.Chunks {
 				if _, ok := env.Included[ch]; !ok {
 					return FailCheck(fmt.Sprintf("§4.3: chunk %x missing from Included for small file", ch.Digest[:8]))
 				}
 			}
-			return PassCheck(fmt.Sprintf("§4.3: all %d chunks present in Included for size %d ≤ MIN_CHUNK_SIZE", len(blob.Chunks), blob.TotalSize))
+			return PassCheck(fmt.Sprintf("§4.3: all %d chunks present in Included for size %d ≤ INLINE_THRESHOLD", len(blob.Chunks), blob.TotalSize))
 		})
 
 		// --- Step 5: Write round-trip ---
@@ -360,7 +361,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			return PassCheck("write→read round-trip preserves blob hash")
 		})
 
-		// L-1 and L-2 (DOMAIN-LOCAL-FILES v1.6 DRAFT 4 §11a): what the write
+		// L-1 and L-2 (the read-through draft §11a, DRAFT 4, now targeting DOMAIN-LOCAL-FILES 1.7): what the write
 		// above BOUND at the path, as distinct from what it returned, and a
 		// second save of the same bytes. Both are read over the wire with a
 		// tree get, so they need no access to the peer's disk.
@@ -380,6 +381,10 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 		// CS-3, CS-4, CS-6: a remote write's chunk_size and chunking are the
 		// sender's claim, and the reverse write survives both.
 		runLocalFilesChunkSize(ctx, r, client, roundTripBase)
+
+		// CONTENT 3.9 §2.1 and §4.4 at the file bridge (CT-SIZES, CT-SCOPE),
+		// and §3.3's CS-5.
+		runLocalFilesContentV39(ctx, r, client, roundTripBase)
 
 		// Write-side inline-include: DOMAIN-LOCAL-FILES v1.3 §10.1 promotes
 		// CONTENT v3.6 §4.3 SHOULD → MUST at the local/files surface for BOTH
@@ -402,7 +407,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 		})
 
 		r.Run("write_chunks_in_included_small", func() CheckOutcome {
-			body := bytes.Repeat([]byte{'W'}, int(types.MinChunkSize))
+			body := bytes.Repeat([]byte{'W'}, int(types.InlineThreshold))
 			respData, env, err := localFilesExecuteWrite(ctx, client, body, nil, true, roundTripBase+"validate-write-small.bin")
 			if err != nil || respData.Status != 200 {
 				return FailCheck("write failed")
@@ -414,7 +419,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			}
 			blobEnt, ok := env.Included[fd.Content]
 			if !ok {
-				return FailCheck("blob entity missing from write response Included at MIN_CHUNK_SIZE")
+				return FailCheck("blob entity missing from write response Included at INLINE_THRESHOLD")
 			}
 			blob, err := decodeBlob(blobEnt)
 			if err != nil {
@@ -422,14 +427,14 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			}
 			for _, ch := range blob.Chunks {
 				if _, ok := env.Included[ch]; !ok {
-					return FailCheck(fmt.Sprintf("§10.1 MUST: chunk %x missing from write response Included at total_size = MIN_CHUNK_SIZE", ch.Digest[:8]))
+					return FailCheck(fmt.Sprintf("§10.1 MUST: chunk %x missing from write response Included at total_size = INLINE_THRESHOLD", ch.Digest[:8]))
 				}
 			}
-			return PassCheck(fmt.Sprintf("§10.1 MUST: write response includes all %d chunks at total_size = MIN_CHUNK_SIZE", len(blob.Chunks)))
+			return PassCheck(fmt.Sprintf("§10.1 MUST: write response includes all %d chunks at total_size = INLINE_THRESHOLD", len(blob.Chunks)))
 		})
 
 		r.Run("write_inline_include_above_boundary", func() CheckOutcome {
-			body := bytes.Repeat([]byte{'X'}, int(types.MinChunkSize)+1)
+			body := bytes.Repeat([]byte{'X'}, int(types.InlineThreshold)+1)
 			respData, env, err := localFilesExecuteWrite(ctx, client, body, nil, true, roundTripBase+"validate-write-large.bin")
 			if err != nil || respData.Status != 200 {
 				return FailCheck("write failed")
@@ -449,10 +454,10 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			}
 			for _, ch := range blob.Chunks {
 				if _, ok := env.Included[ch]; ok {
-					return FailCheck(fmt.Sprintf("§10.1: chunk %x should NOT be in write Included above MIN_CHUNK_SIZE", ch.Digest[:8]))
+					return FailCheck(fmt.Sprintf("§10.1: chunk %x should NOT be in write Included above INLINE_THRESHOLD", ch.Digest[:8]))
 				}
 			}
-			return PassCheck(fmt.Sprintf("§10.1: write of size = MIN_CHUNK_SIZE+1 (%d) → blob included; chunks not inlined", types.MinChunkSize+1))
+			return PassCheck(fmt.Sprintf("§10.1: write of size = INLINE_THRESHOLD+1 (%d) → blob included; chunks not inlined", types.InlineThreshold+1))
 		})
 
 		// Edge cases — divergence-prone spots where impls are most likely to
@@ -460,7 +465,8 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 		// implement wrong if not specifically tested.
 
 		r.Run("write_rejects_neither_set", func() CheckOutcome {
-			// Spec §3.2: neither-set ⇒ 400 invalid_params "missing_input".
+			// Spec v1.4 §3.2, Appendix A: neither-set ⇒ 400 missing_input —
+			// the code, never a label in the message.
 			d := localfiles.WriteRequestData{CreateDirs: true}
 			raw, _ := ecf.Encode(d)
 			paramsEnt, _ := entity.NewEntity(localfiles.TypeWriteRequest, cbor.RawMessage(raw))
@@ -470,14 +476,14 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck("wire error: " + err.Error())
 			}
 			respData, _ := types.ExecuteResponseDataFromEntity(env.Root)
-			if respData.Status != 400 {
-				return FailCheck(fmt.Sprintf("§3.2: neither-set should return 400, got %d", respData.Status))
+			if respData.Status != 400 || errorCodeOf(respData) != "missing_input" {
+				return FailCheck(fmt.Sprintf("§3.2: neither-set should return 400 missing_input, got %d %q", respData.Status, errorCodeOf(respData)))
 			}
-			return PassCheck("§3.2: neither bytes nor content set → 400 as required")
+			return PassCheck("§3.2: neither bytes nor content set → 400 missing_input as required")
 		})
 
 		r.Run("write_rejects_both_set", func() CheckOutcome {
-			// Spec §3.2: both-set ⇒ 400 invalid_params "ambiguous_input".
+			// Spec v1.4 §3.2, Appendix A: both-set ⇒ 400 ambiguous_input.
 			// Use a real blob hash to make the request well-formed except for
 			// the both-set violation (avoids ambiguity with "unknown blob").
 			realHash := localBuildBlobHash([]byte("for both-set test"))
@@ -490,10 +496,10 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 				return FailCheck("wire error: " + err.Error())
 			}
 			respData, _ := types.ExecuteResponseDataFromEntity(env.Root)
-			if respData.Status != 400 {
-				return FailCheck(fmt.Sprintf("§3.2: both-set should return 400, got %d", respData.Status))
+			if respData.Status != 400 || errorCodeOf(respData) != "ambiguous_input" {
+				return FailCheck(fmt.Sprintf("§3.2: both-set should return 400 ambiguous_input, got %d %q", respData.Status, errorCodeOf(respData)))
 			}
-			return PassCheck("§3.2: both bytes and content set → 400 as required")
+			return PassCheck("§3.2: both bytes and content set → 400 ambiguous_input as required")
 		})
 
 		r.Run("write_content_mode_unknown_blob", func() CheckOutcome {
@@ -515,20 +521,19 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			// Bytes-mode write with 0-length payload. The chunker may produce
 			// 0 chunks; the blob has total_size 0. Read-back must reassemble
 			// to empty bytes and the disk file must be 0 bytes.
-			respData, env, err := localFilesExecuteWrite(ctx, client, []byte{}, nil, true, roundTripBase+"edge-empty.txt")
+			//
+			// The member is written raw (ocWriteRaw): WriteRequestData's
+			// omitempty drops an empty slice, so this row used to send a
+			// request with NEITHER input and accept the 400 it earned as
+			// "one valid reading" — it never tested a zero-byte write.
+			// LOCAL-FILES §4.3 pins the reading: presence, not
+			// non-emptiness, so a present empty `bytes` is 200.
+			respData, env, err := ocWriteRaw(ctx, client, roundTripBase+"edge-empty.txt", []byte{})
 			if err != nil {
 				return FailCheck("wire error: " + err.Error())
 			}
-			// Some impls may reject empty bytes via the presence-rule check
-			// (len(bytes) > 0 vs bytes != nil). Either spec interpretation —
-			// 200 (empty file is a real file) or 400 (presence-rule treats
-			// empty bytes as not-set) — is internally consistent; we accept
-			// both and surface which one the impl chose.
-			if respData.Status == 400 {
-				return PassCheck("§3.2: empty bytes treated as not-set → 400 (one valid spec reading)")
-			}
 			if respData.Status != 200 {
-				return FailCheck(fmt.Sprintf("empty write returned unexpected status %d", respData.Status))
+				return FailCheck(fmt.Sprintf("§4.3: a present, empty `bytes` is a zero-byte write (presence, not len > 0), want 200, got %d %q", respData.Status, errorCodeOf(respData)))
 			}
 			ent, _ := decodeResultEntity(respData.Result)
 			var fd localfiles.FileData
@@ -737,7 +742,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 		// --- Step 9: Inline-include boundary at 64 KiB ---
 
 		r.Run("inline_include_boundary_below", func() CheckOutcome {
-			body := bytes.Repeat([]byte{'A'}, int(types.MinChunkSize))
+			body := bytes.Repeat([]byte{'A'}, int(types.InlineThreshold))
 			_, _, err := localFilesExecuteWrite(ctx, client, body, nil, true, roundTripBase+"inline-64k.bin")
 			if err != nil {
 				return FailCheck("setup write failed: " + err.Error())
@@ -753,7 +758,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			}
 			blobEnt, ok := env.Included[fd.Content]
 			if !ok {
-				return FailCheck("blob entity missing from Included at MIN_CHUNK_SIZE")
+				return FailCheck("blob entity missing from Included at INLINE_THRESHOLD")
 			}
 			blob, err := decodeBlob(blobEnt)
 			if err != nil {
@@ -761,14 +766,14 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			}
 			for _, ch := range blob.Chunks {
 				if _, ok := env.Included[ch]; !ok {
-					return FailCheck(fmt.Sprintf("§4.3: chunk %x missing from Included at size = MIN_CHUNK_SIZE", ch.Digest[:8]))
+					return FailCheck(fmt.Sprintf("§4.3: chunk %x missing from Included at size = INLINE_THRESHOLD", ch.Digest[:8]))
 				}
 			}
-			return PassCheck(fmt.Sprintf("§4.3: size = MIN_CHUNK_SIZE (%d) → all %d chunks inlined", types.MinChunkSize, len(blob.Chunks)))
+			return PassCheck(fmt.Sprintf("§4.3: size = INLINE_THRESHOLD (%d) → all %d chunks inlined", types.InlineThreshold, len(blob.Chunks)))
 		})
 
 		r.Run("inline_include_boundary_above", func() CheckOutcome {
-			body := bytes.Repeat([]byte{'B'}, int(types.MinChunkSize)+1)
+			body := bytes.Repeat([]byte{'B'}, int(types.InlineThreshold)+1)
 			_, _, err := localFilesExecuteWrite(ctx, client, body, nil, true, roundTripBase+"inline-64k-plus-1.bin")
 			if err != nil {
 				return FailCheck("setup write failed: " + err.Error())
@@ -790,13 +795,13 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 			if err != nil {
 				return FailCheck("decode blob: " + err.Error())
 			}
-			// Above MIN_CHUNK_SIZE chunks MUST NOT be auto-included.
+			// Above INLINE_THRESHOLD chunks MUST NOT be auto-included.
 			for _, ch := range blob.Chunks {
 				if _, ok := env.Included[ch]; ok {
-					return FailCheck(fmt.Sprintf("§4.3: chunk %x should NOT be in Included above MIN_CHUNK_SIZE", ch.Digest[:8]))
+					return FailCheck(fmt.Sprintf("§4.3: chunk %x should NOT be in Included above INLINE_THRESHOLD", ch.Digest[:8]))
 				}
 			}
-			return PassCheck(fmt.Sprintf("§4.3: size = MIN_CHUNK_SIZE+1 (%d) → blob included; chunks not inlined", types.MinChunkSize+1))
+			return PassCheck(fmt.Sprintf("§4.3: size = INLINE_THRESHOLD+1 (%d) → blob included; chunks not inlined", types.InlineThreshold+1))
 		})
 
 		// --- Step 10: Edit stability ---

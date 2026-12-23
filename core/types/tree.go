@@ -163,7 +163,8 @@ func SnapshotDataFromEntity(e entity.Entity) (SnapshotData, error) {
 //	}
 //
 // Parameters (pinned per spec, not on wire): bitWidth=5, bucketSize=3,
-// hash = SHA-256(UTF-8(canonical-normalize(relative_key))). No `binding`
+// hash = SHA-256(UTF-8(relative_key)), the key exactly as bound (EXTENSION-TREE
+// 4.19 §3.1: never normalized). No `binding`
 // field — every key lives in a leaf bucket.
 type SnapshotNodeData struct {
 	Map  []byte      `cbor:"map"`

@@ -54,7 +54,8 @@ const (
 	// the handler is willing to spend on an unverified fetch. The content
 	// is then hash-verified anyway, but limiting before the hash compute
 	// prevents an attacker from DoS'ing the consumer with a huge body.
-	// 64 MiB is comfortably above CONTENT v3.6 §3.5's 8 MiB MaxChunkSize.
+	// 64 MiB is comfortably above the 2 MiB max_size of CONTENT 3.9's one
+	// configuration (§1.3, §3.6.2).
 	DefaultMaxResponseBytes int64 = 64 * 1024 * 1024
 )
 

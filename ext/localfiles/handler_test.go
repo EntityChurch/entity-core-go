@@ -218,8 +218,8 @@ func TestReadNoRootMapping(t *testing.T) {
 	if err != nil {
 		t.Fatalf("error: %v", err)
 	}
-	if resp.Status != 404 {
-		t.Fatalf("expected 404, got %d", resp.Status)
+	if resp.Status != 404 || errCode(resp) != "root_mapping_not_found" {
+		t.Fatalf("expected 404 root_mapping_not_found, got %d %q", resp.Status, errCode(resp))
 	}
 }
 
@@ -337,8 +337,71 @@ func TestWriteRejectsBothInputs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("error: %v", err)
 	}
-	if resp.Status != 400 {
-		t.Errorf("expected 400 when both bytes+content set, got %d", resp.Status)
+	if resp.Status != 400 || errCode(resp) != "ambiguous_input" {
+		t.Errorf("both bytes+content set: %d %q, want 400 ambiguous_input (LOCAL-FILES v1.4 §3.2)", resp.Status, errCode(resp))
+	}
+}
+
+// TestWriteRejectsNeitherInput: neither bytes nor content is 400
+// missing_input — the code, not a label in the message (LOCAL-FILES v1.4
+// §3.2, Appendix A).
+//
+// Mutation: answer the neither-set case 400 invalid_params → fails.
+func TestWriteRejectsNeitherInput(t *testing.T) {
+	h, hctx, _ := newTestHandler(t)
+	raw, _ := ecf.Encode(map[string]interface{}{"create_dirs": true})
+	params, _ := entity.NewEntity(TypeWriteRequest, cbor.RawMessage(raw))
+	resp, err := h.Handle(context.Background(), &handler.Request{
+		Operation: "write",
+		Params:    params,
+		Context:   withResource(hctx, "local/files/test/neither.txt"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status != 400 || errCode(resp) != "missing_input" {
+		t.Errorf("neither bytes nor content: %d %q, want 400 missing_input", resp.Status, errCode(resp))
+	}
+}
+
+// TestWriteZeroBytesIsPresent: a `bytes` member holding an empty byte string
+// is PRESENT, so a zero-byte write is a write of an empty file, never 400
+// missing_input (LOCAL-FILES §4.3:
+// "presence test is `params.bytes is not null`, NOT `len > 0`"). py answered
+// 400 missing_input here (SA-PY-169). The member is encoded raw because
+// WriteRequestData's omitempty drops an empty slice — a client built on it
+// sends NEITHER, which is how the validator's write_empty_file row never
+// tested this.
+//
+// Mutation: hasBytes := len(params.Bytes) > 0 → 400 missing_input, fails.
+func TestWriteZeroBytesIsPresent(t *testing.T) {
+	h, hctx, tmpDir := newTestHandler(t)
+	raw, _ := ecf.Encode(map[string]interface{}{"bytes": []byte{}})
+	params, _ := entity.NewEntity(TypeWriteRequest, cbor.RawMessage(raw))
+	resp, err := h.Handle(context.Background(), &handler.Request{
+		Operation: "write",
+		Params:    params,
+		Context:   withResource(hctx, "local/files/test/empty.txt"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status != 200 {
+		t.Fatalf("zero-byte write: %d %q, want 200", resp.Status, errCode(resp))
+	}
+	fd, err := FileDataFromEntity(resp.Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fd.Size != 0 {
+		t.Errorf("zero-byte write: size %d, want 0", fd.Size)
+	}
+	info, err := os.Stat(filepath.Join(tmpDir, "empty.txt"))
+	if err != nil {
+		t.Fatalf("zero-byte write left no file: %v", err)
+	}
+	if info.Size() != 0 {
+		t.Errorf("zero-byte write: %d bytes on disk, want 0", info.Size())
 	}
 }
 

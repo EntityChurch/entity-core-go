@@ -36,7 +36,7 @@ func BuildBlob(
 	chunkEntities := make([]entity.Entity, 0, len(ranges))
 	chunkHashes := make([]hash.Hash, 0, len(ranges))
 	// Non-nil from the start: empty content is `sizes: []`, never null or
-	// absent (v3.9 R1, OC4).
+	// absent (CONTENT 3.9 §1.3, §2.1).
 	sizes := make([]uint64, 0, len(ranges))
 
 	for _, r := range ranges {
@@ -70,14 +70,14 @@ func BuildBlob(
 	return blobEnt, chunkEntities, nil
 }
 
-// BuildCanonical is the one way a producer turns bytes into a blob (CONTENT
-// v3.9, PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-SO-THE-SAME-BYTES-ARE-ONE-BLOB-
-// WHOEVER-WROTE-THEM OC1/OC2): FastCDC/NC2 (`chunking: 1`) at the 1 MiB
-// target, whatever the content's size, kind or handler, with each chunk's
-// size recorded (R1). Empty content is a blob with no chunks (OC4).
+// BuildCanonical is the one way a producer turns bytes into a blob
+// (EXTENSION-CONTENT 3.9 §1.3, the canonical blob): FastCDC/NC2
+// (`chunking: 1`) at the 1 MiB target, whatever the content's size, kind or
+// handler, with each chunk's size recorded (§2.1 `sizes`). Empty content is
+// a blob with no chunks (§1.3).
 //
 // BuildBlob stays for the reader that chunks again at a blob's own declared
-// pair (CONTENT §3.3, LOCAL-FILES §5.5); nothing that WRITES content calls
+// pair (CONTENT 3.9 §3.3, LOCAL-FILES 1.6 §5.5); nothing that WRITES content calls
 // it. cmd/internal/hygiene.TestBlobProducersAreCanonical holds that line.
 func BuildCanonical(data []byte) (entity.Entity, []entity.Entity, error) {
 	return BuildBlob(data, chunker.ChunkFastCDC(data, types.DefaultChunkSize), types.ChunkingFastCDC, types.DefaultChunkSize)
@@ -99,22 +99,22 @@ func StoreCanonical(data []byte, contentStore store.ContentStore) (hash.Hash, er
 	return contentStore.Put(blobEnt)
 }
 
-// ErrMalformedBlob is v3.9 R1's malformed blob (§2.1; §3.8's internal
+// ErrMalformedBlob is CONTENT 3.9 §2.1's malformed blob (§3.8's internal
 // predicate `malformed_blob`, never a wire code). A consumer MUST NOT use a
 // malformed blob for chunk selection or reassembly.
 var ErrMalformedBlob = errors.New("malformed_blob")
 
-// ErrChunkSizeMismatch is §3.3's `size_mismatch` used per chunk (R1): a
+// ErrChunkSizeMismatch is §3.3's `size_mismatch` used per chunk: a
 // chunk whose payload length is not the blob's sizes[i]. An internal
 // predicate, never a wire code.
 var ErrChunkSizeMismatch = errors.New("size_mismatch")
 
-// CheckWellFormed is CONTENT v3.9 §2.1's well-formedness (R1, DRAFT 2 §1.2):
+// CheckWellFormed is CONTENT 3.9 §2.1's well-formedness (*Well-formed*):
 // sizes present, one per chunk, every size at least 1, and the sizes sum to
 // total_size; a fixed-size blob (`chunking: 0`) also has every non-final
 // size equal to chunk_size. Nothing else about the declared pair is judged
-// here: a reader accepts any pair (the one-chunker proposal's OC3, the
-// chunk-size proposal's C2).
+// here: a reader accepts any pair (§1.3), and the pair is its author's claim
+// (§3.3).
 func CheckWellFormed(b types.ContentBlobData) error {
 	if b.Sizes == nil {
 		return fmt.Errorf("%w: no sizes (not a v3.9 blob)", ErrMalformedBlob)
@@ -158,7 +158,7 @@ func DecodeWellFormed(ent entity.Entity) (types.ContentBlobData, error) {
 	return b, nil
 }
 
-// CheckChunk is the per-chunk length check R1 adds to §3.3 and requires of
+// CheckChunk is §3.3's per-chunk length check, which §3.3 requires of
 // every chunk a ranged reader receives: len(payload) == sizes[i].
 func CheckChunk(b types.ContentBlobData, i int, payload []byte) error {
 	if i < 0 || i >= len(b.Sizes) {
@@ -177,7 +177,7 @@ type ChunkSpan struct {
 	Start uint64
 }
 
-// ChunksCovering is CONTENT v3.9 §3.8 (Reference; R1 DRAFT 2 §1.4): every
+// ChunksCovering is CONTENT 3.9 §3.8's chunks_covering (Reference): every
 // chunk that overlaps [offset, min(offset+length, total_size)), in order. A
 // zero length, or an offset at or past the end, selects none; a range past
 // the end is clamped. A malformed blob is refused (ErrMalformedBlob): offsets

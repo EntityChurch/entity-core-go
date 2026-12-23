@@ -26,8 +26,12 @@ import (
 // signature; companion item 21) is the peer's own write and not swept.
 var (
 	signatureScopeLiteral = regexp.MustCompile(`Include:\s*\[\]string\{[^}]*"(/\*/|/[^"]*/)?system/signature/`)
-	directSignatureBind   = regexp.MustCompile(`\bprotocol\.(BindPlannedSignatures|PlanEnvelopeSignatures)\(`)
 )
+
+// directSignatureBind is a call of the verify-then-bind path through whatever
+// name the file imports core/protocol under (imports_test.go; until
+// 2026-12-09 the spelling `protocol.` only).
+const directSignatureBind = `(BindPlannedSignatures|PlanEnvelopeSignatures)\(`
 
 // heldSignatureScopes are the hits this gate knows about and holds, each with
 // its reason. An entry that no longer matches FAILS, so the list cannot rot.
@@ -38,7 +42,7 @@ func TestNoExtensionWritesASignaturePath(t *testing.T) {
 	root := repoRoot(t)
 	var hits []string
 	seenHeld := map[string]bool{}
-	scanned := 0
+	scanned, importers := 0, 0
 	walk := func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -53,12 +57,16 @@ func TestNoExtensionWritesASignaturePath(t *testing.T) {
 		}
 		rel, _ := filepath.Rel(root, p)
 		rel = filepath.ToSlash(rel)
+		bind := qualifiedRef(importNamesOf(t, p, b, "core/protocol"), directSignatureBind)
+		if bind != nil {
+			importers++
+		}
 		fn := ""
 		for i, line := range strings.Split(string(b), "\n") {
 			if strings.HasPrefix(line, "func ") {
 				fn = line
 			}
-			if !signatureScopeLiteral.MatchString(line) && !directSignatureBind.MatchString(line) {
+			if !signatureScopeLiteral.MatchString(line) && (bind == nil || !bind.MatchString(line)) {
 				continue
 			}
 			held := false
@@ -81,6 +89,12 @@ func TestNoExtensionWritesASignaturePath(t *testing.T) {
 	}
 	if scanned < 300 {
 		t.Fatalf("scanned only %d Go files under core/, ext/ and cmd/entity-peer/ — the guard is not looking at the tree", scanned)
+	}
+	// The bind half expects no match, so its input floor is the files it
+	// could see a call in: 22 import core/protocol when written. Fewer means
+	// the import resolution, not the tree, went quiet.
+	if importers < 10 {
+		t.Fatalf("resolved core/protocol in only %d files (22 when written) — the bind census cannot see a call", importers)
 	}
 	for key := range heldSignatureScopes {
 		if !seenHeld[key] {

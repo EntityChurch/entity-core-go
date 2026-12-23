@@ -471,9 +471,16 @@ func (h *Handler) EvaluateAtPath(ctx context.Context, exprPath string, req *hand
 	if !ok {
 		return handler.NewErrorResponse(501, "unsupported_operation", "No runnable body: the expression bound at "+exprPath+" is not held")
 	}
+	// Core §6.1 *No runnable body*, its third shape: an expression of a kind
+	// this peer cannot evaluate is 501 unsupported_operation. The caller sent
+	// no expression, so it is not the caller's 400 invalid_expression — that is
+	// eval's and install's answer to an expression the caller names (§2.1);
+	// go answered it here until 2026-12-09. Judged after §6.1 step 2's
+	// register-recorded check, above: a binding register did not record is
+	// 403 whatever it holds.
 	if !IsComputeExpression(expression) {
-		return handler.NewErrorResponse(400, ErrInvalidExpression,
-			"Entity at expression path is not a compute expression: "+expression.Type)
+		return handler.NewErrorResponse(501, "unsupported_operation",
+			"No runnable body: the entity at expression path "+exprPath+" is not an expression this peer evaluates: "+expression.Type)
 	}
 
 	// Handler grant is the ceiling for internal operations. Caller capability

@@ -57,6 +57,108 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Changed in ways that can break an existing caller
 
+- **A handler that resolves but cannot run here answers `501
+  unsupported_operation`, after the caller's permission and the handler's own
+  grant, and a dispatch to a path with no handler is `404 handler_not_found` on
+  every road** (`ENTITY-CORE-PROTOCOL` §6.1 *No runnable body*, §6.8, §3.3).
+  Three cases are one rule: no body bound and no `expression_path`; an
+  `expression_path` bound to nothing; an expression this peer cannot evaluate.
+  A caller whose capability does not cover the handler is refused `403
+  capability_denied` first and learns nothing of its body. What changed on the
+  wire: a handler with no body, no `expression_path`, no `internal_scope` and no
+  grant answered `403 permission_denied`, and answers `501` (its absent grant
+  admits nothing); one that declares an `internal_scope` and has no grant is
+  still `403 permission_denied`. A recorded expression that is not an
+  expression this peer evaluates answered `400 invalid_expression`, and answers
+  `501`. An `expression_path` bound to nothing is judged before the evaluator
+  runs, so a `deliver_to` request to such a handler is answered `501` rather
+  than acknowledged. An in-process dispatch (`Dispatcher.DispatchLocalExecute`,
+  a handler's `HandlerContext.Execute`) to a path with no handler answered `404
+  not_found`, and answers `404 handler_not_found`, as the wire does.
+
+- **`local/files` answers a target under no root mapping `404
+  root_mapping_not_found` at every operation** (`DOMAIN-LOCAL-FILES` v1.4,
+  Appendix A). `read`, `write`, `list`, `delete` and `get-request` answered
+  `404 no_root_mapping`, a spelling the specification withdrew and no code set
+  defines; `watch` already answered `root_mapping_not_found`. A `write` naming
+  both `bytes` and `content` is `400 ambiguous_input`, and one naming neither is
+  `400 missing_input`; both were `400 invalid_params`. A `bytes` member holding
+  an empty byte string is present, and writes an empty file.
+
+- **Every content blob is produced one way, so the same bytes are one blob
+  whoever wrote them:** FastCDC at a 1 MiB target (`chunking: 1`), and empty
+  content is `chunks: []`. Fixed-size production and the size tiers are gone,
+  so every blob hash this peer produces changes once. **A blob carries
+  `sizes`**, the length of each chunk in order, and a reader can seek by it. A
+  blob whose `sizes` is missing, does not have one entry per chunk, or does not
+  sum to `total_size`, or a chunk whose length is not its size, is malformed: a
+  content-mode `local/files` write of one is `400 invalid_params`, and nothing
+  is written. In the Go API, `types.ContentBlobData` gains `Sizes`, producers
+  go through `content.BuildCanonical` / `StoreCanonical`, and readers through
+  `content.DecodeWellFormed`; `content.ChunksCovering` selects the chunks a
+  byte range needs. `types.MinChunkSize` and `types.MaxChunkSize` are gone, as
+  their constants left EXTENSION-CONTENT 3.9 §10.1; the 64 KiB inline-include
+  boundary, unchanged in value, is `types.InlineThreshold` (§10.1's
+  `INLINE_THRESHOLD`).
+
+- **An in-process sub-dispatch is judged under its own authority, never the
+  capability of the caller that reached the dispatching handler.** Every check
+  the child runs (path checks, `request`'s subset test, `revoke`, `configure`,
+  `register`, the tree, history, query, subscription, compute, content, role,
+  identity) reads the authority the sub-dispatch was made under: the capability
+  the dispatching handler supplied, else its own grant. A handler whose grant is
+  narrower than its caller's can no longer act on the caller's authority by
+  sub-dispatching. The caller's capability is kept for attribution only
+  (history's `caller_capability`). In the Go API, a child `HandlerContext`'s
+  `CallerCapability` is that authority; the initiator is
+  `PropagatedCallerCapability`, read through `AttributionCapability()`; and
+  `ActAuthority` returns `SubDispatchGrant` before `CallerCapability`.
+- **A capability minted at a caller's request passes on no more than the
+  presented capability could delegate.** `system/capability:request`,
+  `configure`, `system/handler:register`, the grant `authenticate` and `renew`
+  deliver, and IDENTITY `configure` judge the mint as a delegation from the
+  presented leaf: where its delegation caveats forbid a child, `403
+  capability_denied`. A minted token carries the delegation depth the chain
+  leaves, and `request`'s and `register`'s lifetimes are clamped within the
+  least remaining lifetime of the chain. A `configure` whose `grants` is empty
+  is never refused.
+- **A COMPUTE closure runs with authority only if it reached the evaluation by
+  a road with authority**: built from a lambda in a frame with authority,
+  reached by hash in the supplied graph, or restored by `load_scope` from a
+  binding that held it so. Its content hash confers nothing, so a closure that
+  code without authority reproduces byte for byte runs with none. A captured
+  environment is restored as it was bound, never decoded again from the stored
+  scope, and an environment that is held but not admitted answers
+  `scope_unreachable`, as one that is not held does.
+- **A CONTINUATION `resume` is judged before it consumes the suspended entry.**
+  A malformed request is `400 invalid_params` before the entry is read, and
+  every refusal leaves the entry bound. A `resolution` (or suspended `params`)
+  that is not a map is `400 invalid_params` (was `400 invalid_resolution`, a
+  code no specification defines); maps merge with the resolution's keys
+  winning. The resumed dispatch carries the suspended entry's `chain_id`, and
+  each absent `bounds` member takes this peer's default. A `deliver_to` is
+  given its delivery token before the entry is deleted; one this peer cannot
+  mint for is refused and the entry kept.
+- **`resume` and `abandon` name their target by the request's resource:** none
+  is `400 path_required` (was `400 invalid_params`), two are `400
+  ambiguous_resource` (`resume` consumed the first), and a pattern is `400
+  malformed_resource` (was `404 not_found`).
+- **`system/type:validate` descends every declared member type and fails
+  closed.** A member whose type this peer does not hold is `valid: false`, a
+  `structural` violation under the top-level member's name (was `valid:
+  true`). A type that only extends a primitive validates as that primitive; a
+  named type with no fields holds a bare record. A failure inside no member
+  names `field: ""` (was `"data"` or `"type"`), and a narrowing violation names
+  `field: "fields"`.
+- **A refusal judged before dispatch, and a `503 session_closing`, to a
+  request whose author is not the session's peer carry this peer's
+  `system/peer`**, as the dispatch's own responses already did.
+- **At the dialing end, `renew` counts against the session's peer** for the
+  per-source limit; it counted every dialed session against one source. Either
+  end of a session can send `renew`.
+- **A sub-dispatch with no authority at all is `403 capability_denied`** (was
+  `missing_handler_grant`, a code no specification defines).
+
 - **A response to a request whose author is not the session's peer, or that
   carries `deliver_to`, carries this peer's `system/peer` in `included`**, so
   its reader can verify the response without the session.
@@ -160,21 +262,9 @@ Development lands on `dev`; `master` carries the last release.
   error a remote `Execute` returns when the session closes under the request,
   or the frame cannot be written, is a `*handler.TransportError` with code
   `connection_broken`; when the per-request deadline fires first, `recv_timeout`
-  (ENTITY-CORE-PROTOCOL 0.8.4.12 §6.12). `handler.TransportErrorCode` reads it.
+  (ENTITY-CORE-PROTOCOL §6.12). `handler.TransportErrorCode` reads it.
   Its text now begins with the code. The outcome is unknown, and nothing
   resends the request.
-- **A failed send under `open_connection_only` answers as any failed send
-  does.** It is `connection_broken` or `recv_timeout`, never `503
-  no_open_connection`, and it is not redispatched (ENTITY-CORE-PROTOCOL 0.8.4.12
-  §6.8; EXTENSION-NETWORK 1.25 §10.4). It was answered `503 no_open_connection`
-  after one retry over any other open session. The peer's status for the
-  target is still written `suspect` with reason `transport-error`.
-- **A `maintain-peer` marked `open_connection_only` with no open session is
-  refused `503 no_open_connection`** and changes nothing: no transport profile,
-  relationship, subscription or continuation is written, and an existing
-  relationship's retry is left as it is (EXTENSION-NETWORK 1.25 §10.4). It
-  answered `502 connection_failed`, after registering the address. With a
-  session open it is the ordinary `maintain-peer`.
 - **`system/validate/dispatch-outbound` answers a sub-dispatch whose send
   failed with that send's code**, `503 connection_broken` or `503
   recv_timeout`, where it answered `502 reentry_dispatch_failed`.
@@ -284,18 +374,6 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Added
 
-- **A dispatch can be marked so that it opens no connection.** Set
-  `protocol.LocalExecuteRequest.OpenConnectionOnly` where a dispatch starts
-  (for a pass a timer runs), or add `handler.WithOpenConnectionOnly()` to a
-  sub-request. The dispatch and every sub-dispatch it causes on this peer reach
-  a remote only over a session already established with it, in either
-  direction, including one the remote opened. Otherwise the answer is
-  `503 no_open_connection`: nothing is dialed, no relay or traversal is tried,
-  and the peer's status is not written. A transport error on such a send still
-  marks the peer suspect. The mark is never sent: a remote serving the request
-  opens connections under its own policy. `HandlerContext.OpenConnectionOnly`,
-  `handler.ContextOpenConnectionOnly` / `OpenConnectionOnlyFrom` and
-  `peer.ErrNoOpenConnection` carry it.
 - **`capability.IssuedRootsFor` and `Peer.IssuedRootsFor`** name every
   unrevoked root a peer issued to an identity and holds, an expired one
   included: through its issuance record, or as the root of the chain a stored
@@ -372,6 +450,71 @@ Development lands on `dev`; `master` carries the last release.
   gets its response. Only a stream that ends inside the body closes.
 
 ### Validator
+
+- **`entity_native`:** `no_body_handler_written_into_tree_501` writes a
+  `system/handler` with no `expression_path` and no scope directly into the
+  tree and requires `501 unsupported_operation` (control: the same fresh path
+  answers `404 handler_not_found` before the write).
+  `expression_of_a_kind_not_evaluated_501` registers a handler whose expression
+  is not an expression and requires `501`, never `400 invalid_expression`
+  (control: re-registered over a literal, it evaluates).
+
+- **`origination`: `a_dial_that_names_a_peer_refuses_a_listener_answering_as_another`**
+  (`ENTITY-CORE-PROTOCOL` 0.8.4.15 §4.7). Every other row has the validator as
+  the dialed party, so none could see a dialer that accepts whichever peer
+  answers at the address it used. The validator writes, at the target, a
+  transport profile for an in-process peer B whose address is the listener of
+  another in-process peer C, and asks the target's `dispatch-outbound` to send
+  `echo` to B. C must read no frame (no `authenticate`, no `EXECUTE`), and the
+  answer must be a refusal: `502` or `503`, relayed or wrapped, since no code
+  is specified for a failed establishment; any other refusal is a WARN.
+  Control: a fresh peer whose profile names its own listener answers `200`.
+  Declared in both origination runners.
+
+- **`local_files`:** `write_rejects_neither_set` and `write_rejects_both_set`
+  require the code, `400 missing_input` and `400 ambiguous_input`, not the
+  status alone. `write_empty_file` sends a present, empty `bytes` member and
+  requires `200`: it built its request through a type that omits an empty
+  member, so it sent neither input and accepted the `400` that earned.
+
+- **The chunker check set, OC-1…OC-8**, in `content`: each case's input is
+  written into the row (a seed and a SHA-256 counter-mode generator, or zero
+  bytes), with the chunk sizes and the blob hash expected, so an implementation
+  can compute the same blob without this validator. OC-8 also runs across two
+  peers in the multi-peer suite. New `content` rows for `sizes` and for serving
+  only what the request names; `tree_operations` rows for trie keys routed by
+  their bound bytes, never normalized. These rows, and the `local_files` rows
+  for a chunk size that cannot be chunked at, cite EXTENSION-CONTENT 3.9,
+  EXTENSION-TREE 4.19 and DOMAIN-LOCAL-FILES 1.6, which fold them.
+  `content_mode_write_refuses_a_malformed_blob` now requires `400
+  invalid_params` (it passed any refusal that wrote nothing), and
+  `type_system` measures `system/content/blob` against EXTENSION-CONTENT 3.9's
+  block rather than holding it to the proposal's.
+
+- **Not-applicable rows are reported outside the figure.** A row its ruling
+  names not-applicable (the `system/signature:keep` rows at a peer that hosts
+  no such handler; `renew_of_an_empty_assembly_is_an_empty_grant` at a peer
+  whose floor is never empty) is counted in the summary's `not_applicable`, in
+  neither `total` nor `skipped`, and in an `N/A` column of the category table.
+  It is still listed. A SKIP that is not a ruled not-applicable still counts
+  against the peer.
+- New COMPUTE rows: `CX-11` corrected (a closure body refused before `f` is
+  applied, `not_found`), `CX-13`, `CX-14` (a byte-identical closure planted by
+  code without authority runs with none; both arms answer alike), `CX-15`,
+  `CX-16` (a memo never crosses an authority), `CX-10` restated.
+- New rows for the sub-dispatch's own mints: `capability` CAVEAT-MINT-1…6.
+- New CONTINUATION rows: `resume_malformed_request_is_refused_before_the_entry_is_read`,
+  `resume_bounds_are_the_requests_and_the_chain_the_suspended_ones`,
+  `resume_resolution_merges_as_merge_mode`,
+  `resume_deliver_to_carries_its_deliver_token`,
+  `resume_and_abandon_without_a_resource_are_path_required`.
+- New rows: `type.validate_unresolved_member_type_is_structural_naming_the_member`,
+  `type.validate_extended_primitive_validates_as_the_primitive`,
+  `type.validate_fieldless_named_type_holds_a_bare_record`,
+  `security.refusal_to_another_author_carries_the_responders_identity`,
+  `security.renew_served_by_the_dialing_end`,
+  `security.renew_of_an_empty_assembly_is_an_empty_grant`,
+  `format_agility.connect_params_unrun_format_400_unsupported_content_hash_format`.
 
 - New row `security.response_to_another_author_carries_the_responders_identity`.
 - New rows for `put`'s result and nested validation. `tree_operations`:

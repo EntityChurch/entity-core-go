@@ -16,9 +16,11 @@ import (
 	"go.entitychurch.org/entity-core-go/ext/localfiles"
 )
 
-// The chunk-size proposal's local-files rows, CS-3, CS-4 and CS-6
-// (PROPOSAL-A-CHUNK-SIZE-IS-THE-SENDER-S-CLAIM-A-CHUNKER-REFUSES-WHAT-IT-CANNOT-COMPUTE-AND-A-RECOMPUTE-THAT-CANNOT-RUN-ANSWERS-DIFFERS
-// §4). Each drives the reverse write: a tree put of an app/files/file at a
+// The local-files rows CS-3, CS-4 and CS-6: DOMAIN-LOCAL-FILES 1.6 §5.3 and
+// §5.5 with EXTENSION-CONTENT 3.9 §3.3's *differs* rule, folded at arch
+// 8b05434 from
+// PROPOSAL-A-CHUNK-SIZE-IS-THE-SENDER-S-CLAIM-A-CHUNKER-REFUSES-WHAT-IT-CANNOT-COMPUTE-AND-A-RECOMPUTE-THAT-CANNOT-RUN-ANSWERS-DIFFERS
+// (§4 rows; its §6 is the fold record). Each drives the reverse write: a tree put of an app/files/file at a
 // mapped path, its blob and chunk carried in the request, is a remote write
 // the handler takes to disk. The disk is read back over the wire with the
 // handler's own `read`, which reads the file, so no row needs the peer's disk.
@@ -32,9 +34,9 @@ const (
 // register reads a Declare's spec ref from source and cannot evaluate a
 // concatenation, so a built string files the row as DYNAMIC (pass 0b).
 const (
-	lfCS3Declaration = "DOMAIN-LOCAL-FILES §5.3 and §5.5 as amended by PROPOSAL-A-CHUNK-SIZE-IS-THE-SENDER-S-CLAIM-A-CHUNKER-REFUSES-WHAT-IT-CANNOT-COMPUTE-AND-A-RECOMPUTE-THAT-CANNOT-RUN-ANSWERS-DIFFERS §4 CS-3 (C3): a file holds B; a remote write binds a blob of different bytes B′ declaring chunk_size 0. The file holds B′: a recompute that cannot run answers differs, and the write is never dropped"
-	lfCS4Declaration = "DOMAIN-LOCAL-FILES §5.3 and §5.5 as amended by PROPOSAL-A-CHUNK-SIZE-IS-THE-SENDER-S-CLAIM-A-CHUNKER-REFUSES-WHAT-IT-CANNOT-COMPUTE-AND-A-RECOMPUTE-THAT-CANNOT-RUN-ANSWERS-DIFFERS §4 CS-4 (control for CS-3): as CS-3, with the blob of B itself at chunk_size 0. The file holds B, whether the handler writes or skips"
-	lfCS6Declaration = "DOMAIN-LOCAL-FILES §5.3 and §5.5 as amended by PROPOSAL-A-CHUNK-SIZE-IS-THE-SENDER-S-CLAIM-A-CHUNKER-REFUSES-WHAT-IT-CANNOT-COMPUTE-AND-A-RECOMPUTE-THAT-CANNOT-RUN-ANSWERS-DIFFERS §4 CS-6 (C4): a file holds B; a remote write binds a blob of B under chunking 0 (fixed) at a valid chunk_size. It is skipped: the recompute uses the blob's chunking, so the file is not rewritten (its modified_at does not move)"
+	lfCS3Declaration = "DOMAIN-LOCAL-FILES 1.6 §5.3 and §5.5 (folded from PROPOSAL-A-CHUNK-SIZE-IS-THE-SENDER-S-CLAIM-A-CHUNKER-REFUSES-WHAT-IT-CANNOT-COMPUTE-AND-A-RECOMPUTE-THAT-CANNOT-RUN-ANSWERS-DIFFERS C3, row CS-3): a file holds B; a remote write binds a blob of different bytes B′ declaring chunk_size 0. The file holds B′: a recompute that cannot run answers differs, and the write is never dropped"
+	lfCS4Declaration = "DOMAIN-LOCAL-FILES 1.6 §5.3 and §5.5 (folded from PROPOSAL-A-CHUNK-SIZE-IS-THE-SENDER-S-CLAIM-A-CHUNKER-REFUSES-WHAT-IT-CANNOT-COMPUTE-AND-A-RECOMPUTE-THAT-CANNOT-RUN-ANSWERS-DIFFERS, row CS-4, control for CS-3): as CS-3, with the blob of B itself at chunk_size 0. The file holds B, whether the handler writes or skips"
+	lfCS6Declaration = "DOMAIN-LOCAL-FILES 1.6 §5.3 and §5.5 (folded from PROPOSAL-A-CHUNK-SIZE-IS-THE-SENDER-S-CLAIM-A-CHUNKER-REFUSES-WHAT-IT-CANNOT-COMPUTE-AND-A-RECOMPUTE-THAT-CANNOT-RUN-ANSWERS-DIFFERS C4, row CS-6): a file holds B; a remote write binds a blob of B under chunking 0 (fixed) at a valid chunk_size. It is skipped: the recompute uses the blob's chunking, so the file is not rewritten (its modified_at does not move)"
 )
 
 // csDeadline bounds how long a row waits for a reverse write to land. The
@@ -43,7 +45,7 @@ const csDeadline = 10 * time.Second
 
 // csRemoteWrite binds an app/files/file for data at path with one chunk,
 // recording chunking and chunkSize in the blob as given. A chunk_size of 0
-// is the sender's claim, which the proposal says a receiver must survive.
+// is the sender's claim, which a receiver must survive (CONTENT 3.9 §3.3).
 func csRemoteWrite(ctx context.Context, client *PeerClient, path string, data []byte, chunking, chunkSize uint64) error {
 	blob, chunks, err := content.BuildBlob(data, []chunker.ChunkRange{{Start: 0, End: uint64(len(data))}}, chunking, chunkSize)
 	if err != nil {

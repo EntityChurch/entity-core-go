@@ -35,7 +35,7 @@ func reciprocalCapEntity(grantEnv entity.Envelope) (entity.Entity, bool) {
 // F1): the token the slot named before stays live until it expires or is
 // revoked. A withdrawal finds every one through its issuance record
 // (capability.IssuedRootsFor), whichever end minted it.
-func (p *Peer) handshakeGrantFor(remotePeerID crypto.PeerID, remoteIdentity hash.Hash, grants []types.GrantEntry, lifetime *uint64, format byte) (entity.Envelope, entity.Entity, error) {
+func (p *Peer) handshakeGrantFor(remotePeerID crypto.PeerID, remoteIdentity hash.Hash, grants []types.GrantEntry, lifetime *uint64, caveats *types.DelegationCaveats, format byte) (entity.Envelope, entity.Entity, error) {
 	if p == nil || p.store == nil || p.locationIndex == nil {
 		return entity.Envelope{}, entity.Entity{}, fmt.Errorf("%w: handshake grant: peer has no store", ecerrors.ErrStorage)
 	}
@@ -47,12 +47,12 @@ func (p *Peer) handshakeGrantFor(remotePeerID crypto.PeerID, remoteIdentity hash
 	// names the new token (protocol.LockSessionSlot).
 	defer protocol.LockSessionSlot(string(p.keypair.PeerID()), remoteIdentity)()
 	now := capability.FreshnessNow()
-	capEnt, sigEnt, reuse := protocol.ReusableHandshakeToken(p.store, p.locationIndex, p.keypair.PeerID(), localIdentity, remoteIdentity, grants, lifetime, format, now)
+	capEnt, sigEnt, reuse := protocol.ReusableHandshakeToken(p.store, p.locationIndex, p.keypair.PeerID(), localIdentity, remoteIdentity, grants, lifetime, caveats, format, now)
 	if reuse {
 		env, err := protocol.ReentryGrantEnvelopeFor(capEnt, sigEnt, localIdentity, format)
 		return env, capEnt, err
 	}
-	env, err := protocol.BuildReentryGrantEnvelope(p.keypair, remoteIdentity, grants, format, lifetime)
+	env, err := protocol.BuildReentryGrantEnvelope(p.keypair, remoteIdentity, grants, format, lifetime, caveats)
 	if err != nil {
 		return entity.Envelope{}, entity.Entity{}, err
 	}

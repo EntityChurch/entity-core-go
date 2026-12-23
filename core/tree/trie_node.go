@@ -81,9 +81,9 @@ func LoadTrieNode(cs store.ContentStore, h hash.Hash) (types.SnapshotNodeData, b
 }
 
 // HashKey returns SHA-256(UTF-8(relativeKey)) — the routing hash per §3.3.
-// Canonical-normalize of relative_key here is the identity (existing path
-// canonicalization already happens upstream when paths are normalized into
-// the location index).
+// The key is routed exactly as bound, never normalized, case-folded or
+// otherwise rewritten (EXTENSION-TREE 4.19 §3.1 [MUST]; buckets sort bytewise
+// over the same bytes).
 func HashKey(relativeKey string) [sha256.Size]byte {
 	return sha256.Sum256([]byte(relativeKey))
 }

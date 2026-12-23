@@ -50,7 +50,7 @@ func reentryGrantFixture(t *testing.T) (entity.Envelope, crypto.Keypair, hash.Ha
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, err := BuildReentryGrantEnvelope(kp, grantee.ContentHash, DefaultConnectionGrants(), 0x00, nil)
+	env, err := BuildReentryGrantEnvelope(kp, grantee.ContentHash, DefaultConnectionGrants(), 0x00, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

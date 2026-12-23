@@ -358,7 +358,7 @@ func (w *watcher) flush() {
 				continue
 			}
 
-			// CONTENT v3.9 — the canonical blob. Edit stability does the
+			// CONTENT 3.9 §1.3 — the canonical blob. Edit stability does the
 			// cost-of-edit work: a 1-byte change re-uses almost all chunks;
 			// only the boundary-disturbed chunk is new.
 			blobEnt, chunkEntities, err := content.BuildCanonical(rawBytes)

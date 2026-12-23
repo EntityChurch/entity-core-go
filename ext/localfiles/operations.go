@@ -31,7 +31,7 @@ func (h *Handler) handleRead(ctx context.Context, req *handler.Request) (*handle
 	root := h.findRootMapping(treePath, string(hctx.LocalPeerID))
 	h.mu.Unlock()
 	if root == nil {
-		return handler.NewErrorResponse(404, "no_root_mapping", "no root mapping for path: "+treePath)
+		return handler.NewErrorResponse(404, "root_mapping_not_found", "no root mapping for path: "+treePath)
 	}
 
 	fsPath, relativePath, err := resolveFSPath(root, string(hctx.LocalPeerID), treePath)
@@ -55,7 +55,7 @@ func (h *Handler) handleRead(ctx context.Context, req *handler.Request) (*handle
 		return handler.NewErrorResponse(500, "io_error", "read: "+err.Error())
 	}
 
-	// CONTENT v3.9 — the canonical blob (one chunker, sizes recorded).
+	// CONTENT 3.9 §1.3 — the canonical blob (one chunker, sizes recorded).
 	// BuildCanonical returns chunk entities by reference so we can compose
 	// the §4.3 inline-include map below without re-decoding the blob.
 	blobEnt, chunkEntities, err := content.BuildCanonical(rawBytes)
@@ -121,9 +121,9 @@ func (h *Handler) handleRead(ctx context.Context, req *handler.Request) (*handle
 	}
 
 	// CONTENT §4.3 inline-include: always include the blob; include the
-	// chunks too when total_size ≤ MIN_CHUNK_SIZE (64 KiB).
+	// chunks too when total_size ≤ INLINE_THRESHOLD (64 KiB).
 	included := map[hash.Hash]entity.Entity{blobHash: blobEnt}
-	if uint64(len(rawBytes)) <= types.MinChunkSize {
+	if uint64(len(rawBytes)) <= types.InlineThreshold {
 		for _, c := range chunkEntities {
 			included[c.ContentHash] = c
 		}
@@ -147,7 +147,7 @@ func (h *Handler) handleWrite(ctx context.Context, req *handler.Request) (*handl
 	root := h.findRootMapping(treePath, string(hctx.LocalPeerID))
 	h.mu.Unlock()
 	if root == nil {
-		return handler.NewErrorResponse(404, "no_root_mapping", "no root mapping for path: "+treePath)
+		return handler.NewErrorResponse(404, "root_mapping_not_found", "no root mapping for path: "+treePath)
 	}
 	if root.ReadOnly {
 		return handler.NewErrorResponse(403, "read_only_root", "root mapping is read-only")
@@ -169,8 +169,14 @@ func (h *Handler) handleWrite(ctx context.Context, req *handler.Request) (*handl
 	// Per Rust N-2 / 3-of-3 latent bug surfaced in the cycle.
 	hasBytes := params.Bytes != nil
 	hasContent := params.Content != nil
-	if hasBytes == hasContent {
-		return handler.NewErrorResponse(400, "invalid_params", "exactly one of bytes / content must be set")
+	// DOMAIN-LOCAL-FILES v1.4 §3.2 / Appendix A: the discriminator is the
+	// code, never a label in the message (EXTENSION-CONTENT Appendix A is
+	// the authority for both spellings).
+	if hasBytes && hasContent {
+		return handler.NewErrorResponse(400, "ambiguous_input", "specify bytes or content, not both")
+	}
+	if !hasBytes && !hasContent {
+		return handler.NewErrorResponse(400, "missing_input", "specify bytes or content")
 	}
 
 	var (
@@ -279,7 +285,7 @@ func (h *Handler) handleWrite(ctx context.Context, req *handler.Request) (*handl
 	// has chunkEntities in hand; content-mode reuses the chunks already
 	// in the store (decode the blob to enumerate, skip re-fetch if absent).
 	included := map[hash.Hash]entity.Entity{blobHash: blobEnt}
-	if size <= types.MinChunkSize {
+	if size <= types.InlineThreshold {
 		if hasBytes {
 			for _, c := range chunkEntities {
 				included[c.ContentHash] = c
@@ -311,7 +317,7 @@ func (h *Handler) handleList(ctx context.Context, req *handler.Request) (*handle
 	root := h.findRootMapping(treePath, string(hctx.LocalPeerID))
 	h.mu.Unlock()
 	if root == nil {
-		return handler.NewErrorResponse(404, "no_root_mapping", "no root mapping for path: "+treePath)
+		return handler.NewErrorResponse(404, "root_mapping_not_found", "no root mapping for path: "+treePath)
 	}
 
 	fsPath, relativePath, err := resolveFSPath(root, string(hctx.LocalPeerID), treePath)
@@ -384,7 +390,7 @@ func (h *Handler) handleDelete(ctx context.Context, req *handler.Request) (*hand
 	root := h.findRootMapping(treePath, string(hctx.LocalPeerID))
 	h.mu.Unlock()
 	if root == nil {
-		return handler.NewErrorResponse(404, "no_root_mapping", "no root mapping for path: "+treePath)
+		return handler.NewErrorResponse(404, "root_mapping_not_found", "no root mapping for path: "+treePath)
 	}
 	if root.ReadOnly {
 		return handler.NewErrorResponse(403, "read_only_root", "root mapping is read-only")
@@ -640,9 +646,10 @@ func admitContentBlob(hctx *handler.HandlerContext, blobHash hash.Hash) (entity.
 		}
 		return notHeld()
 	}
-	// CONTENT v3.9 R1 §2.1: a malformed blob (sizes absent, one per chunk
-	// not, a zero size, a wrong sum) is not used for reassembly. Refused
-	// before anything is persisted, as a blob that is not a blob is: the
+	// CONTENT 3.9 §2.1 (*Well-formed*): a malformed blob (sizes absent, one
+	// per chunk not, a zero size, a wrong sum) is not used for reassembly.
+	// 400 invalid_params, refused before anything is persisted (§2.1, the
+	// code ruled at the fold), as a blob that is not a blob is: the
 	// caller named content that cannot be written as named. A held blob in
 	// that shape is refused the same way, since naming it discloses nothing
 	// the caller's own bytes did not.
@@ -654,6 +661,7 @@ func admitContentBlob(hctx *handler.HandlerContext, blobHash hash.Hash) (entity.
 	if supplied {
 		toPersist = append(toPersist, blobEnt)
 	}
+	admitted := make([]entity.Entity, 0, len(blob.Chunks))
 	for _, c := range blob.Chunks {
 		ce, ok, sup := admit(c)
 		if !ok {
@@ -669,8 +677,20 @@ func admitContentBlob(hctx *handler.HandlerContext, blobHash hash.Hash) (entity.
 			}
 			return notHeld()
 		}
+		admitted = append(admitted, ce)
 		if sup {
 			toPersist = append(toPersist, ce)
+		}
+	}
+	// CONTENT 3.9 §2.1: each chunk is the length the blob's sizes name (400
+	// invalid_params otherwise). Judged once every
+	// chunk is admitted, so the answer is never about a chunk the caller
+	// cannot read; a blob that places a byte wrongly is not reassembled.
+	for i, ce := range admitted {
+		var cd types.ContentChunkData
+		if err := ecf.Decode(ce.Data, &cd); err != nil || content.CheckChunk(blob, i, cd.Payload) != nil {
+			resp, rerr := handler.NewErrorResponse(400, "invalid_params", fmt.Sprintf("listed chunk %d is not the length the blob's sizes name", i))
+			return entity.Entity{}, resp, rerr
 		}
 	}
 	for _, e := range toPersist {
@@ -730,7 +750,7 @@ func atomicWriteFile(fsPath string, data []byte) error {
 // atomicWriteFileFrom is the streaming variant of atomicWriteFile. It
 // copies bytes from r into the temp file via io.Copy (default 32 KiB
 // staging buffer) instead of materializing the full payload in memory.
-// Used by reverse-write paths for content >MIN_CHUNK_SIZE so reassembly
+// Used by reverse-write paths for content >INLINE_THRESHOLD so reassembly
 // streams chunk-by-chunk to disk — heap stays at one chunk in flight
 // rather than the full file size (workbench's Case 5 64 MiB heap delta
 // observation: full-buffer reassembly cost ~2× file size on the receiver).
@@ -792,7 +812,7 @@ func modeToKeep(fsPath string) os.FileMode {
 // streamReassembleToFile writes a blob's reassembled payload to fsPath
 // chunk-by-chunk, holding at most one chunk in memory at a time. The
 // existing reassembleBlob helper materializes the whole []byte and is
-// kept for the small-content paths (<= MIN_CHUNK_SIZE) where the full
+// kept for the small-content paths (<= INLINE_THRESHOLD) where the full
 // buffer is cheap. For larger content, this streaming variant pairs
 // with atomicWriteFileFrom to keep receiver-side heap bounded.
 //
@@ -800,7 +820,7 @@ func modeToKeep(fsPath string) os.FileMode {
 // closes the "10 GB OOMs the receiver" cliff DOMAIN-LOCAL-FILES v1.3
 // Amendment 1 L4 named.
 func streamReassembleToFile(get func(hash.Hash) (entity.Entity, bool), blobEnt entity.Entity, fsPath string) error {
-	// CONTENT v3.9 R1: a malformed blob is never reassembled, and every
+	// CONTENT 3.9 §2.1, §3.3: a malformed blob is never reassembled, and every
 	// chunk's length is checked against the blob's sizes as it streams.
 	blob, err := content.DecodeWellFormed(blobEnt)
 	if err != nil {

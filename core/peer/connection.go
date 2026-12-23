@@ -1625,7 +1625,8 @@ func (c *Connection) sendReciprocalGrant(addr net.Addr, remotePeerID crypto.Peer
 	lifetime := c.peer.connectHandler.HandshakeLifetime(c.peer.store, c.peer.locationIndex, remotePeerID, granteeHash)
 	// Reused from the per-remote slot, or minted and recorded (-K K3); a
 	// mint revokes nothing (-F F1). On any failure it is not sent.
-	grantEnv, _, err := c.peer.handshakeGrantFor(remotePeerID, granteeHash, grants, lifetime, c.connState.ActiveHashFormat)
+	caveats := c.peer.connectHandler.HandshakeCaveats(c.peer.store, c.peer.locationIndex, remotePeerID, granteeHash) // core -N §4.4
+	grantEnv, _, err := c.peer.handshakeGrantFor(remotePeerID, granteeHash, grants, lifetime, caveats, c.connState.ActiveHashFormat)
 	if err != nil {
 		c.debugf("[%s] §6.5 reciprocal grant not sent: %v", addr, err)
 		return

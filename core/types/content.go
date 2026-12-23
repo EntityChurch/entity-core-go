@@ -15,7 +15,7 @@ const (
 	TypeContentIngestRequest = "system/content/ingest-request"
 	TypeContentIngestResult  = "system/content/ingest-result"
 
-	// EXTENSION-CONTENT v3.6 §2 entity types.
+	// EXTENSION-CONTENT 3.9 §2 entity types.
 	TypeContentBlob       = "system/content/blob"
 	TypeContentChunk      = "system/content/chunk"
 	TypeContentDescriptor = "system/content/descriptor"
@@ -41,29 +41,31 @@ const (
 	ChunkingFastCDC uint64 = 1 // §3.6 FastCDC/NC2
 )
 
-// Chunk-size constants per §10.1.
+// Constants per EXTENSION-CONTENT 3.9 §10.1.
 //
-// DefaultChunkSize is the one target every producer writes (CONTENT v3.9,
-// PROPOSAL-ONE-CHUNKER-FOR-ALL-CONTENT-… OC1: FastCDC at 1 MiB, §10.1's
-// CHUNK_SIZE). A reader still accepts any declared pair, so a blob made at
-// another size reassembles; it shares no chunk with the canonical blob of
-// the same bytes. MinChunkSize survives only as §4.3's 64 KiB inline-include
-// threshold, and MaxChunkSize as a bound nothing produces against: the
-// one-chunker proposal retires both from §10.1.
+// DefaultChunkSize is §10.1's CHUNK_SIZE, the one target every producer
+// writes (§1.3: FastCDC at 1 MiB). A reader still accepts any declared pair,
+// so a blob made at another size reassembles; it shares no chunk with the
+// canonical blob of the same bytes.
+//
+// InlineThreshold is §10.1's INLINE_THRESHOLD: the largest total_size whose
+// chunks a handler inline-includes (§4.3; DOMAIN-LOCAL-FILES 1.6 §4.1, §4.3,
+// §10). It is not a chunk-size bound: the 64 KiB rests on §4.3's three
+// concerns alone (SA-PY-168, ruled at the 3.9 fold). 3.9 retired
+// MIN_CHUNK_SIZE and MAX_CHUNK_SIZE from §10.1, and their Go constants left
+// with them.
 const (
-	DefaultChunkSize uint64 = 1 * 1024 * 1024 // 1 MiB target (CONTENT v3.6 §3.5)
-	MinChunkSize     uint64 = 64 * 1024       // 64 KiB — also the §4.3 inline-include threshold
-	MaxChunkSize     uint64 = 8 * 1024 * 1024 // 8 MiB
+	DefaultChunkSize uint64 = 1 * 1024 * 1024 // 1 MiB, §10.1 CHUNK_SIZE
+	InlineThreshold  uint64 = 64 * 1024       // 64 KiB, §10.1 INLINE_THRESHOLD
 )
 
 // ContentBlobData is the data payload for system/content/blob (§2.1).
 // Every field is structural and deterministic for given content and
 // chunking parameters. The blob carries no semantic metadata.
 //
-// Sizes is CONTENT v3.9 R1 (PROPOSAL-THE-BLOB-CARRIES-ITS-CHUNK-SIZES-…
-// DRAFT 2 §1.2): Sizes[i] is the byte length of the chunk Chunks[i] names.
-// It is required, so it is never omitempty: empty content is written
-// `chunks: [], sizes: []` (the one-chunker proposal's OC4), and a blob
+// Sizes is EXTENSION-CONTENT 3.9 §2.1's `sizes`: Sizes[i] is the byte length
+// of the chunk Chunks[i] names. It is required, so it is never omitempty:
+// empty content is written `chunks: [], sizes: []` (§1.3, §2.1), and a blob
 // without it is not a v3.9 blob. A decoded blob whose Sizes is nil did not
 // carry the member; content.CheckWellFormed refuses it.
 type ContentBlobData struct {

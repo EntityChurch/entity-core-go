@@ -156,7 +156,7 @@ func TestReentryGrantExpires(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, err := BuildReentryGrantEnvelope(kp, oid.ContentHash, DefaultConnectionGrants(), 0x00, h.HandshakeLifetime(nil, nil, other.PeerID(), oid.ContentHash))
+	env, err := BuildReentryGrantEnvelope(kp, oid.ContentHash, DefaultConnectionGrants(), 0x00, h.HandshakeLifetime(nil, nil, other.PeerID(), oid.ContentHash), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -232,6 +232,18 @@ func runConfigure(
 	var retention *handler.BoundRetention
 	if caller != nil {
 		hctx := caller.hctx
+		// Core -N rule 4: a controller cap is a token this peer mints on
+		// the caller's behalf, so the record is judged as a delegation from
+		// the authority configure runs under, before scope: a caveat of its
+		// chain that forbids a child refuses 403 capability_denied. Empty
+		// controller_grants pass nothing on and are never refused (N-e).
+		// The caps minted under the record carry the depth that remains
+		// (grantController, through the record's minted_under).
+		if len(params.ControllerGrants) > 0 {
+			if _, cerr := hctx.MintCaveats(caller.authority, nowMillis()); cerr != nil {
+				return zeroResult(), &configureErr{code: 403, kind: "capability_denied", msg: "configure: " + cerr.Error()}
+			}
+		}
 		frame, ferr := hctx.AuthorityFrame(caller.authority)
 		if ferr != nil {
 			return zeroResult(), &configureErr{code: 403, kind: "scope_exceeds_authority",

@@ -16,7 +16,7 @@ import (
 const (
 	rowConnectParamsFmt = "connect_params_unrun_format_400_unsupported_content_hash_format"
 
-	connectParamsFmtRef = "ENTITY-CORE-PROTOCOL §4.7 step 1a, §5.2 How deep member types goes, as amended by core PROPOSAL-POST-0.8.4-L DRAFT 1 L1 and its row PARAMS-FMT-1, ruled for the connect path 2026-12-09 (SA-PY-157: step 1a inherits L1's code; a format the peer runs is its own set, never what a session advertised or negotiated) — on an established session, a connect:renew whose params.content_hash is under a reserved format code → 400 unsupported_content_hash_format, carrying request. Controls: params.content_hash under SHA-256 that does not bind → 400 invalid_request, carrying request; and, when the target's hello lists a format other than the session's active one, a renew whose params is authored under it → 200, never refused as unrun"
+	connectParamsFmtRef = "ENTITY-CORE-PROTOCOL 0.8.4.14 §4.7 step 1a, §5.2 How deep member types goes (core -L L1 and its Am. 1, folded at 0.8.4.14: step 1a inherits L1's code; a format the peer runs is its own set, never what a session advertised or negotiated), PARAMS-FMT-1 on the connect path — on an established session, a connect:renew whose params.content_hash is under a reserved format code → 400 unsupported_content_hash_format, carrying request. Controls: params.content_hash under SHA-256 that does not bind → 400 invalid_request, carrying request; and, when the target's hello lists a format other than the session's active one, a renew whose params is authored under it → 200, never refused as unrun"
 )
 
 // runConnectParamsFormatRow is -L L1 on the connect path (§4.7 step 1a): the

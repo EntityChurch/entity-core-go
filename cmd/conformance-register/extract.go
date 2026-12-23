@@ -244,8 +244,16 @@ func literalString(args []ast.Expr, i int, consts map[string]string) (string, bo
 
 // collectStringConsts gathers package-level `const x = "..."` values so a
 // category constant resolves to the category name the wire actually carries.
+//
+// A constant built from other string constants (`const ref = draft + " §6
+// row X"`) is folded: Go evaluates it at compile time, so its value is exact,
+// not reconstructed. Without this, every row citing a draft through a shared
+// prefix constant read as "computed at runtime" and failed the register as
+// having no normative home (ten rows, 2026-12-09). Concatenation at a
+// Declare call site is still not evaluated (literalString).
 func collectStringConsts(files []*ast.File) map[string]string {
 	out := map[string]string{}
+	pending := map[string]ast.Expr{}
 	for _, f := range files {
 		for _, decl := range f.Decls {
 			gd, ok := decl.(*ast.GenDecl)
@@ -261,18 +269,53 @@ func collectStringConsts(files []*ast.File) map[string]string {
 					if i >= len(vs.Values) {
 						continue
 					}
-					lit, ok := vs.Values[i].(*ast.BasicLit)
-					if !ok || lit.Kind != token.STRING {
-						continue
-					}
-					if v, err := strconv.Unquote(lit.Value); err == nil {
-						out[name.Name] = v
-					}
+					pending[name.Name] = vs.Values[i]
 				}
 			}
 		}
 	}
+	// Fold to a fixpoint: a constant may name one declared after it.
+	for progress := true; progress; {
+		progress = false
+		for name, e := range pending {
+			if v, ok := foldStringConst(e, out); ok {
+				out[name] = v
+				delete(pending, name)
+				progress = true
+			}
+		}
+	}
 	return out
+}
+
+// foldStringConst evaluates a constant string expression: a string literal,
+// a known string constant, a parenthesized one, or a `+` of two of them. Any
+// other expression is not a string constant this register can read exactly.
+func foldStringConst(e ast.Expr, known map[string]string) (string, bool) {
+	switch e := e.(type) {
+	case *ast.BasicLit:
+		if e.Kind != token.STRING {
+			return "", false
+		}
+		v, err := strconv.Unquote(e.Value)
+		return v, err == nil
+	case *ast.Ident:
+		v, ok := known[e.Name]
+		return v, ok
+	case *ast.ParenExpr:
+		return foldStringConst(e.X, known)
+	case *ast.BinaryExpr:
+		if e.Op != token.ADD {
+			return "", false
+		}
+		x, ok := foldStringConst(e.X, known)
+		if !ok {
+			return "", false
+		}
+		y, ok := foldStringConst(e.Y, known)
+		return x + y, ok
+	}
+	return "", false
 }
 
 // collectCoreProfile reads `coreProfileCategories` — the set scored under

@@ -50,8 +50,10 @@ func TestEveryRootMintSiteWritesItsIssuanceRecord(t *testing.T) {
 	}
 }
 
-// chainCheck is a chain verification call outside the capability package.
-var chainCheck = regexp.MustCompile(`capability\.(VerifyChain|VerifyChainStructure)\b`)
+// chainCheck is a chain verification call outside the capability package,
+// through whatever name the file imports core/capability under
+// (imports_test.go; until 2026-12-09 the spelling `capability.` only).
+const chainCheck = `(VerifyChain|VerifyChainStructure)\b`
 
 // rootTrustRelaxed are the files whose chain checks are NOT made against the
 // local peer, so the record is not theirs to read (-K §3.2 "Who reads it").
@@ -86,8 +88,12 @@ func TestEveryLocalChainCheckReadsTheIssuanceRecord(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			re := qualifiedRef(importNamesOf(t, p, b, "core/capability"), chainCheck)
+			if re == nil {
+				return nil
+			}
 			code := stripComments(b)
-			n := len(chainCheck.FindAll(code, -1))
+			n := len(re.FindAll(code, -1))
 			if n == 0 {
 				return nil
 			}

@@ -10,7 +10,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 )
 
-// DOMAIN-LOCAL-FILES v1.6 DRAFT 4 §11a L-1 and L-2, with APP-CONVENTION-FILES
+// DOMAIN-LOCAL-FILES 1.7 draft (DRAFT 4; retargeted from 1.6 at the CONTENT 3.9 fold) §11a L-1 and L-2, with APP-CONVENTION-FILES
 // F-2 and F-3. A `write` RESULT keeps v1.5's local/files/file shape; these
 // rows read what the write BOUND, which is the record that travels to every
 // replica of the folder.

@@ -9,9 +9,11 @@ import (
 	"testing"
 )
 
-// granterMint matches the construction of a capability's granter — every
-// place this peer authors a token, root or link.
-var granterMint = regexp.MustCompile(`types\.(SingleSigGranter|MultiSigGranter)\(`)
+// granterMint is the construction of a capability's granter — every place
+// this peer authors a token, root or link — through whatever name the file
+// imports core/types under (imports_test.go; until 2026-12-09 the spelling
+// `types.` only).
+const granterMint = `(SingleSigGranter|MultiSigGranter)\(`
 
 // mintSites is every file in peer code (core, ext) that mints a token, with
 // how many sites it holds and what authorizes what it mints.
@@ -81,12 +83,16 @@ func TestEveryMintSiteNamesItsAuthority(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			re := qualifiedRef(importNamesOf(t, p, b, "core/types"), granterMint)
+			if re == nil {
+				return nil
+			}
 			for _, line := range strings.Split(string(b), "\n") {
 				trimmed := strings.TrimSpace(line)
 				if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "func ") {
 					continue
 				}
-				found[rel] += len(granterMint.FindAllString(line, -1))
+				found[rel] += len(re.FindAllString(line, -1))
 			}
 			if found[rel] == 0 {
 				delete(found, rel)

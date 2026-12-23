@@ -27,7 +27,8 @@
 // That single equality is a complete structural check of EXTENSION-TREE §3.3
 // and §3.1, and every clause it covers is a MUST:
 //
-//   - routing is SHA-256(canonical-normalize(relative_key)) — an impl that
+//   - routing is SHA-256(UTF-8(relative_key)), the key exactly as bound
+//     (EXTENSION-TREE 4.19 §3.1) — an impl that
 //     hashed the ABSOLUTE path (the §3.3 named ambiguity, and the literal
 //     purpose of conformance fixture #2) routes to different positions and
 //     the rebuild diverges;
@@ -314,7 +315,7 @@ func runPublishedRootTrieKeys(ctx context.Context, pollURL string) CheckOutcome 
 			"trie rebuilt from the served bindings hashes to %s, but the peer published root_hash=%s. "+
 				"Same %d binding(s), same keys, different root — so the divergence is in HOW the trie is built, "+
 				"not in what it contains. EXTENSION-TREE §3.3 pins every input: routing MUST be "+
-				"SHA-256(canonical-normalize(relative_key)) — NOT the absolute path, the named ambiguity that "+
+				"SHA-256(UTF-8(relative_key)), the key exactly as bound (§3.1) — NOT the absolute path, the named ambiguity that "+
 				"conformance fixture #2 exists to catch — with bitWidth=5 and bucketSize=3 fixed, plus the §3.1 "+
 				"canonical-form and bucket-sort invariants. Observed key convention: %s. First keys: %v",
 			rebuiltRoot.String(), pr.Data.RootHash.String(), len(bindings), convention, sample))

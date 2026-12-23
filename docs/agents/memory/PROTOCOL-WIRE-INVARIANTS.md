@@ -628,3 +628,14 @@ up. **Gates:** `security.chain_format_pass_precedes_a_malformed_granter_400` (CH
 `capability.chain_unrepresentable_time_is_pass_1_after_collection` (`-C` row 60), each red with any one of the three
 sites reverted (`TestChainPassRowsAgainstThisTree`). The sibling rule above it in AGENTS.md (*"a check gated on a
 successful decode refuses when the decode fails"*) is the other half: refuse, but at the right step.
+
+## 2026-12-09 — a relative bound taken from an absolute one is taken after the clock read that applies it, on that clock (candidate)
+
+S-15 caps a handshake token at its live entry's `expires_at` by turning it into "what is left" (`entry − now₁`); the
+mint then stamps `expires_at = now₂ + left`. `HandshakeLifetime` read `now₁` on the wall clock **before** the mint read
+`now₂` on the freshness clock F. Anything between (the session-slot lock, then core `-N`'s chain resolution) let the
+token outlive its entry by that much: `c9_dead_entry_keeps_ttl_not_expiry` failed in two gate passes of four, and the
+row printed a pointer, not the value. **Read the bound after the applying clock read, on the same clock**, so
+`now₂ + (E − now₁) ≤ E` holds by `now₂ ≤ now₁`. **Gate:** `TestC9TokenNeverOutlivesItsLiveEntry`, which runs the row
+under an F that advances 3 ms on every read, so the race fires every run (red with the old order). Second instance of
+the shape → discipline.

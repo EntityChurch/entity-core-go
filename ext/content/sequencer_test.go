@@ -323,7 +323,7 @@ func fakeContentGet(remote store.ContentStore, req handler.ExecuteRequest) (hand
 		// §4.3 inline-include for small blobs.
 		if ent.Type == types.TypeContentBlob {
 			var blob types.ContentBlobData
-			if err := decodeEntityData(ent, &blob); err == nil && blob.TotalSize <= types.MinChunkSize {
+			if err := decodeEntityData(ent, &blob); err == nil && blob.TotalSize <= types.InlineThreshold {
 				for _, ch := range blob.Chunks {
 					if chEnt, ok := remote.Get(ch); ok {
 						included[ch] = chEnt

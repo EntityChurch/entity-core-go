@@ -25,7 +25,7 @@ func plantDecoyCaps(t *testing.T, kp crypto.Keypair, n int, included map[hash.Ha
 		if err != nil {
 			t.Fatal(err)
 		}
-		decoy, err := BuildReentryGrantEnvelope(kp, grantee.ContentHash, DefaultConnectionGrants(), 0x00, nil)
+		decoy, err := BuildReentryGrantEnvelope(kp, grantee.ContentHash, DefaultConnectionGrants(), 0x00, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

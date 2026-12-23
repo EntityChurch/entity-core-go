@@ -228,6 +228,19 @@ func (h *Handler) handleRequest(ctx context.Context, req *handler.Request) (*han
 			"failed to decode caller capability: "+err.Error())
 	}
 
+	// Core -N rule 4 (§6.2 request step 2a): the mint is judged as a
+	// delegation from the presented capability, before scope. A caveat of
+	// its chain that forbids a child — no_delegation, an exhausted
+	// max_delegation_depth, a caveat not understood — refuses it 403
+	// capability_denied; otherwise the token carries the depth that remains
+	// and lives within the least max_delegation_ttl (below). The chain
+	// resolves through the request's view, where it was verified.
+	createdAt := uint64(time.Now().UnixMilli())
+	carry, cerr := hctx.MintCaveats(hctx.CallerCapability, createdAt)
+	if cerr != nil {
+		return handler.NewErrorResponse(403, "capability_denied", cerr.Error())
+	}
+
 	// Step 1: subset-validate against the caller's presented capability, each
 	// side in its own frame (proposal POST-0.8.3.31-A E5, §5.5a surface 4):
 	// the ask in this peer's frame, the presented capability in its granter's.
@@ -259,7 +272,6 @@ func (h *Handler) handleRequest(ctx context.Context, req *handler.Request) (*han
 		}
 	}
 
-	createdAt := uint64(time.Now().UnixMilli())
 	var policyTTL *uint64
 	if policyOK {
 		policyTTL = policy.TTLMs
@@ -268,6 +280,9 @@ func (h *Handler) handleRequest(ctx context.Context, req *handler.Request) (*han
 	if policyOK {
 		expiresAt = corecap.ClampToEntry(expiresAt, policy) // rev 14 S-15
 	}
+	// -N rule 4: within the least max_delegation_ttl in force, clamped,
+	// never refused (step 4's fourth MIN_DEFINED term).
+	expiresAt = carry.ClampExpiry(createdAt, expiresAt)
 	// §6.2 Mints at a caller's request rule 2, which binds request too
 	// (post-0.8.4 -A R8): a mint whose expires_at would not be later than its
 	// created_at — ttl_ms 0, or a presented capability already past its end —
@@ -285,6 +300,10 @@ func (h *Handler) handleRequest(ctx context.Context, req *handler.Request) (*han
 		CreatedAt: createdAt,
 		Nonce:     corecap.NewNonce(),
 		ExpiresAt: expiresAt,
+		// -N rule 4: the depth that remains, so nothing derived from the
+		// token is passed on further than a child of the presented
+		// capability could be.
+		DelegationCaveats: carry.Caveats(),
 	}
 	return h.mintAndReturn(hctx, keypair, identity, childData)
 }
@@ -584,6 +603,18 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 			"configure: no authority to bound the entry under — not a caller's request, not a handler's own sub-dispatch, and not the peer's own act (B-466)")
 	}
 	if !own {
+		// Core -N rule 4 (configure's Order: the path check's 403, then
+		// this one, then scope_exceeds_authority): the entry is judged as a
+		// delegation from the authority configure runs under. The entry
+		// carries no caveat of its own (no new field, -N N-g): every
+		// handshake and renew under it reads its minted_under chain. The
+		// withdrawal form (grants: []) passes nothing on and is never
+		// refused for a caveat (N-e).
+		if len(pe.Grants) > 0 {
+			if _, cerr := hctx.MintCaveats(authority, uint64(time.Now().UnixMilli())); cerr != nil {
+				return handler.NewErrorResponse(403, "capability_denied", "configure: "+cerr.Error())
+			}
+		}
 		frame, ferr := hctx.AuthorityFrame(authority)
 		if ferr != nil {
 			return handler.NewErrorResponse(403, "scope_exceeds_authority",

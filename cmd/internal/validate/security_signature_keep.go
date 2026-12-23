@@ -25,7 +25,7 @@ import (
 const keepRef = "V7 §6.2 as amended by post-0.8.3.30 C DRAFT 4 item 3c"
 
 // keepNotApplicableMarker is the phrase a keep row stamps where the target
-// registers no handler at system/signature. isConditionalHandlerSkip keys on
+// registers no handler at system/signature. isNotApplicable keys on
 // it, so the gate does not fail the run for it, and it is never a PASS.
 const keepNotApplicableMarker = "not-applicable: no handler at system/signature (core -38-B Am. 1 B2)"
 

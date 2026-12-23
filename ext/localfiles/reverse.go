@@ -187,7 +187,7 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 	if blobEnt.Type != types.TypeContentBlob {
 		return
 	}
-	// CONTENT v3.9 R1 §2.1: a malformed blob is not reassembled. Nothing is
+	// CONTENT 3.9 §2.1: a malformed blob is not reassembled. Nothing is
 	// written; there are no bytes this blob names that a reader may trust.
 	blobData, err := content.DecodeWellFormed(blobEnt)
 	if err != nil {

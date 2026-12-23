@@ -73,6 +73,11 @@ func TestNoHolderLookupOutsideTheWalk(t *testing.T) {
 			}
 			rel, _ := filepath.Rel(root, p)
 			rel = filepath.ToSlash(rel)
+			// The names this file imports ext/attestation and core/types
+			// under: until 2026-12-09 only the spellings `attestation.` and
+			// `types.` were seen, so an alias or a dot import hid a lookup
+			// (imports_test.go).
+			att, typ := importNames(f, "ext/attestation"), importNames(f, "core/types")
 			// A predicate passed by name (ROLE's controllerCertPredicate)
 			// carries the controller test out of the function that looks up:
 			// a function in this file that names FunctionController makes
@@ -80,14 +85,11 @@ func TestNoHolderLookupOutsideTheWalk(t *testing.T) {
 			namesCtrl := map[string]bool{}
 			for _, decl := range f.Decls {
 				if fd, ok := decl.(*ast.FuncDecl); ok && fd.Body != nil && fd.Recv == nil {
-					ast.Inspect(fd.Body, func(n ast.Node) bool {
-						if sel, ok := n.(*ast.SelectorExpr); ok {
-							if x, ok := sel.X.(*ast.Ident); ok && x.Name == "types" && sel.Sel.Name == "FunctionController" {
-								namesCtrl[fd.Name.Name] = true
-							}
+					for _, r := range pkgMembers(fd.Body, typ) {
+						if r.member == "FunctionController" {
+							namesCtrl[fd.Name.Name] = true
 						}
-						return true
-					})
+					}
 				}
 			}
 			for _, decl := range f.Decls {
@@ -101,24 +103,21 @@ func TestNoHolderLookupOutsideTheWalk(t *testing.T) {
 					if id, ok := n.(*ast.Ident); ok && id.Name != fd.Name.Name && namesCtrl[id.Name] {
 						ctrl = true
 					}
-					sel, ok := n.(*ast.SelectorExpr)
-					if !ok {
-						return true
-					}
-					x, ok := sel.X.(*ast.Ident)
-					if !ok {
-						return true
-					}
-					switch {
-					case x.Name == "attestation" && sel.Sel.Name == "FindAttestationsBy":
-						by, find = true, true
-					case x.Name == "attestation" && strings.HasPrefix(sel.Sel.Name, "FindAttestations"):
-						find = true
-					case x.Name == "types" && sel.Sel.Name == "FunctionController":
-						ctrl = true
-					}
 					return true
 				})
+				for _, r := range pkgMembers(fd.Body, att) {
+					switch {
+					case r.member == "FindAttestationsBy":
+						by, find = true, true
+					case strings.HasPrefix(r.member, "FindAttestations"):
+						find = true
+					}
+				}
+				for _, r := range pkgMembers(fd.Body, typ) {
+					if r.member == "FunctionController" {
+						ctrl = true
+					}
+				}
 				switch {
 				case walk[site]:
 					if by {

@@ -70,7 +70,7 @@ func TestKeepRowsAtAPeerWithNoSignatureHandlerAreNotApplicable(t *testing.T) {
 		if c.Name == rowG7bStoreDepthNotDisclosed {
 			continue // G7-b drives no keep
 		}
-		if c.Severity != Skip || !isConditionalHandlerSkip(c) || !strings.Contains(c.Message, `404/"handler_not_found"`) {
+		if c.Severity != Skip || !isNotApplicable(c) || !strings.Contains(c.Message, `404/"handler_not_found"`) {
 			t.Errorf("%s: %s: %s — want not-applicable naming the 404", c.Name, c.Severity, c.Message)
 			continue
 		}
@@ -119,7 +119,7 @@ func TestNotApplicableRowsAreOutsideTheFigure(t *testing.T) {
 // handler answers the probe the rows run, so none is not-applicable.
 func TestKeepRowsAtAPeerWithTheSignatureHandlerRun(t *testing.T) {
 	for _, c := range keepRowsAgainst(t, peer.WithHandler(protocol.SignatureHandlerPattern, protocol.NewSignatureHandler())) {
-		if isConditionalHandlerSkip(c) || strings.Contains(c.Message, keepNotApplicableMarker) {
+		if isNotApplicable(c) || strings.Contains(c.Message, keepNotApplicableMarker) {
 			t.Errorf("%s is not-applicable at a peer that registers system/signature: %s", c.Name, c.Message)
 		}
 	}
@@ -144,5 +144,20 @@ func TestKeepProbeNotHostedOnlyOnHandlerNotFound(t *testing.T) {
 		if got := keepProbeNotHosted(c.st, c.code); got != c.want {
 			t.Errorf("%d/%q: not hosted = %v, want %v", c.st, c.code, got, c.want)
 		}
+	}
+}
+
+// TestOnlyARuledNotApplicableLeavesTheFigure: RENEW-EMPTY-1's not-applicable
+// (-M Am. 1 §9.7) is counted as the keep rows' is, and a SKIP that merely says
+// "not applicable" in its own words is still scored against the peer.
+func TestOnlyARuledNotApplicableLeavesTheFigure(t *testing.T) {
+	report := NewReport("test")
+	report.Add(CheckResult{Category: catSecurity, Name: rowRenewEmpty1, Severity: Skip, Message: renewEmptyNotApplicableMarker + ": the floor gives the harness 3 grant entries"})
+	if report.Summary.NotApplicable != 1 || report.Summary.Total != 0 || report.HasFailures() {
+		t.Fatalf("RENEW-EMPTY-1 not-applicable: summary %+v, failures %v; want not_applicable 1, total 0, no failure", report.Summary, report.HasFailures())
+	}
+	report.Add(CheckResult{Category: catSecurity, Name: "some_other_row", Severity: Skip, Message: "not applicable: this row could not look"})
+	if report.Summary.Skipped != 1 || !report.HasFailures() {
+		t.Errorf("an unruled 'not applicable' SKIP left the figure or the gate: summary %+v", report.Summary)
 	}
 }

@@ -44,7 +44,7 @@ func TestFailedDialerGrant_LeavesTheStateBeforeIt(t *testing.T) {
 				Resources:  types.CapabilityScope{Include: []string{"app/*"}},
 				Operations: types.CapabilityScope{Include: []string{"get", "put"}},
 			})
-			_, t1, err := p.handshakeGrantFor(remoteKP.PeerID(), rid, wide, nil, format)
+			_, t1, err := p.handshakeGrantFor(remoteKP.PeerID(), rid, wide, nil, nil, format)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -58,7 +58,7 @@ func TestFailedDialerGrant_LeavesTheStateBeforeIt(t *testing.T) {
 			real := p.locationIndex
 			fi := &failingSetIndex{LocationIndex: real, match: match}
 			p.locationIndex = fi
-			_, _, err = p.handshakeGrantFor(remoteKP.PeerID(), rid, protocol.DefaultConnectionGrants(), nil, format)
+			_, _, err = p.handshakeGrantFor(remoteKP.PeerID(), rid, protocol.DefaultConnectionGrants(), nil, nil, format)
 			p.locationIndex = real
 			if err == nil || fi.hits == 0 {
 				t.Fatalf("setup: the fault never failed the mint (err=%v, hits=%d)", err, fi.hits)

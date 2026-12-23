@@ -391,15 +391,7 @@ func (hctx *HandlerContext) KeepChain(chain []entity.Entity, effect string) erro
 // KeepCapability is KeepChain for cap's whole authority chain, its parents
 // resolved from this request's `included`, then the store.
 func (hctx *HandlerContext) KeepCapability(cap entity.Entity, effect string) error {
-	chain, err := capability.CollectAuthorityChain(cap, func(h hash.Hash) (entity.Entity, bool) {
-		if e, ok := hctx.Included[h]; ok && e.ContentHash == h {
-			return e, true
-		}
-		if hctx.Store == nil {
-			return entity.Entity{}, false
-		}
-		return hctx.Store.Get(h)
-	})
+	chain, err := capability.CollectAuthorityChain(cap, hctx.ChainResolver())
 	if err != nil {
 		return fmt.Errorf("keep capability %s: %w", cap.ContentHash, err)
 	}
@@ -416,4 +408,28 @@ func (hctx *HandlerContext) ReleaseEffect(effect string) error {
 		return errors.New("release: no store in this context")
 	}
 	return store.Release(store.DurableContent(hctx.Store), effect)
+}
+
+// ChainResolver resolves a capability chain's links as the request sees them:
+// the request's `included`, an entry only under the hash it recomputes to,
+// then the store (the request's view).
+func (hctx *HandlerContext) ChainResolver() capability.EntityResolver {
+	return func(h hash.Hash) (entity.Entity, bool) {
+		if e, ok := hctx.Included[h]; ok && e.ContentHash == h {
+			return e, true
+		}
+		if hctx.Store == nil {
+			return entity.Entity{}, false
+		}
+		return hctx.Store.Get(h)
+	}
+}
+
+// MintCaveats is core -N rule 4 for a mint this dispatch makes under
+// presented (§6.2 Mints at a caller's request; §5.7 mint_caveats), its chain
+// resolved through ChainResolver: what the minted authority carries, or
+// capability.ErrMintCaveatDenied (403 capability_denied). The caller applies
+// the empty-grants exemption.
+func (hctx *HandlerContext) MintCaveats(presented entity.Entity, createdAt uint64) (capability.MintCarry, error) {
+	return capability.MintCaveatsFor(presented, hctx.ChainResolver(), createdAt)
 }

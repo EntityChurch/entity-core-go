@@ -215,6 +215,15 @@ func grantController(
 ) (hash.Hash, error) {
 	dcs, dli := store.DurableContent(cs), store.DurableIndex(li)
 	want := controllerCapData(self, controllerKey, grants, expiresAt, nowMillis())
+	// Core -N rule 4: a cap minted under a record a caller configured
+	// carries the depth its link's chain leaves, the record sitting where a
+	// child of the caller's capability would (as a handshake token sits
+	// where its policy entry does). A chain that forbids a child — reachable
+	// only for a record with empty controller_grants, which mints nothing —
+	// or that does not resolve carries 0, fail closed.
+	if link != nil {
+		want.DelegationCaveats = recordCarry(dcs, *link)
+	}
 	dir := grantedLinkDir(link) + "/"
 	granted := map[hash.Hash]bool{}
 	for _, g := range listGrantedCaps(dcs, dli) {
@@ -277,4 +286,23 @@ func grantController(
 		return hash.Hash{}, err
 	}
 	return capHash, nil
+}
+
+// recordCarry is the delegation_caveats a controller cap minted under a
+// record whose link is link carries (core -N rule 4; capability.MintCaveats).
+// The lifetime clamp within the chain's least max_delegation_ttl is not
+// applied here: the reuse rule (repair set §7.9 rule 4) compares a cap's
+// terms, and a clamp relative to the mint time would make every re-apply a
+// new mint. Owed, routed with the -N build.
+func recordCarry(cs store.ContentStore, link hash.Hash) *types.DelegationCaveats {
+	zero := uint64(0)
+	under, ok := cs.Get(link)
+	if !ok {
+		return &types.DelegationCaveats{MaxDelegationDepth: &zero}
+	}
+	carry, err := capability.MintCaveatsFor(under, capability.StoreResolver(cs), nowMillis())
+	if err != nil {
+		return &types.DelegationCaveats{MaxDelegationDepth: &zero}
+	}
+	return carry.Caveats()
 }

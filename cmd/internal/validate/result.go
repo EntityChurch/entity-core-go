@@ -153,7 +153,7 @@ func NewReport(addr string) *Report {
 func (r *Report) Add(c CheckResult) {
 	r.Checks = append(r.Checks, c)
 	r.Summary.ElapsedMs += c.ElapsedMs
-	if isConditionalHandlerSkip(c) {
+	if isNotApplicable(c) {
 		r.Summary.NotApplicable++
 		return
 	}
@@ -212,7 +212,7 @@ func (r *Report) HasFailures() bool {
 		if isEnvironmentSkip(c) {
 			continue
 		}
-		if isTotalHandlerSkip(c) || isConditionalHandlerSkip(c) {
+		if isTotalHandlerSkip(c) || isNotApplicable(c) {
 			continue
 		}
 		return true
@@ -234,13 +234,34 @@ func isTotalHandlerSkip(c CheckResult) bool {
 	return strings.Contains(c.Message, totalHandlerSkipMarker)
 }
 
-// isConditionalHandlerSkip reports whether a SKIP is core
-// PROPOSAL-POST-0.8.3.38-B Amendment 1 B2's not-applicable: a row that drives
-// a conditional handler's operation (system/signature:keep) at a peer whose
-// probe answered 404 handler_not_found. Not a pass, and not a failure of the
-// row; keyed on keepNotApplicableMarker, which only keepNotApplicable stamps.
-func isConditionalHandlerSkip(c CheckResult) bool {
-	return c.Severity == Skip && strings.Contains(c.Message, keepNotApplicableMarker)
+// notApplicableMarkers are the phrases a row stamps where the text that rules
+// it names the row not-applicable at a peer that cannot be put in its state.
+// Each is stamped by exactly one row family, so a SKIP for any other reason is
+// never caught here and stays scored. Add a marker only with the ruling that
+// names the class.
+//
+//   - keepNotApplicableMarker: core PROPOSAL-POST-0.8.3.38-B Amendment 1 B2,
+//     CONFORMANCE-SUITE §5 — a row driving a conditional handler's operation
+//     (system/signature:keep) at a peer whose probe answered 404
+//     handler_not_found.
+//   - renewEmptyNotApplicableMarker: core PROPOSAL-POST-0.8.4-M Amendment 1
+//     §9.7's satisfaction mode — RENEW-EMPTY-1 at a target whose floor gives
+//     the harness something, so no policy empties its assembly.
+var notApplicableMarkers = []string{keepNotApplicableMarker, renewEmptyNotApplicableMarker}
+
+// isNotApplicable reports whether a SKIP is a ruled not-applicable row: not a
+// pass, not a failure of the row, and not counted in the figure (keystone
+// K-09a-3).
+func isNotApplicable(c CheckResult) bool {
+	if c.Severity != Skip {
+		return false
+	}
+	for _, m := range notApplicableMarkers {
+		if strings.Contains(c.Message, m) {
+			return true
+		}
+	}
+	return false
 }
 
 // isEnvironmentSkip reports whether a SKIP is conditioned on a local-test-
@@ -454,7 +475,7 @@ func (r *Report) WriteText(w io.Writer, failuresOnly bool) {
 		var elapsedMs int64
 		for _, c := range checks {
 			elapsedMs += c.ElapsedMs
-			if isConditionalHandlerSkip(c) {
+			if isNotApplicable(c) {
 				na++
 				continue
 			}
@@ -492,7 +513,7 @@ func (r *Report) WriteText(w io.Writer, failuresOnly bool) {
 			envSkip++
 		case isTotalHandlerSkip(c):
 			postureSkip++
-		case isConditionalHandlerSkip(c):
+		case isNotApplicable(c):
 			naSkip++
 		default:
 			unallowedSkip++
@@ -548,7 +569,7 @@ func (r *Report) WriteText(w io.Writer, failuresOnly bool) {
 		fmt.Fprintf(w, "         %d skip(s) are §3.3 total-handler declared SKIPs (0.8.2.8) — the peer registers a catch-all, so the 404 row is unconstructible and the peer is conformant; exempt from the FAIL gate\n", postureSkip)
 	}
 	if naSkip > 0 {
-		fmt.Fprintf(w, "         %d row(s) NOT-APPLICABLE (CONFORMANCE-SUITE §5; core -38-B Am. 1 B2) — system/signature:keep answered 404 handler_not_found, so the keep rows have no input; not a pass and not in the figure (outside total and skipped; JSON not_applicable)\n", naSkip)
+		fmt.Fprintf(w, "         %d row(s) NOT-APPLICABLE as their ruling names it (each row says why: the keep rows where system/signature:keep answered 404 handler_not_found, CONFORMANCE-SUITE §5; RENEW-EMPTY-1 where the floor is never empty, -M Am. 1 §9.7) — not a pass and not in the figure (outside total and skipped; JSON not_applicable)\n", naSkip)
 	}
 	if allowedSkip > 0 {
 		fmt.Fprintf(w, "         %d skip(s) allowlisted via -allow-skip — exempt from the FAIL gate\n", allowedSkip)
@@ -838,7 +859,7 @@ func (r *Report) unexercisedSurfaces() []string {
 	seen := make(map[string]bool)
 	var out []string
 	for _, c := range r.Checks {
-		if c.Severity != Skip || r.allowedSkips[c.Name] || isProfileKeyedSkip(c) || isTotalHandlerSkip(c) || isConditionalHandlerSkip(c) {
+		if c.Severity != Skip || r.allowedSkips[c.Name] || isProfileKeyedSkip(c) || isTotalHandlerSkip(c) || isNotApplicable(c) {
 			continue
 		}
 		surface, how := "unclassified", "read the check's message"

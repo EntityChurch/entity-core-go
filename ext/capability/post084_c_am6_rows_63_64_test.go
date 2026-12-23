@@ -111,7 +111,7 @@ func row64Grant(op, resource string) types.GrantEntry {
 
 // TestPost084CAm6Row64_ASubDispatchedRevokeOrConfigureRunsUnderTheDeputysGrant
 // is core -C Amendment 6 row 64 (§12.2, security), in process: §6.8 calls it
-// wire-invisible, and B-479's widening has not landed. A handler whose grant
+// wire-invisible, and B-479's widening (-D Am. 4) is withdrawn. A handler whose grant
 // does not cover the path a revoke or configure writes, serving a caller whose
 // capability does, sub-dispatches the operation → 403 capability_denied, and
 // nothing is written. Control: the handler's grant covers the path → 200 and

@@ -15,10 +15,12 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
-// CONTENT v3.9: R1 (PROPOSAL-THE-BLOB-CARRIES-ITS-CHUNK-SIZES-… DRAFT 2) and
-// the one-chunker proposal's OC1/OC4, at the producer and at the reader.
+// EXTENSION-CONTENT 3.9 §1.3 (the canonical blob, empty content) and §2.1
+// (`sizes`, *Well-formed*), §3.3 and §3.4, at the producer and at the reader.
+// Folded at arch 8b05434 from the blob-sizes proposal's R1 and the
+// one-chunker proposal's OC1/OC4.
 
-// TestCanonicalEmptyContentIsABlobWithNoChunks is OC4: empty content is
+// TestCanonicalEmptyContentIsABlobWithNoChunks is §1.3/§2.1: empty content is
 // `chunks: []` and `sizes: []`, both PRESENT (0x80), never null or absent.
 func TestCanonicalEmptyContentIsABlobWithNoChunks(t *testing.T) {
 	blob, chunks, err := BuildCanonical(nil)
@@ -49,7 +51,7 @@ func TestCanonicalEmptyContentIsABlobWithNoChunks(t *testing.T) {
 	}
 }
 
-// TestBuildBlobRecordsEachChunksSize is R1 §1.2: sizes[i] is the length of
+// TestBuildBlobRecordsEachChunksSize is §2.1: sizes[i] is the length of
 // the chunk chunks[i] names, for the canonical producer and any declared pair.
 func TestBuildBlobRecordsEachChunksSize(t *testing.T) {
 	data := make([]byte, 5*1024*1024+3)
@@ -84,7 +86,8 @@ func TestBuildBlobRecordsEachChunksSize(t *testing.T) {
 	}
 }
 
-// TestCheckWellFormed is R1 §1.2's three rules and the fixed-size rule.
+// TestCheckWellFormed is §2.1 *Well-formed*: its three rules and the
+// fixed-size rule.
 func TestCheckWellFormed(t *testing.T) {
 	h := func(b byte) hash.Hash { return hash.Hash{Algorithm: hash.AlgorithmSHA256, Digest: [64]byte{b}} }
 	two := []hash.Hash{h(1), h(2)}
@@ -103,7 +106,7 @@ func TestCheckWellFormed(t *testing.T) {
 		{"sum overflows", types.ContentBlobData{TotalSize: 2, Chunking: 1, ChunkSize: 1 << 20, Chunks: two, Sizes: []uint64{^uint64(0), 3}}, false},
 		{"fixed, non-final at chunk_size", types.ContentBlobData{TotalSize: 7, Chunking: 0, ChunkSize: 4, Chunks: two, Sizes: []uint64{4, 3}}, true},
 		{"fixed, non-final not chunk_size", types.ContentBlobData{TotalSize: 7, Chunking: 0, ChunkSize: 4, Chunks: two, Sizes: []uint64{3, 4}}, false},
-		{"any declared pair reads (C2)", types.ContentBlobData{TotalSize: 7, Chunking: 1, ChunkSize: 0, Chunks: two, Sizes: []uint64{3, 4}}, true},
+		{"any declared pair reads (§3.3)", types.ContentBlobData{TotalSize: 7, Chunking: 1, ChunkSize: 0, Chunks: two, Sizes: []uint64{3, 4}}, true},
 	}
 	for _, c := range cases {
 		err := CheckWellFormed(c.b)
@@ -116,7 +119,7 @@ func TestCheckWellFormed(t *testing.T) {
 	}
 }
 
-// TestReassembleRefusesAMalformedBlobAndAChunkOfTheWrongLength: R1's two
+// TestReassembleRefusesAMalformedBlobAndAChunkOfTheWrongLength: §2.1's and §3.3's two
 // reader checks. A blob whose sizes sum right but place a byte wrongly
 // (sizes [2, 1] over chunks of 1 and 2 bytes) is caught per chunk.
 func TestReassembleRefusesAMalformedBlobAndAChunkOfTheWrongLength(t *testing.T) {

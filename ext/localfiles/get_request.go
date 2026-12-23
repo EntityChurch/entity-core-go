@@ -50,7 +50,7 @@ func (h *Handler) handleGetRequest(_ context.Context, req *handler.Request) (*ha
 	root := h.findRootMapping(treePath, string(hctx.LocalPeerID))
 	h.mu.Unlock()
 	if root == nil {
-		return handler.NewErrorResponse(404, "no_root_mapping", "no root mapping for path: "+treePath)
+		return handler.NewErrorResponse(404, "root_mapping_not_found", "no root mapping for path: "+treePath)
 	}
 	fsPath, relativePath, err := resolveFSPath(root, string(hctx.LocalPeerID), treePath)
 	if err != nil {

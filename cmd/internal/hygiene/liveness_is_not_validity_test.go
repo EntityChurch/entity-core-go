@@ -54,12 +54,21 @@ func TestNoLivenessFilterCountsAnUnverifiedStatement(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			// The names this file imports ext/attestation under: until
+			// 2026-12-09 only the spelling `attestation.` was seen, so a
+			// call through an alias or a dot import was not (imports_test.go).
+			att := importNames(f, "ext/attestation")
 			for _, decl := range f.Decls {
 				fd, ok := decl.(*ast.FuncDecl)
 				if !ok || fd.Body == nil {
 					continue
 				}
 				var liveAt []token.Pos
+				for _, r := range pkgMembers(fd.Body, att) {
+					if strings.HasPrefix(r.member, "IsAttestationLive") {
+						liveAt = append(liveAt, r.pos)
+					}
+				}
 				verifies := false
 				ast.Inspect(fd.Body, func(n ast.Node) bool {
 					call, ok := n.(*ast.CallExpr)
@@ -70,9 +79,6 @@ func TestNoLivenessFilterCountsAnUnverifiedStatement(t *testing.T) {
 					switch fn := call.Fun.(type) {
 					case *ast.SelectorExpr:
 						name = fn.Sel.Name
-						if x, ok := fn.X.(*ast.Ident); ok && x.Name == "attestation" && strings.HasPrefix(name, "IsAttestationLive") {
-							liveAt = append(liveAt, call.Pos())
-						}
 					case *ast.Ident:
 						name = fn.Name
 					}

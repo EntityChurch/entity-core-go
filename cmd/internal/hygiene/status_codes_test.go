@@ -22,7 +22,7 @@ import (
 // instances, and this test is the sweep for the class.
 //
 // It scans every non-test .go file under core/, ext/ and cmd/ for a
-// `<status>, "<code>"` pair at these four statuses — the literal form, and the
+// `<status>, "<code>"` pair at these statuses (and at 404, below) — the literal form, and the
 // form whose code is a named string constant (`409, types.RegistryErrNameTaken`),
 // resolved through every `Name = "value"` declaration in the tree — and fails on
 // a code not in `defined` below. A constant it cannot resolve is a failure, not
@@ -44,8 +44,47 @@ import (
 // configure, query, signaling node): every pair they can reach is defined or
 // held. variableStatusSites below pins that set, so a new one is reviewed.
 //
+// 404 since 2026-12-09. The four statuses above were scanned because X-10 had
+// just given them defaults, but §3.3's default-code force binds at every
+// status, and 404 has had one all along (handler_not_found). With 404 outside
+// the scan, local/files emitted `404 no_root_mapping` — a spelling
+// DOMAIN-LOCAL-FILES v1.4 withdrew, defined by no code set — at five sites,
+// unseen (rust -09-e §2.3, py SA-PY-169). Widening it surfaced three more
+// 404 spellings no spec defines; they are held below, not allowed.
+//
+// Still NOT scanned, named so a clean run is not over-read: 400, 403, 413,
+// 500, 501, 502 — ~110 distinct spellings with no hand census yet.
+//
 // Adding a code here needs its spec home, the same as adding it to a handler.
 var definedStatusCodes = map[string][]string{
+	"404": {
+		"handler_not_found",             // §3.3 default, §6.2
+		"not_found",                     // §6.3 (tree put of an unbound path), EXTENSION-TREE
+		"not_registered",                // §6.2 unregister
+		"target_not_held",               // §6.2 keep
+		"attestation_not_found",         // EXTENSION-IDENTITY
+		"base_not_found",                // EXTENSION-REVISION
+		"branch_not_found",              // EXTENSION-REVISION
+		"no_conflict",                   // EXTENSION-REVISION
+		"no_local_state",                // EXTENSION-REVISION
+		"parent_not_found",              // EXTENSION-REVISION
+		"resolved_not_found",            // EXTENSION-REVISION
+		"tag_not_found",                 // EXTENSION-REVISION
+		"version_not_found",             // EXTENSION-REVISION
+		"chain_unreachable",             // EXTENSION-CONTINUATION, -SUBSCRIPTION, -COMPUTE
+		"dispatch_capability_not_found", // EXTENSION-CONTINUATION
+		"not_in_history",                // EXTENSION-HISTORY Appendix A
+		"quorum_not_found",              // EXTENSION-QUORUM
+		"role_not_found",                // EXTENSION-ROLE
+		"snapshot_not_found",            // EXTENSION-TREE Appendix A
+		"subscription_not_found",        // EXTENSION-SUBSCRIPTION
+		"type_not_found",                // EXTENSION-TYPE
+		"root_mapping_not_found",        // DOMAIN-LOCAL-FILES Appendix A (v1.4; `no_root_mapping` withdrawn)
+		"file_not_found",                // DOMAIN-LOCAL-FILES Appendix A
+		"directory_not_found",           // DOMAIN-LOCAL-FILES Appendix A
+		"content_not_found",             // DOMAIN-LOCAL-FILES Appendix A
+		"watcher_not_found",             // DOMAIN-LOCAL-FILES Appendix A
+	},
 	"401": {
 		"authentication_failed", // §3.3 default, §5.2a
 		"identity_mismatch",     // §4.7
@@ -79,7 +118,6 @@ var definedStatusCodes = map[string][]string{
 		"recv_timeout",         // §6.12
 		"connection_broken",    // §6.12
 		"blob_pending_sync",    // EXTENSION-CONTENT
-		"no_open_connection",   // §6.12 (core -I I2, folded at 0.8.4.12)
 	},
 }
 
@@ -91,13 +129,20 @@ var heldStatusCodes = map[string]string{
 	// REG-REGISTER-REPLAY-1 says "rejected" and names no code or status: go
 	// 409 replay_detected, py 403 replay_detected, rust 409 replay.
 	"409 replay_detected": "ROUTING-2026-10-06-a (arch), registry replay code",
+
+	// Surfaced 2026-12-09 when the scan widened to 404: each names a
+	// condition no spec code set gives a code, so the rename is arch's call,
+	// not a spelling go can pick. NOT YET ASKED — route each before removing.
+	"404 since_not_found":    "core/tree extract `since` not admitted (placeholder under A-67 DRAFT 3 Am. 1 §13.2); undefined, unasked",
+	"404 previous_not_found": "ext/attestation supersede: previous_hash does not resolve; EXTENSION-ATTESTATION names no code; undefined, unasked",
+	"404 entity_not_found":   "ext/history rollback: target in history, bytes gone; EXTENSION-HISTORY Appendix A names no code; undefined, unasked",
 }
 
 var (
-	statusCodeLiteral  = regexp.MustCompile(`\b(401|409|429|503),\s*"([a-z_]+)"`)
-	statusCodeConstant = regexp.MustCompile(`\b(401|409|429|503),\s*(?:[a-z][a-z0-9]*\.)?([A-Z][A-Za-z0-9_]*)\s*[,)]`)
-	statusCodeVariable = regexp.MustCompile(`\b(401|409|429|503),\s*([a-z][A-Za-z0-9_]*)\s*[,)]`)
-	structStatusField  = regexp.MustCompile(`^\s*[sS]tatus:\s*(401|409|429|503),`)
+	statusCodeLiteral  = regexp.MustCompile(`\b(401|404|409|429|503),\s*"([a-z_]+)"`)
+	statusCodeConstant = regexp.MustCompile(`\b(401|404|409|429|503),\s*(?:[a-z][a-z0-9]*\.)?([A-Z][A-Za-z0-9_]*)\s*[,)]`)
+	statusCodeVariable = regexp.MustCompile(`\b(401|404|409|429|503),\s*([a-z][A-Za-z0-9_]*)\s*[,)]`)
+	structStatusField  = regexp.MustCompile(`^\s*[sS]tatus:\s*(401|404|409|429|503),`)
 	structCodeField    = regexp.MustCompile(`^\s*[cC]ode:\s*(?:"([a-z_]+)"|(?:[a-z][a-z0-9]*\.)?([A-Z][A-Za-z0-9_]*))\s*,`)
 	variableStatusCall = regexp.MustCompile(`(NewErrorResponse|makeErrorResponse)\((?:[A-Za-z_.]+,\s*)?[a-z][A-Za-z0-9_.]*,\s*[a-z][A-Za-z0-9_.]*,`)
 	stringConstDecl    = regexp.MustCompile(`(?m)^\s*([A-Z][A-Za-z0-9_]*)\s*(?:string\s*)?=\s*"([a-z_]+)"`)
@@ -108,10 +153,9 @@ var (
 // reachable pairs by hand (2026-10-08). The count per file is pinned: a new
 // site fails until it is traced and the count moved.
 var variableStatusSites = map[string]int{
-	"core/protocol/execute.go":            3, // loadValidatedGrant → 403 permission_denied only; RequestStructureRefusal → 400 invalid_request; stepRefusal (RequestDeadlineRefusal) → 403 request_expired
-	"core/protocol/local.go":              1, // same
+	"core/protocol/execute.go":            4, // RequestStructureRefusal → 400 invalid_request; stepRefusal (RequestDeadlineRefusal) → 403 request_expired; refusalEnvelope and stepRefusal.response, which emit a stepRefusal for both dispatch roads — every one is a literal `&stepRefusal{<status>, "<code>", …}` this scan reads (resolutionRefusal 404 handler_not_found / 500 internal_error, handlerStep 403 permission_denied, noRunnableBody 501 unsupported_operation), plus the deadline's above. local.go's grant site moved into handlerStep 2026-12-09
 	"ext/compute/engine.go":               1, // auditError: 400/403/404/500 only
-	"ext/identity/configure.go":           1, // configureErr: 400/403/404/500 only
+	"ext/identity/configure.go":           1, // configureErr: 400/403/404/500 only; its 404s are quorum_not_found and binding_cert_not_found (EXTENSION-IDENTITY), re-traced 2026-12-09
 	"ext/localfiles/get_request.go":       1, // getRequestErr: 403 filesystem_refused, 409 hash_mismatch (TREE Appendix A, LOCAL-FILES v1.6 §3.5), 500 io_error/internal_error/storage_error only
 	"ext/identity/ops.go":                 2, // lifecycleRefusal: 400 attestation_not_verified, 404 attestation_not_found only (companion DRAFT 15 items 52, 55)
 	"ext/query/handler.go":                1, // errorResp: 400 only
@@ -251,7 +295,7 @@ func TestErrorCodesAtDefaultedStatusesAreDefined(t *testing.T) {
 	}
 	// The struct-literal hop fails closed the same way: 1 site when added.
 	if structSites < 1 {
-		t.Fatalf("matched no `status: <401|409|429|503>` struct fields (1 when written) — the struct hop is not seeing the tree")
+		t.Fatalf("matched no `status: <401|404|409|429|503>` struct fields (1 when written) — the struct hop is not seeing the tree")
 	}
 	for f, n := range varStatus {
 		if variableStatusSites[f] != n {
@@ -265,8 +309,83 @@ func TestErrorCodesAtDefaultedStatusesAreDefined(t *testing.T) {
 	}
 	if len(bad) > 0 {
 		sort.Strings(bad)
-		t.Fatalf("%d emit site(s) use a code no spec defines at its status (§3.3 Default-code force; X-10 defaults: 401 authentication_failed, 409 conflict, 429 rate_limited, 503 service_unavailable):\n  %s",
+		t.Fatalf("%d emit site(s) use a code no spec defines at its status (§3.3 Default-code force; defaults: 401 authentication_failed, 404 handler_not_found, 409 conflict, 429 rate_limited, 503 service_unavailable):\n  %s",
 			len(bad), strings.Join(bad, "\n  "))
 	}
-	t.Logf("%d sites at 401/409/429/503 (%d through a constant, %d struct literals), all defined or held; %d variable-status sites, all traced", sites, constSites, structSites, len(varStatus))
+	t.Logf("%d sites at 401/404/409/429/503 (%d through a constant, %d struct literals), all defined or held; %d variable-status sites, all traced", sites, constSites, structSites, len(varStatus))
+}
+
+// TestTheDispatcherAnswers404OnlyAsHandlerNotFound: the dispatch roads own no
+// domain. Every 404 they emit is §5.2's handler-resolution step, whose code is
+// §3.3's 404 default, handler_not_found (§6.2); a 404 for a missing entity,
+// binding or hash comes from inside a handler and carries that handler's code
+// (core/protocol also holds handlers — signature_handler.go's 404
+// target_not_held is one — so the package is not the unit). A dispatch road is
+// a file in core/protocol that calls resolveHandler. The scan above cannot
+// hold this line: `404 not_found` is a defined pair (EXTENSION-TREE), so it
+// read clean while the local sub-dispatch road answered a path with no handler
+// `404 not_found`, and while a dead arm answered a handler with no runnable
+// body — §6.1's 501, after permission — `404 not_found` at resolution (both
+// fixed 2026-12-09).
+//
+// It reads every such file for any 404 outside a comment and fails on a code
+// other than handler_not_found, or on a 404 whose code it cannot read as a
+// literal. It fails closed on its own inputs: both roads (handleExecute's and
+// makeLocalExecute's files) must be found, and the resolution step's own site
+// must be among the matches.
+func TestTheDispatcherAnswers404OnlyAsHandlerNotFound(t *testing.T) {
+	root := repoRoot(t)
+	dir := filepath.Join(root, "core", "protocol")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v — the check would scan nothing", dir, err)
+	}
+	any404 := regexp.MustCompile(`\b404\b`)
+	literal := regexp.MustCompile(`\b404,\s*"([a-z_]+)"`)
+	var bad []string
+	found, scanned := 0, 0
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if !strings.Contains(string(src), "resolveHandler(") {
+			continue
+		}
+		scanned++
+		for i, line := range strings.Split(string(src), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "//") || !any404.MatchString(line) {
+				continue
+			}
+			// Strip a trailing comment; prose is not a site.
+			if j := strings.Index(line, "//"); j >= 0 {
+				line = line[:j]
+			}
+			if !any404.MatchString(line) {
+				continue
+			}
+			m := literal.FindStringSubmatch(line)
+			switch {
+			case m == nil:
+				bad = append(bad, fmt.Sprintf("core/protocol/%s:%d: a 404 whose code this check cannot read — name it as a literal `404, \"handler_not_found\"`", name, i+1))
+			case m[1] != "handler_not_found":
+				bad = append(bad, fmt.Sprintf("core/protocol/%s:%d: 404 %s — the dispatcher's only 404 is handler_not_found (§3.3, §6.2)", name, i+1, m[1]))
+			default:
+				found++
+			}
+		}
+	}
+	if scanned < 2 || found == 0 {
+		t.Fatalf("scanned %d dispatch-road files in core/protocol (2 when written: execute.go, local.go) and matched %d `404, \"handler_not_found\"` sites — the resolution step's own site is not seen, so the check is not seeing the tree", scanned, found)
+	}
+	if len(bad) > 0 {
+		sort.Strings(bad)
+		t.Fatalf("%d dispatcher 404 site(s) other than handler_not_found:\n  %s", len(bad), strings.Join(bad, "\n  "))
+	}
+	t.Logf("%d files, %d dispatcher 404 sites, all handler_not_found", scanned, found)
 }

@@ -24,7 +24,11 @@ const (
 	rowRenewEmpty1  = "renew_of_an_empty_assembly_is_an_empty_grant"
 
 	renewDialer1Ref = "ENTITY-CORE-PROTOCOL §4.4 as amended by core PROPOSAL-POST-0.8.4-M DRAFT 1 M1 and its row RENEW-DIALER-1 (no longer held, ruled 2026-12-09) — after AUTH-GRANT-1, the harness sends connect:renew down the session the target dialed → 200, a system/capability/grant whose token, the granter's system/peer and a signature by it over the token are in the response's included and verify, granted by the target to the harness identity. Control: past §4.10(h) → 429 rate_limited (at the dialing end the per-source limb's source is the session's peer); the bound is the deployment's, so a run that does not reach it is inconclusive"
-	renewEmpty1Ref  = "ENTITY-CORE-PROTOCOL §4.4 as amended by core PROPOSAL-POST-0.8.4-M DRAFT 1 M1 and its row RENEW-EMPTY-1 (ruled 2026-12-09) — the harness sends connect:renew to a dialing peer whose floor and policy give the harness nothing → 200, a grant whose token's grants is [], verifiable from the response's included; never a refusal, never no grant. Control: the peer's policy entry for the harness grants one path → renew returns a grant carrying that entry. A target whose floor gives the harness something cannot be put in the state: not applicable, named"
+	// renewEmptyNotApplicableMarker is the phrase RENEW-EMPTY-1 stamps where
+	// §9.7 rules it not applicable; result.go's isNotApplicable keys on it.
+	renewEmptyNotApplicableMarker = "not-applicable: RENEW-EMPTY-1's state is unreachable at this target (-M Am. 1 §9.7)"
+
+	renewEmpty1Ref = "ENTITY-CORE-PROTOCOL §4.4 as amended by core PROPOSAL-POST-0.8.4-M DRAFT 1 M1 and its row RENEW-EMPTY-1 (ruled 2026-12-09) — the harness sends connect:renew to a dialing peer whose floor and policy give the harness nothing → 200, a grant whose token's grants is [], verifiable from the response's included; never a refusal, never no grant. Control: the peer's policy entry for the harness grants one path → renew returns a grant carrying that entry. A target whose floor gives the harness something cannot be put in the state: not applicable, named"
 )
 
 // runRenewRows is -M Amendment 1 §9.4's two rows at the dialing end: the
@@ -300,7 +304,7 @@ func probeRenewEmpty1(ctx context.Context, client *PeerClient) CheckOutcome {
 	defer g.close()
 	if d := g.delivered(); len(d) > 0 {
 		if dd, err := types.CapabilityTokenDataFromEntity(d[0].cap); err == nil && len(dd.Grants) > 0 {
-			return SkipCheck(fmt.Sprintf("not applicable: the target's floor gives a harness it has no entry for %d grant entr(ies) at authenticate, so a dialing peer whose floor and policy give the harness nothing cannot be reached here (control held: an entry granting one path was renewed with it)", len(dd.Grants)))
+			return SkipCheck(fmt.Sprintf(renewEmptyNotApplicableMarker+": the target's floor gives a harness it has no entry for %d grant entr(ies) at authenticate, so a dialing peer whose floor and policy give the harness nothing cannot be reached here (control held: an entry granting one path was renewed with it)", len(dd.Grants)))
 		}
 	}
 	tok, cd, why := renewDelivers(resp, target, id)

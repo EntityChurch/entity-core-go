@@ -712,50 +712,6 @@ func (p *Peer) unregisterInboundForReentry(peerID crypto.PeerID, conn *Connectio
 // 501 unsupported_operation.
 var ErrLiveHTTPFenced = errors.New("live http is fenced: no session runs over it (core §4.0; NETWORK §6.5.2c)")
 
-// ErrNoOpenConnection is core -I I2's refusal (ENTITY-CORE-PROTOCOL 0.8.4.12
-// §6.8, §6.12; EXTENSION-NETWORK 1.25 §10.4): a dispatch marked
-// open_connection_only found no session established with its target, so
-// nothing was sent and no session was begun. Callers answer it 503
-// no_open_connection (§6.12). It is not a failure observation: nothing about
-// the target was learned, so it writes no peer status (NETWORK §10.4).
-var ErrNoOpenConnection = errors.New("no_open_connection: no session is established with the target, and a dispatch marked open_connection_only begins none (core -I)")
-
-// noOpenConnection is ErrNoOpenConnection as the caller-side answer.
-func noOpenConnection(peerID crypto.PeerID) (*handler.Response, error) {
-	return handler.NewErrorResponse(503, "no_open_connection",
-		"no session is established with "+string(peerID)+", and this dispatch may not begin one (open_connection_only)")
-}
-
-// openSessionTo is NETWORK §10.4's *open session*: one established with
-// peerID, in either direction, that is active — not closed and not
-// draining. The outbound pooled binding first (§10 step 1), else a
-// full-duplex session peerID opened to us, which a marked dispatch MUST use
-// (§10.4: §6.5.1b's MAY is a MUST under the mark, or two peers answer the
-// same dispatch two ways). The peer's system/peer/status does not enter the
-// test. Establishes nothing.
-func (p *Peer) openSessionTo(ctx context.Context, peerID crypto.PeerID) remoteEndpoint {
-	if ep := p.pooledRemote(peerID); ep != nil && endpointActive(ep) {
-		return ep
-	}
-	if inbound := p.reentryEndpoint(ctx, peerID); inbound != nil && endpointActive(inbound) {
-		return inbound
-	}
-	return nil
-}
-
-// endpointActive is a session record's `active` (core §3.13), read from the
-// connection: not closed, and not draining (a draining session admits no new
-// request).
-func endpointActive(ep remoteEndpoint) bool {
-	if ep == nil || ep.IsClosed() {
-		return false
-	}
-	if c, ok := ep.(*Connection); ok && c.draining.Load() {
-		return false
-	}
-	return true
-}
-
 // remoteExecute dispatches an EXECUTE to a remote peer. Resolves the
 // peer's transport profile (TCP or HTTP) from the tree, gets or creates
 // a pooled outbound endpoint, and sends the request through whichever
@@ -769,11 +725,6 @@ func (p *Peer) remoteExecute(ctx context.Context, uri, operation string, params 
 
 	conn, err := p.establishRemote(ctx, peerID, establishDispatch)
 	if err != nil {
-		// Under the mark, §10.2's store-and-forward is never consulted
-		// (NETWORK §10.4): the refusal is the answer.
-		if errors.Is(err, ErrNoOpenConnection) {
-			return noOpenConnection(peerID)
-		}
 		if p.dispatchFallback != nil {
 			if resp, ok, ferr := p.dispatchFallback(ctx, peerID, uri, operation, params, resource); ok {
 				if ferr != nil {
@@ -796,11 +747,9 @@ func (p *Peer) remoteExecute(ctx context.Context, uri, operation string, params 
 		// guard. Also clears the §6.11 reentry entry so the next call redials
 		// rather than reusing the broken conn.
 		p.demotePeerOnTransportError(peerID, conn, err)
-		// Marked or not, the dispatch answers the transport's code and
-		// nothing resends it (ENTITY-CORE-PROTOCOL 0.8.4.12 §6.8, §6.11(c);
-		// EXTENSION-NETWORK 1.25 §10.4): the outcome is unknown, so a resend
-		// is the caller's, as a new request, and one made under the mark
-		// reaches step 1a.
+		// The dispatch answers the transport's code and nothing resends it
+		// (ENTITY-CORE-PROTOCOL §6.11(c), §6.12): the outcome is unknown, so
+		// a resend is the caller's, as a new request.
 		return nil, transportFailure(fmt.Errorf("remote execute to %s: %w", peerID, err))
 	}
 	// §5.4 adaptive suppression: a successful exchange counts as liveness,
@@ -882,9 +831,6 @@ func (p *Peer) RemoteExecuteWithIncluded(ctx context.Context, uri, operation str
 
 	conn, err := p.establishRemote(ctx, peerID, establishDispatch)
 	if err != nil {
-		if errors.Is(err, ErrNoOpenConnection) {
-			return noOpenConnection(peerID)
-		}
 		if p.dispatchFallback != nil {
 			if resp, ok, ferr := p.dispatchFallback(ctx, peerID, uri, operation, params, resource); ok {
 				if ferr != nil {
@@ -904,7 +850,7 @@ func (p *Peer) RemoteExecuteWithIncluded(ctx context.Context, uri, operation str
 		respEnv, err := c.ExecuteWithIncluded(ctx, uri, operation, params, resource, extras)
 		if err != nil {
 			p.demotePeerOnTransportError(peerID, c, err)
-			// As remoteExecute: the transport's code, no resend, marked or not.
+			// As remoteExecute: the transport's code, no resend.
 			return nil, transportFailure(fmt.Errorf("remote execute with included to %s (tcp): %w", peerID, err))
 		}
 		p.markPeerActivity(peerID)
@@ -1022,19 +968,6 @@ func (p *Peer) leaveDialGate(peerID crypto.PeerID, g *dialGate, conn remoteEndpo
 // working as written — the next trigger after the gate clears is free to
 // establish — not a missed escalation.
 func (p *Peer) establishRemote(ctx context.Context, peerID crypto.PeerID, mode establishMode) (remoteEndpoint, error) {
-	// Core -I I1, NETWORK §10 step 1a: a dispatch marked open_connection_only
-	// is carried by an open session or not at all. Every road that could
-	// begin one passes this funnel (dispatch, the raw-frame relay hop,
-	// HeldGrant, EnsureConnected), so the mark is read here once: no dial, no
-	// seam, no coalescing onto an establishment another dispatch started
-	// (§10.4, obligation 5's wait).
-	if handler.OpenConnectionOnlyFrom(ctx) {
-		if conn := p.openSessionTo(ctx, peerID); conn != nil {
-			return conn, nil
-		}
-		p.debugf("remote: open_connection_only — no open session to %s; nothing dialed (core -I, NETWORK §10.4)", peerID)
-		return nil, fmt.Errorf("%w: %s", ErrNoOpenConnection, peerID)
-	}
 	if conn := p.pooledRemote(peerID); conn != nil {
 		return conn, nil
 	}

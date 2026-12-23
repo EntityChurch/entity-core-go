@@ -579,17 +579,15 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// V7 §6.6: tree is the source of truth for handler dispatch. Walk the tree
 	// for the longest-prefix system/handler entity covering handlerPath, then
 	// look up either the expression (entity-native) or compiled code by pattern.
+	//
+	// A handler that resolves and cannot run here is NOT refused at this step:
+	// resolveHandler carries it as resolved, and handlerStep answers it 501 at
+	// operation-existence, after scope, validity, revocation, the issuance
+	// record and the handler's grant (core §6.1 *No runnable body*, §5.2's
+	// order). Never 404 — that code asserts no handler is registered.
 	res, errCode, ok := d.resolveHandler(handlerPath)
 	if !ok {
-		switch errCode {
-		case "no_impl":
-			return d.makeErrorResponse(execData.RequestID, 404, "not_found",
-				"handler bound at "+handlerPath+" has neither expression_path nor compiled implementation")
-		case "decode_failed":
-			return d.makeErrorResponse(execData.RequestID, 500, "internal_error", "failed to decode handler entity")
-		default:
-			return d.makeErrorResponse(execData.RequestID, 404, "handler_not_found", "no handler for path: "+handlerPath)
-		}
+		return d.refusalEnvelope(execData.RequestID, resolutionRefusal(errCode, handlerPath))
 	}
 	pattern := res.pattern
 	h := res.compiled
@@ -721,30 +719,19 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// SeedHandlersFromRegistry), so a missing grant is a real refusal. The one
 	// absence that is not: a compiled handler that declares no scope receives
 	// no grant (B-2, grantAbsenceDeclared).
-	handlerGrant, gErr := d.loadValidatedGrant(pattern)
-	if gErr != nil && !grantAbsenceDeclared(gErr, res) {
-		status, code := gErr.status, gErr.code
-		if code == "missing" || code == "missing_entity" {
-			status, code = 403, "permission_denied"
-		}
-		return d.makeErrorResponse(execData.RequestID, status, code, gErr.message)
-	}
-
+	//
 	// Handler-step existence checks (0.8.3.13): all run AFTER check_permission and
 	// the grant, so each reveals only the HANDLER's state — never the path or
 	// operation to a caller with no authority over it (§6.5, §6.7, 0.8.2.30).
+	// handlerStep is the grant and §6.1's *No runnable body*, the one decision
+	// both dispatch roads make.
+	handlerGrant, ref := d.handlerStep(res, handlerPath)
+	if ref != nil {
+		return d.refusalEnvelope(execData.RequestID, ref)
+	}
 	var entityNativeExprPath string
 	if entityNative {
-		if d.EvaluateExpression == nil {
-			return d.makeErrorResponse(execData.RequestID, 501, "unsupported_operation",
-				"compute extension not wired for entity-native dispatch")
-		}
 		entityNativeExprPath = qualifyIfRelative(string(d.LocalPeerID), res.handlerData.ExpressionPath)
-	}
-	// A resolved handler with no runnable body → 501 unsupported_operation.
-	if res.noBody {
-		return d.makeErrorResponse(execData.RequestID, 501, "unsupported_operation",
-			"handler bound at "+handlerPath+" has neither expression_path nor compiled implementation")
 	}
 	// Operation not in the handler's manifest → 501 unsupported_operation.
 	if env501, has := d.checkOpInManifest(execData.RequestID, pattern, execData.Operation, h, res); has {
@@ -938,17 +925,12 @@ func (d *Dispatcher) dispatchToHandler(ctx context.Context, handlerPath string, 
 	d.debugf("connect: op=%s", execData.Operation)
 	res, errCode, ok := d.resolveHandler(handlerPath)
 	if !ok {
-		switch errCode {
-		case "decode_failed":
-			return d.makeErrorResponse(execData.RequestID, 500, "internal_error", "failed to decode handler entity")
-		default:
-			return d.makeErrorResponse(execData.RequestID, 404, "handler_not_found", "no handler for path: "+handlerPath)
-		}
+		return d.refusalEnvelope(execData.RequestID, resolutionRefusal(errCode, handlerPath))
 	}
 	// 0.8.3.13: a resolved handler with no runnable body → 501, never 404.
+	// The connect road runs no permission or grant step, so nothing precedes it.
 	if res.noBody {
-		return d.makeErrorResponse(execData.RequestID, 501, "unsupported_operation",
-			"handler bound at "+handlerPath+" has neither expression_path nor compiled implementation")
+		return d.refusalEnvelope(execData.RequestID, noRunnableBody(handlerPath, "no language-native body is bound and it has no expression_path"))
 	}
 
 	// Decode params — spec §3.4: params contains an entity (type + data + content_hash).
@@ -1136,15 +1118,103 @@ func paramsIsEntity(raw cbor.RawMessage) error {
 }
 
 // grantAbsenceDeclared reports whether a grant-load failure is the one absence
-// core post-0.8.3.25 B-2 makes normal: a peer's own compiled handler that
-// declares no scope receives no grant. Only "nothing bound" qualifies — a
-// bound grant that fails validation, or whose entity is gone, still refuses
-// (§6.8). A registered (entity-native) handler always has a grant: its
-// parent is how revoking the registering token reaches it (S-15 rule 3).
-// The caller proceeds with no HandlerGrant, so the serve bound admits
-// nothing (capability.ServeBound) and sub-dispatch is refused.
+// core post-0.8.3.25 B-2 makes normal (§6.8 item 1, the grant-scope
+// condition): a handler with no expression_path and an empty grant scope
+// receives no grant. Only "nothing bound" qualifies — a bound grant that fails
+// validation, or whose entity is gone, still refuses (§6.8). A registered
+// (entity-native) handler always has a grant: its parent is how revoking the
+// registering token reaches it (S-15 rule 3). The caller proceeds with no
+// HandlerGrant, so the serve bound admits nothing (capability.ServeBound) and
+// sub-dispatch is refused.
+//
+// The grant scope is read where the handler keeps it. A compiled handler's is
+// its manifest's internal_scope, as the peer installed it. A handler with no
+// body bound has no manifest to ask, so its scope is the stored
+// system/handler's internal_scope: empty, it is §6.1's "compiled handler with
+// an empty grant scope written into the tree directly", whose missing grant
+// opens nothing and which answers 501 at operation-existence; non-empty, its
+// missing grant is a broken install and refuses 403 permission_denied.
+// (requested_scope rides register, which always mints a grant, so a handler
+// with no grant never had one.)
 func grantAbsenceDeclared(gErr *grantLoadError, res resolution) bool {
-	return gErr.code == "missing" && res.handlerData.ExpressionPath == "" && handler.DeclaresNoScope(res.compiled)
+	if gErr.code != "missing" || res.handlerData.ExpressionPath != "" {
+		return false
+	}
+	if res.noBody {
+		return len(res.handlerData.InternalScope) == 0
+	}
+	return handler.DeclaresNoScope(res.compiled)
+}
+
+// resolutionRefusal is §5.2's handler-resolution step for a path
+// resolveHandler did not resolve: 404 handler_not_found (§3.3's 404 row,
+// §6.2) where no system/handler covers the path, 500 internal_error where the
+// one that covers it does not decode. Both dispatch roads answer from it, so
+// one path gets one (status, code) whichever road reached it. A handler that
+// resolves and cannot run is never this step's (see handlerStep).
+func resolutionRefusal(errCode, handlerPath string) *stepRefusal {
+	if errCode == "decode_failed" {
+		return &stepRefusal{500, "internal_error", "failed to decode handler entity"}
+	}
+	return &stepRefusal{404, "handler_not_found", "no handler for path: " + handlerPath}
+}
+
+// noRunnableBody is core §6.1 *No runnable body*: 501 unsupported_operation.
+func noRunnableBody(handlerPath, why string) *stepRefusal {
+	return &stepRefusal{501, "unsupported_operation",
+		"no runnable body for the handler bound at " + handlerPath + ": " + why}
+}
+
+// handlerStep is §5.2's order after the issuance record, shared by both
+// dispatch roads (handleExecute and makeLocalExecute): the handler's own grant
+// (403 permission_denied, §6.8 item 1), then operation-existence for a handler
+// that resolved and cannot run here (501 unsupported_operation, §6.1 *No
+// runnable body*). It runs only after check_permission and every caller-side
+// step, so a caller with no authority over the path is refused at scope and
+// never learns the handler's state (§6.5, §6.7).
+//
+// §6.1 names three shapes. Here: no language-native body and no
+// expression_path; an expression_path bound to nothing; and, for an
+// entity-native handler at a peer with no evaluator wired, every expression
+// (its kind is one this peer cannot evaluate). The evaluator answers the rest
+// of the third — an expression it holds but cannot evaluate — itself, after
+// §6.1 step 2's register-recorded check (ext/compute EvaluateAtPath).
+//
+// It returns the validated grant: the zero entity under the grant-scope
+// condition (grantAbsenceDeclared).
+func (d *Dispatcher) handlerStep(res resolution, handlerPath string) (entity.Entity, *stepRefusal) {
+	grant, gErr := d.loadValidatedGrant(res.pattern)
+	if gErr != nil && !grantAbsenceDeclared(gErr, res) {
+		// Every loadValidatedGrant failure is the handler's own grant failing:
+		// absent, bound to nothing held, or invalid — §6.8's one code.
+		return entity.Entity{}, &stepRefusal{403, "permission_denied", gErr.message}
+	}
+	if res.noBody {
+		return entity.Entity{}, noRunnableBody(handlerPath, "no language-native body is bound and it has no expression_path")
+	}
+	if exprPath := res.handlerData.ExpressionPath; exprPath != "" {
+		if d.EvaluateExpression == nil {
+			return entity.Entity{}, noRunnableBody(handlerPath, "its expression is of a kind this peer cannot evaluate (no evaluator is wired)")
+		}
+		// An unbound expression_path is §6.1's No runnable body whatever
+		// register recorded (§6.1 step 2), so it is judged before the evaluator
+		// runs — on every road, and before a deliver_to would acknowledge it.
+		if _, bound := d.LocationIndex.Get(qualifyIfRelative(string(d.LocalPeerID), exprPath)); !bound {
+			return entity.Entity{}, noRunnableBody(handlerPath, "its expression_path "+exprPath+" names no entity")
+		}
+	}
+	return grant, nil
+}
+
+// refusalEnvelope is a stepRefusal as the wire road's response envelope.
+func (d *Dispatcher) refusalEnvelope(requestID string, r *stepRefusal) (entity.Envelope, error) {
+	return d.makeErrorResponse(requestID, r.status, r.code, r.message)
+}
+
+// response is a stepRefusal as the local road's handler response.
+func (r *stepRefusal) response() *handler.Response {
+	resp, _ := handler.NewErrorResponse(r.status, r.code, r.message)
+	return resp
 }
 
 // loadValidatedGrant reads the handler grant entity at
@@ -1281,15 +1351,6 @@ type resolution struct {
 	noBody      bool              // resolved handler with neither expression_path nor compiled impl (0.8.3.13: 501 after the checks)
 }
 
-// resolveHandler implements V7 §6.6 path dispatch. The tree is the source of
-// truth: a handler exists iff a system/handler entity is bound at a path that
-// is a prefix of handlerPath. The Registry is consulted only as a code lookup
-// for the resolved pattern. Returns (resolution, true) on success.
-//
-// Errors (non-OK) are encoded by the caller into the appropriate wire response.
-// "not_found" means no system/handler entity covers handlerPath. "no_impl"
-// means the tree binds a handler entity but it has neither expression_path nor
-// a compiled implementation registered for that pattern — a misconfiguration.
 // serveBoundOf is a local handler's serve bound (§6.3 serve_bound), resolved
 // as dispatch resolves the executing handler's: the manifest's max_scope when
 // declared, else the handler's validated own grant (capability.ServeBound);
@@ -1311,8 +1372,8 @@ func (d *Dispatcher) serveBoundOf(pattern string) ([]types.GrantEntry, error) {
 			return nil, fmt.Errorf("serve bound of %s: %w", pattern, err)
 		}
 	case grantAbsenceDeclared(gErr, res):
-		// As dispatch: a compiled handler that declares no scope has no
-		// grant, and its bound admits nothing (or is its max_scope).
+		// As dispatch: a handler with no expression_path and an empty grant
+		// scope has no grant, and its bound admits nothing (or is its max_scope).
 	default:
 		return nil, fmt.Errorf("serve bound of %s: %s", pattern, gErr.message)
 	}
@@ -1331,6 +1392,17 @@ func (d *Dispatcher) constraintKeysOf(pattern string) []string {
 	return res.handlerData.ConstraintKeys
 }
 
+// resolveHandler implements V7 §6.6 path dispatch. The tree is the source of
+// truth: a handler exists iff a system/handler entity is bound at a path that
+// is a prefix of handlerPath. The Registry is consulted only as a code lookup
+// for the resolved pattern. Returns (resolution, true) on success.
+//
+// Errors (non-OK) are encoded by the caller through resolutionRefusal.
+// "not_found" means no system/handler entity covers handlerPath (404
+// handler_not_found); "decode_failed" means the one that covers it does not
+// decode. A handler entity with neither expression_path nor a compiled
+// implementation registered for its pattern RESOLVES (noBody): §6.1 answers it
+// 501 at operation-existence, in handlerStep, never here.
 func (d *Dispatcher) resolveHandler(handlerPath string) (resolution, string, bool) {
 	qualified := store.QualifyPath(string(d.LocalPeerID), handlerPath)
 	patternFull, handlerEnt, found := d.treeWalkHandler(qualified)

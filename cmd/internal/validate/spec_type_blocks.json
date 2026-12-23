@@ -3960,6 +3960,31 @@
       "ByteSize": null,
       "Constraints": null
      },
+     "sizes": {
+      "TypeRef": "",
+      "Optional": false,
+      "ArrayOf": {
+       "TypeRef": "primitive/uint",
+       "Optional": false,
+       "ArrayOf": null,
+       "MapOf": null,
+       "UnionOf": null,
+       "TypeParam": "",
+       "TypeArgs": null,
+       "Default": null,
+       "KeyType": "",
+       "ByteSize": null,
+       "Constraints": null
+      },
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
      "total_size": {
       "TypeRef": "primitive/uint",
       "Optional": false,
