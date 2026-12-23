@@ -14,6 +14,11 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
+// noBodyCatchAllNotApplicableMarker is the stable phrase
+// no_body_handler_written_into_tree_501 stamps at a catch-all peer (see
+// notApplicableMarkers).
+const noBodyCatchAllNotApplicableMarker = "not-applicable: a catch-all handler serves every unregistered path (ENTITY-CORE-PROTOCOL §3.3 total-handler exception; -D Am. 5 section 10.1)"
+
 const catEntityNative = "entity_native"
 
 // runEntityNative validates the entity-native handler dispatch contract from
@@ -601,6 +606,14 @@ func runEntityNative(ctx context.Context, client *PeerClient) []CheckResult {
 		rd, err := executeRaw(ctx, client, peerID, slot, "compute", nil)
 		if err != nil {
 			return FailCheck("control dispatch: " + err.Error())
+		}
+		if rd.Status == 501 {
+			// -D Am. 5 §10.1 (arch -10-c §2; py -10-a §5 item 1): a
+			// catch-all serves the unwritten slot (§3.3's total-handler
+			// exception), so the row's input — a slot nothing resolves until
+			// the write — cannot be constructed here. Established by that
+			// answer, the catch-all named.
+			return SkipCheck(fmt.Sprintf("%s: %s before any handler was written answered 501 %q — a catch-all handler serves it, so this row's input does not arise here", noBodyCatchAllNotApplicableMarker, slot, enCode(rd)))
 		}
 		if rd.Status != 404 || enCode(rd) != "handler_not_found" {
 			return SkipCheck(fmt.Sprintf("control: %s before any handler was written answered %d %q, not 404 handler_not_found — something already resolves there, so the 501 could not be attributed to the written handler", slot, rd.Status, enCode(rd)))

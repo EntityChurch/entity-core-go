@@ -69,7 +69,7 @@ func TestCompute341RowsAgainstThisTree(t *testing.T) {
 			t.Errorf("%s: %s: %s", c.Name, c.Severity, c.Message)
 		}
 	}
-	if n != 10 {
-		t.Fatalf("%d rows ran, want 10", n)
+	if n != 11 { // CX-19 joined the road rows 2026-12-10
+		t.Fatalf("%d rows ran, want 11", n)
 	}
 }

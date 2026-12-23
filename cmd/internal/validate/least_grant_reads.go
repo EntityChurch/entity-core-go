@@ -2,6 +2,8 @@ package validate
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"strings"
 
@@ -287,7 +289,14 @@ func computeLeastGrantRows(ctx context.Context, r *CheckRunner, client *PeerClie
 		if out, ok := r.Require("handler_present"); !ok {
 			return out
 		}
-		secretLit, _ := types.ComputeLiteralData{Value: uint64(4242)}.ToEntity()
+		// Per run: a literal another row binds at a readable path (CX-12
+		// binds literal(4242)) would make this one readable on a re-run
+		// against the same peer, through that row's binding, not this one's.
+		var nb [4]byte
+		if _, err := rand.Read(nb[:]); err != nil {
+			return FailCheck("nonce: " + err.Error())
+		}
+		secretLit, _ := types.ComputeLiteralData{Value: uint64(1_000_000_000) + uint64(binary.BigEndian.Uint32(nb[:]))}.ToEntity()
 		secretH := putCE(ctx, client, tp+"/t1-secret/lit", secretLit)
 		openLit, _ := types.ComputeLiteralData{Value: uint64(4343)}.ToEntity()
 		openH := putCE(ctx, client, tp+"/t1-open/lit", openLit)

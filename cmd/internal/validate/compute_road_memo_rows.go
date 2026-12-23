@@ -557,6 +557,8 @@ func computeRoadAndMemoRows(ctx context.Context, r *CheckRunner, client *PeerCli
 		}
 		return PassCheck("an entity-native handler whose expression evaluates to lambda() literal(1) → 200 with the compute/closure entity; control literal(1) → 200 with 1")
 	})
+
+	computeCX19Row(ctx, r, client, peerID, tp)
 }
 
 // wholeAnswer is a compute answer compared whole (Am. 1 §9.4's preamble,

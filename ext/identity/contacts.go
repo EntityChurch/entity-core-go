@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -81,22 +82,36 @@ func (h *Handler) seedContactsCache(quorumID hash.Hash) hash.Hash {
 	} else if !handleSigned() {
 		return hash.Hash{}
 	}
-	if !setContactsEntry(li, handle, head.Hash) {
+	// IDENTITY's own code, under its grant (core -C Am. 8 §14): this runs
+	// from the sync hook, on a publish another party sent.
+	own := h.ownCode()
+	if err := setContactsEntry(own.LocationIndex, handle, head.Hash); err != nil {
+		_, _, _ = emitControllerEvent(own, types.EventSubkindFailureObservation, HandlerIDSeedContactsCache,
+			head.Hash, types.KindQuorumPublish, "contacts_write_failed", err.Error())
 		return hash.Hash{}
 	}
 	return head.Hash
 }
 
+// ownCode is IDENTITY's own-code context (handler.OwnCodeContext): what its
+// hooks write, they write under its grant.
+func (h *Handler) ownCode() *handler.HandlerContext {
+	h.mu.RLock()
+	cs, li, peerID := h.cs, h.li, h.peerID
+	h.mu.RUnlock()
+	return handler.OwnCodeContext(cs, li, peerID, h.identityHash(), handlerPattern)
+}
+
 // setContactsEntry binds contacts/{hex(handle)}/quorum-publish to p under
 // cacheQuorumPublishOp.
-func setContactsEntry(li store.LocationIndex, handle, p hash.Hash) bool {
+func setContactsEntry(li store.LocationIndex, handle, p hash.Hash) error {
 	path := contactsQuorumPublishPath(handle)
 	ctx := &store.MutationContext{HandlerPattern: handlerPattern, Operation: cacheQuorumPublishOp}
 	if cw, ok := li.(store.ContextualWriter); ok {
 		_, err := cw.SetWithContext(path, p, ctx)
-		return err == nil
+		return err
 	}
-	return li.Set(path, p) == nil
+	return li.Set(path, p)
 }
 
 // publishedHandleOf is a quorum-publish's published_handle.
@@ -189,8 +204,9 @@ func entryDead(cs store.ContentStore, q *quorum.Handler, p hash.Hash) bool {
 // victim's key v and seed the victim's empty contacts/{hex(v)}.
 //
 // h is the target's attested — for a recovery, its old_handle, which item 55
-// binds to the same key. It returns whether an entry moved.
-func followHandle(cs store.ContentStore, li store.LocationIndex, evHash hash.Hash, a types.AttestationData) bool {
+// binds to the same key. It returns whether an entry moved, and the write's
+// error when the move was due and did not land.
+func followHandle(cs store.ContentStore, li store.LocationIndex, evHash hash.Hash, a types.AttestationData) (bool, error) {
 	var oldHandle hash.Hash
 	switch a.Kind() {
 	case types.KindIdentityRotationHandoff:
@@ -198,23 +214,26 @@ func followHandle(cs store.ContentStore, li store.LocationIndex, evHash hash.Has
 	case types.KindIdentityRotationRecovery:
 		var props types.IdentityRotationRecoveryProperties
 		if err := types.DecodeProperties(a.Properties, &props); err != nil || props.OldHandle == nil || props.OldHandle.IsZero() {
-			return false
+			return false, nil
 		}
 		if !attestation.VerifySpecificSigner(cs, li, evHash, a.Attested) {
-			return false
+			return false, nil
 		}
 		oldHandle = *props.OldHandle
 	default:
-		return false
+		return false, nil
 	}
 	if oldHandle == a.Attested {
-		return false
+		return false, nil
 	}
 	entry, ok := li.Get(contactsQuorumPublishPath(oldHandle))
 	if !ok {
-		return false
+		return false, nil
 	}
-	return setContactsEntry(li, a.Attested, entry)
+	if err := setContactsEntry(li, a.Attested, entry); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // quorumOfEventPath parses system/quorum/{hex(q)}/event/{hex(h)}.

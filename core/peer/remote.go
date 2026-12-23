@@ -257,7 +257,9 @@ func (p *Peer) SetLiveEstablish(fn LiveEstablishFunc) {
 // correctness is preserved by the store-and-forward fallback below it).
 func (p *Peer) tryEstablishLive(ctx context.Context, peerID crypto.PeerID) remoteEndpoint {
 	seam := p.establishLive
-	if seam == nil {
+	if seam == nil || handler.OpenConnectionOnlyFrom(ctx) {
+		// Dial-only: establishRemote never reaches here under the mark; this is
+		// the floor beneath it.
 		return nil
 	}
 	conn, err := seam(ctx, peerID)
@@ -725,6 +727,11 @@ func (p *Peer) remoteExecute(ctx context.Context, uri, operation string, params 
 
 	conn, err := p.establishRemote(ctx, peerID, establishDispatch)
 	if err != nil {
+		// Dial-only: §10.2's store-and-forward is never consulted; the
+		// refusal is the answer.
+		if errors.Is(err, ErrNoOpenConnection) {
+			return noOpenConnection(peerID)
+		}
 		if p.dispatchFallback != nil {
 			if resp, ok, ferr := p.dispatchFallback(ctx, peerID, uri, operation, params, resource); ok {
 				if ferr != nil {
@@ -831,6 +838,11 @@ func (p *Peer) RemoteExecuteWithIncluded(ctx context.Context, uri, operation str
 
 	conn, err := p.establishRemote(ctx, peerID, establishDispatch)
 	if err != nil {
+		// Dial-only: §10.2's store-and-forward is never consulted; the
+		// refusal is the answer.
+		if errors.Is(err, ErrNoOpenConnection) {
+			return noOpenConnection(peerID)
+		}
 		if p.dispatchFallback != nil {
 			if resp, ok, ferr := p.dispatchFallback(ctx, peerID, uri, operation, params, resource); ok {
 				if ferr != nil {
@@ -968,6 +980,18 @@ func (p *Peer) leaveDialGate(peerID crypto.PeerID, g *dialGate, conn remoteEndpo
 // working as written — the next trigger after the gate clears is free to
 // establish — not a missed escalation.
 func (p *Peer) establishRemote(ctx context.Context, peerID crypto.PeerID, mode establishMode) (remoteEndpoint, error) {
+	// The dial-only option (go's SDK feature, arch B-505; nodial.go): a
+	// dispatch under it is carried by a session already open with its target,
+	// or not at all. Every road that could begin one passes this funnel, so the
+	// mark is read here once: no dial, no seam, and no coalescing onto an
+	// establishment another dispatch started (the gate below).
+	if handler.OpenConnectionOnlyFrom(ctx) {
+		if conn := p.openSessionTo(ctx, peerID); conn != nil {
+			return conn, nil
+		}
+		p.debugf("remote: dial-only — no open session to %s; nothing dialed", peerID)
+		return nil, fmt.Errorf("%w: %s", ErrNoOpenConnection, peerID)
+	}
 	if conn := p.pooledRemote(peerID); conn != nil {
 		return conn, nil
 	}

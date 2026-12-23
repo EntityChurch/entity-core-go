@@ -30,6 +30,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/types"
+	"go.entitychurch.org/entity-core-go/ext/conformance"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -313,6 +314,12 @@ func probeResumeBounds2(ctx context.Context, r *CheckRunner, client *PeerClient)
 	if out, ok := r.Require("continuation_handler_present"); !ok {
 		return out
 	}
+	// -D Am. 5 §10.3: where the peer provides system/validate/record, the
+	// resumed EXECUTE targets it and the bounds are read as the target
+	// received them; the relay read is retired there.
+	if out, ok := probeResumeBounds2Record(ctx, client); ok {
+		return out
+	}
 	relay, skip := newResumeRelay(ctx, client)
 	if skip != "" {
 		return SkipCheck(skip + " (" + resumeBounds2Ref + ")")
@@ -548,4 +555,73 @@ func probeResumePathRequired(ctx context.Context, r *CheckRunner, client *PeerCl
 		return FailCheck(fmt.Sprintf("control: resume with the suspended path answered %d %q, want 2xx — the row is not driven", rd.Status, errorCodeOf(rd)))
 	}
 	return PassCheck("resume and abandon with no resource → 400 path_required, nothing consumed; control with the path dispatched")
+}
+
+// probeResumeBounds2Record is RESUME-BOUNDS-2 with system/validate/record as
+// the target (-D Am. 5 §10.3). ok is false where the peer does not provide
+// record, and the relay form runs.
+func probeResumeBounds2Record(ctx context.Context, client *PeerClient) (CheckOutcome, bool) {
+	probe, _ := entity.NewEntity("primitive/any", cbor.RawMessage{0xa0})
+	if rd, _, _, err := client.SendExecuteRaw(ctx, fmt.Sprintf("entity://%s/%s", client.RemotePeerID(), conformance.PatternRecord), "record", probe, nil); err != nil || rd.Status != 200 {
+		return CheckOutcome{}, false
+	}
+	n := resumeRowNonce()
+	empty, _ := ecf.Encode(map[string]interface{}{})
+	resume := func(tag string, bounds map[string]interface{}) (*types.BoundsData, string, string) {
+		sp := resumeSuspendRoot + tag + "-" + n
+		chainID := "validate-" + tag + "-" + n
+		if err := bindSuspended(ctx, client, sp, conformance.PatternRecord, "record", nil, empty, chainID); err != nil {
+			return nil, chainID, "rig cannot be built: bind the suspended entry: " + err.Error()
+		}
+		defer cleanupPath(sp, ctx, client)
+		rd, err := sendResume(ctx, client, map[string]interface{}{"bounds": bounds}, []string{sp})
+		if err != nil {
+			return nil, chainID, "resume: " + err.Error()
+		}
+		if rd.Status != 200 {
+			return nil, chainID, fmt.Sprintf("the resume into record answered %d %q, want 200 (%s)", rd.Status, errorCodeOf(rd), resumeBounds2Ref)
+		}
+		var res entity.Entity
+		if err := ecf.Decode(rd.Result, &res); err != nil {
+			return nil, chainID, "decode the record's answer: " + err.Error()
+		}
+		var m struct {
+			Bounds *types.BoundsData `cbor:"bounds"`
+		}
+		if err := ecf.Decode(res.Data, &m); err != nil {
+			return nil, chainID, "decode the record's answer: " + err.Error()
+		}
+		return m.Bounds, chainID, ""
+	}
+
+	b, chainID, msg := resume("rb2r", map[string]interface{}{"budget": 7, "chain_id": "validate-rb2r-other"})
+	if msg != "" {
+		return FailCheck(msg), true
+	}
+	var bad []string
+	switch {
+	case b == nil:
+		bad = append(bad, "① the target received no bounds")
+	default:
+		if b.ChainID != chainID {
+			bad = append(bad, fmt.Sprintf("① chain_id %q, want the suspended entry's %q (the request carried \"validate-rb2r-other\")", b.ChainID, chainID))
+		}
+		if b.Budget == nil || *b.Budget != 7 {
+			bad = append(bad, fmt.Sprintf("① budget %s, want the request's 7", fmtUintPtr(b.Budget)))
+		}
+		if b.TTL == nil {
+			bad = append(bad, "① no ttl at the target — the absent member took no default (core §5.9)")
+		}
+	}
+	if len(bad) > 0 {
+		return FailCheck(strings.Join(bad, "; ") + " (" + resumeBounds2Ref + ", target system/validate/record)"), true
+	}
+	c, cChain, msg := resume("rb2rc", map[string]interface{}{"budget": 9, "ttl": 41})
+	if msg != "" {
+		return FailCheck(msg), true
+	}
+	if c == nil || c.Budget == nil || *c.Budget != 9 || c.ChainID != cChain || c.TTL == nil || *c.TTL != 41 {
+		return FailCheck(fmt.Sprintf("② bounds {budget: 9, ttl: 41} reached record as %+v, want budget 9, ttl 41 and chain_id %q — the request's members are not what the target received (%s, target system/validate/record)", c, cChain, resumeBounds2Ref)), true
+	}
+	return PassCheck(fmt.Sprintf("target system/validate/record: ① bounds {budget: 7, chain_id: other} arrived on the suspended chain %q with budget 7 and a defaulted ttl %s; ② a carried ttl 41 arrived as 41, budget 9", chainID, fmtUintPtr(b.TTL))), true
 }

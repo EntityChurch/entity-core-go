@@ -39,7 +39,7 @@ const (
 	resumeAm1Ref        = "EXTENSION-CONTINUATION as the resume draft's Am. 1 states it"
 	installDeliver1Ref  = resumeAm1Ref + ", section 9.1 and section 9.6 row INSTALL-DELIVER-1 — install of a forward continuation whose deliver_to names an inbox on another peer (the harness's), under an installer capability covering every path: 400 missing_deliver_token, and nothing is stored at the install path; §3.6a's premise (the host mints from its own authority over an inbox it owns) is a check, judged before anything is stored and before Bounded by the installer reads the installer's authority. Control: the same install with deliver_to on the host's own inbox is installed"
 	resumeChain1Ref     = resumeAm1Ref + ", section 9.2 and section 9.6 row RESUME-CHAIN-1 — a suspended entry bound by tree:put with no chain_id, which §2.4's type requires and which is identity (core §3.11): resume answers 400 not_suspended, the entry is still bound and the target received nothing; never a fresh chain_id. Control: the same entry with a chain_id is dispatched, and the target receives it on that chain_id. Not applicable where the peer exposes no system/validate/dispatch-outbound (GUIDE-CONFORMANCE §7a), the recording target"
-	resumeAuthor1Ref    = resumeAm1Ref + ", section 9.3 and section 9.6 row RESUME-AUTHOR-1 — a chain begun by a request from this harness (author X) reaches the depth brake during a continuation's advance and is suspended: the suspended entry carries original_author = X's identity hash and a suspended_at, and a resume of it is not refused not_suspended (whoever writes a suspended entry writes every member §2.4 requires). Not applicable where the peer registers no §3.9 suspension handler (a MAY), the condition named"
+	resumeAuthor1Ref    = resumeAm1Ref + ", section 9.3 and section 9.6 row RESUME-AUTHOR-1 — a chain begun by a request from this harness (author X) reaches the depth brake during a continuation's advance and is suspended: the suspended entry carries original_author = X's identity hash and a suspended_at, and a resume of it is not refused not_suspended (whoever writes a suspended entry writes every member §2.4 requires). Not applicable where the peer registers no §3.9 suspension handler (a MAY), the condition named and established by an answer (-D Am. 5 section 10.2): a request whose bounds.chain_depth is past the ceiling answers 429 bounds_exceeded carrying no suspended_at"
 	resumeDeliverCavRef = "core PROPOSAL-POST-0.8.4-N, rule 4 and its Am. 1 section 10.5 (ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request), on EXTENSION-CONTINUATION §3.6a's result deliver_token, whose Bounded by the installer is rules 1–4 (-N Am. 1 section 10.7: rule 4 at a result delivery token minted at a caller's request); go's row, no draft row names it — a resume whose deliver_to names the host's own inbox, presented under a leaf the harness delegates from its connection capability carrying delegation_caveats {no_delegation: true}, is 403 capability_denied, the entry still bound and nothing delivered: the token would stand as a child of that leaf, which its caveat forbids. Control: the same leaf without delegation_caveats delivers"
 )
 
@@ -52,6 +52,8 @@ func runResumeAm1Rows(ctx context.Context, r *CheckRunner, client *PeerClient) {
 	r.Run(rowResumeAuthor1, func() CheckOutcome { return probeResumeAuthor1(ctx, r, client) })
 	r.Declare(rowResumeDeliverCaveat, resumeDeliverCavRef)
 	r.Run(rowResumeDeliverCaveat, func() CheckOutcome { return probeResumeDeliverCaveat(ctx, r, client) })
+	r.Declare(rowInstallCaveat1, installCaveat1Ref)
+	r.Run(rowInstallCaveat1, func() CheckOutcome { return probeInstallCaveat1(ctx, r, client) })
 }
 
 // resumeRelay is the recording target CONTINUATION Am. 1 section 9.6 names for the
@@ -301,6 +303,29 @@ func probeResumeAuthor1(ctx context.Context, r *CheckRunner, client *PeerClient)
 	if out, ok := r.Require("inbox_handler_present", "continuation_handler_present"); !ok {
 		return out
 	}
+	// -D Am. 5 §10.2: the condition (no §3.9 suspension handler) is
+	// established by an answer, never by an effect that did not appear in
+	// time. A request whose chain_depth is past the ceiling crosses the
+	// brake: 429 bounds_exceeded without suspended_at establishes it; with
+	// suspended_at, an entry is bound there or the peer has a suspension
+	// handler that wrote nothing (FAIL); a peer that serves it does not brake
+	// at the dispatch layer, which §10.2 makes a SKIP until §3.9 is ruled.
+	n0 := resumeRowNonce()
+	brake, err := probeInboundBrake(ctx, client, "system/validate/ra1-brake-"+n0)
+	if err != nil {
+		return FailCheck("the brake probe: " + err.Error())
+	}
+	if !brake.braked {
+		return SkipCheck(fmt.Sprintf("a request whose bounds.chain_depth is 2^32 answered %d %q, not 429 bounds_exceeded: this peer does not brake an inbound request at the dispatch layer (§3.9), so neither the row's condition nor its input can be established here; -D Am. 5 section 10.2 makes that a SKIP until it is ruled (%s)", brake.status, brake.code, resumeAuthor1Ref))
+	}
+	if brake.suspendedAt == "" {
+		return SkipCheck(fmt.Sprintf(resumeAuthor1NotApplicableMarker+": a request whose bounds.chain_depth is 2^32 answered 429 bounds_exceeded carrying no suspended_at — §3.9: \"If no suspension handler is registered, the dispatch layer returns the error response without creating a suspended entity\" — so a depth-brake suspension, the row's input, does not arise here (%s)", resumeAuthor1Ref))
+	}
+	if ent, _, gerr := client.TreeGet(ctx, brake.suspendedAt); gerr != nil || ent.Type != types.TypeContinuationSuspended {
+		return FailCheck(fmt.Sprintf("the brake answered 429 bounds_exceeded with suspended_at %s, and no suspended entry is bound there: a suspension handler that wrote nothing (-D Am. 5 section 10.2; %s)", brake.suspendedAt, resumeAuthor1Ref))
+	}
+	cleanupPath(brake.suspendedAt, ctx, client)
+
 	const root = "system/continuation/suspended/"
 	listing := func() map[string]bool {
 		out := map[string]bool{}
@@ -354,7 +379,10 @@ func probeResumeAuthor1(ctx context.Context, r *CheckRunner, client *PeerClient)
 		time.Sleep(250 * time.Millisecond)
 	}
 	if len(found) == 0 {
-		return SkipCheck(fmt.Sprintf(resumeAuthor1NotApplicableMarker+": the self-referential chain this harness began (kick answered %d %q) left nothing under %s — this peer registers no §3.9 suspension handler (a MAY; §5.1: \"If no suspension handler is registered, suspension does not occur\"), so a depth-brake suspension during an advance, the row's input, does not arise here (%s)", kd.Status, errorCodeOf(kd), root, resumeAuthor1Ref))
+		// The brake answered with suspended_at, so this peer suspends; a chain
+		// that reached it and left nothing is the row failing, not the
+		// condition (-D Am. 5 section 10.1).
+		return FailCheck(fmt.Sprintf("this peer suspends at the brake (suspended_at on a 2^32 chain_depth), and the self-referential chain this harness began (kick answered %d %q) left no suspended entry naming it under %s (%s)", kd.Status, errorCodeOf(kd), root, resumeAuthor1Ref))
 	}
 	for _, p := range found {
 		defer cleanupPath(p, ctx, client)

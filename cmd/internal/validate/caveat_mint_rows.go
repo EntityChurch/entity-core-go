@@ -58,6 +58,7 @@ func declareCaveatMintRows(r *CheckRunner) {
 	r.Declare(rowCaveatMint6, refCaveatMint6)
 	r.Declare(rowCaveatMint7, refCaveatMint7)
 	r.Declare(rowCaveatMint8, refCaveatMint8)
+	r.Declare(rowCaveatMint9, refCaveatMint9)
 }
 
 func runCaveatMintRows(ctx context.Context, r *CheckRunner, admin *PeerClient) {
@@ -71,6 +72,9 @@ func runCaveatMintRows(ctx context.Context, r *CheckRunner, admin *PeerClient) {
 	r.Run(rowCaveatMint7, func() CheckOutcome { return withCaveatRig(ctx, admin, probeCaveatMint7) })
 	r.Run(rowCaveatMint8, func() CheckOutcome {
 		return withCaveatRigGrants(ctx, admin, []types.GrantEntry{caveatRegister()}, probeCaveatMint8)
+	})
+	r.Run(rowCaveatMint9, func() CheckOutcome {
+		return withCaveatRigGrants(ctx, admin, []types.GrantEntry{caveatRoleDefine()}, probeCaveatMint9)
 	})
 }
 

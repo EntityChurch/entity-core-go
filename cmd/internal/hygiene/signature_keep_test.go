@@ -118,7 +118,7 @@ var directSignaturePathWrite = regexp.MustCompile(`(TreeSet|\.Set|SetWithContext
 // each keyed file:function, with its reason. An entry that no longer matches
 // FAILS, so the list cannot rot.
 var heldSignaturePathWrites = map[string]string{
-	"core/peer/peer.go:createHandlerGrants":                   "core §6.5 (C item 3a): the peer keeps the signatures over its own handler grants at its own pointers, at startup",
+	"core/peer/peer.go:InstallHandlerGrant":                   "core §6.5 (C item 3a): the peer keeps the signatures over its own handler grants at its own pointers, at startup",
 	"core/protocol/connect.go:issueConnectionGrant":           "core §6.5 (C item 3a): the peer's own signature over the connection grant it mints",
 	"core/protocol/envelope_ingest.go:BindPlannedSignatures":  "core §3.5 (C item 3b): a dialer keeps the connection grant's signature it will present, verified first (IsSignatureBy); owed: move onto handler.Keep",
 	"ext/handlers/handler.go:handleRegister":                  "core §6.2: a registered handler's grant is the peer's own grant (C item 3a)",

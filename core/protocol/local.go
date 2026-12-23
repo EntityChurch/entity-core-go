@@ -166,6 +166,9 @@ func (d *Dispatcher) DispatchLocalExecute(ctx context.Context, req LocalExecuteR
 		Bounds:            req.Bounds,
 		Included:          req.Included,
 	}
+	// The dial-only option (go's SDK feature, arch B-505; core 0.8.4.15 -O
+	// left the mode to the host) is set by an SDK caller on this ctx;
+	// makeLocalExecute reads it there and marks every sub-request below.
 	rootCtx.Execute = d.makeLocalExecute(ctx, rootCtx)
 	rootCtx.GoAsync = d.submitAsync
 	rootCtx.AdmitCarried = d.AdmitCarried
@@ -203,6 +206,19 @@ func (d *Dispatcher) DispatchLocalExecute(ctx context.Context, req LocalExecuteR
 func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *handler.HandlerContext) func(ctx context.Context, uri, operation string, params entity.Entity, opts ...handler.ExecuteOption) (*handler.Response, error) {
 	return func(ctx context.Context, uri, operation string, params entity.Entity, opts ...handler.ExecuteOption) (*handler.Response, error) {
 		execOpts := handler.ApplyOpts(opts)
+
+		// The dial-only option (go's SDK feature, arch B-505): inherited from
+		// the caller's context, or from the ctx this context was built under,
+		// added by the option or by a ctx already carrying it, and never
+		// removed. It rides ctx into the outbound layer (core/peer reads it
+		// before beginning a session) and into the child's Handle, whatever
+		// ctx the handler passed here: a handler that sub-dispatches under
+		// context.Background() still passes it on.
+		openOnly := callerCtx.OpenConnectionOnly() || execOpts.OpenConnectionOnly ||
+			handler.OpenConnectionOnlyFrom(ctx) || handler.OpenConnectionOnlyFrom(parentCtx)
+		if openOnly {
+			ctx = handler.ContextOpenConnectionOnly(ctx)
+		}
 
 		// core -C Amendment 1 / H-13: a dispatch that serves no principal and is
 		// not the peer's own act has no authority, so nothing it causes runs —
@@ -592,6 +608,10 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			// chain dispatches as reactive too.
 			ReactiveTrigger: execOpts.ReactiveTrigger,
 			Included:        callerCtx.Included,
+		}
+		if openOnly {
+			// Every sub-request below a marked one is marked.
+			childCtx.MarkOpenConnectionOnly()
 		}
 		childCtx.Execute = d.makeLocalExecute(ctx, childCtx)
 		childCtx.GoAsync = d.submitAsync

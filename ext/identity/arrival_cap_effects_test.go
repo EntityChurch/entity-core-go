@@ -37,6 +37,7 @@ func newCapSeat(t *testing.T, seed byte) *capSeat {
 	s.li.Remove(contactsQuorumPublishPath(v.hk.id.ContentHash))
 	self := s.k(seed + 0x0e)
 	s.h.SetupAuthority(self.kp, self.id)
+	installOwnGrant(t, s.h)
 	grants := []types.GrantEntry{{
 		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
 		Resources:  types.CapabilityScope{Include: []string{"*"}},

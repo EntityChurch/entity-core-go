@@ -44,6 +44,7 @@ func TestCreateQuorumChecksTheQuorumPathInQuorumsFrame(t *testing.T) {
 	h := NewHandler()
 	h.SetupAuthority(kp, identity)
 	h.SetupStore(cs, li, kp.PeerID())
+	installOwnGrant(t, h)
 	if err := h.SetupSubstrate(att, q); err != nil {
 		t.Fatal(err)
 	}
@@ -151,6 +152,7 @@ func TestCreateQuorumWritesNoPeerConfig(t *testing.T) {
 	h := NewHandler()
 	h.SetupAuthority(kp, identity)
 	h.SetupStore(cs, li, kp.PeerID())
+	installOwnGrant(t, h)
 	if err := h.SetupSubstrate(att, q); err != nil {
 		t.Fatal(err)
 	}

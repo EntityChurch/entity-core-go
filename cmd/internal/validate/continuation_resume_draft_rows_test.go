@@ -41,7 +41,24 @@ func TestResumeDraftRowsAgainstThisTree(t *testing.T) {
 			t.Errorf("%s: %s: %s", c.Name, c.Severity, c.Message)
 		}
 	}
-	if n != 9 {
-		t.Fatalf("%d rows ran, want 9", n)
+	if n != 10 { // INSTALL-CAVEAT-1 joined 2026-12-10
+		t.Fatalf("%d rows ran, want 10", n)
+	}
+}
+
+// TestResumeBounds2AgainstRecord drives RESUME-BOUNDS-2 at a peer that
+// provides system/validate/record (-D Am. 5 §10.3): the resumed EXECUTE
+// targets it, and ② reads the carried ttl 41 exactly, with no relay between.
+// The relay form is TestResumeDraftRowsAgainstThisTree's.
+func TestResumeBounds2AgainstRecord(t *testing.T) {
+	client, ctx := computePeer(t,
+		peer.WithHandler(conformance.PatternEcho, conformance.NewEchoHandler()),
+		peer.WithHandler(conformance.PatternRecord, conformance.NewRecordHandler()))
+	out, ok := probeResumeBounds2Record(ctx, client)
+	if !ok {
+		t.Fatal("record was not found at a peer that registers it")
+	}
+	if out.Severity() != Pass || !strings.Contains(out.message, "system/validate/record") {
+		t.Fatalf("%s: %s", out.Severity(), out.message)
 	}
 }

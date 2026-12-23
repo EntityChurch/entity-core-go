@@ -822,11 +822,30 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 		ConnectionState:   connState,
 		CarriedSignatures: carriedByTarget(sigPlan),
 	}
+	// The dial-only option (go's SDK feature) is never on the wire: a wire
+	// EXECUTE's ctx never carries it. Only an in-process envelope dispatch
+	// (DispatchLocalEnvelope) under a marked ctx arrives here with it.
+	if handler.OpenConnectionOnlyFrom(ctx) {
+		hctx.MarkOpenConnectionOnly()
+	}
 	hctx.Execute = d.makeLocalExecute(ctx, hctx)
 	hctx.GoAsync = d.submitAsync
 	hctx.AdmitCarried = d.AdmitCarried
 	hctx.DeliverTokenGrant = d.DeliverTokenGrant
 	hctx.MintDeliverToken = d.makeDeliverTokenMint(hctx)
+
+	// EXTENSION-CONTINUATION §3.9: the dispatch layer judges the chain_depth
+	// it receives (core §3.11: a receiver initializes from the incoming
+	// value), so an inbound request already past the ceiling is braked here,
+	// not only a sub-dispatch (makeLocalExecute). go registers no §3.9
+	// suspension handler (a MAY), so the answer carries no suspended_at: the
+	// answer -D Am. 5 §10.2 reads to establish RESUME-AUTHOR-1's
+	// not-applicable class (arch -10-c ④, G-10c-3). Until 2026-12-10 an
+	// inbound chain_depth past the ceiling was served.
+	if depth := inheritedChainDepth(bounds); depth > d.maxChainDepth() {
+		return d.makeErrorResponse(execData.RequestID, 429, "bounds_exceeded",
+			fmt.Sprintf("continuation chain depth %d exceeds maximum %d (EXTENSION-CONTINUATION §3.9)", depth, d.maxChainDepth()))
+	}
 
 	req := &handler.Request{
 		Path:      handlerPath,
@@ -963,6 +982,12 @@ func (d *Dispatcher) dispatchToHandler(ctx context.Context, handlerPath string, 
 		Included:          env.Included,
 		ConnectionState:   connState,
 		ConstraintKeysOf:  d.constraintKeysOf,
+	}
+	// The dial-only option (go's SDK feature) is never on the wire: a wire
+	// EXECUTE's ctx never carries it. Only an in-process envelope dispatch
+	// (DispatchLocalEnvelope) under a marked ctx arrives here with it.
+	if handler.OpenConnectionOnlyFrom(ctx) {
+		hctx.MarkOpenConnectionOnly()
 	}
 	hctx.Execute = d.makeLocalExecute(ctx, hctx)
 	hctx.GoAsync = d.submitAsync

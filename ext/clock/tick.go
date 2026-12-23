@@ -178,7 +178,7 @@ func (h *Handler) tickInterval() (time.Duration, bool) {
 // write.
 func (h *Handler) emitTick() error {
 	h.mu.Lock()
-	cs, li, bg := h.cs, h.li, h.bgCtx
+	cs, li, bg, own := h.cs, h.li, h.bgCtx, h.own
 	h.tickSeq++
 	seq := h.tickSeq
 	h.mu.Unlock()
@@ -204,13 +204,14 @@ func (h *Handler) emitTick() error {
 	if err != nil {
 		return err
 	}
-	if cw, ok := li.(store.ContextualWriter); ok && bg != nil {
-		// §9: clock writes are authorized by the clock handler's own grant with
-		// the local peer identity as author — the same background context
-		// advancement already uses.
+	// §9: clock writes are authorized by the clock handler's own grant with
+	// the local peer identity as author — the same background context
+	// advancement already uses — and judged against it (core -C Am. 8 §14).
+	w := own.Index()
+	if cw, ok := w.(store.ContextualWriter); ok && bg != nil {
 		_, err = cw.SetWithContext(TickPath, eh, bg)
 	} else {
-		err = li.Set(TickPath, eh)
+		err = w.Set(TickPath, eh)
 	}
 	return err
 }

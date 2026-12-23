@@ -646,3 +646,26 @@ to arch as a design question (go `-09-f` §2), and the text's answer is pinned i
 **The check before you key any grant, admission or "created by" set by content hash:** can a party without that
 authority compute the hash? If the content is guessable (low-entropy bindings, a known body), the set admits the
 guesser. Found by writing the right-guess and wrong-guess arms of one row and asserting they answer the same.
+
+## A hook's grant bounds the paths it writes, not what those writes mean (core -C Am. 8 §14, go -10-g, 2026-12-10) — CANDIDATE
+
+§14 moved every hook, sweep and timer onto its handler's grant (`handler.OwnCodeContext`; `handler.OwnCode` for a hook
+that runs on every write). That closes "no check at all". It does not bound three things, and each needs its own check:
+
+- **A marker or issuance path is administration.** Revocation is a marker's presence (§5.1). A grant on
+  `system/capability/revocations/*`, which IDENTITY's and ROLE's hooks need, can un-revoke anything. The own-code judge
+  therefore binds a marker only at an unbound path and refuses every unbind or replacement there.
+  Gate: `TestOwnCodeContext_NeverUnbindsOrReplacesARevocationMarker`.
+- **A mint is bounded by the authority it acts for, never by the grant.** The grant judges where a minted cap is bound,
+  not what it grants. IDENTITY's controller cap is bounded by the record's `minted_under` (§7.6, `-N` rule 4).
+- **A write at a path a principal chose runs under that principal's stored capability**, re-verified at the write (§3j,
+  COMPUTE's `StoredAuthorityLive`). Moving such a site onto the handler's grant would widen the grant to `/*/*` and drop
+  the check that matters.
+
+**And the defect this sweep found:** a fail-closed unbind must remove **the binding it judged**: the event's own path,
+compare-and-remove against the event's hash. IDENTITY's hook sees every namespace, and stripping the namespace made a
+foreign refusal unbind this peer's statement. Gate: `TestArrivalUnbindsTheBindingItJudged`.
+
+**When you move a site:** declare exactly what it writes in `InternalScope`, give every fixture the grant (a fixture
+with none now writes nothing), surface the refusal (never a debug-only log, never `_ =`), and run the refusal arm red
+with the site pointed back at the peer's index.

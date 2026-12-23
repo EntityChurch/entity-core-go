@@ -2,6 +2,7 @@ package network
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
+	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/types"
 
@@ -58,6 +60,18 @@ func (h *Handler) handleMaintainPeer(ctx context.Context, req *handler.Request) 
 	if err != nil {
 		return handler.NewErrorResponse(400, "invalid_params",
 			"cannot derive identity hash for peer_id (status-path key required): "+err.Error())
+	}
+
+	// The dial-only option (go's SDK feature, core/handler's package doc): a
+	// kept link is not declared without an open session, because with
+	// reconnect on its own retry would dial at once, off the mark. Refused
+	// 503 no_open_connection before anything is written: no transport
+	// profile, no relationship, no subscription, no continuation, and an
+	// existing relationship keeps its own retry (no re-arm). EnsureConnected
+	// under the mark finds the open session or dials nothing. With one open,
+	// this is the ordinary maintain-peer.
+	if refused := dialOnlyRefusal(ctx, hctx, p, peerID, "maintain-peer declares no kept link"); refused != nil {
+		return refused, nil
 	}
 
 	// Publish the dial address as a transport profile so EnsureConnected
@@ -488,6 +502,12 @@ func (h *Handler) handleReconnect(ctx context.Context, req *handler.Request) (*h
 		return reconnectResult("already-connected")
 	}
 
+	// Dial-only (as maintain-peer above): a reconnect under the mark dials
+	// nothing and arms no retry, which would dial later, off the mark.
+	if refused := dialOnlyRefusal(ctx, hctx, p, peerID, "reconnect arms no retry"); refused != nil {
+		return refused, nil
+	}
+
 	if err := p.EnsureConnected(ctx, peerID); err != nil {
 		// Schedule the paced retry, then surface 502. The advancing
 		// continuation delivers it to its on_error (reconnect-failed), which
@@ -678,4 +698,21 @@ func restoreResult(retained, dropped int, outcome string) (*handler.Response, er
 	})
 	ent, _ := entity.NewEntity("primitive/any", cbor.RawMessage(raw))
 	return &handler.Response{Status: 200, Result: ent}, nil
+}
+
+// dialOnlyRefusal is the dial-only option's answer for an operation whose
+// effect is a later dial (go's SDK feature, core/handler's package doc): nil
+// when the dispatch is unmarked or a session with peerID is open, else 503
+// no_open_connection. Under the mark EnsureConnected establishes nothing; it
+// finds the open session or refuses.
+func dialOnlyRefusal(ctx context.Context, hctx *handler.HandlerContext, p *peer.Peer, peerID crypto.PeerID, what string) *handler.Response {
+	if !hctx.OpenConnectionOnly() && !handler.OpenConnectionOnlyFrom(ctx) {
+		return nil
+	}
+	if err := p.EnsureConnected(handler.ContextOpenConnectionOnly(ctx), peerID); !errors.Is(err, peer.ErrNoOpenConnection) {
+		return nil
+	}
+	resp, _ := handler.NewErrorResponse(503, handler.CodeNoOpenConnection,
+		"no session is open with "+string(peerID)+", and under the dial-only option "+what+" without one")
+	return resp
 }

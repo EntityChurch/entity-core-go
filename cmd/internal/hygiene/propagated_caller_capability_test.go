@@ -24,7 +24,6 @@ var propagatedReadAllowed = map[string]string{
 	"core/handler/handler.go:AttributionCapability": "the accessor",
 	"core/handler/handler.go:mutationContext":       "attribution: history's caller_capability (§6.8 Context propagation)",
 	"core/protocol/local.go:makeLocalExecute":       "propagates the initiator to the child, unchanged, or re-roots it (§3.6b)",
-	"ext/revision/apply.go:peerOwnAct":              "clears it on the peer's own act, which has no initiator",
 }
 
 // TestNoCheckReadsThePropagatedCallerCapability is -C Amendment 6 row 64's

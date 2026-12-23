@@ -451,6 +451,25 @@ Development lands on `dev`; `master` carries the last release.
 - **`protocol.CreateSessionRenew`** builds a `connect:renew` for an established
   session: no author, no capability, empty params, under the session's active
   format.
+- **A dial-only option on a dispatch, as an SDK feature of this library.** A
+  dispatch started under `handler.ContextOpenConnectionOnly(ctx)` (passed to
+  `Dispatcher.DispatchLocalExecute` or a peer's `RemoteExecute`) opens no
+  connection: its remote target is reached over a session already open with it,
+  in either direction, or the dispatch is answered `503 no_open_connection`
+  (`handler.CodeNoOpenConnection`, `peer.ErrNoOpenConnection`) and nothing is
+  sent, nothing is dialed, no live-establishment or store-and-forward is tried,
+  and no peer status is written. It reaches every sub-dispatch the dispatch
+  causes on this peer, including one a handler makes under a fresh context; a
+  handler can add it to one sub-request with `handler.WithOpenConnectionOnly()`,
+  and nothing removes it. `OpenConnectionOnlyFrom(ctx)` and
+  `HandlerContext.OpenConnectionOnly()` read it. It is not a protocol rule: it
+  adds nothing to a request and changes no byte on the wire, and
+  `no_open_connection` is this library's own code. A send that fails over a
+  session that was open when it was chosen still answers the transport's code
+  (`connection_broken` or `recv_timeout`) and is not resent or redialed.
+  `system/network` `maintain-peer` and `reconnect` under the option declare and
+  arm nothing without an open session. `relay.ContextInboxRelayResolver` lets
+  an inbox-relay lookup made for such a dispatch carry it.
 
 ### Fixed
 

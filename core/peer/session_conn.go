@@ -12,6 +12,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/session"
@@ -508,6 +509,10 @@ func buildSessionClosingResponse(requestID string) (entity.Envelope, error) {
 // with no frame. An accepted one is closed once connected. The conformance
 // seam system/validate/discovery-dial drives it (K-17).
 func (p *Peer) DiscoveryDial(ctx context.Context, address string, decide func(crypto.PeerID) bool) (crypto.PeerID, bool, error) {
+	// The dial-only option (nodial.go): a discovery dial is a dial.
+	if handler.OpenConnectionOnlyFrom(ctx) {
+		return "", false, ErrNoOpenConnection
+	}
 	var d net.Dialer
 	raw, err := d.DialContext(ctx, "tcp", address)
 	if err != nil {

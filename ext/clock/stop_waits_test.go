@@ -38,7 +38,7 @@ func TestStopWaitsForATickInFlight(t *testing.T) {
 	interval := uint64(10)
 	h := newTickHandler(t, &interval)
 	held := &heldTickStore{ContentStore: h.cs, inPut: make(chan struct{}), release: make(chan struct{})}
-	h.SetupAdvancement(held, h.li, "peer-1", hash.Hash{}, nil)
+	h.SetupAdvancement(held, h.li, "peer-1", h.peerHash, nil)
 
 	h.StartTicking(context.Background())
 	select {

@@ -149,6 +149,7 @@ func newDelegateFixture(t *testing.T) *delegateFixture {
 	h := NewHandler()
 	h.SetupStore(cs, li, localKp.PeerID())
 	h.SetupAuthority(localKp, localIdentity)
+	installOwnGrant(t, h)
 
 	hctx := &handler.HandlerContext{
 		Author:        localKp.PeerID(),

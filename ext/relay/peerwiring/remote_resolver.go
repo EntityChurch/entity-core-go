@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -71,19 +72,33 @@ var _ relay.InboxRelayResolver = (*RemoteTreeInboxRelayResolver)(nil)
 // Resolve walks the configured registry chain in order; returns the first
 // decl that passes V7 §5.2 verification, or (_, false) if none match.
 func (r *RemoteTreeInboxRelayResolver) Resolve(destinationPeerID string) (types.InboxRelayData, bool) {
+	return r.ResolveContext(context.Background(), destinationPeerID)
+}
+
+var _ relay.ContextInboxRelayResolver = (*RemoteTreeInboxRelayResolver)(nil)
+
+// ResolveContext is Resolve for a caller with a ctx. Only go's dial-only option
+// (core/handler's package doc) is taken from it: a lookup made for a dial-only
+// forward reads a registry only over a session already open. Each lookup keeps
+// its own timeout, as Resolve's does.
+func (r *RemoteTreeInboxRelayResolver) ResolveContext(ctx context.Context, destinationPeerID string) (types.InboxRelayData, bool) {
 	if destinationPeerID == "" || len(r.registryIDs) == 0 {
 		return types.InboxRelayData{}, false
 	}
+	base := context.Background()
+	if handler.OpenConnectionOnlyFrom(ctx) {
+		base = handler.ContextOpenConnectionOnly(base)
+	}
 	for _, regID := range r.registryIDs {
-		if decl, ok := r.resolveFrom(regID, destinationPeerID); ok {
+		if decl, ok := r.resolveFrom(base, regID, destinationPeerID); ok {
 			return decl, true
 		}
 	}
 	return types.InboxRelayData{}, false
 }
 
-func (r *RemoteTreeInboxRelayResolver) resolveFrom(registryPeerID, destinationPeerID string) (types.InboxRelayData, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), r.timeout)
+func (r *RemoteTreeInboxRelayResolver) resolveFrom(base context.Context, registryPeerID, destinationPeerID string) (types.InboxRelayData, bool) {
+	ctx, cancel := context.WithTimeout(base, r.timeout)
 	defer cancel()
 
 	// 1) Fetch the decl entity from the registry's tree at the canonical
@@ -161,11 +176,18 @@ func Chain(resolvers ...relay.InboxRelayResolver) *ChainedInboxRelayResolver {
 var _ relay.InboxRelayResolver = (*ChainedInboxRelayResolver)(nil)
 
 func (c *ChainedInboxRelayResolver) Resolve(destinationPeerID string) (types.InboxRelayData, bool) {
+	return c.ResolveContext(context.Background(), destinationPeerID)
+}
+
+var _ relay.ContextInboxRelayResolver = (*ChainedInboxRelayResolver)(nil)
+
+// ResolveContext walks the chain, passing ctx to each child that takes one.
+func (c *ChainedInboxRelayResolver) ResolveContext(ctx context.Context, destinationPeerID string) (types.InboxRelayData, bool) {
 	for _, r := range c.resolvers {
 		if r == nil {
 			continue
 		}
-		if decl, ok := r.Resolve(destinationPeerID); ok {
+		if decl, ok := relay.ResolveInboxRelay(ctx, r, destinationPeerID); ok {
 			return decl, true
 		}
 	}

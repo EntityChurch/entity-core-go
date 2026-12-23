@@ -53,6 +53,7 @@ func companionD4SyncedCertKeepsItsSignature(t *testing.T, op string) {
 		if err := h.SetupSubstrate(att, q); err != nil {
 			t.Fatal(err)
 		}
+		installOwnGrantUnwired(t, cs, li)
 		li.AddNamedSyncHook("identity/process-attestation", h.OnTreeChange)
 
 		cs.Put(memberID)
@@ -123,6 +124,7 @@ func TestCompanionD9_SyncedCertIsNotReachableBeforeItVerifies(t *testing.T) {
 	if err := h.SetupSubstrate(att, q); err != nil {
 		t.Fatal(err)
 	}
+	installOwnGrantUnwired(t, cs, li)
 	li.AddPreBindHook("identity/keep-before-bind", h.KeepBeforeBind)
 	li.AddNamedSyncHook("identity/process-attestation", h.OnTreeChange)
 

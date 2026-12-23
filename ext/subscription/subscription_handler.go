@@ -39,6 +39,13 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			Handlers:   types.CapabilityScope{Include: []string{"*"}},
 			Operations: types.CapabilityScope{Include: []string{"receive"}},
 			Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+		}, {
+			// The engine's own code (core -C Am. 8 §14): a lost marker and
+			// the marker sweep (CONTINUATION §3.10), and the removal of a
+			// subscription it terminates.
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Operations: types.CapabilityScope{Include: []string{"put"}},
+			Resources:  types.CapabilityScope{Include: []string{"system/runtime/chain-errors/*", "system/subscription/*"}},
 		}},
 		// The serve bound: include_payload reads the subscribed entity for a
 		// caller, checked as tree:get, and a notification's hashes and uri

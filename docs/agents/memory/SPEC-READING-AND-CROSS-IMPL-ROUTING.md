@@ -382,3 +382,20 @@ a different code on the pre-session path is a fact about dead code.
 **The surface is large:** 40 of the 53 `core/peer/*_test.go` files never mention `WithSession`. **The enforcement
 point that would retire this entry** is deleting the pre-session path, or making `startPeer` default to sessions, so
 an in-process test cannot measure a path no peer runs. That is owed, not done.
+
+## "Nothing uses this" is a claim about every tree that builds against this one (2026-12-10, candidate)
+
+`5df1e099` removed `peer.ErrNoOpenConnection` and the dial-only mark on the reasoning *"nothing in go set the
+mark outside the harness."* True of this tree, false of `../entity-workbench-go`, which resolves to this working
+directory through `replace` directives and had set the mark in production since 12-08. The same week a code rename
+(`no_root_mapping` → `root_mapping_not_found`) compiled cleanly there and silently broke a run-level stop that
+compared the code string (workbench `-10-b` §2). Pre-1.0 clean breaks are right; the defect is the **justification
+scoped to what was searched**. Before removing or renaming an exported symbol, or a wire code a client compares,
+on a "nothing uses this": `grep -rn '<symbol-or-code>' ../entity-workbench-go` and say in the commit which trees
+were checked. A renamed code gets a packet even when nothing fails to compile — the compile error is the kind
+failure.
+
+**And the opposite direction, for the same symbol:** a refusal raised in `core/peer` crosses the dispatch boundary
+as a response. The sentinel is visible only in-package; every caller above it classifies by status and code
+(workbench `-10-f` §5: `errors.Is` was false for every remote refusal). A packet that names a sentinel names the
+boundary it holds at.

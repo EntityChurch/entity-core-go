@@ -64,7 +64,7 @@ func (h *Handler) cascadePeerConfigLink() {
 	if cs == nil || li == nil {
 		return
 	}
-	hctx := &handler.HandlerContext{Origin: handler.OriginPeer, Store: cs, LocationIndex: li, LocalPeerID: peerID, HandlerPattern: handlerPattern}
+	hctx := handler.OwnCodeContext(cs, li, peerID, h.identityHash(), handlerPattern) // core -C Am. 8 §14: the handler's grant, never the peer's own act
 	for {
 		h.cascadeAgain.Store(false)
 		if failed := cascadeLinks(hctx); failed > 0 {

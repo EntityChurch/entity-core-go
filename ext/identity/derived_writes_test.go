@@ -49,6 +49,7 @@ func newIdentitySeat(t *testing.T) *identitySeat {
 	h := NewHandler()
 	h.SetupAuthority(kp, identity)
 	h.SetupStore(cs, li, kp.PeerID())
+	installOwnGrant(t, h)
 	if err := h.SetupSubstrate(att, q); err != nil {
 		t.Fatal(err)
 	}

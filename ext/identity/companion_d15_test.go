@@ -253,7 +253,7 @@ func TestCompanionD15_TheEntryFollowsItsHandle(t *testing.T) {
 			if err := s.applies(hh, ha); err != nil {
 				t.Fatalf("fixture: the handoff k0 → k1 is not applied: %v", err)
 			}
-			if !followHandle(s.cs, s.li, hh, ha) || s.cached(k1.id.ContentHash) != v.pub {
+			if moved, _ := followHandle(s.cs, s.li, hh, ha); !moved || s.cached(k1.id.ContentHash) != v.pub {
 				t.Fatal("after a verified handoff the entry for k1 is not Q's publish")
 			}
 			if tc.deadFirst {
@@ -289,7 +289,7 @@ func TestCompanionD15_ARecoveryMovesTheEntryOnlyWhereTheNewKeySigned(t *testing.
 	if err := s.applies(rh, ra); err != nil {
 		t.Fatalf("fixture: Q′'s recovery of its own cert is not applied: %v", err)
 	}
-	if followHandle(s.cs, s.li, rh, ra) || !s.cached(w.id.ContentHash).IsZero() {
+	if moved, _ := followHandle(s.cs, s.li, rh, ra); moved || !s.cached(w.id.ContentHash).IsZero() {
 		t.Fatal("a recovery without its attested key's signature seeded that key's entry")
 	}
 	wh := w.id.ContentHash
@@ -298,7 +298,7 @@ func TestCompanionD15_ARecoveryMovesTheEntryOnlyWhereTheNewKeySigned(t *testing.
 		t.Fatal("Q′'s recovery naming old_handle = w, which never consented, was accepted")
 	}
 	s.sign(w.kp, w.id, rh)
-	if !followHandle(s.cs, s.li, rh, ra) || s.cached(wh).IsZero() {
+	if moved, _ := followHandle(s.cs, s.li, rh, ra); !moved || s.cached(wh).IsZero() {
 		t.Fatal("control: with w's signature over the recovery, the entry did not follow")
 	}
 }

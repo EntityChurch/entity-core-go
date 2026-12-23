@@ -79,7 +79,7 @@ func TestH11_EveryOperationCompletesAPendingApply(t *testing.T) {
 
 			v, added := remoteVersion(t, f, "remote", n, hash.Hash{})
 			applyStopHook = func(at string, i int) bool { return at == "bind" && i == n/2 }
-			resp, err := h.merge(context.Background(), makeRequest(t, hctx, "merge", suppliedMerge("data/", v)), supplied{v: {}})
+			resp, err := h.merge(context.Background(), makeRequest(t, f.underApplier(t, hctx), "merge", suppliedMerge("data/", v)), suppliedWhole(t, f.cs, v))
 			applyStopHook = nil
 			if err != nil || resp.Status != 500 {
 				t.Fatalf("the stopped merge answered %v / %d, want 500", err, resp.Status)

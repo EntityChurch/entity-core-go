@@ -43,6 +43,7 @@ func setupHandlerTest(t *testing.T) (*Handler, *Recorder, store.ContentStore, *s
 	nsli := store.NewNamespacedIndex(nli, testPeerID)
 	recorder.SetLocalPeerID(testPeerID, hash.Hash{})
 	recorder.SetLocationIndex(nsli)
+	historyGrant(t, cs, nsli)
 
 	h := NewHandler(cs, recorder)
 	return h, recorder, cs, nli, nsli

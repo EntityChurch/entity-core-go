@@ -24,6 +24,7 @@ func TestBindLostMarkerRecordsTargetPeerID(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 	e := NewEngine(cs, li, nil)
+	anyGrant(t, cs, li)
 
 	foreignKP, err := crypto.Generate()
 	if err != nil {
@@ -61,6 +62,7 @@ func TestBindLostMarkerSelfReaps(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 	e := NewEngine(cs, li, nil)
+	anyGrant(t, cs, li)
 
 	// Seed an already-expired marker (origination timestamp 1ms — far older
 	// than the 24h retention window) directly under the marker root.

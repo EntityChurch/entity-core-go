@@ -200,6 +200,12 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 				"create_attestation", "supersede_attestation", "revoke_attestation", "publish_attestation"}},
 			Resources: types.CapabilityScope{Include: []string{"system/identity/*"}},
 		}},
+		// core -C Am. 8 §14: the arrival pass, the revocation sweep and the
+		// peer-configuration cascade are IDENTITY's own code, so their writes
+		// are judged against this grant (handler.OwnCodeContext), never as the
+		// peer's own act. It is tree put on exactly what they write; EXTENSION-
+		// IDENTITY states no grant yet (arch B-515). TestOwnCodeGrants_* pins it.
+		InternalScope: OwnCodeScope(),
 	}
 }
 

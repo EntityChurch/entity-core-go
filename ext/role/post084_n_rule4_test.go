@@ -215,3 +215,66 @@ func TestRoleTTL_AnOverflowingTTLDropsOut(t *testing.T) {
 		t.Fatalf("roleTTLBound(5, 10) = %v, want 15", got)
 	}
 }
+
+// TestPost084NAm2_DefineUnderADenyingChainRefusesBeforeItsFirstWrite —
+// CAVEAT-MINT-9 (core -N Am. 2 rule 4; arch -10-c ②(c)): define's cascade
+// mints at its caller's request, so under a leaf carrying no_delegation define
+// is refused 403 capability_denied before it writes the definition, and the
+// assignee keeps T_old. go wrote the definition and skipped the cascade until
+// 2026-12-10. The control (a depth-2 leaf) writes the definition and
+// re-issues the token.
+func TestPost084NAm2_DefineUnderADenyingChainRefusesBeforeItsFirstWrite(t *testing.T) {
+	f := newOperatorFixture(t)
+	_ = f.assignedToken(t, f.callAssign(t, f.assigneeIdentity.ContentHash))
+	defPath := RoleDefinitionPath(f.contextStr, f.roleName)
+	defBefore, _ := f.hctx.LocationIndex.Get(defPath)
+	before, ok := loadDerivedTokenLink(f.hctx.Store, f.hctx.LocationIndex, f.contextStr, f.assigneeIdentity.ContentHash, f.roleName)
+	if !ok {
+		t.Fatal("fixture: no linkage after assign")
+	}
+	define := func(note string) *handler.Response {
+		t.Helper()
+		metadata, _ := cbor.Marshal(map[string]any{"note": note})
+		// The role's grants with its context resolved: RL2 at define time
+		// reads them against the caller as written, so both arms differ only
+		// in the caller's caveats.
+		grants := []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Resources:  types.CapabilityScope{Include: []string{"shared/" + f.contextStr + "/*"}},
+			Operations: types.CapabilityScope{Include: []string{"get", "list"}},
+		}}
+		params, err := types.RoleDefineRequestData{Grants: grants, Metadata: metadata}.ToEntity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.hctx.Resource = &types.ResourceTarget{Targets: []string{defPath}}
+		resp, err := f.h.Handle(context.Background(), &handler.Request{Operation: "define", Params: params, Context: f.hctx})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	yes := true
+	f.withCallerCaveats(t, &types.DelegationCaveats{NoDelegation: &yes})
+	if resp := define("denied"); resp.Status != 403 || errCode(t, resp) != "capability_denied" {
+		t.Fatalf("define under a no_delegation leaf: %d %q, want 403 capability_denied", resp.Status, errCode(t, resp))
+	}
+	if got, _ := f.hctx.LocationIndex.Get(defPath); got != defBefore {
+		t.Fatal("a refused define wrote the definition")
+	}
+	if after, _ := loadDerivedTokenLink(f.hctx.Store, f.hctx.LocationIndex, f.contextStr, f.assigneeIdentity.ContentHash, f.roleName); after.TokenHash != before.TokenHash {
+		t.Fatal("a refused define replaced the assignee's token")
+	}
+
+	two := uint64(2)
+	f.withCallerCaveats(t, &types.DelegationCaveats{MaxDelegationDepth: &two})
+	if resp := define("control"); resp.Status != 200 {
+		t.Fatalf("control: define under a depth-2 leaf: %d (%s)", resp.Status, dumpResult(t, resp))
+	}
+	if got, _ := f.hctx.LocationIndex.Get(defPath); got == defBefore {
+		t.Fatal("control: define wrote no new definition")
+	}
+	if after, _ := loadDerivedTokenLink(f.hctx.Store, f.hctx.LocationIndex, f.contextStr, f.assigneeIdentity.ContentHash, f.roleName); after.TokenHash == before.TokenHash {
+		t.Fatal("control: define re-issued no token")
+	}
+}

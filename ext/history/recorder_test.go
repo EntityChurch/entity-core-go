@@ -57,6 +57,7 @@ func setupRecorder(t *testing.T) (*Recorder, store.ContentStore, *store.Notifyin
 	nsli := store.NewNamespacedIndex(nli, testPeerID)
 	recorder.SetLocalPeerID(testPeerID, hash.Hash{})
 	recorder.SetLocationIndex(nsli)
+	historyGrant(t, cs, nsli)
 
 	return recorder, cs, nli
 }

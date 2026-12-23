@@ -115,6 +115,14 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 				OutputType: types.TypeRoleDelegateResult,
 			},
 		},
+		// core -C Am. 8 §14: the exclusion sweep is ROLE's own code, so its
+		// writes are judged against this grant (handler.OwnCodeContext). It is
+		// tree put on exactly what the sweep writes; EXTENSION-ROLE states no
+		// grant yet (arch B-515).
+		InternalScope: OwnCodeScope(),
+		// Declared empty so the grant above does not become the serve bound:
+		// ROLE served under an empty one before it had a grant, and still does.
+		MaxScope: []types.GrantEntry{},
 	}
 }
 
@@ -219,7 +227,7 @@ func (h *Handler) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult 
 	h.mu.RLock()
 	peerID := h.peerID
 	h.mu.RUnlock()
-	hctx := &handler.HandlerContext{Origin: handler.OriginPeer, Store: cs, LocationIndex: li, LocalPeerID: peerID, HandlerPattern: handlerPattern}
+	hctx := handler.OwnCodeContext(cs, li, peerID, h.identityHash(), handlerPattern) // core -C Am. 8 §14: the handler's grant, never the peer's own act
 	// A sweep the store could not complete halts the cascade (G-5): an
 	// exclusion that arrived and revoked nothing must not read as applied.
 	if _, err := sweepRoleDerivedTokens(hctx, info.Context, info.PeerHash); err != nil {

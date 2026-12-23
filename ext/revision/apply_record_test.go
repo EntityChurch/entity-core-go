@@ -10,6 +10,7 @@ package revision
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -58,7 +59,7 @@ func versionOf(t *testing.T, cs store.ContentStore, bindings map[string]hash.Has
 func mergeSupplied(t *testing.T, h *Handler, hctx *handler.HandlerContext, prefix string, v hash.Hash) *handler.Response {
 	t.Helper()
 	resp, err := h.merge(context.Background(), makeRequest(t, hctx, "merge",
-		types.RevisionMergeParamsData{Prefix: prefix, RemoteVersion: v}), supplied{v: {}})
+		types.RevisionMergeParamsData{Prefix: prefix, RemoteVersion: v}), suppliedWhole(t, hctx.Store, v))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,8 @@ func TestRevApplyRecordCarriesItsPrefix(t *testing.T) {
 			}
 			v, added := remoteVersion(t, f, "remote", n, from, nonZero(from)...)
 			applyStopHook = func(at string, i int) bool { return at == "bind" && i == n/2 }
-			resp := mergeSupplied(t, h, hctx, "data/", v)
+			ahctx := f.underApplier(t, hctx)
+			resp := mergeSupplied(t, h, ahctx, "data/", v)
 			applyStopHook = nil
 			if resp.Status != 500 {
 				t.Fatalf("the stopped merge answered %d, want 500", resp.Status)
@@ -106,8 +108,8 @@ func TestRevApplyRecordCarriesItsPrefix(t *testing.T) {
 			if !ok {
 				t.Fatal("no apply record after the stop")
 			}
-			if rec.Prefix != abs || rec.Version != v || rec.From != from {
-				t.Fatalf("the record is {prefix %q, version %s, from %s}; want {%q, %s, %s}", rec.Prefix, rec.Version, rec.From, abs, v, from)
+			if rec.Prefix != abs || rec.Version != v || rec.From != from || rec.Capability != ahctx.CallerCapability.ContentHash {
+				t.Fatalf("the record is {prefix %q, version %s, from %s, capability %s}; want {%q, %s, %s, %s} (§3j.2: the capability the apply ran under)", rec.Prefix, rec.Version, rec.From, rec.Capability, abs, v, from, ahctx.CallerCapability.ContentHash)
 			}
 
 			// The next start: a fresh load of the same index.
@@ -123,6 +125,35 @@ func TestRevApplyRecordCarriesItsPrefix(t *testing.T) {
 	}
 }
 
+// suppliedWhole supplies v with every node and leaf of its trie, as a caller
+// that carries a version carries what it binds (core -L Amendment 3 items 2
+// and 5). The peer's own act needed only v; a caller's apply (§3j) needs all.
+func suppliedWhole(t *testing.T, cs store.ContentStore, v hash.Hash) supplied {
+	t.Helper()
+	sup := supplied{v: {}}
+	ve, ok := loadVersionFromStore(cs, v)
+	if !ok {
+		return sup
+	}
+	visited := map[hash.Hash]bool{}
+	collectMissingTrie(cs, ve.Root, func(hash.Hash, bool) bool { return true }, nil, visited)
+	for n := range visited {
+		sup[n] = struct{}{}
+	}
+	empty, err := tree.BuildTrie(cs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, _, _, _, err := tree.TrieDiff(cs, empty, ve.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range added {
+		sup[l] = struct{}{}
+	}
+	return sup
+}
+
 // nonZero is the parents list of a version built on h: none when h is zero.
 func nonZero(h hash.Hash) []hash.Hash {
 	if h.IsZero() {
@@ -131,11 +162,12 @@ func nonZero(h hash.Hash) []hash.Hash {
 	return []hash.Hash{h}
 }
 
-// TestRevApplyCompletionIsThePeersOwnAct — §3f.3: completing an unfinished
-// apply on the handler's road (a running peer, the next operation of the
-// prefix) records the peer as the author of its writes, never the later
-// caller, and presents no caller capability.
-func TestRevApplyCompletionIsThePeersOwnAct(t *testing.T) {
+// TestRevApplyCompletionRunsUnderTheApplysCapability — §3j.2 (replacing
+// §3f.3's "the peer's own act"): completing an unfinished apply on the
+// handler's road (a running peer, the next operation of the prefix) binds
+// under the capability the apply ran under, never the later caller's, with
+// the peer as author.
+func TestRevApplyCompletionRunsUnderTheApplysCapability(t *testing.T) {
 	const n = 10
 	f := newAutoVersionFixture(t)
 	drain(t, f)
@@ -143,21 +175,27 @@ func TestRevApplyCompletionIsThePeersOwnAct(t *testing.T) {
 	h.SetAutoVersioner(f.av)
 	hctx := newTestContextWithFixture(f)
 	ph := f.prefixHash("data/")
-	peerIdentity := hash.Hash{Digest: hash.ExtendDigest([32]byte{0x01})}
+	peerIdentity := f.identity.ContentHash
 	hctx.LocalIdentityHash = peerIdentity
 
 	v, added := remoteVersion(t, f, "remote", n, hash.Hash{})
+	ahctx := f.underApplier(t, hctx)
 	applyStopHook = func(at string, i int) bool { return at == "bind" && i == n/2 }
-	if resp := mergeSupplied(t, h, hctx, "data/", v); resp.Status != 500 {
+	if resp := mergeSupplied(t, h, ahctx, "data/", v); resp.Status != 500 {
 		t.Fatalf("rig: the stopped merge answered %d, want 500", resp.Status)
 	}
 	applyStopHook = nil
+	applier := ahctx.CallerCapability.ContentHash
 
-	type seen struct{ author, callerCap hash.Hash }
+	type seen struct {
+		path            string
+		author, capHash hash.Hash
+		callerCap       hash.Hash
+	}
 	var got []seen
 	f.notifying.AddNamedSyncHook("own-act-watch", func(evt store.TreeChangeEvent) *store.ConsumerResult {
 		if evt.Context != nil && evt.Context.Operation == opRecoverApply {
-			got = append(got, seen{evt.Context.AuthorHash, evt.Context.CallerCapabilityHash})
+			got = append(got, seen{evt.Path, evt.Context.AuthorHash, evt.Context.CapabilityHash, evt.Context.CallerCapabilityHash})
 		}
 		return nil
 	})
@@ -176,13 +214,23 @@ func TestRevApplyCompletionIsThePeersOwnAct(t *testing.T) {
 	if _, ok := f.applying(t, ph); ok {
 		t.Fatal("the apply is still unfinished")
 	}
+	bindings := 0
 	for _, s := range got {
 		if s.author != peerIdentity {
 			t.Errorf("a completion write is authored by %s, want the peer %s: it ran under the later caller", s.author, peerIdentity)
 		}
-		if !s.callerCap.IsZero() {
-			t.Errorf("a completion write carries caller capability %s: it is the peer's own act", s.callerCap)
+		if s.capHash == later.CallerCapability.ContentHash || s.callerCap == later.CallerCapability.ContentHash {
+			t.Errorf("a completion write at %s ran under the later caller's capability", s.path)
 		}
+		if strings.Contains(s.path, "/data/") {
+			bindings++
+			if s.capHash != applier {
+				t.Errorf("the completion bound %s under %s, want the apply's capability %s (§3j.2)", s.path, s.capHash, applier)
+			}
+		}
+	}
+	if bindings == 0 {
+		t.Fatal("rig: the completion bound nothing under data/")
 	}
 	if got, _ := f.head("data/"); got != v {
 		t.Errorf("head is %s, want %s", got, v)
@@ -248,7 +296,7 @@ func TestRevApplyBindingIsConditional(t *testing.T) {
 				}
 				return true // replay: stop after c
 			}
-			resp := mergeSupplied(t, h, hctx, "data/", v1)
+			resp := mergeSupplied(t, h, f.underApplier(t, hctx), "data/", v1)
 			applyStopHook = nil
 			if road == "first apply" {
 				if !wrote || resp.Status != 200 {

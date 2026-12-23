@@ -21,6 +21,10 @@ const (
 	// Recovery-signal site IDs (PI-3 / PI-13).
 	HandlerIDPublishMoveRebind = "publish_attestation_move_rebind"
 	HandlerIDRevokeCapCleanup  = "revoke_attestation_cap_cleanup"
+
+	// Failure-observation site: the sync hook's fail-closed unbind of a
+	// refused statement did not land.
+	HandlerIDFailClosedUnbind = "process_attestation_fail_closed_unbind"
 )
 
 // emitControllerEvent binds a system/identity/event entity at the

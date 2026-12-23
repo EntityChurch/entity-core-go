@@ -416,7 +416,7 @@ func TestAdvancementLogical(t *testing.T) {
 
 	h := NewHandler()
 	const testPeerID = "TestPeer1234567890abcdefghijklmnopqrstuvwxyz01"
-	peerHash := hash.Hash{Digest: hash.ExtendDigest([32]byte{0x01})}
+	peerHash := clockGrant(t, cs, li)
 	h.SetupAdvancement(cs, li, testPeerID, peerHash, nil)
 
 	h.OnTreeChange(store.TreeChangeEvent{Path: "/" + testPeerID + "/user/data/foo", ChangeType: store.ChangeCreated})
@@ -453,7 +453,7 @@ func TestAdvancementVector(t *testing.T) {
 
 	h := NewHandler()
 	const testPeerID = "TestPeer1234567890abcdefghijklmnopqrstuvwxyz01"
-	peerHash := hash.Hash{Digest: hash.ExtendDigest([32]byte{0x01})}
+	peerHash := clockGrant(t, cs, li)
 	h.SetupAdvancement(cs, li, testPeerID, peerHash, nil)
 
 	h.OnTreeChange(store.TreeChangeEvent{Path: "/" + testPeerID + "/user/data/foo", ChangeType: store.ChangeCreated})
@@ -502,7 +502,7 @@ func TestAdvancementSkipsClockEnginePaths(t *testing.T) {
 
 	h := NewHandler()
 	const testPeerID = "TestPeer1234567890abcdefghijklmnopqrstuvwxyz01"
-	peerHash := hash.Hash{Digest: hash.ExtendDigest([32]byte{0x01})}
+	peerHash := clockGrant(t, cs, li)
 	h.SetupAdvancement(cs, li, testPeerID, peerHash, nil)
 
 	// Engine state paths are guarded — should NOT advance the clock.
@@ -550,7 +550,7 @@ func TestAdvancementIncludesDeletes(t *testing.T) {
 
 	h := NewHandler()
 	const testPeerID = "TestPeer1234567890abcdefghijklmnopqrstuvwxyz01"
-	peerHash := hash.Hash{Digest: hash.ExtendDigest([32]byte{0x01})}
+	peerHash := clockGrant(t, cs, li)
 	h.SetupAdvancement(cs, li, testPeerID, peerHash, nil)
 
 	h.OnTreeChange(store.TreeChangeEvent{Path: "/" + testPeerID + "/user/data/foo", ChangeType: store.ChangeDeleted})
@@ -582,7 +582,7 @@ func TestAdvancementIncludesRemotePeerEvents(t *testing.T) {
 	h := NewHandler()
 	const localPeerID = "TestPeer1234567890abcdefghijklmnopqrstuvwxyz01"
 	const remotePeerID = "RemotePeer234567890abcdefghijklmnopqrstuvwxy02"
-	peerHash := hash.Hash{Digest: hash.ExtendDigest([32]byte{0x01})}
+	peerHash := clockGrant(t, cs, li)
 	h.SetupAdvancement(cs, li, localPeerID, peerHash, nil)
 
 	h.OnTreeChange(store.TreeChangeEvent{Path: localPeerID + "/user/data/foo", ChangeType: store.ChangeCreated})

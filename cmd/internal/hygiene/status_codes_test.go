@@ -121,6 +121,19 @@ var definedStatusCodes = map[string][]string{
 	},
 }
 
+// localStatusCodes are go's own codes for go's own SDK-layer refusals: answered
+// only to an in-process caller, never on the wire, and named nowhere in a spec
+// because the spec left the feature to the host. Each names that ruling. An
+// entry no site emits fails, as a held one does.
+var localStatusCodes = map[string]string{
+	// The dial-only option (core/handler's package doc): core 0.8.4.15 (-O)
+	// removed open_connection_only and its row from §6.12 and left the mode,
+	// and its code, to the host; arch B-505 places it among the SDK
+	// conventions. A dispatch is marked only in process (a ctx is never built
+	// from the wire), so the refusal reaches no wire caller.
+	"503 no_open_connection": "go's SDK dial-only refusal (core 0.8.4.15 -O; arch B-505)",
+}
+
 // heldStatusCodes are undefined spellings go still emits because the cohort
 // splits on them and arch has been asked to name the code; renaming at one seat
 // would only add a fourth spelling. Each entry names its open ask. Remove the
@@ -215,9 +228,14 @@ func TestErrorCodesAtDefaultedStatusesAreDefined(t *testing.T) {
 	varStatus := map[string]int{}
 	var bad []string
 	heldSeen := map[string]bool{}
+	localSeen := map[string]bool{}
 	check := func(rel, status, code string) {
 		key := status + " " + code
 		if allowed[key] {
+			return
+		}
+		if _, local := localStatusCodes[key]; local {
+			localSeen[key] = true
 			return
 		}
 		if _, held := heldStatusCodes[key]; held {
@@ -316,6 +334,11 @@ func TestErrorCodesAtDefaultedStatusesAreDefined(t *testing.T) {
 	for key, why := range heldStatusCodes {
 		if !heldSeen[key] {
 			bad = append(bad, fmt.Sprintf("held %q is emitted nowhere now — remove the entry (%s)", key, why))
+		}
+	}
+	for key, why := range localStatusCodes {
+		if !localSeen[key] {
+			bad = append(bad, fmt.Sprintf("local %q is emitted nowhere now — remove the entry (%s)", key, why))
 		}
 	}
 	if len(bad) > 0 {

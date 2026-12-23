@@ -27,6 +27,7 @@ func setupTestEngine(t *testing.T) (*Engine, crypto.Keypair, entity.Entity) {
 		t.Fatal(err)
 	}
 	engine := NewEngine(cs, li, nil)
+	subscriptionGrant(t, cs, li, kp, identity)
 	return engine, kp, identity
 }
 

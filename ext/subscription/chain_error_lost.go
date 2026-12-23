@@ -93,7 +93,12 @@ func (e *Engine) bindLostMarker(chainID, subscriptionID, reason, deliverURI stri
 	}
 
 	markerPath := "system/runtime/chain-errors/lost/" + pathChainID + "/" + pathStepKey + "/" + pathReason + "/" + hex.EncodeToString(markerHash.Bytes())
-	if err := e.locationIndex.Set(markerPath, markerHash); err != nil {
+	// SUBSCRIPTION's own code, under its grant (core -C Am. 8 §14).
+	w := e.ownIndex()
+	if w == nil {
+		return hash.Hash{}
+	}
+	if err := w.Set(markerPath, markerHash); err != nil {
 		// Per CONTINUATION §3.10.8 bind-failure visibility: surface, don't
 		// silently claim success.
 		e.debugf("subscription lost-marker bind FAILED at %s: %v (sub=%s reason=%s) — operator visibility gap",
@@ -137,7 +142,11 @@ func (e *Engine) maybeCollectMarkers() {
 	if retention == protocol.RetainMarkersForever {
 		return
 	}
-	if n := protocol.CollectExpiredMarkers(e.store, e.locationIndex, retention, uint64(now.UnixMilli())); n > 0 {
+	w := e.ownIndex()
+	if w == nil {
+		return
+	}
+	if n := protocol.CollectExpiredMarkers(e.store, w, retention, uint64(now.UnixMilli())); n > 0 {
 		e.debugf("collected %d expired chain-error marker(s) (retention %dms)", n, retention)
 	}
 }

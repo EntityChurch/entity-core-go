@@ -550,9 +550,10 @@ func main() {
 		opts = append(opts,
 			peer.WithHandler(conformance.PatternEcho, conformance.NewEchoHandler()),
 			peer.WithHandler(conformance.PatternDispatchOutbound, conformance.NewDispatchOutboundHandler()),
+			peer.WithHandler(conformance.PatternRecord, conformance.NewRecordHandler()),
 		)
-		log.Printf("Conformance handlers enabled (--validate): %s + %s (§7a opt-in)",
-			conformance.PatternEcho, conformance.PatternDispatchOutbound)
+		log.Printf("Conformance handlers enabled (--validate): %s + %s + %s (§7a opt-in)",
+			conformance.PatternEcho, conformance.PatternDispatchOutbound, conformance.PatternRecord)
 	}
 	// EXTENSION-SIGNALING §4/§5 rendezvous node — runtime opt-in. OFF by default
 	// (a peer is a signaling CLIENT by default; only a deployed introducer serves
@@ -715,7 +716,7 @@ func main() {
 	// resolved profile_ref once the peer is ready (after the
 	// initial-handshake wiring below). Failure here is non-fatal — the
 	// mDNS layer logs the issue; user can still :scan via dispatch.
-	discoveryH.SetupStore(discovery.NewPeerBinder(p.Store(), p.LocationIndex()))
+	discoveryH.SetupStore(discovery.NewPeerBinder(p.Store(), p.LocationIndex()).ForPeer(p.Store(), p.LocationIndex(), p.PeerID(), p.Identity().ContentHash))
 	relayH.SetupStore(string(p.PeerID()))
 	// EXTENSION-RELAY §8.1/§8.2 (v1.3): the Mode-S store bounds. Both default
 	// to 0 (no ceiling / unbounded). --relay-max-storage-bytes is the operator
@@ -829,6 +830,7 @@ func main() {
 
 	// Wire subscription engine after peer construction.
 	engine.SetLocationIndex(p.LocationIndex())
+	engine.SetOwnCodeIdentity(p.Identity().ContentHash) // its own grant is verified under it
 	engine.Load(p.PeerID())
 	engine.Deliver = subscription.MakeDeliveryFunc(
 		p.Keypair(), p.Identity(), p.Store(), p.LocationIndex(), p.Dispatcher(),

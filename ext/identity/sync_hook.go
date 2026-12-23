@@ -1,6 +1,8 @@
 package identity
 
 import (
+	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -57,13 +59,34 @@ func (h *Handler) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerResult 
 		return nil
 	}
 	if h.judgeArrival(evt) {
-		h.mu.RLock()
-		li := h.li
-		h.mu.RUnlock()
-		li.Remove(barePath)
+		h.unbindRefused(evt)
 	}
 	h.runRevocationSweep()
 	return nil
+}
+
+// unbindRefused is the fail-closed unbind (§6.8, §9.4) of a statement the
+// hook refused: at the path it was judged at, evt.Path, in whatever
+// namespace that is, and only while that path still binds it. It is
+// IDENTITY's own code, so it writes under IDENTITY's grant (core -C Am. 8
+// §14). Before this it stripped the namespace and unbound THIS peer's
+// binding at the same relative path, leaving the refused statement bound
+// (go -10-h). A failure is recorded as a failure observation, never dropped.
+func (h *Handler) unbindRefused(evt store.TreeChangeEvent) {
+	h.mu.RLock()
+	cs, li, peerID := h.cs, h.li, h.peerID
+	h.mu.RUnlock()
+	if cs == nil || li == nil {
+		return
+	}
+	hctx := handler.OwnCodeContext(cs, li, peerID, h.identityHash(), handlerPattern)
+	err := hctx.LocationIndex.CompareAndRemove(evt.Path, evt.Hash)
+	var cas *store.CasError
+	if err == nil || errors.As(err, &cas) {
+		return
+	}
+	_, _, _ = emitControllerEvent(hctx, types.EventSubkindFailureObservation, HandlerIDFailClosedUnbind,
+		evt.Hash, "", "unbind_failed", fmt.Sprintf("the refused statement at %s was not unbound: %v", evt.Path, err))
 }
 
 // arrivalBatch is what one multi-binding write delivered to identity.
@@ -148,15 +171,11 @@ func (h *Handler) convergeArrivals(events []store.TreeChangeEvent) {
 		}
 		verdict = cur
 	}
-	h.mu.RLock()
-	li := h.li
-	h.mu.RUnlock()
 	for i, evt := range statements {
 		if !verdict[i] || !h.stillBound(evt) {
 			continue
 		}
-		_, barePath := store.SplitNamespace(evt.Path)
-		li.Remove(barePath)
+		h.unbindRefused(evt)
 	}
 	// The cap effects, which no verdict reads, run once, here, for what the
 	// fixed point still accepts and is still bound — never for a statement a
@@ -193,8 +212,7 @@ func (h *Handler) stillBound(evt store.TreeChangeEvent) bool {
 	if li == nil {
 		return false
 	}
-	_, barePath := store.SplitNamespace(evt.Path)
-	got, ok := li.Get(barePath)
+	got, ok := li.Get(evt.Path)
 	return ok && got == evt.Hash
 }
 
@@ -329,10 +347,12 @@ func (h *Handler) refuseArrival(evt store.TreeChangeEvent, ent entity.Entity, a 
 // only the handle's own signature over a publish does. The cap effects are
 // not here: they wait for the fixed point (runArrivalCapEffects).
 func (h *Handler) applyArrival(ent entity.Entity, a types.AttestationData) {
-	h.mu.RLock()
-	cs, li := h.cs, h.li
-	h.mu.RUnlock()
-	followHandle(cs, li, ent.ContentHash, a)
+	// IDENTITY's own code, under its grant (core -C Am. 8 §14).
+	own := h.ownCode()
+	if _, err := followHandle(own.Store, own.LocationIndex, ent.ContentHash, a); err != nil {
+		_, _, _ = emitControllerEvent(own, types.EventSubkindFailureObservation, HandlerIDUpdateHandleCacheTo,
+			ent.ContentHash, a.Kind(), "contacts_write_failed", err.Error())
+	}
 }
 
 // KeepBeforeBind is identity's pre-bind hook (store.NamedPreBindHook): the

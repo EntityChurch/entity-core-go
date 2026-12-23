@@ -42,6 +42,7 @@ func newHookedContactSeat(t *testing.T) (*contactSeat, *store.NotifyingLocationI
 	if err := h.SetupSubstrate(att, q); err != nil {
 		t.Fatal(err)
 	}
+	installOwnGrantUnwired(t, cs, li)
 	return &contactSeat{d10: &d10{t: t, cs: cs, li: li, att: att, q: q}, h: h}, li
 }
 

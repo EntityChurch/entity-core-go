@@ -123,6 +123,12 @@ type RevisionApplyingData struct {
 	Prefix  string    `cbor:"prefix"`
 	Version hash.Hash `cbor:"version"`
 	From    hash.Hash `cbor:"from,omitzero"`
+	// Capability is the capability the apply ran under: the one its binding
+	// writes were checked against (PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-
+	// IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3j.2 [MUST]). Completing
+	// the apply is a row-1 access under it. Absent on an apply the peer made
+	// as its own act, which completes nothing.
+	Capability hash.Hash `cbor:"capability,omitzero"`
 }
 
 func (d RevisionApplyingData) ToEntity() (entity.Entity, error) {

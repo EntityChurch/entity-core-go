@@ -15,7 +15,6 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
-	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 
@@ -27,7 +26,7 @@ func newTickHandler(t *testing.T, tickIntervalMs *uint64) *Handler {
 	h := NewHandler()
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
-	h.SetupAdvancement(cs, li, "peer-1", hash.Hash{}, nil)
+	h.SetupAdvancement(cs, li, "peer-1", clockGrant(t, cs, li), nil)
 
 	if tickIntervalMs != nil {
 		config := types.ClockConfigData{Mode: "wall", TickInterval: tickIntervalMs}
@@ -147,7 +146,7 @@ func TestResumeTickSequenceSurvivesRestart(t *testing.T) {
 
 	// A "restart": a fresh handler over the same store and index.
 	restarted := NewHandler()
-	restarted.SetupAdvancement(h.cs, h.li, "peer-1", hash.Hash{}, nil)
+	restarted.SetupAdvancement(h.cs, h.li, "peer-1", h.peerHash, nil)
 	restarted.resumeTickSequence()
 	if err := restarted.emitTick(); err != nil {
 		t.Fatal(err)

@@ -96,8 +96,9 @@ func TestCX17b_AClosureInARecordKeepsItsRoadThroughACapturedScope(t *testing.T) 
 // road, never a binding decoded again from the stored scope. A value-kind
 // binding that holds a closure keeps it, road and environment; a record
 // stays the record in flight; a plain value is the value that was bound.
-// The stored scope is unchanged: the closure an array holds is stored as
-// its entity, and the record as its materialized hash.
+// What is stored is N1's form (Am. 2 §10.2, CX-19): the closure an array
+// holds as its bare hash, never inlined, and the record as its materialized
+// hash.
 //
 // Mutation: restore value-kind bindings from the stored encoding (go until
 // Am. 1) → arr[0] comes back as decoded data, not a closure with its road.
@@ -131,8 +132,9 @@ func TestRC2_EveryCapturedBindingIsRestoredAsBound(t *testing.T) {
 		t.Fatalf("c restored as %#v; want the closure with its road", env.Get("c"))
 	}
 
-	// What is stored is unchanged: the closure the array holds as its
-	// entity, the record materialized and referenced by hash, no road.
+	// What is stored: the closure the array holds by its bare hash (N1, at
+	// any depth; go inlined it until 2026-12-10), the record materialized and
+	// referenced by hash, no road.
 	var sd types.ComputeScopeData
 	if err := ecf.Decode(stored.Data, &sd); err != nil {
 		t.Fatal(err)
@@ -142,6 +144,13 @@ func TestRC2_EveryCapturedBindingIsRestoredAsBound(t *testing.T) {
 	}
 	if b := sd.Bindings["arr"]; b.Kind != types.ScopeBindingKindValue {
 		t.Fatalf("arr stored as %+v; want kind value", b)
+	}
+	want, _ := ecf.Encode([]interface{}{c.ContentHash, uint64(3)})
+	if got, _ := ecf.Encode(sd.Bindings["arr"].Value); string(got) != string(want) {
+		t.Fatalf("arr's value is stored as %x; want [c's bare hash, 3] (N1: a closure an array holds is referenced by hash, never inlined)", got)
+	}
+	if _, ok := cs.Get(c.ContentHash); !ok {
+		t.Fatal("the closure the array names by hash is not held")
 	}
 	if b := sd.Bindings["c"]; b.Kind != types.ScopeBindingKindEntity || b.EntityHash == nil || *b.EntityHash != c.ContentHash {
 		t.Fatalf("c stored as %+v; want kind entity, the closure's hash", b)

@@ -684,6 +684,11 @@ func (p *Peer) WebSocketAddrs() []net.Addr {
 // Connect dials a remote peer. An address that names its channel
 // (SplitChannelAddress) is dialed over that binding and no other.
 func (p *Peer) Connect(ctx context.Context, addr string) (*Connection, error) {
+	// The dial-only option (nodial.go): establishRemote refuses first; this
+	// is the floor under every dial.
+	if handler.OpenConnectionOnlyFrom(ctx) {
+		return nil, ErrNoOpenConnection
+	}
 	channel, hostport, err := SplitChannelAddress(addr)
 	if err != nil {
 		return nil, err
@@ -868,6 +873,10 @@ func (p *Peer) webSocketHandler(localURL func() string, urlPath string) http.Han
 // *Connection that drives the same handshake + Execute paths TCP uses.
 // The wire codec is byte-identical (V7 §6.5.2c L864 framing reuse).
 func (p *Peer) ConnectWebSocket(ctx context.Context, url string) (*Connection, error) {
+	// The dial-only option (nodial.go): the floor under every dial.
+	if handler.OpenConnectionOnlyFrom(ctx) {
+		return nil, ErrNoOpenConnection
+	}
 	// One deadline from here to a verified authenticate response, the
 	// upgrade included (dialEstablishDeadline).
 	by := establishDeadline(ctx)
@@ -1182,20 +1191,15 @@ func createHandlerGrants(reg *handler.Registry, kp crypto.Keypair, identity enti
 			name = pattern
 		}
 
-		// Skip if the grant already exists at the canonical path. Handler
-		// grants are Class I (install-once) per
-		// docs/architecture/proposals/active/DEFERRED-PERSISTENCE-FOLLOWUPS.md
-		// and entity-core-architecture .../guides/GUIDE-RESTART-AND-PERSISTENCE.md
-		// §2.2 — the install-time value is canonical for the peer's lifetime
-		// under this identity. Re-minting would either churn (with a real
-		// timestamp) or duplicate work (with deterministic content). Persistent
-		// stores skip the mint entirely; memory stores have nothing at the
-		// path so always mint.
-		//
-		// Consequence worth saying out loud: because this is install-once, a
-		// change to a manifest's InternalScope reaches NEW peers only. A
-		// persistent store minted before rev 14 keeps the /*/* default grant it
-		// was installed with; re-shaping those is a migration, not a code fix.
+		// A handler grant is installed at start and kept while it is the grant
+		// the manifest declares. Handler grants were Class I (install-once,
+		// GUIDE-RESTART-AND-PERSISTENCE §2.2), so a store kept the scope it was
+		// installed with; core -C Am. 8 §14 makes a handler's own code write
+		// under its grant, and a store installed before the handler declared
+		// what that code writes would refuse it for good. So the peer's own
+		// root self-grant is minted again when it differs from the declared
+		// one (below). A grant at the path that is not that, one minted under
+		// a caller's capability, is kept as it is.
 		grantPath := "system/capability/grants/" + pattern
 		// Core post-0.8.3.25 B-2 (ruled 2026-10-13): a handler that declares
 		// no scope receives NO grant — not an empty one. Every such grant was
@@ -1214,76 +1218,102 @@ func createHandlerGrants(reg *handler.Registry, kp crypto.Keypair, identity enti
 			}
 			continue
 		}
-		if existing, exists := li.Get(grantPath); exists {
-			// Core -K K5: configured authority is issued again by each start,
-			// under its own record — a durable store may hold a grant from a
-			// start that wrote none.
-			if ge, ok := cs.Get(existing); ok {
-				if gd, err := types.CapabilityTokenDataFromEntity(ge); err == nil && gd.Parent == nil &&
-					gd.Grantee == identity.ContentHash {
-					if err := capability.RecordIssuance(cs, li.Set, ge); err != nil {
-						return fmt.Errorf("record handler grant for %s: %w", name, err)
-					}
-				}
-			}
-			continue
-		}
-
-		// CreatedAt fixed at zero. Handler grants have no TTL — they live for
-		// the peer's identity lifetime and are not consulted for time-based
-		// validation. Zero keeps content deterministic so the skip-if-exists
-		// path above produces stable hashes if it ever races (defense in
-		// depth — the existence check is the primary mechanism).
-		capData := types.CapabilityTokenData{
-			Grants:    scope,
-			Granter:   types.SingleSigGranter(identity.ContentHash),
-			Grantee:   identity.ContentHash,
-			CreatedAt: 0,
-		}
-		capEntity, err := capData.ToEntity()
+		want, err := handlerGrantEntity(scope, identity)
 		if err != nil {
 			return fmt.Errorf("create handler grant for %s: %w", name, err)
 		}
-
-		sig := kp.Sign(capEntity.ContentHash.Bytes())
-		sigData := types.SignatureData{
-			Target: capEntity.ContentHash,
-			Signer: identity.ContentHash,
-
-			Signature: sig,
+		if existing, exists := li.Get(grantPath); exists {
+			ge, ok := cs.Get(existing)
+			var gd types.CapabilityTokenData
+			selfRoot := ok
+			if ok {
+				var err error
+				gd, err = types.CapabilityTokenDataFromEntity(ge)
+				selfRoot = err == nil && gd.Parent == nil && gd.Grantee == identity.ContentHash
+			}
+			if !selfRoot {
+				continue
+			}
+			if existing == want.ContentHash {
+				// Core -K K5: configured authority is issued again by each
+				// start, under its own record — a durable store may hold a
+				// grant from a start that wrote none.
+				if err := capability.RecordIssuance(cs, li.Set, ge); err != nil {
+					return fmt.Errorf("record handler grant for %s: %w", name, err)
+				}
+				continue
+			}
+			// The peer's own grant, other than the one declared now (core -C
+			// Am. 8 §14.4: "an implementation installs the grant its hooks
+			// need"; rust -10-d §1). Deterministic, so an unchanged scope is
+			// the same hash and was kept above.
 		}
-		sigEntity, err := sigData.ToEntity()
-		if err != nil {
-			return fmt.Errorf("create handler grant signature for %s: %w", name, err)
-		}
-
-		capHash, err := cs.Put(capEntity)
-		if err != nil {
-			return fmt.Errorf("store handler grant for %s: %w", name, err)
-		}
-		sigHash, err := cs.Put(sigEntity)
-		if err != nil {
-			return fmt.Errorf("store handler grant sig for %s: %w", name, err)
-		}
-
-		if err := li.Set(grantPath, capHash); err != nil {
-			return fmt.Errorf("bind handler grant for %s: %w", name, err)
-		}
-		// Core -K K3: a handler grant is a root this peer signs, and this peer
-		// presents it to itself (ext/network's selfExecute), so it is recorded
-		// like any other root it would honor if presented.
-		if err := capability.RecordIssuance(cs, li.Set, capEntity); err != nil {
-			return fmt.Errorf("record handler grant for %s: %w", name, err)
-		}
-		// v7.74 v0.4 §3.4: bind the signature at the invariant-pointer path
-		// system/signature/{grant_hash} (the same convention as every other
-		// signature in the address space). Dispatch-time grant validation
-		// resolves the path from the grant's content_hash.
-		if err := li.Set(types.LocalSignaturePath(capEntity.ContentHash), sigHash); err != nil {
-			return fmt.Errorf("bind handler grant sig for %s: %w", name, err)
+		if _, err := InstallHandlerGrant(kp, identity, cs, li, pattern, scope); err != nil {
+			return fmt.Errorf("handler grant for %s: %w", name, err)
 		}
 	}
 	return nil
+}
+
+// handlerGrantEntity is the self-granted handler grant for scope: CreatedAt
+// fixed at zero. Handler grants have no TTL: they live for the peer's identity
+// lifetime and are not consulted for time-based validation. Zero keeps the
+// content deterministic, so the same scope is the same grant on every start.
+func handlerGrantEntity(scope []types.GrantEntry, identity entity.Entity) (entity.Entity, error) {
+	return types.CapabilityTokenData{
+		Grants:    scope,
+		Granter:   types.SingleSigGranter(identity.ContentHash),
+		Grantee:   identity.ContentHash,
+		CreatedAt: 0,
+	}.ToEntity()
+}
+
+// InstallHandlerGrant mints the handler grant for pattern with scope, signed
+// by kp as identity, and binds it at handler.GrantPath(pattern) with its
+// signature at its invariant pointer and its issuance recorded: what dispatch
+// (loadValidatedGrant) and a handler's own code (handler.OwnCodeContext) read.
+// createHandlerGrants calls it at start; a test fixture that builds a handler
+// on a bare store calls it to give that handler's own code its grant.
+func InstallHandlerGrant(kp crypto.Keypair, identity entity.Entity, cs store.ContentStore, li store.LocationIndex, pattern string, scope []types.GrantEntry) (entity.Entity, error) {
+	if _, err := cs.Put(identity); err != nil {
+		return entity.Entity{}, fmt.Errorf("store local identity entity: %w", err)
+	}
+	capEntity, err := handlerGrantEntity(scope, identity)
+	if err != nil {
+		return entity.Entity{}, err
+	}
+	sigEntity, err := types.SignatureData{
+		Target:    capEntity.ContentHash,
+		Signer:    identity.ContentHash,
+		Signature: kp.Sign(capEntity.ContentHash.Bytes()),
+	}.ToEntity()
+	if err != nil {
+		return entity.Entity{}, fmt.Errorf("signature: %w", err)
+	}
+	capHash, err := cs.Put(capEntity)
+	if err != nil {
+		return entity.Entity{}, fmt.Errorf("store grant: %w", err)
+	}
+	sigHash, err := cs.Put(sigEntity)
+	if err != nil {
+		return entity.Entity{}, fmt.Errorf("store grant signature: %w", err)
+	}
+	if err := li.Set(handler.GrantPath(pattern), capHash); err != nil {
+		return entity.Entity{}, fmt.Errorf("bind grant: %w", err)
+	}
+	// Core -K K3: a handler grant is a root this peer signs, and this peer
+	// presents it to itself (ext/network's selfExecute), so it is recorded
+	// like any other root it would honor if presented.
+	if err := capability.RecordIssuance(cs, li.Set, capEntity); err != nil {
+		return entity.Entity{}, fmt.Errorf("record grant: %w", err)
+	}
+	// v7.74 v0.4 §3.4: the signature at the invariant-pointer path
+	// system/signature/{grant_hash}; dispatch-time validation resolves it
+	// from the grant's content_hash.
+	if err := li.Set(types.LocalSignaturePath(capEntity.ContentHash), sigHash); err != nil {
+		return entity.Entity{}, fmt.Errorf("bind grant signature: %w", err)
+	}
+	return capEntity, nil
 }
 
 // SeedPolicyEntry declares a startup-time capability policy entry per

@@ -37,10 +37,19 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			"query":    {InputType: types.TypeHistoryQueryParams, OutputType: types.TypeHistoryQueryResult},
 			"rollback": {InputType: types.TypeHistoryRollbackParams, OutputType: types.TypeHistoryRollbackResult},
 		},
+		// The recorder is HISTORY's own code (core -C Am. 8 §14): it runs
+		// on every tree write, a sync's included, and writes the head
+		// pointers and nothing else. Until this the own grant was empty and
+		// the recorder wrote through the peer's index, judged by nothing.
+		InternalScope: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Operations: types.CapabilityScope{Include: []string{"put"}},
+			Resources:  types.CapabilityScope{Include: []string{headPrefix + "*"}},
+		}},
 		// Core post-0.8.3.25 rev 14 §5: the serve bound. query reads and
 		// rollback writes the caller's target path, checked as tree:get /
-		// tree:put (checkHistoryAccess). A bound confers nothing; the own grant
-		// is empty. Until rev 14 the /*/* default doubled as this bound.
+		// tree:put (checkHistoryAccess). A bound confers nothing. Until rev
+		// 14 the /*/* default doubled as this bound.
 		MaxScope: []types.GrantEntry{{
 			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
 			Operations: types.CapabilityScope{Include: []string{"get", "put"}},

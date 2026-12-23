@@ -55,6 +55,7 @@ func newRecordFixture(t *testing.T) *recordFixture {
 	f.h = NewHandler()
 	f.h.SetupAuthority(f.kp, f.local)
 	f.h.SetupStore(f.cs, f.li, f.kp.PeerID())
+	installOwnGrant(t, f.h)
 	if err := f.h.SetupSubstrate(f.att, f.q); err != nil {
 		t.Fatal(err)
 	}

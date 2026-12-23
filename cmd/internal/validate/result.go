@@ -250,9 +250,14 @@ func isTotalHandlerSkip(c CheckResult) bool {
 //     the harness something, so no policy empties its assembly.
 //   - resumeAuthor1NotApplicableMarker: CONTINUATION resume draft Am. 1 §9.6
 //     RESUME-AUTHOR-1 at a peer that registers no §3.8 suspension handler,
-//     CONFORMANCE-SUITE §5's conditional-handler class (a dispatch-layer
-//     interface: established by no suspended entry appearing).
-var notApplicableMarkers = []string{keepNotApplicableMarker, renewEmptyNotApplicableMarker, resumeAuthor1NotApplicableMarker}
+//     established by the depth brake's answer carrying no suspended_at (core
+//     -D Am. 5 §10.2; it was "no entry appeared within 5 s" until 2026-12-10,
+//     which §10.1 says establishes nothing).
+//   - noBodyCatchAllNotApplicableMarker: core -D Am. 5 §10.1 as arch -10-c §2
+//     rules it — no_body_handler_written_into_tree_501 at a peer whose
+//     catch-all serves the unwritten slot (ENTITY-CORE-PROTOCOL §3.3's
+//     total-handler exception), established by that answer, 501.
+var notApplicableMarkers = []string{keepNotApplicableMarker, renewEmptyNotApplicableMarker, resumeAuthor1NotApplicableMarker, noBodyCatchAllNotApplicableMarker}
 
 // isNotApplicable reports whether a SKIP is a ruled not-applicable row: not a
 // pass, not a failure of the row, and not counted in the figure (keystone
@@ -574,7 +579,7 @@ func (r *Report) WriteText(w io.Writer, failuresOnly bool) {
 		fmt.Fprintf(w, "         %d skip(s) are §3.3 total-handler declared SKIPs (0.8.2.8) — the peer registers a catch-all, so the 404 row is unconstructible and the peer is conformant; exempt from the FAIL gate\n", postureSkip)
 	}
 	if naSkip > 0 {
-		fmt.Fprintf(w, "         %d row(s) NOT-APPLICABLE as their ruling names it (each row says why: the keep rows where system/signature:keep answered 404 handler_not_found, CONFORMANCE-SUITE §5; RENEW-EMPTY-1 where the floor is never empty, -M Am. 1 §9.7 and Am. 2 §10.5) — not a pass and not in the figure (outside total and skipped; JSON not_applicable)\n", naSkip)
+		fmt.Fprintf(w, "         %d row(s) NOT-APPLICABLE as their ruling names it (each row says why: the keep rows where system/signature:keep answered 404 handler_not_found, CONFORMANCE-SUITE §5; RENEW-EMPTY-1 where the floor is never empty, -M Am. 1 §9.7 and Am. 2 §10.5; RESUME-AUTHOR-1 where the depth brake answers with no suspended_at, -D Am. 5 §10.2) — not a pass and not in the figure (outside total and skipped; JSON not_applicable)\n", naSkip)
 	}
 	if allowedSkip > 0 {
 		fmt.Fprintf(w, "         %d skip(s) allowlisted via -allow-skip — exempt from the FAIL gate\n", allowedSkip)

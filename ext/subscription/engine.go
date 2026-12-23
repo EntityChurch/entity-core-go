@@ -16,6 +16,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -68,6 +69,16 @@ type Engine struct {
 	store         store.ContentStore
 	locationIndex store.LocationIndex
 	debugLog      *log.Logger
+
+	// own is SUBSCRIPTION's own-code index (core -C Am. 8 §14): the engine's
+	// own writes (a lost marker, a termination, the marker sweep) go through
+	// it, judged against SUBSCRIPTION's grant. Built for ownPeer; ownIdentity
+	// is what the grant is verified under (SetOwnCodeIdentity, else derived
+	// from the peer id). Guarded by ownMu.
+	ownMu       sync.Mutex
+	own         *handler.OwnCode
+	ownPeer     crypto.PeerID
+	ownIdentity hash.Hash
 
 	// lastMarkerCollect throttles the bind-time chain-error marker sweep
 	// (see maybeCollectMarkers, chain_error_lost.go). Guarded by mu.
@@ -163,6 +174,9 @@ func NewEngine(cs store.ContentStore, li store.LocationIndex, logger *log.Logger
 // namespace and notification layers) rather than the raw underlying index.
 func (e *Engine) SetLocationIndex(li store.LocationIndex) {
 	e.locationIndex = li
+	e.ownMu.Lock()
+	e.own = nil // the own-code index wraps the index it was built on
+	e.ownMu.Unlock()
 }
 
 // SetMaxSubscribersPerPrefix configures the maximum number of direct subscribers
@@ -1093,15 +1107,52 @@ func (e *Engine) checkLimits(sub *activeSubscription) (limitAction, string) {
 	return limitAllow, ""
 }
 
+// SetOwnCodeIdentity names this peer's system/peer hash, which SUBSCRIPTION's
+// own grant is verified under. Without it the hash is derived from the peer
+// id, which a SHA-256-form peer id cannot give.
+func (e *Engine) SetOwnCodeIdentity(identity hash.Hash) {
+	e.ownMu.Lock()
+	e.ownIdentity, e.own = identity, nil
+	e.ownMu.Unlock()
+}
+
+// ownIndex is the index the engine's own code writes through: the peer's,
+// judged against SUBSCRIPTION's grant (handler.OwnCode). nil before the
+// engine has an index.
+func (e *Engine) ownIndex() store.LocationIndex {
+	e.mu.RLock()
+	li, local := e.locationIndex, e.localPeer
+	e.mu.RUnlock()
+	if li == nil {
+		return nil
+	}
+	e.ownMu.Lock()
+	defer e.ownMu.Unlock()
+	if e.own == nil || e.ownPeer != local {
+		identity := e.ownIdentity
+		if identity.IsZero() && local != "" {
+			identity, _ = types.ComputePeerIdentityHashFromPeerID(local)
+		}
+		e.own, e.ownPeer = handler.NewOwnCode(e.store, li, local, identity, handlerPattern), local
+	}
+	return e.own.Index()
+}
+
 func (e *Engine) terminateSubscription(subscriptionID, reason string) {
 	e.debugf("terminating subscription %s: %s", subscriptionID, reason)
 
 	// Remove from engine index.
 	e.Remove(subscriptionID)
 
-	// Remove subscription entity from tree.
+	// Remove subscription entity from tree: SUBSCRIPTION's own code, under
+	// its grant (core -C Am. 8 §14). A refusal leaves the entity bound, and
+	// Load re-arms it at the next start; it is logged, never dropped.
 	path := "system/subscription/" + subscriptionID
-	e.locationIndex.Remove(path)
+	if w := e.ownIndex(); w != nil {
+		if _, _, err := w.Remove(path); err != nil {
+			log.Printf("[subscription] terminating %s: the removal of %s failed: %v", subscriptionID, path, err)
+		}
+	}
 
 	// Any end §3 gives a subscription ends its retention of the delivery
 	// token's chain (companion DRAFT 8 item 20): every generation at its path

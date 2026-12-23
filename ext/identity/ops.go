@@ -626,15 +626,22 @@ func (h *Handler) applyProcessAttestationSideEffects(
 	// signature (companion DRAFT 15 item 54). The entry for the old handle is
 	// kept (§5.1). Until DRAFT 15 go moved a recovery's entry on phase 1 alone
 	// and removed the old one.
+	var failures []sideEffectFailure
 	switch a.Kind() {
 	case types.KindIdentityRotationHandoff, types.KindIdentityRotationRecovery:
-		followHandle(hctx.Store, hctx.LocationIndex, attHash, a)
+		if _, err := followHandle(hctx.Store, hctx.LocationIndex, attHash, a); err != nil {
+			failures = append(failures, sideEffectFailure{
+				subkind:   types.EventSubkindFailureObservation,
+				handlerID: HandlerIDUpdateHandleCacheTo,
+				errCode:   "contacts_write_failed", errDetail: err.Error(),
+			})
+		}
 	}
 	// The local capability effects, shared with the arrival road
 	// (applyCapEffects), a revocation's among them (repair set §7.14 item 3):
 	// liveness flips on the next query, but dispatch re-checks no liveness,
 	// so until cut H a revocation's cap stayed presentable.
-	return h.applyCapEffects(hctx, attHash, a)
+	return append(failures, h.applyCapEffects(hctx, attHash, a)...)
 }
 
 // validateIdentityCreateStructure enforces structural invariants for

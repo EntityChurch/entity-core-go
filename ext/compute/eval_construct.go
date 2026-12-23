@@ -172,6 +172,13 @@ func materialize(v interface{}, cs store.ContentStore) (interface{}, error) {
 				return nil, err
 			}
 			if ent, ok := me.(entity.Entity); ok {
+				// Referenced by hash, so it is held: a closure or a bare
+				// entity element is not otherwise put on this road.
+				if cs != nil {
+					if _, err := cs.Put(ent); err != nil {
+						return nil, err
+					}
+				}
 				out[i] = ent.ContentHash
 			} else {
 				out[i] = me

@@ -200,6 +200,11 @@ type ExecuteOpts struct {
 	// Per-dispatch and NOT inherited by sub-dispatches — it marks only the one
 	// advance the delivery mechanism initiated. See WithReactiveTrigger.
 	ReactiveTrigger bool
+	// OpenConnectionOnly adds the dial-only mark to this sub-request (see
+	// WithOpenConnectionOnly): it and every sub-dispatch below it open no
+	// connection. Go's SDK option, never on the wire. A handler may add it;
+	// nothing removes it.
+	OpenConnectionOnly bool
 	// StoredCapability marks Capability as STORED authority: a capability
 	// this request did not carry and the wire-entry verify_request never saw
 	// — a continuation's dispatch_capability, accepted at install and wielded
@@ -523,7 +528,11 @@ type HandlerContext struct {
 	// marks only the advance the delivery mechanism initiated — never its
 	// onward chain dispatches.
 	ReactiveTrigger bool
-	Included        map[hash.Hash]entity.Entity
+	// openConnectionOnly is the dial-only mark (OpenConnectionOnly,
+	// MarkOpenConnectionOnly): set where a marked dispatch starts and on every
+	// sub-request below it, never cleared, never on the wire.
+	openConnectionOnly bool
+	Included           map[hash.Hash]entity.Entity
 	// Execute dispatches a local or remote EXECUTE request from within a handler.
 	// Injected by the Dispatcher at dispatch time to avoid import cycles.
 	// Handlers call this to invoke other handlers, governed by capabilities and bounds.

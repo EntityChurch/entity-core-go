@@ -5,10 +5,13 @@ import (
 	"sync"
 	"testing"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -30,6 +33,10 @@ type autoVersionFixture struct {
 	// notifying is the hook-carrying index, so a test can observe writes
 	// after auto-version (a hook added later runs later).
 	notifying *store.NotifyingLocationIndex
+	// kp and identity are the peer's: REVISION's own grant is signed by them
+	// (installed as the peer installs it at start), and so is applierCap.
+	kp       crypto.Keypair
+	identity entity.Entity
 }
 
 func newAutoVersionFixture(t *testing.T) *autoVersionFixture {
@@ -65,6 +72,12 @@ func newAutoVersionFixture(t *testing.T) *autoVersionFixture {
 	tracker.SetLocalPeerID(pid, identity.ContentHash)
 	av.SetLocalPeerID(pid, identity.ContentHash)
 
+	// REVISION's own code removes a withdrawn apply record under its grant
+	// (§3j.2; core -C Am. 8 §14), so the fixture has it, as a peer does.
+	if _, err := peer.InstallHandlerGrant(kp, identity, cs, nsLI, handlerPattern, (&Handler{}).Manifest().InternalScope); err != nil {
+		t.Fatal(err)
+	}
+
 	tracker.Load()
 	av.Load()
 
@@ -78,7 +91,69 @@ func newAutoVersionFixture(t *testing.T) *autoVersionFixture {
 		done:    done,
 
 		notifying: notifying,
+		kp:        kp,
+		identity:  identity,
 	}
+}
+
+// applierCap is a capability this peer issued to another key, covering every
+// revision operation and get/put on data/: what a caller's apply runs under.
+// Signed, its signature at its pointer, its issuance recorded, so a
+// completion's re-verification (§3j.2) finds it standing.
+func (f *autoVersionFixture) applierCap(t *testing.T) entity.Entity {
+	t.Helper()
+	return f.issuedCap(t, []types.GrantEntry{{
+		Handlers:   types.CapabilityScope{Include: []string{"system/revision"}},
+		Operations: types.CapabilityScope{Include: []string{"*"}},
+		Resources:  types.CapabilityScope{Include: []string{"data/", "data/*"}},
+	}, {
+		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+		Operations: types.CapabilityScope{Include: []string{"get", "put"}},
+		Resources:  types.CapabilityScope{Include: []string{"data/", "data/*"}},
+	}})
+}
+
+// issuedCap is a capability this peer issued to a fresh key with grants,
+// standing as applierCap's is.
+func (f *autoVersionFixture) issuedCap(t *testing.T, grants []types.GrantEntry) entity.Entity {
+	t.Helper()
+	caller, _ := crypto.Generate()
+	callerID, _ := caller.IdentityEntity()
+	f.cs.Put(callerID)
+	capEnt, err := types.CapabilityTokenData{
+		Grants:    grants,
+		Granter:   types.SingleSigGranter(f.identity.ContentHash),
+		Grantee:   callerID.ContentHash,
+		CreatedAt: 1000,
+	}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := types.SignatureData{Target: capEnt.ContentHash, Signer: f.identity.ContentHash, Signature: f.kp.Sign(capEnt.ContentHash.Bytes())}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.cs.Put(capEnt)
+	f.cs.Put(sig)
+	f.cs.Put(f.identity)
+	if err := f.li.Set(types.LocalSignaturePath(capEnt.ContentHash), sig.ContentHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := capability.RecordIssuance(f.cs, f.li.Set, capEnt); err != nil {
+		t.Fatal(err)
+	}
+	return capEnt
+}
+
+// underApplier is hctx as a caller's request under f.applierCap, so an
+// apply it starts records a capability (§3j.2).
+func (f *autoVersionFixture) underApplier(t *testing.T, hctx *handler.HandlerContext) *handler.HandlerContext {
+	t.Helper()
+	c := *hctx
+	c.Origin = handler.OriginRequest
+	c.CallerCapability = f.applierCap(t)
+	c.LocalIdentityHash = f.identity.ContentHash
+	return &c
 }
 
 func (f *autoVersionFixture) putEntity(t *testing.T, path, typeName string, data interface{}) hash.Hash {

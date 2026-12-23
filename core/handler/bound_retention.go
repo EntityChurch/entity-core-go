@@ -83,6 +83,18 @@ func PeerConfigAuthority(mintedUnder hash.Hash) string {
 	return "identity-configure:" + mintedUnder.String()
 }
 
+// ApplyAuthority names the authority a REVISION `applying` record keeps: the
+// capability the apply ran under (PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-
+// NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3j.2), whose chain the record's
+// completion re-verifies. It is named by the RECORD's content hash, not the
+// capability's alone: a generation under it exists only because REVISION
+// wrote that exact record (prefix, version, from and capability), so a record
+// written or altered by anyone else has none, and its completion binds nothing.
+// Bound at system/revision/{H}/applying.
+func ApplyAuthority(record hash.Hash) string {
+	return "revision-apply:" + record.String()
+}
+
 // BoundAuthority reports the authority e binds, for an entity whose binding
 // is a stored authority a retention serves; ok is false for any other entity.
 // The core's own retentions end by the same rule as an extension's (core C
@@ -121,6 +133,12 @@ func BoundAuthority(e entity.Entity) (string, bool) {
 			return "", false
 		}
 		return DeliveryAuthority(d.DeliverToken, d.SubscriberCapability), true
+	case types.TypeRevisionApplying:
+		var d types.RevisionApplyingData
+		if ecf.Decode(e.Data, &d) != nil || d.Capability.IsZero() {
+			return "", false
+		}
+		return ApplyAuthority(e.ContentHash), true
 	case types.TypeContinuation, types.TypeContinuationJoin:
 		var d struct {
 			DispatchCapability hash.Hash `cbor:"dispatch_capability,omitzero"`

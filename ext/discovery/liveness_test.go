@@ -39,7 +39,7 @@ func livenessRig(t *testing.T) (*Handler, *stubBackend, *fakeClock, store.Conten
 	clk := &fakeClock{t: time.UnixMilli(1_730_000_000_000)}
 	h := NewHandler()
 	h.now = clk.now
-	h.SetupStore(NewPeerBinder(cs, li))
+	h.SetupStore(discoveryGrant(t, cs, li, h.Manifest().InternalScope))
 	stub := newStubBackend("mdns", nil)
 	h.RegisterBackend(stub)
 	return h, stub, clk, cs, li
@@ -71,6 +71,7 @@ func sighting(key string, ttl time.Duration, at time.Time, hint cbor.RawMessage)
 // entities before the fix.
 func TestReobservingOneServiceBindsOneCandidate(t *testing.T) {
 	h, stub, clk, cs, li := livenessRig(t)
+	base := cs.Len() // the rig's own entities: identity, grant, signature
 	const key = "peer-a:primary._entity-core._udp.local."
 	hint := mdnsHint(t, "a.local.", 9000)
 
@@ -82,7 +83,7 @@ func TestReobservingOneServiceBindsOneCandidate(t *testing.T) {
 	if got := li.LenPrefix(types.CandidatePrefix("mdns")); got != 1 {
 		t.Fatalf("after %d re-observations of one service: %d bindings, want 1", N, got)
 	}
-	if got := cs.Len(); got != 1 {
+	if got := cs.Len() - base; got != 1 {
 		t.Fatalf("after %d unchanged re-observations: %d stored entities, want 1 (a last_seen refresh writes nothing)", N, got)
 	}
 	if got := h.LiveCandidates("mdns"); got != 1 {
@@ -108,6 +109,7 @@ func TestReobservingOneServiceBindsOneCandidate(t *testing.T) {
 // nothing.
 func TestAgeReaperRemovesAfterGraceWindow(t *testing.T) {
 	h, stub, clk, cs, li := livenessRig(t)
+	base := cs.Len() // the rig's own entities: identity, grant, signature
 	const key = "peer-b:primary._entity-core._udp.local."
 	prefix := types.CandidatePrefix("mdns")
 	stub.pushObserve(sighting(key, 60*time.Second, clk.now(), mdnsHint(t, "b.local.", 9000)))
@@ -132,7 +134,7 @@ func TestAgeReaperRemovesAfterGraceWindow(t *testing.T) {
 	if h.LiveCandidates("mdns") != 0 {
 		t.Fatal("live index not cleared on reap")
 	}
-	if cs.Len() != 1 {
+	if cs.Len()-base != 1 {
 		t.Fatal("§7: the stored entity is retained after reap")
 	}
 }

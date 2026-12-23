@@ -164,6 +164,7 @@ func newOperatorFixture(t *testing.T) *operatorFixture {
 	h := NewHandler()
 	h.SetupStore(cs, li, localKp.PeerID())
 	h.SetupAuthority(localKp, localIdentity)
+	installOwnGrant(t, h)
 
 	// hctx setup — operator-as-caller:
 	//   - Author = O (the operator initiated the EXECUTE)

@@ -326,6 +326,14 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 				Resources:  types.CapabilityScope{Include: []string{HandlerPattern, HandlerPattern + "/*"}},
 				Operations: types.CapabilityScope{Include: []string{OpScan, OpAnnounce, OpAnnounceStop}},
 			},
+			{
+				// DISCOVERY's own code (core -C Am. 8 §14): the binder
+				// materializes and reaps candidates, on announcements other
+				// hosts make and on the reaper's timer.
+				Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+				Operations: types.CapabilityScope{Include: []string{"put"}},
+				Resources:  types.CapabilityScope{Include: []string{"system/discovery/candidate/*"}},
+			},
 		},
 	}
 }
@@ -743,7 +751,9 @@ func (h *Handler) reapLocked(backend, key string) {
 	binder := h.binder
 	h.mu.RUnlock()
 	if binder != nil {
-		_ = binder.Reap(c.path, c.hash)
+		if err := binder.Reap(c.path, c.hash); err != nil {
+			log.Printf("[discovery] %v", err)
+		}
 	}
 }
 

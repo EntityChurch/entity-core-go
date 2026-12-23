@@ -169,8 +169,22 @@ func buildScopeBinding(v interface{}, cs store.ContentStore) (types.ComputeScope
 			EntityHash: &h,
 		}, nil
 	default:
-		// A value holding a closure in flight is stored as its entity: the
-		// road is never materialized.
+		// N1 (§2.3), as the road-and-memo proposal Am. 2 §10.2 rules it: a
+		// closure or entity an array holds has been placed into this scope's
+		// data, so it is referenced by its bare system/hash, at any depth,
+		// never inlined: materialize's element-wise form, the one a result
+		// and a construct field already take. go stored it inline until
+		// 2026-12-10, so a scope holding one hashed differently here than at
+		// py, and a closure over it named an env no other peer resolves
+		// (CX-19). A value holding a closure in flight anywhere else is
+		// stored as its entity: the road is never materialized.
+		if arr, ok := v.([]interface{}); ok {
+			mv, err := materialize(arr, cs)
+			if err != nil {
+				return types.ComputeScopeBinding{}, err
+			}
+			return types.ComputeScopeBinding{Kind: types.ScopeBindingKindValue, Value: mv}, nil
+		}
 		return types.ComputeScopeBinding{
 			Kind:  types.ScopeBindingKindValue,
 			Value: unroadDeep(v),

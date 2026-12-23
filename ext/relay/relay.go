@@ -110,6 +110,24 @@ type InboxRelayResolver interface {
 	Resolve(destinationPeerID string) (types.InboxRelayData, bool)
 }
 
+// ContextInboxRelayResolver is an InboxRelayResolver whose lookup may reach
+// another peer, and so takes the caller's ctx: go's dial-only option (an SDK
+// feature, core/handler's package doc) rides it, so a lookup made for a
+// dial-only forward opens no connection. The relay handler uses it when the
+// resolver has it (ResolveInboxRelay).
+type ContextInboxRelayResolver interface {
+	InboxRelayResolver
+	ResolveContext(ctx context.Context, destinationPeerID string) (types.InboxRelayData, bool)
+}
+
+// ResolveInboxRelay resolves through r, passing ctx when r takes one.
+func ResolveInboxRelay(ctx context.Context, r InboxRelayResolver, destinationPeerID string) (types.InboxRelayData, bool) {
+	if cr, ok := r.(ContextInboxRelayResolver); ok {
+		return cr.ResolveContext(ctx, destinationPeerID)
+	}
+	return r.Resolve(destinationPeerID)
+}
+
 // NopInboxRelayResolver returns "no declaration known" for every peer —
 // the conservative default that lets §6.2.1 fallback use the default
 // convention.
@@ -697,7 +715,7 @@ func (h *Handler) handleForward(ctx context.Context, req *handler.Request) (*han
 		// delivery works over a session too. RELAY Part II (draft) makes the
 		// raw forward the only path; until it folds both stay (A-81).
 		var err error
-		if decl, ok := h.currentResolver().Resolve(rd.Destination); ok && decl.Inbox != "" {
+		if decl, ok := ResolveInboxRelay(ctx, h.currentResolver(), rd.Destination); ok && decl.Inbox != "" {
 			// The carried delivery is an inbox:receive this relay authors
 			// under the grant the destination delivered: an outbound
 			// sub-dispatch, through the gate like the forward.
@@ -727,7 +745,7 @@ func (h *Handler) handleForward(ctx context.Context, req *handler.Request) (*han
 			// look up the declared inbox-relay; honor it if we serve
 			// the destination; else use the default convention; else
 			// surface no_inbox_relay/502 (never a silent drop).
-			storedAt, code, ferr := h.queueFallback(req, rd, innerEnt, localPeerID)
+			storedAt, code, ferr := h.queueFallback(ctx, req, rd, innerEnt, localPeerID)
 			if ferr != nil {
 				return handler.NewErrorResponse(500, "internal_error",
 					"§6.2.1 fallback store failed: "+ferr.Error())
@@ -806,7 +824,7 @@ func (h *Handler) handleForward(ctx context.Context, req *handler.Request) (*han
 		// Intermediate-hop unreachable next also falls back per §6.2.1
 		// + §3.5 — declaration lookup; default convention; or
 		// no_inbox_relay/502.
-		storedAt, code, ferr := h.queueFallback(req, rd, innerEnt, localPeerID)
+		storedAt, code, ferr := h.queueFallback(ctx, req, rd, innerEnt, localPeerID)
 		if ferr != nil {
 			return handler.NewErrorResponse(500, "internal_error",
 				"§6.2.1 fallback store failed: "+ferr.Error())
@@ -943,13 +961,13 @@ func (h *Handler) resolveFromTable(req *handler.Request, destinationPeerID strin
 // via the OutboundDispatcher seam — deferred per v1 cohort scope. v1
 // Go falls through to default-or-no-inbox-relay when the declared
 // relay is someone else; future work wires the cross-relay store.
-func (h *Handler) resolveFallbackTarget(destinationPeerID, localPeerID string) (namespace string, code string) {
+func (h *Handler) resolveFallbackTarget(ctx context.Context, destinationPeerID, localPeerID string) (namespace string, code string) {
 	h.mu.RLock()
 	resolver := h.resolver
 	disableDefault := h.disableDefaultFallback
 	h.mu.RUnlock()
 
-	if decl, ok := resolver.Resolve(destinationPeerID); ok {
+	if decl, ok := ResolveInboxRelay(ctx, resolver, destinationPeerID); ok {
 		// Try declared entries in ascending priority order.
 		entries := append([]types.InboxRelayEntry(nil), decl.Relays...)
 		sortByPriority(entries)
@@ -1006,11 +1024,11 @@ func sortByPriority(es []types.InboxRelayEntry) {
 // The second return value is the error code to surface to the caller
 // (empty on success, RelayErrNoInboxRelay when neither declaration nor
 // default-convention yields a usable target).
-func (h *Handler) queueFallback(req *handler.Request, rd types.ForwardRequestData, innerEnt entity.Entity, localPeerID string) (string, string, error) {
+func (h *Handler) queueFallback(ctx context.Context, req *handler.Request, rd types.ForwardRequestData, innerEnt entity.Entity, localPeerID string) (string, string, error) {
 	if localPeerID == "" {
 		return "", "", errors.New("relay local peer-id not configured (SetupStore not called)")
 	}
-	namespace, code := h.resolveFallbackTarget(rd.Destination, localPeerID)
+	namespace, code := h.resolveFallbackTarget(ctx, rd.Destination, localPeerID)
 	if code != "" {
 		return "", code, nil // §3.5 + §6.2.1 fail-closed surface (no silent drop)
 	}

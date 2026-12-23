@@ -8,6 +8,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/types"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -360,4 +361,24 @@ func TestDispatchOutboundReentryAncestors(t *testing.T) {
 			t.Fatalf("status %d, reached Execute %v: want 400 and no sub-dispatch", resp.Status, called)
 		}
 	})
+}
+
+// TestRecordReportsTheBoundsAsReceived — -D Am. 5 §10.3: record answers the
+// bounds the EXECUTE carried, each member present only if it arrived, and {}
+// for an EXECUTE with none.
+func TestRecordReportsTheBoundsAsReceived(t *testing.T) {
+	seven := uint64(7)
+	h := NewRecordHandler()
+	resp, err := h.Handle(context.Background(), &handler.Request{Operation: "record", Context: &handler.HandlerContext{Bounds: &types.BoundsData{Budget: &seven}}})
+	if err != nil || resp.Status != 200 {
+		t.Fatalf("record: %v %+v", err, resp)
+	}
+	want, _ := ecf.Encode(map[string]interface{}{"bounds": map[string]interface{}{"budget": uint64(7)}})
+	if string(resp.Result.Data) != string(want) {
+		t.Fatalf("record answered %x, want %x: only the member that arrived", resp.Result.Data, want)
+	}
+	resp, _ = h.Handle(context.Background(), &handler.Request{Operation: "record", Context: &handler.HandlerContext{}})
+	if empty, _ := ecf.Encode(map[string]interface{}{}); string(resp.Result.Data) != string(empty) {
+		t.Fatalf("record with no bounds answered %x, want {}", resp.Result.Data)
+	}
 }

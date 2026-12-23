@@ -139,6 +139,10 @@ func TestOnTreeChange_SyncedExclusionRevokesByMarker(t *testing.T) {
 	tok := bindRoleDerivedToken(t, hctx, c, peer, 100)
 	h := NewHandler()
 	h.SetupStore(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID)
+	kp, _ := crypto.Generate()
+	id, _ := kp.IdentityEntity()
+	h.SetupAuthority(kp, id)
+	installOwnGrant(t, h)
 
 	excl, err := types.RoleExclusionData{ExcludedBy: makeFakeHash(0x01), ExcludedAt: 500}.ToEntity()
 	if err != nil {
@@ -157,6 +161,12 @@ func TestOnTreeChange_SyncedExclusionRevokesByMarker(t *testing.T) {
 		ChangeType: store.ChangeCreated,
 	})
 	assertRevokedByMarker(t, hctx, tok)
+	// The sweep also unbinds what it revoked (core -C Am. 8 §14: under
+	// ROLE's grant, which must cover it; multi-peer role_sec_4 caught a
+	// grant that covered only the marker, the unbinds failing silently).
+	if _, still := hctx.LocationIndex.Get(RoleDerivedTokenPath(c, peer, tok.ContentHash)); still {
+		t.Fatal("the swept token is still bound at its role-derived path")
+	}
 }
 
 // listFails is a location index whose checked listing fails, as a store

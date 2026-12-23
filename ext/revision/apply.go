@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -75,7 +77,18 @@ type applyWriter struct {
 	remove func(path string) error
 	cs     store.ContentStore
 	cas    func(path string, expected, new hash.Hash) error
+	// bindOK, when set, is checked before each binding: a completion's
+	// row-1 check against the apply's capability (§3j.2). False stops the
+	// apply with errApplyWithdrawn. A first apply checked every binding
+	// before its first write (authorizeTranscription) and leaves it nil.
+	bindOK func(path string) bool
+	// recorded, when set, is called once the record is bound.
+	recorded func()
 }
+
+// errApplyWithdrawn is §3j.2: the apply's capability no longer holds, or does
+// not cover a binding, so the completion binds nothing more.
+var errApplyWithdrawn = errors.New("the capability the apply ran under no longer authorizes it (§3j.2)")
 
 // transcriptionStep is one binding of a transcription: Path (relative to the
 // prefix) moves from the value `from`'s trie binds there (zero: none) to the
@@ -130,15 +143,24 @@ func liveHolds(cur hash.Hash, bound bool, v hash.Hash) bool {
 // KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3f.3,
 // G-20d-6 [MUST]). {H} is a hash, so recovery reads the prefix from the
 // record, and a prefix with no revision config is completed too.
-func writeApplyRecord(w applyWriter, prefix, ph string, from, target hash.Hash) error {
-	ent, err := types.RevisionApplyingData{Prefix: prefix, Version: target, From: from}.ToEntity()
+//
+// capability is the capability the apply ran under (§3j.2), zero on the
+// peer's own act.
+func writeApplyRecord(w applyWriter, prefix, ph string, from, target, capability hash.Hash) error {
+	ent, err := types.RevisionApplyingData{Prefix: prefix, Version: target, From: from, Capability: capability}.ToEntity()
 	if err != nil {
 		return err
 	}
 	if _, err := w.cs.Put(ent); err != nil {
 		return err
 	}
-	return w.set(applyingPath(ph), ent.ContentHash)
+	if err := w.set(applyingPath(ph), ent.ContentHash); err != nil {
+		return err
+	}
+	if w.recorded != nil {
+		w.recorded()
+	}
+	return nil
 }
 
 // readApplyRecord reads the apply recorded at system/revision/{ph}/applying.
@@ -177,8 +199,8 @@ func readApplyRecord(w applyWriter, ph string) (types.RevisionApplyingData, bool
 // serializes the auto-version emit, not a direct `put`, so the race exists
 // without a crash too; a replay of a stopped apply re-binds only what the
 // stop left at `from`.
-func applyVersion(w applyWriter, prefix, ph string, from, target hash.Hash) error {
-	if err := writeApplyRecord(w, prefix, ph, from, target); err != nil {
+func applyVersion(w applyWriter, prefix, ph string, from, target, capability hash.Hash) error {
+	if err := writeApplyRecord(w, prefix, ph, from, target, capability); err != nil {
 		return fmt.Errorf("record apply: %w", err)
 	}
 	var fromRoot hash.Hash
@@ -213,6 +235,9 @@ func applyVersion(w applyWriter, prefix, ph string, from, target hash.Hash) erro
 			// Already the target's value, or a live write the transcription
 			// did not read from `from`: neither is rebound.
 			continue
+		}
+		if w.bindOK != nil && !w.bindOK(p) {
+			return errApplyWithdrawn
 		}
 		if types.IsDeletionMarker(b.To) {
 			err = w.remove(p)
@@ -269,7 +294,16 @@ func advanceHead(w applyWriter, ph string, from, target hash.Hash) error {
 // head then advances. A record left after head already advanced only needs
 // removing. A head that is neither is an apply this peer cannot finish: an
 // error, never a skip. It returns the prefix the record names.
-func completeApply(w applyWriter, ph string) (string, bool, error) {
+//
+// The completion is not the peer's own act (§3j, core -C Am. 8 §14): it runs
+// under the capability the apply ran under. standing re-verifies the record's
+// capability now and returns the writer that binds under it, with each
+// binding checked against it; holds false means it no longer holds, and err a
+// store failure that could not say. A record with no capability, or one whose
+// capability does not hold or stops covering a binding, completes nothing
+// more: the record is removed through w, which writes under the handler's own
+// grant, head stays at `from`, and what already landed stays (§3j.2).
+func completeApply(w applyWriter, ph string, standing func(types.RevisionApplyingData) (applyWriter, bool, error)) (string, bool, error) {
 	rec, ok, err := readApplyRecord(w, ph)
 	if !ok || err != nil {
 		return "", ok, err
@@ -281,7 +315,113 @@ func completeApply(w applyWriter, ph string) (string, bool, error) {
 	if hasHead == rec.From.IsZero() || (hasHead && head != rec.From) {
 		return rec.Prefix, true, fmt.Errorf("apply of %s at %s: head is %s, neither the version applied nor its from %s", rec.Version, rec.Prefix, head, rec.From)
 	}
-	return rec.Prefix, true, applyVersion(w, rec.Prefix, ph, rec.From, rec.Version)
+	if rec.Capability.IsZero() {
+		return rec.Prefix, true, w.remove(applyingPath(ph))
+	}
+	sw, holds, err := standing(rec)
+	if err != nil {
+		return rec.Prefix, true, err
+	}
+	if !holds {
+		return rec.Prefix, true, w.remove(applyingPath(ph))
+	}
+	err = applyVersion(sw, rec.Prefix, ph, rec.From, rec.Version, rec.Capability)
+	if errors.Is(err, errApplyWithdrawn) {
+		return rec.Prefix, true, w.remove(applyingPath(ph))
+	}
+	return rec.Prefix, true, err
+}
+
+// standingHolds is §3j.2's re-read of the capability an apply ran under, as
+// stored authority is re-read at dispatch (core §6.8 *Provenance*;
+// Dispatcher.storedCapabilityStanding): held, its chain resolved from what
+// was kept, structurally valid, every link valid now, no link revoked, and
+// its root issued here. holds false is a verdict; err is a store failure that
+// could not reach one, never read as either.
+func standingHolds(cs store.ContentStore, li store.LocationIndex, local crypto.PeerID, capHash hash.Hash) (entity.Entity, bool, error) {
+	dcs, dli := store.DurableContent(cs), store.DurableIndex(li)
+	capEnt, ok := dcs.Get(capHash)
+	if !ok {
+		return entity.Entity{}, false, nil
+	}
+	included, err := capability.CollectChainBundle(capEnt, dcs, dli)
+	if err != nil {
+		return entity.Entity{}, false, nil
+	}
+	included[capEnt.ContentHash] = capEnt
+	if capability.VerifyChainStructure(capEnt, included, local) != nil || capability.ChainValidity(capEnt, included) != nil {
+		return entity.Entity{}, false, nil
+	}
+	revoked, err := capability.Revocation(capEnt, capability.RevocationContext{ContentStore: dcs, LocationIndex: dli, Included: included})
+	if err != nil {
+		return entity.Entity{}, false, err
+	}
+	if revoked || capability.IssuedHere(capEnt, included, dcs, dli) != nil {
+		return entity.Entity{}, false, nil
+	}
+	return capEnt, true, nil
+}
+
+// completePending completes the apply pending at ph (completeApply): own is
+// the handler's own-code context (handler.OwnCodeContext), which reads and
+// removes the record; standingCtx builds the context that binds under the
+// apply's capability once standingHolds has re-verified it.
+func completePending(own *handler.HandlerContext, ph string, standingCtx func(capEnt entity.Entity) *handler.HandlerContext, warnings *[]types.RevisionCascadeWarningData) error {
+	_, _, err := completeApply(hctxWriter(own, opRecoverApply, warnings), ph, func(rec types.RevisionApplyingData) (applyWriter, bool, error) {
+		// The record is REVISION's only if REVISION kept its capability's
+		// chain under it (handler.ApplyAuthority names the record). The
+		// field is a claim anyone who can write the path can make, naming
+		// any capability held here; the retention is not (go -10-e: §3j
+		// as drafted reads the authority from the record).
+		if ours, err := recordedByRevision(own, ph, rec); err != nil || !ours {
+			return applyWriter{}, false, err
+		}
+		capEnt, holds, err := standingHolds(own.Store, own.LocationIndex, own.LocalPeerID, rec.Capability)
+		if err != nil || !holds {
+			return applyWriter{}, holds, err
+		}
+		sctx := standingCtx(capEnt)
+		sw := hctxWriter(sctx, opRecoverApply, warnings)
+		sw.bindOK = func(p string) bool { return sctx.CheckCallerPathIn("system/tree", "put", p) == nil }
+		return sw, true, nil
+	})
+	return err
+}
+
+// recordedByRevision reports whether the apply record at ph is one REVISION
+// wrote: a retention generation under ApplyAuthority(the record's hash) is
+// held at its path. A content store that keeps no retentions can say nothing,
+// and the record is not trusted.
+func recordedByRevision(own *handler.HandlerContext, ph string, rec types.RevisionApplyingData) (bool, error) {
+	ent, err := rec.ToEntity()
+	if err != nil {
+		return false, nil
+	}
+	abs := capability.Canonicalize(applyingPath(ph), own.LocalPeerID)
+	return store.RetainsUnder(store.DurableContent(own.Store), store.BoundEffect(abs, handler.ApplyAuthority(ent.ContentHash)))
+}
+
+// standingContext is a request rooted at the apply's capability (§3j.2: a
+// row-1 access under a standing capability a principal armed), on hctx's
+// store and tree, with REVISION's grant and serve bound. It is built fresh,
+// not copied, so nothing of the later caller whose operation reached the
+// pending apply rides into it. The peer is the author.
+func standingContext(hctx *handler.HandlerContext, capEnt entity.Entity) *handler.HandlerContext {
+	return &handler.HandlerContext{
+		Origin:            handler.OriginRequest,
+		Store:             hctx.Store,
+		LocationIndex:     hctx.LocationIndex,
+		LocalPeerID:       hctx.LocalPeerID,
+		LocalIdentityHash: hctx.LocalIdentityHash,
+		HandlerPattern:    hctx.HandlerPattern,
+		HandlerGrant:      hctx.HandlerGrant,
+		ServeBound:        hctx.ServeBound,
+		ServeBoundOf:      hctx.ServeBoundOf,
+		ConstraintKeysOf:  hctx.ConstraintKeysOf,
+		CallerCapability:  capEnt,
+		Author:            hctx.LocalPeerID,
+		AuthorHash:        hctx.LocalIdentityHash,
+	}
 }
 
 // hctxWriter writes through a handler context under operation op, collecting
@@ -326,7 +466,28 @@ func (h *Handler) transcribe(hctx *handler.HandlerContext, prefix, op string, fr
 	if resp := authorizeTranscription(hctx, prefix, op, from, target); resp != nil {
 		return resp
 	}
-	if err := applyVersion(hctxWriter(hctx, op, warnings), prefix, ph, from, target); err != nil {
+	w := hctxWriter(hctx, op, warnings)
+	// §3j.2: the record carries the capability the bindings were checked
+	// against, and the handler keeps its chain while the record is bound, so
+	// a completion after a restart re-verifies it from what was kept.
+	var applyCap hash.Hash
+	if !hctx.PeerOwnAct() && !hctx.NoAuthority() {
+		applyCap = hctx.CallerCapability.ContentHash
+		recEnt, err := types.RevisionApplyingData{Prefix: prefix, Version: target, From: from, Capability: applyCap}.ToEntity()
+		if err != nil {
+			return walkFailure(op+": record the apply", err)
+		}
+		retention, err := hctx.BeginBoundRetention(store.QualifyPath(string(hctx.LocalPeerID), applyingPath(ph)), handler.ApplyAuthority(recEnt.ContentHash))
+		if err != nil {
+			return walkFailure(op+": keep the apply's capability", err)
+		}
+		defer retention.Abandon()
+		if err := hctx.KeepCapability(hctx.CallerCapability, retention.Effect()); err != nil {
+			return walkFailure(op+": keep the apply's capability", err)
+		}
+		w.recorded = func() { _ = retention.Bound() }
+	}
+	if err := applyVersion(w, prefix, ph, from, target, applyCap); err != nil {
 		// The record stays: the apply is completed before the prefix is
 		// next served, and at startup.
 		return walkFailure(op+": apply", err)
@@ -334,26 +495,11 @@ func (h *Handler) transcribe(hctx *handler.HandlerContext, prefix, op string, fr
 	return nil
 }
 
-// peerOwnAct is hctx as the peer's own act (core -C Amendment 1): no caller
-// capability, the dispatch marked OriginPeer, and the peer as author.
-// Completing an unfinished apply re-applies bindings authorized before the
-// apply's first write; it records the peer as their author and is never
-// done under a later caller's authority (PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-
-// BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3f.3, §3f.5).
-func peerOwnAct(hctx *handler.HandlerContext) *handler.HandlerContext {
-	own := *hctx
-	own.Origin = handler.OriginPeer
-	own.CallerCapability = entity.Entity{}
-	own.PropagatedCallerCapability = entity.Entity{}
-	own.Author = hctx.LocalPeerID
-	own.AuthorHash = hctx.LocalIdentityHash
-	return &own
-}
-
 // completePendingApply is H-11 item 3 on the handler's road: before a
 // revision operation of the prefix runs, an apply left unfinished there (a
-// running peer whose binding failed) is completed, as the peer's own act.
-// The caller holds h.mu.
+// running peer whose binding failed) is completed under the capability it ran
+// under, never as the peer's own act and never under this later caller's
+// (§3j; core -C Am. 8 §14). The caller holds h.mu.
 func (h *Handler) completePendingApply(hctx *handler.HandlerContext, prefix string) *handler.Response {
 	ph := PrefixHash(prefix)
 	if _, ok := hctx.LocationIndex.Get(applyingPath(ph)); !ok {
@@ -362,7 +508,9 @@ func (h *Handler) completePendingApply(hctx *handler.HandlerContext, prefix stri
 	unlock := h.beginTranscription(prefix)
 	defer unlock()
 	var warnings []types.RevisionCascadeWarningData
-	if _, _, err := completeApply(hctxWriter(peerOwnAct(hctx), opRecoverApply, &warnings), ph); err != nil {
+	own := handler.OwnCodeContext(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID, hctx.LocalIdentityHash, handlerPattern)
+	standing := func(capEnt entity.Entity) *handler.HandlerContext { return standingContext(hctx, capEnt) }
+	if err := completePending(own, ph, standing, &warnings); err != nil {
 		return walkFailure("complete the unfinished apply at "+prefix, err)
 	}
 	return nil

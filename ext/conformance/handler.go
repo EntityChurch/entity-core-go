@@ -45,7 +45,59 @@ const (
 	// PatternDispatchOutbound — system/validate/dispatch-outbound:dispatch
 	// proves §6.13(b)/§6.11 outbound-seam-via-reentry.
 	PatternDispatchOutbound = "system/validate/dispatch-outbound"
+	// PatternRecord — system/validate/record:record reports the bounds the
+	// EXECUTE carried, as received (core -D Am. 5 §10.3).
+	PatternRecord = "system/validate/record"
 )
+
+// RecordHandler implements system/validate/record (core -D Am. 5 §10.3, the
+// suite's test surface): operation `record` answers 200 with {bounds: <the
+// received EXECUTE's bounds member>}, exactly as received — each member
+// present only if it was present on arrival, nothing filled, defaulted or
+// decremented before the handler reads it. go decrements no ttl at ingress,
+// so the context's bounds are the EXECUTE's own. An EXECUTE with no bounds
+// answers {}. RESUME-BOUNDS-2's target: a relay could fill an absent ttl,
+// this cannot. Off by default, as the other test handlers are.
+type RecordHandler struct{}
+
+// NewRecordHandler creates the record handler.
+func NewRecordHandler() *RecordHandler { return &RecordHandler{} }
+
+// Name reports the handler identity for diagnostics.
+func (*RecordHandler) Name() string { return "validate/record" }
+
+// Manifest describes the handler for system/handler indexing.
+func (*RecordHandler) Manifest() types.HandlerManifestData {
+	return types.HandlerManifestData{
+		Pattern: PatternRecord,
+		Name:    "validate/record",
+		Operations: map[string]types.HandlerOperationSpec{
+			"record": {InputType: "primitive/any", OutputType: "primitive/any"},
+		},
+	}
+}
+
+// Handle answers the bounds the request carried.
+func (h *RecordHandler) Handle(ctx context.Context, req *handler.Request) (*handler.Response, error) {
+	if req.Operation != "record" {
+		resp, _ := handler.NewErrorResponse(501, "unsupported_operation",
+			fmt.Sprintf("system/validate/record: operation %q not supported", req.Operation))
+		return resp, nil
+	}
+	out := map[string]interface{}{}
+	if req.Context != nil && req.Context.Bounds != nil {
+		out["bounds"] = req.Context.Bounds
+	}
+	raw, err := ecf.Encode(out)
+	if err != nil {
+		return nil, err
+	}
+	ent, err := entity.NewEntity("primitive/any", cbor.RawMessage(raw))
+	if err != nil {
+		return nil, err
+	}
+	return &handler.Response{Status: 200, Result: ent}, nil
+}
 
 // EchoHandler implements system/validate/echo per §7a.1.
 //
@@ -214,8 +266,8 @@ func (h *DispatchOutboundHandler) Handle(ctx context.Context, req *handler.Reque
 	// granter/signature carriers are PLURAL (§7a.1, 0.8.2.19).
 	// PRESENTED: credential + ≥1 granter + ≥1 signature → the sub-dispatch
 	// presents a target-minted capability (the reentry probe, and the E3
-	// multi-sig probe). AMBIENT: all three omitted → the sub-dispatch rides only
-	// the executing handler's grant, which is exactly the input the PD-2
+	// multi-sig probe). AMBIENT: all three omitted → at our own gate the
+	// sub-dispatch rides only the executing handler's grant, which is exactly the input the PD-2
 	// negative-arm check needs. A PARTIAL set is malformed (a partial credential
 	// is not "ambient" — it is broken).
 	hasCap := len(d.ReentryCapability) > 0
@@ -237,9 +289,12 @@ func (h *DispatchOutboundHandler) Handle(ctx context.Context, req *handler.Reque
 	// Build the outbound EXECUTE options. On the presented arm the reentry
 	// capability + its authority chain (all granter identities + all signatures)
 	// travel via WithCapability + WithIncludedChain so the far peer's verifier
-	// (and the local PD-2 presented-arm check) find them. On the ambient arm no
-	// capability is attached — the sub-dispatch rides the executing handler's
-	// grant, which PD-2 (§5.2) evaluates on Dimension 4.
+	// (and the local PD-2 presented-arm check) find them. On the ambient arm
+	// this handler presents no credential: at the sender's gate the
+	// sub-dispatch rides the executing handler's grant, which PD-2 (§5.2)
+	// evaluates on Dimension 4. Ambient names that gate, not the wire (core
+	// -C Am. 9 row 68): the EXECUTE still carries a `capability`, the one the
+	// connection authors every request under (Connection.selectOutboundCapability).
 	var execOpts []handler.ExecuteOption
 	if !ambient {
 		// The capability and its signatures keep the content_hash they

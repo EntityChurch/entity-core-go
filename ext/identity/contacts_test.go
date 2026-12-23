@@ -5,6 +5,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -34,6 +35,7 @@ func newContactSeat(t *testing.T) *contactSeat {
 	if err := h.SetupSubstrate(att, q); err != nil {
 		t.Fatal(err)
 	}
+	installOwnGrantUnwired(t, cs, li)
 	return &contactSeat{d10: &d10{t: t, cs: cs, li: li, att: att, q: q}, h: h}
 }
 
@@ -204,5 +206,46 @@ func TestCompanionD15_SeedingRunsOnThePublishsArrival(t *testing.T) {
 	s.arrive(quorum.QuorumEventPath(q, p), p)
 	if s.cached(handle) != p {
 		t.Fatal("a publish its handle signed did not seed on arrival, with no handle cert held")
+	}
+}
+
+// TestContactsSeedRunsUnderIdentitysGrant — row 64 arm (d) at the contacts
+// cache (core -C Am. 8 §14): seeding is IDENTITY's own code, run from the
+// sync hook on a publish another party sent, so it writes under IDENTITY's
+// grant. A grant that does not cover contacts/* seeds nothing and records a
+// failure observation; before this the write went to the raw index and
+// nothing judged it. Control: the declared grant seeds.
+func TestContactsSeedRunsUnderIdentitysGrant(t *testing.T) {
+	s := newContactSeat(t)
+	var narrow []string
+	for _, r := range OwnCodeScope()[0].Resources.Include {
+		if r != "system/identity/contacts/*" {
+			narrow = append(narrow, r)
+		}
+	}
+	if len(narrow) == len(OwnCodeScope()[0].Resources.Include) {
+		t.Fatal("fixture: IDENTITY's grant names no contacts/* entry to withhold")
+	}
+	scope := OwnCodeScope()
+	scope[0].Resources.Include = narrow
+	grant, _ := types.CapabilityTokenData{Grants: scope}.ToEntity()
+	s.cs.Put(grant)
+	s.li.Set(handler.GrantPath(handlerPattern), grant.ContentHash)
+
+	a, hk := s.k(0x51), s.k(0x53)
+	q := s.quorumOf(a)
+	handle := hk.id.ContentHash
+	s.handleCert(q, handle, a)
+	p := s.publish(q, []key{a}, nil, handle, a, hk)
+	if got := s.h.seedContactsCache(q); !got.IsZero() || !s.cached(handle).IsZero() {
+		t.Fatalf("a grant without contacts/* seeded the entry (got %v, cached %v)", got, s.cached(handle))
+	}
+	if len(s.li.List("system/identity/events/")) == 0 {
+		t.Error("the refused seed recorded no failure observation")
+	}
+
+	installOwnGrantUnwired(t, s.cs, s.li)
+	if got := s.h.seedContactsCache(q); got != p || s.cached(handle) != p {
+		t.Fatalf("control: the declared grant did not seed (got %v, cached %v)", got, s.cached(handle))
 	}
 }

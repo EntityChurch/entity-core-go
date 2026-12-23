@@ -78,6 +78,18 @@ func (h *Handler) handleDefine(ctx context.Context, req *handler.Request) (*hand
 		return handler.NewErrorResponse(400, "invalid_caller_capability",
 			"decode caller capability: "+err.Error())
 	}
+	// Core -N Am. 2 rule 4 (arch -10-c ②(c), CAVEAT-MINT-9): define's
+	// cascade mints at this caller's request, a child of its presented leaf.
+	// A denial read from that chain does not depend on any assignee, so it
+	// belongs to the request: define is refused 403 capability_denied before
+	// its first write, as re-derive is, and even with no assignee yet. Read
+	// the other way, define writes a definition no token carries and every
+	// assignee keeps T_old indefinitely (EXTENSION-ROLE §8.2: "Existing
+	// tokens are NOT silently left valid").
+	if _, denied := roleMintCarry(hctx, nowMillis()); denied != nil {
+		return handler.NewErrorResponse(403, "capability_denied", "define: "+denied.Error())
+	}
+
 	// Define-time RL2: hypothetical reflects what the role-derived caps
 	// would inherit on issue. The future minting happens at assign-time
 	// under a potentially different parent + role.ttl; at define-time
@@ -111,9 +123,8 @@ func (h *Handler) handleDefine(ctx context.Context, req *handler.Request) (*hand
 	}
 
 	// The cascade re-issues at the definer's request (core -N rule 4, -N
-	// Am. 1 §10.5): where the definer's chain forbids a child, the
-	// definition is still written — it is not a mint — and every assignee
-	// keeps T_old, as for an RL2 failure mid-cascade (§5.5).
+	// Am. 1 §10.5). A chain that forbids a child was refused above; a
+	// per-assignee RL2 failure mid-cascade skips that assignee (§5.5).
 	count, _, _, _ := h.runReDeriveCascade(
 		hctx, kp, localIdentity, defInfo.Context, defInfo.RoleName, body.Grants, body.Metadata, callerCapData,
 	)

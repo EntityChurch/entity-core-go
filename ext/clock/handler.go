@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -42,6 +43,9 @@ type Handler struct {
 	peerID   string                 // peer ID string (Base58) for vector clock map key
 	peerHash hash.Hash              // content hash of local peer's identity entity (HLC peer field)
 	bgCtx    *store.MutationContext // background context for advancement writes
+	// own is CLOCK's own-code index (core -C Am. 8 §14): advancement and the
+	// tick write through it, judged against CLOCK's grant.
+	own *handler.OwnCode
 
 	// tickSeq is the §2.8 monotonic tick counter. See tick.go.
 	tickSeq uint64
@@ -76,6 +80,12 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			Handlers:   types.CapabilityScope{Include: []string{"system/subscription"}},
 			Operations: types.CapabilityScope{Include: []string{"subscribe"}},
 			Resources:  types.CapabilityScope{Include: []string{"system/clock/tick/*"}},
+		}, {
+			// CLOCK's own code (core -C Am. 8 §14): advancement on every
+			// tree write, and the tick timer, write these and nothing else.
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Operations: types.CapabilityScope{Include: []string{"put"}},
+			Resources:  types.CapabilityScope{Include: OwnCodePaths()},
 		}},
 	}
 }
@@ -171,7 +181,14 @@ func (h *Handler) SetupAdvancement(
 		HandlerPattern: handlerPattern,
 		Operation:      "advance",
 	}
+	h.own = handler.NewOwnCode(cs, li, crypto.PeerID(peerID), peerIdentityHash, handlerPattern)
 	h.mu.Unlock()
+}
+
+// OwnCodePaths is what CLOCK's own code writes: the three clock states
+// advancement keeps, and the tick.
+func OwnCodePaths() []string {
+	return []string{"system/clock/logical", "system/clock/vector", "system/clock/hlc", "system/clock/tick/*"}
 }
 
 // OnTreeChange is the sync hook callback for the emit pipeline. Registered as
@@ -297,10 +314,11 @@ func (h *Handler) storeClockEntity(path string, data interface{}) error {
 		return err
 	}
 	var setErr error
-	if cw, ok := h.li.(store.ContextualWriter); ok && h.bgCtx != nil {
+	li := h.own.Index()
+	if cw, ok := li.(store.ContextualWriter); ok && h.bgCtx != nil {
 		_, setErr = cw.SetWithContext(path, eh, h.bgCtx)
 	} else {
-		setErr = h.li.Set(path, eh)
+		setErr = li.Set(path, eh)
 	}
 	if setErr != nil {
 		return fmt.Errorf("clock: bind %s: %w", path, setErr)

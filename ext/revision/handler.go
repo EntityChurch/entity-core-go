@@ -158,6 +158,18 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 				Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
 				Peers:      &types.CapabilityScope{Include: []string{"*"}},
 			},
+			// Entry 3: REVISION's own code (core -C Am. 8 §14): the record a
+			// withdrawn completion removes, and auto-version's head and
+			// branch, are in its managed namespace (PROPOSAL-A-KEPT-VERSION-
+			// KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX
+			// §3j.2; EXTENSION-REVISION §9.5). The tracking-config §6.1's
+			// config hook writes is not, and §9.5's table omits it (rust
+			// R-10d-1, open at arch).
+			{
+				Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+				Operations: types.CapabilityScope{Include: []string{"put"}},
+				Resources:  types.CapabilityScope{Include: []string{"system/revision/*", "system/tree/tracking-config/*"}},
+			},
 		},
 	}
 }

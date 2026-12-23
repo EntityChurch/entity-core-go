@@ -77,8 +77,8 @@ type lifecyclePeer struct {
 // startLifecyclePeer builds and starts a peer with the whole reactive stack
 // wired — the same composition cmd/entity-peer ships, minus the unrelated
 // extensions. listenAddr may be "127.0.0.1:0" or a fixed address (restart
-// vectors reuse the port and keypair).
-func startLifecyclePeer(t *testing.T, kp crypto.Keypair, listenAddr string, kcfg *types.KeepaliveConfigData) *lifecyclePeer {
+// vectors reuse the port and keypair). extra adds options after the base set.
+func startLifecyclePeer(t *testing.T, kp crypto.Keypair, listenAddr string, kcfg *types.KeepaliveConfigData, extra ...peer.Option) *lifecyclePeer {
 	t.Helper()
 
 	cs := store.NewMemoryContentStore()
@@ -110,6 +110,7 @@ func startLifecyclePeer(t *testing.T, kp crypto.Keypair, listenAddr string, kcfg
 	if kcfg != nil {
 		opts = append(opts, peer.WithKeepaliveConfig(*kcfg))
 	}
+	opts = append(opts, extra...)
 
 	p, err := peer.New(opts...)
 	if err != nil {

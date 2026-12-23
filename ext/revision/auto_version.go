@@ -1,11 +1,16 @@
 package revision
 
 import (
+	"errors"
 	"log"
 	"strings"
 	"sync"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/tree"
@@ -168,7 +173,11 @@ func (a *AutoVersioner) fire(cfg types.RevisionConfigData, parentDepth uint64) {
 	defer muPrefix.Unlock()
 
 	a.mu.RLock()
-	li := a.li
+	// raw is the peer's index: completeApplyHeld builds its own contexts on
+	// it (REVISION's grant for the record, the apply's capability for the
+	// bindings). li is REVISION's own-code index, for the emit's writes.
+	raw := a.li
+	li := a.ownCode(raw)
 	nestedDepth := parentDepth + 1
 	ctx := &store.MutationContext{
 		AuthorHash:     a.identity,
@@ -189,7 +198,7 @@ func (a *AutoVersioner) fire(cfg types.RevisionConfigData, parentDepth uint64) {
 	// Emitting first would capture the half-applied tree as a version — the
 	// intermediate one act may not produce — and move head off the version the
 	// apply started from, so the completion could no longer replay its diff.
-	if err := a.completeApplyHeld(li, prefix, ph); err != nil {
+	if err := a.completeApplyHeld(raw, prefix, ph); err != nil {
 		a.debugf("fire %s: complete the unfinished apply: %v (no emit)", prefix, err)
 		return
 	}
@@ -353,11 +362,15 @@ func (a *AutoVersioner) fire(cfg types.RevisionConfigData, parentDepth uint64) {
 		// concurrent merge can't silently overwrite our emit.
 		if !hasHead {
 			if err := writeWithContext(li, headP, verHash, ctx); err != nil {
+				a.refused(prefix, "head", err)
 				a.debugf("fire %s: head bind failed: %v", prefix, err)
 				return
 			}
 		} else {
 			if err := li.CompareAndSwap(headP, currentHead, verHash); err != nil {
+				if a.refused(prefix, "head", err) {
+					return
+				}
 				// CAS failed — head advanced between Get and CompareAndSwap.
 				// Loop will re-read and rebuild against the new head.
 				a.debugf("fire %s: CAS retry %d/%d (head advanced concurrently: %v)",
@@ -376,6 +389,7 @@ func (a *AutoVersioner) fire(cfg types.RevisionConfigData, parentDepth uint64) {
 				var branchName string
 				if err := ecf.Decode(bent.Data, &branchName); err == nil && branchName != "" {
 					if err := writeWithContext(li, branchPath(ph, branchName), verHash, ctx); err != nil {
+						a.refused(prefix, "branch", err)
 						a.debugf("fire %s: branch bind failed: %v", prefix, err)
 					}
 				}
@@ -532,21 +546,19 @@ func (a *AutoVersioner) recoverApplies() {
 	}
 }
 
-// completeApplyHeld completes the apply recorded at ph, if any, as the
-// peer's own act (§3f.3). The caller holds the lock of prefix, the prefix the
-// record names; the prefix is marked as transcribed for the completion's own
-// writes.
+// completeApplyHeld completes the apply recorded at ph, if any, under the
+// capability the apply ran under (§3j; core -C Am. 8 §14): recovery at
+// startup is REVISION's own code, never the peer's own act. The record is read
+// and, when withdrawn, removed under REVISION's own grant; the bindings are a
+// row-1 access under the record's capability, with REVISION's serve bound as
+// the ceiling. The caller holds the lock of prefix, the prefix the record
+// names; the prefix is marked as transcribed for the completion's own writes.
 func (a *AutoVersioner) completeApplyHeld(li store.LocationIndex, prefix, ph string) error {
 	if _, pending := li.Get(applyingPath(ph)); !pending {
 		return nil
 	}
 	a.mu.Lock()
-	ctx := &store.MutationContext{
-		AuthorHash:     a.identity,
-		CapabilityHash: a.grantHash,
-		HandlerPattern: handlerPattern,
-		Operation:      opRecoverApply,
-	}
+	pid, identity, cs := crypto.PeerID(a.localPeerID), a.identity, a.cs
 	a.transcribing[prefix] = true
 	a.mu.Unlock()
 	defer func() {
@@ -554,22 +566,25 @@ func (a *AutoVersioner) completeApplyHeld(li store.LocationIndex, prefix, ph str
 		delete(a.transcribing, prefix)
 		a.mu.Unlock()
 	}()
-	w := applyWriter{
-		get: li.Get,
-		set: func(p string, h hash.Hash) error { return writeWithContext(li, p, h, ctx) },
-		remove: func(p string) error {
-			if cw, ok := li.(store.ContextualWriter); ok {
-				_, _, _, err := cw.RemoveWithContext(p, ctx)
-				return err
-			}
-			_, _, err := li.Remove(p)
-			return err
-		},
-		cs:  a.cs,
-		cas: li.CompareAndSwap,
+	own := handler.OwnCodeContext(cs, li, pid, identity, handlerPattern)
+	serveBound := capability.ServeBound((&Handler{}).Manifest().MaxScope, types.CapabilityTokenData{}).Grants
+	standing := func(capEnt entity.Entity) *handler.HandlerContext {
+		return &handler.HandlerContext{
+			Origin:            handler.OriginRequest,
+			Store:             cs,
+			LocationIndex:     li,
+			LocalPeerID:       pid,
+			LocalIdentityHash: identity,
+			HandlerPattern:    handlerPattern,
+			HandlerGrant:      own.HandlerGrant,
+			ServeBound:        serveBound,
+			CallerCapability:  capEnt,
+			Author:            pid,
+			AuthorHash:        identity,
+		}
 	}
-	_, _, err := completeApply(w, ph)
-	return err
+	var warnings []types.RevisionCascadeWarningData
+	return completePending(own, ph, standing, &warnings)
 }
 
 // reloadConfigs rescans system/revision/config/** and rebuilds the cache.
@@ -629,7 +644,7 @@ func (a *AutoVersioner) reloadConfigs() {
 // for prefixes losing it.
 func (a *AutoVersioner) coordinateTrackingConfigs(prev, curr map[string]types.RevisionConfigData) {
 	a.mu.RLock()
-	li := a.li
+	li := a.ownCode(a.li)
 	ctx := &store.MutationContext{
 		AuthorHash:     a.identity,
 		CapabilityHash: a.grantHash,
@@ -680,6 +695,7 @@ func (a *AutoVersioner) ensureTrackingConfig(li store.LocationIndex, ctx *store.
 	}
 	key := trackingConfigKey(prefix)
 	if err := writeWithContext(li, "system/tree/tracking-config/"+key, h, ctx); err != nil {
+		a.refused(prefix, "tracking-config", err)
 		a.debugf("coordinate %s: tracking-config bind failed: %v", prefix, err)
 		return
 	}
@@ -768,6 +784,29 @@ func excludeCovers(excludes []string, pattern string) bool {
 		}
 	}
 	return false
+}
+
+// ownCode wraps li in REVISION's own-code index (handler.OwnCodeContext):
+// auto-version's emit and the config hook are REVISION's own code, run on
+// writes any principal (or a sync) made under the prefix, so every write
+// they make is judged against REVISION's grant (core -C Am. 8 §14). The
+// caller holds a.mu for reading. nil stays nil.
+func (a *AutoVersioner) ownCode(li store.LocationIndex) store.LocationIndex {
+	if li == nil {
+		return nil
+	}
+	return handler.OwnCodeContext(a.cs, li, crypto.PeerID(a.localPeerID), a.identity, handlerPattern).LocationIndex
+}
+
+// refused reports a write REVISION's grant refused, always, not only under
+// the debug log: a refusal is a grant that does not cover what auto-version
+// writes, and nothing else would surface it. It returns whether err is one.
+func (a *AutoVersioner) refused(prefix, what string, err error) bool {
+	if !errors.Is(err, handler.ErrOwnCodeWriteDenied) {
+		return false
+	}
+	log.Printf("[auto-version] %s: the %s write was refused by REVISION's grant: %v", prefix, what, err)
+	return true
 }
 
 func (a *AutoVersioner) debugf(format string, args ...interface{}) {

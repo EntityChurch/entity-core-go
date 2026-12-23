@@ -1,11 +1,15 @@
 package history
 
 import (
+	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -25,6 +29,9 @@ type Recorder struct {
 	peerIdentityHash hash.Hash
 	debugLog         *log.Logger
 	bgCtx            *store.MutationContext // background context for head pointer writes
+	// own is HISTORY's own-code index (core -C Am. 8 §14): the head pointer
+	// writes go through it, judged against HISTORY's grant. Set by Load.
+	own *handler.OwnCode
 }
 
 // NewRecorder creates a history recorder. The LocationIndex must be set
@@ -71,6 +78,7 @@ func (r *Recorder) Load() {
 		HandlerPattern: "system/history",
 		Operation:      "record",
 	}
+	r.own = handler.NewOwnCode(r.cs, r.li, crypto.PeerID(r.localPeerID), r.peerIdentityHash, handlerPattern)
 }
 
 // OnTreeChange processes a tree mutation event, recording a history transition
@@ -187,7 +195,15 @@ func (r *Recorder) recordTransition(evt store.TreeChangeEvent, eventType string,
 	// acting under the history handler's grant). Increment cascade depth for
 	// the nested write.
 	var setErr error
-	if cw, ok := r.li.(store.ContextualWriter); ok && r.bgCtx != nil {
+	// Before Load there is no grant to judge against, so nothing is written
+	// (core -C Am. 8 §14: own code never writes unjudged).
+	var w store.LocationIndex
+	if r.own != nil {
+		w = r.own.Index()
+	}
+	if w == nil {
+		setErr = fmt.Errorf("%w: %s: the recorder is not loaded", handler.ErrOwnCodeWriteDenied, headPath)
+	} else if cw, ok := w.(store.ContextualWriter); ok && r.bgCtx != nil {
 		nestedCtx := *r.bgCtx
 		var parentDepth uint64
 		if evt.Context != nil && evt.Context.CascadeDepth != nil {
@@ -197,7 +213,10 @@ func (r *Recorder) recordTransition(evt store.TreeChangeEvent, eventType string,
 		nestedCtx.CascadeDepth = &nestedDepth
 		_, setErr = cw.SetWithContext(headPath, transitionHash, &nestedCtx)
 	} else {
-		setErr = r.li.Set(headPath, transitionHash)
+		setErr = w.Set(headPath, transitionHash)
+	}
+	if errors.Is(setErr, handler.ErrOwnCodeWriteDenied) {
+		log.Printf("[history] %s: the head write was refused by HISTORY's grant: %v", headPath, setErr)
 	}
 	if setErr != nil {
 		// Background recorder — log and bail; history-head pointer is now
