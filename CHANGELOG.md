@@ -107,6 +107,22 @@ Development lands on `dev`; `master` carries the last release.
   grants nothing beyond the floor and carries no `ttl_ms`. It was read as
   absent, so the identity fell back to `default`, which may grant more.
   `minted_under: null` is absent, and such an entry is live.
+- **In-process dispatch hands a handler the grant entry dispatch matched.**
+  `Dispatcher.DispatchLocalExecute` and every sub-dispatch a handler makes now
+  set `HandlerContext.MatchingGrant` to the first entry of the capability's
+  `grants` that passed the dispatch check, as a request received on the wire
+  does, and that check reads the target handler's constraint values as the wire
+  check does. `system/query` applied no constraints at all on this road, so a
+  `type_scope` or `max_results` was not enforced; it now answers as on the wire
+  (`403 type_not_authorized` for a type outside the entry's `type_scope`).
+  `system/compute` reads its operation and depth limits from that entry instead
+  of the tightest across every entry.
+- **A capability that did not arrive in a chain must also be a
+  `system/capability/token`.** The caller capability of an in-process dispatch,
+  and the capability a `compute/apply` names, are refused when their entity
+  type is anything else: `403 capability_denied` at dispatch, `permission_denied`
+  in `compute/apply`, and a refusal at every handler's path check. They were
+  honored when their fields read as a token's.
 
 ### Added
 
@@ -118,7 +134,10 @@ Development lands on `dev`; `master` carries the last release.
   withdrawal on a clock that steps back. Handshake tokens from either end,
   renewals, and the roots `system/capability:request` minted are named alike.
   A record or stored entry that cannot be read is reported as an error, never
-  skipped.
+  skipped; an entry that carries no `minted_under` is not read further, whatever
+  else its data holds.
+- **`capability.DecodeCapability`**: an entity read as a capability, refused
+  unless its type is `system/capability/token`.
 - **`capability.DecodePolicyEntry` and `capability.UnreadablePolicyEntry`**:
   the one reading of an entity bound at a policy path, and what one that does
   not decode resolves to.

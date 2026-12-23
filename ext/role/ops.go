@@ -6,6 +6,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -72,7 +73,7 @@ func (h *Handler) handleDefine(ctx context.Context, req *handler.Request) (*hand
 		return handler.NewErrorResponse(403, "caller_capability_missing",
 			"system/role:define requires a caller capability at runtime (RL2)")
 	}
-	callerCapData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	callerCapData, err := capability.DecodeCapability(hctx.CallerCapability)
 	if err != nil {
 		return handler.NewErrorResponse(400, "invalid_caller_capability",
 			"decode caller capability: "+err.Error())
@@ -216,7 +217,7 @@ func (h *Handler) handleAssign(ctx context.Context, req *handler.Request) (*hand
 		return handler.NewErrorResponse(403, "caller_capability_missing",
 			"system/role:assign requires a caller capability at runtime (RL2)")
 	}
-	callerCapData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	callerCapData, err := capability.DecodeCapability(hctx.CallerCapability)
 	if err != nil {
 		return handler.NewErrorResponse(400, "invalid_caller_capability",
 			"decode caller capability: "+err.Error())
@@ -493,7 +494,7 @@ func (h *Handler) handleReDerive(ctx context.Context, req *handler.Request) (*ha
 		return handler.NewErrorResponse(403, "caller_capability_missing",
 			"system/role:re-derive requires a caller capability at runtime (RL2)")
 	}
-	callerCapData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	callerCapData, err := capability.DecodeCapability(hctx.CallerCapability)
 	if err != nil {
 		return handler.NewErrorResponse(400, "invalid_caller_capability",
 			"decode caller capability: "+err.Error())

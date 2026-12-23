@@ -1015,61 +1015,11 @@ func (e *Engine) subscriberLive(sub types.SubscriptionData) error {
 }
 
 // storedCapabilityLive is subscriberLive's predicate over any capability the
-// subscription stored with its chain: held, every link in its interval, not
-// revoked, its root's issuance record held.
+// subscription stored with its chain: held, every link a
+// system/capability/token (-H Amendment 2) and in its interval, not revoked,
+// its root's issuance record held (capability.StoredAuthorityLive).
 func (e *Engine) storedCapabilityLive(capHash hash.Hash) error {
-	cs, li := e.store, e.locationIndex
-	if cs == nil || li == nil {
-		return ecerrors.Storage("subscriber liveness", fmt.Errorf("no store or tree to read it from"))
-	}
-	capEnt, ok, err := store.GetEntityChecked(cs, capHash)
-	if err != nil {
-		return ecerrors.Storage("subscriber capability read", err)
-	}
-	if !ok {
-		return fmt.Errorf("%w: not held", ecerrors.ErrCapabilityDenied)
-	}
-	var readErr error
-	chain, err := capability.CollectAuthorityChain(capEnt, func(h hash.Hash) (entity.Entity, bool) {
-		ent, ok, err := store.GetEntityChecked(cs, h)
-		if err != nil && readErr == nil {
-			readErr = err
-		}
-		return ent, ok && err == nil
-	})
-	if readErr != nil {
-		return ecerrors.Storage("subscriber capability chain read", readErr)
-	}
-	if err != nil {
-		return fmt.Errorf("%w: chain: %v", ecerrors.ErrCapabilityDenied, err)
-	}
-	links := make(map[hash.Hash]entity.Entity, len(chain))
-	for _, l := range chain {
-		links[l.ContentHash] = l
-	}
-	// Not expired, and not yet valid is not live either: every link, on
-	// this peer's clock and skew (S-8).
-	if err := capability.ChainValidity(capEnt, links); err != nil {
-		return err
-	}
-	revoked, err := capability.Revocation(capEnt, capability.RevocationContext{ContentStore: cs, LocationIndex: li, Included: links})
-	if err != nil {
-		return ecerrors.Storage("revocation read", err)
-	}
-	if revoked {
-		return ecerrors.ErrCapabilityRevoked
-	}
-	// Its record held (-K K2): the chain's root is honored here only while
-	// this peer holds its issuance record, read from the durable tree.
-	root := chain[len(chain)-1]
-	got, held, err := store.GetChecked(store.DurableIndex(li), capability.IssuancePathFor(root.ContentHash))
-	if err != nil {
-		return ecerrors.Storage("issuance record read", err)
-	}
-	if !held || got != root.ContentHash {
-		return fmt.Errorf("%w: no issuance record of root %s", ecerrors.ErrCapabilityDenied, root.ContentHash)
-	}
-	return nil
+	return capability.StoredAuthorityLive(e.store, e.locationIndex, capHash)
 }
 
 // livenessCode is the wire code of the check subscriberLive failed, which is

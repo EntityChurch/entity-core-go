@@ -348,6 +348,19 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 	return nil
 }
 
+// DecodeCapability is "decodable as a capability" as core -H H2 reads it at
+// §5.2 check_grant_covers and §6.3 check_path_permission: the entity's type is
+// system/capability/token, and its data decodes as one. A capability that
+// reached a check without verify_capability_chain (an in-process caller
+// capability, a compute/apply override) is type-tested here, not only at H1.
+// An error is a refusal: the caller answers as for an undecodable capability.
+func DecodeCapability(e entity.Entity) (types.CapabilityTokenData, error) {
+	if e.Type != types.TypeCapToken {
+		return types.CapabilityTokenData{}, fmt.Errorf("%w: %s is a %s, not a %s (-H H2: decodable as a capability includes its type)", ecerrors.ErrCapabilityDenied, e.ContentHash, e.Type, types.TypeCapToken)
+	}
+	return types.CapabilityTokenDataFromEntity(e)
+}
+
 // linkIsCapabilityToken is core -H H1's test on one collected entity: its
 // type is system/capability/token, or it is no link (403 capability_denied).
 func linkIsCapabilityToken(link entity.Entity) error {

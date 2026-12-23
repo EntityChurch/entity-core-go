@@ -402,7 +402,14 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 				"sub-dispatch refused: parent has no HandlerGrant and no explicit capability was supplied")
 			return resp, nil
 		}
-		capData, err := types.CapabilityTokenDataFromEntity(grantToCheck)
+		// -H H2: decodable as a capability includes its type. On this road a
+		// caller capability reaches the check without verify_capability_chain
+		// (an SDK entry's, a compute/apply override), so H1 does not see it.
+		capData, err := capability.DecodeCapability(grantToCheck)
+		if errors.Is(err, ecerrors.ErrCapabilityDenied) {
+			resp, _ := handler.NewErrorResponse(403, "capability_denied", err.Error())
+			return resp, nil
+		}
 		if err != nil {
 			return nil, fmt.Errorf("decode capability: %w", err)
 		}
@@ -450,8 +457,21 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			}
 		}
 		// §5.6 / -41-C F8: a §6.8 sub-dispatch reads the grant against the
-		// child handler's declared constraint keys, as wire dispatch does.
-		if !capability.CheckPermissionForHandler(types.ExecuteData{Operation: operation, Resource: childResource}, capData, pattern, d.LocalPeerID, granterPeerID, d.constraintKeysOf(pattern)) {
+		// child handler's declared constraint keys, as wire dispatch does —
+		// and against the values the handler understands (S-13 rev 6), so the
+		// loop is the wire's loop and both roads match the same entry.
+		//
+		// -G Amendment 1 G4: the entry this check matched is the one the
+		// handler applies. It rides to the child as MatchingGrant, as the wire
+		// entry hands it over (execute.go). Dropping it here left query with no
+		// constraints at all on this road (app/order served under a type_scope
+		// of {app/user}) and compute combining every entry of the token.
+		var matchingGrant types.GrantEntry
+		permitted := capability.CapabilityValidNow(capData) == capability.Valid
+		if permitted {
+			matchingGrant, permitted = capability.ScopeMatchingGrantForHandler(types.ExecuteData{Operation: operation, Resource: childResource}, capData, pattern, d.LocalPeerID, granterPeerID, d.constraintKeysOf(pattern), handler.ConstraintValueCheck(res.compiled))
+		}
+		if !permitted {
 			resp, _ := handler.NewErrorResponse(403, "capability_denied", "insufficient capability for handler scope: "+pattern)
 			return resp, nil
 		}
@@ -519,6 +539,7 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			ServeBound:        childServeBound,
 			ServeBoundOf:      d.serveBoundOf,
 			ConstraintKeysOf:  d.constraintKeysOf,
+			MatchingGrant:     &matchingGrant,
 			Resource:          childResource,
 			Store:             callerCtx.Store,
 			LocationIndex:     callerCtx.LocationIndex,

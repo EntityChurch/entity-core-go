@@ -126,7 +126,7 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 		return handler.NewErrorResponse(403, ErrCapabilityDenied,
 			"compute install requires a caller capability covering its impure operations")
 	}
-	capData, err := types.CapabilityTokenDataFromEntity(callerCap)
+	capData, err := capability.DecodeCapability(callerCap)
 	if err != nil {
 		return handler.NewErrorResponse(403, ErrCapabilityDenied,
 			"caller capability does not decode: "+err.Error())

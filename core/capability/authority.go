@@ -156,6 +156,9 @@ func CollectAuthorityChain(capEntity entity.Entity, resolve EntityResolver) ([]e
 //     for persistence by the caller
 //   - (false, chain, nil)                 — chain valid but writer not in it;
 //     caller surfaces 403 embedded_cap_unauthorized
+//   - (false, nil,   nil)                 — a link is not a
+//     system/capability/token (-H §11): no chain, the writer in none, 403,
+//     nothing to persist
 //   - (false, nil,   ErrChainUnreachable) — chain incomplete; caller surfaces
 //     404 chain_unreachable
 //   - (false, nil,   ErrChainTooDeep)     — chain exceeds maxChainDepth
@@ -171,6 +174,15 @@ func CheckCreatorAuthority(capEntity entity.Entity, identity hash.Hash, resolve 
 	chain, err := CollectAuthorityChain(capEntity, resolve)
 	if err != nil {
 		return false, nil, err
+	}
+	// Core -H Amendment 2 (§11): H1 binds this check too. A chain with a link
+	// of another type is no chain, so the writer is in none: the second
+	// outcome (403), with nothing collected to persist. Exact: a type that
+	// extends the token type is not one (§10).
+	for _, ent := range chain {
+		if ent.Type != types.TypeCapToken {
+			return false, nil, nil
+		}
 	}
 
 	for _, ent := range chain {

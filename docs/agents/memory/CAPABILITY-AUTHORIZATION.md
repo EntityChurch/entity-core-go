@@ -545,3 +545,20 @@ typed decoders in `core/types` do not test the type and are not the place a read
 `capability.DecodePolicyEntry` for both policy readers. **Gates:** `TestPost084H1_*`, `TestPost084H3_*`,
 `TestHRowsPassAgainstThisTree`, `TestFAm3F12_*`. **Not swept:** other readers that decode a stored token without a
 type test (`ext/subscription`'s `storedCapabilityLive`, `capability.CheckCreatorAuthority`) — filed, not built.
+
+**Third shape, same pass (review, -H H2):** the caller capability at every Level 2 path check and the in-process
+L1 check, and compute/apply's override — capabilities that never pass through `verifyChain` — were decoded without
+the type, so H1 alone did not reach them. Now `capability.DecodeCapability` at every reader of the caller capability.
+**Enforcement point:** `TestNoCallerCapabilityCheckRunsOnlyWhenDecodeSucceeds` (cmd/internal/hygiene) refuses any
+`CapabilityTokenDataFromEntity(…CallerCapability)` in core/ext. Bitten three times in three shapes: ripe for
+ratification at the next process review; the sweep beyond the caller capability (stored tokens read by field) is
+still open.
+
+## A rule bound "when dispatch allows a request" binds on every road dispatch runs (-G G4, 2026-12-07) — CANDIDATE
+
+The -07-f build read G4 on the wire road only and reported it conforming. `makeLocalExecute` (the SDK entry and every
+§6.8 sub-dispatch) matched an entry and dropped it, so `query` applied no constraints at all in process. Same class as
+the ratified "every §6.3 phase runs on every road" rule in `AGENTS.md`, reached through a different field
+(`HandlerContext.MatchingGrant`). **Check:** a conformance claim about dispatch names the roads it read — wire
+(`execute.go`) and in-process (`local.go`) — and the in-process loop is the wire loop. Gates:
+`TestPost084G4_*` (core/protocol, ext/query); G-5 runs on both roads.

@@ -11,7 +11,10 @@ import (
 
 // callerCapDecode matches the decode of the CALLER's capability, the input to a
 // Level 2 path check.
-var callerCapDecode = regexp.MustCompile(`CapabilityTokenDataFromEntity\([\w.]*CallerCapability\)`)
+var callerCapDecode = regexp.MustCompile(`(CapabilityTokenDataFromEntity|DecodeCapability)\([\w.]*CallerCapability\)`)
+
+// untypedCallerCapDecode is the caller's capability read without its type.
+var untypedCallerCapDecode = regexp.MustCompile(`CapabilityTokenDataFromEntity\([\w.]*CallerCapability\)`)
 
 // skipOnFailure matches what follows that decode when the failure branch
 // skips the check: the check nested under `if err == nil {`, or an
@@ -30,7 +33,10 @@ var callerCapDecodeAllowed = map[string]string{
 // capability: a capability that is PRESENT and does not decode must refuse,
 // never skip the path check. Bitten at core/tree checkPathPerm (fixed
 // 2026-11-19), then again at tree get/put, HISTORY's checkHistoryAccess and
-// CONTENT ingest (2026-11-20).
+// CONTENT ingest (2026-11-20). It also refuses a decode of the caller's
+// capability that does not read its type (core -H H2, 2026-12-07): a
+// primitive/any carrying a token's fields was honored at every Level 2 check
+// on the in-process road.
 func TestNoCallerCapabilityCheckRunsOnlyWhenDecodeSucceeds(t *testing.T) {
 	root := repoRoot(t)
 	scanned, decodes := 0, 0
@@ -61,6 +67,13 @@ func TestNoCallerCapabilityCheckRunsOnlyWhenDecodeSucceeds(t *testing.T) {
 					continue
 				}
 				decodes++
+				// Core -H H2: "decodable as a capability" includes its type.
+				// The caller's capability may not have come through a chain
+				// (an in-process entry), so no reader takes its fields alone.
+				if untypedCallerCapDecode.MatchString(line) {
+					hits = append(hits, rel+":"+strconv.Itoa(i+1)+" ("+fn+"): reads the caller capability without its type; use capability.DecodeCapability (-H H2)")
+					continue
+				}
 				// The branch on the decode's error is the next one to three lines.
 				for j := i + 1; j < len(lines) && j <= i+3; j++ {
 					if !skipOnFailure.MatchString(lines[j]) {

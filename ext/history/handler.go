@@ -268,7 +268,7 @@ func checkHistoryAccess(hctx *handler.HandlerContext, operation, targetPath stri
 		}
 		return &accessDeniedError{operation: operation, path: targetPath}
 	}
-	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	capData, err := capability.DecodeCapability(hctx.CallerCapability)
 	if err != nil {
 		// A capability is present and does not decode: refuse, never skip
 		// the check (core/tree checkPathPerm's class, fixed 2026-11-19).

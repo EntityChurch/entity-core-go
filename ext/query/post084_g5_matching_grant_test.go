@@ -50,23 +50,95 @@ func TestPost084G5_QueryAppliesTheEntryDispatchMatched(t *testing.T) {
 		{"control: A first, B peers absent: A's allowances", []types.GrantEntry{a, b(nil)}, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st, code := g5Find(t, tc.grants)
-			if st != tc.want || (st == 403 && code != "content_store_requires_type_scope") {
-				t.Fatalf("find answered %d/%q, want %d (%s)", st, code, tc.want, tc.name)
+			for _, road := range []g5Road{g5Wire, g5InProcess} {
+				st, code := g5Find(t, tc.grants, "app/user", road)
+				if st != tc.want || (st == 403 && code != "content_store_requires_type_scope") {
+					t.Fatalf("%s: find answered %d/%q, want %d (%s)", road, st, code, tc.want, tc.name)
+				}
 			}
 		})
 	}
 }
 
-// g5Find dispatches a signed find under a root this peer minted for the
-// caller with grants, and returns the status and code.
-func g5Find(t *testing.T, grants []types.GrantEntry) (uint, string) {
+// TestPost084G4_TheInProcessRoadHandsTheHandlerTheEntryDispatchMatched is G4
+// (-G Amendment 1 §10.2) on the road a wire row cannot see: the in-process
+// dispatch (DispatchLocalExecute, and through it every §6.8 sub-dispatch). G4
+// binds "when check_permission allows a request", whichever entry point the
+// request came in by. The entry's constraints must reach the handler: a find
+// for app/order under an entry whose type_scope is {app/user} is refused on
+// both roads, 403 type_not_authorized. Control: the same find for app/user
+// is served on both.
+//
+// Red before the fix: the in-process road matched the entry and dropped it,
+// so query applied no constraints at all and served app/order (200).
+func TestPost084G4_TheInProcessRoadHandsTheHandlerTheEntryDispatchMatched(t *testing.T) {
+	g := types.GrantEntry{
+		Handlers:    types.CapabilityScope{Include: []string{"system/query"}},
+		Resources:   types.CapabilityScope{Include: []string{"/*/*"}},
+		Operations:  types.CapabilityScope{Include: []string{"find"}},
+		Constraints: encodeCBOR(t, types.QueryConstraintsData{TypeScope: &types.CapabilityScope{Include: []string{"app/user"}}}),
+	}
+	for _, road := range []g5Road{g5Wire, g5InProcess} {
+		if st, code := g5Find(t, []types.GrantEntry{g}, "app/order", road); st != 403 || code != "type_not_authorized" {
+			t.Errorf("%s: find app/order under type_scope {app/user} answered %d/%q, want 403 type_not_authorized", road, st, code)
+		}
+		if st, code := g5Find(t, []types.GrantEntry{g}, "app/user", road); st != 200 {
+			t.Errorf("%s control: find app/user under type_scope {app/user} answered %d/%q, want 200", road, st, code)
+		}
+	}
+}
+
+// TestPost084G4_BothRoadsMatchTheSameEntry pins that "the entry dispatch
+// matched" is one entry whichever road the request came by: the in-process
+// loop is the wire's, S-13 rev 6's value test included. X's type_scope
+// carries a member query does not understand, so X is unreadable for query
+// and skipped; Y, type_scope {app/user}, is the entry matched, and a find for
+// app/order is refused on both roads. An in-process loop without the value
+// test matches X, whose include names app/order, and serves it.
+func TestPost084G4_BothRoadsMatchTheSameEntry(t *testing.T) {
+	base := types.GrantEntry{
+		Handlers:   types.CapabilityScope{Include: []string{"system/query"}},
+		Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+		Operations: types.CapabilityScope{Include: []string{"find"}},
+	}
+	x := base
+	x.Constraints = encodeCBOR(t, map[string]any{"type_scope": map[string]any{"include": []string{"app/order"}, "future": []string{"app/order"}}})
+	y := base
+	y.Constraints = encodeCBOR(t, types.QueryConstraintsData{TypeScope: &types.CapabilityScope{Include: []string{"app/user"}}})
+	for _, road := range []g5Road{g5Wire, g5InProcess} {
+		if st, code := g5Find(t, []types.GrantEntry{x, y}, "app/order", road); st != 403 || code != "type_not_authorized" {
+			t.Errorf("%s: find app/order answered %d/%q, want 403 type_not_authorized (Y matched, X unreadable)", road, st, code)
+		}
+		if st, code := g5Find(t, []types.GrantEntry{x, y}, "app/user", road); st != 200 {
+			t.Errorf("%s control: find app/user answered %d/%q, want 200 (Y matched)", road, st, code)
+		}
+	}
+}
+
+// g5Road is the entry a request comes in by.
+type g5Road string
+
+const (
+	g5Wire      g5Road = "wire (DispatchEnvelope)"
+	g5InProcess g5Road = "in process (DispatchLocalExecute)"
+)
+
+// g5Find dispatches a find for typeFilter under a root this peer minted for
+// the caller with grants, by road, and returns the status and code. On the
+// wire the EXECUTE is signed and verified; in process the root is the
+// caller capability an SDK entry supplies.
+func g5Find(t *testing.T, grants []types.GrantEntry, typeFilter string, road g5Road) (uint, string) {
 	t.Helper()
 	localKP, _ := crypto.Generate()
 	localID, _ := localKP.IdentityEntity()
 	callerKP, _ := crypto.Generate()
 	callerID, _ := callerKP.IdentityEntity()
 	cs := store.NewMemoryContentStore()
+	// The peer holds its own identity, as a running peer does: an in-process
+	// caller capability's granter resolves against the store, not the envelope.
+	if _, err := cs.Put(localID); err != nil {
+		t.Fatal(err)
+	}
 	li := store.NewNamespacedIndex(store.NewMemoryLocationIndex(), string(localKP.PeerID()))
 	maint := NewIndexMaintainer(cs)
 	reg := handler.NewRegistry()
@@ -92,11 +164,29 @@ func g5Find(t *testing.T, grants []types.GrantEntry) (uint, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	params, err := types.QueryExpressionData{TypeFilter: "app/user"}.ToEntity()
+	params, err := types.QueryExpressionData{TypeFilter: typeFilter}.ToEntity()
 	if err != nil {
 		t.Fatal(err)
 	}
 	uri := entity.PathToURI("/" + string(localKP.PeerID()) + "/system/query")
+	if road == g5InProcess {
+		resp, err := d.DispatchLocalExecute(context.Background(), protocol.LocalExecuteRequest{
+			URI: uri, Operation: "find", Params: params,
+			CallerCapability: root,
+			Author:           callerKP.PeerID(), AuthorHash: callerID.ContentHash,
+			RequestID: "g5-local",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var code string
+		if resp.Status != 200 {
+			if e, err := types.ErrorDataFromEntity(resp.Result); err == nil {
+				code = e.Code
+			}
+		}
+		return resp.Status, code
+	}
 	env, err := protocol.CreateAuthenticatedExecute(callerKP, callerID, root, "g5", uri, "find", params, nil)
 	if err != nil {
 		t.Fatal(err)

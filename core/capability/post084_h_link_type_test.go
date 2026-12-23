@@ -137,6 +137,73 @@ func TestPost084H1_EveryLinkAChainCollectsIsACapabilityToken(t *testing.T) {
 	}
 }
 
+// TestPost084H4_ATypeThatExtendsTheTokenTypeIsNoLink is core -H Amendment 1
+// row H-4 (§10.1), in process: go's peer accepts no harness type definition
+// on the wire. As H-1 and H-2, with the link of a type that extends
+// system/capability/token (§2.9) and the same fields: 403 capability_denied.
+// H1 is an exact string compare, never type conformance (§2.11), so no type
+// definition is consulted. The names are chosen to catch the two readings
+// that would admit them: is-a (both extend the token type), and a prefix
+// match (the first is the token type's path with a segment added). Control:
+// the link as a system/capability/token → verifies.
+func TestPost084H4_ATypeThatExtendsTheTokenTypeIsNoLink(t *testing.T) {
+	minter, holder := newSigner(t), newSigner(t)
+	grants := []types.GrantEntry{{
+		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+		Resources:  types.CapabilityScope{Include: []string{"/" + string(minter.kp.PeerID()) + "/app/*"}},
+		Operations: types.CapabilityScope{Include: []string{"get"}},
+	}}
+	now := FreshnessNow()
+	exp := now + 3_600_000
+	root, err := types.CapabilityTokenData{
+		Grants: grants, Granter: types.SingleSigGranter(minter.identity.ContentHash),
+		Grantee: holder.identity.ContentHash, CreatedAt: now - 2000, ExpiresAt: &exp,
+	}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := minter.kp.PeerID()
+	for _, typ := range []string{types.TypeCapToken, types.TypeCapToken + "/receipt", "app/h4/receipt"} {
+		for _, middle := range []bool{false, true} {
+			inc := map[hash.Hash]entity.Entity{
+				root.ContentHash:            root,
+				minter.identity.ContentHash: minter.identity,
+				holder.identity.ContentHash: holder.identity,
+			}
+			signSingle(t, root.ContentHash, minter, inc)
+			c := asType(t, typ, types.CapabilityTokenData{
+				Grants: grants, Granter: types.SingleSigGranter(holder.identity.ContentHash),
+				Grantee: holder.identity.ContentHash, Parent: &root.ContentHash, CreatedAt: now - 1000, ExpiresAt: &exp,
+			})
+			inc[c.ContentHash] = c
+			signSingle(t, c.ContentHash, holder, inc)
+			presented := c
+			if middle {
+				leaf, err := types.CapabilityTokenData{
+					Grants: grants, Granter: types.SingleSigGranter(holder.identity.ContentHash),
+					Grantee: holder.identity.ContentHash, Parent: &c.ContentHash, CreatedAt: now - 500, ExpiresAt: &exp,
+				}.ToEntity()
+				if err != nil {
+					t.Fatal(err)
+				}
+				inc[leaf.ContentHash] = leaf
+				signSingle(t, leaf.ContentHash, holder, inc)
+				presented = leaf
+			}
+			err := VerifyChain(presented, inc, local)
+			if typ == types.TypeCapToken {
+				if err != nil {
+					t.Fatalf("control (middle=%v): the link as a token was refused: %v", middle, err)
+				}
+				continue
+			}
+			if !errors.Is(err, ecerrors.ErrCapabilityDenied) {
+				t.Fatalf("a link of type %s, which extends the token type (middle=%v): %v, want ErrCapabilityDenied (-H H1 exact, §10)", typ, middle, err)
+			}
+		}
+	}
+}
+
 // TestPost084H1_StoredAuthorityReadsTheTypeOfEveryLink is core -H H1 at stored
 // authority (§6.5): the chain a grant minted at a caller's request rests on
 // is read by CheckParentLink at dispatch-time grant validation, and a link of
@@ -174,4 +241,34 @@ func TestPost084H1_StoredAuthorityReadsTheTypeOfEveryLink(t *testing.T) {
 
 func newPost084HStore() (store.ContentStore, store.LocationIndex) {
 	return store.NewMemoryContentStore(), store.NewMemoryLocationIndex()
+}
+
+// TestPost084H_StoredAuthorityLiveReadsTheTypeOfEveryLink is core -H
+// Amendment 2 at a reader of a persisted chain by field (§11): a stored
+// capability whose persisted parent is of another type is not live,
+// ErrCapabilityDenied; the same parent as a token, recorded, is live. It is
+// the reader subscription's liveness and compute's re-evaluation share.
+func TestPost084H_StoredAuthorityLiveReadsTheTypeOfEveryLink(t *testing.T) {
+	now := FreshnessNow()
+	future := now + 3_600_000
+	for _, typ := range []string{types.TypeCapToken, "primitive/any", types.TypeCapToken + "/receipt"} {
+		cs, li := newPost084HStore()
+		root := asType(t, typ, types.CapabilityTokenData{Grants: []types.GrantEntry{}, CreatedAt: now - 2000, ExpiresAt: &future})
+		_, _ = cs.Put(root)
+		if err := li.Set(IssuancePathFor(root.ContentHash), root.ContentHash); err != nil {
+			t.Fatal(err)
+		}
+		leaf, _ := types.CapabilityTokenData{Grants: []types.GrantEntry{}, Parent: &root.ContentHash, CreatedAt: now - 1000, ExpiresAt: &future}.ToEntity()
+		_, _ = cs.Put(leaf)
+		err := StoredAuthorityLive(cs, li, leaf.ContentHash)
+		if typ == types.TypeCapToken {
+			if err != nil {
+				t.Fatalf("control: a persisted chain of tokens, recorded: %v", err)
+			}
+			continue
+		}
+		if !errors.Is(err, ecerrors.ErrCapabilityDenied) {
+			t.Fatalf("a persisted root of type %s: %v, want ErrCapabilityDenied (-H §11)", typ, err)
+		}
+	}
 }

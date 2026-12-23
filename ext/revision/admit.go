@@ -86,7 +86,7 @@ func principalMayGet(hctx *handler.HandlerContext, path string) bool {
 		// that is not one reads nothing (core -C Amendment 1).
 		return hctx.PeerOwnAct()
 	}
-	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	capData, err := capability.DecodeCapability(hctx.CallerCapability)
 	if err != nil {
 		return false
 	}

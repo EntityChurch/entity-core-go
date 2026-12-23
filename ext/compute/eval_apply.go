@@ -377,7 +377,7 @@ func dualCheck(ctx *EvalContext, provided *entity.Entity, targetPath, targetOp s
 	peerID := crypto.PeerID(ctx.LocalPeerID)
 
 	if !ctx.Capability.ContentHash.IsZero() {
-		ceilingData, err := types.CapabilityTokenDataFromEntity(ctx.Capability)
+		ceilingData, err := capability.DecodeCapability(ctx.Capability)
 		if err != nil {
 			return newComputeError(ErrPermissionDenied,
 				"cannot decode evaluation capability: "+err.Error())
@@ -396,7 +396,7 @@ func dualCheck(ctx *EvalContext, provided *entity.Entity, targetPath, targetOp s
 		return newComputeError(ErrPermissionDenied,
 			"compute/apply capability field resolved to an empty capability")
 	}
-	providedData, err := types.CapabilityTokenDataFromEntity(*provided)
+	providedData, err := capability.DecodeCapability(*provided)
 	if err != nil {
 		return newComputeError(ErrPermissionDenied,
 			"cannot decode provided capability: "+err.Error())

@@ -238,8 +238,11 @@ func initBudget(hctx *handler.HandlerContext, params entity.Entity) *Budget {
 	// Compute-specific limits come from the capability's grant-level constraints
 	// (ENTITY-CORE-PROTOCOL §5; EXTENSION-COMPUTE §5.2). The matching grant is the
 	// authorization-correct source — its constraints are what permitted THIS
-	// request. Fall back to scanning the token's grants when the matching grant is
-	// unavailable (an in-process dispatch may not populate MatchingGrant).
+	// request, and -G Amendment 1 G4 makes it the only source: a handler applies
+	// the entry dispatch matched. Every dispatch road hands it over (the wire
+	// entry, and since G4 the in-process road and every §6.8 sub-dispatch), so
+	// the token scan below is reached only by a context no dispatcher built; it
+	// takes the tightest entry, which only narrows.
 	var capOps, capDepth int
 	if hctx.MatchingGrant != nil {
 		capOps, capDepth = computeConstraintsOfGrant(hctx.MatchingGrant)

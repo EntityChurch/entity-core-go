@@ -278,10 +278,10 @@ func mustTokenData(t *testing.T, e entity.Entity) types.CapabilityTokenData {
 }
 
 // TestIssuedRootsFor_F11_ReadsEveryStoredEntryCarryingMintedUnder is core -F
-// Amendment 3 F11: the naming reads every entry this peer stores that carries
-// minted_under, whichever operation or extension stored it — not a list of
-// homes. An entity of a type no core home names, bound at a path no core home
-// lists, minted under a root whose record is dropped, still names that root.
+// Amendment 3 F11 as Amendment 5 F14 scopes it: at an authority home, the
+// naming reads minted_under by the field, whichever operation or extension
+// stored the entry. An entity of a type no core reader names, bound at a
+// home, minted under a root whose record is dropped, still names that root.
 // minted_under null is absent (§1.3), and a minted_under that does not decode
 // is not judged: it is reported, never skipped.
 func TestIssuedRootsFor_F11_ReadsEveryStoredEntryCarryingMintedUnder(t *testing.T) {
@@ -319,7 +319,7 @@ func TestIssuedRootsFor_F11_ReadsEveryStoredEntryCarryingMintedUnder(t *testing.
 		}
 	}
 	// No record of root is held: only the fourth home names it.
-	bindData("app/ext-x/held-authority", "app/ext-x/authority", map[string]any{"minted_under": root.ContentHash, "note": "a fourth home"})
+	bindData("system/capability/grants/ext-x/held-authority", "app/ext-x/authority", map[string]any{"minted_under": root.ContentHash, "note": "a fourth home"})
 	got, err := IssuedRootsFor(cs, li, rid.ContentHash)
 	if err != nil {
 		t.Fatal(err)
@@ -329,24 +329,169 @@ func TestIssuedRootsFor_F11_ReadsEveryStoredEntryCarryingMintedUnder(t *testing.
 	}
 
 	// minted_under null is absent: not counted, not an error.
-	bindData("app/ext-x/null", "app/ext-x/authority", map[string]any{"minted_under": nil})
+	bindData("system/capability/grants/ext-x/null", "app/ext-x/authority", map[string]any{"minted_under": nil})
 	if _, err := IssuedRootsFor(cs, li, rid.ContentHash); err != nil {
 		t.Fatalf("an entry with minted_under null: %v, want no error (§1.3: null is absent)", err)
 	}
 
+	// A map key Go cannot hash (an array) is still a map whose minted_under
+	// can be read: an entry carrying none is not counted and is no error
+	// (§12.2 scopes the naming to entries carrying minted_under), and one
+	// carrying it beside such a key is named.
+	bindRaw := func(path string, raw []byte) {
+		t.Helper()
+		e, err := entity.NewEntity("app/ext-x/authority", cbor.RawMessage(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cs.Put(e); err != nil {
+			t.Fatal(err)
+		}
+		if err := li.Set(path, e.ContentHash); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bindRaw("system/capability/grants/ext-x/array-key", []byte{0xa1, 0x81, 0x01, 0x02}) // {[1]: 2}
+	if got, err := IssuedRootsFor(cs, li, rid.ContentHash); err != nil || len(got) != 1 {
+		t.Fatalf("an entry with an array key and no minted_under: named %v, err %v; want [root] and no error", got, err)
+	}
+	r2, err := types.CapabilityTokenData{Grants: grants, Granter: types.SingleSigGranter(gid.ContentHash), Grantee: rid.ContentHash, CreatedAt: now + 1}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.Put(r2); err != nil {
+		t.Fatal(err)
+	}
+	mu, err := ecf.Encode("minted_under")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2, err := ecf.Encode(r2.ContentHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withKey := append(append([]byte{0xa2, 0x81, 0x01, 0x02}, mu...), h2...) // {[1]: 2, "minted_under": r2}
+	bindRaw("system/capability/grants/ext-x/array-key-and-minted-under", withKey)
+	if got, err := IssuedRootsFor(cs, li, rid.ContentHash); err != nil || len(got) != 2 {
+		t.Fatalf("an entry carrying minted_under beside an array key: named %v, err %v; want both roots", got, err)
+	}
+
 	// Another peer's namespace is not this peer's stored authority.
-	bindData("/"+string(other.PeerID())+"/app/synced", "app/ext-x/authority", map[string]any{"minted_under": "not a hash"})
+	bindData("/"+string(other.PeerID())+"/system/capability/grants/synced", "app/ext-x/authority", map[string]any{"minted_under": "not a hash"})
 	if _, err := IssuedRootsFor(cs, li, rid.ContentHash); err != nil {
 		t.Fatalf("an entry in another peer's namespace: %v, want it unread", err)
 	}
 
 	// A minted_under that does not decode may rest on a root of R: reported.
-	bindData("app/ext-x/corrupt", "app/ext-x/authority", map[string]any{"minted_under": "not a hash"})
+	bindData("system/capability/grants/ext-x/corrupt", "app/ext-x/authority", map[string]any{"minted_under": "not a hash"})
 	got, err = IssuedRootsFor(cs, li, rid.ContentHash)
 	if err == nil || !errors.Is(err, ecerrors.ErrStorage) {
 		t.Fatalf("an entry whose minted_under does not decode: err %v, want a storage error", err)
 	}
-	if len(got) != 1 {
-		t.Fatalf("an unjudged entry hid the judged root: named %v", got)
+	if len(got) != 2 {
+		t.Fatalf("an unjudged entry hid the judged roots: named %v", got)
+	}
+}
+
+// TestIssuedRootsFor_F14_ReadsStoredAuthorityOnly is core -F Amendment 5 row
+// F-14 (§14.5): R holds T1, recorded. (a) An entity carrying minted_under as a
+// text string is bound at an app/ path: the naming includes T1 and is
+// complete, because no reader here honors that entity, so it is data. (b) The
+// same entity at a policy path: the naming includes T1 and reports itself
+// incomplete. (c) A binding at an authority home whose entity this peer does
+// not hold cannot be judged either (F15 at the naming): T1 still named,
+// incomplete.
+func TestIssuedRootsFor_F14_ReadsStoredAuthorityOnly(t *testing.T) {
+	local, _ := crypto.Generate()
+	cs := store.NewMemoryContentStore()
+	li := store.NewNamespacedIndex(store.NewMemoryLocationIndex(), string(local.PeerID()))
+	gid, _ := local.IdentityEntity()
+	r, _ := crypto.Generate()
+	rid, _ := r.IdentityEntity()
+	grants := []types.GrantEntry{{Handlers: types.CapabilityScope{Include: []string{"system/tree"}}, Resources: types.CapabilityScope{Include: []string{"/*/*"}}, Operations: types.CapabilityScope{Include: []string{"get"}}}}
+	t1, err := types.CapabilityTokenData{Grants: grants, Granter: types.SingleSigGranter(gid.ContentHash), Grantee: rid.ContentHash, CreatedAt: FreshnessNow()}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordIssuance(cs, li.Set, t1); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := ecf.Encode(map[string]any{"minted_under": "not a hash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bogus, err := entity.NewEntity("app/notes/text", cbor.RawMessage(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.Put(bogus); err != nil {
+		t.Fatal(err)
+	}
+	named := func(want string) error {
+		t.Helper()
+		got, err := IssuedRootsFor(cs, li, rid.ContentHash)
+		if len(got) != 1 || got[0] != t1.ContentHash {
+			t.Fatalf("%s: named %v, want [T1]", want, got)
+		}
+		return err
+	}
+
+	// (a) at an app/ path: data, not authority.
+	if err := li.Set("app/notes/minted", bogus.ContentHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := named("(a) app/"); err != nil {
+		t.Fatalf("(a) an entity at an app/ path carrying minted_under: %v, want the naming complete (F14)", err)
+	}
+
+	// (b) the same entity at a policy path: authority the naming cannot judge.
+	if err := li.Set("system/capability/policy/q", bogus.ContentHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := named("(b) policy path"); err == nil || !errors.Is(err, ecerrors.ErrStorage) {
+		t.Fatalf("(b) the entity at a policy path: err %v, want T1 named and the naming incomplete (F14)", err)
+	}
+	if _, _, err := li.Remove("system/capability/policy/q"); err != nil {
+		t.Fatal(err)
+	}
+	if err := named("(b) removed"); err != nil {
+		t.Fatalf("(b) control, the entry removed: %v, want complete", err)
+	}
+
+	// (c) a home bound to an entity this peer does not hold.
+	missing := hash.Hash{Algorithm: hash.AlgorithmSHA256, Digest: [64]byte{9}}
+	if err := li.Set(CapabilityGrantsRoot+"/app/unheld", missing); err != nil {
+		t.Fatal(err)
+	}
+	if err := named("(c) unheld"); err == nil || !errors.Is(err, ecerrors.ErrStorage) {
+		t.Fatalf("(c) an authority binding whose entity is not held: err %v, want the naming incomplete (F14, F15)", err)
+	}
+}
+
+// TestMapMember_FailsClosedOnWhatItCannotRead pins the F11 reader's own
+// inputs: a member is found or not found only in a well-formed definite-length
+// map; anything else is an error, which the naming counts as unjudged.
+func TestMapMember_FailsClosedOnWhatItCannotRead(t *testing.T) {
+	key := mintedUnderKey
+	ok := append(append([]byte{0xa2, 0x81, 0x01, 0x02}, key...), 0x05)
+	if v, found, err := mapMember(ok, key); err != nil || !found || len(v) != 1 || v[0] != 0x05 {
+		t.Fatalf("well-formed map: %x %v %v", []byte(v), found, err)
+	}
+	if _, found, err := mapMember([]byte{0xa1, 0x81, 0x01, 0x02}, key); err != nil || found {
+		t.Fatalf("well-formed map without the key: found %v, err %v", found, err)
+	}
+	for name, data := range map[string][]byte{
+		"empty":           nil,
+		"not a map":       {0x01},
+		"indefinite":      {0xbf, 0x01, 0x02, 0xff},
+		"truncated":       {0xa2, 0x01, 0x02},
+		"trailing bytes":  {0xa1, 0x01, 0x02, 0x03},
+		"duplicate key":   append(append(append(append([]byte{0xa2}, key...), 0x01), key...), 0x02),
+		"short length":    {0xb8},
+		"truncated value": append([]byte{0xa1}, key...),
+	} {
+		if _, _, err := mapMember(data, key); err == nil {
+			t.Errorf("%s: no error", name)
+		}
 	}
 }

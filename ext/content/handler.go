@@ -382,7 +382,7 @@ func principalMayGet(hctx *handler.HandlerContext, path string) bool {
 	if hctx.CallerCapability.ContentHash.IsZero() {
 		return hctx.PeerOwnAct()
 	}
-	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	capData, err := capability.DecodeCapability(hctx.CallerCapability)
 	if err != nil {
 		return false
 	}
@@ -472,7 +472,7 @@ func (h *Handler) handleIngest(_ context.Context, req *handler.Request) (*handle
 		return handler.NewErrorResponse(403, "capability_denied", "no principal: ingest is not the peer's own act")
 	}
 	if !hctx.CallerCapability.ContentHash.IsZero() {
-		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+		capData, err := capability.DecodeCapability(hctx.CallerCapability)
 		if err != nil {
 			return handler.NewErrorResponse(403, "capability_denied", "caller capability does not decode")
 		}

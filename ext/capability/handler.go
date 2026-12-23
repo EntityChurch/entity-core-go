@@ -217,8 +217,13 @@ func (h *Handler) handleRequest(ctx context.Context, req *handler.Request) (*han
 			"grant scope pattern "+bad+" is unmatchable (§5.4 NEVER_MATCH); refuse rather than mint a grant wider than written")
 	}
 
-	parentCap, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	parentCap, err := corecap.DecodeCapability(hctx.CallerCapability)
 	if err != nil {
+		// -H H2: a caller capability of another type is no capability, a
+		// refusal of the caller, never this peer's internal error.
+		if errors.Is(err, ecerrors.ErrCapabilityDenied) {
+			return handler.NewErrorResponse(403, "capability_denied", err.Error())
+		}
 		return handler.NewErrorResponse(500, "internal_error",
 			"failed to decode caller capability: "+err.Error())
 	}

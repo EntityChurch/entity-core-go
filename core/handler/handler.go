@@ -558,7 +558,7 @@ func (hctx *HandlerContext) CheckPathCapability(operation, path string) *Respons
 		}
 		return noAuthorityResponse(path)
 	}
-	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	capData, err := capability.DecodeCapability(hctx.CallerCapability)
 	if err != nil {
 		return undecodablePrincipal(path)
 	}
@@ -613,7 +613,7 @@ func (hctx *HandlerContext) CheckCallerPathIn(handlerPattern, operation, path st
 		}
 		return noAuthorityResponse(path)
 	}
-	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	capData, err := capability.DecodeCapability(hctx.CallerCapability)
 	if err != nil {
 		return undecodablePrincipal(path)
 	}
@@ -901,7 +901,7 @@ func (hctx *HandlerContext) principalMay() func(handlerPattern, operation, path 
 		}
 		return deny
 	}
-	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	capData, err := capability.DecodeCapability(hctx.CallerCapability)
 	if err != nil {
 		return deny
 	}
@@ -941,7 +941,7 @@ func (hctx *HandlerContext) callerGranterFrame(capData types.CapabilityTokenData
 // request's view (§5.5a, rev 13 §5). An unresolvable granter is an error,
 // never the local frame.
 func (hctx *HandlerContext) CallerGranterFrame() (crypto.PeerID, error) {
-	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	capData, err := capability.DecodeCapability(hctx.CallerCapability)
 	if err != nil {
 		return "", err
 	}
@@ -955,7 +955,7 @@ func (hctx *HandlerContext) selectCapability(writePath, operation string) hash.H
 	if !hctx.CallerCapability.ContentHash.IsZero() {
 		// Check if the caller's capability actually covers this write path
 		// for the specific operation being performed.
-		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+		capData, err := capability.DecodeCapability(hctx.CallerCapability)
 		if err == nil {
 			if frame, ferr := hctx.callerGranterFrame(capData); ferr == nil && capability.CheckPathPermission(operation, writePath, capData, hctx.HandlerPattern, hctx.LocalPeerID, frame, hctx.constraintKeysOf(hctx.HandlerPattern)...) {
 				return hctx.CallerCapability.ContentHash

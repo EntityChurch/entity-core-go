@@ -85,7 +85,7 @@ func (o *Orchestrator) checkConsultGrant(hctx *handler.HandlerContext, claimedSo
 	if hctx.CallerCapability.ContentHash.IsZero() {
 		return &ConsultGateDenied{Reason: "no caller capability (fail closed)"}
 	}
-	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	capData, err := capability.DecodeCapability(hctx.CallerCapability)
 	if err != nil {
 		return &ConsultGateDenied{Reason: "invalid caller capability: " + err.Error()}
 	}

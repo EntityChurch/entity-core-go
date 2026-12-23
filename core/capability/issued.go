@@ -1,6 +1,7 @@
 package capability
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -166,20 +167,23 @@ func chainRoot(capEntity entity.Entity, rctx RevocationContext) (entity.Entity, 
 // record (§5.1, -F F6), so a handler or policy entry built under a token
 // outlives the token's record. Named through the records only, a complete
 // withdrawal would miss that root and leave what was built under it live.
-// Which entries those are is decided by the field, not by a list of homes
-// (-F F11): every binding of this peer's own tree is read.
+// Which entries those are is the authority this peer stores (-F F14): an
+// entry a reader here honors by its minted_under, at its home in this peer's
+// own namespace (AuthorityHomes). An entity anywhere else carrying a field of
+// that name is data, and is neither read nor counted.
 //
 // A complete withdrawal is the policy write, then a revoke of every root this
 // names. What was delegated from one, and what was minted under one, ends with
 // it (§5.1, §6.2 rule 3).
 //
-// It fails closed on what it cannot judge. A listing that fails is an error
-// with nothing named. A record whose root is not stored, does not decode, or
-// whose marker read fails is counted and reported in the error, and so is a
-// stored entry that is not held, whose minted_under does not decode, or whose
-// chain does not resolve to a root; the roots it could judge are still
-// returned: a withdrawal that drops the error would leave a token live
-// without saying so.
+// What it cannot judge does not stop it (-F F14): it names every root it can
+// judge and reports itself incomplete. A listing that fails is an error with
+// nothing named. A record whose root is not stored, does not decode, or whose
+// marker read fails is counted and reported in the error, and so is a stored
+// authority entry whose bound entity is not held (F15), whose minted_under
+// does not decode, or whose chain does not resolve to a root; the roots it
+// could judge are still returned. A withdrawal is not complete while the
+// error stands: one that drops it would leave a token live without saying so.
 func IssuedRootsFor(cs store.ContentStore, li store.LocationIndex, grantee hash.Hash) ([]hash.Hash, error) {
 	if cs == nil || li == nil {
 		return nil, fmt.Errorf("%w: issued roots: no store or tree to read the records from", ecerrors.ErrStorage)
@@ -248,16 +252,16 @@ func IssuedRootsFor(cs store.ContentStore, li store.LocationIndex, grantee hash.
 // that does not decode as a hash, or one whose chain does not resolve to a
 // root.
 //
-// Every binding of this peer's own tree is read (-F F11): register's handler
-// grants, configure's policy entries, IDENTITY's peer_config, and whatever an
-// extension stores next. Each persists the chain it rests on (§6.5 *a handler
-// that stores authority for later*), so the root is held whether or not its
-// record is. Another peer's namespace is not read: what is stored there is
-// that peer's, not authority this peer stored. An entity whose data carries
-// no minted_under, or minted_under null (§1.3), is not counted. A listing that
-// fails is an error.
+// Only the authority homes of this peer's own namespace are read (-F F14,
+// AuthorityHomes): register's handler grants, configure's policy entries,
+// IDENTITY's peer_config. Each persists the chain it rests on (§6.5 *a
+// handler that stores authority for later*), so the root is held whether or
+// not its record is. Another peer's namespace, and any path outside the
+// homes, is not read: what is stored there is no authority a reader here
+// honors. An entry whose data carries no minted_under, or minted_under null
+// (§1.3), is not counted. A listing that fails is an error.
 func storedAuthorityRoots(cs store.ContentStore, li store.LocationIndex) ([]entity.Entity, int, error) {
-	bound, err := ownBindings(li)
+	bound, err := authorityBindings(li)
 	if err != nil {
 		return nil, 0, storageErr("issued roots: list stored entries", err)
 	}
@@ -293,35 +297,56 @@ func storedAuthorityRoots(cs store.ContentStore, li store.LocationIndex) ([]enti
 	return roots, unjudged, nil
 }
 
-// ownBindings lists every binding of this peer's own namespace. A namespaced
-// index is listed under its local namespace; an index that is not one holds
-// peer-relative paths only, and its bindings of no namespace are the peer's.
-func ownBindings(li store.LocationIndex) ([]store.LocationEntry, error) {
+// AuthorityHomes are the homes of the authority this peer stores (-F F14,
+// §14.1): the paths where a reader at this peer honors an entry by its
+// minted_under. register's handler grants (§6.8 item 5), configure's policy
+// entries, and IDENTITY's peer_config, each read at its own reader. An
+// extension that stores authority carrying minted_under adds its home here,
+// as its specification names it (§6.5). A home ending in "/" is a prefix;
+// any other is one path.
+var AuthorityHomes = []string{
+	CapabilityGrantsRoot + "/",
+	"system/capability/policy/",
+	"system/identity/peer-config",
+}
+
+// authorityBindings lists every binding at an authority home of this peer's
+// own namespace (-F F14). A namespaced index is listed under its local
+// namespace; an index that is not one holds peer-relative paths only, and its
+// bindings of no namespace are the peer's. Nothing outside the homes is read:
+// an entity elsewhere that carries a field named minted_under is data no
+// reader honors, so a withdrawal has nothing in it to end, and it neither
+// names nor blocks the naming.
+func authorityBindings(li store.LocationIndex) ([]store.LocationEntry, error) {
+	ns := ""
 	if n, ok := li.(interface{ LocalNS() string }); ok {
-		ns := n.LocalNS()
-		all, err := store.ListChecked(li, "/"+ns+"/")
+		ns = n.LocalNS()
+	}
+	var out []store.LocationEntry
+	for _, home := range AuthorityHomes {
+		prefix := home
+		if ns != "" {
+			prefix = "/" + ns + "/" + home
+		}
+		all, err := store.ListChecked(li, prefix)
 		if err != nil {
 			return nil, err
 		}
-		own := all[:0:0]
 		for _, e := range all {
-			if got, _ := store.SplitNamespace(e.Path); got == ns {
-				own = append(own, e)
+			got, bare := store.SplitNamespace(e.Path)
+			if ns != "" && got != ns {
+				continue
 			}
-		}
-		return own, nil
-	}
-	all, err := store.ListChecked(li, "")
-	if err != nil {
-		return nil, err
-	}
-	own := all[:0:0]
-	for _, e := range all {
-		if !store.IsAbsolute(e.Path) {
-			own = append(own, e)
+			if ns == "" && store.IsAbsolute(e.Path) {
+				continue
+			}
+			if !strings.HasSuffix(home, "/") && bare != home {
+				continue
+			}
+			out = append(out, e)
 		}
 	}
-	return own, nil
+	return out, nil
 }
 
 // storedMintedUnder reads the minted_under of a stored entry by the field,
@@ -334,11 +359,10 @@ func storedMintedUnder(e entity.Entity) (link hash.Hash, carries bool, err error
 	if len(e.Data) == 0 || e.Data[0]>>5 != 5 { // CBOR major type 5: a map
 		return hash.Hash{}, false, nil
 	}
-	var m map[any]cbor.RawMessage
-	if err := ecf.Decode(e.Data, &m); err != nil {
+	raw, ok, err := mapMember(e.Data, mintedUnderKey)
+	if err != nil {
 		return hash.Hash{}, false, err
 	}
-	raw, ok := m["minted_under"]
 	if !ok || (len(raw) == 1 && raw[0] == 0xf6) {
 		return hash.Hash{}, false, nil
 	}
@@ -350,6 +374,65 @@ func storedMintedUnder(e entity.Entity) (link hash.Hash, carries bool, err error
 		return hash.Hash{}, false, nil
 	}
 	return h, true, nil
+}
+
+// mintedUnderKey is the text key "minted_under", as ECF encodes it.
+var mintedUnderKey = func() []byte {
+	b, err := ecf.Encode("minted_under")
+	if err != nil {
+		panic(err)
+	}
+	return b
+}()
+
+// mapMember finds the member of the CBOR map data whose key is, byte for
+// byte, key, and returns its value. It reads the map item by item and never
+// builds a Go map, so a key Go cannot hash (an array, a map) is passed over,
+// not an error: whether an entry carries minted_under is a question about one
+// member (-F §12.2), and the rest of the map is another extension's. Data that
+// is not a well-formed CBOR map is an error.
+func mapMember(data []byte, key []byte) (cbor.RawMessage, bool, error) {
+	if len(data) == 0 || data[0]>>5 != 5 {
+		return nil, false, fmt.Errorf("not a CBOR map")
+	}
+	n, hdr := uint64(data[0]&0x1f), 1
+	switch {
+	case n < 24:
+	case n <= 27:
+		w := 1 << (n - 24)
+		if len(data) < 1+w {
+			return nil, false, fmt.Errorf("truncated map header")
+		}
+		n = 0
+		for _, b := range data[1 : 1+w] {
+			n = n<<8 | uint64(b)
+		}
+		hdr = 1 + w
+	default:
+		// ECF maps are definite-length; anything else is not read.
+		return nil, false, fmt.Errorf("map header 0x%02x is not a definite length", data[0])
+	}
+	dec := cbor.NewDecoder(bytes.NewReader(data[hdr:]))
+	var found cbor.RawMessage
+	for i := uint64(0); i < n; i++ {
+		var k, v cbor.RawMessage
+		if err := dec.Decode(&k); err != nil {
+			return nil, false, fmt.Errorf("map key %d: %w", i, err)
+		}
+		if err := dec.Decode(&v); err != nil {
+			return nil, false, fmt.Errorf("map value %d: %w", i, err)
+		}
+		if bytes.Equal(k, key) {
+			if found != nil {
+				return nil, false, fmt.Errorf("duplicate map key")
+			}
+			found = v
+		}
+	}
+	if dec.NumBytesRead() != len(data)-hdr {
+		return nil, false, fmt.Errorf("trailing bytes after the map")
+	}
+	return found, found != nil, nil
 }
 
 // SweepIssuanceRecords drops every record whose root expired more than S ago

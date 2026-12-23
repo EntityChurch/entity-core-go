@@ -662,7 +662,7 @@ func cborIn(value, arrayValue cbor.RawMessage) bool {
 // one handler over. Callers gate this on a non-zero CallerCapability, so a
 // decode/granter-resolution failure is fail-closed (deny), not a skip.
 func checkQueryPathPermission(path string, hctx *handler.HandlerContext) bool {
-	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	capData, err := capability.DecodeCapability(hctx.CallerCapability)
 	if err != nil {
 		return false
 	}

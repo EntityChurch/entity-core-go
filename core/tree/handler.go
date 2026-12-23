@@ -208,7 +208,7 @@ func (h *Handler) handleGet(ctx context.Context, req *handler.Request) (*handler
 	// Level 2 capability check: path-level permission. A zero capability
 	// reaches here only on the peer's own act (Handle refuses the rest).
 	if !hctx.PeerOwnAct() {
-		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+		capData, err := capability.DecodeCapability(hctx.CallerCapability)
 		if err != nil {
 			// A capability is present and does not decode: refuse, never skip
 			// the check (the checkPathPerm fail-open's sibling, fixed there
@@ -472,7 +472,7 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 	}
 	// Level 2 capability check: put's path check, first (core D DRAFT 3).
 	if !hctx.PeerOwnAct() {
-		capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+		capData, err := capability.DecodeCapability(hctx.CallerCapability)
 		if err != nil {
 			// A capability is present and does not decode: refuse, never skip
 			// the check (the checkPathPerm fail-open's sibling, fixed there

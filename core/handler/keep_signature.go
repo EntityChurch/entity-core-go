@@ -147,7 +147,7 @@ func (hctx *HandlerContext) KeepAtCallersRequest(sig, identity entity.Entity) (K
 // does not resolve, or a system/tree bound this context cannot read refuses:
 // an unknown bound is never "no ceiling".
 func (hctx *HandlerContext) callerMayGet(path string) bool {
-	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	capData, err := capability.DecodeCapability(hctx.CallerCapability)
 	if err != nil {
 		return false
 	}

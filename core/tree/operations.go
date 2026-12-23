@@ -78,7 +78,7 @@ func checkPathPerm(hctx *handler.HandlerContext, basePermission, path string) bo
 	if hctx.CallerCapability.ContentHash.IsZero() {
 		return hctx.PeerOwnAct()
 	}
-	capData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+	capData, err := capability.DecodeCapability(hctx.CallerCapability)
 	if err != nil {
 		// A capability is present and does not decode: refuse. This read
 		// `return true` until 2026-11-19, failing open.

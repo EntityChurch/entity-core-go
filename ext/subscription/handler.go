@@ -137,7 +137,7 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 			return handler.NewErrorResponse(403, "payload_unauthorized",
 				"include_payload requires tree:get on the subscribed resource")
 		}
-		callerCapData, err := types.CapabilityTokenDataFromEntity(hctx.CallerCapability)
+		callerCapData, err := capability.DecodeCapability(hctx.CallerCapability)
 		if err != nil {
 			return handler.NewErrorResponse(403, "payload_unauthorized",
 				"include_payload: cannot decode caller capability: "+err.Error())
@@ -528,7 +528,7 @@ func decideDisclosure(callerCap entity.Entity, cs store.ContentStore, serveBound
 	if callerCap.ContentHash.IsZero() {
 		return types.SubscriptionDisclosureEvent
 	}
-	capData, err := types.CapabilityTokenDataFromEntity(callerCap)
+	capData, err := capability.DecodeCapability(callerCap)
 	if err != nil {
 		return types.SubscriptionDisclosureEvent
 	}
