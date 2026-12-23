@@ -381,6 +381,15 @@ type HandlerContext struct {
 	LocalIdentityHash hash.Hash
 	CallerCapability  entity.Entity
 	HandlerGrant      entity.Entity
+	// SubDispatchGrant is the capability an in-process sub-dispatch's
+	// handler-level check ran against (§6.8, which authority the handler-level
+	// check runs against): the explicit capability the parent supplied, else
+	// the executing (parent) handler's own grant. It is the authority of an
+	// access a handler makes on its own behalf, when no caller capability
+	// propagates (core -F F17: a register mints under it, never under a null
+	// read as the peer's own act). Zero at a wire or SDK entry, where the
+	// caller's capability is the authority.
+	SubDispatchGrant entity.Entity
 	// ServeBound is §6.8 row 1's ceiling — `ctx.serve_bound` (ENTITY-CORE-PROTOCOL
 	// §6.3, 0.8.3.3): how far a caller may DIRECT this handler. It is the manifest's
 	// `max_scope` grants when declared, otherwise the handler's own grant

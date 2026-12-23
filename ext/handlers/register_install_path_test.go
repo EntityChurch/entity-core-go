@@ -45,7 +45,8 @@ func TestRegisterReadsTheInstallPathCanonically(t *testing.T) {
 		if op == "unregister" {
 			req = &handler.Request{Operation: op}
 		}
-		req.Context = &handler.HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: kp.PeerID(),
+		req.Context = &handler.HandlerContext{Origin: handler.OriginPeer, // the peer's own registration, an explicit state (-F F17)
+			Store: cs, LocationIndex: li, LocalPeerID: kp.PeerID(),
 			Resource: &types.ResourceTarget{Targets: []string{target}}}
 		resp, err := h.Handle(context.Background(), req)
 		if err != nil {

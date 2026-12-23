@@ -1787,7 +1787,7 @@ func readHandshakePolicyEntry(store store.ContentStore, index store.LocationInde
 	}
 	entry, err := capability.DecodePolicyEntry(ent)
 	if err != nil {
-		return capability.UnreadablePolicyEntry(), true, false
+		return capability.UndecodablePolicyEntry(ent), true, false
 	}
 	if !capability.PolicyEntryLive(entry, store, index) {
 		return capability.DeadPolicyEntry(entry), true, false

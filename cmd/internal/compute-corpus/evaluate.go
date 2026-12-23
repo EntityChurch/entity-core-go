@@ -132,6 +132,11 @@ func evalVector(v Vector) (Outcome, error) {
 		// crossing only — see its doc; every other dispatch fails loudly.
 		HasContentStoreAccess: true,
 		DispatchExecute:       corpusTreePut(cs, li),
+		// No peer and no capability: the corpus is the evaluator's own act
+		// over a tree it supplied. With no capability bound, only the peer's
+		// own act reads lookup/tree (arch -07-h §2 item 3); authorization is
+		// not what a corpus vector pins.
+		PeerOwnAct: true,
 	}
 
 	budget := compute.NewBudget(v.Budget.Operations, v.Budget.Depth)

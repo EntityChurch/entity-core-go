@@ -878,7 +878,7 @@ func readPolicyEntryState(hctx *handler.HandlerContext, pattern string) (entry t
 	}
 	entry, err := corecap.DecodePolicyEntry(ent)
 	if err != nil {
-		return corecap.UnreadablePolicyEntry(), true, false
+		return corecap.UndecodablePolicyEntry(ent), true, false
 	}
 	// An entry that is expired, or whose parent is expired or revoked, still
 	// matches and grants nothing, so it suppresses `default` (0.8.3.26 §6.2

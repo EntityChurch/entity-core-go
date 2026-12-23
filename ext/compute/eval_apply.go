@@ -371,11 +371,18 @@ func (ctx *EvalContext) constraintKeysOf(handlerPattern string) []string {
 // capability and the provided capability MUST cover the target at full
 // resolution including resource; otherwise the override could be used to
 // escape the handler's scope.
-// Pre-checks are skipped when ctx.Capability is unset (test contexts).
+// With no evaluation capability the ceiling is skipped only for the peer's
+// own act, by its explicit mark; anything else has no authority and is
+// refused (core §5.2; -F F13: a null is no authority; arch -07-h §2 item 3,
+// at its second site in the evaluator).
 func dualCheck(ctx *EvalContext, provided *entity.Entity, targetPath, targetOp string, resource *types.ResourceTarget) error {
 	exec := types.ExecuteData{Operation: targetOp, Resource: resource}
 	peerID := crypto.PeerID(ctx.LocalPeerID)
 
+	if ctx.Capability.ContentHash.IsZero() && !ctx.PeerOwnAct {
+		return newComputeError(ErrPermissionDenied,
+			"compute/apply override: no evaluation capability and not the peer's own act: no authority to bound it")
+	}
 	if !ctx.Capability.ContentHash.IsZero() {
 		ceilingData, err := capability.DecodeCapability(ctx.Capability)
 		if err != nil {

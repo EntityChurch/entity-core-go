@@ -658,6 +658,7 @@ func TestEvalLookupTree(t *testing.T) {
 	li.Set("/2Peer1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/app/data", valueHash)
 
 	ctx := &EvalContext{
+		PeerOwnAct:    true, // lookup mechanics, not authority: with no capability only the peer's own act reads (arch -07-h §2 item 3)
 		ContentStore:  cs,
 		LocationIndex: li,
 		Included:      make(map[hash.Hash]entity.Entity),
@@ -777,6 +778,7 @@ func TestEvalLookupTreeRelativePath(t *testing.T) {
 	li.Set("/2Peer1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/app/job/data/input", valueHash)
 
 	ctx := &EvalContext{
+		PeerOwnAct:    true, // lookup mechanics, not authority: with no capability only the peer's own act reads (arch -07-h §2 item 3)
 		ContentStore:  cs,
 		LocationIndex: li,
 		Included:      make(map[hash.Hash]entity.Entity),
@@ -807,6 +809,7 @@ func TestEvalLookupTreeRelativePathDependencyRegistration(t *testing.T) {
 
 	var registeredDep string
 	ctx := &EvalContext{
+		PeerOwnAct:    true, // lookup mechanics, not authority: with no capability only the peer's own act reads (arch -07-h §2 item 3)
 		ContentStore:  cs,
 		LocationIndex: li,
 		Included:      make(map[hash.Hash]entity.Entity),
@@ -842,6 +845,7 @@ func TestEvalLookupTreeBarePathCanonicalized(t *testing.T) {
 
 	var registeredDep string
 	ctx := &EvalContext{
+		PeerOwnAct:    true, // lookup mechanics, not authority: with no capability only the peer's own act reads (arch -07-h §2 item 3)
 		ContentStore:  cs,
 		LocationIndex: li,
 		LocalPeerID:   "2Peer1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
@@ -1289,6 +1293,7 @@ func TestEvalLookupTreeNonExpression(t *testing.T) {
 	li.Set("/2Peer1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/system/peer", identHash)
 
 	ctx := &EvalContext{
+		PeerOwnAct:    true, // lookup mechanics, not authority: with no capability only the peer's own act reads (arch -07-h §2 item 3)
 		ContentStore:  cs,
 		LocationIndex: li,
 		Included:      make(map[hash.Hash]entity.Entity),

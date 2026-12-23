@@ -63,7 +63,8 @@ func TestRegisterReadsAPresentEmptyRequestedScope(t *testing.T) {
 		}
 		pattern := "app/" + name
 		resp, err := h.Handle(context.Background(), &handler.Request{Operation: "register", Params: params,
-			Context: &handler.HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: kp.PeerID(),
+			Context: &handler.HandlerContext{Origin: handler.OriginPeer, // the peer's own registration, an explicit state (-F F17)
+				Store: cs, LocationIndex: li, LocalPeerID: kp.PeerID(),
 				Resource: &types.ResourceTarget{Targets: []string{"system/handler/" + pattern}}}})
 		if err != nil {
 			t.Fatal(err)

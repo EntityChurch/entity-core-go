@@ -212,26 +212,50 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 		CreatedAt: uint64(time.Now().UnixMilli()),
 		Nonce:     corecap.NewNonce(),
 	}
-	// Core post-0.8.3.25 rev 14 S-15: at a caller's request the handler's
-	// grant is attenuated from the registrant's presented capability — rule 1,
-	// its scope is within it (an empty one stays empty); rule 2, it expires no
-	// later; rule 3, it records the token as `parent`, and dispatch honours
-	// the grant only while that link is valid and unrevoked. The token's chain
-	// is persisted so that reader can answer after this request (S-10). The
-	// peer's own registrations carry no parent.
+	// Core post-0.8.3.25 rev 14 S-15: a register mints under the authority
+	// its access runs under — rule 1, the grant's scope is within it (an
+	// empty one stays empty); rule 2, it expires no later; rule 3, it records
+	// that token as minted_under, and dispatch honours the grant only while
+	// that link is valid and unrevoked. The token's chain is persisted so that
+	// reader can answer after this request (S-10).
+	//
+	// Which authority (core -F Am. 5 F17, §6.8's table): the principal's
+	// capability when the access serves a caller's request, on the wire or in
+	// a sub-dispatch it propagates to; the executing handler's own grant
+	// (SubDispatchGrant) when a handler registers on its own behalf. The
+	// peer's own act — startup, local configuration — is the explicit state
+	// hctx.PeerOwnAct, never inferred from a null, and only it mints with no
+	// bound and no minted_under. Anything else is a mint at no authority.
 	grantPath := "system/capability/grants/" + pattern
 	var retention *handler.BoundRetention
-	if corecap.AtCallersRequest(hctx.AuthorHash, identity.ContentHash) {
-		frame, ferr := hctx.CallerGranterFrame()
+	ownAct := hctx.PeerOwnAct()
+	presented := hctx.CallerCapability
+	if presented.ContentHash.IsZero() && !ownAct {
+		presented = hctx.SubDispatchGrant
+	}
+	if !ownAct && presented.ContentHash.IsZero() {
+		return handler.NewErrorResponse(403, "capability_denied",
+			"register: no authority to mint under — not a caller's request, not a handler's own sub-dispatch, and not the peer's own act (-F F17)")
+	}
+	if !ownAct {
+		pd, err := corecap.DecodeCapability(presented)
+		if err != nil {
+			return handler.NewErrorResponse(403, "scope_exceeds_authority",
+				"the authority register runs under does not decode (S-15): "+err.Error())
+		}
+		frame, ferr := corecap.ResolveGranterPeerID(pd.Granter, hctx.Store, hctx.LocalPeerID)
+		if presented.ContentHash == hctx.CallerCapability.ContentHash {
+			frame, ferr = hctx.CallerGranterFrame()
+		}
 		if ferr != nil {
 			return handler.NewErrorResponse(403, "scope_exceeds_authority",
-				"the registrant's capability does not resolve to a granter (S-15): "+ferr.Error())
+				"the authority register runs under does not resolve to a granter (S-15): "+ferr.Error())
 		}
-		if err := corecap.WithinCaller(grantScope, hctx.CallerCapability, frame, hctx.LocalPeerID); err != nil {
+		if err := corecap.WithinCaller(grantScope, presented, frame, hctx.LocalPeerID); err != nil {
 			return handler.NewErrorResponse(403, "scope_exceeds_authority",
-				"the handler's grant must be within the registrant's capability (S-15): "+err.Error())
+				"the handler's grant must be within the authority register runs under (S-15): "+err.Error())
 		}
-		bound, err := corecap.BoundFromCaller(hctx.CallerCapability)
+		bound, err := corecap.BoundFromCaller(presented)
 		if errors.Is(err, ecerrors.ErrCapabilityExpired) {
 			return handler.NewErrorResponse(403, "capability_expired", err.Error())
 		}
@@ -247,9 +271,9 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 			return handler.NewErrorResponse(500, "internal_error", err.Error())
 		}
 		defer retention.Abandon()
-		if err := hctx.KeepCapability(hctx.CallerCapability, retention.Effect()); err != nil {
+		if err := hctx.KeepCapability(presented, retention.Effect()); err != nil {
 			return handler.NewErrorResponse(500, "internal_error",
-				"failed to persist the registrant's capability chain (S-15 rule 3): "+err.Error())
+				"failed to persist the chain register mints under (S-15 rule 3): "+err.Error())
 		}
 		grantData.ExpiresAt = bound.ExpiresAt
 		grantData.MintedUnder = &bound.MintedUnder

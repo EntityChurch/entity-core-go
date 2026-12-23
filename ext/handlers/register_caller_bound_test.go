@@ -72,6 +72,8 @@ func TestRegisterIsBoundedByTheCaller(t *testing.T) {
 			Resource: &types.ResourceTarget{Targets: []string{"system/handler/" + pattern}}}
 		if author {
 			hctx.AuthorHash, hctx.CallerCapability = callerID.ContentHash, callerCap
+		} else {
+			hctx.Origin = handler.OriginPeer // the peer's own act is explicit (-F F17)
 		}
 		resp, err := h.Handle(context.Background(), &handler.Request{Operation: "register", Params: reqEnt, Context: hctx})
 		if err != nil {

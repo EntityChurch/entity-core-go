@@ -136,8 +136,13 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 		return handler.NewErrorResponse(403, ErrCapabilityDenied,
 			"granter unresolvable: "+gerr.Error())
 	}
+	// The audited reads, the result write and the audited writes are tree
+	// accesses, so each is checked in the system/tree frame (core §6.3 *The
+	// handler frame*; EXTENSION-COMPUTE install pseudocode), as the data-hash
+	// hint check below is — never in compute's own (arch -07-h §2 item 1,
+	// FM-07c-1).
 	for _, path := range audit.ReadPaths {
-		if !capability.CheckCallerPathBounded("get", path, capData, hctx.ServeBound, hctx.HandlerPattern, hctx.LocalPeerID, granterPeerID) {
+		if !capability.CheckCallerPathBounded("get", path, capData, hctx.ServeBound, "system/tree", hctx.LocalPeerID, granterPeerID) {
 			return handler.NewErrorResponse(403, ErrCapabilityDenied,
 				"Caller capability does not cover read: "+path)
 		}
@@ -166,12 +171,12 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 		resultPath = rootPath + "/result"
 	}
 
-	if !capability.CheckCallerPathBounded("put", resultPath, capData, hctx.ServeBound, hctx.HandlerPattern, hctx.LocalPeerID, granterPeerID) {
+	if !capability.CheckCallerPathBounded("put", resultPath, capData, hctx.ServeBound, "system/tree", hctx.LocalPeerID, granterPeerID) {
 		return handler.NewErrorResponse(403, ErrCapabilityDenied,
 			"Caller capability does not cover result write: "+resultPath)
 	}
 	for _, path := range audit.WritePaths {
-		if !capability.CheckCallerPathBounded("put", path, capData, hctx.ServeBound, hctx.HandlerPattern, hctx.LocalPeerID, granterPeerID) {
+		if !capability.CheckCallerPathBounded("put", path, capData, hctx.ServeBound, "system/tree", hctx.LocalPeerID, granterPeerID) {
 			return handler.NewErrorResponse(403, ErrCapabilityDenied,
 				"Caller capability does not cover write: "+path)
 		}
@@ -375,22 +380,37 @@ func (e *Engine) reEvaluate(expressionURI, subgraphPath string, evt store.TreeCh
 		return
 	}
 
-	// Verify installation grant validity.
+	// The installation token is stored authority (core §6.5), and this is
+	// its later use: verify it from what install persisted before the
+	// evaluation runs (EXTENSION-COMPUTE reactive re-evaluation proposal §3,
+	// B-455): held, every link held and a system/capability/token, every link
+	// in its interval, none revoked, its root's issuance record held. Nothing
+	// on the reactive road reaches verify_request — lookup/tree is a coverage
+	// check, the result write is a tree write, an in-process sub-dispatch is
+	// gated on a handler's grant — so this is the only place a revocation of
+	// the installation ends it. Until then only expiry was read here, and a
+	// revoked installation re-evaluated for as long as its dependencies moved.
+	if err := capability.StoredAuthorityLive(e.store, e.locationIndex, sgData.InstallationGrant); err != nil {
+		e.freezeSubgraph(qualifiedSGPath, sgData, ErrInstallationGrantInvalid,
+			"Installation grant invalid: "+err.Error(), expressionURI, evt)
+		return
+	}
 	grantEnt, grantOk := e.store.Get(sgData.InstallationGrant)
 	if !grantOk {
 		e.freezeSubgraph(qualifiedSGPath, sgData, ErrInstallationGrantInvalid,
 			"Installation grant missing", expressionURI, evt)
 		return
 	}
-	capData, err := types.CapabilityTokenDataFromEntity(grantEnt)
-	if err != nil {
+	// The budget is the terms of the entry that authorized the access the
+	// installation made (core -G G4 as Amendment 3 §12 reads it): install's
+	// matched entry, re-derived by the same check over the same request,
+	// since the token is signed and its grants' order is fixed. An
+	// installation whose token no longer authorizes its install has no
+	// authority to run under.
+	installEntry, ok := e.installationEntry(grantEnt, sgData.RootExpressionPath)
+	if !ok {
 		e.freezeSubgraph(qualifiedSGPath, sgData, ErrInstallationGrantInvalid,
-			"Installation grant invalid", expressionURI, evt)
-		return
-	}
-	if capability.CapabilityValidNow(capData) == capability.PastEnd { // S-8: one predicate (F ≥ end + S)
-		e.freezeSubgraph(qualifiedSGPath, sgData, ErrInstallationGrantInvalid,
-			"Installation grant expired", expressionURI, evt)
+			"Installation grant no longer authorizes install at "+sgData.RootExpressionPath, expressionURI, evt)
 		return
 	}
 
@@ -427,9 +447,10 @@ func (e *Engine) reEvaluate(expressionURI, subgraphPath string, evt store.TreeCh
 		Included:             make(map[hash.Hash]entity.Entity),
 		AuthorizedDataHashes: authorizedSet,
 		SubgraphRoot:         sgData.RootExpressionPath,
+		ServeBound:           reactiveServeBound(),
 	}
 
-	budget := reactiveBudget(grantEnt)
+	budget := reactiveBudget(&installEntry)
 	scope := NewScope()
 
 	result, evalErr := Evaluate(expression, scope, budget, evalCtx)
@@ -1029,13 +1050,16 @@ func deterministicID(rootPath string) string {
 	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(digest[:]))
 }
 
-// reactiveBudget creates a budget for reactive re-evaluation per §7.4. The
-// installation token is the cap under which the continuation was installed; its
-// grant-level compute constraints (ENTITY-CORE-PROTOCOL §5) bound the re-eval.
-func reactiveBudget(installationToken entity.Entity) *Budget {
+// reactiveBudget creates a budget for reactive re-evaluation per §7.4: the
+// compute constraints of installationEntry, the entry of the installation
+// token that install's check_permission matched (core -G Amendment 3 §12;
+// EXTENSION-COMPUTE reactive re-evaluation proposal §4). Only that entry
+// authorized the access the re-evaluation continues; another entry's limit,
+// tighter or looser, is no term of it.
+func reactiveBudget(installationEntry *types.GrantEntry) *Budget {
 	ops := DefaultMaxOps
 	depth := DefaultMaxDepth
-	capOps, capDepth := computeConstraintsOfToken(installationToken)
+	capOps, capDepth := computeConstraintsOfGrant(installationEntry)
 	if capOps > 0 && capOps < ops {
 		ops = capOps
 	}
@@ -1043,6 +1067,35 @@ func reactiveBudget(installationToken entity.Entity) *Budget {
 		depth = capDepth
 	}
 	return NewBudget(ops, depth)
+}
+
+// installationEntry re-derives the grant entry install's dispatch matched:
+// the same scope check (ScopeMatchingGrantForHandler) over the same request,
+// an install at rootPath under the installation token, against compute's
+// declared constraint keys. ok is false when the token does not decode, its
+// granter does not resolve, or no entry authorizes the install.
+func (e *Engine) installationEntry(grantEnt entity.Entity, rootPath string) (types.GrantEntry, bool) {
+	capData, err := types.CapabilityTokenDataFromEntity(grantEnt)
+	if err != nil {
+		return types.GrantEntry{}, false
+	}
+	local := crypto.PeerID(e.localPeerID)
+	granterPeerID, err := capability.ResolveGranterPeerID(capData.Granter, e.store, local)
+	if err != nil {
+		return types.GrantEntry{}, false
+	}
+	h := NewHandler(nil)
+	exec := types.ExecuteData{Operation: "install", Resource: &types.ResourceTarget{Targets: []string{rootPath}}}
+	return capability.ScopeMatchingGrantForHandler(exec, capData, "system/compute", local, granterPeerID, h.ConstraintKeys(), h.ConstraintValueUnderstood)
+}
+
+// reactiveServeBound is compute's serve bound on the reactive road (core
+// §6.3 serve_bound), the ceiling on lookup/tree beside the installation
+// token (arch -07-h §2 item 2): there is no dispatch to hand it over, and the
+// bound is declared, so it is read from the declaration, as dispatch would
+// resolve it (capability.ServeBound over the manifest's max_scope).
+func reactiveServeBound() []types.GrantEntry {
+	return capability.ServeBound(NewHandler(nil).Manifest().MaxScope, types.CapabilityTokenData{}).Grants
 }
 
 // qualifySubgraphPath ensures the subgraph path is fully qualified.

@@ -35,11 +35,11 @@ func TestReactiveErrorCrossingIsCodeOnly(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 	engine := NewEngine(cs, li, nil)
-	engine.localPeerID = "testpeer"
-	grantHash := makeTestGrant(t, cs)
+	engine.localPeerID = testPeer
+	grantHash := makeTestGrant(t, cs, li)
 
 	// The lookup target holds a compute/error VALUE carrying a loud message.
-	errPath := "/testpeer/app/err"
+	errPath := "/"+testPeer+"/app/err"
 	stored := mustE((&ComputeError{Code: "reactive_error", Message: "LOUD prose that must not reach the result hash"}).ToEntity())
 	storedHash, _ := cs.Put(stored)
 	li.Set(errPath, storedHash)
@@ -47,10 +47,10 @@ func TestReactiveErrorCrossingIsCodeOnly(t *testing.T) {
 	// Root expression: lookup/tree(errPath) → the stored error, returned as a value.
 	lookupEnt := mustE(types.ComputeLookupTreeData{Path: errPath}.ToEntity())
 	lookupHash, _ := cs.Put(lookupEnt)
-	exprPath := store.QualifyPath("testpeer", "app/expr")
+	exprPath := store.QualifyPath(testPeer, "app/expr")
 	li.Set(exprPath, lookupHash)
 
-	resultPath := store.QualifyPath("testpeer", "app/expr/result")
+	resultPath := store.QualifyPath(testPeer, "app/expr/result")
 	subgraphPath := subgraphPrefix + deterministicID(exprPath)
 	sgData := types.ComputeSubgraphData{
 		RootExpressionPath: exprPath,
@@ -61,7 +61,7 @@ func TestReactiveErrorCrossingIsCodeOnly(t *testing.T) {
 	}
 	sgEnt, _ := sgData.ToEntity()
 	sgHash, _ := cs.Put(sgEnt)
-	li.Set(store.QualifyPath("testpeer", subgraphPath), sgHash)
+	li.Set(store.QualifyPath(testPeer, subgraphPath), sgHash)
 	engine.registerSubgraphDependencies(subgraphPath, exprPath, lookupEnt)
 
 	// Re-eval on a message-only change to the stored error.

@@ -49,6 +49,13 @@ type EvalContext struct {
 	// a compute/apply pre-flight reads its grant entries against it (§5.6,
 	// -41-C F8). Nil, or nil for a handler not held, is "declares none".
 	ConstraintKeysOf func(handlerPattern string) []string
+	// ServeBound is compute's serve bound (core §6.3 serve_bound; §6.8 row
+	// 1's second authority): the ceiling on every lookup/tree read beside the
+	// principal's capability (EXTENSION-COMPUTE §7.2, check_caller_path). On
+	// the explicit road it is what dispatch handed compute; on the reactive
+	// road, compute's declared max_scope. Nil is "no ceiling known here"
+	// (CheckCallerPathBounded), for a hand-built context.
+	ServeBound []types.GrantEntry
 
 	// createdScopes is every compute/scope this evaluation captured itself
 	// (evalLambda → CaptureScope). A closure over one of them is an entity
@@ -278,10 +285,18 @@ func evalLookupTree(ent entity.Entity, scope *Scope, budget *Budget, ctx *EvalCo
 		// absolute path → reactive subgraph silently never recomputes.
 		path = store.QualifyPath(ctx.LocalPeerID, path)
 	}
-	// PROPOSAL-ENTITY-NATIVE-HANDLER-DISPATCH §7.2: ctx.Capability is the
-	// ceiling for tree reads. Skip the check only when no capability is bound
-	// (test contexts and legacy callers); production entry paths always set it.
-	if !ctx.Capability.ContentHash.IsZero() {
+	// EXTENSION-COMPUTE §7.2: lookup/tree checks ctx.capability AND
+	// ctx.serve_bound cover the path before reading (check_caller_path, core
+	// §6.8 row 1, two authorities; arch -07-h §2 item 2). With no capability
+	// bound, only the peer's own act reads, by its explicit mark; anything
+	// else has no authority and is refused (core §5.2; -F F13: a null is no
+	// authority; arch -07-h §2 item 3).
+	if ctx.Capability.ContentHash.IsZero() {
+		if !ctx.PeerOwnAct {
+			return nil, newComputeError(ErrPermissionDenied,
+				"no capability bound and not the peer's own act: no authority for tree read: "+path)
+		}
+	} else {
 		capData, err := types.CapabilityTokenDataFromEntity(ctx.Capability)
 		if err != nil {
 			return nil, newComputeError(ErrPermissionDenied,
@@ -291,9 +306,9 @@ func evalLookupTree(ent entity.Entity, scope *Scope, budget *Budget, ctx *EvalCo
 		if gerr != nil {
 			return nil, newComputeError(ErrPermissionDenied, "granter unresolvable: "+gerr.Error())
 		}
-		if !capability.CheckPathPermission("get", path, capData, "system/tree", crypto.PeerID(ctx.LocalPeerID), granterPeerID) {
+		if !capability.CheckCallerPathBounded("get", path, capData, ctx.ServeBound, "system/tree", crypto.PeerID(ctx.LocalPeerID), granterPeerID) {
 			return nil, newComputeError(ErrPermissionDenied,
-				"capability does not cover tree read: "+path)
+				"capability or compute's serve bound does not cover tree read: "+path)
 		}
 	}
 	if ctx.RegisterDep != nil {
@@ -438,7 +453,8 @@ func resolve(h hash.Hash, ctx *EvalContext) (entity.Entity, bool) {
 // Tier 1 as A-67 Amendment 3 §15.4 rewrites it: being a compute type admits
 // nothing by itself. A compute-typed entity resolves when it was supplied in
 // `included`, created by this evaluation (N4), sealed into the installed
-// subgraph (Tier 2), or bound at a path the principal may `get`. Non-compute
+// subgraph (Tier 2), or bound at a path the principal may `get` within
+// compute's serve bound. Non-compute
 // entities stay unresolvable outside Tier 0 and Tier 2 (v3.6 D2). Anything
 // else is unresolved, which every caller answers exactly as not held.
 func validateComputeResolvable(ent entity.Entity, h hash.Hash, ctx *EvalContext, supplied bool) (entity.Entity, bool) {
@@ -494,7 +510,7 @@ func (ctx *EvalContext) computeBoundReadable(h hash.Hash) bool {
 		return false
 	}
 	for _, p := range paths {
-		if capability.CheckPathPermission("get", p, capData, "system/tree", crypto.PeerID(ctx.LocalPeerID), granterPeerID) {
+		if capability.CheckCallerPathBounded("get", p, capData, ctx.ServeBound, "system/tree", crypto.PeerID(ctx.LocalPeerID), granterPeerID) {
 			return true
 		}
 	}

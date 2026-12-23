@@ -91,6 +91,7 @@ func runQuery(ctx context.Context, client *PeerClient) []CheckResult {
 
 	// Step 13b: Bulk-read authorization (§6.3 — the query result-path filter).
 	r.Declare("query_bulk_read_cap_filter", "QUERY §5.2 / V7 §6.3")
+	r.Declare("query_result_read_is_a_tree_read", "QUERY §5.2 step 6b / V7 §6.3 The handler frame — arch -07-h row Q-1 (SA-PY-57): a caller holding system/query find over app/* and no system/tree read gets no app/* result; control, system/tree get added → the result appears")
 
 	// Step 14: Delegation security.
 	r.Declare("deleg_setup", "V7 §5.6")
@@ -711,6 +712,67 @@ func runQuery(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck("find with no resource field under a /{p}/app/* cap returns the app result and OMITS the /{p}/secret/* result — the result-path filter is the caller capability, not the request (§6.3)")
 	})
 
+	// Q-1 (arch -07-h §3, SA-PY-57 ruled): the per-result read is a
+	// system/tree read, checked in the tree frame. A query grant over the
+	// subtree is not a read of it. The control (the same token plus a tree
+	// get on the subtree) is run first, so an absent result in the row is the
+	// frame's and nothing else's.
+	r.Run("query_result_read_is_a_tree_read", func() CheckOutcome {
+		remote := string(client.RemotePeerID())
+		const markerType = "test/query-frame-marker"
+		docPath := "system/validate/query-frame/app/doc"
+		ent := mustCreateEntity(markerType, map[string]string{"where": "app"})
+		if _, err := client.TreePut(ctx, docPath, ent); err != nil {
+			return FailCheck("seed marker: " + err.Error())
+		}
+		defer client.TreeRemove(ctx, docPath)
+		scope := "/" + remote + "/system/validate/query-frame/app/*"
+		queryOnly := types.GrantEntry{
+			Handlers:   types.CapabilityScope{Include: []string{"system/query"}},
+			Resources:  types.CapabilityScope{Include: []string{scope}},
+			Operations: types.CapabilityScope{Include: []string{"find"}},
+		}
+		treeGet := types.GrantEntry{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Resources:  types.CapabilityScope{Include: []string{scope}},
+			Operations: types.CapabilityScope{Include: []string{"get"}},
+		}
+		found := func(grants ...types.GrantEntry) (bool, int, error) {
+			status, result, err := sendDelegatedQueryGrants(ctx, client, grants, "find",
+				types.QueryExpressionData{TypeFilter: markerType})
+			if err != nil || status != 200 || result == nil {
+				return false, status, err
+			}
+			for _, m := range result.Matches {
+				if strings.Contains(m.Path, "/query-frame/app/") {
+					return true, status, nil
+				}
+			}
+			return false, status, nil
+		}
+		saw, status, err := found(queryOnly, treeGet)
+		if err != nil {
+			return FailCheck("control (query find and tree get): " + err.Error())
+		}
+		if status != 200 {
+			return FailCheck(fmt.Sprintf("control (query find and tree get over the subtree): find answered %d, want 200", status))
+		}
+		if !saw {
+			return FailCheck("control (query find and tree get over the subtree): the marker was not returned; the row's absence would not be attributable to the frame")
+		}
+		saw, status, err = found(queryOnly)
+		if err != nil {
+			return FailCheck("query find alone: " + err.Error())
+		}
+		if status != 200 {
+			return FailCheck(fmt.Sprintf("query find alone: find answered %d, want 200 with no app result", status))
+		}
+		if saw {
+			return FailCheck("a caller holding system/query find over the subtree and no system/tree read was returned a result under it: the per-result read was checked in the system/query frame, not system/tree (QUERY §5.2 step 6b; core §6.3 The handler frame; SA-PY-57)")
+		}
+		return PassCheck("query find alone returns no result under the subtree; with system/tree get added, the result appears: the per-result read is a tree read")
+	})
+
 	// --- Step 14: Delegation security ---
 
 	r.Run("deleg_setup", func() CheckOutcome {
@@ -1139,6 +1201,18 @@ func sendDelegatedQuery(
 	operation string,
 	expr types.QueryExpressionData,
 ) (int, *types.QueryResultData, error) {
+	return sendDelegatedQueryGrants(ctx, client, []types.GrantEntry{grant}, operation, expr)
+}
+
+// sendDelegatedQueryGrants is sendDelegatedQuery with a child capability
+// carrying every grant entry given, in order.
+func sendDelegatedQueryGrants(
+	ctx context.Context,
+	client *PeerClient,
+	grants []types.GrantEntry,
+	operation string,
+	expr types.QueryExpressionData,
+) (int, *types.QueryResultData, error) {
 	kp := client.Keypair()
 	identity := client.IdentityEntity()
 	parentCap := client.CapEntity()
@@ -1146,7 +1220,7 @@ func sendDelegatedQuery(
 	now := uint64(time.Now().UnixMilli())
 	fiveMin := now + 5*60*1000
 	tokenData := types.CapabilityTokenData{
-		Grants:    []types.GrantEntry{grant},
+		Grants:    grants,
 		Granter:   types.SingleSigGranter(identity.ContentHash),
 		Grantee:   identity.ContentHash,
 		Parent:    &parentCap.ContentHash,

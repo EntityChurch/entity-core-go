@@ -48,6 +48,11 @@ func TestInstallRetentionEndsAtItsEvent(t *testing.T) {
 		Handlers:   types.CapabilityScope{Include: []string{"system/compute"}},
 		Resources:  types.CapabilityScope{Include: []string{"/" + peer + "/*"}},
 		Operations: types.CapabilityScope{Include: []string{"get", "put", "install", "uninstall"}},
+	}, {
+		// install's reads and result write are tree accesses (arch -07-h §2 item 1)
+		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+		Resources:  types.CapabilityScope{Include: []string{"/" + peer + "/*"}},
+		Operations: types.CapabilityScope{Include: []string{"get", "put"}},
 	}}
 	token := func(granter, grantee hash.Hash, parent *hash.Hash, nonce uint64) entity.Entity {
 		e, err := types.CapabilityTokenData{Grants: grants, Granter: types.SingleSigGranter(granter),

@@ -536,6 +536,7 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			LocalIdentityHash: callerCtx.LocalIdentityHash,
 			CallerCapability:  childCallerCap,
 			HandlerGrant:      childHandlerGrant,
+			SubDispatchGrant:  grantToCheck,
 			ServeBound:        childServeBound,
 			ServeBoundOf:      d.serveBoundOf,
 			ConstraintKeysOf:  d.constraintKeysOf,

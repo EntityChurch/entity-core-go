@@ -3,6 +3,7 @@ package capability
 import (
 	"errors"
 	"fmt"
+	"go.entitychurch.org/entity-core-go/core/ecf"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -229,6 +230,38 @@ func DecodePolicyEntry(ent entity.Entity) (types.CapabilityPolicyEntryData, erro
 func UnreadablePolicyEntry() types.CapabilityPolicyEntryData {
 	return types.CapabilityPolicyEntryData{Grants: []types.GrantEntry{}}
 }
+
+// UndecodablePolicyEntry is what a held policy entry that does not decode
+// resolves to (-F F12, as Amendment 5 F16 reads it, §14.3): dead, so it
+// matches and grants nothing, and a field of it that does decode still binds
+// as a dead entry's restriction does (§4.4). Only ttl_ms is such a field: a
+// ttl_ms member that decodes as an unsigned integer sets the floor token's
+// lifetime, and one that does not is no value (§3.6) and absent. An entity
+// of another type carries no policy fields, so nothing of it is read.
+func UndecodablePolicyEntry(ent entity.Entity) types.CapabilityPolicyEntryData {
+	out := UnreadablePolicyEntry()
+	if ent.Type != types.TypeCapPolicyEntry {
+		return out
+	}
+	raw, ok, err := mapMember(ent.Data, ttlMsKey)
+	if err != nil || !ok {
+		return out
+	}
+	var ttl uint64
+	if ecf.Decode(raw, &ttl) == nil {
+		out.TTLMs = &ttl
+	}
+	return out
+}
+
+// ttlMsKey is the text key "ttl_ms", as ECF encodes it.
+var ttlMsKey = func() []byte {
+	b, err := ecf.Encode("ttl_ms")
+	if err != nil {
+		panic(err)
+	}
+	return b
+}()
 
 // ClampToEntry lowers a mint's expires_at to the policy entry's (rev 14
 // S-15: a token minted under an entry expires no later than it).

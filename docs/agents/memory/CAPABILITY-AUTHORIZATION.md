@@ -543,8 +543,9 @@ typed decoders in `core/types` do not test the type and are not the place a read
 
 **Where:** `linkIsCapabilityToken` (`core/capability/delegation.go`), called by `verifyChain` and `CheckParentLink`;
 `capability.DecodePolicyEntry` for both policy readers. **Gates:** `TestPost084H1_*`, `TestPost084H3_*`,
-`TestHRowsPassAgainstThisTree`, `TestFAm3F12_*`. **Not swept:** other readers that decode a stored token without a
-type test (`ext/subscription`'s `storedCapabilityLive`, `capability.CheckCreatorAuthority`) — filed, not built.
+`TestHRowsPassAgainstThisTree`, `TestFAm3F12_*`. **Swept by -H Amendment 2 (H-5, 2026-12-07):**
+`capability.CheckCreatorAuthority` refuses a link of another type as no chain, and the persisted-chain reader
+(`capability.StoredAuthorityLive`, which subscription liveness and compute's re-evaluation share) tests every link.
 
 **Third shape, same pass (review, -H H2):** the caller capability at every Level 2 path check and the in-process
 L1 check, and compute/apply's override — capabilities that never pass through `verifyChain` — were decoded without
@@ -562,3 +563,23 @@ the ratified "every §6.3 phase runs on every road" rule in `AGENTS.md`, reached
 (`HandlerContext.MatchingGrant`). **Check:** a conformance claim about dispatch names the roads it read — wire
 (`execute.go`) and in-process (`local.go`) — and the in-process loop is the wire loop. Gates:
 `TestPost084G4_*` (core/protocol, ext/query); G-5 runs on both roads.
+
+## The peer's own act is read from its mark, never inferred — not from a null, not from the author (-F F13, -07-h C-3, -F F17, 2026-12-07)
+
+**Four sites in one pass, three shapes, all one mistake.** core -C Amendment 1 made the own act an explicit state
+(`HandlerContext.Origin`, `PeerOwnAct()`), and `TestNoAbsentCapabilityReadsAsThePeersOwnAct` gates a branch on a
+zero *caller* capability. It did not see: compute's evaluator skipping `lookup/tree`'s check, and compute/apply's
+override ceiling, on a zero *evaluation* capability (`EvalContext.Capability`, a different field; arch -07-h §2 item
+3), and `register` keying its unbounded mint on the **author** (`AtCallersRequest`): an autonomous sub-dispatch,
+with no author and no caller capability, installed a handler holding anything it asked for (-F F17).
+
+**The rule (the -C rule, restated at its widest):** whether an access is the peer's own act is read from
+`PeerOwnAct`, and nothing else. A null authority is no authority. A presented capability is a request, whoever the
+author is. A mint at no authority is refused. A handler acting on its own behalf mints under its own grant, which
+the sub-dispatch check ran against (`HandlerContext.SubDispatchGrant`).
+
+**Gates:** `TestNoAbsentCapabilityReadsAsThePeersOwnAct` now also scans `ctx.Capability`; the new
+`TestNoNewOwnActIsReadFromTheAuthor` lists every remaining `AtCallersRequest` site (configure, IDENTITY configure, the
+signature keep, continuation `deliver_to` at install and resume). Those are F17's shape at operations F17 did not
+rule. They were filed to arch with the -07-i report and not built here. Rows: F-17, C-3.
+

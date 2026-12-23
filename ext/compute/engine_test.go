@@ -2,6 +2,8 @@ package compute
 
 import (
 	"context"
+	"go.entitychurch.org/entity-core-go/core/capability"
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"testing"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
@@ -177,8 +179,21 @@ func TestAuditSubgraphRelativeHashPath(t *testing.T) {
 	}
 }
 
-// makeTestGrant creates a minimal capability token for test use.
-func makeTestGrant(t *testing.T, cs store.ContentStore) hash.Hash {
+// testPeer is a canonical peer-id for the reactive tests: a re-evaluation
+// re-derives install's matched entry (core -G Amendment 3), and the peers
+// dimension admits no target that is not a canonical peer-id.
+var testPeer = func() string {
+	kp, err := crypto.Generate()
+	if err != nil {
+		panic(err)
+	}
+	return string(kp.PeerID())
+}()
+
+// makeTestGrant creates a minimal capability token for test use, a root
+// whose issuance record li holds: a re-evaluation verifies the installation
+// token as stored authority before it runs (CR-1), root trust included.
+func makeTestGrant(t *testing.T, cs store.ContentStore, li store.LocationIndex) hash.Hash {
 	t.Helper()
 	capData := types.CapabilityTokenData{
 		Grants: []types.GrantEntry{{
@@ -192,8 +207,10 @@ func makeTestGrant(t *testing.T, cs store.ContentStore) hash.Hash {
 	if err != nil {
 		t.Fatalf("failed to create test grant: %v", err)
 	}
-	h, _ := cs.Put(capEnt)
-	return h
+	if err := capability.RecordIssuance(cs, li.Set, capEnt); err != nil {
+		t.Fatal(err)
+	}
+	return capEnt.ContentHash
 }
 
 func TestReactiveReEvaluation(t *testing.T) {
@@ -201,17 +218,17 @@ func TestReactiveReEvaluation(t *testing.T) {
 	li := store.NewMemoryLocationIndex()
 
 	engine := NewEngine(cs, li, nil)
-	engine.localPeerID = "testpeer"
+	engine.localPeerID = testPeer
 
-	grantHash := makeTestGrant(t, cs)
+	grantHash := makeTestGrant(t, cs, li)
 
-	// Create a simple expression: lookup/tree("/testpeer/app/value")
-	lookupPath := "/testpeer/app/value"
+	// Create a simple expression: lookup/tree("/"+testPeer+"/app/value")
+	lookupPath := "/" + testPeer + "/app/value"
 	lookupEnt := mustE(types.ComputeLookupTreeData{Path: lookupPath}.ToEntity())
 	lookupHash, _ := cs.Put(lookupEnt)
 
 	// Place the expression in the tree.
-	exprPath := store.QualifyPath("testpeer", "app/expr")
+	exprPath := store.QualifyPath(testPeer, "app/expr")
 	li.Set(exprPath, lookupHash)
 
 	// Place a value at the lookup path.
@@ -220,7 +237,7 @@ func TestReactiveReEvaluation(t *testing.T) {
 	li.Set(lookupPath, valueHash)
 
 	// Manually register dependencies (simulating install).
-	resultPath := store.QualifyPath("testpeer", "app/expr/result")
+	resultPath := store.QualifyPath(testPeer, "app/expr/result")
 	subgraphPath := subgraphPrefix + deterministicID(exprPath)
 
 	sgData := types.ComputeSubgraphData{
@@ -232,7 +249,7 @@ func TestReactiveReEvaluation(t *testing.T) {
 	}
 	sgEnt, _ := sgData.ToEntity()
 	sgHash, _ := cs.Put(sgEnt)
-	li.Set(store.QualifyPath("testpeer", subgraphPath), sgHash)
+	li.Set(store.QualifyPath(testPeer, subgraphPath), sgHash)
 
 	engine.registerSubgraphDependencies(subgraphPath, exprPath, lookupEnt)
 
@@ -268,15 +285,15 @@ func TestReactiveConvergence(t *testing.T) {
 	li := store.NewMemoryLocationIndex()
 
 	engine := NewEngine(cs, li, nil)
-	engine.localPeerID = "testpeer"
+	engine.localPeerID = testPeer
 
-	grantHash := makeTestGrant(t, cs)
+	grantHash := makeTestGrant(t, cs, li)
 
-	lookupPath := "/testpeer/app/value"
+	lookupPath := "/" + testPeer + "/app/value"
 	lookupEnt := mustE(types.ComputeLookupTreeData{Path: lookupPath}.ToEntity())
 	lookupHash, _ := cs.Put(lookupEnt)
 
-	exprPath := store.QualifyPath("testpeer", "app/expr")
+	exprPath := store.QualifyPath(testPeer, "app/expr")
 	li.Set(exprPath, lookupHash)
 
 	// Put value at path.
@@ -284,7 +301,7 @@ func TestReactiveConvergence(t *testing.T) {
 	valueHash, _ := cs.Put(valueEnt)
 	li.Set(lookupPath, valueHash)
 
-	resultPath := store.QualifyPath("testpeer", "app/expr/result")
+	resultPath := store.QualifyPath(testPeer, "app/expr/result")
 	subgraphPath := subgraphPrefix + deterministicID(exprPath)
 
 	sgData := types.ComputeSubgraphData{
@@ -296,7 +313,7 @@ func TestReactiveConvergence(t *testing.T) {
 	}
 	sgEnt, _ := sgData.ToEntity()
 	sgHash, _ := cs.Put(sgEnt)
-	li.Set(store.QualifyPath("testpeer", subgraphPath), sgHash)
+	li.Set(store.QualifyPath(testPeer, subgraphPath), sgHash)
 
 	engine.registerSubgraphDependencies(subgraphPath, exprPath, lookupEnt)
 

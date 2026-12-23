@@ -104,9 +104,11 @@ Development lands on `dev`; `master` carries the last release.
   `default`.** An entity bound at `system/capability/policy/{pattern}` that is
   not a `system/capability/policy-entry`, does not decode as one (its
   `minted_under` included), or is not held, still matches its pattern; it
-  grants nothing beyond the floor and carries no `ttl_ms`. It was read as
-  absent, so the identity fell back to `default`, which may grant more.
-  `minted_under: null` is absent, and such an entry is live.
+  grants nothing beyond the floor. It was read as absent, so the identity fell
+  back to `default`, which may grant more. Its `ttl_ms` still sets the floor
+  token's lifetime when it decodes as an unsigned integer on an entity of the
+  policy-entry type; any other `ttl_ms` is absent. `minted_under: null` is
+  absent, and such an entry is live.
 - **In-process dispatch hands a handler the grant entry dispatch matched.**
   `Dispatcher.DispatchLocalExecute` and every sub-dispatch a handler makes now
   set `HandlerContext.MatchingGrant` to the first entry of the capability's
@@ -122,25 +124,65 @@ Development lands on `dev`; `master` carries the last release.
   and the capability a `compute/apply` names, are refused when their entity
   type is anything else: `403 capability_denied` at dispatch, `permission_denied`
   in `compute/apply`, and a refusal at every handler's path check. They were
-  honored when their fields read as a token's.
+  honored when their fields read as a token's. The same holds for the chain an
+  operation keeps for later: `system/continuation:install`, `subscribe` and
+  `system/compute:install` refuse an embedded capability whose chain has a link
+  of another type with `403 embedded_cap_unauthorized` and store nothing, and a
+  stored subscription or compute installation whose chain has one is no longer
+  live.
+- **`system/compute:install` checks its reads and writes as tree accesses.** The
+  paths an expression reads, its result path and the paths it writes must be
+  covered by `system/tree` `get` or `put` in the caller's capability. A grant
+  over `system/compute` alone no longer covers them. Compute's declared
+  `max_scope` is now `system/tree` `get` and `put` over `/*/*`.
+- **`compute/lookup/tree` is bounded by compute's serve bound** as well as the
+  evaluation's capability, on explicit and reactive evaluation alike. An
+  evaluation with no capability reads, and a `compute/apply` override is
+  checked without a ceiling, only when the evaluation is the peer's own act;
+  otherwise the answer is `permission_denied`.
+- **A reactive re-evaluation stops when its installation's authority ends.**
+  Before each re-evaluation the installation token is verified from what
+  install stored: every link held and in its validity interval, none revoked,
+  the root's issuance record held. If any of these fails, the result path gets
+  `installation_grant_invalid` and the subgraph is frozen. Before, only expiry
+  was read, so a revoked installation kept re-evaluating. Its operation budget
+  is now the limit in the grant entry that authorized the install, not the
+  tightest limit across every entry.
+- **`register` mints under the authority its request runs under.** When a
+  caller capability is present, the handler's grant is bounded by it and
+  records it as `minted_under`, including when the author is this peer's own
+  identity. A handler registering on its own behalf mints under its own grant.
+  Only a dispatch marked as the peer's own act (`handler.OriginPeer`, with no
+  capability) mints unbounded. Anything else is `403 capability_denied`. An
+  in-process register with no capability and no origin used to mint unbounded.
 
 ### Added
 
 - **`capability.IssuedRootsFor` and `Peer.IssuedRootsFor`** name every
   unrevoked root a peer issued to an identity and holds, an expired one
-  included: through its issuance record, or as the root of the chain any entry
-  in the peer's own tree carrying `minted_under` rests on, whatever stored it.
+  included: through its issuance record, or as the root of the chain a stored
+  authority entry carrying `minted_under` rests on. Those entries are the ones
+  at `capability.AuthorityHomes` in the peer's own namespace: handler grants,
+  policy entries and IDENTITY's `peer_config`. An entity anywhere else is not
+  read.
   They read no clock, so a root skipped as expired cannot come back after a
   withdrawal on a clock that steps back. Handshake tokens from either end,
   renewals, and the roots `system/capability:request` minted are named alike.
-  A record or stored entry that cannot be read is reported as an error, never
-  skipped; an entry that carries no `minted_under` is not read further, whatever
-  else its data holds.
+  A record or stored entry that cannot be read does not stop the naming: every
+  root it could read is returned, with an error saying the list is incomplete.
+  An entry that carries no `minted_under` is not read further, whatever else its
+  data holds.
 - **`capability.DecodeCapability`**: an entity read as a capability, refused
   unless its type is `system/capability/token`.
-- **`capability.DecodePolicyEntry` and `capability.UnreadablePolicyEntry`**:
-  the one reading of an entity bound at a policy path, and what one that does
-  not decode resolves to.
+- **`capability.DecodePolicyEntry`, `capability.UnreadablePolicyEntry` and
+  `capability.UndecodablePolicyEntry`**: the one reading of an entity bound at
+  a policy path, what one that is not held resolves to, and what one that is
+  held and does not decode resolves to.
+- **`capability.StoredAuthorityLive`**: the one check that authority a handler
+  stored is still live: held, every link a token and in its interval, none
+  revoked, the root's issuance record held.
+- **`HandlerContext.SubDispatchGrant`**: on an in-process sub-dispatch, the
+  capability the dispatch check ran against.
 - **`protocol.CreateSessionRenew`** builds a `connect:renew` for an established
   session: no author, no capability, empty params, under the session's active
   format.
@@ -171,6 +213,9 @@ Development lands on `dev`; `master` carries the last release.
   live token per identity, so a peer that mints fresh at every handshake failed
   them; `handshake_token_scope_change_leaves_earlier_live` covers the sequential
   case with the opposite assertion.
+- `query.query_result_read_is_a_tree_read`: a query's per-result read is a
+  `system/tree` read, so a token that grants `system/query` `find` over a
+  subtree and no `system/tree` read gets no result under that subtree.
 - `transport_family.r3a_cap_hash_stable_across_reconnect` and
   `session.session_persists_across_redial`: at a peer that mints fresh on
   a redial, the earlier token must still be admitted. They required it to be

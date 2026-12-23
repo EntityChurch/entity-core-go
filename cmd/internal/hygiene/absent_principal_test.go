@@ -13,8 +13,11 @@ import (
 	"testing"
 )
 
-// absentCapTest matches a branch on the caller's capability being absent.
-var absentCapTest = regexp.MustCompile(`CallerCapability\.ContentHash\.IsZero\(\)`)
+// absentCapTest matches a branch on the caller's capability being absent,
+// or on a compute evaluation's capability (EvalContext.Capability, the
+// authority lookup/tree and compute/apply read under) being absent: the
+// evaluator skipped its checks on a zero one until arch -07-h §2 item 3.
+var absentCapTest = regexp.MustCompile(`(CallerCapability|ctx\.Capability)\.ContentHash\.IsZero\(\)`)
 
 // absentCapAllowed lists every function that may branch on an absent caller
 // capability directly, with what its zero branch does. Adding a line is a
@@ -33,6 +36,9 @@ var absentCapAllowed = map[string]string{
 	"ext/capability/handler.go:handleRequest":               "zero refuses 401",
 	"ext/capability/handler.go:handleDelegate":              "zero refuses 401",
 	"ext/compute/handler.go:initBudget":                     "budget narrowing only; zero narrows nothing, authority is decided at dispatch",
+	"ext/compute/eval.go:evalLookupTree":                    "zero reads only under PeerOwnAct, else permission_denied (-07-h item 3)",
+	"ext/compute/eval.go:computeBoundReadable":              "zero admits nothing; the peer's own act is decided before, by its mark",
+	"ext/compute/eval_apply.go:dualCheck":                   "zero skips the ceiling only under PeerOwnAct, else permission_denied (-07-h item 3)",
 	"ext/content/handler.go:handleIngest":                   "NoAuthority refuses first; the branch only selects the path check",
 	"ext/content/handler.go:principalMayGet":                "zero returns PeerOwnAct()",
 	"ext/continuation/resume.go:handleResume":               "zero presents nothing, so the target is checked against the handler's empty grant",
@@ -204,4 +210,87 @@ func isHandlerContextType(e ast.Expr) bool {
 		return x.Name == "HandlerContext"
 	}
 	return false
+}
+
+// authorKeyedAllowed lists every function that still decides "the peer's own
+// act" from the author (capability.AtCallersRequest) rather than the
+// explicit state (HandlerContext.PeerOwnAct). Core -F F17 (Amendment 5
+// §14.4) ruled it at register: the own act is an explicit state, and a mint
+// is bounded by the authority its access runs under. A request whose author
+// is this peer's own identity and which presents a capability is still a
+// request. register moved (9cdbd4e2). The sites below are F17's shape at
+// other operations, filed to arch as a side finding of the -07-i pass and not
+// yet ruled there. A new site fails here.
+var authorKeyedAllowed = map[string]string{
+	"core/protocol/signature_handler.go:Handle": "keep's own-identity branch; filed with F17's shape",
+	"ext/identity/configure.go:handleConfigure": "peer_config bound only when the author is not this peer; filed with F17's shape",
+	"ext/continuation/resume.go:handleResume":   "deliver_to bound only when the author is not this peer; filed with F17's shape",
+	"ext/continuation/install.go:handleInstall": "deliver_to bound only when the author is not this peer; filed with F17's shape",
+	"ext/capability/handler.go:handleConfigure": "a policy entry bounded only when the author is not this peer; filed with F17's shape",
+}
+
+// TestNoNewOwnActIsReadFromTheAuthor is core -F F17's rule at every site that
+// keys a mint's bound on who the author is. Three shapes of one mistake were
+// found in one pass, F13 (a null at revoke and configure), C-3 (a null in
+// compute's evaluator) and F17 (a null and an author at register), each one
+// an own act inferred rather than read. It fails closed on its inputs.
+func TestNoNewOwnActIsReadFromTheAuthor(t *testing.T) {
+	root := repoRoot(t)
+	call := regexp.MustCompile(`\bAtCallersRequest\(`)
+	funcName := regexp.MustCompile(`^func (\([^)]*\) )?(\w+)`)
+	scanned := 0
+	seen := map[string]bool{}
+	var hits []string
+	for _, top := range []string{"core", "ext"} {
+		err := filepath.WalkDir(filepath.Join(root, top), func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+				return nil
+			}
+			scanned++
+			rel, _ := filepath.Rel(root, p)
+			rel = filepath.ToSlash(rel)
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			fn := ""
+			for i, line := range strings.Split(string(b), "\n") {
+				if m := funcName.FindStringSubmatch(line); m != nil {
+					fn = m[2]
+				}
+				if !call.MatchString(line) || strings.HasPrefix(strings.TrimSpace(line), "//") || strings.HasPrefix(line, "func ") {
+					continue
+				}
+				key := rel + ":" + fn
+				seen[key] = true
+				if _, ok := authorKeyedAllowed[key]; !ok {
+					hits = append(hits, key+" line "+strconv.Itoa(i+1)+": "+strings.TrimSpace(line))
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if scanned == 0 || len(seen) == 0 {
+		t.Fatalf("scanned %d files, matched %d sites: the scan did not run", scanned, len(seen))
+	}
+	var stale []string
+	for k := range authorKeyedAllowed {
+		if !seen[k] {
+			stale = append(stale, k)
+		}
+	}
+	sort.Strings(stale)
+	if len(stale) > 0 {
+		t.Errorf("allowlisted sites no longer key on the author (remove them):\n  %s", strings.Join(stale, "\n  "))
+	}
+	if len(hits) > 0 {
+		t.Errorf("a mint keyed on the author outside the allowlist; key the own act on HandlerContext.PeerOwnAct and bound the mint by the authority its access runs under (-F F17):\n  %s", strings.Join(hits, "\n  "))
+	}
+	t.Logf("scanned %d files, %d author-keyed sites, all listed", scanned, len(seen))
 }

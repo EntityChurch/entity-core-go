@@ -495,3 +495,66 @@ func TestMapMember_FailsClosedOnWhatItCannotRead(t *testing.T) {
 		}
 	}
 }
+
+// TestF13_AMarkerOutlivesItsTokensExpiry is core -F Amendment 4 row F-13
+// (§13.1), in process: R holds T1, T1 is revoked, the clock is set past
+// T1's expires_at while T1's record is held, and the peer runs every
+// housekeeping it has over this state (SweepIssuanceRecords, at startup and
+// on its timer; go removes no marker anywhere at runtime). The clock is set
+// back before T1's expires_at: T1's marker is still bound and T1 reads
+// revoked (W-2: a peer does not drop a marker while anything it ends is
+// held, and never on expiry). The sweep may drop T1's expired record, which
+// only narrows: the control is that with no record T1 is refused at root
+// trust whether or not the marker stays.
+func TestF13_AMarkerOutlivesItsTokensExpiry(t *testing.T) {
+	local, _ := crypto.Generate()
+	cs := store.NewMemoryContentStore()
+	li := store.NewNamespacedIndex(store.NewMemoryLocationIndex(), string(local.PeerID()))
+	gid, _ := local.IdentityEntity()
+	r, _ := crypto.Generate()
+	rid, _ := r.IdentityEntity()
+	start := FreshnessNow()
+	exp := start + 60_000
+	t1, err := types.CapabilityTokenData{Grants: []types.GrantEntry{}, Granter: types.SingleSigGranter(gid.ContentHash),
+		Grantee: rid.ContentHash, CreatedAt: start - 1000, ExpiresAt: &exp}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordIssuance(cs, li.Set, t1); err != nil {
+		t.Fatal(err)
+	}
+	marker := RevocationPathFor(t1.ContentHash)
+	if err := li.Set(marker, t1.ContentHash); err != nil {
+		t.Fatal(err)
+	}
+	rctx := RevocationContext{ContentStore: cs, LocationIndex: li}
+
+	late := exp + Skew() + 3_600_000
+	restore := SetFreshnessClock(func() uint64 { return late })
+	if _, err := SweepIssuanceRecords(cs, li, FreshnessNow()); err != nil {
+		restore()
+		t.Fatal(err)
+	}
+	restore()
+
+	restore = SetFreshnessClock(func() uint64 { return start })
+	defer restore()
+	if got, ok := li.Get(marker); !ok || got != t1.ContentHash {
+		t.Fatal("F-13: T1's marker was dropped by housekeeping after T1 expired (W-2)")
+	}
+	if !IsRevoked(t1, rctx) {
+		t.Fatal("F-13: with the clock set back before T1's expires_at, T1 does not read revoked")
+	}
+	if err := IssuedHere(t1, nil, cs, li); err != nil && HoldsIssuanceRecord(li, t1.ContentHash) {
+		t.Fatalf("root trust refused T1 while its record is held: %v", err)
+	}
+
+	// Control: T1's record dropped, nothing stored rests on it → refused at
+	// root trust, whether or not the marker stays.
+	if _, _, err := li.Remove(IssuancePathFor(t1.ContentHash)); err != nil {
+		t.Fatal(err)
+	}
+	if err := IssuedHere(t1, nil, cs, li); !errors.Is(err, ecerrors.ErrCapabilityDenied) {
+		t.Fatalf("F-13 control: T1's record dropped: %v, want refused at root trust", err)
+	}
+}

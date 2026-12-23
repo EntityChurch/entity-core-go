@@ -51,7 +51,8 @@ func TestSystemStarRegistrationIsPermitted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hctx := &handler.HandlerContext{
+	hctx := &handler.HandlerContext{Origin: handler.OriginPeer, // the peer's own registration, an explicit state (-F F17)
+
 		Store:         cs,
 		LocationIndex: li,
 		LocalPeerID:   kp.PeerID(),

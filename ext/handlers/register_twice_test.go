@@ -46,7 +46,8 @@ func TestRegisterOverAnExistingHandlerIsPathExists(t *testing.T) {
 		resp, err := h.Handle(context.Background(), &handler.Request{
 			Operation: "register",
 			Params:    reqEnt,
-			Context: &handler.HandlerContext{
+			Context: &handler.HandlerContext{Origin: handler.OriginPeer, // the peer's own registration, an explicit state (-F F17)
+
 				Store:         cs,
 				LocationIndex: li,
 				LocalPeerID:   kp.PeerID(),
