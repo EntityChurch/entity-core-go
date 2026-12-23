@@ -1,6 +1,8 @@
 package hygiene
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -20,10 +22,16 @@ const ruledOrderHeading = "## ⛔ Read first: the ruled order"
 // the 12-15 (a) handoff said would open every handoff from then on. Each
 // time the work drifted off the order with nothing in the tree noticing.
 //
-// A missing docs/status or no handoff at all fails: it is not a pass.
+// docs/status never publishes (CANONICAL-DOCS.toml: publishes = false), so
+// on a published clone the directory is absent and the test SKIPS, naming
+// the directory, so the run says what it did. Where docs/status exists, an
+// unreadable directory or no handoff in it fails: it is not a pass.
 func TestNewestHandoffCarriesTheRuledOrder(t *testing.T) {
 	dir := filepath.Join(repoRoot(t), "docs", "status")
 	ents, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Skipf("%s is absent: docs/status does not publish, so a published clone has no handoffs to check", dir)
+	}
 	if err != nil {
 		t.Fatalf("read %s: %v (no handoffs to check is not a pass)", dir, err)
 	}
