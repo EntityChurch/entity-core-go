@@ -34,11 +34,10 @@ import (
 // The record is local and never travels: the identity is bound at
 // system/config/host/filesystem/watch/{root}/disk-state, under no root and
 // under no sync grant, beside the watcher state the handler already writes;
-// the evidence and the held set are in memory. So an enumeration at startup
-// unbinds nothing: this peer cannot yet tell a file deleted while it was down
-// from one whose delivery had not reached the disk when it stopped. The
-// pending writes are persisted beside the identity (pending.go), and the
-// watcher never binds or unbinds a path one is recorded for.
+// the held set is in memory. The evidence is kept across a restart in the
+// root's own .entity/host-filesystem/ (seen_file.go, A14-2). The pending
+// writes are persisted beside the identity (pending.go), and the watcher
+// never binds or unbinds a path one is recorded for.
 
 var errNoIdentity = errors.New("host-filesystem: this platform gives no stable directory identity")
 
@@ -186,6 +185,8 @@ func saveNames(cs store.ContentStore, li store.LocationIndex, r *RootMapping) er
 type diskEvidence struct {
 	mu sync.Mutex
 	m  map[string]hash.Hash
+	// dirty is whether m changed since it was last written (seen_file.go).
+	dirty bool
 }
 
 func (d *diskEvidence) saw(treePath string, h hash.Hash) {
@@ -197,13 +198,59 @@ func (d *diskEvidence) saw(treePath string, h hash.Hash) {
 	if d.m == nil {
 		d.m = map[string]hash.Hash{}
 	}
-	d.m[treePath] = h
+	if cur, ok := d.m[treePath]; !ok || cur != h {
+		d.m[treePath] = h
+		d.dirty = true
+	}
 }
 
 func (d *diskEvidence) forget(treePath string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	delete(d.m, treePath)
+	if _, ok := d.m[treePath]; ok {
+		delete(d.m, treePath)
+		d.dirty = true
+	}
+}
+
+// restore records what a previous start saw at treePath, unless this
+// process already holds evidence there, which is fresher.
+func (d *diskEvidence) restore(treePath string, h hash.Hash) bool {
+	if h.IsZero() {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.m == nil {
+		d.m = map[string]hash.Hash{}
+	}
+	if _, ok := d.m[treePath]; ok {
+		return false
+	}
+	d.m[treePath] = h
+	return true
+}
+
+// takeDirty reports whether the evidence changed since the last call.
+func (d *diskEvidence) takeDirty() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	was := d.dirty
+	d.dirty = false
+	return was
+}
+
+// under lists the paths seen under prefix.
+func (d *diskEvidence) under(prefix string) []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []string
+	for p := range d.m {
+		if strings.HasPrefix(p, prefix) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func (d *diskEvidence) seenAs(treePath string) (hash.Hash, bool) {

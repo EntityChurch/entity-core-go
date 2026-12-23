@@ -91,6 +91,8 @@ func main() {
 	openAccess := flag.Bool("open-access", false, "[DEPRECATED in v7.74; removed in v7.75] grant full access to connecting peers (degenerate seed policy default → *). Migrate to --seed-policy / WithSeedPolicy.")
 	seedPolicyFile := flag.String("seed-policy-file", "", "path to a seed-policy JSON file in the KEYSTONE CANONICAL format ({\"version\":1,\"entries\":[{\"grantee\":\"<self|default|hex|base58>\",\"grants\":[<§3.6 grant>...]}]}) — protocol-generator/shared/seed-policy/seed-policy.schema.json, per V7 v7.74 §6.9a; the v7.75 replacement for --open-access. Seeds system/capability/policy/{grantee} entries at L0. A per-identity hex grantee grants ONLY that peer, so unknown peers stay gated by the initial-grant policy — the posture a recognize-on-attest gating check needs. `self` entries are ignored (the peer-owner cap is materialized from --name).")
 	readyFile := flag.String("ready-file", "", "write JSON {addr, peer_id} to this file when ready")
+	filesEventBufferFlag := flag.Int("files-event-buffer", filesEventBuffer, "EXTENSION-HOST-FILESYSTEM: the reverse write's tree-event buffer. A full buffer loses events, the loss is detected and the roots are reconciled from state (Am. 14 A14-2); a small value forces that, for HFS-26")
+	filesEventDropModified := flag.Int("files-event-drop-modified", 0, "TEST FAULT INJECTION (HFS-26): the reverse write loses the first N events that modify a file under a root, reported as a loss as the core reports one; 0 drops none")
 	filesRoot := flag.String("files", "", "EXTENSION-HOST-FILESYSTEM: expose a directory as root `name` (format: name:/path); its tree prefix is host/filesystem/{name}/. A grant naming host/filesystem literally is still needed to reach it (-host-filesystem-grant)")
 	publishDescriptors := flag.Bool("publish-descriptors", false, "DOMAIN-LOCAL-FILES v1.3 §10.5 V3: when set, the --files root is configured with publish_descriptors=true so file reads write `system/content/descriptor/{hash}` entities into the local tree. Arms local_files.v3_descriptor_publish_exercised.")
 	historyFlag := flag.String("history", "", "enable history recording (format: pattern[:max_depth], e.g. \"*:1000\" or \"project/*\")")
@@ -639,17 +641,27 @@ func main() {
 			peer.WithCloseFunc(func() { _ = hostProcH.Close() }),
 		)
 	}
-	// The reverse write's sink. The core fan-out drops an event for a sink
-	// whose buffer is full, and a dropped event here is a file the disk
-	// never gets: a lost event cannot be replayed, because the reverse write
-	// admits a file's bytes for the writer the event names (§16.1). A pull
-	// binds a file in about two events (the path and its history head), and
-	// disk-sync's bulk mode lost 137 of 300 at 256. 16384 (3 MiB) holds a
-	// pull of several thousand; past it the loss is still silent.
-	filesEvents := make(chan store.TreeChangeEvent, filesEventBuffer)
+	// The reverse write's sink. The core drops an event for a sink whose
+	// buffer is full, and a lost event cannot be replayed, because the
+	// reverse write admits a file's bytes for the writer the event names
+	// (§16.1). So a loss is reported (HOST-FILESYSTEM Am. 14 A14-2): the
+	// handler reconciles its roots from state, and a write it finds is
+	// pending for no writer until its path is written again. The buffer is
+	// the SHOULD beside that MUST: a pull binds a file in about two events
+	// (the path and its history head), disk-sync's bulk mode lost 137 of 300
+	// at 256, and 16384 (3 MiB) holds a pull of several thousand.
+	if *filesEventBufferFlag < 0 {
+		log.Fatalf("-files-event-buffer %d: a buffer is not negative", *filesEventBufferFlag)
+	}
+	filesEvents := make(chan store.TreeChangeEvent, *filesEventBufferFlag)
+	var filesSink chan<- store.TreeChangeEvent = filesEvents
+	if *filesEventDropModified > 0 {
+		filesSink = dropModifiedFileEvents(filesEvents, *filesEventDropModified, filesH.NoteEventsLost)
+		log.Printf("host-filesystem: TEST FAULT INJECTION: the first %d file modifications are lost to the reverse write (HFS-26)", *filesEventDropModified)
+	}
 	opts = append(opts,
 		peer.WithHandler(filesH.Manifest().Pattern, filesH),
-		peer.WithTreeEventSink(filesEvents),
+		peer.WithTreeEventSinkReportingLoss(filesSink, filesH.NoteEventsLost),
 		// HOST-FILESYSTEM §5.3: a pending reverse write runs when its bytes
 		// enter the store, and the store's own put hook is the signal.
 		peer.WithNamedContentHook("host-filesystem-pending", filesH.ContentStored),

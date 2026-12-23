@@ -41,13 +41,15 @@ func main() {
 	files := flag.Int("files", 300, "bulk: files copied in")
 	rounds := flag.Int("rounds", 5, "bulk: edit rounds after the case, for what grows")
 	noGit := flag.Bool("no-git", false, "bulk: skip the .git phase")
+	hfs26 := flag.Bool("hfs26", false, "HFS-26 (HOST-FILESYSTEM Am. 14 A14-2): a baseline in small pulls, then one pull of every file with B started on a small --files-event-buffer, B's watcher rescanned; needs -a-db and -b-db")
+	batch := flag.Int("batch", 20, "hfs26: baseline files per pull")
 	flag.Parse()
 	if err := validate.UseChannel(*channel); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
 	limit := 20 * time.Minute
-	if *bulk {
+	if *bulk || *hfs26 {
 		limit = 90 * time.Minute // every phase may wait out -wait more than once
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
@@ -60,6 +62,18 @@ func main() {
 		Wait:     *wait,
 		Large:    *large,
 		NoWatch:  *noWatch,
+	}
+	if *hfs26 {
+		rep, err := validate.RunDiskSyncHFS26(ctx, cfg, validate.DiskSyncHFS26{ADB: *aDB, BDB: *bDB, Files: *files, Batch: *batch})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "disk-sync:", err)
+			os.Exit(2)
+		}
+		fmt.Print(rep.String())
+		if !rep.OK {
+			os.Exit(1)
+		}
+		return
 	}
 	if *bulk {
 		rep, err := validate.RunDiskSyncBulk(ctx, cfg, validate.DiskSyncBulk{ADB: *aDB, BDB: *bDB, Files: *files, Rounds: *rounds, NoGit: *noGit})

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -17,7 +18,6 @@ import (
 	_ "modernc.org/sqlite" // read a peer's store, read-only, to count what it holds
 
 	"go.entitychurch.org/entity-core-go/core/types"
-	"go.entitychurch.org/entity-core-go/ext/hostfilesystem"
 )
 
 // The bulk mode of disk-sync: HOST-FILESYSTEM proposal §15.3's case for
@@ -392,10 +392,21 @@ func (r *dsBulkRun) carryDiffering() (int, int64, error) {
 	return n, total, nil
 }
 
-// dsReserved reports whether a path segment is a root's own state, at any
-// depth (A13-1), or a kernel's pre-A13-1 trash at the top.
-func dsReserved(seg string, top bool) bool {
-	return seg == hostfilesystem.ReservedDirName || (top && strings.HasPrefix(seg, ".host-filesystem")) || (top && seg == ".entity-trash")
+// dsReserved reports whether a slash-separated path beneath a root is a
+// root's own state: a .entity/host-filesystem at any depth (A13-1), or a
+// kernel's older name at the top (go's .entity-trash and .host-filesystem,
+// rust's .host-filesystem-trash).
+func dsReserved(rel string) bool {
+	segs := strings.Split(rel, "/")
+	if segs[0] == ".entity-trash" || strings.HasPrefix(segs[0], ".host-filesystem") {
+		return true
+	}
+	for i := 1; i < len(segs); i++ {
+		if segs[i] == "host-filesystem" && segs[i-1] == ".entity" {
+			return true
+		}
+	}
+	return false
 }
 
 // dsFiles walks a root's directory: its files (path → size) and its
@@ -408,7 +419,7 @@ func dsFiles(dir string) (map[string]int64, map[string]bool) {
 		}
 		rel, _ := filepath.Rel(dir, p)
 		rel = filepath.ToSlash(rel)
-		if dsReserved(d.Name(), !strings.Contains(rel, "/")) {
+		if dsReserved(rel) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -423,6 +434,24 @@ func dsFiles(dir string) (map[string]int64, map[string]bool) {
 		}
 		return nil
 	})
+	// A .entity that holds nothing but the reserved directory is that
+	// directory's parent, made by the peer that moved a file to recovery: one
+	// side's own state, not a directory the two disks must share.
+	for d := range dirs {
+		if path.Base(d) != ".entity" {
+			continue
+		}
+		holds := false
+		for k := range files {
+			holds = holds || strings.HasPrefix(k, d+"/")
+		}
+		for k := range dirs {
+			holds = holds || strings.HasPrefix(k, d+"/")
+		}
+		if !holds {
+			delete(dirs, d)
+		}
+	}
 	return files, dirs
 }
 

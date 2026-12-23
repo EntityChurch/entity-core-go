@@ -202,6 +202,8 @@ func cmdStart(args []string) {
 	var hostFilesystemGrants repeatedFlag
 	var filesExclude repeatedFlag
 	fs.Var(&filesExclude, "files-exclude", "go (EXTENSION-HOST-FILESYSTEM §8.4): keep a path or a name pattern out of every root. Repeatable; forwarded as -files-exclude")
+	filesEventDropModified := fs.Int("files-event-drop-modified", 0, "go, TEST FAULT INJECTION (HFS-26): the reverse write loses the first N file modifications, reported as a loss. Forwarded as -files-event-drop-modified; ignored with a warning for rust and python")
+	filesEventBuffer := fs.Int("files-event-buffer", 0, "go (EXTENSION-HOST-FILESYSTEM Am. 14 A14-2): the reverse write's tree-event buffer; 0 keeps the peer's default. A small value forces lost events, so a run measures the reconciliation from state (HFS-26). Forwarded as -files-event-buffer; ignored with a warning for rust and python")
 	filesExcludeOwnState := fs.Bool("files-exclude-own-state", true, "go (EXTENSION-HOST-FILESYSTEM §8.4): put the peer's own state on the exclusion list (the default); =false serves it through a root that contains it")
 	fs.Var(&hostFilesystemGrants, "host-filesystem-grant", "EXTENSION-HOST-FILESYSTEM: grant one peer every operation over named roots, as <IDENTITY|PEER_ID>=<ROOT>[,<ROOT>…]. IDENTITY is resolved as --host-process-grant resolves it; forwarded as the peer's -host-filesystem-grant. Go and rust (rust's --host-filesystem-grant, cmd/entity-peer/src/main.rs, read at rust f9001ebc 2026-12-20); py has no such flag, so asking on py refuses to start. Repeatable.")
 	fs.Var(&hostProcessGrants, "host-process-grant", "with --host-process: grant one peer host/process, as <IDENTITY|PEER_ID>=<PROGRAM>[,<PROGRAM>…][:terminal]. IDENTITY names a validator identity under ~/.entity/identities (as --admin-identity does) and is resolved to its peer id; the value is forwarded as the peer's -host-process-grant. Repeatable.")
@@ -251,25 +253,27 @@ func cmdStart(args []string) {
 	var entry *PeerEntry
 
 	pollFlags := chunkEFlags{
-		pollAddr:            *httpPollAddr,
-		mountOnLive:         *httpPollMountOnLive,
-		pollPrefix:          *httpPollPrefix,
-		serveNamespace:      *serveNamespace,
-		serveWholeStore:     *serveWholeStore,
-		serveClosureRoot:    *serveClosureRoot,
-		serveCapScope:       *serveCapScope,
-		validate:            *validate,
-		acceptPlain:         *acceptPlain,
-		hostProcess:         *hostProcess,
-		acceptTLS13:         *acceptTLS13,
-		signalingNode:       *signalingNode,
-		publishRoot:         *publishRoot,
-		publishDescriptors:  *publishDescriptors,
-		filesExclude:        filesExclude,
-		filesExposeOwnState: !*filesExcludeOwnState,
-		publishPrefix:       *publishPrefix,
-		peerIssuedRegistry:  *peerIssuedRegistry,
-		substituteAllowHTTP: *peerIssuedRegistry != "" && strings.Contains(*peerIssuedRegistry, "http://"),
+		pollAddr:               *httpPollAddr,
+		mountOnLive:            *httpPollMountOnLive,
+		pollPrefix:             *httpPollPrefix,
+		serveNamespace:         *serveNamespace,
+		serveWholeStore:        *serveWholeStore,
+		serveClosureRoot:       *serveClosureRoot,
+		serveCapScope:          *serveCapScope,
+		validate:               *validate,
+		acceptPlain:            *acceptPlain,
+		hostProcess:            *hostProcess,
+		acceptTLS13:            *acceptTLS13,
+		signalingNode:          *signalingNode,
+		publishRoot:            *publishRoot,
+		publishDescriptors:     *publishDescriptors,
+		filesExclude:           filesExclude,
+		filesExposeOwnState:    !*filesExcludeOwnState,
+		filesEventBuffer:       *filesEventBuffer,
+		filesEventDropModified: *filesEventDropModified,
+		publishPrefix:          *publishPrefix,
+		peerIssuedRegistry:     *peerIssuedRegistry,
+		substituteAllowHTTP:    *peerIssuedRegistry != "" && strings.Contains(*peerIssuedRegistry, "http://"),
 
 		discoveryAnnounce:           *discoveryAnnounce,
 		issuerPolicyMode:            *issuerPolicyMode,
@@ -502,22 +506,24 @@ type chunkEFlags struct {
 	serveCapScope    string
 	// Beyond Chunk E, but plumbed alongside since the orchestrator path
 	// (validate-peers-green.sh) brings them up as a bundle.
-	validate             bool
-	acceptPlain          bool
-	hostProcess          bool
-	hostProcessGrants    []string // resolved to <PEER_ID>=…
-	hostFilesystemGrants []string // resolved to <PEER_ID>=…
-	workloadRunner       string   // --workload-runner; non-empty runs rust natively
-	workloadGrants       []string // resolved to <PEER_ID>[=<KIND>,...]
-	workloadReach        []string // resolved to <PEER_ID>=any|<ORIGIN>,...
-	serveRepos           bool     // --serve-repos
-	repoDirs             []string // --repo-dir, <REPO_ID>=<absolute DIR>; non-empty runs rust natively
-	filesExclude         []string // -files-exclude, each forwarded
-	filesExposeOwnState  bool     // -files-exclude-own-state=false
-	acceptTLS13          bool
-	signalingNode        bool
-	publishRoot          bool
-	publishDescriptors   bool
+	validate               bool
+	acceptPlain            bool
+	hostProcess            bool
+	hostProcessGrants      []string // resolved to <PEER_ID>=…
+	hostFilesystemGrants   []string // resolved to <PEER_ID>=…
+	workloadRunner         string   // --workload-runner; non-empty runs rust natively
+	workloadGrants         []string // resolved to <PEER_ID>[=<KIND>,...]
+	workloadReach          []string // resolved to <PEER_ID>=any|<ORIGIN>,...
+	serveRepos             bool     // --serve-repos
+	repoDirs               []string // --repo-dir, <REPO_ID>=<absolute DIR>; non-empty runs rust natively
+	filesExclude           []string // -files-exclude, each forwarded
+	filesExposeOwnState    bool     // -files-exclude-own-state=false
+	filesEventBuffer       int      // -files-event-buffer, 0: the peer's default
+	filesEventDropModified int      // -files-event-drop-modified, test fault injection
+	acceptTLS13            bool
+	signalingNode          bool
+	publishRoot            bool
+	publishDescriptors     bool
 	// publishPrefix is the EXTENSION-TREE §3.3a subtree --publish-root commits
 	// to. Empty means "use the peer's own default".
 	publishPrefix string
@@ -711,6 +717,12 @@ func startGoPeer(name, addr string, debug, openAccess bool, files, history, stor
 	}
 	if poll.filesExposeOwnState {
 		cmdArgs = append(cmdArgs, "-files-exclude-own-state=false")
+	}
+	if poll.filesEventBuffer > 0 {
+		cmdArgs = append(cmdArgs, "-files-event-buffer", strconv.Itoa(poll.filesEventBuffer))
+	}
+	if poll.filesEventDropModified > 0 {
+		cmdArgs = append(cmdArgs, "-files-event-drop-modified", strconv.Itoa(poll.filesEventDropModified))
 	}
 	if !poll.acceptTLS13 {
 		cmdArgs = append(cmdArgs, "-accept-tls13=false")
@@ -1073,6 +1085,12 @@ func rustStartArgs(name, addr string, debug bool, storage, history, files, httpA
 		// drop it and SAY SO — a silently dropped scope flag would publish the
 		// peer's default subtree while the operator believed it had narrowed.
 		fmt.Fprintf(os.Stderr, "Warning: --publish-prefix ignored for this peer type (Go-only; the peer publishes its own default subtree)\n")
+	}
+	if poll.filesEventBuffer > 0 {
+		fmt.Fprintf(os.Stderr, "Warning: --files-event-buffer ignored for this peer type (go-only; the peer keeps its own buffer)\n")
+	}
+	if poll.filesEventDropModified > 0 {
+		fmt.Fprintf(os.Stderr, "Warning: --files-event-drop-modified ignored for this peer type (go-only test fault injection)\n")
 	}
 	if poll.reflectionEndpoints != "" {
 		// EXTENSION-SIGNALING §4.5.1 reflection_endpoints is unbuilt in this
@@ -1472,6 +1490,12 @@ func startPythonPeer(name, addr string, debug, openAccess bool, history, files, 
 		// drop it and SAY SO — a silently dropped scope flag would publish the
 		// peer's default subtree while the operator believed it had narrowed.
 		fmt.Fprintf(os.Stderr, "Warning: --publish-prefix ignored for this peer type (Go-only; the peer publishes its own default subtree)\n")
+	}
+	if poll.filesEventBuffer > 0 {
+		fmt.Fprintf(os.Stderr, "Warning: --files-event-buffer ignored for this peer type (go-only; the peer keeps its own buffer)\n")
+	}
+	if poll.filesEventDropModified > 0 {
+		fmt.Fprintf(os.Stderr, "Warning: --files-event-drop-modified ignored for this peer type (go-only test fault injection)\n")
 	}
 	if poll.reflectionEndpoints != "" {
 		// EXTENSION-SIGNALING §4.5.1 reflection_endpoints is unbuilt in this

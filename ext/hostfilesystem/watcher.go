@@ -595,6 +595,12 @@ func (w *watcher) flush() {
 		if w.owner != nil && w.owner.pendingHolds(w.root, treePath, fsPath) {
 			continue
 		}
+		// A14-2: a disk that still holds what this peer last saw here, under
+		// a tree that moved, is an incoming change this peer missed, never a
+		// local one (reconcile_state.go).
+		if w.owner != nil && w.owner.missedHolds(w.root, w.cs, w.li, treePath, fsPath) {
+			continue
+		}
 
 		if evtType == fsDeleted {
 			if err := b.remove(treePath); err != nil {

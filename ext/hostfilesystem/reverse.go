@@ -55,104 +55,111 @@ func (h *Handler) reverseWriteLoop(ctx context.Context, events <-chan store.Tree
 		case <-kick:
 			// §5.3: bytes a pending write waits for arrived (pending.go).
 			h.drainArrived(cs, li)
+			// A14-2: a detected drop, once the queue is empty.
+			h.reconcileIfLost(len(events))
 		case evt, ok := <-events:
 			if !ok {
 				return
 			}
-
-			peerID, barePath := store.SplitNamespace(evt.Path)
-
-			// Only sync local tree to disk.
-			if peerID != "" && peerID != h.localNS {
-				continue
-			}
-
-			// A binding in system/content is the admission's second arm:
-			// a pending write may have been waiting for it (§5.3).
-			if strings.HasPrefix(barePath, contentNamespace+"/") {
-				if evt.ChangeType != store.ChangeDeleted {
-					h.noteContentBinding(barePath)
-				}
-				continue
-			}
-
-			// A root's configuration unbound is the root unconfigured
-			// (Am. 12 A12-1): its projection stays bound.
-			if rest, ok := strings.CutPrefix(barePath, configPathPrefix); ok && !strings.Contains(rest, "/") {
-				if evt.ChangeType == store.ChangeDeleted && !li.Has(barePath) {
-					h.unconfigure(rest)
-				}
-				continue
-			}
-
-			// A write to a watcher's configuration may be the owner naming
-			// the current hold (Am. 8 19.1).
-			if rest, ok := strings.CutPrefix(barePath, watchPathPrefix); ok && !strings.Contains(rest, "/") {
-				h.mu.Lock()
-				w := h.watchers[rest]
-				h.mu.Unlock()
-				if w != nil {
-					w.checkConfirm()
-				}
-				continue
-			}
-
-			h.mu.Lock()
-			root := h.findRootMapping(barePath, h.localNS)
-			h.mu.Unlock()
-			if root == nil {
-				continue
-			}
-			if root.ReadOnly {
-				continue
-			}
-
-			if strings.HasPrefix(barePath, "system/") {
-				continue
-			}
-			// A folder's .folder and .merge-rule are never written to a disk
-			// (F-1 as A14-2 widens it; REVISION DRAFT 2 R-4).
-			if reservedInFolder(barePath) {
-				continue
-			}
-
-			// §5.6: a pending write clears when its path changes again or
-			// is unbound.
-			if rec, ok := h.pendingFor(root.Name, barePath); ok && (evt.ChangeType == store.ChangeDeleted || rec.Entity != evt.Hash) {
-				h.clearPending(root, barePath)
-			}
-
-			if evt.ChangeType == store.ChangeDeleted {
-				// Ungated: an echoed delete is definitionally "already absent
-				// from disk", a no-op; a genuine delete inside a burst lands.
-				// It never unlinks (Am. 7 18.3): reverseDelete moves the file
-				// to the trash only when the disk holds what was deleted.
-				h.reverseDelete(root, barePath, cs, evt.PreviousHash)
-				continue
-			}
-
-			ent, ok := cs.Get(evt.Hash)
-			if !ok {
-				continue
-			}
-			be, ok := readEntry(ent)
-			if !ok {
-				continue
-			}
-			// The reverse write materializes all three entries (FILES
-			// A14-6): a file with its flag, a link as written, an empty
-			// directory.
-			switch be.kind {
-			case entryFile, entryLegacy:
-				h.reverseWrite(root, barePath, ent, h.reverseAdmission(evt.Context, cs, li), cs)
-			case entryLink:
-				h.reverseLink(root, barePath, be.target)
-				h.sawIfOnDisk(root, barePath, evt.Hash, os.ModeSymlink)
-			case entryDir:
-				h.reverseDir(root, barePath)
-				h.sawIfOnDisk(root, barePath, evt.Hash, os.ModeDir)
-			}
+			h.handleTreeEvent(evt, cs, li)
+			h.reconcileIfLost(len(events))
 		}
+	}
+}
+
+// handleTreeEvent is one tree change event in the reverse-write loop.
+func (h *Handler) handleTreeEvent(evt store.TreeChangeEvent, cs store.ContentStore, li store.LocationIndex) {
+	peerID, barePath := store.SplitNamespace(evt.Path)
+
+	// Only sync local tree to disk.
+	if peerID != "" && peerID != h.localNS {
+		return
+	}
+
+	// A binding in system/content is the admission's second arm:
+	// a pending write may have been waiting for it (§5.3).
+	if strings.HasPrefix(barePath, contentNamespace+"/") {
+		if evt.ChangeType != store.ChangeDeleted {
+			h.noteContentBinding(barePath)
+		}
+		return
+	}
+
+	// A root's configuration unbound is the root unconfigured
+	// (Am. 12 A12-1): its projection stays bound.
+	if rest, ok := strings.CutPrefix(barePath, configPathPrefix); ok && !strings.Contains(rest, "/") {
+		if evt.ChangeType == store.ChangeDeleted && !li.Has(barePath) {
+			h.unconfigure(rest)
+		}
+		return
+	}
+
+	// A write to a watcher's configuration may be the owner naming
+	// the current hold (Am. 8 19.1).
+	if rest, ok := strings.CutPrefix(barePath, watchPathPrefix); ok && !strings.Contains(rest, "/") {
+		h.mu.Lock()
+		w := h.watchers[rest]
+		h.mu.Unlock()
+		if w != nil {
+			w.checkConfirm()
+		}
+		return
+	}
+
+	h.mu.Lock()
+	root := h.findRootMapping(barePath, h.localNS)
+	h.mu.Unlock()
+	if root == nil {
+		return
+	}
+	if root.ReadOnly {
+		return
+	}
+
+	if strings.HasPrefix(barePath, "system/") {
+		return
+	}
+	// A folder's .folder and .merge-rule are never written to a disk
+	// (F-1 as A14-2 widens it; REVISION DRAFT 2 R-4).
+	if reservedInFolder(barePath) {
+		return
+	}
+
+	// §5.6: a pending write clears when its path changes again or
+	// is unbound.
+	if rec, ok := h.pendingFor(root.Name, barePath); ok && (evt.ChangeType == store.ChangeDeleted || rec.Entity != evt.Hash) {
+		h.clearPending(root, barePath)
+	}
+
+	if evt.ChangeType == store.ChangeDeleted {
+		// Ungated: an echoed delete is definitionally "already absent
+		// from disk", a no-op; a genuine delete inside a burst lands.
+		// It never unlinks (Am. 7 18.3): reverseDelete moves the file
+		// to the trash only when the disk holds what was deleted.
+		h.reverseDelete(root, barePath, cs, evt.PreviousHash)
+		return
+	}
+
+	ent, ok := cs.Get(evt.Hash)
+	if !ok {
+		return
+	}
+	be, ok := readEntry(ent)
+	if !ok {
+		return
+	}
+	// The reverse write materializes all three entries (FILES
+	// A14-6): a file with its flag, a link as written, an empty
+	// directory.
+	switch be.kind {
+	case entryFile, entryLegacy:
+		h.reverseWrite(root, barePath, ent, h.reverseAdmission(evt.Context, cs, li), cs)
+	case entryLink:
+		h.reverseLink(root, barePath, be.target)
+		h.sawIfOnDisk(root, barePath, evt.Hash, os.ModeSymlink)
+	case entryDir:
+		h.reverseDir(root, barePath)
+		h.sawIfOnDisk(root, barePath, evt.Hash, os.ModeDir)
 	}
 }
 

@@ -33,9 +33,9 @@ func deleteEvent(treePath string, previous hash.Hash) store.TreeChangeEvent {
 
 func trashHolds(t *testing.T, root, rel, body string) bool {
 	t.Helper()
-	entries, _ := os.ReadDir(filepath.Join(root, TrashDirName))
+	entries, _ := os.ReadDir(filepath.Join(root, RecoveryDirName))
 	for _, e := range entries {
-		b, err := os.ReadFile(filepath.Join(root, TrashDirName, e.Name(), rel))
+		b, err := os.ReadFile(filepath.Join(root, RecoveryDirName, e.Name(), rel))
 		if err == nil && string(b) == body {
 			return true
 		}
@@ -133,10 +133,10 @@ func TestHFS18_TheTrashIsNotServed(t *testing.T) {
 	h.mu.Lock()
 	root := h.roots["rev"]
 	h.mu.Unlock()
-	if !root.excludedEntry(dir, ReservedDirName) {
+	if !root.excludedEntry(filepath.Join(dir, EntityDirName), reservedLeaf) {
 		t.Error("the trash is listed and walked: it is the peer's own state")
 	}
-	if _, _, err := resolveFSPath(root, revTestPeerID, "host/filesystem/rev/"+TrashDirName+"/x"); err == nil {
+	if _, _, err := resolveFSPath(root, revTestPeerID, "host/filesystem/rev/"+filepath.ToSlash(RecoveryDirName)+"/x"); err == nil {
 		t.Error("a path into the trash resolved: no root serves it")
 	}
 }

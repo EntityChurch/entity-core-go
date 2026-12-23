@@ -122,6 +122,19 @@ func TestPost084NRule4_RegisterIsJudgedAsADelegationFromTheLeaf(t *testing.T) {
 		t.Errorf("the grant expires %v (created %d), caveats %+v; want exactly created_at + 60000 and none of its own", g.ExpiresAt, g.CreatedAt, g.DelegationCaveats)
 	}
 
+	// A denial carries its ttl (core 0.8.4.18 register's pseudocode, -N
+	// Am. 5; arch -21-c A-21c-1): an empty grant scope is not refused under
+	// a denying chain, and is still clamped by the chain's least
+	// max_delegation_ttl. Red before: the denial reset the carry, so the
+	// grant stored no expires_at.
+	p, st, code = register([]types.GrantEntry{}, presenting(leaf(&types.DelegationCaveats{NoDelegation: &yes, MaxDelegationTTL: &ttl})))
+	if st != 200 {
+		t.Fatalf("an empty grant scope under a denying ttl leaf: %d %q, want 200", st, code)
+	}
+	if _, g := grantTokenFor(t, cs, li, p); g.ExpiresAt == nil || *g.ExpiresAt != g.CreatedAt+ttl {
+		t.Errorf("an empty grant under a denying chain expires %v (created %d), want exactly created_at + 60000", g.ExpiresAt, g.CreatedAt)
+	}
+
 	// Stored authority: a grant minted under a depth-1 leaf, the chain held.
 	one := uint64(1)
 	d1 := leaf(&types.DelegationCaveats{MaxDelegationDepth: &one})

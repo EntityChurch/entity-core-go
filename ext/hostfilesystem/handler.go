@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -58,6 +59,12 @@ type Handler struct {
 	// (diskstate.go): what lets an enumeration unbind (Am. 6) without
 	// unbinding a delivery whose write has not landed (§5.6).
 	evidence diskEvidence
+	// lostEvents is A14-2's detected drop: a tree event the reverse write
+	// would have received was lost (NoteEventsLost, reconcile_state.go).
+	lostEvents atomic.Bool
+	// The disk evidence's periodic write (seen_file.go).
+	seenOnce           sync.Once
+	seenStop, seenDone chan struct{}
 
 	// pending is §5.3's pending reverse writes (pending.go); diskStateMu
 	// orders every read-modify-write of a root's disk-state record.
@@ -117,6 +124,8 @@ func (h *Handler) Close() error {
 		stopReverse()
 	}
 	h.reversing.Wait()
+	// The disk evidence, written last: nothing changes it now (A14-2).
+	h.stopSeenFlusher()
 	return nil
 }
 
@@ -195,7 +204,11 @@ func (h *Handler) StartWatching(ctx context.Context, rootName string, cs store.C
 		old.Stop()
 	}
 
+	// A14-2: what this peer last saw on its disk, before the initial scan;
+	// then what the scan did not meet.
+	h.beginRoot(root)
 	w.Start(ctx)
+	h.startReconciled(root)
 	h.persistWatcherState(cs, own, rootName, "active", debounceMs, "")
 	return nil
 }

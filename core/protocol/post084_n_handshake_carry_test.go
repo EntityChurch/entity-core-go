@@ -120,6 +120,18 @@ func TestPost084N_AHandshakeMintCarriesWhatItsEntrysChainLeaves(t *testing.T) {
 		t.Fatalf("an empty entry under a no_delegation leaf carried %v, want max_delegation_depth 0", d)
 	}
 
+	// A denial carries its ttl (core 0.8.4.18 §4.4, -N Am. 5; arch -21-c
+	// A-21c-1): under a chain that denies, the handshake token is clamped by
+	// the chain's least max_delegation_ttl as an admitted one is.
+	under = leaf(&types.DelegationCaveats{NoDelegation: &yes, MaxDelegationTTL: &ttl})
+	bind(types.CapabilityPolicyEntryData{Grants: []types.GrantEntry{}, MintedUnder: &under, TTLMs: &hour})
+	if d := depth(); d == nil || *d != 0 {
+		t.Fatalf("an empty entry under a denying ttl leaf carried %v, want max_delegation_depth 0", d)
+	}
+	if l := h.HandshakeLifetime(cs, li, caller.PeerID(), callerID.ContentHash); l == nil || *l != ttl {
+		t.Fatalf("lifetime %v under a denying chain with max_delegation_ttl 60000, want 60000", l)
+	}
+
 	// The reuse rule reads the caveats.
 	one := uint64(1)
 	if caveatsEqual(&types.DelegationCaveats{MaxDelegationDepth: &one}, nil) || !caveatsEqual(nil, nil) ||

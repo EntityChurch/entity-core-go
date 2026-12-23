@@ -227,6 +227,12 @@ func dirIsEmpty(root *RootMapping, fsPath string) bool {
 		return false
 	}
 	for _, e := range entries {
+		// A root's own state (A14-1) is the host's: a .entity/ that holds it
+		// is not empty, so it is never bound as an empty directory for every
+		// replica to make, and never removed as one.
+		if e.Name() == reservedLeaf && filepath.Base(fsPath) == EntityDirName && filepath.Clean(fsPath) != root.FSRoot {
+			return false
+		}
 		// §8.4: a listed path or name is not there to a reader.
 		if root.excludedEntry(fsPath, e.Name()) {
 			continue

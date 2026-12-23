@@ -38,6 +38,7 @@ type config struct {
 	connectionGrants       []types.GrantEntry
 	grantResolver          protocol.GrantResolver
 	treeEventSinks         []chan<- store.TreeChangeEvent
+	treeEventSinkLoss      []func() // parallel to treeEventSinks; nil: the sink is not told of a loss
 	namedSyncHooks         []store.NamedSyncHook
 	preBindHooks           []store.NamedPreBindHook
 	namedContentHooks      []store.NamedContentHook
@@ -543,8 +544,21 @@ func WithSessionHelloIncluded(fn func(proof entity.Entity) []entity.Entity) Opti
 // and a REVISION pull binds every file it brings in one burst. A consumer
 // that cannot tolerate a loss must also have a way to recover from one.
 func WithTreeEventSink(sink chan<- store.TreeChangeEvent) Option {
+	return WithTreeEventSinkReportingLoss(sink, nil)
+}
+
+// WithTreeEventSinkReportingLoss is WithTreeEventSink for a consumer that
+// recovers from a loss: onLoss runs each time an event this sink would have
+// received is lost, whether its own buffer was full (fanOut) or the head of
+// the pipeline was (the notifying index's emit). It runs on the emitting
+// goroutine, inside a tree write, so it MUST NOT block and MUST NOT write to
+// the store: set a flag and wake the consumer. HOST-FILESYSTEM Am. 14 A14-2:
+// a consumer that cannot show it received every tree change reconciles from
+// state, and a drop is detected.
+func WithTreeEventSinkReportingLoss(sink chan<- store.TreeChangeEvent, onLoss func()) Option {
 	return func(c *config) {
 		c.treeEventSinks = append(c.treeEventSinks, sink)
+		c.treeEventSinkLoss = append(c.treeEventSinkLoss, onLoss)
 	}
 }
 

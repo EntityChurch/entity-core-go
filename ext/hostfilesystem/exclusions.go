@@ -153,12 +153,12 @@ func (ex exclusions) excludes(root, resolved string) bool {
 // Fedora's atomic desktops /home is one) lists paths the list never spells.
 func (root *RootMapping) excludedEntry(dir, name string) bool {
 	// A root's own state, at any depth and whoever wrote it (A13-1).
-	if name == ReservedDirName {
+	if name == reservedLeaf && filepath.Base(dir) == EntityDirName && filepath.Clean(dir) != root.FSRoot {
 		return true
 	}
-	// The legacy trash, at the root's top only: canonicalized only when the
-	// name matches, so a walk pays nothing for it.
-	if name == legacyTrashDirName {
+	// The legacy names, at the root's top only: canonicalized only when the
+	// name matches, so a walk pays nothing for them.
+	if isLegacyTopName(name) {
 		if filepath.Clean(dir) == root.FSRoot {
 			return true
 		}

@@ -17,6 +17,12 @@
 #       §15.3's case: hundreds of changes, files copied in and out, a .git
 #       directory, each store counted (peers on --storage sqlite; go and rust)
 #       FILES=300 ROUNDS=5 NOGIT=1 shape it
+#   HFS26=1 PAIRS=go:go ./scripts/test-disk-sync.sh
+#       HFS-26 (A14-2): B's reverse write loses the first DROP (default 100)
+#       file modifications, forced (go: --files-event-drop-modified); a
+#       baseline of new files in pulls of BATCH (default 30), then one pull of
+#       every file rewritten: missed files are pending, none rolls back.
+#       EVENT_BUFFER sets B's buffer as well (a real overflow is rate-bound)
 #
 # Exit 0 only when every pair's every leg reached the other disk.
 
@@ -27,6 +33,8 @@ KEEP="${KEEP:-0}"
 WAIT="${WAIT:-20s}"
 LARGE="${LARGE:-4194304}"
 BULK="${BULK:-0}"
+HFS26="${HFS26:-0}"
+[ "$HFS26" = "1" ] && BULK=1
 [ "$BULK" = "1" ] && WAIT="${WAIT_BULK:-120s}"
 STAMP="$(date +%Y%m%d-%H%M%S)-$$"
 SCRATCH="${HOME:?}/.cache/scratch/disk-sync/${STAMP}"
@@ -53,10 +61,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-start_peer() { # name type dir → prints addr, or nothing
+start_peer() { # name type dir [extra peer-manager args] → prints addr, or nothing
     local storage=()
     [ "$BULK" = "1" ] && storage=(--storage sqlite)
-    go run ./cmd/peer-manager start --name "$1" --type "$2" --debug "${storage[@]}" --files "docs:$3" 2>&1 |
+    go run ./cmd/peer-manager start --name "$1" --type "$2" --debug "${storage[@]}" --files "docs:$3" "${@:4}" 2>&1 |
         sed -n 's/.*addr=\([^ ]*\).*/\1/p'
 }
 
@@ -76,7 +84,12 @@ for pair in $PAIRS; do
     mkdir -p "$da" "$db"
     echo "==> A=$ta B=$tb (rust features: ${ENTITY_RUST_FEATURES:-default})"
     a=$(start_peer "${n}-a" "$ta" "$da"); [ -n "$a" ] && started+=("${n}-a")
-    b=$(start_peer "${n}-b" "$tb" "$db"); [ -n "$b" ] && started+=("${n}-b")
+    bextra=()
+    if [ "$HFS26" = "1" ]; then
+        bextra=(--files-event-drop-modified "${DROP:-100}")
+        [ -n "${EVENT_BUFFER:-}" ] && bextra+=(--files-event-buffer "$EVENT_BUFFER")
+    fi
+    b=$(start_peer "${n}-b" "$tb" "$db" "${bextra[@]}"); [ -n "$b" ] && started+=("${n}-b")
     if [ -z "$a" ] || [ -z "$b" ]; then
         # A pair that did not start is a failure, never a skip.
         echo "ERROR: a peer did not start (A='$a' B='$b')" >&2
@@ -93,6 +106,7 @@ for pair in $PAIRS; do
         fi
         mode=(-bulk -a-db "$sa" -b-db "$sb" -files "${FILES:-300}" -rounds "${ROUNDS:-5}")
         [ "${NOGIT:-0}" = "1" ] && mode+=(-no-git)
+        [ "$HFS26" = "1" ] && mode=(-hfs26 -a-db "$sa" -b-db "$sb" -files "${FILES:-300}" -batch "${BATCH:-30}")
     fi
     systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 \
         timeout 5700 "$BIN" -a "$a" -a-dir "$da" -b "$b" -b-dir "$db" -wait "$WAIT" -large "$LARGE" "${mode[@]}"

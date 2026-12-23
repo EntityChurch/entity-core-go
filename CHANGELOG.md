@@ -115,13 +115,20 @@ Development lands on `dev`; `master` carries the last release.
   first page again.
 
 - **A deletion that arrives from another peer no longer deletes a file from
-  disk.** `host/filesystem` and `local/files` move the file into a
-  `.entity-trash/` directory at the top of its root, kept 30 days by default
-  (`SetTrashRetention`), and only when the disk still holds what was deleted.
-  A file changed on disk since it was bound is left in place and bound again.
-  The trash is never listed, served or watched. Before this, an unmounted
-  share or a replaced folder on one peer could delete every replica's files
-  with nothing kept.
+  disk.** It is moved, and only when the disk still holds what was deleted:
+  `host/filesystem` moves it to `.entity/host-filesystem/recovery/` at the top
+  of its root, `local/files` to `.entity-trash/`. Each keeps it 30 days by
+  default (`SetTrashRetention`). A file changed on disk since it was bound is
+  left in place and bound again. Before this, an unmounted share or a replaced
+  folder on one peer could delete every replica's files with nothing kept.
+
+- **`host/filesystem` never serves, lists, watches or writes a
+  `.entity/host-filesystem/` directory, at any depth of a root**, whoever put
+  it there: it is a root's own state. The rest of a `.entity/` directory, such
+  as a project's `.entity/build.toml`, is served like any other file. A root
+  holding a recovery directory from an earlier build (`.entity-trash/` or
+  `.host-filesystem/trash/`) has it moved into the new one when it is
+  configured, if the root is writable; until then the old name is not served.
 - **A capability grants what each of its entries grants, in any order.** An
   entry that covers a request and grants less for it no longer refuses or
   narrows an access a later entry grants: a `run` of a program only the

@@ -391,7 +391,21 @@ func New(opts ...Option) (*Peer, error) {
 	}
 	allSinks = append(allSinks, externalEvents)
 	sinkNames = append(sinkNames, "peer.TreeEvents()")
-	fanOutStats := fanOut(treeEvents, treeEventsDone, allSinks...)
+	fanOutStats := fanOut(treeEvents, treeEventsDone, cfg.treeEventSinkLoss, allSinks...)
+	// An event the head of the pipeline drops is lost to every sink.
+	var lossHooks []func()
+	for _, fn := range cfg.treeEventSinkLoss {
+		if fn != nil {
+			lossHooks = append(lossHooks, fn)
+		}
+	}
+	if len(lossHooks) > 0 {
+		notifyingLI.SetDropHook(func() {
+			for _, fn := range lossHooks {
+				fn()
+			}
+		})
+	}
 	fanOutStats.SetSinkNames(sinkNames)
 	if cfg.debugLog != nil {
 		fanOutStats.SetLogger(cfg.debugLog)

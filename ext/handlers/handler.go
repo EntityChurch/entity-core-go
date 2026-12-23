@@ -246,13 +246,12 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 		// later mint by the handler reads them through its minted_under
 		// (ChainOf), and its lifetime is clamped within the least
 		// max_delegation_ttl below.
+		// A denial keeps its ttl (core 0.8.4.18, -N Am. 5): an empty grant
+		// that is not refused is still clamped by it.
 		var cerr error
 		carry, cerr = hctx.MintCaveats(presented, grantData.CreatedAt)
-		if cerr != nil {
-			if len(grantScope) > 0 {
-				return handler.NewErrorResponse(403, "capability_denied", "register: "+cerr.Error())
-			}
-			carry = corecap.MintCarry{}
+		if cerr != nil && len(grantScope) > 0 {
+			return handler.NewErrorResponse(403, "capability_denied", "register: "+cerr.Error())
 		}
 		pd, err := corecap.DecodeCapability(presented)
 		if err != nil {

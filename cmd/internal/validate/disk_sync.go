@@ -427,21 +427,21 @@ func runDiskSyncLeg(ctx context.Context, wait time.Duration, prefix, name string
 	return leg
 }
 
-// trashNote says whether the deleted file reached the root's trash (HOST-
-// FILESYSTEM Am. 7 18.3: a deletion from elsewhere never unlinks), at the one
-// location Am. 13 A13-1 names for every host.
+// trashNote says whether the deleted file reached the root's recovery
+// directory (HOST-FILESYSTEM Am. 7 18.3: a deletion from elsewhere never
+// unlinks), at the one location Am. 13 A13-1 names for every host.
 func trashNote(dir, rel string) string {
-	trash := filepath.Join(dir, hostfilesystem.TrashDirName)
+	trash := filepath.Join(dir, filepath.FromSlash(hostfilesystem.RecoveryDirName))
 	entries, err := os.ReadDir(trash)
 	if err != nil {
-		return ", no " + hostfilesystem.TrashDirName
+		return ", no " + hostfilesystem.RecoveryDirName
 	}
 	for _, e := range entries {
 		if _, err := os.Stat(filepath.Join(trash, e.Name(), filepath.FromSlash(rel))); err == nil {
-			return ", kept in " + hostfilesystem.TrashDirName
+			return ", kept in " + hostfilesystem.RecoveryDirName
 		}
 	}
-	return ", not in " + hostfilesystem.TrashDirName
+	return ", not in " + hostfilesystem.RecoveryDirName
 }
 
 // pollUntil re-reads until done or wait passes; an error names the last state.

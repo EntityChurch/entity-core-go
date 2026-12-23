@@ -50,6 +50,7 @@ type NotifyingLocationIndex struct {
 	maxCascadeDepth uint64
 	debugLog        *log.Logger
 	droppedEvents   atomic.Uint64
+	dropHook        atomic.Pointer[func()]
 
 	// suppressEmit, when set, makes emit a no-op (no send to events channel,
 	// no saturation counter increment). Used during peer construction's
@@ -136,6 +137,17 @@ func NewNotifyingLocationIndex(inner LocationIndex, events chan<- TreeChangeEven
 // SetDebugLog enables debug logging for dropped events and other diagnostics.
 func (n *NotifyingLocationIndex) SetDebugLog(l *log.Logger) {
 	n.debugLog = l
+}
+
+// SetDropHook registers fn to run each time emit drops an event on a full
+// channel. It runs inside the write that emitted, so it must not block or
+// write to the store. Nil clears it.
+func (n *NotifyingLocationIndex) SetDropHook(fn func()) {
+	if fn == nil {
+		n.dropHook.Store(nil)
+		return
+	}
+	n.dropHook.Store(&fn)
 }
 
 // DroppedEvents returns how many events emit has dropped on a full channel
@@ -522,6 +534,9 @@ func (n *NotifyingLocationIndex) emit(evt TreeChangeEvent) error {
 		// error to caller. Operators should monitor this counter — sustained
 		// growth means the consumer pipeline is undersized for the workload.
 		count := n.droppedEvents.Add(1)
+		if hook := n.dropHook.Load(); hook != nil {
+			(*hook)()
+		}
 		if n.debugLog != nil {
 			n.debugLog.Printf("tree event buffer full (saturation count: %d): path=%s — event dropped after the binding committed", count, evt.Path)
 		}

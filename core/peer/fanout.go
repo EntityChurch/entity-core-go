@@ -39,7 +39,7 @@ import (
 //
 // Closes all sinks on exit (source closed or done closed). After close,
 // no further events are delivered.
-func fanOut(source <-chan store.TreeChangeEvent, done <-chan struct{}, sinks ...chan<- store.TreeChangeEvent) *FanOutStats {
+func fanOut(source <-chan store.TreeChangeEvent, done <-chan struct{}, onLoss []func(), sinks ...chan<- store.TreeChangeEvent) *FanOutStats {
 	stats := &FanOutStats{
 		dropsPerSink: make([]atomic.Uint64, len(sinks)),
 	}
@@ -73,6 +73,9 @@ func fanOut(source <-chan store.TreeChangeEvent, done <-chan struct{}, sinks ...
 					default:
 						count := stats.dropsPerSink[i].Add(1)
 						stats.logDrop(i, count, evt.Path)
+						if i < len(onLoss) && onLoss[i] != nil {
+							onLoss[i]()
+						}
 					}
 				}
 			}

@@ -627,7 +627,9 @@ func (h *Handler) handleWatch(ctx context.Context, req *handler.Request) (*handl
 		old.Stop()
 	}
 
+	h.beginRoot(root) // A14-2 (seen_file.go)
 	w.Start(ctx)
+	h.startReconciled(root)
 
 	dms := debounceMs
 	wcData := WatcherConfigData{RootName: rootName, Status: "active", DebounceMs: &dms}
