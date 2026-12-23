@@ -686,7 +686,12 @@ func (c *Connection) reader() {
 	sem := make(chan struct{}, maxConcurrentHandlers)
 
 	for {
-		env, err := wire.ReadEnvelopeNoValidate(c.conn)
+		// RecvEnvelope, not wire.ReadEnvelopeNoValidate: the same read and
+		// decode, and the wire hooks fire on every frame the dialing end
+		// reads (GUIDE-INSPECTABILITY §2.1 #7). Until 2026-12-10 they fired
+		// on this end's handshake frames only, so a response the reader went
+		// on to discard (§3.3) was invisible to the tap.
+		env, err := c.RecvEnvelope()
 		if err != nil {
 			// §4.11 (0.8.2.25) on the dialer-side reentry seam: a WHOLE frame
 			// that will not decode must not tear down the reader — doing so would
@@ -2224,9 +2229,13 @@ func (c *Connection) drainRefusal(env entity.Envelope) (entity.Envelope, error) 
 // naming the request it answers (carried-request DRAFT 3 §3a): a response
 // like any other. Unsigned, a caller over a binding that is not secure
 // discards it and waits out its deadline, and a §9 F108 row has nothing to
-// keep. It names the envelope, so core -M M2 applies as to any other answer:
-// to a request whose author is not the session's peer it carries this peer's
-// identity (Amendment 1 §9.2).
+// keep. It names the envelope, but it is judged before member types: it is
+// this peer's own refusal, no peer a request's audience names judged
+// anything, and core -M M2 does not bind it (-M Am. 2 §10.1). It still
+// carries this peer's identity to a request whose author is not the session's
+// peer, through SignWireResponseFor like every reply path: harmless (§9.2's
+// disclosure), and a caller accepts it under the session's key
+// (protocol.VerifyResponseForAudience).
 func (c *Connection) sessionClosing(env entity.Envelope) (entity.Envelope, error) {
 	resp, err := buildSessionClosingResponse(bestEffortRequestID(env.Root))
 	if err != nil || c.peer == nil || c.peer.dispatcher == nil {

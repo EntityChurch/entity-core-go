@@ -597,6 +597,18 @@ judges under the same authority: `HandlerContext.CheckActPath` (`e20493eb`,
 `TestAHandlersOwnBehalfConfigureAndRevokeAreJudgedByItsGrant`). Drive all three rows at every such site: caller,
 own-behalf, own act. No scan checks the ordering yet.
 
+**And the mark ends at the root (-C Am. 7 §13.1, ⛔ security, 2026-12-10).** The peer's own act is the dispatch the
+peer itself makes — `DispatchLocalExecute` with `PeerOwnAct`, a context that is no handler — and the handler it
+reaches. `makeLocalExecute` used to hand every child `callerCtx.Origin` and a cleared capability, so everything a
+handler the peer started (a timer, a hook, startup) sub-dispatched passed every check. Now only the peer-root
+dispatch skips the L1 check and yields an `OriginPeer` child; every dispatch a handler makes is `OriginRequest`
+under §5.2 state (b) — the capability it supplied, else its own grant. The same pass found the root itself was
+refused (403 at L1, read as state (c)): the own act through the SDK entry never reached a handler, so the
+propagation was reachable only from hand-built contexts. **A chain the peer starts that now 403s is a grant
+finding, never a reason to propagate.** Gates: `TestPost084CAm7Row64c_*` (arm (c) + the root control),
+`TestPost084CAm7Row64b_*` (a supplied capability is the authority), the flipped arm of
+`TestPost084CAm6Rows63And64_*`.
+
 ## A pass over the whole chain is not a step of the per-link loop (-41-B G4, -41-C G11, core -K K2, 2026-12-08) — RATIFIED
 
 §5.5 runs the structural pass (type, M3, `NEVER_MATCH`) over **every** link, then the address-format pass over every

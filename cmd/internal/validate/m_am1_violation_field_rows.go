@@ -8,7 +8,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// -M Amendment 1 §9.5 and §9.7: validate descends to every depth and fails
+// -M Amendment 1 section 9.5 and section 9.7: validate descends to every depth and fails
 // closed. Each row asserts the two compared values (core §3.10 M3): valid,
 // and a structural violation whose field is the top-level member, with a
 // control whose answer is valid:true.
@@ -17,9 +17,9 @@ const (
 	rowViolationField3 = "validate_extended_primitive_validates_as_the_primitive"
 	rowViolationField4 = "validate_fieldless_named_type_holds_a_bare_record"
 
-	violationField2Ref = "ENTITY-CORE-PROTOCOL §3.10 as amended by core PROPOSAL-POST-0.8.4-M DRAFT 1 M3 and its row VIOLATION-FIELD-2 (ruled 2026-12-09: validate descends, and a type it does not resolve fails closed) — validate of an entity whose type declares a member m with a type_ref naming a type the peer does not hold → valid:false, a structural violation with field m. Control: m declared with a type the peer holds, and a value that satisfies it → valid:true"
-	violationField3Ref = "ENTITY-CORE-PROTOCOL §3.10 as amended by core PROPOSAL-POST-0.8.4-M DRAFT 1 M3 and its row VIOLATION-FIELD-3 (ruled 2026-12-09); ENTITY-NATIVE-TYPE-SYSTEM §5.5.2 — a member m declared with a type that only extends primitive/uint, holding a text string → valid:false, field m. Control: m holds an unsigned integer → valid:true"
-	violationField4Ref = "ENTITY-CORE-PROTOCOL §3.10 as amended by core PROPOSAL-POST-0.8.4-M DRAFT 1 M3 and its row VIOLATION-FIELD-4 (ruled 2026-12-09); ENTITY-NATIVE-TYPE-SYSTEM §2.8 — a member m declared with a named type with no fields, holding 5 → valid:false, field m. Control: m holds {} → valid:true"
+	violationField2Ref = "ENTITY-CORE-PROTOCOL §3.10 as amended by core PROPOSAL-POST-0.8.4-M Am. 1 section 9.5 (a), (b) and its row VIOLATION-FIELD-2 (section 9.7): validate descends, and a type it does not resolve fails closed — validate of an entity whose type declares a member m with a type_ref naming a type the peer does not hold → valid:false, a structural violation with field m. Control: m declared with a type the peer holds, and a value that satisfies it → valid:true"
+	violationField3Ref = "ENTITY-CORE-PROTOCOL §3.10 as amended by core PROPOSAL-POST-0.8.4-M Am. 1 section 9.5 (c) and its row VIOLATION-FIELD-3 (section 9.7); ENTITY-NATIVE-TYPE-SYSTEM §5.5.2 — a member m declared with a type that only extends primitive/uint, holding a text string → valid:false, field m. Control: m holds an unsigned integer → valid:true"
+	violationField4Ref = "ENTITY-CORE-PROTOCOL §3.10 as amended by core PROPOSAL-POST-0.8.4-M Am. 1 section 9.5 (d) and its row VIOLATION-FIELD-4 (section 9.7); ENTITY-NATIVE-TYPE-SYSTEM §2.8 — a member m declared with a named type with no fields, holding 5 → valid:false, field m. Control: m holds {} → valid:true"
 )
 
 type typeInstaller func(name string, def types.TypeDefinition) (string, error)

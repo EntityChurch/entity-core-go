@@ -17,13 +17,15 @@ import (
 
 const (
 	rowRespIdent2 = "refusal_to_another_author_carries_the_responders_identity"
-	respIdent2Ref = "ENTITY-CORE-PROTOCOL §3.3 as amended by core PROPOSAL-POST-0.8.4-M DRAFT 1 M2 and its row RESP-IDENT-2 (ruled 2026-12-09: M2 binds every response that carries request and answers a request whose author is not the session's peer, the 202 and every refusal from member types on, §5.2) — as RESP-IDENT-1, the carried request's chain failing (a link signature tampered) → 403 capability_denied carrying request; its included holds the identity entity whose derived peer_id is audience and whose content hash is the response signature's signer, and the response verifies under it. Arm b, go's: a member mistyped (params a text string, not an entity) → 400 invalid_request carrying request, the same identity. Control: RESP-IDENT-1's control"
+	respIdent2Ref = "ENTITY-CORE-PROTOCOL §3.3 as amended by core PROPOSAL-POST-0.8.4-M Am. 1 section 9.2, section 9.3 and its row RESP-IDENT-2 (section 9.7): M2 binds every response that carries request and answers a request whose author is not the session's peer, the 202 and every refusal from member types on, §5.2; a refusal judged before member types, the drain's 503 session_closing among them, is the session's peer's own and outside M2 (Am. 2 section 10.1) — as RESP-IDENT-1, the carried request's chain failing (a link signature tampered) → 403 capability_denied carrying request; its included holds the identity entity whose derived peer_id is audience and whose content hash is the response signature's signer, and the response verifies under it. Arm b (-M Am. 2 section 10.5, R-M5): a member that does not have its declared type (params a text string, not an entity), refused at member types, the earliest refusal M2 binds → 400 invalid_request carrying request, the same identity. Control: RESP-IDENT-1's control"
 )
 
-// probeRespIdent2 is -M Am. 1's RESP-IDENT-2: a refusal of a request authored
-// by a second identity on the harness's one session carries the responder's
-// identity. Arm a refuses at the chain (§5.5), arm b at member types (§5.2's
-// first step), the earliest refusal M2 binds.
+// probeRespIdent2 is -M Am. 1 section 9.7's RESP-IDENT-2 with Am. 2 section 10.5's arm b:
+// a refusal of a request authored by a second identity on the harness's one
+// session carries the responder's identity. Arm a refuses at the chain (§5.5),
+// arm b at member types (§5.2's first step), the earliest refusal M2 binds;
+// the drain's 503 session_closing, before it, is outside M2 (Am. 2 section 10.1) and
+// no arm drives it.
 func probeRespIdent2(client *PeerClient) CheckOutcome {
 	other, err := crypto.Generate()
 	if err != nil {
@@ -155,7 +157,7 @@ func probeRespIdent2(client *PeerClient) CheckOutcome {
 
 // responderIdentityCarried is "" when resp's included holds one system/peer
 // that derives to audience, whose content hash is a response signature's
-// signer, and under which resp verifies naming request (-M Am. 1 §9.3: all
+// signer, and under which resp verifies naming request (-M Am. 1 section 9.3: all
 // three of one candidate). Otherwise it says what is missing.
 func responderIdentityCarried(resp entity.Envelope, audience crypto.PeerID, request hash.Hash) string {
 	signers := map[hash.Hash]bool{}

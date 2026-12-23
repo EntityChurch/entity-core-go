@@ -2,8 +2,9 @@ package validate
 
 // The CONTINUATION resume draft's rows
 // (PROPOSAL-EXTENSION-CONTINUATION-A-RESUME-IS-JUDGED-BEFORE-IT-CONSUMES-KEEPS-
-// ITS-CHAIN-AND-MINTS-ITS-DELIVERY-TOKEN, DRAFT 1, §6), and §3.7/§3.8's
-// path_required. Each is driven on the wire through
+// ITS-CHAIN-AND-MINTS-ITS-DELIVERY-TOKEN, DRAFT 1 §6 and its Am. 1 section 9.6), and
+// §3.7/§3.8's path_required. Am. 1's new rows are
+// continuation_resume_am1_rows.go. Each is driven on the wire through
 // system/continuation:resume. The fixture is a suspended entry bound by
 // direct tree:put at system/continuation/suspended/{id} (§1.1), with a
 // chain_id the request never carries.
@@ -11,12 +12,13 @@ package validate
 // The draft's target is "a handler that records the EXECUTE it received".
 // On one peer this harness has two: system/inbox:receive at a mailbox path,
 // which stores the params it received at {path}/{id} (EXTENSION-INBOX
-// write-ahead), and its own system/validate/echo reached through a
-// continuation P advances, which records the whole EXECUTE including bounds
-// (§7a.2a reentry). A resumed
-// dispatch cannot reach the harness directly: it runs under the resumer's
-// capability, which P minted, and a credential the target did not mint
-// relaxes no peers dimension (§5.2 E1).
+// write-ahead), and its own system/validate/echo. A resumed dispatch cannot
+// reach the harness directly: it runs under the resumer's capability, which P
+// minted, and a credential the target did not mint relaxes no peers dimension
+// (§5.2 E1). RESUME-BOUNDS-2, which reads bounds, therefore resumes into P's
+// system/validate/dispatch-outbound, which relays the EXECUTE to the harness
+// echo with the bounds it received (CONTINUATION Am. 1 section 9.6 R-N1: the
+// recording target; resumeRelay in continuation_resume_am1_rows.go).
 
 import (
 	"bytes"
@@ -27,9 +29,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
-	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
-	"go.entitychurch.org/entity-core-go/ext/conformance"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -41,11 +41,11 @@ const (
 	rowResumeDeliver = "resume_deliver_to_carries_its_deliver_token"
 	rowResumePathReq = "resume_and_abandon_without_a_resource_are_path_required"
 
-	resumeDraftRef    = "EXTENSION-CONTINUATION §3.7 as the resume draft (DRAFT 1) states it"
+	resumeDraftRef    = "EXTENSION-CONTINUATION §3.7 as the resume draft (DRAFT 1, and CONTINUATION Am. 1 section 9 where it replaces it) states it"
 	resumeBounds1Ref  = resumeDraftRef + ", R1 and §6 row RESUME-BOUNDS-1 — the request is judged after the effective target and before the suspended entry is read: ① bounds: 5 and ② bounds: {ttl: \"x\"} are 400 invalid_params, the entry is still bound and the target received nothing; ③ ① at a path holding no entry is 400 invalid_params, not 404. Control: bounds {budget: 7} dispatches the target and consumes the entry"
-	resumeBounds2Ref  = resumeDraftRef + ", R2 and §6 row RESUME-BOUNDS-2 — bounds {budget: 7, chain_id: \"other\"}: the resumed dispatch keeps budget 7, absent members take the peer's defaults, and chain_id is the suspended entry's, not \"other\" (§3.10.5). Read on the EXECUTE the resumed dispatch causes at the harness: the target is P's inbox at a continuation that dispatches to the harness echo, and §3.6 step 6 inherits chain_id and budget (budget at most the resumed one). Control: bounds {budget: 9} reaches it as 9 or less and more than 7. The default fill is read only as a ttl being present: an advance that seeds its own ttl hides an absent one, so the fill is not discriminated here"
+	resumeBounds2Ref  = resumeDraftRef + ", R2 and row RESUME-BOUNDS-2 with its recording target (CONTINUATION Am. 1 section 9.6, R-N1, R-N2) — the resumed EXECUTE's target is P's system/validate/dispatch-outbound, which relays it to the harness echo with the bounds it received, §5.9's one ttl decrement apart (the relay seeds nothing), so the harness records them as the target received them: ① bounds {budget: 7, chain_id: \"other\"} reach the target with budget 7 (at most), a ttl (the peer's default: R2's member-by-member fill), and chain_id the suspended entry's, not \"other\" (§3.10.5); ② bounds {budget: 9, ttl: 41} reach it with budget 9 (at most) and ttl 41 or 40 — a carried ttl, told apart from a defaulted one by its value. A member with no default stays absent (R-N2): the row asserts no member the request did not carry except ttl, whose default core §5.9 names. Not applicable where the peer exposes no system/validate/dispatch-outbound (GUIDE-CONFORMANCE §7a) or the harness holds no persistent socket"
 	resumeMerge1Ref   = resumeDraftRef + ", R3 and §6 row RESUME-MERGE-1 — merge is §2.1's Merge mode: ① suspended params {a: 1, b: 1}, resolution 5 and ② suspended params \"x\", resolution {b: 2} are each 400 invalid_params (invalid_resolution is no defined code, core §3.3); the entry is still bound and the target received nothing. Control: {a: 1, b: 1} with {b: 2, c: 3} reaches the target as {a: 1, b: 2, c: 3}"
-	resumeDeliverRef  = resumeDraftRef + ", R4 and §6 row RESUME-DELIVER-1 — ① the resumer's capability covers the inbox path deliver_to names: the result is delivered there, so the dispatch carried a deliver_token the inbox accepted (§3.6a, EXTENSION-INBOX §2.3); ② it does not: 403 scope_exceeds_authority and the entry is still bound. ① is ②'s control; ①'s control is the resume without deliver_to, which answers the dispatch's own response (R5). ③ (go's reading of R1 with R4, no draft row): a deliver_to no token can be minted for — another peer's inbox — when refused, is refused with the entry still bound"
+	resumeDeliverRef  = resumeDraftRef + ", R4 and row RESUME-DELIVER-1 (DRAFT 1 §6; arm ③ CONTINUATION Am. 1 section 9.6, section 9.1) — ① the resumer's capability covers the inbox path deliver_to names: the result is delivered there, so the dispatch carried a deliver_token the inbox accepted (§3.6a, EXTENSION-INBOX §2.3); ② it does not: 403 scope_exceeds_authority and the entry is still bound. ③ deliver_to names an inbox on another peer and the resumer's capability covers every path: 400 missing_deliver_token, the entry still bound and nothing delivered; ③ at a path holding no entry is also 400 missing_deliver_token, not 404 — no token this host can mint is one that inbox accepts, a property of the request judged before the entry is read. ① is ②'s and ③'s control; ①'s control is the resume without deliver_to, which answers the dispatch's own response (R5)"
 	resumePathReqRef  = "EXTENSION-CONTINUATION §3.7 and §3.8 — a resume or abandon whose effective resource set is empty is 400 path_required (never invalid_params), and consumes nothing. Control: the same resume with the suspended path as its resource dispatches"
 	resumeRowWait     = 10 * time.Second
 	resumeMarkerType  = "system/validate/cont-test-marker"
@@ -63,6 +63,7 @@ func runResumeDraftRows(ctx context.Context, r *CheckRunner, client *PeerClient)
 	r.Run(rowResumeDeliver, func() CheckOutcome { return probeResumeDeliver1(ctx, r, client) })
 	r.Declare(rowResumePathReq, resumePathReqRef)
 	r.Run(rowResumePathReq, func() CheckOutcome { return probeResumePathRequired(ctx, r, client) })
+	runResumeAm1Rows(ctx, r, client)
 }
 
 // resumeRowNonce names one run's paths.
@@ -299,107 +300,67 @@ func servedEchoCarrying(st *reentryEchoState, needle string) (types.ExecuteData,
 	return types.ExecuteData{}, false
 }
 
-// probeResumeBounds2 is RESUME-BOUNDS-2. The resumed dispatch is a receive
-// at P's inbox path C, which holds a continuation dispatching to the harness
-// echo under a dispatch_capability the harness minted for P (§4.2 case 3, the
-// rig deliver_token_names_one_handler_path_operation uses). The harness reads
-// the bounds of the EXECUTE that advance sends it.
+// probeResumeBounds2 is RESUME-BOUNDS-2 with its recording target
+// (CONTINUATION Am. 1 section 9.6, R-N1). Its first form read the bounds one advance
+// later, at an echo a continuation dispatched to, and §3.6 step 6 seeds ttl
+// there: a defaulted ttl and a carried one could not be told apart. A resume
+// cannot reach the harness itself (it runs under the resumer's capability,
+// which P minted, and a credential the target did not mint relaxes no peers
+// dimension, core §1.4 E1), so the target is P's system/validate/dispatch-
+// outbound (GUIDE-CONFORMANCE §7a), which re-dispatches to the harness echo
+// with the bounds it received: §5.9's one ttl decrement and nothing seeded.
 func probeResumeBounds2(ctx context.Context, r *CheckRunner, client *PeerClient) CheckOutcome {
-	if out, ok := r.Require("inbox_handler_present", "continuation_handler_present"); !ok {
+	if out, ok := r.Require("continuation_handler_present"); !ok {
 		return out
 	}
-	if !client.bgReader {
-		return FailCheck("rig cannot be built: this harness transport holds no persistent socket, so P cannot reach the harness (V7 §6.11 reentry) and the EXECUTE is not observable")
+	relay, skip := newResumeRelay(ctx, client)
+	if skip != "" {
+		return SkipCheck(skip + " (" + resumeBounds2Ref + ")")
 	}
-	harness := client.identityPeerIDString()
-	st := client.ArmReentryEcho()
-	defer client.DisarmReentryEcho()
+	defer relay.close()
 
-	// arm resumes one suspended entry with bounds and answers the bounds the
-	// harness received.
-	arm := func(name string, bounds map[string]interface{}) (*types.BoundsData, string, string) {
-		n := resumeRowNonce()
-		contPath := "system/inbox/validate-rb2-" + n
-		chainID := "validate-rb2-" + n
-		dcap, harnessID, dsig, err := client.MintReentryCapability()
-		if err != nil {
-			return nil, "", "rig cannot be built: mint the harness-rooted dispatch_capability: " + err.Error()
-		}
-		one := uint64(1)
-		contEnt, err := types.ContinuationData{
-			Target:              "entity://" + harness + "/" + conformance.PatternEcho,
-			Operation:           "echo",
-			DispatchCapability:  dcap.ContentHash,
-			RemainingExecutions: &one,
-		}.ToEntity()
-		if err != nil {
-			return nil, "", "rig cannot be built: " + err.Error()
-		}
-		env, _, err := client.SendInstall(ctx, contPath, contEnt, map[hash.Hash]entity.Entity{
-			dcap.ContentHash: dcap, dsig.ContentHash: dsig, harnessID.ContentHash: harnessID,
-		})
-		if err != nil {
-			return nil, "", "rig cannot be built: install the continuation on P: " + err.Error()
-		}
-		if rd, _ := types.ExecuteResponseDataFromEntity(env.Root); rd.Status != 200 {
-			return nil, "", fmt.Sprintf("rig cannot be built: install of the continuation at %s returned %d %s", contPath, rd.Status, errorCodeOf(rd))
-		}
-		defer cleanupPath(contPath, ctx, client)
-
-		sp := resumeSuspendRoot + "rb2-" + n
-		msg, _ := ecf.Encode(map[string]interface{}{"rb2": n})
-		if err := bindSuspended(ctx, client, sp, "system/inbox", "receive", []string{contPath}, msg, chainID); err != nil {
-			return nil, "", "rig cannot be built: bind the suspended entry: " + err.Error()
-		}
-		defer cleanupPath(sp, ctx, client)
-		rd, err := sendResume(ctx, client, map[string]interface{}{"bounds": bounds}, []string{sp})
-		if err != nil {
-			return nil, "", name + ": " + err.Error()
-		}
-		if rd.Status < 200 || rd.Status >= 300 {
-			return nil, "", fmt.Sprintf("%s: resume answered %d %q, want 2xx — the row is not driven", name, rd.Status, errorCodeOf(rd))
-		}
-		exec, ok := servedEchoCarrying(st, n)
-		if !ok {
-			return nil, "", fmt.Sprintf("%s: the resumed receive never reached the harness through the continuation at %s within %s (%d EXECUTEs served) — the row is not driven", name, contPath, resumeRowWait, st.Hits())
-		}
-		if exec.Bounds == nil {
-			return nil, chainID, ""
-		}
-		return exec.Bounds, chainID, ""
-	}
-
-	b, chainID, msg := arm("bounds {budget: 7, chain_id: other}", map[string]interface{}{"budget": 7, "chain_id": "validate-rb2-other"})
+	b, chainID, msg := relay.resume(ctx, "① bounds {budget: 7, chain_id: other}", "rb2", map[string]interface{}{"budget": 7, "chain_id": "validate-rb2-other"}, nil)
 	if msg != "" {
 		return FailCheck(msg)
 	}
 	var bad []string
 	switch {
 	case b == nil:
-		bad = append(bad, "the EXECUTE carried no bounds")
+		bad = append(bad, "① the target received no bounds")
 	default:
 		if b.ChainID != chainID {
-			bad = append(bad, fmt.Sprintf("chain_id %q, want the suspended entry's %q (the request carried \"validate-rb2-other\")", b.ChainID, chainID))
+			bad = append(bad, fmt.Sprintf("① chain_id %q, want the suspended entry's %q (the request carried \"validate-rb2-other\")", b.ChainID, chainID))
 		}
 		if b.Budget == nil || *b.Budget > 7 || *b.Budget == 0 {
-			bad = append(bad, fmt.Sprintf("budget %v, want the request's 7 (or what remains of it)", b.Budget))
+			bad = append(bad, fmt.Sprintf("① budget %v, want the request's 7 (or one decrement less)", fmtUintPtr(b.Budget)))
 		}
 		if b.TTL == nil {
-			bad = append(bad, "no ttl — the absent member took no default")
+			bad = append(bad, "① no ttl at the target — the absent member took no default (core §5.9)")
 		}
 	}
 	if len(bad) > 0 {
 		return FailCheck(strings.Join(bad, "; ") + " (" + resumeBounds2Ref + ")")
 	}
 
-	c, cChain, msg := arm("control bounds {budget: 9}", map[string]interface{}{"budget": 9})
+	c, cChain, msg := relay.resume(ctx, "② bounds {budget: 9, ttl: 41}", "rb2c", map[string]interface{}{"budget": 9, "ttl": 41}, nil)
 	if msg != "" {
 		return FailCheck(msg)
 	}
 	if c == nil || c.Budget == nil || *c.Budget <= 7 || *c.Budget > 9 || c.ChainID != cChain {
-		return FailCheck(fmt.Sprintf("control: bounds {budget: 9} reached the harness as %+v, want budget in (7, 9] and chain_id %q — the request's members are not read (%s)", c, cChain, resumeBounds2Ref))
+		return FailCheck(fmt.Sprintf("② bounds {budget: 9, ttl: 41} reached the target as %+v, want budget in (7, 9] and chain_id %q — the request's members are not read (%s)", c, cChain, resumeBounds2Ref))
 	}
-	return PassCheck(fmt.Sprintf("bounds {budget: 7, chain_id: other} reached the target on the suspended chain %q with budget %d and a ttl; control {budget: 9} → budget %d", chainID, *b.Budget, *c.Budget))
+	if c.TTL == nil || (*c.TTL != 41 && *c.TTL != 40) {
+		return FailCheck(fmt.Sprintf("② a carried ttl 41 reached the target as %s, want 41 (40 after the relay's one §5.9 decrement) — the request's ttl was replaced (%s)", fmtUintPtr(c.TTL), resumeBounds2Ref))
+	}
+	return PassCheck(fmt.Sprintf("① bounds {budget: 7, chain_id: other} reached the target on the suspended chain %q with budget %s and a defaulted ttl %s; ② a carried ttl 41 reached it as %s, budget %s",
+		chainID, fmtUintPtr(b.Budget), fmtUintPtr(b.TTL), fmtUintPtr(c.TTL), fmtUintPtr(c.Budget)))
+}
+
+func fmtUintPtr(v *uint64) string {
+	if v == nil {
+		return "absent"
+	}
+	return fmt.Sprint(*v)
 }
 
 // probeResumeDeliver1 is RESUME-DELIVER-1. The resumer presents a capability
@@ -424,15 +385,19 @@ func probeResumeDeliver1(ctx context.Context, r *CheckRunner, client *PeerClient
 
 	// resume binds a suspended get of target, then resumes it under a
 	// capability covering receive at inboxCovered, with deliverTo (nil: none).
-	resume := func(arm, inboxCovered string, deliverTo *types.DeliverySpec) (types.ExecuteResponseData, string, error) {
+	// receiveOn is the absolute resource the resumer's receive grant covers;
+	// bind false resumes at a path holding no entry.
+	resumeAt := func(arm, receiveOn string, deliverTo *types.DeliverySpec, bind bool) (types.ExecuteResponseData, string, error) {
 		sp := resumeSuspendRoot + "rd1-" + arm + "-" + n
-		if err := bindSuspended(ctx, client, sp, "system/tree", "get", []string{target}, getParams, "validate-rd1-"+n); err != nil {
-			return types.ExecuteResponseData{}, sp, fmt.Errorf("rig cannot be built: bind the suspended entry: %w", err)
+		if bind {
+			if err := bindSuspended(ctx, client, sp, "system/tree", "get", []string{target}, getParams, "validate-rd1-"+n); err != nil {
+				return types.ExecuteResponseData{}, sp, fmt.Errorf("rig cannot be built: bind the suspended entry: %w", err)
+			}
 		}
 		capEnt, sig, err := client.CreateDispatchCapabilityWithGrants([]types.GrantEntry{
 			{Handlers: types.CapabilityScope{Include: []string{"system/continuation"}}, Operations: types.CapabilityScope{Include: []string{"resume"}}, Resources: types.CapabilityScope{Include: []string{abs(sp)}}},
 			{Handlers: types.CapabilityScope{Include: []string{"system/tree"}}, Operations: types.CapabilityScope{Include: []string{"get"}}, Resources: types.CapabilityScope{Include: []string{abs(target)}}},
-			{Handlers: types.CapabilityScope{Include: []string{"system/inbox"}}, Operations: types.CapabilityScope{Include: []string{"receive"}}, Resources: types.CapabilityScope{Include: []string{abs(inboxCovered)}}},
+			{Handlers: types.CapabilityScope{Include: []string{"system/inbox"}}, Operations: types.CapabilityScope{Include: []string{"receive"}}, Resources: types.CapabilityScope{Include: []string{receiveOn}}},
 		})
 		if err != nil {
 			return types.ExecuteResponseData{}, sp, fmt.Errorf("rig cannot be built: narrow the resumer's capability: %w", err)
@@ -448,6 +413,9 @@ func probeResumeDeliver1(ctx context.Context, r *CheckRunner, client *PeerClient
 		}
 		rd, err := types.ExecuteResponseDataFromEntity(env.Root)
 		return rd, sp, err
+	}
+	resume := func(arm, inboxCovered string, deliverTo *types.DeliverySpec) (types.ExecuteResponseData, string, error) {
+		return resumeAt(arm, abs(inboxCovered), deliverTo, true)
 	}
 
 	// ①'s control: no deliver_to — resume answers the dispatch's own response.
@@ -508,22 +476,31 @@ func probeResumeDeliver1(ctx context.Context, r *CheckRunner, client *PeerClient
 		return FailCheck("② the refused resume consumed the suspended entry (" + resumeDeliverRef + ")")
 	}
 
-	// ③ a deliver_to this peer cannot mint a token for — another peer's
-	// inbox (§3.6a mints from the host's authority over its own inbox). The
-	// draft names no row for it; it is R1's "every refusal precedes the
-	// delete" applied to the mint (R4: minted before the delete). A peer that
-	// refuses it leaves the entry bound; a peer that delivers it is not
-	// judged here.
-	foreign := &types.DeliverySpec{URI: "entity://" + client.identityPeerIDString() + "/system/inbox/validate-rd1-" + n, Operation: "receive"}
-	rd, sp, err = resume("foreign", inbox, foreign)
+	// ③ a deliver_to on another peer's inbox — here the harness's — under a
+	// capability covering receive on every path (CONTINUATION Am. 1 section 9.1,
+	// section 9.6): 400 missing_deliver_token, judged with the request before the
+	// entry is read, so a path holding no entry answers it too.
+	foreignInbox := "system/inbox/validate-rd1-foreign-" + n
+	foreign := &types.DeliverySpec{URI: "entity://" + client.identityPeerIDString() + "/" + foreignInbox, Operation: "receive"}
+	rd, sp, err = resumeAt("foreign", "/*/*", foreign, true)
 	defer cleanupPath(sp, ctx, client)
 	if err != nil {
 		return FailCheck("③: " + err.Error())
 	}
-	if (rd.Status < 200 || rd.Status >= 300) && !suspendedStillBound(ctx, client, sp) {
-		return FailCheck(fmt.Sprintf("③ resume with deliver_to %s, another peer's inbox, was refused %d %q after it consumed the suspended entry — the token is minted before the delete (%s)", foreign.URI, rd.Status, errorCodeOf(rd), resumeDeliverRef))
+	if rd.Status != 400 || errorCodeOf(rd) != "missing_deliver_token" {
+		return FailCheck(fmt.Sprintf("③ resume with deliver_to %s, another peer's inbox, under a capability covering every path answered %d %q, want 400 missing_deliver_token (%s)", foreign.URI, rd.Status, errorCodeOf(rd), resumeDeliverRef))
 	}
-	return PassCheck(fmt.Sprintf("① delivered to %s (%s); ② beyond the resumer → 403 scope_exceeds_authority, the entry still bound; ③ a deliver_to no token can be minted for → %d, the entry still bound; without deliver_to the get's own 200", inbox, delivered, rd.Status))
+	if !suspendedStillBound(ctx, client, sp) {
+		return FailCheck("③ the refused resume consumed the suspended entry (" + resumeDeliverRef + ")")
+	}
+	rd, _, err = resumeAt("foreign-none", "/*/*", foreign, false)
+	if err != nil {
+		return FailCheck("③ at a path holding no entry: " + err.Error())
+	}
+	if rd.Status != 400 || errorCodeOf(rd) != "missing_deliver_token" {
+		return FailCheck(fmt.Sprintf("③ resume with deliver_to on another peer's inbox at a path holding no entry answered %d %q, want 400 missing_deliver_token, not 404 — the deliver_to is the request's, judged before the entry is read (%s)", rd.Status, errorCodeOf(rd), resumeDeliverRef))
+	}
+	return PassCheck(fmt.Sprintf("① delivered to %s (%s); ② beyond the resumer → 403 scope_exceeds_authority, the entry still bound; ③ another peer's inbox → 400 missing_deliver_token, the entry still bound, and at a path holding no entry the same; without deliver_to the get's own 200", inbox, delivered))
 }
 
 // probeResumePathRequired is §3.7/§3.8's empty effective set.

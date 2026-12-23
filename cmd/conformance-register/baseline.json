@@ -165,7 +165,6 @@
     "liveness.liveness_suspect_on_transport_error": "UNRESOLVED",
     "local_files.v4_leaf_symlink_rejected": "PARTIAL",
     "origination.chain_sync": "NO_CITATION",
-    "origination.dispatch_outbound_reentry": "NON_NORMATIVE",
     "origination.filesync": "NO_CITATION",
     "origination.psync": "NO_CITATION",
     "origination.reference_connect": "RESOLVED,UNRESOLVED",

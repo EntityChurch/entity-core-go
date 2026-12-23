@@ -62,11 +62,18 @@ func CaptureScope(scope *Scope, cs store.ContentStore) (entity.Entity, error) {
 }
 
 // captureScope is CaptureScope, and also returns the environment in flight:
-// what load_scope restores for a closure over it within this evaluation
-// (§4.8, R1 *the road is kept*). An entity-kind binding is restored as the
-// value that was bound, a closure with its road and its own environment; a
-// value-kind binding as its stored encoding decodes, which carries no road
-// and is what it always restored as. Nothing is read back from the store.
+// what load_scope restores for a closure over it within this evaluation.
+// Every binding is restored as it was bound, values included, each with its
+// road, and none is decoded again from the stored scope (EXTENSION-COMPUTE
+// §4.8 as the road-and-memo proposal Am. 1 §9.1 restates it, *the road is
+// kept*; R-C2). A closure keeps its road and its own environment; a record a
+// compute/construct built stays the in-flight record, so a closure in one of
+// its fields keeps its road too; a value-kind binding is the value that was
+// bound, so a closure an array holds keeps its road. For a plain value the
+// two readings are one value (compute integers carry no signedness, §2.2).
+// The stored scope is unchanged: it is what §4.4 writes, materialized, and
+// two captures with one hash are one stored entity and two environments in
+// flight.
 func captureScope(scope *Scope, cs store.ContentStore) (entity.Entity, *Scope, error) {
 	if scope.IsEmpty() {
 		return entity.Entity{}, NewScope(), nil
@@ -75,14 +82,12 @@ func captureScope(scope *Scope, cs store.ContentStore) (entity.Entity, *Scope, e
 	bindings := make(map[string]types.ComputeScopeBinding, len(scope.bindings))
 	inFlight := &Scope{bindings: make(map[string]interface{}, len(scope.bindings))}
 	for name, v := range scope.bindings {
-		b, bound, err := buildScopeBinding(v, cs)
+		b, err := buildScopeBinding(v, cs)
 		if err != nil {
 			return entity.Entity{}, nil, err
 		}
 		bindings[name] = b
-		if b.Kind == types.ScopeBindingKindEntity {
-			inFlight.bindings[name] = bound
-		}
+		inFlight.bindings[name] = boundInFlight(v)
 	}
 
 	d := types.ComputeScopeData{Bindings: bindings}
@@ -97,16 +102,20 @@ func captureScope(scope *Scope, cs store.ContentStore) (entity.Entity, *Scope, e
 	if _, err := cs.Put(ent); err != nil {
 		return entity.Entity{}, nil, err
 	}
-	var stored types.ComputeScopeData
-	if err := ecf.Decode(raw, &stored); err != nil {
-		return entity.Entity{}, nil, err
-	}
-	for name, b := range stored.Bindings {
-		if b.Kind == types.ScopeBindingKindValue {
-			inFlight.bindings[name] = b.Value
-		}
-	}
 	return ent, inFlight, nil
+}
+
+// boundInFlight is the value load_scope restores in flight for a binding
+// bound to v: v itself. A *entity.Entity is its entity, as the stored
+// binding names it.
+func boundInFlight(v interface{}) interface{} {
+	if ep, ok := v.(*entity.Entity); ok {
+		if ep == nil {
+			return nil
+		}
+		return *ep
+	}
+	return v
 }
 
 // buildScopeBinding classifies a Go scope value into a kind-tagged binding.
@@ -118,20 +127,16 @@ func captureScope(scope *Scope, cs store.ContentStore) (entity.Entity, *Scope, e
 // entity binding, so the referenced entity in the content store follows the
 // V7 §1.4 / M1 convention (scope-binding kind tags are compute-internal; the
 // entities they reference are V7-bare).
-//
-// It also returns, for an entity-kind binding, the value load_scope restores
-// in flight: the entity, or the closure with its road (§4.8, R1).
-func buildScopeBinding(v interface{}, cs store.ContentStore) (types.ComputeScopeBinding, interface{}, error) {
+func buildScopeBinding(v interface{}, cs store.ContentStore) (types.ComputeScopeBinding, error) {
 	// Materialize first so a *constructedValue becomes an entity.Entity that
 	// the entity-case below handles uniformly.
 	if _, isConstructed := v.(*constructedValue); isConstructed {
 		mv, err := materialize(v, cs)
 		if err != nil {
-			return types.ComputeScopeBinding{}, nil, err
+			return types.ComputeScopeBinding{}, err
 		}
 		v = mv
 	}
-	bound := v
 	if cv, ok := v.(*closureValue); ok {
 		v = cv.ent
 	}
@@ -141,73 +146,81 @@ func buildScopeBinding(v interface{}, cs store.ContentStore) (types.ComputeScope
 		// the content store so a subsequent load_scope can resolve it via N4.
 		// content_store.Put is idempotent by content addressing.
 		if _, err := cs.Put(ev); err != nil {
-			return types.ComputeScopeBinding{}, nil, err
+			return types.ComputeScopeBinding{}, err
 		}
 		h := ev.ContentHash
 		return types.ComputeScopeBinding{
 			Kind:       types.ScopeBindingKindEntity,
 			EntityHash: &h,
-		}, bound, nil
+		}, nil
 	case *entity.Entity:
 		if ev == nil {
 			return types.ComputeScopeBinding{
 				Kind:  types.ScopeBindingKindValue,
 				Value: nil,
-			}, nil, nil
+			}, nil
 		}
 		if _, err := cs.Put(*ev); err != nil {
-			return types.ComputeScopeBinding{}, nil, err
+			return types.ComputeScopeBinding{}, err
 		}
 		h := ev.ContentHash
 		return types.ComputeScopeBinding{
 			Kind:       types.ScopeBindingKindEntity,
 			EntityHash: &h,
-		}, *ev, nil
+		}, nil
 	default:
 		// A value holding a closure in flight is stored as its entity: the
 		// road is never materialized.
 		return types.ComputeScopeBinding{
 			Kind:  types.ScopeBindingKindValue,
 			Value: unroadDeep(v),
-		}, nil, nil
+		}, nil
 	}
 }
 
 // LoadScope reconstructs a Scope from a captured compute/scope entity hash.
 //
-// v3.19b N4/N8 (§2.3) as bounded by A-67 DRAFT 3 §12.3 (row "COMPUTE §2.3
-// compute/scope, N4") and core -L ("a hash the request names is authority to
-// nothing"):
+// §2.3 N4/N8 as the road-and-memo proposal Am. 1 §9.2 restates N4, carrying
+// the binding-admits proposal's COMPUTE row (its §12.3, §14.1) and core §6.8
+// ("a hash the request names is authority to nothing"). N4 holds only for
+// what this evaluation created (R-C1):
 //
-//   - a scope THIS evaluation captured (ctx.createdScopes) keeps N4: its
-//     kind="entity" bindings resolve by direct content-store access, because
-//     the closure is an entity the peer computed from admitted values;
+//   - a scope this evaluation captured, in a frame of the loading frame's
+//     kind (ctx.createdByEvaluation), is created_by_evaluation and admitted;
+//     its kind="entity" bindings resolve from the content store, because
+//     every one of them was put by that same capture (buildScopeBinding,
+//     through the recordingStore), so each is created_by_evaluation in the
+//     same frame kind: what Am. 1's per-binding admission decides;
 //   - any other scope was reached by a hash the request names (SA-1, a
-//     pre-computed closure as an argument). Each entity binding is admitted
-//     only if supplied (carried in the request's included, under the hash the
-//     peer computes) or readable as any other reference is (resolve: the
-//     evaluation's access model). Holding it admits it for no one.
+//     pre-computed closure as an argument, a closure read as data). The
+//     scope and each entity binding are admitted only as §4.2 admits a hash
+//     in the loading frame: supplied (carried in the request's included,
+//     under the hash the peer computes) or readable, never because the
+//     content store holds it. In a frame without authority neither applies
+//     (§4.8): such a frame carries no included and resolve refuses by
+//     readability, so only what a frame without authority put is admitted.
 //
 // An inadmissible binding, and an unheld one, answer the same
-// *ComputeError "scope_unreachable" (N8), which the caller surfaces as a
-// compute/error VALUE at status 200 per F10, not a transport failure.
-//
-// In a frame without authority (COMPUTE 3.41 §4.8) a captured scope keeps N4
-// only if a frame without authority captured it. An environment this
-// evaluation captured in flight never comes here (loadClosureEnv).
+// *ComputeError "scope_unreachable" (N8), with the same message but for the
+// hash the input carries (Am. 1 §9.3; core §6.8, the same status, code and
+// body), which the caller surfaces as a compute/error VALUE at status 200
+// per F10, not a transport failure. An environment this evaluation captured
+// in flight never comes here (loadClosureEnv): it is not resolved again.
 func LoadScope(envHash hash.Hash, ctx *EvalContext) (*Scope, error) {
 	return loadScope(envHash, ctx.createdByEvaluation(envHash), ctx)
 }
 
 // loadClosureEnv is load_scope for a closure about to run in ctx, its body's
-// frame (§4.3 as R1 restates it).
+// frame (§4.3 as the road-and-memo proposal Am. 1 §9.2 replaces it).
 //
-//   - An environment this evaluation captured is restored as it was bound,
-//     roads included, and never decoded again from the stored scope (R1,
-//     *the road is kept*). Its bindings ride the closure in any frame (N4).
-//   - Any other environment is read from the store and admitted as LoadScope
-//     admits it. A closure restored from it takes the road of the closure
-//     whose environment it is.
+//   - An environment this evaluation captured is held in flight: every
+//     binding is restored as it was bound, values and roads included, and
+//     none is resolved again, so N8 does not arise for it (Am. 1 §9.1, §9.2).
+//   - Any other environment was not created here, so N4 does not hold for
+//     it: it is read from the store and admitted as LoadScope admits it. A
+//     closure restored from it takes the road of the closure whose
+//     environment it is: one reached by a hash in the supplied graph (SA-1)
+//     chose its bindings; one that came as data did not.
 //
 // An environment the frame cannot admit and one that is not held answer
 // alike, scope_unreachable (N8), so a frame without authority cannot tell

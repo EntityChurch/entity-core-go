@@ -8,6 +8,7 @@ package tree
 // The rig is a67_rig_test.go's.
 
 import (
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"testing"
@@ -264,4 +265,22 @@ func TestA67_MergeSourceAdmittedFromSourcePrefix(t *testing.T) {
 	if resp := merge(oldSnap, "test/s/", "test/v/"); resp.Status != 404 {
 		t.Errorf("a snapshot the anchor's history does not reach: got %d, want 404", resp.Status)
 	}
+}
+
+// revisionHeadPath and resolveAbsolutePrefix lay out EXTENSION-REVISION §3.1's
+// reference paths for the merge rows above, which plant a tag and a
+// remote-tracking reference to show that TREE merge admits no version. TREE
+// itself no longer reads REVISION state: its one reader was extract `since`,
+// withdrawn in TREE v3.15 (4.19 §6.1).
+func revisionHeadPath(absPrefix string) string {
+	data, _ := ecf.Encode(absPrefix)
+	h, _ := hash.Compute("system/tree/path", cbor.RawMessage(data))
+	return "system/revision/" + hex.EncodeToString(h.Bytes()) + "/head"
+}
+
+func resolveAbsolutePrefix(prefix, localPeerID string) string {
+	if strings.HasPrefix(prefix, "/") {
+		return prefix
+	}
+	return "/" + localPeerID + "/" + prefix
 }

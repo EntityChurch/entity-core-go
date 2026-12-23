@@ -287,6 +287,8 @@ func runType(ctx context.Context, client *PeerClient) []CheckResult {
 
 	// -M Amendment 1 §9.7 VIOLATION-FIELD-2…4 (m_am1_violation_field_rows.go).
 	runViolationFieldAm1Rows(r, installType, doValidate)
+	// -M Amendment 2 §10.5 VIOLATION-FIELD-5…8 (m_am2_violation_field_rows.go).
+	runViolationFieldAm2Rows(r, installType, doValidate)
 
 	r.Run("validate_missing_required", func() CheckOutcome {
 		_, err := installType("validate/req-name", types.TypeDefinition{

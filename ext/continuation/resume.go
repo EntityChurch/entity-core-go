@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
+	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 
 	"github.com/fxamacker/cbor/v2"
@@ -17,12 +19,14 @@ import (
 // handleResume implements the resume operation, as EXTENSION-CONTINUATION
 // §3.7 and the resume draft (PROPOSAL-EXTENSION-CONTINUATION-A-RESUME-IS-
 // JUDGED-BEFORE-IT-CONSUMES-KEEPS-ITS-CHAIN-AND-MINTS-ITS-DELIVERY-TOKEN,
-// DRAFT 1) state it: the suspended path, then the request judged, then the
-// entry read; the EXECUTE rebuilt with the request's bounds member by member
-// on the suspended chain (R2), the resolution merged as §2.1's Merge mode
-// (R3), and a deliver_to's token minted (R4). Every refusal is above the
-// delete, so a refused resume leaves the entry for a corrected one (R1). It
-// answers the dispatch's response (R5).
+// DRAFT 1 and its Am. 1 §9) state it: the suspended path, then the request
+// judged (a deliver_to on another peer's inbox included, Am. 1 §9.1), then
+// the entry read and judged against §2.4's type (Am. 1 §9.2); the EXECUTE
+// rebuilt with the request's bounds member by member on the suspended chain
+// (R2), the resolution merged as §2.1's Merge mode (R3), and a deliver_to's
+// token minted (R4). Every refusal is above the delete, so a refused resume
+// leaves the entry for a corrected one (R1, Am. 1 §9.4). It answers the
+// dispatch's response (R5).
 func (h *Handler) handleResume(ctx context.Context, req *handler.Request) (*handler.Response, error) {
 	hctx := req.Context
 	if hctx == nil || hctx.Store == nil || hctx.LocationIndex == nil {
@@ -42,6 +46,14 @@ func (h *Handler) handleResume(ctx context.Context, req *handler.Request) (*hand
 	if resp != nil {
 		return resp, nil
 	}
+	// CONTINUATION Am. 1 §9.1, §9.5: a deliver_to on an inbox this host does
+	// not own has no token this host can mint (§3.6a's premise, now a
+	// check). A property of the request, so judged here: before the entry is
+	// read (a path holding no entry answers it too, never 404) and before
+	// the resumer's authority is.
+	if resp := deliverToIsTheHosts(hctx, resumeReq.DeliverTo); resp != nil {
+		return resp, nil
+	}
 
 	// Step 3: read the suspended entity.
 	contentHash, ok := hctx.LocationIndex.Get(path)
@@ -56,9 +68,14 @@ func (h *Handler) handleResume(ctx context.Context, req *handler.Request) (*hand
 		return handler.NewErrorResponse(400, "not_suspended",
 			fmt.Sprintf("entity at path is %s, not %s", suspendedEntity.Type, types.TypeContinuationSuspended))
 	}
-	suspended, err := types.ContinuationSuspendedDataFromEntity(suspendedEntity)
-	if err != nil {
-		return handler.NewErrorResponse(500, "internal_error", "decode suspended: "+err.Error())
+	// CONTINUATION Am. 1 §9.2: an entry whose data does not satisfy §2.4's
+	// type is not a suspended continuation, whatever its type name says. A
+	// missing chain_id is the case that matters: it is identity (core §3.11),
+	// so a fresh one would invent a chain the work never had and let a
+	// tree:put writer move work out of its chain.
+	suspended, resp := judgeSuspendedEntry(suspendedEntity)
+	if resp != nil {
+		return resp, nil
 	}
 
 	// Step 4 (R2): bounds are the request's member by member, each absent
@@ -67,6 +84,7 @@ func (h *Handler) handleResume(ctx context.Context, req *handler.Request) (*hand
 
 	// Step 5 (R3): merge the resolution as §2.1's Merge mode.
 	params := suspended.Params
+	var err error
 	if resolutionPresent(resumeReq.Resolution) {
 		params, err = shallowMergeResolution(suspended.Params, resumeReq.Resolution)
 		if err != nil {
@@ -114,10 +132,14 @@ func (h *Handler) handleResume(ctx context.Context, req *handler.Request) (*hand
 
 	// Step 6 (R4): a deliver_to carries a deliver_token, minted as §3.6 step
 	// 4 mints (§3.6a), at the resumer's request and so bounded by the
-	// resumer's capability (§6.2 Mints at a caller's request, rule 1): beyond
-	// it is 403 scope_exceeds_authority. Bounded and minted before the delete,
-	// so a refused mint leaves the entry resumable. The peer's own act is the
-	// dispatch's explicit state, never the author (B-466).
+	// resumer's capability (§6.2 Mints at a caller's request, rules 1-4: core
+	// -N Am. 1 §10.5, §10.7 put rule 4 on a result delivery token minted at a
+	// caller's request): a delegation caveat of the resumer's chain that forbids it is 403
+	// capability_denied (rule 4, ahead of rule 1), beyond the resumer's scope
+	// is 403 scope_exceeds_authority. Every refusal the mint can give is
+	// decided before the delete, so a refused resume consumes nothing
+	// (CONTINUATION Am. 1 §9.4). The peer's own act is the dispatch's
+	// explicit state, never the author (B-466).
 	if resumeReq.DeliverTo != nil {
 		if resp := boundDeliverTo(hctx, resumeReq.DeliverTo, resumer, hctx.PeerOwnAct()); resp != nil {
 			return resp, nil
@@ -179,10 +201,10 @@ func judgeResumeRequest(params entity.Entity) (types.ContinuationResumeRequestDa
 // resumeBounds is R2: each member the request's bounds carries, as carried (a
 // present zero is a value); each it does not, the peer's default (core §5.9:
 // ttl is this handler's chain seed; go has no budget default, so an absent
-// budget stays absent); then chain_id is the suspended entry's, whatever the
-// request carries (§3.10.5). chain_depth is rooted at 0 by the dispatch
-// (WithChainDepth). A suspended entry with no chain_id takes a fresh one, as
-// §5.9 defaults one — never the request's.
+// budget stays absent, CONTINUATION Am. 1 §9.6 R-N2); then chain_id is the
+// suspended entry's, whatever the request carries (§3.10.5). chain_depth is
+// rooted at 0 by the dispatch (WithChainDepth). There is no fallback for an
+// entry with no chain_id: judgeSuspendedEntry refused it (Am. 1 §9.2).
 func (h *Handler) resumeBounds(requested *types.BoundsData, suspendedChainID string) *types.BoundsData {
 	var b types.BoundsData
 	if requested != nil {
@@ -194,10 +216,77 @@ func (h *Handler) resumeBounds(requested *types.BoundsData, suspendedChainID str
 	}
 	b.ChainDepth = nil
 	b.ChainID = suspendedChainID
-	if b.ChainID == "" {
-		b.ChainID = generateChainID()
-	}
 	return &b
+}
+
+// suspendedRequired are the members §2.4's system/continuation/suspended
+// requires, each with the type it names.
+var suspendedRequired = []struct {
+	name  string
+	check func(cbor.RawMessage) error
+}{
+	{"target", decodesAs[string]},
+	{"operation", decodesAs[string]},
+	{"reason", decodesAs[string]},
+	{"chain_id", decodesAs[string]},
+	{"original_author", decodesAs[hash.Hash]},
+	{"suspended_at", decodesAs[uint64]},
+}
+
+func decodesAs[T any](raw cbor.RawMessage) error {
+	var v T
+	return ecf.Decode(raw, &v)
+}
+
+// judgeSuspendedEntry is CONTINUATION Am. 1 §9.2's step-3 type test: the
+// entry's data satisfies §2.4's type, every required member present with its
+// type, or it is 400 not_suspended. A member whose type is wrong, or data that
+// is not a map, is the same answer: such an entry is not a suspended
+// continuation. Optional members (resource, params) are judged by the decode.
+func judgeSuspendedEntry(ent entity.Entity) (types.ContinuationSuspendedData, *handler.Response) {
+	refuse := func(msg string) (types.ContinuationSuspendedData, *handler.Response) {
+		resp, _ := handler.NewErrorResponse(400, "not_suspended",
+			msg+" (CONTINUATION §2.4; the resume draft's Am. 1 §9.2)")
+		return types.ContinuationSuspendedData{}, resp
+	}
+	var members map[string]cbor.RawMessage
+	if err := ecf.Decode(ent.Data, &members); err != nil {
+		return refuse("the entry's data is not a map: " + err.Error())
+	}
+	for _, m := range suspendedRequired {
+		raw, ok := members[m.name]
+		if !ok {
+			return refuse("the entry has no " + m.name + ", which system/continuation/suspended requires")
+		}
+		if err := m.check(raw); err != nil {
+			return refuse("the entry's " + m.name + " does not have its declared type: " + err.Error())
+		}
+	}
+	d, err := types.ContinuationSuspendedDataFromEntity(ent)
+	if err != nil {
+		return refuse("the entry does not decode as system/continuation/suspended: " + err.Error())
+	}
+	return d, nil
+}
+
+// deliverToIsTheHosts is §3.6a's premise as a check (CONTINUATION Am. 1
+// §9.1): the host mints a result deliver_token from its own authority over an
+// inbox it owns, so a deliver_to whose uri is not in this peer's namespace has
+// no token this host can produce, and is refused 400 missing_deliver_token
+// (EXTENSION-INBOX §2.3) wherever a deliver_to is taken for a later mint: an
+// install and a resume, before anything is stored or consumed and before
+// Bounded by the installer reads the caller's authority. No capability makes
+// it mintable. A peer-relative uri is in the local namespace (core §1.4).
+func deliverToIsTheHosts(hctx *handler.HandlerContext, deliverTo *types.DeliverySpec) *handler.Response {
+	if deliverTo == nil {
+		return nil
+	}
+	if capability.ExtractPeer(deliverTo.URI, hctx.LocalPeerID) == hctx.LocalPeerID {
+		return nil
+	}
+	resp, _ := handler.NewErrorResponse(400, "missing_deliver_token",
+		"deliver_to "+deliverTo.URI+" is not an inbox this peer owns, so no deliver_token this peer can mint authorizes the delivery; only that inbox's owner can (EXTENSION-CONTINUATION §3.6a, the resume draft's Am. 1 §9.1; EXTENSION-INBOX §2.3)")
+	return resp
 }
 
 // --- abandon operation (spec §3.8) ---

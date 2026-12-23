@@ -95,9 +95,19 @@ func (d *Dispatcher) mintDeliverToken(targetPeerID crypto.PeerID, deliverTo *typ
 	}
 
 	now := capability.FreshnessNow()
+	// Core -N rule 4: what the token passes on is bounded by the delegation
+	// caveats of the capability it is minted at the request of. Refused
+	// before anything is signed or recorded.
+	carry, err := d.deliverTokenCarry(window, included, now)
+	if err != nil {
+		return entity.Entity{}, entity.Entity{}, entity.Entity{}, err
+	}
 	end := now + DeliverTokenLifetimeMs
 	if w, ok := d.dispatchWindowEnd(window, included); ok && w < end {
 		end = w
+	}
+	if c := carry.ClampExpiry(now, &end); c != nil {
+		end = *c
 	}
 	if end <= now {
 		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf(
@@ -105,12 +115,13 @@ func (d *Dispatcher) mintDeliverToken(targetPeerID crypto.PeerID, deliverTo *typ
 	}
 
 	capEnt, err = types.CapabilityTokenData{
-		Grants:    []types.GrantEntry{grant},
-		Granter:   types.SingleSigGranter(localIdentity.ContentHash),
-		Grantee:   granteeHash,
-		CreatedAt: now,
-		Nonce:     capability.NewNonce(),
-		ExpiresAt: &end,
+		Grants:            []types.GrantEntry{grant},
+		Granter:           types.SingleSigGranter(localIdentity.ContentHash),
+		Grantee:           granteeHash,
+		CreatedAt:         now,
+		Nonce:             capability.NewNonce(),
+		ExpiresAt:         &end,
+		DelegationCaveats: carry.Caveats(),
 	}.ToEntity()
 	if err != nil {
 		return entity.Entity{}, entity.Entity{}, entity.Entity{}, fmt.Errorf("deliver_token: build cap entity: %w", err)
@@ -133,6 +144,38 @@ func (d *Dispatcher) mintDeliverToken(targetPeerID crypto.PeerID, deliverTo *typ
 	}
 
 	return capEnt, sigEnt, localIdentity, nil
+}
+
+// deliverTokenCarry is core -N rule 4 (§6.2 Mints at a caller's request,
+// §5.7 mint_caveats) on a result deliver_token: CONTINUATION §3.6a's Bounded
+// by the installer is rules 1-4 (-N Am. 1 §10.7: rule 4 at a result delivery token), and -N Am. 1 §10.5 puts a
+// mint at a caller's request as a child of the caller's presented leaf,
+// whichever handler makes it. window is that capability: the resumer's at a
+// resume (§3.7), the continuation's dispatch_capability at an advance (§3.6b:
+// the advance's caller capability), else the dispatching handler's own grant,
+// whose chain continues through its minted_under (Am. 1 §10.2). The token
+// carries the max_delegation_depth that remains and lives within the least
+// max_delegation_ttl in force; a caveat that forbids a child refuses the mint,
+// 403 capability_denied. No window — the peer's own act — imposes nothing.
+// A chain that does not resolve refuses, never mints unbounded.
+func (d *Dispatcher) deliverTokenCarry(window entity.Entity, included map[hash.Hash]entity.Entity, now uint64) (capability.MintCarry, error) {
+	if window.Type == "" {
+		return capability.MintCarry{}, nil
+	}
+	resolve := func(h hash.Hash) (entity.Entity, bool) {
+		if e, ok := included[h]; ok && e.ContentHash == h {
+			return e, true
+		}
+		if d.Store == nil {
+			return entity.Entity{}, false
+		}
+		return d.Store.Get(h)
+	}
+	carry, err := capability.MintCaveatsFor(window, resolve, now)
+	if err != nil {
+		return capability.MintCarry{}, fmt.Errorf("deliver_token: %w", err)
+	}
+	return carry, nil
 }
 
 // DeliverTokenLifetimeMs is how long a result deliver_token lives when the
@@ -288,6 +331,15 @@ func (d *Dispatcher) issuanceBind() func(string, hash.Hash) error {
 func (d *Dispatcher) resultDeliverToken(servicing crypto.PeerID, execOpts handler.ExecuteOpts, callerCtx *handler.HandlerContext, what string) (handler.DeliverToken, *handler.Response) {
 	window := dispatchWindow(execOpts, callerCtx)
 	included := includedByHash(execOpts.IncludedChain)
+	// The window's chain as this dispatch carries it: a resumer's arrives in
+	// the resume request's included, never in the dispatch's own chain.
+	if callerCtx != nil {
+		for h, e := range callerCtx.Included {
+			if _, ok := included[h]; !ok {
+				included[h] = e
+			}
+		}
+	}
 	if t := execOpts.DeliverToken; t != nil {
 		if err := d.isTheTokenWeWouldMint(*t, servicing, execOpts.DeliverTo, window, included); err != nil {
 			resp, _ := handler.NewErrorResponse(400, "missing_deliver_token", "cannot authorize "+what+": "+err.Error())
@@ -296,6 +348,10 @@ func (d *Dispatcher) resultDeliverToken(servicing crypto.PeerID, execOpts handle
 		return *t, nil
 	}
 	capEnt, sigEnt, identEnt, err := d.mintDeliverToken(servicing, execOpts.DeliverTo, window, included)
+	if capability.IsMintCaveatDenied(err) {
+		resp, _ := handler.NewErrorResponse(403, "capability_denied", "cannot authorize "+what+": "+err.Error())
+		return handler.DeliverToken{}, resp
+	}
 	if errors.Is(err, ecerrors.ErrCapabilityExpired) {
 		resp, _ := handler.NewErrorResponse(403, "capability_expired", err.Error())
 		return handler.DeliverToken{}, resp
@@ -346,6 +402,20 @@ func (d *Dispatcher) isTheTokenWeWouldMint(t handler.DeliverToken, servicing cry
 	}
 	if end, ok := d.dispatchWindowEnd(window, included); ok && (td.ExpiresAt == nil || *td.ExpiresAt > end) {
 		return fmt.Errorf("deliver_token minted ahead outlives the dispatch window (§3.6a)")
+	}
+	// Core -N rule 4, as at the mint: the depth it carries is the one that
+	// remains under the window's chain, and it lives within the ttl in force.
+	carry, err := d.deliverTokenCarry(window, included, td.CreatedAt)
+	if err != nil {
+		return err
+	}
+	want, _ = ecf.Encode(carry.Caveats())
+	got, _ = ecf.Encode(td.DelegationCaveats)
+	if !bytes.Equal(want, got) {
+		return fmt.Errorf("deliver_token minted ahead does not carry the delegation restrictions that remain under the capability it was minted at the request of (core §6.2 rule 4)")
+	}
+	if c := carry.ClampExpiry(td.CreatedAt, nil); c != nil && (td.ExpiresAt == nil || *td.ExpiresAt > *c) {
+		return fmt.Errorf("deliver_token minted ahead outlives the max_delegation_ttl in force (core §6.2 rule 4)")
 	}
 	return nil
 }

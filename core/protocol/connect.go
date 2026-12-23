@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"reflect"
 	"time"
 
@@ -332,12 +333,30 @@ func (h *ConnectHandler) SetGrantResolver(r GrantResolver) {
 
 // HandshakeExpiresAt is expires_at for a handshake-minted capability created at
 // now (ms) with lifetime ms (HandshakeLifetime); nil lifetime → nil.
+//
+// A lifetime whose end is not representable bounds nothing and drops out
+// (core -N Am. 1 §10.3, R-A5; §5.6 rule 3): every term of the minimum it came
+// from — ttl_ms, the least max_delegation_ttl — is at least as long, and the
+// entry's own expires_at never overflows (HandshakeLifetime turns it into
+// what is left of it), so none of them bounds the token. It wrapped until
+// 2026-12-10: a chain carrying max_delegation_ttl 2^64-1 gave the handshake
+// token an expires_at before its created_at.
 func HandshakeExpiresAt(now uint64, lifetime *uint64) *uint64 {
+	lifetime = representableLifetime(now, lifetime)
 	if lifetime == nil {
 		return nil
 	}
 	exp := now + *lifetime
 	return &exp
+}
+
+// representableLifetime is lifetime when now + lifetime is a uint64, else nil
+// (the bound drops out; HandshakeExpiresAt).
+func representableLifetime(now uint64, lifetime *uint64) *uint64 {
+	if lifetime == nil || *lifetime > math.MaxUint64-now {
+		return nil
+	}
+	return lifetime
 }
 
 // handshakeTokenLive reports whether a cached handshake token with expiresAt
@@ -429,6 +448,7 @@ func caveatsEqual(a, b *types.DelegationCaveats) bool {
 }
 
 func handshakeTokenLive(expiresAt, lifetime *uint64, now uint64) bool {
+	lifetime = representableLifetime(now, lifetime) // as HandshakeExpiresAt mints
 	if lifetime == nil {
 		return expiresAt == nil
 	}
@@ -1823,23 +1843,25 @@ func (h *ConnectHandler) HandshakeLifetime(store store.ContentStore, index store
 	return h.HandshakeCarry(store, index, callerPeerID, callerIdentityHash).ClampLifetime(ttl)
 }
 
-// HandshakeCarry is core -N DRAFT 1's §4.4 sentence: a handshake (or renew)
+// HandshakeCarry is core -N's §4.4 sentence: a handshake (or renew)
 // mint is bounded by the caveats of the chain its LIVE policy entry was
 // minted under (§6.2 Mints at a caller's request, rule 4), read as §5.7
-// mint_caveats gives that chain with the entry as its child. So the token
-// sits where the entry sits (CAVEAT-MINT-6: an entry configured under a leaf
-// carrying max_delegation_depth 2 gives the handshake token 1). The floor
+// mint_caveats gives that chain with the token in the child's place. So the
+// token sits where the entry sits (CAVEAT-MINT-6: an entry configured under a
+// leaf carrying max_delegation_depth 2 gives the handshake token 1): a hop is
+// a holder, and a policy entry is held by no one (-N Am. 1 §10.2). The floor
 // rides in the same token and is restricted with it. An entry with no
 // minted_under (the peer's own configuration) imposes none; a dead entry
-// bounds nothing it no longer grants.
+// bounds nothing it no longer grants. The ttl clamps the token, never the
+// entry (-N Am. 1 §10.3).
 //
 // Where the chain DENIES a child — reachable only for an entry written with
-// empty grants, which configure admits under any caveat (N-e) — go carries
-// max_delegation_depth 0 rather than refuse the handshake or carry nothing:
-// the token may be used and not delegated. The draft does not say which (a
-// question routed with this build); this is the one reading that neither
-// breaks the §4.4 floor nor passes authority on. A chain that does not
-// resolve is read the same way, fail closed.
+// empty grants, which configure admits under any caveat (N-e) — the token
+// carries max_delegation_depth 0 (-N Am. 1 §10.4, CAVEAT-MINT-7): the
+// handshake is not a mint at a caller's request and cannot refuse, and a
+// chain that denies outright is stricter than one with no hops left, so
+// what it yields is no more delegable. The ttl clamp still binds. A chain
+// that does not resolve is read the same way, fail closed.
 func (h *ConnectHandler) HandshakeCarry(store store.ContentStore, index store.LocationIndex, callerPeerID crypto.PeerID, callerIdentityHash hash.Hash) capability.MintCarry {
 	entry, _, ok, live := readHandshakePolicyFor(store, index, callerIdentityHash, callerPeerID)
 	if !ok || !live || entry.MintedUnder == nil {

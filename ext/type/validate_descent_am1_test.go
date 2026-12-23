@@ -214,7 +214,7 @@ func TestCoreRegistryResolvesEveryTypeItReferences(t *testing.T) {
 	var walk func(owner string, s types.FieldSpec)
 	walk = func(owner string, s types.FieldSpec) {
 		if s.TypeRef != "" {
-			if _, _, fault := effectiveType(s.TypeRef, lookup); fault != "" {
+			if _, _, _, fault := effectiveType(s.TypeRef, lookup, 0); fault != "" {
 				t.Errorf("%s: %s", owner, fault)
 			}
 		}
@@ -222,6 +222,15 @@ func TestCoreRegistryResolvesEveryTypeItReferences(t *testing.T) {
 			walk(owner, *s.ArrayOf)
 		}
 		if s.MapOf != nil {
+			// -M Am. 2 §10.4 descends into keys: every key_type go
+			// declares is a primitive, or extends one (NTS §4.2).
+			kt := s.KeyType
+			if kt == "" {
+				kt = defaultKeyType
+			}
+			if prim, _, _, fault := effectiveType(kt, lookup, 0); fault != "" || prim == "" {
+				t.Errorf("%s: key_type %s is no primitive (%s)", owner, kt, fault)
+			}
 			walk(owner, *s.MapOf)
 		}
 		for _, u := range s.UnionOf {
@@ -229,7 +238,7 @@ func TestCoreRegistryResolvesEveryTypeItReferences(t *testing.T) {
 		}
 	}
 	for _, d := range defs {
-		if _, _, fault := effectiveType(d.Name, lookup); fault != "" {
+		if _, _, _, fault := effectiveType(d.Name, lookup, 0); fault != "" {
 			t.Errorf("%s: %s", d.Name, fault)
 		}
 		for f, s := range d.Fields {

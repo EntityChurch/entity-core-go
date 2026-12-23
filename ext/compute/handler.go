@@ -566,6 +566,10 @@ func (h *Handler) EvaluateAtPath(ctx context.Context, exprPath string, req *hand
 		return handler.NewErrorResponse(500, "internal_error", "Failed to materialize result: "+err.Error())
 	}
 
+	// A closure result is an entity result, returned as-is (§3.2 E1; the
+	// road-and-memo proposal Am. 1 §9.1, CX-18): Evaluate has dropped its
+	// road, so it leaves as data, never 400 invalid_expression.
+	//
 	// E3: entity-native dispatch returns unwrapped results. The caller
 	// sent EXECUTE to a handler, not to system/compute — they expect
 	// the raw result entity, not a compute/result wrapper. Bare primitives

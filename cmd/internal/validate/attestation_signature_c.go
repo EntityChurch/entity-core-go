@@ -42,6 +42,7 @@ func declareAttestationCRows(r *CheckRunner) {
 	r.Declare(rowAttStrictExactSet, "V7 §7.3 as amended by post-0.8.3.30 C DRAFT 3 item 7 (F175 §5, F181) — an attestation by an Ed25519 identity whose key is the identity point, with A = R = identity and S = 0, carried (F181); the same with A encoded non-canonically (y = p + 1); and with A of order 2: each not valid; control: the client's genuine signature carried is valid")
 	r.Declare(rowAttF178, "ATTESTATION §4.0 as amended by the post-0.8.3.30 C extension companion DRAFT 3 item 1 (F178) — the attester's genuine signature over another entity X, at its pointer for the attestation T, does not make T verify; control: its signature over T there does")
 	r.Declare(rowAttAlgorithmIgnored, "ATTESTATION §4.0 as amended by the post-0.8.3.30 C extension companion DRAFT 3 item 1 — the attester's stored signature with algorithm rewritten, and separately absent, verifies")
+	r.Declare(rowAttSupersedePreviousNotHeld, attSupersedeAdmitRef)
 	r.Declare(rowAttCreateKeepsEntitled, "ATTESTATION §9.1 as amended by the post-0.8.3.30 C extension companion DRAFT 3 item 23 — attestation:create carrying the attester's signature and a fresh key's signature over the attestation: afterwards the attester's is at its pointer and the fresh key's is not")
 }
 
@@ -62,6 +63,7 @@ func runAttestationCRows(ctx context.Context, r *CheckRunner, client *PeerClient
 	r.Run(rowAttCarriedRelabel, gate("verify", func() CheckOutcome { return probeAttCarriedRelabel(ctx, client) }))
 	r.Run(rowAttStrictExactSet, gate("verify", func() CheckOutcome { return probeAttStrictExactSet(ctx, client) }))
 	r.Run(rowAttUnsignedSupersede, gate("create", func() CheckOutcome { return probeAttUnsignedSupersedeDoesNotKill(ctx, client) }))
+	r.Run(rowAttSupersedePreviousNotHeld, gate("supersede", func() CheckOutcome { return probeAttSupersedePreviousNotHeld(ctx, client) }))
 }
 
 // cAttestation is a fresh attestation by the client's identity about a fresh

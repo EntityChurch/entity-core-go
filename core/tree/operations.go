@@ -2,7 +2,6 @@ package tree
 
 import (
 	"context"
-	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -14,8 +13,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
-
-	"github.com/fxamacker/cbor/v2"
 )
 
 // validatePrefix checks that a non-empty prefix ends with "/".
@@ -714,22 +711,12 @@ func (h *Handler) handleExtract(_ context.Context, req *handler.Request) (*handl
 		return handler.NewErrorResponse(403, "capability_denied", "insufficient capability for extract prefix: "+prefix)
 	}
 
-	// Since-mode (PROPOSAL-TREE-EXTRACT-SINCE.md): incremental closure
-	// transport. When `Since` is set, the envelope bundles only the
-	// content-addressed nodes that DIFFER from the receiver's snapshot
-	// — every trie node entity reachable from the current root whose
-	// hash is not in the since-tree's reachable set, plus its leaf
-	// binding entities. The receiver merges this with what it already
-	// has at `since`. Wire-format-identical to paths-mode; only the
-	// inclusion rule differs.
-	if !extractReq.Since.IsZero() {
-		// Mutual exclusivity (§2.2): paths and since cannot coexist.
-		if len(extractReq.Paths) > 0 {
-			return handler.NewErrorResponse(400, "conflicting_filters",
-				"paths and since are mutually exclusive on tree:extract")
-		}
-		return h.handleExtractSince(hctx, prefix, extractReq.Since)
-	}
+	// No `since` (EXTENSION-TREE 4.19 §6.1): it was withdrawn in v3.15 and
+	// "tree:extract filters by paths only"; incremental transport is REVISION
+	// fetch-diff. A `since` member is an unknown member of params.data and is
+	// ignored (core §2), so a request carrying one is answered as the same
+	// request without it (arch -09-q §5; binding-admits Am. 6 withdraws its
+	// TREE `since` row). TestExtract_HasNoSince.
 
 	// Collect bindings.
 	var trieBindings []Binding
@@ -830,248 +817,9 @@ func (h *Handler) handleExtract(_ context.Context, req *handler.Request) (*handl
 	return &handler.Response{Status: 200, Result: envEntity}, nil
 }
 
-// handleExtractSince bundles the incremental closure from `since` to the
-// current trie root for `prefix`. Implements EXTENSION-TREE v3.14 §6.2a
-// algorithm: resolve current_root_hash via the canonical revision head
-// path for revision-tracked prefixes (load-bearing for server-side scale —
-// avoids rebuilding the trie from live bindings on every request), fall
-// back to materialization for non-revision-tracked prefixes. Validates
-// scope per §6.2b. Walks compute_trie_diff with content-addressed
-// subtree skipping. Error codes:
-//
-//   - 404 no_local_state    — no tree state at prefix
-//   - 404 since_not_found   — since hash isn't resolvable locally
-//   - 400 scope_mismatch    — since came from a different prefix's tree
-//   - 200                   — envelope wrapped (snapshot root + diff closure)
-func (h *Handler) handleExtractSince(hctx *handler.HandlerContext, prefix string, sinceRoot hash.Hash) (*handler.Response, error) {
-	// §6.2a: resolve current trie root via the canonical path for
-	// revision-tracked prefixes (O(1) lookup), or fall back to
-	// materializing from live bindings (the documented MAY-fallback;
-	// non-revision-tracked callers should expect suboptimal performance
-	// at scale per §6.2a's discussion).
-	currentRoot, hasCanonicalRoot, err := resolveCurrentTrieRoot(hctx, prefix)
-	if err != nil {
-		return handler.NewErrorResponse(500, "internal_error",
-			"failed to resolve current trie root: "+err.Error())
-	}
-	// ENTITY-CORE-PROTOCOL §6.3, as in full and paths mode: a binding the
-	// caller capability does not grant `get` is omitted. The prefix check
-	// above passes a grant that excludes a sub-path inside the prefix, and the
-	// canonical root commits to every binding, so a caller whose grant does
-	// not reach all of them is served the closure of its filtered trie
-	// instead (re-rooting, EXTENSION-TREE §6.2). Before 2026-11-19 since-mode
-	// shipped the unfiltered closure: every excluded entity under the prefix.
-	if !hctx.PeerOwnAct() {
-		qp := store.QualifyPath(string(hctx.LocalPeerID), prefix)
-		entries, lerr := store.ListChecked(hctx.LocationIndex, prefix)
-		if lerr != nil {
-			return nil, ecerrors.Storage("tree extract since: list "+prefix, lerr)
-		}
-		var kept []Binding
-		filtered := false
-		for _, e := range entries {
-			rel := strings.TrimPrefix(e.Path, qp)
-			if rel == "" {
-				continue
-			}
-			if !checkPathPerm(hctx, "get", e.Path) {
-				filtered = true
-				continue
-			}
-			kept = append(kept, Binding{Path: rel, Hash: e.Hash})
-		}
-		if filtered {
-			root, berr := BuildTrie(hctx.Store, kept)
-			if berr != nil {
-				return handler.NewErrorResponse(500, "internal_error", "failed to build trie: "+berr.Error())
-			}
-			// The filtered root is no version's Root, so the DAG scope check
-			// does not apply; `since` only narrows what is shipped.
-			currentRoot, hasCanonicalRoot = root, false
-		}
-	}
-	if currentRoot.IsZero() {
-		return handler.NewErrorResponse(404, "no_local_state",
-			"no tree state at prefix: "+prefix)
-	}
-
-	// Placeholder, kept as built: A-67 DRAFT 3 Amendment 1 §13.2 moves extract `since` to PROPOSAL-EVERY-OTHER-OPERATION-THAT-TAKES-A-HASH-IS-AN-INSTANCE-OF-THE-SAME-RULE (it admits a REVISION version, the withdrawn diff arm's layering).
-	// A-67 DRAFT 3 §12.3, extract `since` (core -L L1-L3): `since` is
-	// admitted as a version of this prefix is — the root of a version
-	// reachable from any reference of the prefix's history, or the caller's
-	// current root here — or when the caller supplied it. Held is not
-	// admitted: an inadmissible `since` answers exactly as one not held.
-	// A root admitted by supplied alone is walked over what was supplied, so
-	// the shipped closure never depends on a node the peer holds for others.
-	sinceNotFound := func() (*handler.Response, error) {
-		return handler.NewErrorResponse(404, "since_not_found",
-			"server does not have the specified trie root; caller may retry with `since` unset (full closure)")
-	}
-	sinceGet := hctx.Store.Get
-	if capScoped(hctx) && sinceRoot != currentRoot {
-		inHistory, herr := historyReachesRoot(hctx, prefix, sinceRoot)
-		if herr != nil {
-			return nil, ecerrors.Storage("tree extract since: admit since", herr)
-		}
-		if !inHistory {
-			if _, supplied := suppliedEntity(sinceRoot, hctx.Included); !supplied {
-				return sinceNotFound()
-			}
-			sinceGet = func(h hash.Hash) (entity.Entity, bool) { return suppliedEntity(h, hctx.Included) }
-		}
-	}
-
-	// §6.2a: validate `since` is resolvable.
-	if _, ok := sinceGet(sinceRoot); !ok {
-		return sinceNotFound()
-	}
-
-	// §6.2b: scope validation. For revision-tracked prefixes, walk the
-	// version DAG back from head and check `since` matches a known
-	// version's Root. For non-revision-tracked prefixes, the spec's
-	// "implementation-defined" leeway lets us accept on weaker
-	// evidence (since-hash decodes as a trie node entity) — we cannot
-	// validate scope without DAG metadata.
-	if hasCanonicalRoot {
-		if !revisionDAGContainsRoot(hctx, prefix, sinceRoot, currentRoot) {
-			return handler.NewErrorResponse(400, "scope_mismatch",
-				"since root's scope does not match extract prefix")
-		}
-	}
-
-	// Walk `since` to collect the set of trie-node + binding hashes the
-	// receiver already has. Content addressing means anything with the
-	// same hash is identical, so we skip those when collecting from
-	// current.
-	skip := make(map[hash.Hash]bool)
-	collectReachableFrom(sinceGet, sinceRoot, skip)
-
-	// Walk `current`, collecting only entities the receiver doesn't
-	// already have. The snapshot root entity (system/tree/snapshot
-	// wrapping the trie root) is always bundled so the receiver knows
-	// what root to merge against — its hash is the snapshot envelope's
-	// Root.
-	snap := types.SnapshotData{Root: currentRoot}
-	snapEntity, sErr := snap.ToEntity()
-	if sErr != nil {
-		return nil, sErr
-	}
-	included := make(map[hash.Hash]entity.Entity)
-	if err := CollectTrieClosure(hctx.Store, currentRoot, skip, included); err != nil {
-		return walkFailure("tree extract since", err, currentRoot, snapEntity.ContentHash)
-	}
-
-	env := entity.Envelope{Root: snapEntity, Included: included}
-	envEntity, eErr := env.ToEntity()
-	if eErr != nil {
-		return nil, eErr
-	}
-	return &handler.Response{Status: 200, Result: envEntity}, nil
-}
-
-// resolveCurrentTrieRoot implements §6.2a's canonical resolution. For
-// revision-tracked prefixes (the canonical use case for since-mode),
-// reads system/revision/{prefix_hash}/head, loads the version entry,
-// and returns its Root — O(1) lookup. Returns (root, true, nil) on the
-// canonical path. If no revision head is bound for the prefix, falls
-// back to materializing from live bindings (the MAY path); returns
-// (root, false, nil) with hasCanonical=false so the caller knows scope
-// validation has weaker guarantees.
-//
-// The prefix is resolved to its absolute, peer-id-namespaced form
-// before hashing so the canonical head path matches what
-// ext/revision wrote on commit (ext/revision/handler.go::resolvePrefix
-// + PrefixHash convention).
-func resolveCurrentTrieRoot(hctx *handler.HandlerContext, prefix string) (hash.Hash, bool, error) {
-	absPrefix := resolveAbsolutePrefix(prefix, string(hctx.LocalPeerID))
-	headPath := revisionHeadPath(absPrefix)
-	if headHash, ok := hctx.LocationIndex.Get(headPath); ok {
-		ent, ok := hctx.Store.Get(headHash)
-		if ok {
-			if rev, err := types.RevisionEntryDataFromEntity(ent); err == nil {
-				return rev.Root, true, nil
-			}
-		}
-		// Head pointer exists but version entry isn't loadable — store
-		// integrity error; surface explicitly rather than silently
-		// falling back.
-		return hash.Hash{}, false, fmt.Errorf("revision head version entry missing or undecodable")
-	}
-	// Non-revision-tracked: materialize from live bindings. Per §6.2a,
-	// impls MAY do this OR reject with 400 not_supported; workbench
-	// chose materialize to keep the no-config use case working.
-	qp := store.QualifyPath(string(hctx.LocalPeerID), prefix)
-	entries, err := store.ListChecked(hctx.LocationIndex, prefix)
-	if err != nil {
-		return hash.Hash{}, false, ecerrors.Storage("tree: list "+prefix, err)
-	}
-	var trieBindings []Binding
-	for _, e := range entries {
-		rel := strings.TrimPrefix(e.Path, qp)
-		if rel != "" {
-			trieBindings = append(trieBindings, Binding{Path: rel, Hash: e.Hash})
-		}
-	}
-	if len(trieBindings) == 0 {
-		return hash.Hash{}, false, nil
-	}
-	root, err := BuildTrie(hctx.Store, trieBindings)
-	if err != nil {
-		return hash.Hash{}, false, fmt.Errorf("materialize trie: %w", err)
-	}
-	return root, false, nil
-}
-
-// revisionHeadPath computes the LI path where the revision handler binds
-// a prefix's head pointer. The prefix MUST be absolute (peer-id-namespaced
-// per V7 §1.5); callers use resolveAbsolutePrefix to normalize. Mirrors
-// ext/revision/handler.go::PrefixHash + headPath but lives in core/tree
-// to avoid a reverse module dependency — core/tree cannot import
-// ext/revision. The string layout is part of EXTENSION-REVISION v3.0
-// §3.1 and stable.
-func revisionHeadPath(absPrefix string) string {
-	data, _ := ecf.Encode(absPrefix)
-	h, _ := hash.Compute("system/tree/path", cbor.RawMessage(data))
-	return "system/revision/" + hex.EncodeToString(h.Bytes()) + "/head"
-}
-
-// resolveAbsolutePrefix normalizes a prefix to its absolute, peer-id-
-// namespaced form (per V7 §1.5). If prefix is already absolute it
-// passes through; otherwise the local peer's namespace is prepended.
-// Matches ext/revision/handler.go::resolvePrefix so canonical head
-// paths computed in either layer hash identically.
-func resolveAbsolutePrefix(prefix, localPeerID string) string {
-	if strings.HasPrefix(prefix, "/") {
-		return prefix
-	}
-	return "/" + localPeerID + "/" + prefix
-}
-
-// revisionDAGContainsRoot is §6.2b's scope-validation mechanism for
-// revision-tracked prefixes. BFS-walks the version DAG back from every
-// reference the prefix's history keeps — head, branches, tags,
-// remote-tracking (core -L Amendment 2 item 2; historyReachesRoot) —
-// until either: (a) it finds a version
-// whose Root equals `since` — scope matches; or (b) it exhausts the
-// bounded walk — scope_mismatch. The bound keeps the validation
-// O(history_depth ∧ maxDepth) regardless of how deep the DAG is.
-//
-// since == current is the trivial accept (the caller is up-to-date).
-// Other accepts require `since` to appear as a known version's Root
-// within the bound. This catches the canonical cross-prefix
-// mistake (since=foo's_root passed to extract on bar/) without
-// requiring per-trie scope metadata.
-func revisionDAGContainsRoot(hctx *handler.HandlerContext, prefix string, since, currentRoot hash.Hash) bool {
-	if since == currentRoot {
-		return true
-	}
-	ok, err := historyReachesRoot(hctx, prefix, since)
-	return err == nil && ok
-}
-
 // CollectReachableHashes records every trie-node hash AND its leaf
-// binding hash reachable from root into `collected`. Used by since-mode
-// to compute the "receiver already has" set.
+// binding hash reachable from root into `collected`. Used by REVISION
+// fetch-diff and pull to compute the "receiver already has" set.
 //
 // Under v4.0 HAMT shape each node's Data array holds either bucket entries
 // (whose tuples carry value_hashes — the leaf binding hashes) or link
@@ -1090,7 +838,7 @@ func CollectReachableHashes(cs store.ContentStore, nodeHash hash.Hash, collected
 // node + binding entity whose hash is NOT in `skip`. Content-addressed
 // equality means a subtree whose root hash matches the receiver's is
 // shared verbatim and need not be transmitted; same for any leaf data
-// entity already in the receiver's `since` closure.
+// entity already in the receiver's base closure (REVISION fetch-diff).
 //
 // A trie node it must ship and cannot resolve is *IncompleteWalkError
 // (EXTENSION-TREE §3.8 R1): an envelope missing a node of its own root is
@@ -1106,7 +854,7 @@ func CollectTrieEntitiesExcept(cs store.ContentStore, nodeHash hash.Hash, skip m
 }
 
 // CollectTrieClosure is CollectTrieEntitiesExcept for a result that carries
-// every leaf it walks (tree:extract, full, paths and since): a leaf value
+// every leaf it walks (tree:extract, full and paths): a leaf value
 // entity it must ship and cannot resolve is *IncompleteWalkError with
 // DeclaredBy the bucket node that binds it — A-67 Am. 2 §14.1 ("TREE §6.2,
 // a withheld leaf"; -21-r G-20d-8). §6.2's former "included contains what

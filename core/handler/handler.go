@@ -398,8 +398,10 @@ func noAuthorityResponse(path string) *Response {
 type HandlerContext struct {
 	// Origin says whether this dispatch is the peer's own act (OriginPeer)
 	// or at a principal's request (OriginRequest, the zero value). See
-	// PeerOwnAct / NoAuthority. Inherited by a sub-dispatch, except one that
-	// re-roots its initiator at a presented capability.
+	// PeerOwnAct / NoAuthority. NOT inherited by a sub-dispatch (-C Am. 7
+	// §13.1: the peer's own act ends at the root): only the handler a
+	// peer-root dispatch reaches runs as OriginPeer, and every dispatch a
+	// handler makes is OriginRequest, judged under §5.2 state (b).
 	Origin DispatchOrigin
 	// CarriedSignatures are the verified signatures this request's
 	// `included` carries, by target. They are request-scoped — visible

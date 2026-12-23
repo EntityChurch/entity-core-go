@@ -110,6 +110,10 @@ func (h *Handler) handleDefine(ctx context.Context, req *handler.Request) (*hand
 		return handler.NewErrorResponse(500, "storage_error", "bind role definition: "+err.Error())
 	}
 
+	// The cascade re-issues at the definer's request (core -N rule 4, -N
+	// Am. 1 §10.5): where the definer's chain forbids a child, the
+	// definition is still written — it is not a mint — and every assignee
+	// keeps T_old, as for an RL2 failure mid-cascade (§5.5).
 	count, _, _, _ := h.runReDeriveCascade(
 		hctx, kp, localIdentity, defInfo.Context, defInfo.RoleName, body.Grants, body.Metadata, callerCapData,
 	)
@@ -222,12 +226,26 @@ func (h *Handler) handleAssign(ctx context.Context, req *handler.Request) (*hand
 		return handler.NewErrorResponse(400, "invalid_caller_capability",
 			"decode caller capability: "+err.Error())
 	}
+	// Core -N rule 4 (-N Am. 1 §10.5, R-A6): the role-derived token is a
+	// root minted at the caller's request, so it is judged as a delegation
+	// from the caller's presented leaf, before RL2 (rule 1): a caveat of
+	// that chain that forbids a child — no_delegation, an exhausted
+	// max_delegation_depth, a caveat not understood — refuses 403
+	// capability_denied and nothing is written. Otherwise the token carries
+	// the depth that remains and lives within the chain's least
+	// max_delegation_ttl. The role handler's grant bounds its lifetime
+	// only, never its position (ROLE §5.3 item 1).
+	createdAt := nowMillis()
+	carry, cerr := roleMintCarry(hctx, createdAt)
+	if cerr != nil && len(derivedGrants) > 0 {
+		return handler.NewErrorResponse(403, "capability_denied", "assign: "+cerr.Error())
+	}
 	// Per §5.3 v2.0: issued cap's expiration is MIN_DEFINED over the
-	// parent (handler grant), the role's TTL metadata, and the caller's
-	// capability. RL2 hypothetical MUST match what would be minted, so
-	// the attenuation check accounts for the same expiration (V7 §5.6
-	// strict nil-vs-finite).
-	issuedExp := effectiveExpiresAt(parentCapExpires(hctx), roleMetadataTTL(roleDef.Metadata), callerCapData.ExpiresAt)
+	// parent (handler grant), the role's TTL metadata (a duration), and the
+	// caller's capability, clamped by -N rule 4. RL2 hypothetical MUST
+	// match what would be minted, so the attenuation check accounts for the
+	// same expiration (V7 §5.6 strict nil-vs-finite).
+	issuedExp := roleMintExpiry(carry, createdAt, parentCapExpires(hctx), roleMetadataTTL(roleDef.Metadata), callerCapData.ExpiresAt)
 	hypothetical := types.CapabilityTokenData{
 		Grants:    derivedGrants,
 		ExpiresAt: issuedExp,
@@ -262,7 +280,7 @@ func (h *Handler) handleAssign(ctx context.Context, req *handler.Request) (*hand
 	cap, err := issueRoleDerivedCap(
 		hctx, kp, localIdentity,
 		info.Context, info.PeerHash,
-		derivedGrants, hash.Hash{}, issuedExp,
+		derivedGrants, hash.Hash{}, createdAt, issuedExp, carry.Caveats(),
 	)
 	if err != nil {
 		return handler.NewErrorResponse(500, "cap_issuance_failed", err.Error())
@@ -500,6 +518,17 @@ func (h *Handler) handleReDerive(ctx context.Context, req *handler.Request) (*ha
 			"decode caller capability: "+err.Error())
 	}
 
+	// Core -N rule 4 (-N Am. 1 §10.5): every token re-derive mints is a
+	// root minted at this caller's request, a child of its presented leaf.
+	// Where that chain forbids a child, every mint would be refused by a
+	// property of the request, not of any assignee, so the op is refused
+	// 403 capability_denied before the cascade touches anything — §5.5's
+	// skip-and-continue exists for a per-assignee RL2 failure that can
+	// leave earlier T_new issued, which a refusal here cannot. Role grants
+	// are never empty (define requires them), so N-e does not arise.
+	if _, denied := roleMintCarry(hctx, nowMillis()); denied != nil {
+		return handler.NewErrorResponse(403, "capability_denied", "re-derive: "+denied.Error())
+	}
 	count, newHashes, revokedHashes, skipped := h.runReDeriveCascade(
 		hctx, kp, localIdentity, defInfo.Context, body.Role, roleDef.Grants, roleDef.Metadata, callerCapData,
 	)
@@ -556,12 +585,21 @@ func (h *Handler) runReDeriveCascade(
 			continue
 		}
 		derived := resolveGrants(grants, info.Context, info.PeerHash)
-		// Per §5.3 v2.0: MIN_DEFINED(parent, role.ttl, caller). RL2
-		// hypothetical MUST match what would be minted (otherwise V7
-		// §5.6 attenuation rejects the cap on chain validation later,
-		// even though RL2 grant-coverage passes — "RL2 OK at issue,
-		// chain-invalid at use" surface).
-		issuedExp := effectiveExpiresAt(parentExp, roleTTL, callerCapData.ExpiresAt)
+		// Core -N rule 4: each re-issued token is a child of the caller's
+		// presented leaf (-N Am. 1 §10.5). A refused mint leaves the
+		// assignee its T_old, reported as skipped, as RL2 does below.
+		createdAt := nowMillis()
+		carry, cerr := roleMintCarry(hctx, createdAt)
+		if cerr != nil && len(derived) > 0 {
+			skipped = append(skipped, info.PeerHash)
+			continue
+		}
+		// Per §5.3 v2.0: MIN_DEFINED(parent, role.ttl, caller), clamped by
+		// -N rule 4. RL2 hypothetical MUST match what would be minted
+		// (otherwise V7 §5.6 attenuation rejects the cap on chain
+		// validation later, even though RL2 grant-coverage passes — "RL2
+		// OK at issue, chain-invalid at use" surface).
+		issuedExp := roleMintExpiry(carry, createdAt, parentExp, roleTTL, callerCapData.ExpiresAt)
 		hypothetical := types.CapabilityTokenData{
 			Grants:    derived,
 			ExpiresAt: issuedExp,
@@ -575,7 +613,7 @@ func (h *Handler) runReDeriveCascade(
 		newCap, err := issueRoleDerivedCap(
 			hctx, kp, localIdentity,
 			info.Context, info.PeerHash,
-			derived, hash.Hash{}, issuedExp,
+			derived, hash.Hash{}, createdAt, issuedExp, carry.Caveats(),
 		)
 		if err != nil {
 			continue
@@ -748,15 +786,20 @@ func (h *Handler) handleDelegate(ctx context.Context, req *handler.Request) (*ha
 	// The "caller" source in §5.3 v2.0 is the request's expires_at —
 	// the delegator's request explicitly sets the bound; the role-
 	// derived parent cap supplies the implicit upper bound.
-	issuedExp := effectiveExpiresAt(parentData.ExpiresAt, roleMetadataTTL(roleDef.Metadata), body.ExpiresAt)
+	// role.ttl is a duration (§5.3, roleTTLBound).
+	createdAt := nowMillis()
+	issuedExp := effectiveExpiresAt(parentData.ExpiresAt, roleTTLBound(createdAt, roleMetadataTTL(roleDef.Metadata)), body.ExpiresAt)
 
 	// Issue the delegation cap. NO linkage entity write (delegation
 	// caps don't participate in unassign-by-linkage; the (C, role)
-	// linkage slot belongs to C's own assignment if any).
+	// linkage slot belongs to C's own assignment if any). It is a §5.5
+	// child of the role-derived cap, so the chain walk reads that cap's
+	// caveats (core -N §5: delegate is unchanged); it carries none of its
+	// own.
 	cap, err := issueRoleDerivedCap(
 		hctx, kp, localIdentity,
 		body.Context, body.Delegate,
-		body.Scope, parentHash, issuedExp,
+		body.Scope, parentHash, createdAt, issuedExp, nil,
 	)
 	if err != nil {
 		return handler.NewErrorResponse(500, "cap_issuance_failed", err.Error())

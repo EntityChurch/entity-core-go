@@ -99,15 +99,39 @@ func listGrantedCaps(cs store.ContentStore, li store.LocationIndex) []grantedCap
 }
 
 // sameTerms is whether two controller caps grant the same thing to the same
-// controller: everything but created_at.
+// controller: everything but created_at, the nonce and expires_at. "The same
+// terms" (§6.0a phase 3, §6.0e) are the terms the caller sets — grants,
+// grantee and link (the link is the index directory, compared by the
+// caller) — and what a cap's lifetime is clamped to at its own mint is not
+// one of them (core -N Am. 1 §10.5). The lifetime is judged by withinBound.
 func sameTerms(a, b types.CapabilityTokenData) bool {
 	a.CreatedAt, b.CreatedAt = 0, 0
 	// The nonce is the mint's own identity, not a term (-K Amendment 3): a
 	// re-applied grant with the same terms reuses the held cap.
 	a.Nonce, b.Nonce = nil, nil
+	a.ExpiresAt, b.ExpiresAt = nil, nil
 	ea, err1 := a.ToEntity()
 	eb, err2 := b.ToEntity()
 	return err1 == nil && err2 == nil && ea.ContentHash == eb.ContentHash
+}
+
+// withinBound is whether a held cap is still within its own bound, so it is
+// reused and never re-clamped (core -N Am. 1 §10.5): it has not ended (now),
+// and its expires_at is exactly what a mint at its own created_at would give
+// under today's terms — base, the record's and the controller certificate's
+// bound, clamped within the link chain's least max_delegation_ttl (carry).
+// So a re-apply reuses a cap whose clamp ran at its own mint, and a term that
+// moved — a renewed certificate, a record bound that changed — mints fresh,
+// as it did before the clamp (repair set §7.10's renewal).
+func withinBound(held types.CapabilityTokenData, base *uint64, carry capability.MintCarry, now uint64) bool {
+	if held.ExpiresAt != nil && *held.ExpiresAt <= now {
+		return false
+	}
+	want := carry.ClampExpiry(held.CreatedAt, base)
+	if (want == nil) != (held.ExpiresAt == nil) {
+		return false
+	}
+	return want == nil || *want == *held.ExpiresAt
 }
 
 func capMarked(cs store.ContentStore, li store.LocationIndex, ent entity.Entity) bool {
@@ -195,8 +219,9 @@ func cascadeLinks(hctx *handler.HandlerContext) (failed int) {
 
 // grantController is rule 1 and rule 4 at a mint: the controller cap for
 // controllerKey under the record's terms and link, indexed. An unmarked cap
-// already indexed under the same link with the same terms is the grant, and
-// is rebound at the slot — a re-apply of the same record mints nothing new.
+// already indexed under the same link with the same terms, still within its
+// own bound, is the grant, and is rebound at the slot — a re-apply of the
+// same record mints nothing new and re-clamps nothing (core -N Am. 1 §10.5).
 // Otherwise the cap is minted at the current time, and a mint that would
 // reproduce a cap this peer has marked, or one indexed under another link,
 // takes a later created_at. keep retains
@@ -214,21 +239,29 @@ func grantController(
 	mint func(types.CapabilityTokenData) (hash.Hash, error),
 ) (hash.Hash, error) {
 	dcs, dli := store.DurableContent(cs), store.DurableIndex(li)
-	want := controllerCapData(self, controllerKey, grants, expiresAt, nowMillis())
-	// Core -N rule 4: a cap minted under a record a caller configured
-	// carries the depth its link's chain leaves, the record sitting where a
-	// child of the caller's capability would (as a handshake token sits
-	// where its policy entry does). A chain that forbids a child — reachable
-	// only for a record with empty controller_grants, which mints nothing —
-	// or that does not resolve carries 0, fail closed.
+	now := nowMillis()
+	want := controllerCapData(self, controllerKey, grants, expiresAt, now)
+	// Core -N rule 4: a cap minted under a record a caller configured is a
+	// child of the caller's presented leaf. The record is held by no one, so
+	// the cap sits where the record sits, as a handshake token sits where its
+	// policy entry does (-N Am. 1 §10.2); the controller holds the cap, so it
+	// is the child. It carries the depth its link's chain leaves, and its
+	// lifetime is clamped within the chain's least max_delegation_ttl (-N
+	// Am. 1 §10.5, A-64-1 (4)); the record itself is not clamped (§10.3). A
+	// chain that forbids a child — reachable only for a record with empty
+	// controller_grants — or that does not resolve carries depth 0, fail
+	// closed (§10.4).
+	var carry capability.MintCarry
 	if link != nil {
-		want.DelegationCaveats = recordCarry(dcs, *link)
+		carry = recordCarry(dcs, *link)
+		want.DelegationCaveats = carry.Caveats()
+		want.ExpiresAt = carry.ClampExpiry(want.CreatedAt, expiresAt)
 	}
 	dir := grantedLinkDir(link) + "/"
 	granted := map[hash.Hash]bool{}
 	for _, g := range listGrantedCaps(dcs, dli) {
 		granted[g.hash] = true
-		if !strings.HasPrefix(g.path, dir) || !sameTerms(g.data, want) {
+		if !strings.HasPrefix(g.path, dir) || !sameTerms(g.data, want) || !withinBound(g.data, expiresAt, carry, now) {
 			continue
 		}
 		ent, ok := dcs.Get(g.hash)
@@ -257,6 +290,9 @@ func grantController(
 			break
 		}
 		want.CreatedAt++
+		if link != nil {
+			want.ExpiresAt = carry.ClampExpiry(want.CreatedAt, expiresAt) // the clamp is the mint's
+		}
 	}
 	capHash, err := mint(want)
 	if err != nil {
@@ -288,21 +324,23 @@ func grantController(
 	return capHash, nil
 }
 
-// recordCarry is the delegation_caveats a controller cap minted under a
-// record whose link is link carries (core -N rule 4; capability.MintCaveats).
-// The lifetime clamp within the chain's least max_delegation_ttl is not
-// applied here: the reuse rule (repair set §7.9 rule 4) compares a cap's
-// terms, and a clamp relative to the mint time would make every re-apply a
-// new mint. Owed, routed with the -N build.
-func recordCarry(cs store.ContentStore, link hash.Hash) *types.DelegationCaveats {
+// recordCarry is what a controller cap minted under a record whose link is
+// link carries (core -N rule 4; capability.MintCaveats): the depth the
+// link's chain leaves, and the least max_delegation_ttl that clamps its
+// lifetime (-N Am. 1 §10.5). The clamp is relative to the mint time, so the
+// reuse rule compares the terms the caller sets and lets a held cap within
+// its own bound stand (sameTerms, withinBound). A chain that denies a child
+// carries depth 0 and keeps its ttl clamp (-N Am. 1 §10.4); a link that does
+// not resolve carries depth 0.
+func recordCarry(cs store.ContentStore, link hash.Hash) capability.MintCarry {
 	zero := uint64(0)
 	under, ok := cs.Get(link)
 	if !ok {
-		return &types.DelegationCaveats{MaxDelegationDepth: &zero}
+		return capability.MintCarry{Depth: &zero}
 	}
 	carry, err := capability.MintCaveatsFor(under, capability.StoreResolver(cs), nowMillis())
 	if err != nil {
-		return &types.DelegationCaveats{MaxDelegationDepth: &zero}
+		carry.Depth = &zero
 	}
-	return carry.Caveats()
+	return carry
 }

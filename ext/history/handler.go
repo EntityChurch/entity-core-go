@@ -231,6 +231,8 @@ func (h *Handler) handleRollback(_ context.Context, req *handler.Request) (*hand
 		if checkHistoryAccess(hctx, "query", path) != nil {
 			return notInHistory()
 		}
+		// entity_not_found: EXTENSION-HISTORY names no code for this; undefined,
+		// filed (B-507, arch -09-q §5), kept until the amendment names one.
 		return handler.NewErrorResponse(404, "entity_not_found", "target entity no longer in content store")
 	}
 

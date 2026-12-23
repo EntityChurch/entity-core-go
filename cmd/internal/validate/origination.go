@@ -36,7 +36,7 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 
 	r.Declare("reference_connect", "harness precondition (not a spec vector) — dial the reference peer with the TARGET's keypair, so the validator presents one byte-equal identity to both peers per EXTENSION-CONTINUATION §4.2 case 3")
 	r.Declare("reference_ready", "harness precondition (not a spec vector) — the reference peer completed its connectivity checks and is usable as the handshake half")
-	r.Declare("dispatch_outbound_reentry", "GUIDE-CONFORMANCE §7a.1 + §7a.2a; PROPOSAL v7.74 §10.2")
+	r.Declare("dispatch_outbound_reentry", "GUIDE-CONFORMANCE §7a.1 + §7a.2a; PROPOSAL v7.74 §10.2; ENTITY-CORE-PROTOCOL 0.8.4.15 §4.2a, §3.2 (keystone -09-c K-09c-3): the validator as B refuses the target's sub-dispatch 400 invalid_request when it is unprotected — on a session whose binding is not secure (-channel plain), or carried — and carries no expires_at, on this row and every reentry row")
 	r.Declare("dispatch_outbound_ambient_refused", "ENTITY-CORE-PROTOCOL §5.2 PD-2 (0.8.2.17) negative arm — an outbound sub-dispatch to a foreign peer on ambient handler authority (no target-minted capability presented) MUST be refused")
 	r.Declare("dispatch_outbound_narrow_grant_refuses_out_of_scope", "GUIDE-CONFORMANCE §7a.1 ⛔ + §7a.1a + ENTITY-CORE-PROTOCOL §6.8 (0.8.2.19 E1/F67) — the F63 compose-vs-bypass discriminator: a valid target-minted credential presented to dispatch-outbound (narrow grant = echo only) MUST NOT authorize an OUT-OF-SCOPE sub-dispatch. The credential relaxes Dimension 4 (WHERE); the handler grant still gates operations (WHAT). Paired with an in-scope positive control on the SAME credential so the refusal is attributable to the narrow grant, not a bad credential")
 	r.Declare(rowV4aPeers, "ENTITY-CORE-PROTOCOL §1.4 / §6.8 as amended by core PROPOSAL-POST-0.8.3.33-I DRAFT 1 (I1, §6) — a credential the target minted for this peer whose one grant has an unreadable `peers` value is SENT: the sender judges provenance only (chain, single-sig root = target, grantee = this peer), and what the credential covers, readable or not, is the target's to decide on arrival. Before -I this row (keystone V4a, 0.8.3.24) asserted a refusal at the sender. Control: the same credential readable reaches the target.")
@@ -50,6 +50,7 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 	r.Declare("dispatch_outbound_third_peer_root_refused", "ENTITY-CORE-PROTOCOL §1.4 PD-2 (0.8.2.19) chain-ROOT granter = target (keystone F196, G-K41-1) — a single-signer credential whose chain root is a third peer C (neither the target nor the peer under test), grantee this peer, otherwise valid and covering, relaxes nothing: the sub-dispatch falls to the handler grant and is refused before it reaches the target. Control: the same credential minted by the target relaxes Dimension 4 and reaches it")
 	r.Declare("dispatch_outbound_multisig_root_refused", "GUIDE-CONFORMANCE §7a.1 plural carrier + §2.4b + §7a.1a + ENTITY-CORE-PROTOCOL §1.4 (0.8.2.19 E3/F66) — a K-of-2 multi-sig-rooted credential (the target is one of two signers) is NOT the target's sole authority and MUST NOT relax Dimension 4, even though VerifyChain accepts the root; the sub-dispatch falls to ambient and the foreign target is refused. That antecedent — VerifyChain accepting the root — is ESTABLISHED, not merely asserted, by the single-sig target-minted positive control on the SAME probe (granter form the only variable): the credential is otherwise valid and covering, so the deny is attributable to the multi-sig root and not to any unrelated defect in the mint. A deny-only check MUST establish its own antecedent, and this row names the arm that does (the single-sig control)")
 	r.Declare(rowDialNamedPeer, dialNamedPeerRef)
+	r.Declare(rowFailedSend, failedSendRef)
 
 	var subResults []CheckResult
 
@@ -418,6 +419,7 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 	}
 
 	runDialNamedPeerRow(ctx, r, target)
+	runFailedSendRow(ctx, r, target)
 
 	results := r.Results()
 	results = append(results, subResults...)
@@ -462,6 +464,7 @@ func runOrigination(ctx context.Context, target *PeerClient, referenceAddr strin
 	r.Declare("psync", "sub-suite DRIVER (not a spec vector) — runs the prefix extract+merge sync sub-suite; its checks are scored under their own categories")
 	r.Declare("filesync", "sub-suite DRIVER (not a spec vector) — runs the file-sync sub-suite; SKIPs unless the local/files handler is present on both peers")
 	r.Declare(rowDialNamedPeer, dialNamedPeerRef)
+	r.Declare(rowFailedSend, failedSendRef)
 
 	// Sub-suite results collected separately (they carry their own categories).
 	var subResults []CheckResult
@@ -604,6 +607,7 @@ func runOrigination(ctx context.Context, target *PeerClient, referenceAddr strin
 	}
 
 	runDialNamedPeerRow(ctx, r, target)
+	runFailedSendRow(ctx, r, target)
 
 	// Merge runner's own declared checks with sub-suite results.
 	results := r.Results()

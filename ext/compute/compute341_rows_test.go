@@ -71,7 +71,8 @@ func TestCX10_AFrameWithoutAuthorityDoesNotResolveWhatAFrameWithAuthorityPut(t *
 	}
 }
 
-// CX-11, as the road-and-memo draft (DRAFT 1 R3, §6) corrects it: let s =
+// CX-11, as the road-and-memo proposal corrects it (DRAFT 1 R3, §6; Am. 1
+// §9.4 adds the g = literal(42) arm, on the wire): let s =
 // literal(42) in let f = lambda() s in apply(fn: lookup/tree(P), args: {g:
 // f}); P holds lambda(g) apply(fn: g) → not_found, and the refused hash is
 // P's lambda's body. Applying lookup/tree(P)'s closure resolves P's body by
@@ -99,7 +100,7 @@ func TestCX11_PsBodyIsRefusedBeforeFIsApplied(t *testing.T) {
 	var writes []string
 	v, err := Evaluate(prog, NewScope(), DefaultBudget(), r.explicitCtx(r.installToken(), []entity.Entity{lit, sLook, f, fLook, tree, apply, inner}, &writes))
 	if code := errCode(t, v, err); code != ErrNotFound || !strings.Contains(err.Error(), "closure body") {
-		t.Fatalf("CX-11: got %v / %v; want not_found at the closure body (road-and-memo DRAFT 1 §6)", v, err)
+		t.Fatalf("CX-11: got %v / %v; want not_found at the closure body (road-and-memo proposal DRAFT 1 §6, Am. 1 §9.4)", v, err)
 	}
 	// Which body (py SA-PY-155): P's lambda's, resolved by hash in the frame
 	// without authority that applies lookup/tree(P)'s closure, as CX-8 refuses

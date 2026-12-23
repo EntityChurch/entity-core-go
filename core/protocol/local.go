@@ -128,6 +128,11 @@ type LocalExecuteRequest struct {
 	// Amendment 1): started by the peer itself, not at anyone's request.
 	// Only then does a zero CallerCapability pass a caller check. Unset, a
 	// zero CallerCapability has no authority and every caller check refuses.
+	// Set (with a zero CallerCapability), this dispatch is a peer-root
+	// dispatch (§6.8 row 3, no check) and the handler it reaches runs as the
+	// peer's own act; every sub-dispatch that handler makes runs under §5.2
+	// state (b), its own grant or the capability it supplies (-C Am. 7 §13.1:
+	// the peer's own act ends at the root).
 	PeerOwnAct bool
 }
 
@@ -355,10 +360,18 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			// (advance/resume) originations reach this gate — both carry a
 			// HandlerPattern (continuation runs via hctx.Execute, a
 			// makeLocalExecute closure). Handler-AUTONOMOUS subscription
-			// delivery does NOT: it originates via DispatchLocalEnvelope →
-			// RemoteExecute (ext/subscription/delivery.go) and never enters this
-			// closure. Its PD-2 classification is unruled and 3-way divergent —
-			// see the pinned interim + spec-issue 2026-09-10-a at that call site.
+			// delivery does not enter this closure, and still meets this gate:
+			// since 2026-11-16 a cross-peer notification goes through
+			// DispatchLocalEnvelopePresenting (ext/subscription/delivery.go,
+			// EXTENSION-SUBSCRIPTION §1.2), which calls authorizeOutboundSubdispatch
+			// with the subscription's deliver_token as the presented credential
+			// and the subscription handler's own grant as the ceiling. Only
+			// DispatchLocalEnvelope's own remote branch (NETWORK's self-authored
+			// envelopes, sent under a handler grant) is not pre-gated here.
+			//
+			// -C Am. 7 §13.1: a handler the peer started is "inside an executing
+			// handler" too (HandlerPattern set), so its outbound sub-dispatch is
+			// gated here like any other; only the peer-root dispatch is not.
 			if callerCtx.HandlerPattern != "" {
 				if code, msg, ok := d.authorizeOutboundSubdispatch(uri, operation, resource, execOpts.Capability, execOpts.IncludedChain, callerCtx.HandlerGrant); !ok {
 					d.debugf("outbound sub-dispatch to %s refused: %s: %s", uri, code, msg)
@@ -393,31 +406,15 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		if grantToCheck.Type == "" {
 			grantToCheck = callerCtx.HandlerGrant
 		}
-		if grantToCheck.Type == "" {
-			// §5.2 state (c) ABSENT: MUST deny 403, and a refusal of absent
-			// authority is capability_denied (§5.2a, "Capability absent").
-			// This answered the undefined code missing_handler_grant until
-			// 2026-12-09 (-C Amendment 6 row 63's control).
-			resp, _ := handler.NewErrorResponse(403, "capability_denied",
-				"sub-dispatch refused: parent has no HandlerGrant and no explicit capability was supplied (§5.2 state (c))")
-			return resp, nil
-		}
-		// -H H2: decodable as a capability includes its type. On this road a
-		// caller capability reaches the check without verify_capability_chain
-		// (an SDK entry's, a compute/apply override), so H1 does not see it.
-		capData, err := capability.DecodeCapability(grantToCheck)
-		if errors.Is(err, ecerrors.ErrCapabilityDenied) {
-			resp, _ := handler.NewErrorResponse(403, "capability_denied", err.Error())
-			return resp, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("decode capability: %w", err)
-		}
-		granterPeerID, gerr := capability.ResolveGranterPeerID(capData.Granter, d.Store, d.LocalPeerID)
-		if gerr != nil {
-			resp, _ := handler.NewErrorResponse(403, "capability_denied", "granter unresolvable: "+gerr.Error())
-			return resp, nil
-		}
+		// -C Am. 7 §13.1 (⛔ security): the peer's own act is the dispatch the
+		// peer itself makes, and no other. That is this closure on a context
+		// that is no handler (no HandlerPattern: DispatchLocalExecute's root)
+		// and is marked the peer's own act, presenting nothing. It is §6.8 row
+		// 3, a peer-root dispatch: no check. Every dispatch a HANDLER makes —
+		// a handler the peer started included — is a sub-dispatch and is
+		// checked below under §5.2 state (b), whatever its parent's origin.
+		peerRoot := callerCtx.HandlerPattern == "" && callerCtx.PeerOwnAct() &&
+			execOpts.Capability.Type == "" && execOpts.CallerCapabilityOverride.Type == ""
 		// Determine the child's resource target BEFORE the L1 check, and hand it
 		// TO the check. §5.2's Dimension 3 tests `resource_target is not null` —
 		// the field, not any wire-entry door — so a sub-dispatch that computes a
@@ -439,45 +436,72 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		// local-dispatch callers can pass URI-form resources (e.g. continuation
 		// OnError.URI), matching the wire-entry handleExecute behavior above.
 		childResource := normalizeResourceTargets(execOpts.Resource, d.LocalPeerID)
-		// Stored authority (a continuation's dispatch_capability) is verified
-		// here as verify_request verifies a presented capability: chain, then
-		// scope (CheckPermission below), then validity, then revocation — the
-		// order the wire entry pins (execute.go). EXTENSION-CONTINUATION §3.6
-		// step 5 and §4.2 put this verification in the dispatch layer. Before
-		// G-A4 the local branch ran the scope step alone, so an unsigned or
-		// installer-rooted /*/* capability reached any local handler, and a
-		// revoked or ancestor-expired one kept working (go AUDIT-2026-11-06-a §2).
-		var storedIncluded map[hash.Hash]entity.Entity
-		if execOpts.StoredCapability {
-			storedIncluded = includedByHash(execOpts.IncludedChain)
-			storedIncluded[grantToCheck.ContentHash] = grantToCheck
-			if err := capability.VerifyChainStructure(grantToCheck, storedIncluded, d.LocalPeerID); err != nil {
-				resp, _ := handler.NewErrorResponse(403, "capability_denied", "stored capability does not verify: "+err.Error())
+		var matchingGrant types.GrantEntry
+		if !peerRoot {
+			if grantToCheck.Type == "" {
+				// §5.2 state (c) ABSENT: MUST deny 403, and a refusal of absent
+				// authority is capability_denied (§5.2a, "Capability absent").
+				// This answered the undefined code missing_handler_grant until
+				// 2026-12-09 (-C Amendment 6 row 63's control).
+				resp, _ := handler.NewErrorResponse(403, "capability_denied",
+					"sub-dispatch refused: parent has no HandlerGrant and no explicit capability was supplied (§5.2 state (c))")
 				return resp, nil
 			}
-		}
-		// §5.6 / -41-C F8: a §6.8 sub-dispatch reads the grant against the
-		// child handler's declared constraint keys, as wire dispatch does —
-		// and against the values the handler understands (S-13 rev 6), so the
-		// loop is the wire's loop and both roads match the same entry.
-		//
-		// -G Amendment 1 G4: the entry this check matched is the one the
-		// handler applies. It rides to the child as MatchingGrant, as the wire
-		// entry hands it over (execute.go). Dropping it here left query with no
-		// constraints at all on this road (app/order served under a type_scope
-		// of {app/user}) and compute combining every entry of the token.
-		var matchingGrant types.GrantEntry
-		permitted := capability.CapabilityValidNow(capData) == capability.Valid
-		if permitted {
-			matchingGrant, permitted = capability.ScopeMatchingGrantForHandler(types.ExecuteData{Operation: operation, Resource: childResource}, capData, pattern, d.LocalPeerID, granterPeerID, d.constraintKeysOf(pattern), handler.ConstraintValueCheck(res.compiled))
-		}
-		if !permitted {
-			resp, _ := handler.NewErrorResponse(403, "capability_denied", "insufficient capability for handler scope: "+pattern)
-			return resp, nil
-		}
-		if execOpts.StoredCapability {
-			if resp := d.storedCapabilityStanding(grantToCheck, storedIncluded); resp != nil {
+			// -H H2: decodable as a capability includes its type. On this road a
+			// caller capability reaches the check without verify_capability_chain
+			// (an SDK entry's, a compute/apply override), so H1 does not see it.
+			capData, err := capability.DecodeCapability(grantToCheck)
+			if errors.Is(err, ecerrors.ErrCapabilityDenied) {
+				resp, _ := handler.NewErrorResponse(403, "capability_denied", err.Error())
 				return resp, nil
+			}
+			if err != nil {
+				return nil, fmt.Errorf("decode capability: %w", err)
+			}
+			granterPeerID, gerr := capability.ResolveGranterPeerID(capData.Granter, d.Store, d.LocalPeerID)
+			if gerr != nil {
+				resp, _ := handler.NewErrorResponse(403, "capability_denied", "granter unresolvable: "+gerr.Error())
+				return resp, nil
+			}
+			// Stored authority (a continuation's dispatch_capability) is verified
+			// here as verify_request verifies a presented capability: chain, then
+			// scope (CheckPermission below), then validity, then revocation — the
+			// order the wire entry pins (execute.go). EXTENSION-CONTINUATION §3.6
+			// step 5 and §4.2 put this verification in the dispatch layer. Before
+			// G-A4 the local branch ran the scope step alone, so an unsigned or
+			// installer-rooted /*/* capability reached any local handler, and a
+			// revoked or ancestor-expired one kept working (go AUDIT-2026-11-06-a §2).
+			var storedIncluded map[hash.Hash]entity.Entity
+			if execOpts.StoredCapability {
+				storedIncluded = includedByHash(execOpts.IncludedChain)
+				storedIncluded[grantToCheck.ContentHash] = grantToCheck
+				if err := capability.VerifyChainStructure(grantToCheck, storedIncluded, d.LocalPeerID); err != nil {
+					resp, _ := handler.NewErrorResponse(403, "capability_denied", "stored capability does not verify: "+err.Error())
+					return resp, nil
+				}
+			}
+			// §5.6 / -41-C F8: a §6.8 sub-dispatch reads the grant against the
+			// child handler's declared constraint keys, as wire dispatch does —
+			// and against the values the handler understands (S-13 rev 6), so the
+			// loop is the wire's loop and both roads match the same entry.
+			//
+			// -G Amendment 1 G4: the entry this check matched is the one the
+			// handler applies. It rides to the child as MatchingGrant, as the wire
+			// entry hands it over (execute.go). Dropping it here left query with no
+			// constraints at all on this road (app/order served under a type_scope
+			// of {app/user}) and compute combining every entry of the token.
+			permitted := capability.CapabilityValidNow(capData) == capability.Valid
+			if permitted {
+				matchingGrant, permitted = capability.ScopeMatchingGrantForHandler(types.ExecuteData{Operation: operation, Resource: childResource}, capData, pattern, d.LocalPeerID, granterPeerID, d.constraintKeysOf(pattern), handler.ConstraintValueCheck(res.compiled))
+			}
+			if !permitted {
+				resp, _ := handler.NewErrorResponse(403, "capability_denied", "insufficient capability for handler scope: "+pattern)
+				return resp, nil
+			}
+			if execOpts.StoredCapability {
+				if resp := d.storedCapabilityStanding(grantToCheck, storedIncluded); resp != nil {
+					return resp, nil
+				}
 			}
 		}
 
@@ -511,12 +535,18 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		// forbids, and wire-invisible.
 		childCallerCap := grantToCheck
 		childPropagated := callerCtx.AttributionCapability()
-		// The origin rides with it (core -C Amendment 1): a sub-dispatch of the
-		// peer's own act is the peer's own act (§6.8 row 3, no check), unless
-		// it re-roots at a presented capability, which makes it that
-		// capability's request.
-		childOrigin := callerCtx.Origin
-		if callerCtx.PeerOwnAct() {
+		// The origin does NOT ride with it (-C Am. 7 §13.1, ⛔ security): the
+		// peer's own act ends at the root. Only the handler the peer's own
+		// dispatch reaches (peerRoot) runs as the peer's own act (§6.8 row 3,
+		// no check). A sub-dispatch beneath it — a handler the peer started
+		// (a timer, a hook, startup) dispatching onward — runs under §5.2
+		// state (b) as any other does, and a grant that does not cover what it
+		// touches is a finding about that grant, never a reason to propagate.
+		// Until 2026-12-10 the child inherited callerCtx.Origin and a cleared
+		// capability, so every check beneath a peer-root dispatch passed.
+		childOrigin := handler.OriginRequest
+		if peerRoot {
+			childOrigin = handler.OriginPeer
 			childCallerCap = entity.Entity{}
 		}
 		// EXTENSION-CONTINUATION §3.6b: a continuation advance is a new chain

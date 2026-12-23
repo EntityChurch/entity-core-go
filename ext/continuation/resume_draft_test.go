@@ -259,7 +259,10 @@ func TestResumeResolutionMergesAsMergeMode_R3(t *testing.T) {
 func TestResumeMintsItsDeliverTokenBeforeTheDelete_R4(t *testing.T) {
 	kp, _ := crypto.Generate()
 	local, _ := kp.IdentityEntity()
-	deliverTo := map[string]interface{}{"uri": "/peer/system/inbox/r4", "operation": "receive"}
+	// The inbox is the host's own (CONTINUATION Am. 1 §9.1): §3.6a mints only
+	// for an inbox in the host peer's namespace.
+	inboxURI := "/" + string(kp.PeerID()) + "/system/inbox/r4"
+	deliverTo := map[string]interface{}{"uri": inboxURI, "operation": "receive"}
 	minted, _ := entity.NewEntity(types.TypeCapToken, cbor.RawMessage{0xa0})
 
 	setup := func(t *testing.T, resource string) *resumeRig {
@@ -293,7 +296,7 @@ func TestResumeMintsItsDeliverTokenBeforeTheDelete_R4(t *testing.T) {
 		t.Fatal("①: the mint's window is not the resumer's presented capability, or it names no deliver_to")
 	}
 	got := rig.dispatched[0]
-	if got.DeliverToken == nil || got.DeliverToken.Capability.ContentHash != minted.ContentHash || got.DeliverTo == nil || got.DeliverTo.URI != "/peer/system/inbox/r4" {
+	if got.DeliverToken == nil || got.DeliverToken.Capability.ContentHash != minted.ContentHash || got.DeliverTo == nil || got.DeliverTo.URI != inboxURI {
 		t.Fatal("①: the dispatch does not present the minted deliver_token with its deliver_to")
 	}
 

@@ -34,10 +34,13 @@ func (c MintCarry) Caveats() *types.DelegationCaveats {
 
 // ClampExpiry is rule 4's time half: expires_at no later than createdAt plus
 // the least max_delegation_ttl in force (MIN_DEFINED with exp). The peer
-// clamps; it never refuses on the ttl (-N §2 item 5).
+// clamps; it never refuses on the ttl (-N §2 item 5). It binds what is held
+// — a token, a handler's grant, a controller cap — never a policy entry,
+// which no one holds (-N Am. 1 §10.3).
 func (c MintCarry) ClampExpiry(createdAt uint64, exp *uint64) *uint64 {
 	// A bound that overflows drops out, as §6.2 step 4's terms do
-	// (clampMintExpiry): it bounds nothing a uint64 can hold.
+	// (clampMintExpiry): it bounds nothing a uint64 can hold (-N Am. 1
+	// §10.3, R-A5).
 	if c.TTL == nil || *c.TTL > math.MaxUint64-createdAt {
 		return exp
 	}
@@ -65,9 +68,14 @@ func (c MintCarry) ClampLifetime(lifetime *uint64) *uint64 {
 var ErrMintCaveatDenied = fmt.Errorf("%w: a delegation caveat of the presented chain forbids the mint (§6.2 Mints at a caller's request, rule 4)", ecerrors.ErrCapabilityDenied)
 
 // MintCaveats is §5.7 `mint_caveats(chain, created_at)` (core -N DRAFT 1 N1).
-// chain is the presented capability's, [leaf, ..., root] (§5.5); for stored
-// authority, the authority followed by the chain its minted_under names
-// (ChainOf). The minted authority is read as a child of the leaf: each link
+// chain is the presented capability's, [leaf, ..., root] (§5.5); for a
+// handler's own mint, its grant followed by the chain the grant's
+// minted_under names (ChainOf), so the mint stands one hop below the grant;
+// for a token minted under a policy entry, the chain the entry's
+// minted_under names, so the token stands where the entry stands. A hop is
+// a holder (-N Am. 1 §10.2), and a mint at a caller's request stands under
+// the caller's leaf whichever handler makes it (§10.5). The minted authority
+// is read as a child of the chain's first link: each link
 // chain[j] is its parent at depth j, the convention §5.5 calls
 // check_delegation_caveats with. It returns ErrMintCaveatDenied where a link
 // denies (with what it computed, for a caller that clamps rather than

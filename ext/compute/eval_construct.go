@@ -34,6 +34,8 @@ func evalField(ent entity.Entity, scope *Scope, budget *Budget, ctx *EvalContext
 	//   bare record/map:   N.5 record navigation (flat).
 	switch t := unroad(target).(type) {
 	case *constructedValue:
+		// The field's value as it was placed, a closure with its road
+		// (road-and-memo proposal Am. 1 §9.1, CX-17).
 		val, exists := t.fields[d.Name]
 		if !exists {
 			return nil, newComputeError(ErrNotFound, "Field not found: "+d.Name)
@@ -230,6 +232,11 @@ func evalConstruct(ent entity.Entity, scope *Scope, budget *Budget, ctx *EvalCon
 		if err != nil {
 			return nil, err
 		}
+		// The field holds the value as evaluated: a closure keeps its road
+		// in a record, as in a scope binding or an apply argument (§2.3 N1,
+		// one rule at three boundaries; road-and-memo proposal Am. 1 §9.1,
+		// SA-PY-164). The road is dropped only where the record leaves the
+		// evaluator (materialize).
 		fields[entry.Key] = value
 	}
 	return &constructedValue{entityType: d.EntityType, fields: fields}, nil

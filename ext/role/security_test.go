@@ -1985,14 +1985,16 @@ func TestRoleTTL_BoundsCapExpiry(t *testing.T) {
 
 	// Cap ExpiresAt MUST be bounded by the role TTL. Caller cap has no
 	// expires_at in the operator fixture (zero-uint64 from Default), so
-	// MIN_DEFINED collapses to {role.ttl}; the cap should have
-	// ExpiresAt == roleTTL.
+	// MIN_DEFINED collapses to {role.ttl}. role.ttl is a DURATION (§5.3:
+	// "MUST be converted with now_ms() + first"), so the cap expires at
+	// created_at + roleTTL. This test asserted ExpiresAt == roleTTL — a
+	// 1970 timestamp — until 2026-12-10.
 	if tok.ExpiresAt == nil {
 		t.Fatalf("cap.ExpiresAt is nil; expected role TTL = %d to bound it via MIN_DEFINED", roleTTL)
 	}
-	if *tok.ExpiresAt != roleTTL {
-		t.Errorf("cap.ExpiresAt = %d, want = role TTL %d (caller cap has no expiry; MIN_DEFINED should collapse to TTL only)",
-			*tok.ExpiresAt, roleTTL)
+	if *tok.ExpiresAt != tok.CreatedAt+roleTTL {
+		t.Errorf("cap.ExpiresAt = %d, want created_at %d + role TTL %d (role.ttl is a duration; caller cap has no expiry)",
+			*tok.ExpiresAt, tok.CreatedAt, roleTTL)
 	}
 }
 

@@ -499,8 +499,16 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 	// every retry, and a 409 would tell the caller it lost a race it can win.
 	// (D DRAFT 3 corrects the F200 ruling go followed at DRAFT 12, which put
 	// admission ahead of the path check.)
+	// A removal is `entity` absent OR null (core §3.9 put-request: "Absent or
+	// null: remove binding at path"; §6.3; §1.3, a null optional field is
+	// absent to application logic unless its definition says otherwise, and
+	// `entity`'s says removal). The member decodes into a RawMessage, so a
+	// present null is the one byte 0xf6 and must not be read as a write
+	// (G-09p-1: it answered 400 invalid_request). A present empty map or any
+	// other value is a write and goes to admission.
+	removal := putEntityIsRemoval(putReq.Entity)
 	var ent entity.Entity
-	if len(putReq.Entity) > 0 {
+	if !removal {
 		// Decode the entity to store. A non-decoding submission is the generic
 		// structurally-invalid case → §3.3's 400 default `invalid_request`
 		// (EXTENSION-TREE Appendix A `put`/`set` row 1, v4.4). Note `put`/`get` are
@@ -614,7 +622,7 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 		}
 	}
 
-	if len(putReq.Entity) == 0 {
+	if removal {
 		// Remove binding.
 		removed, ok, cascadeResult, err := hctx.TreeRemove(path, "delete")
 		if err != nil {
@@ -658,6 +666,12 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 		return cascadeToPartialResponse(cascadeResult, resultEntity)
 	}
 	return &handler.Response{Status: 200, Result: resultEntity}, nil
+}
+
+// putEntityIsRemoval reports whether put-request.entity, as raw CBOR, asks
+// for a removal: the member absent, or present as null (core §3.9).
+func putEntityIsRemoval(raw cbor.RawMessage) bool {
+	return len(raw) == 0 || (len(raw) == 1 && raw[0] == 0xf6)
 }
 
 // putResult is put's result (core §6.3, -M M4): a system/hash entity whose

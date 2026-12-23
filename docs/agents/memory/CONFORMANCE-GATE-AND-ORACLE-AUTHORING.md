@@ -1167,3 +1167,14 @@ siblings resolve through the symlinks already in `~/.cache/scratch/`.
   others' peers. Agents run targeted tests only; the lead merges one branch at a time and runs the full gate once,
   on the merged tree. That gate found what no branch could: a timing defect between two branches' changes (above, in
   `PROTOCOL-WIRE-INVARIANTS.md`) and ten rows two agents never ran the register on.
+- **Bit again the next day (2026-12-10, seven agents, 19 rows), because the brief did not carry the command.** Each
+  agent was told to cite the amendments (arch G-10a-1), and wrote `Am. 2 §10.5` and `(§9.7)`. The register binds a
+  `§` to the last document it recognises. A protocol proposal is not one: it is not indexed, and its name has dots.
+  So a draft's sections were looked up in ENTITY-CORE-PROTOCOL or the extension, and read `PARTIAL`. **The cure is
+  the citation form: cite the normative section with `§`, and name the draft's own sections in words, `Am. 2
+  section 10.5`.** The enforcement point is the brief itself. Every build agent's brief names
+  `go run ./cmd/conformance-register -check` as a step before it reports. The lead runs it on the merged tree
+  before starting the gate.
+- **`-write-baseline` run from the main checkout reads the LIVE siblings through `../`, not the frozen copy the gate
+  reads.** Arch committed mid-batch (an audit only, `227ea00`). Before re-pinning, check that each sibling's `HEAD`
+  matches the frozen copy, or re-pin from a worktree under the batch directory.

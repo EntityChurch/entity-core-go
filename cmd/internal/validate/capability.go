@@ -1100,7 +1100,7 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 	})
 	r.Declare(rowTimePass1, timePass1Ref)
 	r.Run(rowTimePass1, func() CheckOutcome { return probeTemporalPass1(client, uri) })
-	// Core -N DRAFT 1 §6 CAVEAT-MINT-1…6.
+	// Core -N DRAFT 1 §6 CAVEAT-MINT-1…6; Am. 1 §10.6 CAVEAT-MINT-7, -8.
 	runCaveatMintRows(ctx, r, client)
 
 	return r.Results()

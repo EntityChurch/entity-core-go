@@ -55,20 +55,47 @@ type namedDialPeer struct {
 	auths    atomic.Int64
 	executes atomic.Int64
 	echoes   atomic.Int64
+	// echoFrames counts the echo EXECUTEs read off the wire, whether or not
+	// the handler ran: the failed-send row's verdict.
+	echoFrames atomic.Int64
+	// breakAt, when not zero, is the ordinal of the echo under which the
+	// peer breaks every transport its listener accepted, before answering
+	// (the failed-send row). breaks counts the times it did.
+	breakAt atomic.Int64
+	breaks  atomic.Int64
 
 	mu    sync.Mutex
 	conns []*peer.Connection
+	raws  []net.Conn
 }
 
-// countingEcho is conformance's echo, counted.
+// countingEcho is conformance's echo, counted, and broken under at the
+// harness peer's breakAt.
 type countingEcho struct {
 	*conformance.EchoHandler
-	n *atomic.Int64
+	d *namedDialPeer
 }
 
 func (e countingEcho) Handle(ctx context.Context, req *handler.Request) (*handler.Response, error) {
-	e.n.Add(1)
+	n := e.d.echoes.Add(1)
+	if at := e.d.breakAt.Load(); at != 0 && n == at {
+		e.d.breakTransports()
+		return nil, fmt.Errorf("harness: the transport was broken under this request")
+	}
 	return e.EchoHandler.Handle(ctx, req)
+}
+
+// breakTransports closes every transport the listener accepted, with no
+// CLOSE: to the dialer it is a transport that ended under its outstanding
+// requests (core §4.0, §6.12 connection_broken).
+func (d *namedDialPeer) breakTransports() {
+	d.mu.Lock()
+	raws := append([]net.Conn(nil), d.raws...)
+	d.mu.Unlock()
+	for _, r := range raws {
+		_ = r.Close()
+	}
+	d.breaks.Add(1)
 }
 
 func startNamedDialPeer() (*namedDialPeer, error) {
@@ -85,7 +112,7 @@ func startNamedDialPeer() (*namedDialPeer, error) {
 		peer.WithIdentity(kp),
 		peer.WithConnectionGrants(peer.OpenAccessGrants()),
 		peer.WithSession(SessionMode),
-		peer.WithHandler(conformance.PatternEcho, countingEcho{EchoHandler: conformance.NewEchoHandler(), n: &d.echoes}),
+		peer.WithHandler(conformance.PatternEcho, countingEcho{EchoHandler: conformance.NewEchoHandler(), d: d}),
 		peer.WithWireHook("dial-named-peer", func(evt peer.WireEvent) {
 			if evt.Direction != peer.WireInbound {
 				return
@@ -99,11 +126,15 @@ func startNamedDialPeer() (*namedDialPeer, error) {
 				d.executes.Add(1)
 				return
 			}
-			if ed, err := types.ExecuteDataFromEntity(env.Root); err == nil && ed.Operation == "authenticate" {
+			ed, err := types.ExecuteDataFromEntity(env.Root)
+			if err == nil && ed.Operation == "authenticate" {
 				d.auths.Add(1)
 				return
 			}
 			d.executes.Add(1)
+			if err == nil && ed.Operation == "echo" && entity.ExtractHandlerPath(ed.URI) == conformance.PatternEcho {
+				d.echoFrames.Add(1)
+			}
 		}),
 	)
 	if err != nil {
@@ -128,6 +159,9 @@ func startNamedDialPeer() (*namedDialPeer, error) {
 				return
 			}
 			d.accepts.Add(1)
+			d.mu.Lock()
+			d.raws = append(d.raws, raw)
+			d.mu.Unlock()
 			go func() {
 				c := p.ServeConn(raw)
 				d.mu.Lock()
@@ -145,8 +179,8 @@ func (d *namedDialPeer) close() {
 }
 
 func (d *namedDialPeer) counts() string {
-	return fmt.Sprintf("accepted %d connection(s), read %d frame(s): %d authenticate, %d other EXECUTE, %d echo answered",
-		d.accepts.Load(), d.frames.Load(), d.auths.Load(), d.executes.Load(), d.echoes.Load())
+	return fmt.Sprintf("accepted %d connection(s), read %d frame(s): %d authenticate, %d other EXECUTE (%d echo), %d echo run by its handler",
+		d.accepts.Load(), d.frames.Load(), d.auths.Load(), d.executes.Load(), d.echoFrames.Load(), d.echoes.Load())
 }
 
 // dialOutcome is one dispatch-outbound answer, relayed or wrapped.

@@ -8,7 +8,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
-	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -247,73 +246,5 @@ func TestExtract_FiltersExcludedBindings(t *testing.T) {
 	}
 	if _, ok := broad.Included[pub.ContentHash]; !ok {
 		t.Fatal("control: broad cap must carry the public binding's entity")
-	}
-}
-
-// TestExtractSince_FiltersExcludedBindings: since-mode applies the same
-// per-binding filter (2026-11-19). It used to check `get` on the prefix once and
-// ship the closure of the unfiltered current root, so a grant excluding a
-// sub-path inside the prefix received the excluded entity. `since` is a trie
-// node the caller already holds that carries neither binding, so without the
-// filter both entities would ride in the envelope.
-func TestExtractSince_FiltersExcludedBindings(t *testing.T) {
-	h, cs, li, pid, identity := filterHarness(t)
-
-	pub := makeEntity(t, "test/doc", "public-since")
-	sec := makeEntity(t, "test/doc", "secret-since")
-	cs.Put(pub)
-	cs.Put(sec)
-	li.Set("local/files/a.txt", pub.ContentHash)
-	li.Set("local/files/secret", sec.ContentHash)
-	since, err := BuildTrie(cs, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sinceEnt, ok := cs.Get(since)
-	if !ok {
-		t.Fatal("rig: the empty trie node was not stored")
-	}
-
-	extract := func(capEntity entity.Entity) entity.Envelope {
-		params, _ := types.ExtractRequestData{Prefix: "local/files/", Since: since}.ToEntity()
-		req := &handler.Request{
-			Path: "system/tree", Operation: "extract", Params: params,
-			Context: &handler.HandlerContext{
-				Origin:           handler.OriginPeer,
-				LocalPeerID:      pid,
-				Store:            cs,
-				LocationIndex:    li,
-				HandlerPattern:   "system/tree",
-				CallerCapability: capEntity,
-				Resource:         &types.ResourceTarget{Targets: []string{"local/files/"}},
-				// The caller holds `since` and carries it: a held root named
-				// by hash alone is not admitted (A-67 DRAFT 3 §12.3).
-				Included: map[hash.Hash]entity.Entity{since: sinceEnt},
-			},
-		}
-		resp, err := h.Handle(context.Background(), req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if resp.Status != 200 {
-			t.Fatalf("extract since status: got %d want 200", resp.Status)
-		}
-		var env entity.Envelope
-		if err := ecf.Decode(resp.Result.Data, &env); err != nil {
-			t.Fatal(err)
-		}
-		return env
-	}
-
-	env := extract(capWithExclude(identity, []string{"local/files/*"}, []string{"local/files/secret"}))
-	if _, ok := env.Included[sec.ContentHash]; ok {
-		t.Fatal("since-mode: the excluded binding's entity must not appear in the extract envelope")
-	}
-	if _, ok := env.Included[pub.ContentHash]; !ok {
-		t.Fatal("since-mode: the in-scope binding's entity must appear in the extract envelope")
-	}
-	broad := extract(capWithExclude(identity, []string{"local/files/*"}, nil))
-	if _, ok := broad.Included[sec.ContentHash]; !ok {
-		t.Fatal("control: a broad cap's since-mode extract must carry the secret binding's entity")
 	}
 }

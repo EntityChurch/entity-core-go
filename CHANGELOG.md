@@ -57,6 +57,55 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Changed in ways that can break an existing caller
 
+- **The peer's own act ends at the root** (`ENTITY-CORE-PROTOCOL` §6.8 row 3,
+  §5.2 state (b)). A dispatch made with `LocalExecuteRequest.PeerOwnAct` and no
+  capability now reaches its handler unchecked, as the peer's own act; it was
+  refused `403`. Every sub-dispatch that handler makes is judged under the
+  capability it supplies, else its own grant, and is no longer the peer's own
+  act: a handler the peer started that sub-dispatches beyond its grant is
+  refused `403 capability_denied`, where it passed every check before.
+- **`system/tree:extract` has no `since`** (`EXTENSION-TREE` 4.19 §6.1; the
+  parameter was withdrawn in 3.15). Extract filters by `paths` only;
+  incremental transport is REVISION `fetch-diff`. A request that still carries
+  `since` is answered as the same request without it, and the answers `404
+  since_not_found`, `404 no_local_state`, `400 conflicting_filters` and `400
+  scope_mismatch` are gone. In the Go API, `types.ExtractRequestData.Since` is
+  removed.
+- **`system/attestation:supersede` no longer tells a caller which attestations
+  this peer holds** (`ENTITY-CORE-PROTOCOL` §6.8). `previous_hash` is admitted
+  only when the previous attestation is carried in the request's `included`,
+  or is bound at the request's resource path where the caller may `get` it;
+  otherwise the answer is exactly the one for an attestation not held (`404
+  previous_not_found`). A supplied previous attestation is accepted even when
+  this peer never held it.
+- **ROLE `assign` and `re-derive` are judged as a delegation from the caller's
+  presented capability.** Where its delegation caveats forbid a child, `403
+  capability_denied`, before any token is minted; otherwise the role-derived
+  token sits as a child of the caller's leaf, carries the depth the chain
+  leaves, and lives within its `max_delegation_ttl`. The role handler's grant
+  bounds the token's lifetime only. IDENTITY controller caps minted at a
+  caller's request are clamped the same way at their own mint; a re-applied
+  `configure` reuses such a cap and never clamps it again.
+- **A CONTINUATION `install` or `resume` whose `deliver_to` names another
+  peer's inbox is `400 missing_deliver_token`**, before anything is stored or
+  consumed (CONTINUATION §3.6a: the host mints only for an inbox it owns). At
+  `resume` it is judged with the request, so a path holding no entry answers
+  it too; `install` stored a continuation that could never deliver. `resume`
+  refuses `400 not_suspended` an entry that does not satisfy
+  `system/continuation/suspended`'s type, one with no `chain_id` included, and
+  leaves it bound; such an entry was resumed on a newly generated `chain_id`.
+  A result `deliver_token` is bounded by the delegation caveats of the
+  capability it is minted at the request of: where they forbid a child, `403
+  capability_denied`; otherwise the token carries the depth that remains and
+  lives within the least `max_delegation_ttl`.
+- **`system/type:validate` descends exactly 64 levels, and checks `map_of`
+  keys.** A level is an `extends` link followed or a `type_ref` followed into a
+  nested record; array, map and union steps are not levels. Past 64 the value
+  is `valid: false` under the top-level member. Each array element and record
+  member counted as a level, so values about half as deep were refused. A
+  `map_of` key is checked against its `key_type` (`primitive/string` when none
+  is declared), and a key of the wrong type is a violation (was `valid: true`).
+
 - **A handler that resolves but cannot run here answers `501
   unsupported_operation`, after the caller's permission and the handler's own
   grant, and a dispatch to a path with no handler is `404 handler_not_found` on
@@ -405,6 +454,32 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Fixed
 
+- **`system/tree:put` with `entity: null` removes the binding**, as an absent
+  `entity` does (`ENTITY-CORE-PROTOCOL` §3.9, §6.3): `200` when bound, `404
+  not_found` when not, `403` when the path check refuses. It was refused `400
+  invalid_request`.
+- **Validating a `system/type` whose `extends` chain meets a stored cycle no
+  longer overflows the stack and ends the peer.** An unresolved, cyclic or
+  over-deep parent is reported at `field: "extends"`.
+- **A ROLE definition's `ttl` is a duration from the mint**, as `EXTENSION-ROLE`
+  §5.3 states; it was read as an absolute time, so a role with `ttl: 60000`
+  minted tokens that had already expired. A `ttl` whose end is not
+  representable imposes no bound.
+- **A handshake or renew token whose lifetime bound is not representable
+  carries no `expires_at`.** It carried a wrapped value earlier than its own
+  `created_at`.
+- **A COMPUTE closure taken from a captured record keeps its authority.** A
+  captured environment restores every binding as it was bound, values
+  included, so a record built by `compute/construct` comes back as that
+  record; applying a closure from one of its fields answered
+  `compute/error{type_mismatch}`. Stored `compute/scope` entities are
+  unchanged.
+- **A caller accepts a draining peer's `503 session_closing` under the
+  session's key** for a request addressed to another peer, instead of
+  discarding it and waiting out its deadline.
+- **Wire hooks see every frame the dialing end of a connection reads**, not
+  only its handshake frames.
+
 - **A handler acting on its own behalf can `configure` a policy entry and
   `revoke` a token within its own grant.** Both checked the path they write
   against the caller's capability alone, so with no caller they answered `403
@@ -450,6 +525,41 @@ Development lands on `dev`; `master` carries the last release.
   gets its response. Only a stream that ends inside the body closes.
 
 ### Validator
+
+- **`origination`:** `a_send_the_transport_breaks_under_answers_503_and_is_not_resent`
+  has the target send twice to the validator over one session, and the
+  validator breaks the transport under the second. It requires `503
+  connection_broken` or `recv_timeout` and exactly one arrival of the broken
+  send (`ENTITY-CORE-PROTOCOL` §6.11(c), §6.12).
+- **Reentry, over a binding that is not secure:** the validator refuses a
+  target's sub-dispatch that carries no `expires_at` `400 invalid_request`, as
+  it does a carried request on any binding (§4.2a), and every row that serves
+  one reports the omission.
+- **`capability`:** `caveat_mint_handshake_under_a_denying_chain_carries_depth_zero`
+  and `caveat_mint_ttl_clamp_binds_what_is_held_never_the_entry`.
+- **`type`:** `validate_unresolved_parent_in_the_narrowing_walk_names_extends`,
+  `validate_descends_at_most_64_levels_and_fails_closed`,
+  `validate_map_of_key_of_the_wrong_type_is_a_violation`,
+  `validate_fieldless_own_type_non_map_data_names_the_empty_field`.
+- **`tree_operations`:** `put_remove_null_entity_bound_200`,
+  `put_remove_null_entity_unbound_404_not_found`.
+- **`attestation`:** `attestation_supersede_inadmissible_previous_answers_as_not_held`
+  compares the whole answer with each arm's own hash and path masked.
+- **`continuations`:** `install_deliver_to_on_another_peers_inbox_is_missing_deliver_token`,
+  `resume_of_an_entry_with_no_chain_id_is_not_suspended`,
+  `a_depth_brake_suspension_carries_its_original_author_and_resumes`
+  (not-applicable, named, at a peer that registers no suspension handler),
+  `resume_deliver_token_is_bounded_by_the_resumers_delegation_caveats`.
+  `resume_bounds_are_the_requests_and_the_chain_the_suspended_ones` reads the
+  bounds at a recording target, so a defaulted `ttl` is told from a carried
+  one; `resume_deliver_to_carries_its_deliver_token` gains another peer's
+  inbox as an arm.
+- **`compute`:** CX-13 and CX-14 compare the whole answer (status, type, code,
+  message), with each arm's own input hashes masked. CX-15 and CX-16 supply
+  the memoised hash in `included` rather than rely on an allowance a validator
+  cannot hold. New: `cx17_a_closure_put_into_a_record_and_taken_out_keeps_its_road`,
+  `cx17b_a_closure_in_a_record_keeps_its_road_through_a_captured_scope`,
+  `cx18_a_closure_as_an_entity_native_result_is_returned_as_is`.
 
 - **`entity_native`:** `no_body_handler_written_into_tree_501` writes a
   `system/handler` with no `expression_path` and no scope directly into the

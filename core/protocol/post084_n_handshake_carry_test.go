@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/hex"
+	"math"
 	"testing"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
@@ -125,5 +126,78 @@ func TestPost084N_AHandshakeMintCarriesWhatItsEntrysChainLeaves(t *testing.T) {
 		caveatsEqual(&types.DelegationCaveats{MaxDelegationDepth: &one}, &types.DelegationCaveats{MaxDelegationDepth: &two}) ||
 		!caveatsEqual(&types.DelegationCaveats{MaxDelegationDepth: &one}, &types.DelegationCaveats{MaxDelegationDepth: &one}) {
 		t.Fatal("caveatsEqual does not compare by value")
+	}
+}
+
+// TestPost084N_AnOverflowingHandshakeBoundDropsOut is core -N Am. 1 §10.3
+// (R-A5) at the handshake: a created_at + max_delegation_ttl that is not
+// representable is a term of §5.6's minimum and drops out, so the token has
+// no expires_at from it — never a wrapped one before its created_at. The
+// reuse rule reads the same lifetime the mint does, so a cached token with
+// no expires_at is handed back under it. Control: a representable lifetime
+// still gives now + lifetime.
+//
+// Red before: HandshakeExpiresAt added without a bound, and a chain whose
+// leaf carried max_delegation_ttl 2^64-1 minted a token already expired.
+func TestPost084N_AnOverflowingHandshakeBoundDropsOut(t *testing.T) {
+	now := capability.FreshnessNow()
+	huge := uint64(math.MaxUint64)
+	if got := HandshakeExpiresAt(now, &huge); got != nil {
+		t.Fatalf("a lifetime of 2^64-1 at %d gave expires_at %d, want none: the bound drops out", now, *got)
+	}
+	edge := math.MaxUint64 - now
+	if got := HandshakeExpiresAt(now, &edge); got == nil || *got != math.MaxUint64 {
+		t.Fatalf("the largest representable lifetime gave %v, want expires_at 2^64-1", got)
+	}
+	over := edge + 1
+	if got := HandshakeExpiresAt(now, &over); got != nil {
+		t.Fatalf("a lifetime one past representable gave %d, want none", *got)
+	}
+	hour := uint64(3_600_000)
+	if got := HandshakeExpiresAt(now, &hour); got == nil || *got != now+hour {
+		t.Fatalf("control: an hour gave %v, want %d", got, now+hour)
+	}
+	if !handshakeTokenLive(nil, &huge, now) {
+		t.Fatal("a cached token with no expires_at is not handed back under a lifetime that drops out")
+	}
+	exp := now + 1000
+	if handshakeTokenLive(&exp, &huge, now) {
+		t.Fatal("a cached token with an expires_at was handed back under a lifetime that drops out")
+	}
+
+	// Through HandshakeLifetime: an entry under a leaf carrying
+	// max_delegation_ttl 2^64-1, no ttl_ms and no expires_at.
+	kp, _ := crypto.Generate()
+	identity, _ := kp.IdentityEntity()
+	caller, _ := crypto.Generate()
+	callerID, _ := caller.IdentityEntity()
+	cs := store.NewMemoryContentStore()
+	for _, e := range []entity.Entity{identity, callerID} {
+		if _, err := cs.Put(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	li := store.NewNamespacedIndex(store.NewMemoryLocationIndex(), string(kp.PeerID()))
+	leaf, err := types.CapabilityTokenData{Grants: []types.GrantEntry{{
+		Handlers:   types.CapabilityScope{Include: []string{"*"}},
+		Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
+		Operations: types.CapabilityScope{Include: []string{"*"}},
+	}}, Granter: types.SingleSigGranter(identity.ContentHash), Grantee: callerID.ContentHash, CreatedAt: now - 1000,
+		Nonce: capability.NewNonce(), DelegationCaveats: &types.DelegationCaveats{MaxDelegationTTL: &huge}}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs.Put(leaf)
+	under := leaf.ContentHash
+	callerHex := hex.EncodeToString(callerID.ContentHash.Bytes())
+	ent, _ := types.CapabilityPolicyEntryData{PeerPattern: callerHex, Grants: []types.GrantEntry{}, MintedUnder: &under}.ToEntity()
+	cs.Put(ent)
+	if err := li.Set(handshakePolicyPathPrefix+"/"+callerHex, ent.ContentHash); err != nil {
+		t.Fatal(err)
+	}
+	h := &ConnectHandler{}
+	l := h.HandshakeLifetime(cs, li, caller.PeerID(), callerID.ContentHash)
+	if got := HandshakeExpiresAt(capability.FreshnessNow(), l); got != nil {
+		t.Fatalf("a handshake under a max_delegation_ttl 2^64-1 chain expires at %d (lifetime %v), want none", *got, l)
 	}
 }

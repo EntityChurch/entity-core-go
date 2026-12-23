@@ -23,6 +23,13 @@ const catTreePutErr = "V7 §3.3 / EXTENSION-TREE Appendix A (v4.4)"
 // drive (F191): a removal answers for the binding it names.
 const catTreeRemoveD = "V7 §6.3, §3.9 as amended by post-0.8.3.30 D §2 item 2 — a removal of an unbound path the caller may write → 404 not_found, tree unchanged; control: bound → 200 and a get then answers 404; a removal the caller may not write → 403, bound or unbound; a non-zero expected_hash on an unbound path → 409 hash_mismatch"
 
+// catTreeRemoveNull cites the removal whose `entity` is present as CBOR null
+// (G-09p-1, arch ROUTING-2026-12-09-q §6): core §3.9's put-request says
+// "Absent or null: remove binding at path; 404 not_found if none (§6.3)",
+// and §1.3 reads a null optional field as absent unless its definition says
+// otherwise. Go took the null as a write and refused it 400 invalid_request.
+const catTreeRemoveNull = "V7 §3.9, §6.3, §1.3 (G-09p-1) — a put whose entity is null is a removal, as an absent entity is: bound → 200 and a get then answers 404; unbound → 404 not_found, tree unchanged"
+
 // catTreePathFirstD cites D DRAFT 2's order (item 2, §4): after admission, put
 // checks the path, then the expected_hash precondition, then the binding, for a
 // write and a removal alike. A caller that may not write P gets no answer that
@@ -68,6 +75,8 @@ func runTreePutErrorCodes(ctx context.Context, client *PeerClient) []CheckResult
 	r.Declare("put_remove_bound_200", catTreeRemoveD)
 	r.Declare("put_remove_unwritable_403", catTreeRemoveD)
 	r.Declare("put_remove_cas_unbound_409", catTreeRemoveD)
+	r.Declare("put_remove_null_entity_bound_200", catTreeRemoveNull)
+	r.Declare("put_remove_null_entity_unbound_404_not_found", catTreeRemoveNull)
 	r.Declare("put_unwritable_zero_hash_403", catTreePathFirstD)
 	r.Declare("put_unwritable_guessed_hash_403", catTreePathFirstD)
 	r.Declare("put_admission_before_the_precondition", catTreeAdmissionD)
@@ -84,6 +93,8 @@ func runTreePutErrorCodes(ctx context.Context, client *PeerClient) []CheckResult
 		r.Run("put_remove_bound_200", skip)
 		r.Run("put_remove_unwritable_403", skip)
 		r.Run("put_remove_cas_unbound_409", skip)
+		r.Run("put_remove_null_entity_bound_200", skip)
+		r.Run("put_remove_null_entity_unbound_404_not_found", skip)
 		r.Run("put_unwritable_zero_hash_403", skip)
 		r.Run("put_unwritable_guessed_hash_403", skip)
 		r.Run("put_admission_before_the_precondition", skip)
@@ -332,6 +343,56 @@ func runTreePutErrorCodes(ctx context.Context, client *PeerClient) []CheckResult
 			return FailCheck(fmt.Sprintf("get after the refused removal answered %d (%v), want 404: the tree changed", st, err))
 		}
 		return PassCheck("removal of an unbound path → 404/not_found, tree unchanged")
+	})
+
+	// G-09p-1: `entity: null` is the removal `entity` absent is (core §3.9).
+	// The member is sent present and null, never omitted, so a peer that
+	// reads it as a write (and refuses it at admission) fails here.
+	removeNullAt := func(path string) (uint, string, error) {
+		data, err := ecf.Encode(map[string]cbor.RawMessage{"entity": {0xf6}})
+		if err != nil {
+			return 0, "", err
+		}
+		params, err := entity.NewEntity(types.TypeTreePutRequest, cbor.RawMessage(data))
+		if err != nil {
+			return 0, "", err
+		}
+		return sendPut(params, &types.ResourceTarget{Targets: []string{path}})
+	}
+	r.Run("put_remove_null_entity_bound_200", func() CheckOutcome {
+		path := removeBase + "/null-bound"
+		ent, err := marker("null-bound")
+		if err != nil {
+			return FailCheck("build marker: " + err.Error())
+		}
+		if _, err := client.TreePut(ctx, path, ent); err != nil {
+			return FailCheck("bind " + path + ": " + err.Error())
+		}
+		status, code, err := removeNullAt(path)
+		if err != nil {
+			return FailCheck("null-entity removal send/recv: " + err.Error())
+		}
+		if status != 200 {
+			return FailCheck(fmt.Sprintf("put with entity: null at a bound path answered %d/%q, want 200 (V7 §3.9: absent or null removes the binding)", status, code))
+		}
+		if st, err := getStatus(path); err != nil || st != 404 {
+			return FailCheck(fmt.Sprintf("get after the null-entity removal answered %d (%v), want 404: the binding is still there", st, err))
+		}
+		return PassCheck("put with entity: null at a bound path → 200, and a get then answers 404")
+	})
+	r.Run("put_remove_null_entity_unbound_404_not_found", func() CheckOutcome {
+		path := removeBase + "/null-never-bound"
+		status, code, err := removeNullAt(path)
+		if err != nil {
+			return FailCheck("null-entity removal send/recv: " + err.Error())
+		}
+		if status != 404 || code != "not_found" {
+			return FailCheck(fmt.Sprintf("put with entity: null at an unbound path answered %d/%q, want 404/not_found (V7 §3.9, §6.3: a removal answers for the binding it names)", status, code))
+		}
+		if st, err := getStatus(path); err != nil || st != 404 {
+			return FailCheck(fmt.Sprintf("get after the refused null-entity removal answered %d (%v), want 404: the tree changed", st, err))
+		}
+		return PassCheck("put with entity: null at an unbound path → 404/not_found, tree unchanged")
 	})
 
 	// A caller that may not write a path: a child cap that writes only under

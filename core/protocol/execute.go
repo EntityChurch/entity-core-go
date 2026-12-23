@@ -41,7 +41,8 @@ func (d *Dispatcher) DispatchEnvelope(ctx context.Context, env entity.Envelope, 
 			return resp, err
 		}
 		// A member-types refusal answers a request like any other: -M Am. 1
-		// §9.2 binds M2 to every refusal from member types on.
+		// §9.2 binds M2 to every refusal from member types on (a refusal
+		// before them is outside it, -M Am. 2 §10.1).
 		return d.SignWireResponseFor(resp, env, connState)
 	}
 	if err != nil || connState == nil {
@@ -65,7 +66,9 @@ func (d *Dispatcher) DispatchEnvelope(ctx context.Context, env entity.Envelope, 
 // request whose author is not the session's peer carries the responder's
 // identity entity — the 202, and every refusal from member types on. Every
 // reply path that names an envelope goes through here, so no refusal arm can
-// leave the identity out.
+// leave the identity out. The drain's 503 session_closing, judged before
+// member types, goes through here too and carries it, though M2 does not bind
+// it (-M Am. 2 §10.1): carrying it is harmless (§9.2's disclosure).
 func (d *Dispatcher) SignWireResponseFor(resp, req entity.Envelope, connState *ConnectionState) (entity.Envelope, error) {
 	format := hash.AlgorithmSHA256
 	if connState != nil {

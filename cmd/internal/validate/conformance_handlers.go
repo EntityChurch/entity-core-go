@@ -36,6 +36,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/protocol"
+	"go.entitychurch.org/entity-core-go/core/session"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/conformance"
 
@@ -63,6 +64,46 @@ type reentryEchoState struct {
 	// acceptance test (§3.3) decides which of the two it takes.
 	forge  func(env entity.Envelope, execData types.ExecuteData) (entity.Envelope, error)
 	forged atomic.Int32
+
+	// unprotected counts the target's sub-dispatches this B-side refused
+	// 400 invalid_request because they were unprotected and carried no
+	// expires_at (core §4.2a, §3.2; PLAIN §4 item 5): any authored request
+	// on a session whose binding is not secure, and a carried one on any.
+	// unprotectedWhy is the first refusal's reason.
+	unprotected    atomic.Int32
+	unprotectedWhy atomic.Value
+}
+
+// UnprotectedRefusals reports how many sub-dispatches the B-side refused
+// for want of expires_at, and the first one's reason.
+func (s *reentryEchoState) UnprotectedRefusals() (int32, string) {
+	if s == nil {
+		return 0, ""
+	}
+	why, _ := s.unprotectedWhy.Load().(string)
+	return s.unprotected.Load(), why
+}
+
+// unprotectedRefusal is core §4.2a's structure step as the B-side of a
+// reentry judges a request the target authored: unprotected — carried, or
+// on a session whose binding is not secure — and without expires_at is
+// refused 400 invalid_request. It is the receiver's rule, judged on what the
+// validator knows of its own session: the channel it dialed and the peer it
+// authenticated. zero status = not refused.
+func (c *PeerClient) unprotectedRefusal(execData types.ExecuteData) (uint, string, string) {
+	if c.sessionConn == nil {
+		return 0, "", ""
+	}
+	cs := &protocol.ConnectionState{
+		SessionChannel: c.sessionConn.Channel(),
+		SessionSecure:  session.Secure(c.sessionConn.Channel()),
+	}
+	b := c.sessionConn.Binding()
+	cs.SessionBinding = b[:]
+	if h, err := types.ComputePeerIdentityHashFromPeerID(c.remotePeerID); err == nil {
+		cs.RemoteIdentityHash = h
+	}
+	return protocol.RequestStructureRefusal(execData, cs)
 }
 
 // Served returns the inbound EXECUTE envelopes served since arming.
@@ -135,6 +176,18 @@ func (c *PeerClient) handleReentryEcho(env entity.Envelope) bool {
 		return false
 	}
 
+	// Core §4.2a, §3.2 (keystone -09-c K-09c-3): the target authored this
+	// request, and over a binding that is not secure it protects itself or
+	// is refused. Judged before it is served, so every reentry row run
+	// under -channel plain carries the assertion.
+	if status, code, msg := c.unprotectedRefusal(execData); status != 0 {
+		if st.unprotected.Add(1) == 1 {
+			st.unprotectedWhy.Store(msg)
+		}
+		c.writeReentryError(env, execData, status, code, msg)
+		return true
+	}
+
 	st.hits.Add(1)
 	st.mu.Lock()
 	st.served = append(st.served, env)
@@ -192,6 +245,35 @@ func (c *PeerClient) handleReentryEcho(env entity.Envelope) bool {
 			handlerPath, execData.Operation, execData.RequestID)
 	}
 	return true
+}
+
+// writeReentryError answers an inbound reentry request with a signed error
+// response, best-effort as handleReentryEcho's own answer is.
+func (c *PeerClient) writeReentryError(env entity.Envelope, execData types.ExecuteData, status uint, code, msg string) {
+	errEnt, err := (types.ErrorData{Code: code, Message: msg}).ToEntity()
+	if err != nil {
+		return
+	}
+	raw, err := ecf.Encode(errEnt)
+	if err != nil {
+		return
+	}
+	respEnt, err := (types.ExecuteResponseData{RequestID: execData.RequestID, Status: status, Result: cbor.RawMessage(raw)}).ToEntity()
+	if err != nil {
+		return
+	}
+	respEnv, err := c.signResponse(respEnt, env)
+	if err != nil {
+		return
+	}
+	wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.writeEnvelope(wctx, respEnv); err != nil && c.verbose {
+		fmt.Fprintf(progressOut, "  [reentry-echo] write %d %s: %v\n", status, code, err)
+	}
+	if c.verbose {
+		fmt.Fprintf(progressOut, "  [reentry-echo] refused inbound request_id=%s %d %s: %s\n", execData.RequestID, status, code, msg)
+	}
 }
 
 // handleKeepalivePing is the bg reader's per-frame hook for the EXTENSION-NETWORK
@@ -512,6 +594,9 @@ func (c *PeerClient) SendDispatchOutboundProbe(ctx context.Context, value interf
 	env, _, err := c.SendExecute(ctx, uri, "dispatch", paramsEnt, nil)
 	if err != nil {
 		return echoSt.Hits(), fmt.Errorf("send dispatch-outbound: %w", err)
+	}
+	if n, why := echoSt.UnprotectedRefusals(); n > 0 {
+		return echoSt.Hits(), fmt.Errorf("the target's sub-dispatch to the validator was unprotected and carried no expires_at, so the validator as B refused it 400 invalid_request (%d time(s)): %s. ENTITY-CORE-PROTOCOL §4.2a: every authored request on a session whose binding is not secure, and every carried request, MUST carry expires_at; §3.2; ENTITY-CHANNEL-PLAIN §4 item 6", n, why)
 	}
 	respData, err := types.ExecuteResponseDataFromEntity(env.Root)
 	if err != nil {

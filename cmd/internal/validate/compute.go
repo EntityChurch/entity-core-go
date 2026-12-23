@@ -3637,7 +3637,8 @@ func runCompute(ctx context.Context, client *PeerClient) []CheckResult {
 	// COMPUTE 3.41 §4.2: what a frame without authority resolves by hash.
 	computeCreatedByFrameRows(ctx, r, client, peerID, tp)
 
-	// COMPUTE road-and-memo DRAFT 1 §6: CX-11 (corrected), CX-13…CX-16.
+	// COMPUTE road-and-memo proposal, DRAFT 1 §6 as its Am. 1 §9.4 restates
+	// the rows: CX-11 (corrected, with the literal(42) arm), CX-13…CX-18.
 	computeRoadAndMemoRows(ctx, r, client, peerID, tp)
 
 	return r.Results()

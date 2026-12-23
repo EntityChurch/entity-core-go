@@ -33,6 +33,7 @@ var absentCapAllowed = map[string]string{
 	"core/handler/handler.go:selectCapability":              "attribution only: which authority a write is recorded under",
 	"core/handler/handler.go:principalMay":                  "zero admits only under PeerOwnAct, else denies every read",
 	"core/tree/operations.go:checkPathPerm":                 "zero returns PeerOwnAct()",
+	"ext/attestation/admit.go:principalMayGet":              "zero returns PeerOwnAct()",
 	"ext/capability/handler.go:handleRequest":               "zero refuses 401",
 	"ext/capability/handler.go:handleDelegate":              "zero refuses 401",
 	"ext/compute/handler.go:initBudget":                     "budget narrowing only; zero narrows nothing, authority is decided at dispatch",

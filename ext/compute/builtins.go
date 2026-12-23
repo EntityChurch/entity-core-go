@@ -628,9 +628,10 @@ func builtinStore(d types.ComputeApplyData, scope *Scope, budget *Budget, ctx *E
 		return nil, newComputeError(ErrPermissionDenied,
 			fmt.Sprintf("store dispatch to system/tree:put failed: status %d", resp.Status))
 	}
-	// §4.2 created_by_evaluation (road-and-memo DRAFT 1 R3; py SA-PY-156): a
-	// value a store this evaluation ran wrote is one of its own steps,
-	// whichever mechanism wrote it. Here system/tree:put wrote it, outside
+	// §4.2 created_by_evaluation (road-and-memo proposal R3, DRAFT 1, which
+	// its Am. 1 leaves standing; py SA-PY-156): a value a store this
+	// evaluation ran wrote is one of its own steps, whichever mechanism wrote
+	// it. Here system/tree:put wrote it, outside
 	// the recordingStore, so the evaluation records it in this frame's kind.
 	ctx.recordCreated(valueEnt.ContentHash)
 	return resp.Result, nil

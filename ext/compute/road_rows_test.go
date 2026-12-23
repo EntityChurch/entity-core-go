@@ -10,12 +10,13 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// Rows CX-13 and CX-14, and R1 itself, of the road-and-memo draft
+// Rows CX-13 and CX-14, and R1 itself, of the road-and-memo proposal
 // (PROPOSAL-EXTENSION-COMPUTE-A-CLOSURE-S-AUTHORITY-FOLLOWS-ITS-ROAD-NEVER-ITS-
-// BYTES-AND-A-MEMO-NEVER-CROSSES-AN-AUTHORITY, DRAFT 1 §6), in process at the
-// evaluating peer. CX-13 and CX-14 have two arms that must answer the same
-// value, so each test compares the arms to each other as well as to the
-// expected code.
+// BYTES-AND-A-MEMO-NEVER-CROSSES-AN-AUTHORITY, DRAFT 1 §6 as its Am. 1 §9.4
+// restates them), in process at the evaluating peer. CX-13 and CX-14 have two
+// arms that must answer the same value, compared whole (Am. 1 §9.3: one code,
+// and diagnostics that differ in nothing but hashes the input carries), so
+// each test compares the arms to each other as well as to the expected code.
 
 // computeErrOf is the compute/error an evaluation answered, in either form.
 func computeErrOf(v any, err error) *ComputeError {
@@ -29,22 +30,26 @@ func computeErrOf(v any, err error) *ComputeError {
 	return nil
 }
 
-// sameAnswer reports whether two arms answered the same compute/error: the
-// same code, and the same diagnostic once each arm's own input hash is
-// named alike. A message that told a held environment from one not held
-// would be the oracle the one-code rule closes.
+// sameAnswer reports whether two arms answered the same compute/error,
+// compared whole (Am. 1 §9.3, §9.4's preamble; core §6.8): the same code,
+// and the same diagnostics (message, at, expression) once each arm's own
+// input hash is named alike. A message that told a held environment from
+// one not held would be the oracle the one-code rule closes.
 func sameAnswer(t *testing.T, a, b *ComputeError, aHash, bHash hash.Hash) {
 	t.Helper()
 	if a == nil || b == nil {
 		t.Fatalf("an arm answered no compute/error: %v / %v", a, b)
 	}
-	if a.Code != b.Code || a.At != b.At {
+	mask := func(s string, h hash.Hash) string { return strings.ReplaceAll(s, h.String(), "<env>") }
+	if a.Code != b.Code || mask(a.At, aHash) != mask(b.At, bHash) {
 		t.Fatalf("the arms answered differently: %q at %q vs %q at %q", a.Code, a.At, b.Code, b.At)
 	}
-	am := strings.ReplaceAll(a.Message, aHash.String(), "<env>")
-	bm := strings.ReplaceAll(b.Message, bHash.String(), "<env>")
-	if am != bm {
+	if am, bm := mask(a.Message, aHash), mask(b.Message, bHash); am != bm {
 		t.Fatalf("the arms' diagnostics differ: %q vs %q", am, bm)
+	}
+	ownA, ownB := a.Expression == aHash, b.Expression == bHash
+	if ownA != ownB || (!ownA && a.Expression != b.Expression) {
+		t.Fatalf("the arms' expression diagnostics differ: %s vs %s", a.Expression, b.Expression)
 	}
 }
 

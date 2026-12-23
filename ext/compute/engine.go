@@ -117,10 +117,11 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 	// CLOSED (0.8.3.17 §6.5 "an absent authority has no grants — fail closed";
 	// EXTENSION-COMPUTE 3.34: an uncovered caller is 403 capability_denied). The
 	// coverage checks used to be SKIPPED when the cap was zero or failed to decode,
-	// which was fail-open — latent (no live path reaches install with a zero cap:
-	// the wire decodes it first, DispatchLocalExecute refuses a zero cap at L1, and
-	// sub-dispatch inherits the caller's), but rust refuses it and go was the
-	// outlier. Decode once here and reuse across the three coverage blocks below.
+	// which was fail-open — latent (the wire decodes it first, an SDK entry with a
+	// zero cap that is not the peer's own act is refused at L1, and a
+	// sub-dispatch's CallerCapability is its authority, never zero: -C Am. 6 row
+	// 64, Am. 7 §13.1), but rust refuses it and go was the outlier. A peer-root
+	// dispatch (the peer's own act, zero cap) does reach here, and is refused. Decode once here and reuse across the three coverage blocks below.
 	callerCap := hctx.CallerCapability
 	if callerCap.ContentHash.IsZero() {
 		return handler.NewErrorResponse(403, ErrCapabilityDenied,

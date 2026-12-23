@@ -233,3 +233,70 @@ func TestVerifyResponseForAudience(t *testing.T) {
 		t.Fatalf("audience X with a decoy carried: %v", err)
 	}
 }
+
+// TestVerifyResponseForAudience_TheDrainRefusalIsTheSessionPeersOwn drives
+// -M Am. 2 §10.1 (R-M1) at the caller: the drain's 503 session_closing,
+// judged before member types, is the session's peer's own, outside M2, and
+// is accepted under the session's key whatever the request's audience.
+// Nothing else the session's key signs is, for another audience.
+// Mutations: drop the session_closing branch → "the session's peer drains"
+// is discarded (the wait runs to its deadline); accept any 503 → "another
+// 503" passes; accept session_closing under any carried signer → "a
+// stranger's session_closing" passes.
+func TestVerifyResponseForAudience_TheDrainRefusalIsTheSessionPeersOwn(t *testing.T) {
+	session, _ := crypto.Generate()
+	far, _ := crypto.Generate()
+	stranger, _ := crypto.Generate()
+	sid, _ := session.IdentityEntity()
+	fid, _ := far.IdentityEntity()
+	xid, _ := stranger.IdentityEntity()
+	sent := hash.Hash{Digest: [64]byte{9}}
+	refusal := func(status uint, code string) entity.Envelope {
+		t.Helper()
+		errEnt, err := types.ErrorData{Code: code, Message: "m"}.ToEntity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := ecf.Encode(errEnt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, err := types.ExecuteResponseData{RequestID: "r-1", Status: status, Result: raw}.ToEntity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entity.NewEnvelope(root, nil)
+	}
+	sign := func(resp entity.Envelope, kp crypto.Keypair, id entity.Entity, carry ...entity.Entity) entity.Envelope {
+		t.Helper()
+		env, err := SignResponse(kp, id.ContentHash, resp, sent, hash.AlgorithmSHA256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range carry {
+			env.Include(e)
+		}
+		return env
+	}
+	sPID, fPID := session.PeerID(), string(far.PeerID())
+	closing := refusal(503, "session_closing")
+
+	if !IsSessionClosing(closing) || IsSessionClosing(refusal(503, "service_unavailable")) || IsSessionClosing(refusal(400, "session_closing")) {
+		t.Fatal("IsSessionClosing reads status and code both")
+	}
+	if err := VerifyResponseForAudience(sign(closing, session, sid), sid, sPID, fPID, sent); err != nil {
+		t.Fatalf("the session's peer drains, audience X: %v", err)
+	}
+	if err := VerifyResponseForAudience(sign(closing, far, fid, fid), sid, sPID, fPID, sent); err != nil {
+		t.Fatalf("X drains, X's system/peer carried: %v", err)
+	}
+	if err := VerifyResponseForAudience(sign(refusal(503, "service_unavailable"), session, sid), sid, sPID, fPID, sent); !errors.Is(err, ErrResponseSignature) {
+		t.Fatalf("another 503 by the session's peer, audience X: got %v", err)
+	}
+	if err := VerifyResponseForAudience(sign(refusal(403, "capability_denied"), session, sid), sid, sPID, fPID, sent); !errors.Is(err, ErrResponseSignature) {
+		t.Fatalf("a 403 by the session's peer, audience X: got %v", err)
+	}
+	if err := VerifyResponseForAudience(sign(closing, stranger, xid, xid), sid, sPID, fPID, sent); !errors.Is(err, ErrResponseSignature) {
+		t.Fatalf("a stranger's session_closing, audience X: got %v", err)
+	}
+}

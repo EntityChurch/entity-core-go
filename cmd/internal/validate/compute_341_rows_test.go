@@ -9,22 +9,26 @@ import (
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/ext/capability"
 	"go.entitychurch.org/entity-core-go/ext/compute"
+	"go.entitychurch.org/entity-core-go/ext/handlers"
 )
 
 // computePeer is an in-process open-access peer with the compute extension
 // wired as entity-peer wires it, the capability extension armed (CX-16 mints
 // a narrower root), and a session client on it.
-func computePeer(t *testing.T) (*PeerClient, context.Context) {
+func computePeer(t *testing.T, extra ...peer.Option) (*PeerClient, context.Context) {
 	t.Helper()
 	sessionDefaultsForTest(t)
 	cs, li := store.NewMemoryContentStore(), store.NewMemoryLocationIndex()
 	engine := compute.NewEngine(cs, li, nil)
 	h := compute.NewHandler(engine)
 	capH := capability.NewHandler()
-	p := startOrderPeer(t, peer.WithSession(true), peer.WithStore(cs), peer.WithLocationIndex(li),
+	// system/handler: CX-18 registers an entity-native handler.
+	hH := handlers.NewHandler()
+	p := startOrderPeer(t, append([]peer.Option{peer.WithSession(true), peer.WithStore(cs), peer.WithLocationIndex(li),
 		peer.WithNamedSyncHook("compute/reactive", engine.OnTreeChange), peer.WithHandler("system/compute", h),
-		peer.WithHandler("system/capability", capH))
+		peer.WithHandler("system/capability", capH), peer.WithHandler("system/handler", hH)}, extra...)...)
 	capH.SetupAuthority(p.Keypair(), p.Identity())
+	hH.SetupAuthority(p.Keypair(), p.Identity())
 	engine.SetLocalPeerID(string(p.PeerID()))
 	engine.SetLocationIndex(p.LocationIndex())
 	p.Dispatcher().EvaluateExpression = h.EvaluateAtPath
@@ -46,8 +50,8 @@ func computePeer(t *testing.T) (*PeerClient, context.Context) {
 	return client, ctx
 }
 
-// TestCompute341RowsAgainstThisTree drives CX-10, CX-11 and CX-12…CX-16
-// against a peer built from this tree; every one must PASS.
+// TestCompute341RowsAgainstThisTree drives CX-10, CX-11, CX-12…CX-18 and
+// CX-17b against a peer built from this tree; every one must PASS.
 func TestCompute341RowsAgainstThisTree(t *testing.T) {
 	client, ctx := computePeer(t)
 	r := NewCheckRunner(catCompute)
@@ -65,7 +69,7 @@ func TestCompute341RowsAgainstThisTree(t *testing.T) {
 			t.Errorf("%s: %s: %s", c.Name, c.Severity, c.Message)
 		}
 	}
-	if n != 7 {
-		t.Fatalf("%d rows ran, want 7", n)
+	if n != 10 {
+		t.Fatalf("%d rows ran, want 10", n)
 	}
 }

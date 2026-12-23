@@ -130,12 +130,13 @@ var heldStatusCodes = map[string]string{
 	// 409 replay_detected, py 403 replay_detected, rust 409 replay.
 	"409 replay_detected": "ROUTING-2026-10-06-a (arch), registry replay code",
 
-	// Surfaced 2026-12-09 when the scan widened to 404: each names a
-	// condition no spec code set gives a code, so the rename is arch's call,
-	// not a spelling go can pick. NOT YET ASKED — route each before removing.
-	"404 since_not_found":    "core/tree extract `since` not admitted (placeholder under A-67 DRAFT 3 Am. 1 §13.2); undefined, unasked",
-	"404 previous_not_found": "ext/attestation supersede: previous_hash does not resolve; EXTENSION-ATTESTATION names no code; undefined, unasked",
-	"404 entity_not_found":   "ext/history rollback: target in history, bytes gone; EXTENSION-HISTORY Appendix A names no code; undefined, unasked",
+	// Surfaced 2026-12-09 when the scan widened to 404 (go -09-j §4): each
+	// names a condition no spec code set gives a code. Arch ruled them in
+	// -09-q §5: gaps in the spec text, filed as B-507, kept as they are until
+	// the amendment names them. (A third, 404 since_not_found, left with TREE
+	// extract's withdrawn `since`; TREE 4.19 §6.1.)
+	"404 previous_not_found": "ext/attestation supersede: previous_hash not held, or not admitted (core §6.8: answered alike); EXTENSION-ATTESTATION names no code; undefined, filed (B-507)",
+	"404 entity_not_found":   "ext/history rollback: target in history, bytes gone; EXTENSION-HISTORY Appendix A names no code; undefined, filed (B-507)",
 }
 
 var (
@@ -213,12 +214,14 @@ func TestErrorCodesAtDefaultedStatusesAreDefined(t *testing.T) {
 	sites, constSites, structSites := 0, 0, 0
 	varStatus := map[string]int{}
 	var bad []string
+	heldSeen := map[string]bool{}
 	check := func(rel, status, code string) {
 		key := status + " " + code
 		if allowed[key] {
 			return
 		}
 		if _, held := heldStatusCodes[key]; held {
+			heldSeen[key] = true
 			return
 		}
 		bad = append(bad, rel+": "+key)
@@ -305,6 +308,14 @@ func TestErrorCodesAtDefaultedStatusesAreDefined(t *testing.T) {
 	for f, n := range variableStatusSites {
 		if _, ok := varStatus[f]; !ok {
 			bad = append(bad, fmt.Sprintf("%s: %d traced variable-status site(s) no longer matched — the pattern or the file moved", f, n))
+		}
+	}
+	// A held entry no site emits any more is an allowance nothing uses: it
+	// would let the undefined code come back unnoticed. Remove it with the
+	// last site.
+	for key, why := range heldStatusCodes {
+		if !heldSeen[key] {
+			bad = append(bad, fmt.Sprintf("held %q is emitted nowhere now — remove the entry (%s)", key, why))
 		}
 	}
 	if len(bad) > 0 {

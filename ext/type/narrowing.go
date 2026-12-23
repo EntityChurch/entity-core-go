@@ -14,26 +14,50 @@ import (
 )
 
 // verifyNarrowing implements §6.4: when child has extends, walk the parent
-// chain and verify per-field narrowing rules (§6.2). Returns one violation
-// per rule failure, deterministic order. An empty slice means no
-// narrowing problems.
+// chain and verify per-field narrowing rules (§6.2) between each type and its
+// parent. Returns one violation per rule failure, deterministic order. An
+// empty slice means no narrowing problems.
 //
-// Resolution failures (parent not in tree) yield an unknown_constraint
-// violation rather than silent pass — same fail-closed posture as the rest
-// of v1.1.
+// A parent the walk meets that does not resolve, a chain that cycles (§6.2),
+// or one longer than validate's 64 levels (ENTITY-NATIVE-TYPE-SYSTEM §15.3;
+// -M Am. 2 §10.3) is a structural violation naming `extends`, the top-level
+// member the failure is under (-M Am. 2 §10.2, R-M3): (f)'s `fields` is for a
+// narrowing violation, which needs a parent that resolves. The walk is a loop
+// with a seen set, never recursion: a stored cycle must not be able to take
+// the stack.
 func verifyNarrowing(hctx *handler.HandlerContext, child types.TypeDefinition) []types.Violation {
-	if child.Extends == "" {
-		return nil
+	var out []types.Violation
+	seen := map[string]bool{}
+	if child.Name != "" {
+		seen[child.Name] = true
 	}
-	parent, ok := resolveTypeDefinition(hctx, child.Extends)
-	if !ok {
-		return []types.Violation{{
-			Field:  "extends",
-			Kind:   types.ViolationKindStructural,
-			Reason: fmt.Sprintf("parent type %q not resolvable for narrowing check", child.Extends),
-		}}
+	for level := 1; child.Extends != ""; level++ {
+		if level > maxTypeDepth {
+			return append(out, extendsFault(fmt.Sprintf("the extends chain needs more than %d levels (ENTITY-NATIVE-TYPE-SYSTEM §15.3; -M Am. 2 §10.3)", maxTypeDepth)))
+		}
+		if seen[child.Extends] {
+			return append(out, extendsFault(fmt.Sprintf("the extends chain cycles at %q (ENTITY-NATIVE-TYPE-SYSTEM §6.2)", child.Extends)))
+		}
+		seen[child.Extends] = true
+		parent, ok := resolveTypeDefinition(hctx, child.Extends)
+		if !ok {
+			return append(out, extendsFault(fmt.Sprintf("parent type %q not resolvable for narrowing check", child.Extends)))
+		}
+		out = append(out, narrowingStep(child, parent)...)
+		// Liskov substitution is transitive: the parent against its own.
+		child = parent
 	}
+	return out
+}
 
+// extendsFault is a narrowing walk's failure located at `extends` (-M Am. 2
+// §10.2).
+func extendsFault(reason string) types.Violation {
+	return types.Violation{Field: "extends", Kind: types.ViolationKindStructural, Reason: reason}
+}
+
+// narrowingStep is §6.4 between one type and its resolved parent.
+func narrowingStep(child, parent types.TypeDefinition) []types.Violation {
 	var out []types.Violation
 	names := make([]string, 0, len(parent.Fields))
 	for n := range parent.Fields {
@@ -69,9 +93,6 @@ func verifyNarrowing(hctx *handler.HandlerContext, child types.TypeDefinition) [
 			}
 		}
 	}
-
-	// Recurse up the chain — Liskov substitution is transitive.
-	out = append(out, verifyNarrowing(hctx, parent)...)
 	return out
 }
 

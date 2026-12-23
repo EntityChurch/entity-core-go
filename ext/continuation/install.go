@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/ecf"
@@ -156,6 +157,17 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 			"install expects system/continuation or system/continuation/join in params, got "+req.Params.Type)
 	}
 
+	// CONTINUATION Am. 1 §9.1 (INSTALL-DELIVER-1): a deliver_to on an inbox
+	// this peer does not own has no token this peer can mint at advance, so
+	// it is refused 400 missing_deliver_token here, with the request's own
+	// bytes: before anything is stored and before Bounded by the installer
+	// reads the installer's authority (boundDeliverToByInstaller, below). It
+	// was accepted and refused only at each advance, after the install had
+	// stored a continuation that could never deliver.
+	if resp := deliverToIsTheHosts(hctx, deliverTo); resp != nil {
+		return resp, nil
+	}
+
 	// Resolve dispatch_capability — it must be CARRIED in this request's
 	// included (core §6.5: a capability named only by hash is not presented).
 	capEnt, ok := resolveCap(hctx, dispatchCap)
@@ -288,15 +300,19 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 		types.ContinuationInstallResultData{Path: installPath})
 }
 
-// boundDeliverToByInstaller is §6.2 Mints at a caller's request, rule 1, on
-// the deliver_token a continuation's deliver_to will have this peer mint: its
-// one grant (the dispatcher's DeliverTokenGrant, so the bound is the mint) is
-// within the authority the install runs under (handler.ActAuthority: the
-// installer's presented capability, else a sub-dispatching handler's own
-// grant), by the `request` subset relation (capability.WithinCaller). The
-// peer's own act is not bounded, and an act at no authority is refused. A deliver_to the dispatcher would not
-// mint for at all — another peer's inbox, no handler — is not bounded here:
-// the mint refuses it at advance, as before.
+// boundDeliverToByInstaller is §6.2 Mints at a caller's request on the
+// deliver_token a continuation's deliver_to will have this peer mint (§3.6a
+// Bounded by the installer, which is core -N's rules 1-4: -N Am. 1 §10.7):
+// rule 4 first, a delegation caveat of the installer's chain that forbids a
+// child is 403 capability_denied; then rule 1, its one grant (the
+// dispatcher's DeliverTokenGrant, so the bound is the mint) is within the
+// authority the install runs under (handler.ActAuthority: the installer's
+// presented capability, else a sub-dispatching handler's own grant), by the
+// `request` subset relation (capability.WithinCaller). The peer's own act is
+// not bounded, and an act at no authority is refused. Another peer's inbox
+// never reaches here: deliverToIsTheHosts refused it (CONTINUATION Am. 1
+// §9.1). A deliver_to the dispatcher would not mint for for another reason
+// (no handler serves it) is not bounded here: the mint refuses it at advance.
 func boundDeliverToByInstaller(hctx *handler.HandlerContext, deliverTo *types.DeliverySpec) *handler.Response {
 	authority, own := hctx.ActAuthority()
 	return boundDeliverTo(hctx, deliverTo, authority, own)
@@ -322,6 +338,16 @@ func boundDeliverTo(hctx *handler.HandlerContext, deliverTo *types.DeliverySpec,
 	if authority.ContentHash.IsZero() {
 		resp, _ := handler.NewErrorResponse(403, "capability_denied",
 			"deliver_to: no authority to bound its deliver_token under — not a caller's request, not a handler's own sub-dispatch, and not the peer's own act (B-466)")
+		return resp
+	}
+	// Rule 4, ahead of rule 1 (core -N N1, Am. 1 §10.5: a mint at a caller's
+	// request stands as a child of the caller's presented leaf, whichever
+	// handler makes it). The token always carries one grant, so the
+	// empty-grants exemption never applies. What the token carries (the
+	// depth that remains, the ttl clamp) is the mint's: mintDeliverToken.
+	if _, err := hctx.MintCaveats(authority, uint64(time.Now().UnixMilli())); err != nil {
+		resp, _ := handler.NewErrorResponse(403, "capability_denied",
+			"deliver_to "+deliverTo.URI+": the deliver_token minted for it would stand as a child of the caller's capability, and a delegation caveat of that chain forbids one (core §6.2 Mints at a caller's request, rule 4; EXTENSION-CONTINUATION §3.6a Bounded by the installer): "+err.Error())
 		return resp
 	}
 	if hctx.DeliverTokenGrant == nil {

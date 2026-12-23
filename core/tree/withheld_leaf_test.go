@@ -106,16 +106,6 @@ func (r *withheldLeaf) request(t *testing.T, mode string) *handler.Request {
 		}
 		p, _ := types.ExtractRequestData{Prefix: "local/w/", Paths: keys}.ToEntity()
 		return makeRequest(r.cs, r.li, r.pid, "system/tree", "extract", p, res)
-	case "since":
-		since, err := BuildTrie(r.cs, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sinceEnt, _ := r.cs.Get(since)
-		p, _ := types.ExtractRequestData{Prefix: "local/w/", Since: since}.ToEntity()
-		req := makeRequest(r.cs, r.li, r.pid, "system/tree", "extract", p, res)
-		req.Context.Included = map[hash.Hash]entity.Entity{since: sinceEnt}
-		return req
 	}
 	t.Fatalf("rig: unknown mode %q", mode)
 	return nil
@@ -140,7 +130,7 @@ func (r *withheldLeaf) extract(t *testing.T, mode string) (uint, entity.Envelope
 }
 
 func TestWithheldLeaf_ExtractIsIncompleteWalk(t *testing.T) {
-	for _, mode := range []string{"full", "paths", "since"} {
+	for _, mode := range []string{"full", "paths"} {
 		t.Run(mode, func(t *testing.T) {
 			r := newWithheldLeaf(t)
 			// Control: every leaf held → 200, the leaf carried, the rig's root.

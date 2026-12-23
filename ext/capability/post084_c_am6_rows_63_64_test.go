@@ -34,7 +34,7 @@ const row64DeputyPattern = "test/row64/deputy"
 // with no scope: dispatched with no authority of its own, §6.8 item 1). It
 // returns the dispatcher, its index, and a caller capability that covers
 // everything — so whatever refuses below is not the caller.
-func row64Peer(t *testing.T, deputy *row64Deputy, grants []types.GrantEntry) (*protocol.Dispatcher, store.LocationIndex, entity.Entity, crypto.Keypair, entity.Entity) {
+func row64Peer(t *testing.T, deputy handler.Handler, grants []types.GrantEntry) (*protocol.Dispatcher, store.LocationIndex, entity.Entity, crypto.Keypair, entity.Entity) {
 	t.Helper()
 	localKP, _ := crypto.Generate()
 	localID, _ := localKP.IdentityEntity()

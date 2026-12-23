@@ -58,11 +58,14 @@ func errorCode(resp *handler.Response) string {
 // deliver_to beyond the presented capability is 403 scope_exceeds_authority.
 // The control is the same install under a capability that covers it.
 func TestInstallDeliverToAuthoredByThisPeerIsBounded_B466(t *testing.T) {
-	inbox := "/peer/system/inbox/b466"
 	// resource "" presents no capability.
 	install := func(t *testing.T, resource string) *handler.Response {
 		t.Helper()
 		env := newInstallEnv(t)
+		// The inbox is this peer's own: another peer's is refused 400
+		// missing_deliver_token before any authority is read
+		// (CONTINUATION Am. 1 §9.1; TestDeliverToOnAnotherPeersInbox_Am1_9_1).
+		inbox := "/" + string(env.hctx.LocalPeerID) + "/system/inbox/b466"
 		if _, err := env.hctx.Store.Put(env.handler); err != nil {
 			t.Fatal(err)
 		}
@@ -127,7 +130,7 @@ func TestResumeDeliverToAuthoredByThisPeerIsBounded_B466(t *testing.T) {
 			Target: "system/tree", Operation: "put", Params: cbor.RawMessage{0xa0}, Reason: "ttl_exhausted", ChainID: "chain-b466",
 			OriginalAuthor: local.ContentHash, SuspendedAt: 1709500000000,
 		})
-		params, err := types.ContinuationResumeRequestData{DeliverTo: &types.DeliverySpec{URI: "/peer/system/inbox/b466"}}.ToEntity()
+		params, err := types.ContinuationResumeRequestData{DeliverTo: &types.DeliverySpec{URI: "/" + string(kp.PeerID()) + "/system/inbox/b466"}}.ToEntity()
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -428,18 +428,14 @@ func MergeRequestDataFromEntity(e entity.Entity) (MergeRequestData, error) {
 	return d, nil
 }
 
-// ExtractRequestData is the data payload for system/tree/extract-request.
-//
-// `Since` (proposed, OPEN per PROPOSAL-TREE-EXTRACT-SINCE.md):
-// trie root hash the caller already has; when set, the extracted envelope
-// includes only paths whose bindings differ from `since`. Mutually
-// exclusive with `Paths` (impl MUST reject with 400 conflicting_filters
-// if both are set).
+// ExtractRequestData is the data payload for system/tree/extract-request
+// (EXTENSION-TREE §6.1). It has no `since`: that parameter was withdrawn in
+// TREE v3.15 ("tree:extract filters by paths only"); incremental transport
+// is REVISION fetch-diff.
 type ExtractRequestData struct {
-	Prefix string    `cbor:"prefix"`
-	TreeID string    `cbor:"tree_id,omitempty"`
-	Paths  []string  `cbor:"paths,omitempty"`
-	Since  hash.Hash `cbor:"since,omitzero"`
+	Prefix string   `cbor:"prefix"`
+	TreeID string   `cbor:"tree_id,omitempty"`
+	Paths  []string `cbor:"paths,omitempty"`
 }
 
 // ToEntity creates a system/tree/extract-request entity.

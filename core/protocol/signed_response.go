@@ -135,14 +135,26 @@ func responseSignatures(resp entity.Envelope) []types.SignatureData {
 // it: a response to a request whose audience is the session's peer (or names
 // none) verifies under the session's key, as VerifyResponse; one whose
 // audience is another peer verifies only under a carried system/peer whose
-// derived peer_id (§7.4) is that audience. Every carried candidate is tried and
-// none is chosen by order; the session's key decides nothing for such a
-// request, so the session peer's own answer to it is discarded like any
-// response that does not verify. The reading is rust's and py's interim on
-// A-M2-1 (go -09-f), pending arch.
+// derived peer_id (§7.4) is that audience (-M Am. 1 §9.1, §9.3). Every carried
+// candidate is tried and none is chosen by order; the session's key decides
+// nothing for such a request, so the session peer's own answer to it is
+// discarded like any response that does not verify.
+//
+// One refusal is the session's peer's own whatever the audience: a refusal
+// judged before member types, the drain's 503 session_closing (§4.0; §5.2's
+// "What comes before the order": every other refusal before member types is
+// the receive boundary's and names no envelope). No peer that audience names
+// judged anything, so M2 does not bind it (-M Am. 2 §10.1, R-M1), and it is
+// accepted under the session's key. It ends the wait with "not admitted,
+// resend": it grants nothing, and the session's peer could as well have sent
+// nothing. Any other answer the session's key signs, for another audience, is
+// still discarded.
 func VerifyResponseForAudience(resp entity.Envelope, session entity.Entity, sessionPeer crypto.PeerID, audience string, request hash.Hash) error {
 	if audience == "" || crypto.PeerID(audience) == sessionPeer {
 		return VerifyResponse(resp, session, request)
+	}
+	if IsSessionClosing(resp) && VerifyResponse(resp, session, request) == nil {
+		return nil
 	}
 	tried := false
 	for _, e := range resp.Included {
@@ -158,6 +170,22 @@ func VerifyResponseForAudience(resp entity.Envelope, session entity.Entity, sess
 		return fmt.Errorf("%w: the request's audience %s is not the session's peer and no carried system/peer derives to it (-M M2)", ErrResponseSignature, audience)
 	}
 	return ErrResponseSignature
+}
+
+// IsSessionClosing reports whether resp is the drain's refusal, 503
+// session_closing (§4.0): the one refusal judged before member types that
+// names its envelope (-M Am. 2 §10.1).
+func IsSessionClosing(resp entity.Envelope) bool {
+	rd, err := types.ExecuteResponseDataFromEntity(resp.Root)
+	if err != nil || rd.Status != 503 {
+		return false
+	}
+	var errEnt entity.Entity
+	if decodeRawEntity(rd.Result, &errEnt) != nil {
+		return false
+	}
+	var ed types.ErrorData
+	return decodeEntity(errEnt.Data, &ed) == nil && ed.Code == "session_closing"
 }
 
 // derivesTo reports whether the system/peer e derives to pid (§7.4).

@@ -23,13 +23,17 @@ import (
 //     both checks refuse: the child is judged under the parent's grant, never
 //     the propagated caller capability. The propagated value is still there,
 //     for attribution only.
-//   - Row 63's half that row 64 could break: the parent runs as the peer's
-//     own act (§6.8 row 3, no check) → both checks pass, the parent's grant
-//     notwithstanding.
+//   - -C Am. 7 §13.1 (row 64 arm (c)): the parent is a handler the peer
+//     started, running as the peer's own act → the child is NOT the peer's
+//     own act; both checks refuse under the parent's grant. The peer's own
+//     act ends at the root.
+//   - Row 63, at the root: the peer's own dispatch itself (a context that is
+//     no handler, marked the peer's own act) → the handler it reaches is the
+//     peer's own act and both checks pass (§6.8 row 3, no check).
 //
 // Red before row 64: the child's CallerCapability was the propagated caller
-// capability, so the first arm passed both checks. Red if the own act is not
-// carried to the child: the second arm is judged under the parent's grant.
+// capability, so the first arm passed both checks. Red before -C Am. 7: the
+// own act was carried to every sub-dispatch, so the second arm passed both.
 func TestPost084CAm6Rows63And64_TheChildOfASubDispatchIsJudgedUnderItsAuthority(t *testing.T) {
 	kp, _ := crypto.Generate()
 	id, _ := kp.IdentityEntity()
@@ -80,11 +84,16 @@ func TestPost084CAm6Rows63And64_TheChildOfASubDispatchIsJudgedUnderItsAuthority(
 	}
 	caller := tok("*", "/*/*")
 	parentGrant := tok("*", "app/only/*")
+	var runAs func(handler.DispatchOrigin, entity.Entity, string, entity.Entity)
 	run := func(origin handler.DispatchOrigin, callerCap entity.Entity) {
+		t.Helper()
+		runAs(origin, callerCap, "test/row64/parent", parentGrant)
+	}
+	runAs = func(origin handler.DispatchOrigin, callerCap entity.Entity, pattern string, grant entity.Entity) {
 		t.Helper()
 		seen, act, served = nil, nil, nil
 		parent := &handler.HandlerContext{Origin: origin, Store: cs, LocationIndex: li, LocalPeerID: kp.PeerID(),
-			LocalIdentityHash: id.ContentHash, HandlerPattern: "test/row64/parent", HandlerGrant: parentGrant, CallerCapability: callerCap}
+			LocalIdentityHash: id.ContentHash, HandlerPattern: pattern, HandlerGrant: grant, CallerCapability: callerCap}
 		resp, err := d.makeLocalExecute(context.Background(), parent)(context.Background(), child, "revoke", grant813Params(t))
 		if err != nil {
 			t.Fatal(err)
@@ -109,13 +118,28 @@ func TestPost084CAm6Rows63And64_TheChildOfASubDispatchIsJudgedUnderItsAuthority(
 	}
 
 	run(handler.OriginPeer, entity.Entity{})
+	if seen.PeerOwnAct() {
+		t.Fatal("-C Am. 7 §13.1: a sub-dispatch by a handler the peer started is the peer's own act; it ends at the root")
+	}
+	if seen.CallerCapability.ContentHash != parentGrant.ContentHash {
+		t.Errorf("-C Am. 7 §13.1: the child's principal is %s, want the parent's grant (§5.2 state (b))", seen.CallerCapability.ContentHash)
+	}
+	if act == nil {
+		t.Error("-C Am. 7 §13.1: beneath the peer's own act, the child's act passed outside the parent's grant")
+	}
+	if served == nil {
+		t.Error("-C Am. 7 §13.1: beneath the peer's own act, the child's caller-path check passed outside the parent's grant")
+	}
+
+	// The root: the peer's own dispatch, from a context that is no handler.
+	runAs(handler.OriginPeer, entity.Entity{}, "", entity.Entity{})
 	if !seen.PeerOwnAct() {
-		t.Fatal("row 63: a sub-dispatch of the peer's own act is not the peer's own act")
+		t.Fatal("row 63: the handler the peer's own dispatch reaches is not the peer's own act")
 	}
 	if act != nil {
-		t.Errorf("row 63: the peer's own act failed the path check at its sub-dispatch: %d", act.Status)
+		t.Errorf("row 63: the peer's own act failed the path check at the root: %d", act.Status)
 	}
 	if served != nil {
-		t.Errorf("row 63: the peer's own act failed the caller-path check at its sub-dispatch: %d", served.Status)
+		t.Errorf("row 63: the peer's own act failed the caller-path check at the root: %d", served.Status)
 	}
 }

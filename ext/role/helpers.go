@@ -2,6 +2,7 @@ package role
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -60,6 +61,8 @@ func nowMillis() uint64 {
 
 // effectiveExpiresAt resolves the expiration to use on a role-derived
 // capability token per EXTENSION-ROLE v2.0 §5.3 — MIN_DEFINED over the
+// absolute bounds (the role TTL enters through roleTTLBound, never raw;
+// core -N's max_delegation_ttl clamp is applied after, MintCarry.ClampExpiry)
 // four bound sources (parent, role TTL, caller cap; the handler-policy
 // source is collapsed into role TTL for this impl since it has no
 // separate handler-policy plumb). Each source is *uint64 with nil
@@ -98,6 +101,21 @@ func parentCapExpires(hctx *handler.HandlerContext) *uint64 {
 		return nil
 	}
 	return data.ExpiresAt
+}
+
+// roleTTLBound is §5.3's role.ttl term for a token minted at createdAt.
+// role.ttl is a DURATION, so it enters the minimum as createdAt + ttl; a sum
+// that is not representable is absent from the minimum, never saturated
+// (ROLE §5.3, "role.ttl is a duration, and an unrepresentable one is
+// DROPPED"; core -N Am. 1 §10.3, R-A5). Until 2026-12-10 go entered the
+// duration as an absolute expires_at, so a role with ttl 60000 minted tokens
+// that expired in 1970.
+func roleTTLBound(createdAt uint64, ttl *uint64) *uint64 {
+	if ttl == nil || *ttl > math.MaxUint64-createdAt {
+		return nil
+	}
+	v := createdAt + *ttl
+	return &v
 }
 
 // roleMetadataTTL extracts the `ttl` field from a role definition's
@@ -309,15 +327,20 @@ func issueRoleDerivedCap(
 	granteeHash hash.Hash,
 	derivedGrants []types.GrantEntry,
 	parent hash.Hash,
+	createdAt uint64,
 	expiresAt *uint64,
+	caveats *types.DelegationCaveats,
 ) (issuedCap, error) {
 	tok := types.CapabilityTokenData{
 		Grants:    derivedGrants,
 		Granter:   types.SingleSigGranter(localIdentity.ContentHash),
 		Grantee:   granteeHash,
-		CreatedAt: nowMillis(),
+		CreatedAt: createdAt,
 		ExpiresAt: expiresAt,
 		Nonce:     capability.NewNonce(),
+		// Core -N rule 4: the depth a mint at a caller's request leaves
+		// (roleMintCarry); nil for a mint no caller's chain restricts.
+		DelegationCaveats: caveats,
 	}
 	if !parent.IsZero() {
 		p := parent
@@ -553,4 +576,26 @@ func revokeRoleDerived(hctx *handler.HandlerContext, h hash.Hash, reason string)
 	}
 	_, err = hctx.RevokeCapability(h, reason)
 	return err
+}
+
+// roleMintCarry is core -N rule 4 at a role-derived mint, which is a root
+// minted at a caller's request (ROLE §5.1, §5.3 item 4, RL2): it stands as a
+// child of the caller's presented leaf, whichever handler makes it (-N Am. 1
+// §10.5, R-A6). So the rule reads the caller's chain, never the role
+// handler's grant: that grant bounds the token's lifetime (§5.3 item 1),
+// never its position. denied reports that a delegation caveat of that chain
+// forbids the mint (403 capability_denied, before RL2); the carry is still
+// returned, for a caller that does not refuse. A mint with no grants is
+// never refused for a caveat (N-e); the caller decides that.
+func roleMintCarry(hctx *handler.HandlerContext, createdAt uint64) (carry capability.MintCarry, denied error) {
+	return hctx.MintCaveats(hctx.CallerCapability, createdAt)
+}
+
+// roleMintExpiry is a role-derived token's expires_at at a mint at
+// createdAt: §5.3's MIN_DEFINED over the handler grant's expires_at, the
+// role's ttl (a duration, roleTTLBound) and the caller's expires_at, then
+// clamped within the least max_delegation_ttl of the caller's chain (core -N
+// rule 4; -N Am. 1 §10.3: an overflowing bound drops out).
+func roleMintExpiry(carry capability.MintCarry, createdAt uint64, handlerGrant, roleTTL, caller *uint64) *uint64 {
+	return carry.ClampExpiry(createdAt, effectiveExpiresAt(handlerGrant, roleTTLBound(createdAt, roleTTL), caller))
 }

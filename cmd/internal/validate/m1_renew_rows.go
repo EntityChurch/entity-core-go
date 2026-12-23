@@ -23,16 +23,17 @@ const (
 	rowRenewDialer1 = "renew_served_by_the_dialing_end"
 	rowRenewEmpty1  = "renew_of_an_empty_assembly_is_an_empty_grant"
 
-	renewDialer1Ref = "ENTITY-CORE-PROTOCOL §4.4 as amended by core PROPOSAL-POST-0.8.4-M DRAFT 1 M1 and its row RENEW-DIALER-1 (no longer held, ruled 2026-12-09) — after AUTH-GRANT-1, the harness sends connect:renew down the session the target dialed → 200, a system/capability/grant whose token, the granter's system/peer and a signature by it over the token are in the response's included and verify, granted by the target to the harness identity. Control: past §4.10(h) → 429 rate_limited (at the dialing end the per-source limb's source is the session's peer); the bound is the deployment's, so a run that does not reach it is inconclusive"
+	renewDialer1Ref = "ENTITY-CORE-PROTOCOL §4.4 as amended by core PROPOSAL-POST-0.8.4-M Am. 1 section 9.4 and its row RENEW-DIALER-1 (section 9.7; no longer held), with Am. 2 section 10.5 (R-M6) — after AUTH-GRANT-1, the harness sends connect:renew down the session the target dialed → 200, a system/capability/grant whose token, the granter's system/peer and a signature by it over the token are in the response's included and verify, granted by the target to the harness identity. Control: past §4.10(h) → 429 rate_limited (at the dialing end the per-source limb's source is the session's peer); the peer's bound is its own (§4.10's finite, declared), so a control that does not fire within the bound the harness drives is INCONCLUSIVE, never a pass (Am. 2 section 10.5)"
 	// renewEmptyNotApplicableMarker is the phrase RENEW-EMPTY-1 stamps where
-	// §9.7 rules it not applicable; result.go's isNotApplicable keys on it.
-	renewEmptyNotApplicableMarker = "not-applicable: RENEW-EMPTY-1's state is unreachable at this target (-M Am. 1 §9.7)"
+	// section 9.7 rules it not applicable; result.go's isNotApplicable keys on it.
+	renewEmptyNotApplicableMarker = "not-applicable: RENEW-EMPTY-1's state is unreachable at this target (-M Am. 1 section 9.7; Am. 2 section 10.5: CONFORMANCE-SUITE §5's class, out of the figure)"
 
-	renewEmpty1Ref = "ENTITY-CORE-PROTOCOL §4.4 as amended by core PROPOSAL-POST-0.8.4-M DRAFT 1 M1 and its row RENEW-EMPTY-1 (ruled 2026-12-09) — the harness sends connect:renew to a dialing peer whose floor and policy give the harness nothing → 200, a grant whose token's grants is [], verifiable from the response's included; never a refusal, never no grant. Control: the peer's policy entry for the harness grants one path → renew returns a grant carrying that entry. A target whose floor gives the harness something cannot be put in the state: not applicable, named"
+	renewEmpty1Ref = "ENTITY-CORE-PROTOCOL §4.4 as amended by core PROPOSAL-POST-0.8.4-M Am. 1 section 9.4 and its row RENEW-EMPTY-1 (section 9.7) — the harness sends connect:renew to a dialing peer whose floor and policy give the harness nothing → 200, a grant whose token's grants is [], verifiable from the response's included; never a refusal, never no grant. Control: the peer's policy entry for the harness grants one path → renew returns a grant carrying that entry. A target whose floor gives the harness something cannot be put in the state: not applicable, with that condition named, not a pass and not counted in the figure (Am. 2 section 10.5, R-M7: the class ENTITY-CORE-CONFORMANCE-SUITE §5 states for a conditional handler; its general form is -D's to state)"
 )
 
-// runRenewRows is -M Amendment 1 §9.4's two rows at the dialing end: the
-// harness renews down the session the target dialed.
+// runRenewRows is -M Amendment 1 section 9.4's two rows at the dialing end (section 9.7),
+// as Amendment 2 section 10.5 restates them: the harness renews down the session
+// the target dialed.
 func runRenewRows(ctx context.Context, r *CheckRunner, client *PeerClient) {
 	r.Declare(rowRenewDialer1, renewDialer1Ref)
 	r.Run(rowRenewDialer1, func() CheckOutcome { return probeRenewDialer1(ctx, client) })
@@ -167,7 +168,9 @@ func probeRenewDialer1(ctx context.Context, client *PeerClient) CheckOutcome {
 		return FailCheck("control: " + other + " (" + renewDialer1Ref + ")")
 	}
 	if !limited {
-		return WarnCheck(fmt.Sprintf("INCONCLUSIVE control: %d renews on one session within 3 s and none was 429 rate_limited; the bound is the deployment's (§4.10(h)), so it may be above that. The renew itself held (200, a grant the target signed for the harness)", sent))
+		// -M Am. 2 section 10.5 (R-M6): a control that cannot fire is INCONCLUSIVE,
+		// never a pass.
+		return WarnCheck(fmt.Sprintf("INCONCLUSIVE control: %d renews on one session within 3 s and none was 429 rate_limited; the bound is the deployment's (§4.10(h)), so it may be above that, and a control that does not fire is never a pass (-M Am. 2 section 10.5). The renew itself held (200, a grant the target signed for the harness)", sent))
 	}
 	return PassCheck(fmt.Sprintf("the dialing end served renew: 200, a grant it signed for the harness, verifiable from the response; control: 429 rate_limited within %d renews", sent))
 }

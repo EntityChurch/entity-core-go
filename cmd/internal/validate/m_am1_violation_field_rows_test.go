@@ -11,8 +11,9 @@ import (
 )
 
 // TestViolationFieldAm1RowsAgainstThisTree drives VIOLATION-FIELD-2…4 (-M
-// Amendment 1 §9.7) against a peer built from this tree with the type
-// extension wired, over the session binding the gate runs.
+// Amendment 1 §9.7) and VIOLATION-FIELD-5…8 (Amendment 2 §10.5) against a
+// peer built from this tree with the type extension wired, over the session
+// binding the gate runs.
 func TestViolationFieldAm1RowsAgainstThisTree(t *testing.T) {
 	sessionDefaultsForTest(t)
 	p := startOrderPeer(t, peer.WithSession(true), peer.WithHandler("system/type", typeext.NewHandler()),
@@ -32,7 +33,8 @@ func TestViolationFieldAm1RowsAgainstThisTree(t *testing.T) {
 			t.Fatalf("handshake: %s: %s", c.Name, c.Message)
 		}
 	}
-	want := map[string]bool{rowViolationField2: false, rowViolationField3: false, rowViolationField4: false}
+	want := map[string]bool{rowViolationField2: false, rowViolationField3: false, rowViolationField4: false,
+		rowViolationField5: false, rowViolationField6: false, rowViolationField7: false, rowViolationField8: false}
 	for _, c := range runType(ctx, client) {
 		if _, ok := want[c.Name]; !ok {
 			continue

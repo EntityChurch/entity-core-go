@@ -77,8 +77,8 @@ func (h *Handler) handleCreate(ctx context.Context, req *handler.Request) (*hand
 		types.AttestationCreateResultData{AttestationHash: attHash})
 }
 
-// handleSupersede produces a successor attestation per §6.2. Looks up
-// previous_hash, copies its attesting/attested into the new attestation, sets
+// handleSupersede produces a successor attestation per §6.2. Admits
+// previous_hash (admit.go), copies its attesting/attested into the new attestation, sets
 // supersedes=previous_hash, applies the request's properties / time bounds,
 // and stores at the resource path.
 func (h *Handler) handleSupersede(ctx context.Context, req *handler.Request) (*handler.Response, error) {
@@ -97,10 +97,17 @@ func (h *Handler) handleSupersede(ctx context.Context, req *handler.Request) (*h
 		return handler.NewErrorResponse(400, "invalid_request",
 			"decode AttestationSupersedeRequest: "+err.Error())
 	}
-	prev, err := loadAttestation(hctx.Store, body.PreviousHash)
+	// previous_hash is admitted by supplied or readable, never by held, and
+	// an inadmissible one answers exactly as one not held (core §6.8; arch
+	// -09-q §5). admit.go.
+	prev, admitted, err := admitPrevious(hctx, path, body.PreviousHash)
 	if err != nil {
-		return handler.NewErrorResponse(404, "previous_not_found",
-			"supersede previous_hash: "+err.Error())
+		// Admitted, and not an attestation: the caller supplied it or may
+		// read it, so saying so discloses nothing.
+		return handler.NewErrorResponse(404, "previous_not_found", "supersede: "+err.Error())
+	}
+	if !admitted {
+		return previousNotHeld()
 	}
 	prevHash := body.PreviousHash
 	att := types.AttestationData{

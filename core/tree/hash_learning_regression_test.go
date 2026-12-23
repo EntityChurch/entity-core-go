@@ -14,8 +14,8 @@ import (
 )
 
 // Regression teeth for two of the three tree defects fixed 2026-11-19 (the
-// third, since-mode extract's per-binding filter, is
-// TestExtractSince_FiltersExcludedBindings).
+// third, since-mode extract's per-binding filter, left with the withdrawn
+// `since` parameter: EXTENSION-TREE 4.19 §6.1).
 
 func treeReq(h *Handler, hctx *handler.HandlerContext, op string, params entity.Entity, res *types.ResourceTarget) (*handler.Response, error) {
 	hctx.Resource = res
