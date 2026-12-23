@@ -1,6 +1,6 @@
 # entity-core-go — status
 
-_Updated: 2026-12-03 · release: **0.11.0** (`CHANGELOG.md`) · protocol implemented: `ENTITY-CORE-PROTOCOL` **0.8.4**_
+_Updated: 2026-12-21 · release: **0.12.0** (`CHANGELOG.md`) · protocol implemented: `ENTITY-CORE-PROTOCOL` **0.8.4.18**_
 
 **This file is the rolling status for this repo** — one file, re-measured rather
 than appended to. It replaces its previous text whole on each update.
@@ -14,7 +14,7 @@ conformance validator the three are measured with.
 
 - **Three Go modules** in one `go.work` workspace: `core` (the protocol library,
   a strict 13-package DAG: `errors → ecf → hash → entity, crypto, store, types,
-  wire → capability → handler → protocol, tree → peer`), `ext` (28 system
+  wire → capability → handler → protocol, tree → peer`), `ext` (32 system
   extensions, each depending only on `core`), and `cmd` (the peer, the validator
   and interop tooling).
 - **Go 1.25, pure Go, no cgo.** `core/go.mod` is the list of external
@@ -27,35 +27,38 @@ conformance validator the three are measured with.
 
 ## Where it is
 
-**Protocol text implemented: `ENTITY-CORE-PROTOCOL` 0.8.4**
+**Protocol text implemented: `ENTITY-CORE-PROTOCOL` 0.8.4.18**
 (`specs/ENTITY-CORE-PROTOCOL.md` sha256
-`79f84bb1b76d3e05dfbba9690b745bda845f9965eab1fa6cb2d9e35157548668`). 0.8.4 is not
-yet a tagged protocol release; this line is restated when it is. 0.8.4 is a wire
-break with the protocol 0.10.0 implemented, so **0.11.0 does not interoperate
-with a peer at 0.10.0 or earlier.**
+`968d25c567ac1678facc657031c5e717407d0a5534a27803a2c4d727b3c96cb2`). 0.8.4.18 is
+not yet a tagged protocol release; this line is restated when it is. 0.12.0
+changes several wire answers that 0.11.0 gives (the CHANGELOG's breaking section
+lists each), and `system/revision` in particular is not compatible with 0.11.0:
+its conflict record and its merge rule changed shape.
 
-**Conformance, measured 2026-12-03** with `./scripts/validate-complete.sh`,
+**Conformance, measured 2026-12-21** with `./scripts/validate-complete.sh`,
 every pass exit 0, each number anchored on that pass's `check_set_digest`:
 
 | Pass | P / W / F / S | check set |
 |---|---|---|
-| 1, every surface, over `ecs` | **1945 / 12 / 0 / 0** of 1957 | `sha256:1be2486c…` |
-| 1b, core profile | **888 / 12 / 0 / 0** of 1025, plus 125 rows out of profile | `sha256:d25b0e50…` |
-| 6, every surface, over `plain` | **1939 / 12 / 0 / 0** of 1951 | `sha256:776f8713…` |
-| 8, every surface, over `tls13` | **1941 / 12 / 0 / 0** of 1953 | `sha256:393a8676…` |
+| 1, every surface, over `ecs` | **2094 / 9 / 0 / 0** of 2103 | `sha256:21ade676…` |
+| 1b, core profile | **951 / 9 / 0 / 0** of 960, plus 131 rows out of profile | `sha256:0eed5a6d…` |
+| 6, every surface, over `plain` | **2088 / 9 / 0 / 0** of 2097 | `sha256:8e1ca048…` |
+| 8, every surface, over `tls13` | **2090 / 9 / 0 / 0** of 2099 | `sha256:42cd5616…` |
 
 The gate's other passes are 0 F, 0 S. A skip counts as a failure. The validator
-defines 79 categories; `go run ./cmd/validate-peer -list-categories` prints the
-live set.
+defines its categories in one place; `go run ./cmd/validate-peer -list-categories`
+prints the live set.
 
-**What changed since 0.10.0, in one paragraph** (the CHANGELOG has each item):
-every connection is an authenticated, encrypted session over a named channel
-binding (`ecs` and `tls13` served by default, `plain` only on request); every
-response is signed and names its request; a handler's authority is the grant it
-declares, with no default self-grant; a token this peer issued is honored only
-while it holds its record of issuing it; cross-peer subscription delivery runs
-under a token rooted at the inbox's owner; store failures and unresolvable trie
-nodes are reported as what they are rather than as `not_found` or a short `200`.
+**What changed since 0.11.0, in one paragraph** (the CHANGELOG has each item):
+`system/revision` merges each path by its own frontier and keeps an open
+conflict as a record inside the versioned prefix, so every peer holding a version
+holds its conflicts; a failed pull says which party failed. Two new extensions
+reach the host: `host/filesystem` serves the host's directories as named roots,
+keeps what a deletion from elsewhere would destroy for recovery, and never rolls
+back a change it missed; `host/process` runs a program a grant names. A mint at a
+caller's request passes on no more than the presented capability could, a
+handshake mint revokes nothing, a handler's own writes are judged against its
+grant, and a stored record arms only while it is the record its operation wrote.
 
 **Deliberately switched off or removed:**
 
@@ -64,6 +67,10 @@ nodes are reported as what they are rather than as `not_found` or a short `200`.
   works.
 - **The durability extension** is withdrawn from the specifications and no
   longer implemented; `durability_request` is ignored as an unknown member.
+- **`system/revision`'s whole-tree merge** and its peer-local conflict store are
+  removed; per-file is the only build.
+- **The peer serves `host/filesystem`, not `local/files`.** The `local/files`
+  package (`ext/localfiles`) still ships, for a program that embeds it.
 
 ## Known limits
 

@@ -135,7 +135,7 @@ TYPES=go,rust,python ./scripts/test-cross-peer.sh                        # conve
   and code a peer answers, whether a request is admitted, the bytes sent and
   accepted) and the exported Go API of `core` and `ext`. **Out:** `cmd/` (CLIs,
   validator rows and output), every `internal/` package, log prose.
-- **This cut is `0.11.0`** (`0.10.0` is published). Derive the breaking verdict
+- **This cut is `0.12.0`** (`0.11.0` is published). Derive the breaking verdict
   from `git diff upstream/master dev` and the commits, never from the CHANGELOG's
   own prose, and write it into the release section.
 

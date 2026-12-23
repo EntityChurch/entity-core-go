@@ -106,7 +106,7 @@ The recipe needs:
 | `deref_included` transform_op | DOUBTS §9b (pending arch ratification) | `ext/continuation/transform_ops.go` |
 | Envelope `Included` cross-peer preservation | DOUBTS §7 (pending arch ratification as normative invariant) | `core/protocol/local.go:DispatchLocalEnvelope` |
 
-All four are implemented in Go (commits `5591ad9`, `5239ff3`, `8e7b6cc`, `2c3a976`). The latter two are open doubts for arch ratification — Go's posture is "land ahead, rebase to ratified spelling."
+All four are implemented in Go. The last two are not yet in the specification, so their spelling may change when they are.
 
 ## 5. Validation
 

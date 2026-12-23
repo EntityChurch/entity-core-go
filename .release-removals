@@ -123,3 +123,29 @@ ext/httplive/ce1_httplive_test.go
 ext/httplive/endtoend_test.go
 ext/httplive/p2p_test.go
 ext/httplive/roundtrip_test.go
+
+# ── The one-live-token rule was withdrawn, and the rows that asserted it ─────
+# A peer pair no longer holds exactly one live session token: a new handshake
+# mints a token and revokes none, and a withdrawal names every root it ends.
+# The validator rows that asserted the old rule went with it; the redial rows
+# in `cmd/internal/validate/redial.go` check the rule as it stands. The test
+# of the old handshake grant went for the same reason. CHANGELOG 0.12.0,
+# "Changed in ways that can break an existing caller".
+cmd/internal/validate/b1_live_token_rows.go
+core/peer/handshake_grant_p_test.go
+
+# ── A tree extract has no `since` ─────────────────────────────────────────────
+# `system/tree` `extract` takes no `since` parameter any more: it filters by
+# `paths` only, and incremental transport is `system/revision` `fetch-diff`.
+# The tests of the parameter went with it. CHANGELOG 0.12.0.
+core/tree/a67_extract_since_test.go
+
+# ── Revision: per-file is the only build, and the older merge path is gone ──
+# `system/revision` keeps each file as its own record and merges file by file;
+# the earlier whole-tree merge path and its fast-forward conflict handling were
+# removed, with their tests. A failed pull now says which party failed and how,
+# so the tests of the two retired error codes went too. CHANGELOG 0.12.0.
+ext/revision/caller_side_test.go
+ext/revision/downstream_error_test.go
+ext/revision/ff_conflict.go
+ext/revision/ff_conflict_test.go

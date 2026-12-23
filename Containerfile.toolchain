@@ -1,0 +1,11 @@
+# The toolchain `make test`, `vet`, `race`, `fmt`, `tidy` and `test-starved` run
+# in: the stock Go image, plus what the tests need from a host.
+#
+# tmux: the host/process screen tests read a session's screen through a terminal
+# other than the bridge's own, and fail, never skip, on a host that has none.
+# trixie, not bookworm: the rows agree with tmux 3.5a and not with bookworm's
+# 3.3a, which draws an erase made under a background colour without it.
+FROM golang:1.25-trixie
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tmux \
+ && rm -rf /var/lib/apt/lists/*

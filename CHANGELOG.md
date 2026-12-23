@@ -55,7 +55,87 @@ fleet version. The fleet shares a cut **date**, never a number.)
 
 Development lands on `dev`; `master` carries the last release.
 
+## [0.12.0] — 2026-12-21
+
+Implements `ENTITY-CORE-PROTOCOL` 0.8.4.18.
+
 ### Changed in ways that can break an existing caller
+
+- **`system/revision` implements `EXTENSION-REVISION` 4.0: each path merges
+  by its own frontier, and an open conflict is a record inside the versioned
+  prefix.** An open conflict at `p` is bound at `.conflicts/{p}` within the
+  prefix, so it travels in every version and every peer holding the version
+  holds it. `system/revision/conflict` is `{path, frontier, shown}`: each
+  frontier write names the version that wrote `p` and the entity it bound
+  (absent for a delete), and `shown` is what the display binds at `p`. The
+  0.11.0 record, with its `caller_side`, and the peer-local conflict store
+  are gone: which write is the reader's own is computed. A conflict closes on
+  any write to its unit (the path, its record, or a kept copy), and `resolve`
+  does that in one act. The merge rule is read from the state
+  (`.merge-rule`), never from a merge base, and neither a per-call value nor
+  peer-local configuration decides a path a sync merge decided. The
+  `merge_order` configuration member is retired: a config carrying it is not
+  refused, and it is not read. At a prefix's top level, `.conflicts` and
+  `.merge-rule` are reserved.
+
+- **A failed `system/revision` `pull` says which party failed and how;
+  `502 remote_fetch_failed` and `502 incomplete_fetch` are retired.** No
+  answer from the remote is the transport's own code (`503 recv_timeout`,
+  `503 connection_broken`); a pull that never reached it is
+  `503 no_open_connection`. A remote that answered an error is
+  `502 remote_refused`, carrying `remote_status` and `remote_code`
+  (`types.ErrorData.RemoteStatus`, `RemoteCode`), never the remote's message.
+  An error with no code, or an answer that is not the envelope the operation
+  declares, is `502 protocol_error`. A remote that did not serve what its own
+  history declares is `502 incomplete_walk`, with `missing_hash` and
+  `declared_by`.
+
+- **`system/revision` `fetch`, `pull` and `push` take a remote only as a
+  canonical peer id**, and refuse anything else `400 invalid_params` before
+  anything is dialed or bound. Before, `fetch` and `pull` admitted another
+  spelling of a peer id, which could never be proven by the responder and
+  failed at the dial, and `push` bound any string, separators and dot
+  segments included.
+
+- **A three-way field merge reads a key one side removed as absent, never as
+  `null`.** Before, such a key merged as `key: null`, and a side setting a key
+  to `null` that the other removed merged silently instead of conflicting.
+  Each side's values are kept as its own bytes, data that is not a CBOR map
+  gets no field merge, and a dry run stores nothing.
+
+- **An inbound EXECUTE whose `chain_depth` is past the ceiling is refused
+  `429 bounds_exceeded`**, after authorization and before the handler runs.
+  Before, the ceiling was applied only to sub-dispatches this peer made, so
+  such a request was served.
+
+- **`system/compute` stores a closure or entity that an array binding holds
+  by its bare hash, never inline.** A stored `compute/scope` is the
+  environment of every closure over it, so its hash changes for any scope
+  with such an array, and with it the environment those closures name. Before,
+  go put the whole entity in the scope, and named an environment no other
+  implementation computes.
+
+- **`system/role` `define` under a chain whose delegation caveats deny is
+  refused `403 capability_denied` before it writes anything**, with or
+  without assignees. Before, the definition was written and the cascade that
+  re-derives assignees' tokens was skipped, which left every assignee on the
+  old definition's token indefinitely.
+
+- **A handler's own writes, made outside any request (a hook, a sweep, a
+  timer, a recovery), are judged against that handler's grant before they
+  bind** (`handler.NewOwnCode`). A write the grant does not cover, as
+  `system/tree` `put` on the path, is refused with
+  `handler.ErrOwnCodeWriteDenied` and nothing is written. Before, such writes
+  were checked against nothing, and in the identity, role, revision and peer
+  code several of them were made as the peer's own act, often on data another
+  party had sent.
+
+- **`peer.WithSeedPolicyFromFile` refuses a file whose grant carries
+  `allowances` or `constraints`**, by panicking with the entry and key named,
+  as it does for a file it cannot read. A `null` value is read as absent.
+  Before, the file was parsed without error and both keys were dropped, so a
+  grant meant to be narrowed started the peer without its limits.
+  `peer.WithSeedPolicy` is unchanged.
 
 - **`system/revision` `fetch` and `pull` take `since` as a list of versions,
   and `types.RevisionFetchParamsData.Since` and
@@ -129,6 +209,21 @@ Development lands on `dev`; `master` carries the last release.
   holding a recovery directory from an earlier build (`.entity-trash/` or
   `.host-filesystem/trash/`) has it moved into the new one when it is
   configured, if the root is writable; until then the old name is not served.
+
+- **`system/handler` `register` under a chain whose delegation caveats deny
+  is clamped by that chain's `max_delegation_ttl` even when its grant scope is
+  empty.** An empty scope is still admitted, as before, but the grant it
+  stores now expires no later than the mint time plus the chain's least
+  `max_delegation_ttl`, and a chain whose least `max_delegation_ttl` is 0
+  refuses it `403 capability_expired`. Before, a denial dropped the bound and
+  the grant had none.
+
+- **After a restart, `host/filesystem` unbinds a file deleted from the disk
+  while the peer was down**, at the root's next rescan, when the entity bound
+  there is the one the peer last saw on that disk. A deletion of more than
+  `max_unbind_fraction` of the root is still held for the owner. Before, a
+  start knew nothing of what the disk had held, and such a file stayed bound
+  until it was deleted again.
 - **A capability grants what each of its entries grants, in any order.** An
   entry that covers a request and grants less for it no longer refuses or
   narrows an access a later entry grants: a `run` of a program only the
@@ -650,6 +745,17 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Added
 
+- **`peer.WithTreeEventSinkReportingLoss`: a tree-event consumer that is told
+  when it misses an event.** Its hook runs for each event the sink loses,
+  whether its own buffer was full or the head of the pipeline was
+  (`store.NotifyingLocationIndex.SetDropHook`). The hook runs inside the tree
+  write, so it must only mark and wake. `WithTreeEventSink` is unchanged.
+
+- **`host/filesystem` keeps what it last saw on a root's disk across a
+  restart**, in `.entity/host-filesystem/seen` (`hostfilesystem.SeenFileName`)
+  under the root, which is never served or synced. A read-only root keeps
+  none. `Handler.NoteEventsLost` is the reverse write's loss hook.
+
 - **`tree.TrieLookup`: a binding and the trie node that names it.** It is
   `tree.TrieGet` that also returns the node whose bucket holds the key, so a
   reader that then fails to resolve the bound entity can report that node as
@@ -780,6 +886,24 @@ Development lands on `dev`; `master` carries the last release.
   so does any other committed write at the path, or `HandlerContext.ReleaseBound`.
 
 ### Fixed
+
+- **A file a sync brought in is no longer rolled back when the peer missed
+  the change.** When `host/filesystem` lost a tree event (a full buffer, or a
+  stop while a pull was landing), the disk kept the old file while the tree
+  bound the new one, and the next rescan indexed the old file as a local edit:
+  the incoming version was undone and the undo sent on to other peers. Now a
+  path whose disk still holds what the peer last saw there, under a tree that
+  moved, is never indexed. It is recorded pending with no writer and written
+  when the path is written again. A path whose disk also changed is a
+  conflict, and both are kept. A deletion missed the same way is moved to
+  `.entity/host-filesystem/recovery/`, as a delivered one is. A lost event is
+  detected and the roots are compared with the tree, and every start does the
+  same.
+
+- **A `.entity/` directory holding nothing but `.entity/host-filesystem/` is
+  no longer bound as an empty directory**, so other peers are not handed a
+  `.entity/` they never had, and a cleanup of emptied directories never
+  removes it.
 
 - **A file saved while `system/revision` `merge` or `checkout` is writing the
   folder is never overwritten.** Each operation changes a file only while it
@@ -925,6 +1049,17 @@ Development lands on `dev`; `master` carries the last release.
   time and answered `404 not_found` for an installation that was there.
 
 ### Validator
+
+- **`disk-sync -hfs26`: a folder kept the same by pull, measured when the
+  receiver misses changes.** A baseline of new files, one pull of every file
+  rewritten while the receiver's reverse write loses some of them, then the
+  receiver's watcher restarted. It passes when no binding is replaced by older
+  disk bytes, nothing rolls back to the sender, each missed file keeps its old
+  bytes, and a later write of one lands; a run that misses nothing fails.
+  `entity-peer -files-event-drop-modified N` is the test-only fault that loses
+  the first N file modifications at the reverse write, and
+  `-files-event-buffer` sets its buffer; `peer-manager` forwards both to go
+  peers.
 
 - **A record ended and its old bytes bound back arms nothing, at every site a
   wire caller can reach.** Eight checks: `continuation`, `compute` and

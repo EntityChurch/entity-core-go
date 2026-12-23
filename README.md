@@ -32,8 +32,8 @@ Conformance to the spec is the contract — not the version number, and not a
 green unit suite. Every published number here is pinned to the check set it was
 measured with, per ADR-0012.
 
-**Protocol text implemented: `ENTITY-CORE-PROTOCOL` 0.8.4** (`specs/ENTITY-CORE-PROTOCOL.md` sha256 `79f84bb1b76d3e05dfbba9690b745bda845f9965eab1fa6cb2d9e35157548668`).
-0.8.4 is not yet a tagged protocol release; this line is restated when it is.
+**Protocol text implemented: `ENTITY-CORE-PROTOCOL` 0.8.4.18** (`specs/ENTITY-CORE-PROTOCOL.md` sha256 `968d25c567ac1678facc657031c5e717407d0a5534a27803a2c4d727b3c96cb2`).
+0.8.4.18 is not yet a tagged protocol release; this line is restated when it is.
 
 **Declared bounds before a session is established** (§4.10, §4.2). The spec
 requires these bounds and leaves their values to the implementation:
@@ -47,16 +47,16 @@ requires these bounds and leaves their values to the implementation:
 | a refused `authenticate`'s session | ends within 12 s of accept: the refusal and the `CLOSE` are written within (f)'s 10 s, then the drain runs at most 2 s |
 | a dial, start to a verified `authenticate` response | 10 s |
 
-Measured 2026-12-03 against 0.8.4, `./scripts/validate-complete.sh`, every pass
-exit 0. Each number is anchored on that pass's `check_set_digest`, the digest
+Measured 2026-12-21 against 0.8.4.18, `./scripts/validate-complete.sh`, every
+pass exit 0. Each number is anchored on that pass's `check_set_digest`, the digest
 over the exact assertions the pass ran, so it names the check set it is true of:
 
 | Pass | P / W / F / S | check set |
 |---|---|---|
-| 1, every surface, over `ecs` | **1945 / 12 / 0 / 0** of 1957 | `sha256:1be2486c…` |
-| 1b, core profile (V7 §9.0) | **888 / 12 / 0 / 0** of 1025, plus 125 rows out of profile | `sha256:d25b0e50…` |
-| 6, every surface, over `plain` | **1939 / 12 / 0 / 0** of 1951 | `sha256:776f8713…` |
-| 8, every surface, over `tls13` | **1941 / 12 / 0 / 0** of 1953 | `sha256:393a8676…` |
+| 1, every surface, over `ecs` | **2094 / 9 / 0 / 0** of 2103 | `sha256:21ade676…` |
+| 1b, core profile (V7 §9.0) | **951 / 9 / 0 / 0** of 960, plus 131 rows out of profile | `sha256:0eed5a6d…` |
+| 6, every surface, over `plain` | **2088 / 9 / 0 / 0** of 2097 | `sha256:8e1ca048…` |
+| 8, every surface, over `tls13` | **2090 / 9 / 0 / 0** of 2099 | `sha256:42cd5616…` |
 
 The gate's other passes (the static registers, the posture-gated surfaces, the
 multi-peer suite) are 0 F, 0 S. The gate is also run under `HASH_TYPE=sha384`:
@@ -90,16 +90,20 @@ defined here — this repo has no binary-release target, and defining the verb
 for anything else would break the contract.
 
 A fresh clone — with no sibling repositories present — passes `make build` and
-`make test` standalone. The repository is self-contained: the committed
+`make test` standalone. `make test` runs in a toolchain image
+(`Containerfile.toolchain`: the Go image plus `tmux`, which the `host/process`
+screen tests read a session through), built once on first use. The repository is self-contained: the committed
 `go.work` plus intra-repo `replace` directives tie `core`, `ext`, and `cmd`
 together so nothing external is fetched to build.
 
-Dependencies are kept deliberately few. The protocol library `core/` has
-**exactly two** direct external dependencies — `github.com/fxamacker/cbor/v2`
-(CBOR/ECF) and `github.com/mr-tron/base58` (PeerID encoding). `ext/` adds
-`fsnotify`, `zeroconf`, and `golang.org/x/{crypto,sys,text}`; `cmd/` adds
-`BurntSushi/toml`. A new dependency must be stable, predictable, 30+ days old,
-and drop in without an adapter layer.
+Dependencies are kept deliberately few. The protocol library `core/` imports
+six external modules directly: `github.com/fxamacker/cbor/v2` (CBOR/ECF),
+`github.com/mr-tron/base58` (PeerID encoding), `golang.org/x/crypto` (the
+session cipher), `github.com/cloudflare/circl` (Ed448),
+`github.com/coder/websocket` (the WebSocket transport) and `modernc.org/sqlite`
+(the SQLite store, pure Go). `ext/` adds `fsnotify`, `zeroconf` and
+`golang.org/x/{sys,text}`; `cmd/` adds `BurntSushi/toml`. A new dependency must
+be stable, predictable, 30+ days old, and drop in without an adapter layer.
 
 Every podman invocation is capped (memory/CPU/pids) so a build can't take the
 host down. Defaults are committed in the `Makefile`; override per-machine via
@@ -114,10 +118,14 @@ installs Go; this repo pins no toolchain manager. The default build path is
 pure Go, no CGo.
 
 ```bash
-go build ./...
+go build ./core/... ./ext/... ./cmd/...   # a bare ./... fails under go.work
 go test  ./core/... ./ext/... ./cmd/...
 go vet   ./core/... ./ext/... ./cmd/...
 ```
+
+The `host/process` screen tests need **`tmux` 3.5 or later** on the host: they
+read a session's screen through it, and fail rather than skip where it is
+missing. Under 3.3 they fail on an erase made while a background colour is set.
 
 ---
 
@@ -132,7 +140,7 @@ entity-core-go/
 │           #   (plus internal/testutil, a test helper outside the DAG):
 │           #   errors → ecf → hash → entity, crypto, store, types, wire
 │           #     → capability → handler → protocol, tree → peer
-├── ext/    # 28 system extensions, each depending only on core
+├── ext/    # 32 system extensions, each depending only on core
 └── cmd/    # CLIs, the conformance validator, and interop tooling
 ```
 
@@ -179,7 +187,7 @@ go.entitychurch.org/entity-core-go/cmd
 ```
 
 Downstream consumers (e.g. `entity-workbench-go`) pin the versioned module —
-for example `require go.entitychurch.org/entity-core-go/core v0.11.0` — and
+for example `require go.entitychurch.org/entity-core-go/core v0.12.0` — and
 resolve it through the vanity domain. Published manifests never carry a
 sibling-path `replace`.
 
