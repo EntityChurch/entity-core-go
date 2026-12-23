@@ -235,20 +235,26 @@ func (t *RootTracker) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerRes
 		return nil
 	}
 
-	// Break feedback loops from sync-hook consumers that write inside our
-	// tracked prefix. The published-root publisher binds its manifest at
-	// system/peer/published-root/{peer_id} and its signature at
-	// system/signature/{hex} — both under "system/" — so without this filter
-	// the publisher's own write advances the trie root, which fires the
-	// publisher again. Consumers self-tag via MutationContext.HandlerPattern;
-	// see ext/publishedroot.PublisherHandlerPattern.
-	if evt.Context != nil && isFeedbackLoopHandler(evt.Context.HandlerPattern) {
+	// Break feedback loops from consumers that write inside our tracked
+	// prefix: history records every write under system/history/, and the
+	// publisher binds system/peer/published-root and its signature under
+	// system/signature/, so summarizing them would make each write fire the
+	// next.
+	//
+	// The rule is a PATH rule (summaryExcludes), read by the full build too,
+	// so the root this tracker maintains event by event is the root a
+	// rebuild makes (§3.4.1 "Rebuild-wins on divergence"). It was a tag rule
+	// until 2026-12-14: a full build cannot see a writer's tag, so a rebuild
+	// put history's head pointers into the trie, and every later move of a
+	// head left the signed root binding a value the tree no longer held.
+	if _, bare := store.SplitNamespace(evt.Path); summaryExcludes(t.cs, bare, evt.Hash) {
 		return nil
 	}
 
 	if t.isConfigPath(evt.Path) {
+		// A config is a binding under its prefix like any other: reload the
+		// tracked set, then summarize it where it falls under one.
 		t.handleConfigChange()
-		return nil
 	}
 
 	// Find tracked prefixes that contain this path, rebuild each.
@@ -664,34 +670,54 @@ func (t *RootTracker) isSelfPath(path string) bool {
 	return IsRootStoragePath(bare)
 }
 
-// isFeedbackLoopHandler reports whether a handler pattern names a sync-hook
-// consumer whose writes inside the tracked prefix would otherwise loop the
-// trie-root → consumer → trie-root cycle. The set is intentionally narrow:
-// only consumers whose outputs DESCRIBE trie state (history transitions /
-// head pointers, auto-version heads, published-root manifests + signatures,
-// clock state) rather than CONTRIBUTE user content belong here. For the
-// published-root.root_hash to be stable across publishes, none of these
-// metadata writes may move the trie root.
+// summaryExcludes reports whether a binding is outside every tracked root.
+// Both roads read it: the incremental update (OnTreeChange) and the full
+// build (BuildTrieForPrefixFormat), so they agree by construction.
 //
-// Defined as a function rather than a string match so the publisher's tag
-// constant can move without re-coordinating both packages, and so additional
-// position-7 consumers can extend the list locally.
+//   - system/tree/root and under: the self-guard (EXTENSION-TREE §3.4.1a).
+//   - system/history/: history DESCRIBES the tree. Every write moves a head
+//     there, so a root that summarized it would move again on each record of
+//     its own move (the tracked root is itself under system/).
+//   - system/peer/published-root, and the publisher's signature over it: a
+//     root cannot contain the entity that signs it, so summarizing either
+//     makes each publish trigger the next.
 //
-// Concretely observed feedback chains broken by this filter:
-//   - publisher writes published-root → history records it → trie root advances
-//     → publisher fires again (cycle 1).
-//   - root-tracker writes tracked root → history records it → trie root advances
-//     → history records it … (cycle 2, runs even without a publisher).
-//   - auto-versioner writes head/version → tracker rebuilds → history records →
-//     tracker rebuilds again … (cycle 3, only with auto_version configs but the
-//     filter is cheap so we cover it preemptively).
-func isFeedbackLoopHandler(pattern string) bool {
-	switch pattern {
-	case "publishedroot/publisher",
-		"system/history":
+// A signature over anything else is content, and is summarized. bare is the
+// path with its namespace split off; h is the bound hash (a deletion's may
+// not resolve, and then only the path decides).
+func summaryExcludes(cs store.ContentStore, bare string, h hash.Hash) bool {
+	switch {
+	case IsRootStoragePath(bare),
+		strings.HasPrefix(bare, historyPrefix),
+		bare == types.PublishedRootStoragePath():
 		return true
+	case strings.HasPrefix(bare, signaturePrefix):
+		return isPublishedRootSignature(cs, h)
 	}
 	return false
+}
+
+const (
+	historyPrefix   = "system/history/"
+	signaturePrefix = "system/signature/"
+)
+
+// isPublishedRootSignature: the entity at h is a signature whose target is a
+// published-root entity.
+func isPublishedRootSignature(cs store.ContentStore, h hash.Hash) bool {
+	if cs == nil || h.IsZero() {
+		return false
+	}
+	sigEnt, ok := cs.Get(h)
+	if !ok || sigEnt.Type != types.TypeSignature {
+		return false
+	}
+	var sig types.SignatureData
+	if err := ecf.Decode(sigEnt.Data, &sig); err != nil {
+		return false
+	}
+	target, ok := cs.Get(sig.Target)
+	return ok && target.Type == types.TypePeerPublishedRoot
 }
 
 func (t *RootTracker) isConfigPath(path string) bool {

@@ -89,7 +89,15 @@ type Record struct {
 	ExitCode       *int64    `cbor:"exit_code,omitempty"`
 	Signal         string    `cbor:"signal,omitempty"`
 	EndedBy        string    `cbor:"ended_by,omitempty"`
+
+	// key is where the record sits under host/process/: {prefix}{id} (Am. 7
+	// 18.2). The bridge keeps it beside the record; it never travels, and
+	// `id` stays the id the bridge minted.
+	key string
 }
+
+// Key is the record's place under host/process/: {prefix}{id}.
+func (r Record) Key() string { return r.key }
 
 // Ended reports whether the record's state is terminal, or it carries end
 // fields: a program the OS refused to start stays starting with ended_at and
@@ -118,7 +126,7 @@ type Retain struct {
 	Overflow string `cbor:"overflow"` // "drop-oldest" / "pause"
 }
 
-// OutputHead is the append log's head at host/process/{id}/output.
+// OutputHead is the append log's head at host/process-output/{prefix}{id}/output.
 type OutputHead struct {
 	Current   uint64  `cbor:"current"`
 	Oldest    uint64  `cbor:"oldest,omitempty"`
@@ -129,7 +137,7 @@ type OutputHead struct {
 	UpdatedAt uint64  `cbor:"updated_at"`
 }
 
-// OutputPage is page N of the log, at host/process/{id}/output/N.
+// OutputPage is page N of the log, at host/process-output/{prefix}{id}/output/N.
 type OutputPage struct {
 	Page      uint64       `cbor:"page"`
 	Items     []OutputItem `cbor:"items"`

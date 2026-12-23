@@ -285,12 +285,13 @@ func (d RevisionMergeConfigResultData) ToEntity() (entity.Entity, error) {
 type RevisionConfigData struct {
 	// Prefix is stored absolute: system/revision:config qualifies a
 	// peer-relative prefix into the local namespace on write.
-	Prefix           string   `cbor:"prefix"`
-	Exclude          []string `cbor:"exclude,omitempty"`
-	ExcludeTypes     []string `cbor:"exclude_types,omitempty"`
-	AutoVersion      *bool    `cbor:"auto_version,omitempty"`
-	MergeOrder       string   `cbor:"merge_order,omitempty"`
-	OscillationDepth *uint64  `cbor:"oscillation_depth,omitempty"`
+	Prefix       string   `cbor:"prefix"`
+	Exclude      []string `cbor:"exclude,omitempty"`
+	ExcludeTypes []string `cbor:"exclude_types,omitempty"`
+	AutoVersion  *bool    `cbor:"auto_version,omitempty"`
+	MergeOrder   string   `cbor:"merge_order,omitempty"`
+	// oscillation_depth is retired (REVISION Am. 8, R18-6); a config that
+	// carries it decodes, and the member is ignored.
 }
 
 func (d RevisionConfigData) ToEntity() (entity.Entity, error) {

@@ -111,8 +111,15 @@ func (r *computeRig) hctx(presented entity.Entity, target string) *handler.Handl
 // install installs the expression under tok and returns the answer.
 func (r *computeRig) install(tok entity.Entity) (int, string) {
 	r.t.Helper()
+	return r.installAsking(tok, types.ComputeInstallRequestData{})
+}
+
+// installAsking installs with the given request (companion DRAFT 3:
+// content_store_access is asked by naming it).
+func (r *computeRig) installAsking(tok entity.Entity, req types.ComputeInstallRequestData) (int, string) {
+	r.t.Helper()
 	resp, err := r.engine.HandleInstall(context.Background(), &handler.Request{Operation: "install",
-		Params: mustE(types.ComputeInstallRequestData{}.ToEntity()), Context: r.hctx(tok, r.exprPath)})
+		Params: mustE(req.ToEntity()), Context: r.hctx(tok, r.exprPath)})
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -352,5 +359,47 @@ func TestPost084CR2_AnInstallationWhoseRootsRecordIsDroppedStops(t *testing.T) {
 	r.change(2)
 	if typ, code, _ := r.result(); code != ErrInstallationGrantInvalid || !r.frozen() {
 		t.Fatalf("CR-2 (T's record dropped): %s %q, want %s and frozen", typ, code, ErrInstallationGrantInvalid)
+	}
+}
+
+// -P DRAFT 3 on the reactive road: install's authorizing entry is the first
+// that admits what its re-evaluations ask (the defaults), so an entry over
+// the same resource capped at 2 operations does not hide one that admits the
+// default, in either order. Control: the capped entry alone → budget_exhausted.
+// Mutation: re-derive install's entry as the first passing (first-wins) →
+// the capped-first arm exhausts, red.
+func TestPost084P_AReactiveBudgetIsTheEntryThatAdmitsTheDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cappedOne bool
+		reversed  bool
+		exhausted bool
+	}{
+		{"capped first", false, false, false},
+		{"capped second", false, true, false},
+		{"control: capped alone", true, false, true},
+	} {
+		r := newComputeRig(t)
+		capped := grantOf("system/compute", []string{"install"}, "/"+r.peer+"/app/*", opsLimit(t, 2))
+		open := grantOf("system/compute", []string{"install"}, "/"+r.peer+"/app/*", nil)
+		tree := grantOf("system/tree", []string{"get", "put"}, "/"+r.peer+"/app/*", nil)
+		entries := []types.GrantEntry{capped, open, tree}
+		if tc.reversed {
+			entries = []types.GrantEntry{open, capped, tree}
+		}
+		if tc.cappedOne {
+			entries = []types.GrantEntry{capped, tree}
+		}
+		if st, code := r.install(r.token(entries)); st != 200 {
+			t.Fatalf("%s: install: %d %s", tc.name, st, code)
+		}
+		r.change(5)
+		typ, code, _ := r.result()
+		if !tc.exhausted && typ != types.TypeComputeResult {
+			t.Errorf("%s: %s %q, want the re-evaluation to complete", tc.name, typ, code)
+		}
+		if tc.exhausted && code != ErrBudgetExhausted {
+			t.Errorf("%s: %s %q, want %s", tc.name, typ, code, ErrBudgetExhausted)
+		}
 	}
 }

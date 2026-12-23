@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"time"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -25,13 +26,16 @@ const handlerPattern = "local/files"
 
 // Handler implements the local/files domain handler per DOMAIN-LOCAL-FILES.md.
 type Handler struct {
-	mu        sync.Mutex
-	roots     map[string]*RootMapping
-	watchers  map[string]*watcher
-	localNS   string // local peer ID for namespace stripping in reverse write
-	logger    *log.Logger
-	statCache *statCache // L7 stat-cache per §10.2 SHOULD (Git racy-clean shape)
-	modes     *modeProbe // FILES A14-7: which file systems keep modes
+	mu       sync.Mutex
+	roots    map[string]*RootMapping
+	watchers map[string]*watcher
+	// trashRetention is how long a trashed file is kept; zero is
+	// DefaultTrashRetention.
+	trashRetention time.Duration
+	localNS        string // local peer ID for namespace stripping in reverse write
+	logger         *log.Logger
+	statCache      *statCache // L7 stat-cache per §10.2 SHOULD (Git racy-clean shape)
+	modes          *modeProbe // FILES A14-7: which file systems keep modes
 
 	// ownState is the peer's own state, canonical, and ownStateKnown whether
 	// it has been declared (SetOwnState, L-10). Guarded by mu.

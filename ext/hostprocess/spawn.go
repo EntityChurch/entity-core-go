@@ -78,7 +78,7 @@ func (h *Handler) handleSpawn(req *handler.Request) *handler.Response {
 
 // spawnAnswer is spawn's answer: the record, and where its output is.
 func (h *Handler) spawnAnswer(rec Record) *handler.Response {
-	ent, err := toEntity(TypeResult, Result{Record: rec, Log: h.logPath(rec.ID)})
+	ent, err := toEntity(TypeResult, Result{Record: rec, Log: h.logPath(rec.key)})
 	if err != nil {
 		return refusal(500, "internal_error", err.Error())
 	}
@@ -102,7 +102,7 @@ func (h *Handler) idleHangup(r *running, d time.Duration) {
 			}
 			t.Reset(d)
 		case <-t.C:
-			if h.watched(r.rec.ID) {
+			if h.watched(r.rec.key) {
 				t.Reset(d)
 				continue
 			}
@@ -134,7 +134,7 @@ func (h *Handler) handleInput(req *handler.Request) *handler.Response {
 	}
 	caller := authorOf(req.Context)
 	if r == nil { // ended: not accepted, and its state (§5.1)
-		return inputAnswer(false, h.endedSeq(ended.ID, caller), ended.State)
+		return inputAnswer(false, h.endedSeq(ended.key, caller), ended.State)
 	}
 	if p.Close && r.proc.tty != nil {
 		// §5.3: a terminal has no end of input apart from its bytes.

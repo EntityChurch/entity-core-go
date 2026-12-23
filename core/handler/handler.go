@@ -382,6 +382,28 @@ func (hctx *HandlerContext) PeerOwnAct() bool {
 	return hctx.CallerCapability.ContentHash.IsZero() && hctx.Origin == OriginPeer
 }
 
+// Passing is the entries check_permission passed for this request, in
+// order: PassingGrants, or MatchingGrant alone for a context built before
+// PassingGrants existed (a test's literal context). A zero-valued
+// MatchingGrant, which the peer's own act carries, passed nothing: nil.
+func (hctx *HandlerContext) Passing() []types.GrantEntry {
+	if hctx == nil {
+		return nil
+	}
+	if hctx.PassingGrants != nil {
+		return hctx.PassingGrants
+	}
+	if hctx.MatchingGrant == nil || grantEntryZero(*hctx.MatchingGrant) {
+		return nil
+	}
+	return []types.GrantEntry{*hctx.MatchingGrant}
+}
+
+func grantEntryZero(g types.GrantEntry) bool {
+	return len(g.Operations.Include) == 0 && len(g.Handlers.Include) == 0 && len(g.Resources.Include) == 0 &&
+		g.Peers == nil && len(g.Constraints) == 0 && len(g.Allowances) == 0
+}
+
 // NoAuthority reports a dispatch that serves no principal and is not the
 // peer's own act. §6.3 row 1 with a null authority: DENY, an absent
 // authority has no grants (core -C Amendment 1; H-13).
@@ -498,9 +520,16 @@ type HandlerContext struct {
 	// none, and an entry carrying any constraint is unreadable.
 	ConstraintKeysOf func(handlerPattern string) []string
 	MatchingGrant    *types.GrantEntry // grant entry that passed CheckPermission (for constraints)
-	Resource         *types.ResourceTarget
-	Store            store.ContentStore
-	LocationIndex    store.LocationIndex
+	// PassingGrants is every entry of the presented capability that passed
+	// check_permission for this request, in order; MatchingGrant is its first.
+	// A handler that reads an entry's terms picks the authorizing entry from
+	// these (capability.AuthorizingEntry, core §5.2 as -P DRAFT 3 amends it),
+	// never from MatchingGrant alone: an earlier entry that grants less must
+	// not hide a later one that grants the access. Read through Passing().
+	PassingGrants []types.GrantEntry
+	Resource      *types.ResourceTarget
+	Store         store.ContentStore
+	LocationIndex store.LocationIndex
 	// CapabilityIndex is the observational hash→path index for
 	// system/capability/token bindings (V7 v7.62 §5.1 capability_path_for).
 	// Populated automatically by TreeSet/TreeRemove for cap entities; consumed

@@ -90,3 +90,70 @@ func isModeProbe(path string) bool {
 // defaultModeProbe is shared by every handler and watcher in the process:
 // whether a file system keeps modes is a fact about the device.
 var defaultModeProbe = newModeProbe()
+
+// foldProbe answers whether a directory's file system folds names: whether
+// it answers a lookup of one name with an entry stored under another (a
+// case-insensitive disk), which §8.5a's collision rule must see. Probed the
+// way modeProbe is, once per device: create a file under a lower-case name
+// and look it up under the upper-case one. A directory the probe cannot
+// write answers yes, so the caller reads the directory itself.
+type foldProbe struct {
+	mu    sync.Mutex
+	byDev map[uint64]bool
+	// fixed, when set, answers every probe (tests stand in a folding disk).
+	fixed *bool
+}
+
+func newFoldProbe() *foldProbe { return &foldProbe{byDev: make(map[uint64]bool)} }
+
+func (p *foldProbe) folds(dir string) bool {
+	if p.fixed != nil {
+		return *p.fixed
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return true
+	}
+	dev, haveDev := deviceOf(info)
+	if haveDev {
+		p.mu.Lock()
+		v, ok := p.byDev[dev]
+		p.mu.Unlock()
+		if ok {
+			return v
+		}
+	}
+	v, ok := probeFolds(dir)
+	if !ok {
+		return true
+	}
+	if haveDev {
+		p.mu.Lock()
+		p.byDev[dev] = v
+		p.mu.Unlock()
+	}
+	return v
+}
+
+// probeFolds reports whether dir's file system folds case, and whether it
+// could tell.
+func probeFolds(dir string) (folds, ok bool) {
+	f, err := os.CreateTemp(dir, modeProbePrefix+"fold-*")
+	if err != nil {
+		return false, false
+	}
+	name := f.Name()
+	f.Close()
+	defer os.Remove(name)
+	base := filepath.Base(name)
+	upper := strings.ToUpper(base)
+	if upper == base {
+		return false, false
+	}
+	_, err = os.Lstat(filepath.Join(dir, upper))
+	return err == nil, true
+}
+
+// defaultFoldProbe is shared by every root in the process, as
+// defaultModeProbe is.
+var defaultFoldProbe = newFoldProbe()

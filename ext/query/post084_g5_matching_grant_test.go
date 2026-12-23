@@ -15,17 +15,15 @@ import (
 )
 
 // TestPost084G5_QueryAppliesTheEntryDispatchMatched is core -G Amendment 1
-// row G-5 (§10.3), in process through the whole road: a signed EXECUTE of
-// system/query find, verified and dispatched by the core Dispatcher, served
-// by this handler. §1's split: A passes dispatch and carries no allowances;
-// B, peers {include: [Q]}, carries allowances.scope content_store. The
-// handler applies A's (G4: the entry dispatch matched, the first in grants
-// order that passes every test of check_permission's loop): tree mode, 200.
-// Control: B's peers absent and B first in grants → B's allowances apply.
-//
-// The discriminator is query's own rule that content_store without a
-// type_scope constraint is refused (EXTENSION-QUERY §5.2): B carries none,
-// so B's allowances applied answer 403 and A's answer 200.
+// row G-5 (§10.3) under -P DRAFT 3, in process through the whole road: a
+// signed EXECUTE of system/query find, verified and dispatched by the core
+// Dispatcher, served by this handler. A passes dispatch and carries no
+// allowances; B carries allowances.scope content_store and content_store_types, so
+// B alone admits a query naming scope content_store. G's principle stands:
+// an entry scoped to another peer passes nothing here, so B scoped to Q never
+// authorizes, in either order (403 scope_not_authorized, A's answer). B with
+// peers absent passes, and admits the query in either order: -P (an entry
+// that grants less never hides one that grants it).
 func TestPost084G5_QueryAppliesTheEntryDispatchMatched(t *testing.T) {
 	q, _ := crypto.Generate()
 	a := types.GrantEntry{
@@ -36,23 +34,24 @@ func TestPost084G5_QueryAppliesTheEntryDispatchMatched(t *testing.T) {
 	b := func(peers *types.CapabilityScope) types.GrantEntry {
 		g := a
 		g.Peers = peers
-		g.Allowances = encodeCBOR(t, types.QueryAllowancesData{Scope: "content_store"})
+		g.Allowances = encodeCBOR(t, types.QueryAllowancesData{Scope: "content_store", ContentStoreTypes: &types.CapabilityScope{Include: []string{"*"}}})
 		return g
 	}
+	toQ := &types.CapabilityScope{Include: []string{string(q.PeerID())}}
 	for _, tc := range []struct {
 		name   string
 		grants []types.GrantEntry
 		want   uint
 	}{
-		{"A, then B scoped to Q: A's allowances", []types.GrantEntry{a, b(&types.CapabilityScope{Include: []string{string(q.PeerID())}})}, 200},
-		{"B scoped to Q first, then A: A's allowances", []types.GrantEntry{b(&types.CapabilityScope{Include: []string{string(q.PeerID())}}), a}, 200},
-		{"control: B, peers absent, first: B's allowances", []types.GrantEntry{b(nil), a}, 403},
-		{"control: A first, B peers absent: A's allowances", []types.GrantEntry{a, b(nil)}, 200},
+		{"A, then B scoped to Q: B passes nothing here", []types.GrantEntry{a, b(toQ)}, 403},
+		{"B scoped to Q first, then A: B passes nothing here", []types.GrantEntry{b(toQ), a}, 403},
+		{"B, peers absent, first: B admits", []types.GrantEntry{b(nil), a}, 200},
+		{"A first, B peers absent: B admits (-P)", []types.GrantEntry{a, b(nil)}, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, road := range []g5Road{g5Wire, g5InProcess} {
-				st, code := g5Find(t, tc.grants, "app/user", road)
-				if st != tc.want || (st == 403 && code != "content_store_requires_type_scope") {
+				st, code := g5FindScoped(t, tc.grants, "app/user", "content_store", road)
+				if st != tc.want || (st == 403 && code != "scope_not_authorized") {
 					t.Fatalf("%s: find answered %d/%q, want %d (%s)", road, st, code, tc.want, tc.name)
 				}
 			}
@@ -129,6 +128,11 @@ const (
 // caller capability an SDK entry supplies.
 func g5Find(t *testing.T, grants []types.GrantEntry, typeFilter string, road g5Road) (uint, string) {
 	t.Helper()
+	return g5FindScoped(t, grants, typeFilter, "", road)
+}
+
+func g5FindScoped(t *testing.T, grants []types.GrantEntry, typeFilter, scope string, road g5Road) (uint, string) {
+	t.Helper()
 	localKP, _ := crypto.Generate()
 	localID, _ := localKP.IdentityEntity()
 	callerKP, _ := crypto.Generate()
@@ -164,7 +168,7 @@ func g5Find(t *testing.T, grants []types.GrantEntry, typeFilter string, road g5R
 	if err != nil {
 		t.Fatal(err)
 	}
-	params, err := types.QueryExpressionData{TypeFilter: typeFilter}.ToEntity()
+	params, err := types.QueryExpressionData{TypeFilter: typeFilter, Scope: scope}.ToEntity()
 	if err != nil {
 		t.Fatal(err)
 	}

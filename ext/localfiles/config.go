@@ -255,7 +255,7 @@ func parentContained(root *RootMapping, fsPath, label string) (string, error) {
 	// L-10: the peer's own state is outside every root, whatever the root
 	// contains, and is refused in the same words, so the refusal does not
 	// say where the state lives.
-	if isOwnState(root.ownState, resolvedPath) {
+	if isOwnState(root.ownState, resolvedPath) || isTrash(canonical, resolvedPath) {
 		return "", fmt.Errorf("path traversal rejected: %q escapes root %q", label, root.FSRoot)
 	}
 	return resolvedPath, nil

@@ -6,6 +6,7 @@ import (
 
 	"context"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -118,8 +119,15 @@ func (h *Handler) handleEval(ctx context.Context, req *handler.Request) (*handle
 			"Entity at path is not a compute expression: "+expression.Type)
 	}
 
-	budget := initBudget(hctx, req.Params)
+	// COMPUTE 3.42 §5.5 (companion DRAFT 3): the evaluation asks
+	// content-store access only by naming it. An entry carrying the
+	// allowance gives Tier 0 to nothing that did not ask.
+	budget, asksCS, refused := authorizeEval(hctx, req.Params)
+	if refused != nil {
+		return refused, nil
+	}
 	evalCtx := h.makeEvalContext(hctx, nil)
+	evalCtx.HasContentStoreAccess = asksCS
 	evalCtx.SubgraphRoot = exprPath
 	scope := NewScope()
 
@@ -198,10 +206,9 @@ func (h *Handler) makeEvalContext(hctx *handler.HandlerContext, registerDep func
 		ServeBound:       hctx.ServeBound,
 		PeerOwnAct:       hctx.PeerOwnAct(),
 		RegisterDep:      registerDep,
-		// The allowance is a term of the entry that authorized this eval,
-		// dispatch's matched entry, as the budget is (EXTENSION-COMPUTE 3.40
-		// §4.2; core §5.2 G4).
-		HasContentStoreAccess: contentStoreAccessOf(hctx.MatchingGrant),
+		// The allowance is a term of the entry that authorized this eval
+		// (EXTENSION-COMPUTE 3.42 §4.2; core §5.2): handleEval sets it from
+		// authorizeEval. A context built here alone carries none.
 		DispatchExecute: func(path, op string, resource *types.ResourceTarget, params entity.Entity, override *entity.Entity) (*handler.Response, error) {
 			cap := hctx.CallerCapability
 			if override != nil {
@@ -225,51 +232,172 @@ func (h *Handler) makeEvalContext(hctx *handler.HandlerContext, registerDep func
 	}
 }
 
-// initBudget creates a budget per EXTENSION-COMPUTE §5.2:
-//
-//	request_budget = params.budget or infinity
-//	bounds_budget  = bounds.budget or peer_default_max_ops
-//	operations     = min(request_budget, bounds_budget, compute_ops_limit)
-//	depth          = compute_depth_limit
-//
-// The request budget is a voluntary self-restriction — a caller asking to be cut
-// off early. It can only lower the ceiling (it enters a min), never raise it, so
-// honoring it cannot widen what a capability authorizes. Absent or unreadable, it
-// is infinity and contributes nothing.
+// initBudget is authorizeEval's budget alone.
 func initBudget(hctx *handler.HandlerContext, params entity.Entity) *Budget {
-	ops := DefaultMaxOps
-	depth := DefaultMaxDepth
+	b, _, _ := authorizeEval(hctx, params)
+	return b
+}
 
-	if hctx.Bounds != nil && hctx.Bounds.Budget != nil && *hctx.Bounds.Budget < uint64(ops) {
-		ops = int(*hctx.Bounds.Budget)
-	}
+// computeAsk is what an evaluation asks of a grant entry (COMPUTE 3.42 §5.5;
+// core §5.2 as -P DRAFT 4 amends it): its operations, its depth, and
+// content-store access when the request names content_store_access true.
+type computeAsk struct {
+	ops, depth   int
+	contentStore bool
+}
 
-	if reqOps, ok := requestBudget(params); ok && reqOps < ops {
-		ops = reqOps
+// askOf is §5.2's init_budget ask:
+//
+//	asked_ops   = min(params.budget or infinity, bounds.budget or peer_default_max_ops)
+//	asked_depth = params.max_depth or peer_default_max_depth
+//
+// params.budget is a voluntary self-restriction: it enters a min and never
+// raises the ask past bounds.budget. Absent or unreadable knobs ask nothing.
+// content_store_access is asked only by the value true (companion DRAFT 3
+// §2): helpers are reached by hash at run time, so no reading of the
+// expression can see every lookup it makes.
+//
+// The ask is read at most at the peer's default, as §1a reads every entry's
+// limit (companion Am. 2, C-P-6): no entry can admit more than the default, so an
+// unclamped ask above it is admitted by none and order would pick the
+// entry. The budget is min(ask, limit) with every limit at most the
+// default, so the clamp changes which entry applies and never a budget.
+func askOf(hctx *handler.HandlerContext, params entity.Entity) computeAsk {
+	a := computeAsk{ops: DefaultMaxOps, depth: DefaultMaxDepth, contentStore: requestFlag(params, "content_store_access")}
+	if hctx != nil && hctx.Bounds != nil && hctx.Bounds.Budget != nil && *hctx.Bounds.Budget > 0 {
+		a.ops = int(*hctx.Bounds.Budget)
 	}
+	if reqOps, ok := requestBudget(params); ok && reqOps < a.ops {
+		a.ops = reqOps
+	}
+	if d, ok := requestKnob(params, "max_depth"); ok {
+		a.depth = d
+	}
+	a.ops, a.depth = min(a.ops, DefaultMaxOps), min(a.depth, DefaultMaxDepth)
+	return a
+}
 
-	// Compute-specific limits come from the capability's grant-level constraints
-	// (ENTITY-CORE-PROTOCOL §5; EXTENSION-COMPUTE §5.2). The matching grant is the
-	// authorization-correct source — its constraints are what permitted THIS
-	// request, and -G Amendment 1 G4 makes it the only source: a handler applies
-	// the entry dispatch matched. Every dispatch road hands it over (the wire
-	// entry, and since G4 the in-process road and every §6.8 sub-dispatch), so
-	// the token scan below is reached only by a context no dispatcher built; it
-	// takes the tightest entry, which only narrows.
-	var capOps, capDepth int
-	if hctx.MatchingGrant != nil {
-		capOps, capDepth = computeConstraintsOfGrant(hctx.MatchingGrant)
-	} else if !hctx.CallerCapability.ContentHash.IsZero() {
-		capOps, capDepth = computeConstraintsOfToken(hctx.CallerCapability)
+// entryLimits is one entry's compute limits, each absent one, and each
+// present one above it, read as the peer's default (§5.5; core -P DRAFT 4
+// §1a: a constraint never admits more than its absence, B-566). A grant
+// raises no evaluation past the default; a peer that wants larger ones
+// raises its default.
+func entryLimits(g *types.GrantEntry) (ops, depth int) {
+	ops, depth = computeConstraintsOfGrant(g)
+	if ops <= 0 || ops > DefaultMaxOps {
+		ops = DefaultMaxOps
 	}
-	if capOps > 0 && capOps < ops {
-		ops = capOps
+	if depth <= 0 || depth > DefaultMaxDepth {
+		depth = DefaultMaxDepth
 	}
-	if capDepth > 0 && capDepth < depth {
-		depth = capDepth
-	}
+	return ops, depth
+}
 
+// admits: the entry's limits are at least the ask and, when the ask holds
+// content-store access, the entry carries it.
+func (a computeAsk) admits(g types.GrantEntry) bool {
+	ops, depth := entryLimits(&g)
+	return ops >= a.ops && depth >= a.depth && (!a.contentStore || contentStoreAccessOf(&g))
+}
+
+// budgetUnder bounds the ask by the authorizing entry: the ask itself when
+// the entry admits it.
+func (a computeAsk) budgetUnder(g *types.GrantEntry) *Budget {
+	ops, depth := a.ops, a.depth
+	if g != nil {
+		eo, ed := entryLimits(g)
+		ops, depth = min(ops, eo), min(depth, ed)
+	} else {
+		ops, depth = min(ops, DefaultMaxOps), min(depth, DefaultMaxDepth)
+	}
 	return NewBudget(ops, depth)
+}
+
+// authorizeEval picks the entry that authorizes an explicit eval and returns
+// its budget and whether the evaluation runs with Tier 0 (COMPUTE 3.42
+// §5.2, §5.5, companion DRAFT 3; core §5.2 as -P DRAFT 4 amends it). The
+// entry is the first passing entry that admits the ask; when none does, the
+// first that admits content-store access if asked, whose limits then bound
+// the evaluation below the ask. Content-store access refuses: an
+// evaluation naming it that no entry grants is answered 403. One that does
+// not name it runs without Tier 0, whatever its entry carries.
+//
+// No passing entry (the peer's own act; a context no dispatcher built)
+// holds no allowance and reads every limit as the peer's default; a caller
+// capability handed over with no passing entries takes its tightest entry,
+// which only narrows.
+func authorizeEval(hctx *handler.HandlerContext, params entity.Entity) (*Budget, bool, *handler.Response) {
+	ask := askOf(hctx, params)
+	passing := hctx.Passing()
+	if len(passing) == 0 {
+		if ask.contentStore {
+			return nil, false, contentStoreRefused()
+		}
+		if hctx != nil && !hctx.CallerCapability.ContentHash.IsZero() {
+			b := ask.budgetUnder(nil)
+			capOps, capDepth := computeConstraintsOfToken(hctx.CallerCapability)
+			if capOps > 0 && capOps < b.Operations {
+				b.Operations = capOps
+			}
+			if capDepth > 0 && capDepth < b.Depth {
+				b.Depth = capDepth
+			}
+			return b, false, nil
+		}
+		return ask.budgetUnder(nil), false, nil
+	}
+	e, ok := capability.AuthorizingEntry(passing, ask.admits, func(g types.GrantEntry) bool {
+		return !ask.contentStore || contentStoreAccessOf(&g)
+	})
+	if !ok {
+		return nil, false, contentStoreRefused()
+	}
+	return ask.budgetUnder(&e), ask.contentStore, nil
+}
+
+// contentStoreRefused is the answer to an evaluation or install naming
+// content_store_access that no passing entry grants (companion DRAFT 3 §2:
+// the term refuses, at both operations).
+func contentStoreRefused() *handler.Response {
+	resp, _ := handler.NewErrorResponse(403, ErrCapabilityDenied,
+		"content_store_access is named and no grant entry carries allowances.content_store_access true")
+	return resp
+}
+
+// requestFlag reads an optional boolean out of a request's params. Only the
+// value true asks; anything else asks nothing.
+func requestFlag(params entity.Entity, name string) bool {
+	if len(params.Data) == 0 {
+		return false
+	}
+	var m map[string]interface{}
+	if err := ecf.Decode(params.Data, &m); err != nil {
+		return false
+	}
+	v, ok := m[name].(bool)
+	return ok && v
+}
+
+// requestKnob reads an optional positive integer knob out of an eval
+// request's params (§3: budget, max_depth). Every failure mode means the
+// caller did not ask.
+func requestKnob(params entity.Entity, name string) (int, bool) {
+	if len(params.Data) == 0 {
+		return 0, false
+	}
+	var m map[string]interface{}
+	if err := ecf.Decode(params.Data, &m); err != nil {
+		return 0, false
+	}
+	v, ok := m[name]
+	if !ok {
+		return 0, false
+	}
+	n := toIntValue(v)
+	if n <= 0 {
+		return 0, false
+	}
+	return n, true
 }
 
 // requestBudget reads the optional `budget` knob out of an eval request's params

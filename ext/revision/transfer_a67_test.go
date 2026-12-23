@@ -80,7 +80,8 @@ func (p *revPair) remoteRef(t *testing.T) (hash.Hash, bool) {
 // TestFetchClient_WritesTheRemoteReferenceAfterTheWholeTrie — §13.1's `fetch`
 // row: with `remote` set, fetch runs on the follower, receives the version's
 // whole trie, writes remotes/{peer_id} to the received head, and merges
-// nothing.
+// nothing. It is REVISION 3.18's REV-FOLLOW-BINDS-NOTHING, whose last arm,
+// a later merge of the pointer's version succeeding, closes it.
 func TestFetchClient_WritesTheRemoteReferenceAfterTheWholeTrie(t *testing.T) {
 	p := newRevPair(t)
 	leaf := storeEntity(t, p.remote, "data/deep/er/leaf", "test/document", map[string]string{"k": "v"})
@@ -108,6 +109,14 @@ func TestFetchClient_WritesTheRemoteReferenceAfterTheWholeTrie(t *testing.T) {
 	var fr types.RevisionFetchResultData
 	if err := ecf.Decode(root.Data, &fr); err != nil || fr.Head != head {
 		t.Errorf("client-mode fetch answers head %v (%v), want the received head", fr.Head, err)
+	}
+	// REV-FOLLOW-BINDS-NOTHING: going in later is a merge of the pointer's version.
+	mr := p.do(t, p.h, p.local, "merge", types.RevisionMergeParamsData{Prefix: "data/", RemoteVersion: ref})
+	if mr.Status != 200 {
+		t.Fatalf("a merge of the remote pointer's version answered %d %s", mr.Status, errCode(t, mr))
+	}
+	if h, _ := p.local.LocationIndex.Get(headPath(testPH(p.local, "data/"))); h != head {
+		t.Errorf("after merging the pointer's version head is %v, want %v", h, head)
 	}
 }
 

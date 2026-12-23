@@ -468,6 +468,7 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 		// OnError.URI), matching the wire-entry handleExecute behavior above.
 		childResource := normalizeResourceTargets(execOpts.Resource, d.LocalPeerID)
 		var matchingGrant types.GrantEntry
+		var passingGrants []types.GrantEntry
 		if !peerRoot {
 			if grantToCheck.Type == "" {
 				// §5.2 state (c) ABSENT: MUST deny 403, and a refusal of absent
@@ -523,7 +524,12 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			// of {app/user}) and compute combining every entry of the token.
 			permitted := capability.CapabilityValidNow(capData) == capability.Valid
 			if permitted {
-				matchingGrant, permitted = capability.ScopeMatchingGrantForHandler(types.ExecuteData{Operation: operation, Resource: childResource}, capData, pattern, d.LocalPeerID, granterPeerID, d.constraintKeysOf(pattern), handler.ConstraintValueCheck(res.compiled))
+				// -P DRAFT 3: every passing entry rides to the child, as on the wire.
+				passingGrants = capability.ScopePassingGrantsForHandler(types.ExecuteData{Operation: operation, Resource: childResource}, capData, pattern, d.LocalPeerID, granterPeerID, d.constraintKeysOf(pattern), handler.ConstraintValueCheck(res.compiled))
+				permitted = len(passingGrants) > 0
+				if permitted {
+					matchingGrant = passingGrants[0]
+				}
 			}
 			if !permitted {
 				resp, _ := handler.NewErrorResponse(403, "capability_denied", "insufficient capability for handler scope: "+pattern)
@@ -608,6 +614,7 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			ServeBoundOf:               d.serveBoundOf,
 			ConstraintKeysOf:           d.constraintKeysOf,
 			MatchingGrant:              &matchingGrant,
+			PassingGrants:              passingGrants,
 			Resource:                   childResource,
 			Store:                      callerCtx.Store,
 			LocationIndex:              callerCtx.LocationIndex,

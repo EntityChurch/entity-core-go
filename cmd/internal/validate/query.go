@@ -785,7 +785,8 @@ func runQuery(ctx context.Context, client *PeerClient) []CheckResult {
 			return FailCheck("encode parent constraints: " + err.Error())
 		}
 		parentAllowanceRaw, err := ecf.Encode(types.QueryAllowancesData{
-			Scope: "content_store",
+			Scope:             "content_store",
+			ContentStoreTypes: &types.CapabilityScope{Include: []string{"*"}},
 		})
 		if err != nil {
 			return FailCheck("encode parent allowances: " + err.Error())

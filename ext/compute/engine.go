@@ -268,10 +268,16 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 
 	// Phase 2b: Validate compute/lookup/hash data references (D5/D6).
 	// install's authorizing entry is the one every re-evaluation re-derives
-	// (installationEntry, §7.2's install_entry_of); its allowance decides a
-	// hint-less lookup here as it does there (C1: the value true, only).
-	installEntry, entryOK := e.installationEntry(callerCap, rootPath)
-	installAllowance := entryOK && contentStoreAccessOf(&installEntry)
+	// (installationEntry, §7.2's install_entry_of). Content-store access is
+	// asked only by naming it (companion DRAFT 3 §2) and refuses: named
+	// under no entry carrying it, the install is refused 403; not named, a
+	// hint-less lookup has no authorization path.
+	asksCS := params.ContentStoreAccess
+	_, entryOK := e.installationEntry(callerCap, rootPath, asksCS)
+	if asksCS && !entryOK {
+		return contentStoreRefused(), nil
+	}
+	installAllowance := asksCS
 	var authorizedDataHashes []hash.Hash
 	for _, entry := range audit.DataHashes {
 		if entry.Path != "" {
@@ -313,6 +319,7 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 		ResultPath:           resultPath,
 		Status:               "active",
 		AuthorizedDataHashes: authorizedDataHashes,
+		ContentStoreAccess:   asksCS,
 	}
 	subgraphEnt, err := subgraphData.ToEntity()
 	if err != nil {
@@ -543,12 +550,17 @@ func (e *Engine) reEvaluate(expressionURI, subgraphPath string, evt store.TreeCh
 		return
 	}
 	// The budget is the terms of the entry that authorized the access the
-	// installation made (core -G G4 as Amendment 3 §12 reads it): install's
-	// matched entry, re-derived by the same check over the same request,
-	// since the token is signed and its grants' order is fixed. An
+	// installation made (core -G G4 as Amendment 3 §12 reads it; -P DRAFT 3):
+	// install's authorizing entry, re-derived by the same rule over the same
+	// request and the same ask, since the token is signed and its grants'
+	// order is fixed. An
 	// installation whose token no longer authorizes its install has no
 	// authority to run under.
-	installEntry, ok := e.installationEntry(grantEnt, sgData.RootExpressionPath)
+	// What install asked is recorded on the subgraph (go's reading of
+	// companion DRAFT 3, routed), so the entry re-derived is the one
+	// install chose.
+	asksCS := sgData.ContentStoreAccess
+	installEntry, ok := e.installationEntry(grantEnt, sgData.RootExpressionPath, asksCS)
 	if !ok {
 		e.freezeSubgraph(qualifiedSGPath, sgData, ErrInstallationGrantInvalid,
 			"Installation grant no longer authorizes install at "+sgData.RootExpressionPath, expressionURI, evt)
@@ -600,9 +612,10 @@ func (e *Engine) reEvaluate(expressionURI, subgraphPath string, evt store.TreeCh
 		AuthorizedDataHashes: authorizedSet,
 		SubgraphRoot:         sgData.RootExpressionPath,
 		ServeBound:           reactiveServeBound(),
-		// install's matched entry carries the allowance, as it carries the
-		// budget (EXTENSION-COMPUTE 3.40 §7.2, row CR-4).
-		HasContentStoreAccess: contentStoreAccessOf(&installEntry),
+		// install asked for it, and install's entry, re-derived, carries
+		// it, as it carries the budget (EXTENSION-COMPUTE 3.40 §7.2, row
+		// CR-4; companion DRAFT 3 §2).
+		HasContentStoreAccess: asksCS && contentStoreAccessOf(&installEntry),
 	}
 
 	budget := reactiveBudget(&installEntry)
@@ -1259,25 +1272,26 @@ func deterministicID(rootPath string) string {
 // EXTENSION-COMPUTE reactive re-evaluation proposal §4). Only that entry
 // authorized the access the re-evaluation continues; another entry's limit,
 // tighter or looser, is no term of it.
+//
+// Each limit reads as entryLimits does: absent or above the default, the
+// default (core -P DRAFT 4 §1a).
 func reactiveBudget(installationEntry *types.GrantEntry) *Budget {
-	ops := DefaultMaxOps
-	depth := DefaultMaxDepth
-	capOps, capDepth := computeConstraintsOfGrant(installationEntry)
-	if capOps > 0 && capOps < ops {
-		ops = capOps
-	}
-	if capDepth > 0 && capDepth < depth {
-		depth = capDepth
-	}
-	return NewBudget(ops, depth)
+	return NewBudget(entryLimits(installationEntry))
 }
 
-// installationEntry re-derives the grant entry install's dispatch matched:
-// the same scope check (ScopeMatchingGrantForHandler) over the same request,
-// an install at rootPath under the installation token, against compute's
-// declared constraint keys. ok is false when the token does not decode, its
-// granter does not resolve, or no entry authorizes the install.
-func (e *Engine) installationEntry(grantEnt entity.Entity, rootPath string) (types.GrantEntry, bool) {
+// installationEntry re-derives the grant entry that authorized install
+// (core §5.2 as -P DRAFT 3 amends it; COMPUTE 3.42 §5.5): over the entries
+// that pass the same scope check for the same request (an install at
+// rootPath under the installation token, against compute's declared
+// constraint keys), the first that admits what the installation's
+// evaluations ask. They ask the peer's default operations and depth (a
+// re-evaluation names no knob) and, when the expression holds a hint-less
+// lookup, content-store access. When none admits the defaults, the first
+// that admits the rest, whose limits bound every re-evaluation below them.
+// Content-store access refuses here (§3.3 Phase 2b): an expression that asks
+// it under no entry carrying it is not installed. ok is false when the token
+// does not decode, its granter does not resolve, or no entry authorizes.
+func (e *Engine) installationEntry(grantEnt entity.Entity, rootPath string, asksContentStore bool) (types.GrantEntry, bool) {
 	capData, err := types.CapabilityTokenDataFromEntity(grantEnt)
 	if err != nil {
 		return types.GrantEntry{}, false
@@ -1289,7 +1303,11 @@ func (e *Engine) installationEntry(grantEnt entity.Entity, rootPath string) (typ
 	}
 	h := NewHandler(nil)
 	exec := types.ExecuteData{Operation: "install", Resource: &types.ResourceTarget{Targets: []string{rootPath}}}
-	return capability.ScopeMatchingGrantForHandler(exec, capData, "system/compute", local, granterPeerID, h.ConstraintKeys(), h.ConstraintValueUnderstood)
+	passing := capability.ScopePassingGrantsForHandler(exec, capData, "system/compute", local, granterPeerID, h.ConstraintKeys(), h.ConstraintValueUnderstood)
+	ask := computeAsk{ops: DefaultMaxOps, depth: DefaultMaxDepth, contentStore: asksContentStore}
+	return capability.AuthorizingEntry(passing, ask.admits, func(g types.GrantEntry) bool {
+		return !asksContentStore || contentStoreAccessOf(&g)
+	})
 }
 
 // reactiveServeBound is compute's serve bound on the reactive road (core

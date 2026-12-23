@@ -1194,6 +1194,19 @@
       "ByteSize": null,
       "Constraints": null
      },
+     "cursor": {
+      "TypeRef": "primitive/string",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
      "modified_at": {
       "TypeRef": "primitive/uint",
       "Optional": true,
@@ -1210,6 +1223,19 @@
      "path": {
       "TypeRef": "primitive/string",
       "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "total": {
+      "TypeRef": "primitive/uint",
+      "Optional": true,
       "ArrayOf": null,
       "MapOf": null,
       "UnionOf": null,
@@ -1394,6 +1420,44 @@
    },
    "source": "EXTENSION-HOST-FILESYSTEM.md"
   },
+  "host/filesystem/list-request": {
+   "def": {
+    "Name": "host/filesystem/list-request",
+    "Extends": "",
+    "Fields": {
+     "cursor": {
+      "TypeRef": "primitive/string",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "limit": {
+      "TypeRef": "primitive/uint",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     }
+    },
+    "Layout": null,
+    "TypeParams": null,
+    "TypeArgs": null
+   },
+   "source": "EXTENSION-HOST-FILESYSTEM.md"
+  },
   "host/filesystem/root-config": {
    "def": {
     "Name": "host/filesystem/root-config",
@@ -1538,6 +1602,19 @@
     "Name": "host/filesystem/watcher-config",
     "Extends": "",
     "Fields": {
+     "confirm_hold": {
+      "TypeRef": "primitive/string",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
      "debounce_ms": {
       "TypeRef": "primitive/uint",
       "Optional": true,
@@ -1553,6 +1630,45 @@
      },
      "error_message": {
       "TypeRef": "primitive/string",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "held_unbinds": {
+      "TypeRef": "primitive/uint",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "hold": {
+      "TypeRef": "primitive/string",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "max_unbind_fraction": {
+      "TypeRef": "primitive/float",
       "Optional": true,
       "ArrayOf": null,
       "MapOf": null,
@@ -11443,6 +11559,19 @@
     "Name": "system/revision/ancestor-params",
     "Extends": "",
     "Fields": {
+     "prefix": {
+      "TypeRef": "system/tree/path",
+      "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
      "version_a": {
       "TypeRef": "system/hash",
       "Optional": false,
@@ -11484,6 +11613,70 @@
      "ancestor": {
       "TypeRef": "system/hash",
       "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     }
+    },
+    "Layout": null,
+    "TypeParams": null,
+    "TypeArgs": null
+   },
+   "source": "EXTENSION-REVISION.md"
+  },
+  "system/revision/applying": {
+   "def": {
+    "Name": "system/revision/applying",
+    "Extends": "",
+    "Fields": {
+     "capability": {
+      "TypeRef": "system/hash",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "from": {
+      "TypeRef": "system/hash",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "prefix": {
+      "TypeRef": "system/tree/path",
+      "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "version": {
+      "TypeRef": "system/hash",
+      "Optional": false,
       "ArrayOf": null,
       "MapOf": null,
       "UnionOf": null,
@@ -11929,7 +12122,7 @@
      },
      "version": {
       "TypeRef": "system/hash",
-      "Optional": false,
+      "Optional": true,
       "ArrayOf": null,
       "MapOf": null,
       "UnionOf": null,
@@ -12193,6 +12386,19 @@
       "KeyType": "",
       "ByteSize": null,
       "Constraints": null
+     },
+     "prefix": {
+      "TypeRef": "system/tree/path",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
      }
     },
     "Layout": null,
@@ -12286,6 +12492,19 @@
      "base": {
       "TypeRef": "system/hash",
       "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "caller_side": {
+      "TypeRef": "primitive/string",
+      "Optional": false,
       "ArrayOf": null,
       "MapOf": null,
       "UnionOf": null,
@@ -12676,9 +12895,47 @@
       "ByteSize": null,
       "Constraints": null
      },
+     "frontier": {
+      "TypeRef": "",
+      "Optional": true,
+      "ArrayOf": {
+       "TypeRef": "system/hash",
+       "Optional": false,
+       "ArrayOf": null,
+       "MapOf": null,
+       "UnionOf": null,
+       "TypeParam": "",
+       "TypeArgs": null,
+       "Default": null,
+       "KeyType": "",
+       "ByteSize": null,
+       "Constraints": null
+      },
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
      "prefix": {
       "TypeRef": "system/tree/path",
       "Optional": false,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "remote": {
+      "TypeRef": "primitive/string",
+      "Optional": true,
       "ArrayOf": null,
       "MapOf": null,
       "UnionOf": null,
@@ -13074,70 +13331,6 @@
      "status": {
       "TypeRef": "primitive/string",
       "Optional": false,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     }
-    },
-    "Layout": null,
-    "TypeParams": null,
-    "TypeArgs": null
-   },
-   "source": "EXTENSION-REVISION.md"
-  },
-  "system/revision/merge-params": {
-   "def": {
-    "Name": "system/revision/merge-params",
-    "Extends": "",
-    "Fields": {
-     "dry_run": {
-      "TypeRef": "primitive/bool",
-      "Optional": true,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
-     "prefix": {
-      "TypeRef": "system/tree/path",
-      "Optional": false,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
-     "remote_version": {
-      "TypeRef": "system/hash",
-      "Optional": false,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
-     "strategy": {
-      "TypeRef": "primitive/string",
-      "Optional": true,
       "ArrayOf": null,
       "MapOf": null,
       "UnionOf": null,
@@ -13709,7 +13902,7 @@
      },
      "version": {
       "TypeRef": "system/hash",
-      "Optional": false,
+      "Optional": true,
       "ArrayOf": null,
       "MapOf": null,
       "UnionOf": null,
@@ -19711,6 +19904,9 @@
   "system/encryption/key-backup": "EXTENSION-ENCRYPTION.md: field kdf_params: an inline anonymous struct, which a field-spec cannot name",
   "system/group/governance-spec": "EXTENSION-GROUP.md: a union type (oneof), which this parser does not read",
   "system/registry/service-advertisement": "EXTENSION-REGISTRY.md: unexpected \"+ {endpoint: primitive/s\"",
+  "system/revision/merge-params": "EXTENSION-REVISION.md: field keep_both_fields: array_of: not a field-spec object (schema notation)",
+  "system/revision/merge-rule": "EXTENSION-REVISION.md: field rules: array_of: not a field-spec object (schema notation)",
+  "system/revision/pull-params": "EXTENSION-REVISION.md: field keep_both_fields: array_of: not a field-spec object (schema notation)",
   "system/tree/snapshot/node": "EXTENSION-TREE.md: field data: array_of: not a field-spec object (schema notation)",
   "system/type.data": "SDK-OPERATIONS.md: expected ':' after \"system/type/field-spec\""
  },
@@ -19782,7 +19978,7 @@
    "unreadable": 0
   },
   "EXTENSION-HOST-FILESYSTEM.md": {
-   "type_blocks": 8,
+   "type_blocks": 9,
    "registrations": 0,
    "values": 5,
    "unreadable": 0
@@ -19833,7 +20029,7 @@
    "type_blocks": 41,
    "registrations": 0,
    "values": 1,
-   "unreadable": 0
+   "unreadable": 3
   },
   "EXTENSION-ROLE.md": {
    "type_blocks": 13,

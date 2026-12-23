@@ -47,6 +47,9 @@ func BuildTrieForPrefixFormat(cs store.ContentStore, li store.LocationIndex, loc
 		if rel == "" {
 			continue
 		}
+		if _, bare := store.SplitNamespace(e.Path); summaryExcludes(cs, bare, e.Hash) {
+			continue
+		}
 		bindings = append(bindings, Binding{Path: rel, Hash: e.Hash})
 	}
 	return BuildTrieFormat(cs, bindings, alg)

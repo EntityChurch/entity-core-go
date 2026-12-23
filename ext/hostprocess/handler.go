@@ -127,7 +127,8 @@ func NewHandler(logger *log.Logger) *Handler {
 func (h *Handler) Name() string { return "host-process" }
 
 // Manifest declares the operations and the bridge's own grant: it writes its
-// records and their output logs under host/process/ and nothing else.
+// records under host/process/ and their output logs under
+// host/process-output/ (Am. 8 19.1), and nothing else.
 func (h *Handler) Manifest() types.HandlerManifestData {
 	return types.HandlerManifestData{
 		Pattern: HandlerPattern,
@@ -142,7 +143,7 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 		InternalScope: []types.GrantEntry{{
 			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
 			Operations: types.CapabilityScope{Include: []string{"put"}},
-			Resources:  types.CapabilityScope{Include: []string{HandlerPattern + "/*"}},
+			Resources:  types.CapabilityScope{Include: []string{HandlerPattern + "/*", OutputPattern + "/*"}},
 		}},
 	}
 }
@@ -159,10 +160,10 @@ func (h *Handler) Bind(cs store.ContentStore, li store.LocationIndex, local cryp
 	h.own = handler.NewOwnCode(cs, li, local, identity, HandlerPattern)
 	h.mu.Unlock()
 	for _, e := range li.List(HandlerPattern + "/") {
+		// A record sits at any depth under a prefix (Am. 7 18.2); whatever
+		// else is bound here (an output log of the layout before Am. 8) is
+		// not a record and readRecord passes it over.
 		id := strings.TrimPrefix(e.Path[strings.Index(e.Path, HandlerPattern+"/"):], HandlerPattern+"/")
-		if strings.Contains(id, "/") {
-			continue
-		}
 		rec, ok := h.readRecord(id)
 		if !ok || rec.Ended() {
 			continue
@@ -232,18 +233,19 @@ func (h *Handler) begin(req *handler.Request, op string, s startReq) (rec Record
 	if s.program == "" {
 		return Record{}, nil, false, refusal(400, "invalid_params", "host/process: "+op+" requires program")
 	}
-	if resp := startTarget(hctx, op); resp != nil {
+	prefix, resp := h.startTarget(hctx, op)
+	if resp != nil {
 		return Record{}, nil, false, resp
 	}
-	// Am. 5 16.4: the entry that authorized the request names the program
-	// and, for a terminal, allows one. Only that entry's allowances apply
-	// (core §5.2), so they never combine across entries.
-	a := authorizing(hctx)
-	if !a.admits(s.program) {
-		return Record{}, nil, false, refusal(403, "capability_denied", "host/process: the grant entry that authorized this request admits "+fmt.Sprintf("%q", s.program)+" in no allowances.programs (Am. 5 16.4)")
-	}
-	if s.terminal != nil && !a.Terminal {
-		return Record{}, nil, false, refusal(403, "capability_denied", "host/process: the grant entry that authorized this request does not set allowances.terminal (Am. 5 16.4)")
+	// Am. 7 18.1: the authorizing entry is the first passing one that admits
+	// the program and, for a terminal, allows one. Only that entry's
+	// allowances apply (core §5.2), so they never combine across entries.
+	if _, ok := authorizing(hctx, s.program, s.terminal != nil); !ok {
+		first := readAllowances(firstPassing(hctx))
+		if !first.admits(s.program) {
+			return Record{}, nil, false, refusal(403, "capability_denied", "host/process: no grant entry that passed admits "+fmt.Sprintf("%q", s.program)+" in allowances.programs (Am. 7 18.1)")
+		}
+		return Record{}, nil, false, refusal(403, "capability_denied", "host/process: no grant entry that passed admits "+fmt.Sprintf("%q", s.program)+" with allowances.terminal (Am. 7 18.1)")
 	}
 	_, envNames := buildEnv(s.env, s.terminal)
 	rec = Record{
@@ -267,22 +269,23 @@ func (h *Handler) begin(req *handler.Request, op string, s startReq) (rec Record
 		if !ok {
 			return Record{}, nil, false, refusal(500, "storage_error", "host/process: the record a key caused is unreadable")
 		}
-		if !sameStart(prior, rec) {
-			return Record{}, nil, false, refusal(400, "invalid_params", "host/process: idempotency_key already started a different process (Am. 2 13.1)")
+		if !sameStart(prior, rec) || prefixOf(prior) != prefix {
+			return Record{}, nil, false, refusal(400, "invalid_params", "host/process: idempotency_key already started a different process (Am. 2 13.1; the prefix is compared, Am. 7 18.2)")
 		}
 		h.mu.Lock()
 		r = h.live[id]
 		h.mu.Unlock()
 		return prior, r, true, nil
 	}
-	rec.ID = newID()
+	rec.ID = h.mintID(prefix)
+	rec.key = prefix + rec.ID
 	rec.StartedAt = nowMs()
 	if err := h.bindRecord(rec); err != nil {
 		// A host that cannot write the record does not start the process (§4.5).
 		return Record{}, nil, false, refusal(500, "storage_error", "host/process: the record could not be written: "+err.Error())
 	}
 	h.mu.Lock()
-	h.byKey[rec.Author+"\x00"+s.key] = rec.ID
+	h.byKey[rec.Author+"\x00"+s.key] = rec.key
 	h.mu.Unlock()
 	return rec, nil, false, nil
 }
@@ -302,7 +305,7 @@ func (h *Handler) handleRun(ctx context.Context, req *handler.Request) *handler.
 	if repeat { // the record it caused
 		if r != nil && r.proc != nil {
 			<-r.proc.done()
-			rec, _ = h.readRecord(rec.ID)
+			rec, _ = h.readRecord(rec.key)
 		}
 		return h.runAnswer(rec, nil, false)
 	}
@@ -340,14 +343,14 @@ func (h *Handler) handleRun(ctx context.Context, req *handler.Request) *handler.
 	}
 	timer.Stop()
 	h.settle(r)
-	rec, _ = h.readRecord(rec.ID)
+	rec, _ = h.readRecord(rec.key)
 	collect.Lock()
 	defer collect.Unlock()
 	return h.runAnswer(rec, inline, total <= maxOut)
 }
 
 func (h *Handler) runAnswer(rec Record, inline []OutputItem, whole bool) *handler.Response {
-	res := Result{Record: rec, Log: h.logPath(rec.ID)}
+	res := Result{Record: rec, Log: h.logPath(rec.key)}
 	if whole {
 		if inline == nil {
 			inline = []OutputItem{}
@@ -365,13 +368,13 @@ func (h *Handler) runAnswer(rec Record, inline []OutputItem, whole bool) *handle
 // record running. A start the OS refuses ends the record and answers
 // os_refused (§4.2): the bridge's own error, never a capability denial.
 func (h *Handler) launch(rec Record, cut Cut, retain *Retain, tap func(string, []byte), start func(env []string, out func(string, []byte)) (*proc, error), env map[string]string) (*running, *handler.Response) {
-	lw := newLogWriter(outputPrefix(rec.ID), cut, retain, h.bindEntity)
+	lw := newLogWriter(outputPrefix(rec.key), cut, retain, h.bindEntity)
 	if err := lw.open(); err != nil {
 		return nil, refusal(500, "storage_error", "host/process: the output log could not be opened: "+err.Error())
 	}
 	r := &running{rec: rec, log: lw, seqs: map[string]*inputSeq{}, arrived: make(chan struct{}, 1)}
 	h.mu.Lock()
-	h.live[rec.ID] = r
+	h.live[rec.key] = r
 	h.mu.Unlock()
 	cmdEnv, _ := buildEnv(env, rec.Terminal)
 	out := func(channel string, b []byte) {
@@ -383,7 +386,7 @@ func (h *Handler) launch(rec Record, cut Cut, retain *Retain, tap func(string, [
 	pr, err := start(cmdEnv, out)
 	if err != nil {
 		h.mu.Lock()
-		delete(h.live, rec.ID)
+		delete(h.live, rec.key)
 		h.mu.Unlock()
 		// The program never ran, so §5.1 has no state for it and the OS
 		// reported no exit: the record stays starting, ended by the bridge,
@@ -402,7 +405,7 @@ func (h *Handler) launch(rec Record, cut Cut, retain *Retain, tap func(string, [
 	r.proc = pr
 	r.rec.State = StateRunning
 	if err := h.bindRecord(r.rec); err != nil {
-		h.logf("record %s could not be marked running: %v", rec.ID, err)
+		h.logf("record %s could not be marked running: %v", rec.key, err)
 	}
 	return r, nil
 }
@@ -415,10 +418,10 @@ func (h *Handler) settle(r *running) {
 	r.inMu.Unlock()
 	r.proc.finish(&rec)
 	if err := h.bindRecord(rec); err != nil {
-		h.logf("record %s end could not be written: %v", rec.ID, err)
+		h.logf("record %s end could not be written: %v", rec.key, err)
 	}
 	if err := r.log.end(rec); err != nil {
-		h.logf("output of %s could not be ended: %v", rec.ID, err)
+		h.logf("output of %s could not be ended: %v", rec.key, err)
 	}
 	r.inMu.Lock()
 	r.rec = rec
@@ -428,8 +431,8 @@ func (h *Handler) settle(r *running) {
 	}
 	r.inMu.Unlock()
 	h.mu.Lock()
-	delete(h.live, rec.ID)
-	h.ended[rec.ID] = next
+	delete(h.live, rec.key)
+	h.ended[rec.key] = next
 	h.mu.Unlock()
 }
 
@@ -491,7 +494,9 @@ func (h *Handler) process(req *handler.Request) (*running, Record, *handler.Resp
 	return r, rec, nil
 }
 
-// recordID is the process id the request's resource names: host/process/{id}.
+// recordID is the record the request's resource names:
+// host/process/{prefix}{id}, answered as its key, {prefix}{id} (Am. 7 18.2).
+// A path ending in "/" or holding an empty segment names no record.
 func recordID(hctx *handler.HandlerContext) (string, *handler.Response) {
 	subject, resp := hctx.ResourceSubject("host/process")
 	if resp != nil {
@@ -501,19 +506,26 @@ func recordID(hctx *handler.HandlerContext) (string, *handler.Response) {
 	if i < 0 {
 		return "", refusal(400, "invalid_resource", "host/process: the resource names no process")
 	}
-	id := subject[i+len(HandlerPattern)+1:]
-	if id == "" || strings.Contains(id, "/") {
+	key := subject[i+len(HandlerPattern)+1:]
+	if key == "" || strings.HasSuffix(key, "/") || strings.Contains(key, "//") {
 		return "", refusal(400, "invalid_resource", "host/process: the resource names no process")
 	}
-	return id, nil
+	return key, nil
 }
 
 // --- the record and the log, in the tree -----------------------------------
 
-func outputPrefix(id string) string { return HandlerPattern + "/" + id + "/output" }
+// OutputPattern is the namespace the output logs sit under (Am. 8 19.1): a
+// subtree of its own, so a grant that lists records reads no output.
+const OutputPattern = "host/process-output"
+
+// outputPrefix is the output log of the record at host/process/{key}:
+// host/process-output/{key}/output.
+func outputPrefix(key string) string { return OutputPattern + "/" + key + "/output" }
 
 // logPath is the `log` an answer carries: the output log's path in absolute
-// form, /{this peer}/host/process/{id}/output (invariant 4; rust G-13l-1). The
+// form, /{this peer}/host/process-output/{prefix}{id}/output (Am. 8 19.1;
+// invariant 4; rust G-13l-1). The
 // answer is handed on, to a pane on another peer or across a relay, and a
 // peer-relative path would name the reader's own tree.
 func (h *Handler) logPath(id string) string {
@@ -528,7 +540,7 @@ func (h *Handler) bindRecord(rec Record) error {
 	if err != nil {
 		return err
 	}
-	return h.bindEntity(HandlerPattern+"/"+rec.ID, ent)
+	return h.bindEntity(HandlerPattern+"/"+rec.key, ent)
 }
 
 // bindEntity binds e at path through the bridge's own grant (core -C Am. 8
@@ -559,6 +571,7 @@ func (h *Handler) readRecord(id string) (Record, bool) {
 	if err := fromEntity(e, &rec); err != nil {
 		return Record{}, false
 	}
+	rec.key = id
 	return rec, true
 }
 
@@ -591,6 +604,24 @@ func nonNil(s []string) []string {
 	}
 	return s
 }
+
+// mintID is a new id under prefix that is no segment in use as a prefix at
+// that level (Am. 8 19.2): a record's output subtree must never hold
+// another's.
+func (h *Handler) mintID(prefix string) string {
+	h.mu.Lock()
+	li := h.li
+	h.mu.Unlock()
+	for {
+		id := newID()
+		if len(li.List(HandlerPattern+"/"+prefix+id+"/")) == 0 {
+			return id
+		}
+	}
+}
+
+// prefixOf is the prefix a record was started under: its key without its id.
+func prefixOf(rec Record) string { return strings.TrimSuffix(rec.key, rec.ID) }
 
 // newID is an id of 128 random bits, never the host's process id (§6 q6).
 func newID() string {

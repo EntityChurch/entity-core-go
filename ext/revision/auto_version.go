@@ -35,7 +35,17 @@ type AutoVersioner struct {
 	identity    hash.Hash
 	grantHash   hash.Hash
 	configs     map[string]types.RevisionConfigData
-	prefixMu    map[string]*sync.Mutex
+	// section is the peer's one head section (EXTENSION-REVISION 3.18 §6A
+	// invariant (2), R18-2): every head writer — an auto-version emit, a
+	// transcription, commit, the completion of an unfinished apply — runs in
+	// it from its read of head to its advance. One section per peer, not one
+	// per prefix: two writers of nested prefixes each write into the other's
+	// prefix, so per-prefix locks would wait on each other (rust -14-n
+	// R-14n-1). The holder's own writes run their emits inline (sectionOp);
+	// any other write waits for the section, then emits.
+	section sync.Mutex
+	// held is true while section is held (read under mu).
+	held bool
 	// transcribing is the set of prefixes a revision transcription holds
 	// (BeginTranscription): that operation's own writes to its own prefix are
 	// recorded by its own version, and auto-version skips them (H-11 item 1).
@@ -50,7 +60,6 @@ func NewAutoVersioner(cs store.ContentStore, tracker *tree.RootTracker, debugLog
 		tracker:  tracker,
 		debugLog: debugLog,
 		configs:  make(map[string]types.RevisionConfigData),
-		prefixMu: make(map[string]*sync.Mutex),
 
 		transcribing: make(map[string]bool),
 	}
@@ -123,6 +132,7 @@ func (a *AutoVersioner) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerR
 		transcriptionOps[evt.Context.Operation]
 
 	a.mu.RLock()
+	inSection := a.held
 	matches := make([]types.RevisionConfigData, 0, 1)
 	for _, cfg := range a.configs {
 		if cfg.AutoVersion == nil || !*cfg.AutoVersion {
@@ -151,26 +161,56 @@ func (a *AutoVersioner) OnTreeChange(evt store.TreeChangeEvent) *store.ConsumerR
 	}
 	a.mu.RUnlock()
 
+	if len(matches) == 0 {
+		return nil
+	}
 	var parentDepth uint64
 	if evt.Context != nil && evt.Context.CascadeDepth != nil {
 		parentDepth = *evt.Context.CascadeDepth
 	}
+	// A section op's write is the section holder's own, made on its goroutine
+	// inside the section: its emits run here, inline. Waiting would wait on
+	// itself. Any other write waits for the section.
+	if !(sectionOp(evt.Context) && inSection) {
+		end := a.enterSection()
+		defer end()
+	}
 	for _, cfg := range matches {
-		a.fire(cfg, parentDepth)
+		a.fireHeld(cfg, parentDepth)
 	}
 	return nil
 }
 
-// fire creates a version entry for the given config's prefix and advances head.
-// Serialized per-prefix per §6.1 "Single-writer serialization" tactic.
+// sectionOp reports whether ctx is a write REVISION makes only inside the head
+// section: a transcription's bindings, an emit's, a commit's.
+func sectionOp(ctx *store.MutationContext) bool {
+	if ctx == nil || ctx.HandlerPattern != handlerPattern {
+		return false
+	}
+	return transcriptionOps[ctx.Operation] || ctx.Operation == "auto-version" || ctx.Operation == "commit"
+}
+
+// enterSection takes the head section and returns its release.
+func (a *AutoVersioner) enterSection() func() {
+	a.section.Lock()
+	a.mu.Lock()
+	a.held = true
+	a.mu.Unlock()
+	return func() {
+		a.mu.Lock()
+		a.held = false
+		a.mu.Unlock()
+		a.section.Unlock()
+	}
+}
+
+// fireHeld creates a version entry for the given config's prefix and advances
+// head. The caller holds the head section (§6A invariant (2)).
 // parentDepth is the cascade depth of the triggering event; nested writes use
 // parentDepth+1 so cascade depth enforcement works end-to-end.
-func (a *AutoVersioner) fire(cfg types.RevisionConfigData, parentDepth uint64) {
+func (a *AutoVersioner) fireHeld(cfg types.RevisionConfigData, parentDepth uint64) {
 	prefix := cfg.Prefix
 	ph := PrefixHash(prefix)
-	muPrefix := a.lockFor(prefix)
-	muPrefix.Lock()
-	defer muPrefix.Unlock()
 
 	a.mu.RLock()
 	// raw is the peer's index: completeApplyHeld builds its own contexts on
@@ -205,10 +245,10 @@ func (a *AutoVersioner) fire(cfg types.RevisionConfigData, parentDepth uint64) {
 
 	// CAS-retry loop for the head write.
 	//
-	// muPrefix serializes auto-version emits FOR THIS PREFIX against each
-	// other AND against merge/checkout/fast-forward/revert/cherry-pick, which
-	// acquire the same per-prefix mutex via Handler.lockPrefixForApply across
-	// their head write and binding-apply phases (the F10 part-7 fix). The CAS
+	// The head section serializes auto-version emits against each other AND
+	// against merge/checkout/fast-forward/revert/cherry-pick and commit, which
+	// hold it across their head read, binding-apply and head write phases
+	// (the F10 part-7 fix, R18-2). The CAS
 	// below is therefore belt-and-suspenders for the head pointer: the lock
 	// already prevents a concurrent transcription op from advancing the head
 	// underneath us, and the CAS catches any writer that does not take the lock.
@@ -412,8 +452,8 @@ func (a *AutoVersioner) fire(cfg types.RevisionConfigData, parentDepth uint64) {
 	// will fire() again" — is UNSOUND for the last write of a burst, which has
 	// no next event; relying on it is what made the last-burst-write loss
 	// terminal (see the workbench 2026-08-20 review). It is not the mechanism
-	// that reached this line, though: with merge/transcription ops now holding
-	// the same per-prefix mutex (lockPrefixForApply), nothing advances the head
+	// that reached this line, though: with merge/transcription ops and commit
+	// holding the head section, nothing advances the head
 	// underneath a fire() in progress, so a real CAS exhaustion here would
 	// require a head writer that does NOT take the lock — none exists in the
 	// current handler set. If that changes, the correct fix is a bounded
@@ -453,49 +493,28 @@ func (a *AutoVersioner) filteredRoot(liveRoot hash.Hash, cfg types.RevisionConfi
 	return tree.BuildTrie(a.cs, filtered)
 }
 
-func (a *AutoVersioner) lockFor(prefix string) *sync.Mutex {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	mu, ok := a.prefixMu[prefix]
-	if !ok {
-		mu = &sync.Mutex{}
-		a.prefixMu[prefix] = mu
-	}
-	return mu
-}
-
-// LockPrefix acquires the per-prefix mutex that AV.fire() uses for emit
-// serialization, returning an unlock callback. Used by version-transcription
-// operations (merge, fast-forward, checkout, cherry-pick, revert) to
-// serialize their binding-apply phases with AV's emit phase on the same
-// prefix.
+// LockPrefix takes the head section for a head writer that is not a
+// transcription (commit), returning its release. prefix is not part of the
+// section: there is one per peer.
 //
 // Without this coordination, a concurrent Put during a mid-apply merge can
-// trigger AV.fire() to read `tracker.Root` reflecting partial-merge state.
+// trigger an emit that reads `tracker.Root` reflecting partial-merge state.
 // `emitDeletionMarkers` then computes paths "missing from live" against
 // the parent's full state and emits phantom markers for paths the merge
 // is about to apply. Under `deletion-wins` resolution, the phantom markers
 // propagate cross-peer as intentional deletes — silent data loss for paths
 // the user never deleted. See the workbench's deletion-markers
 // phase-2 validation §4.
-//
-// Same conceptual race class as F10 parts 4/5 — different writers (merge,
-// AV) on shared state (live tree contents reflected by tracker.Root)
-// without holding a common mutex. The CAS coordination of parts 4/5
-// protected the head pointer; this protects the live tree state that AV
-// reads when emitting.
 func (a *AutoVersioner) LockPrefix(prefix string) func() {
-	mu := a.lockFor(prefix)
-	mu.Lock()
-	return mu.Unlock
+	return a.enterSection()
 }
 
-// BeginTranscription is LockPrefix for a revision transcription of prefix:
-// it also marks the prefix as transcribed until the returned func runs, so
-// OnTreeChange skips that operation's own writes to it (H-11 item 1).
+// BeginTranscription takes the head section for a revision transcription of
+// prefix and marks the prefix as transcribed until the returned func runs,
+// so OnTreeChange skips that operation's own writes to it (H-11 item 1).
+// Its writes to any other prefix with a config are versioned there, inline.
 func (a *AutoVersioner) BeginTranscription(prefix string) func() {
-	mu := a.lockFor(prefix)
-	mu.Lock()
+	end := a.enterSection()
 	a.mu.Lock()
 	a.transcribing[prefix] = true
 	a.mu.Unlock()
@@ -503,7 +522,7 @@ func (a *AutoVersioner) BeginTranscription(prefix string) func() {
 		a.mu.Lock()
 		delete(a.transcribing, prefix)
 		a.mu.Unlock()
-		mu.Unlock()
+		end()
 	}
 }
 
@@ -534,10 +553,9 @@ func (a *AutoVersioner) recoverApplies() {
 			a.debugf("recover: %v (not completed)", err)
 			continue
 		}
-		mu := a.lockFor(rec.Prefix)
-		mu.Lock()
+		end := a.enterSection()
 		err = a.completeApplyHeld(li, rec.Prefix, ph)
-		mu.Unlock()
+		end()
 		if err != nil {
 			a.debugf("recover %s: %v", rec.Prefix, err)
 		} else {
@@ -551,7 +569,7 @@ func (a *AutoVersioner) recoverApplies() {
 // startup is REVISION's own code, never the peer's own act. The record is read
 // and, when withdrawn, removed under REVISION's own grant; the bindings are a
 // row-1 access under the record's capability, with REVISION's serve bound as
-// the ceiling. The caller holds the lock of prefix, the prefix the record
+// the ceiling. The caller holds the head section; prefix is the one the record
 // names; the prefix is marked as transcribed for the completion's own writes.
 func (a *AutoVersioner) completeApplyHeld(li store.LocationIndex, prefix, ph string) error {
 	if _, pending := li.Get(applyingPath(ph)); !pending {

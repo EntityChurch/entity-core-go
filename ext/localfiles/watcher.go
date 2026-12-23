@@ -316,6 +316,32 @@ func (w *watcher) handleFSEvent(event fsnotify.Event) {
 	})
 }
 
+// requeue queues rel for binding as a file the disk holds (HOST-FILESYSTEM Am. 7
+// 18.3, ported: a file a remote deletion left in place because it changed is
+// bound again).
+func (w *watcher) requeue(rel string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped {
+		return
+	}
+	if prev, ok := w.pending[rel]; ok {
+		if next := coalesce(prev, fsUpdated); next != -1 {
+			w.pending[rel] = next
+		}
+	} else {
+		w.pending[rel] = fsUpdated
+	}
+	if w.timer != nil && w.timer.Stop() {
+		w.running.Done()
+	}
+	w.running.Add(1)
+	w.timer = time.AfterFunc(time.Duration(w.debounceMs)*time.Millisecond, func() {
+		defer w.running.Done()
+		w.flush()
+	})
+}
+
 // coalesce applies debounce coalescing rules (§6.3).
 func coalesce(prev, next fsEventType) fsEventType {
 	switch {

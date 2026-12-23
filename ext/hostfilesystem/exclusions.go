@@ -126,6 +126,9 @@ func (ex exclusions) excludesName(name string) bool {
 // excludes reports whether resolved, canonical and at or beneath root, is
 // kept out: a listed path, or a component beneath root a listed name matches.
 func (ex exclusions) excludes(root, resolved string) bool {
+	if isTrash(root, resolved) { // the root's trash is this peer's own state (Am. 7 18.3)
+		return true
+	}
 	if ex.excludesPath(resolved) {
 		return true
 	}
@@ -149,6 +152,18 @@ func (ex exclusions) excludes(root, resolved string) bool {
 // an entry. dir is canonicalized first: a root named through a link (on
 // Fedora's atomic desktops /home is one) lists paths the list never spells.
 func (root *RootMapping) excludedEntry(dir, name string) bool {
+	// The root's trash, at its top (Am. 7 18.3): canonicalized only when the
+	// name matches, so a walk pays nothing for it.
+	if name == TrashDirName {
+		if filepath.Clean(dir) == root.FSRoot {
+			return true
+		}
+		if cd, err := canonicalPath(dir); err == nil {
+			if cr, err := canonicalPath(root.FSRoot); err == nil && cd == cr {
+				return true
+			}
+		}
+	}
 	ex := root.exclusions
 	if len(ex.paths) == 0 && len(ex.names) == 0 {
 		return false

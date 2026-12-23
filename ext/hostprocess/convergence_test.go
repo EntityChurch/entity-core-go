@@ -31,26 +31,33 @@ func entry(resource string, a allowances, ops ...string) types.GrantEntry {
 	}
 }
 
-// Am. 5 16.2, 16.4 (core §5.2), replacing G-13i-1: the request is authorized
-// by the first entry that passes check_permission, and only that entry's
-// allowances apply. A later entry covering the same scope is never reached,
-// so a program only it names is refused, and its terminal is never borrowed.
-// An entry that does not cover the operation is passed over by the check, so
-// the next one authorizes. Mutations: read allowances from any admitting
-// entry (G-13i-1's old reading) → the second entry's program runs, red; union
-// them → the borrowed terminal opens, red.
-func TestTheFirstCoveringEntrysAllowancesApply(t *testing.T) {
+// Core -P DRAFT 3 as Am. 7 18.1 applies it, replacing Am. 5's first-wins
+// reading: the authorizing entry is the first passing entry that admits the
+// program and, for a terminal, allows one. An entry that passes and starts
+// nothing never hides one that starts the program (P-1), whatever the order
+// (P-2); a program no entry admits is refused (P-3); and one entry's
+// allowances apply whole, so a program from one entry and a terminal from
+// another never combine (M5). An entry the check passes over (run only) still
+// hands spawn to the next. Mutations: authorize by the first passing entry
+// (first-wins) → P-1's second program refused, red; union the allowances of
+// every passing entry → the mixed terminal opens, red.
+func TestP1_P3_AnEntryThatStartsNothingNeverHidesOneThatDoes(t *testing.T) {
 	r := newRig(t)
 	ns := HandlerPattern + "/*"
-	two := r.grant(
-		entry(ns, allowances{Programs: []string{"/bin/true"}}, "run"),
-		entry(ns, allowances{Programs: []string{"/bin/echo"}}, "run"),
-	)
-	if _, resp := r.run(two, RunParams{IdempotencyKey: "first", Program: "/bin/true"}); resp.Status != 200 {
-		t.Errorf("the first covering entry's program answered %d %s, want 200", resp.Status, code(resp))
+	floor := types.GrantEntry{Handlers: types.CapabilityScope{Include: []string{"*"}},
+		Resources: types.CapabilityScope{Include: []string{"/*/*"}}, Operations: types.CapabilityScope{Include: []string{"*"}}}
+	policy := entry(ns, allowances{Programs: []string{"/bin/true"}}, "run")
+	if _, resp := r.run(r.grant(floor, policy), RunParams{IdempotencyKey: "p1", Program: "/bin/true"}); resp.Status != 200 {
+		t.Errorf("P-1: the floor first, the policy entry after: run answered %d %s, want 200", resp.Status, code(resp))
 	}
-	if _, resp := r.run(two, RunParams{IdempotencyKey: "second", Program: "/bin/echo"}); resp.Status != 403 || code(resp) != "capability_denied" {
-		t.Errorf("a program only a later covering entry names answered %d %s, want 403 capability_denied (core §5.2: one authorizing entry)", resp.Status, code(resp))
+	if _, resp := r.run(r.grant(floor), RunParams{IdempotencyKey: "p1c", Program: "/bin/true"}); resp.Status != 403 || code(resp) != "capability_denied" {
+		t.Errorf("P-1 control: the floor alone answered %d %s, want 403 capability_denied", resp.Status, code(resp))
+	}
+	if _, resp := r.run(r.grant(policy, floor), RunParams{IdempotencyKey: "p2", Program: "/bin/true"}); resp.Status != 200 {
+		t.Errorf("P-2: the entries reversed answered %d %s, want 200", resp.Status, code(resp))
+	}
+	if _, resp := r.run(r.grant(floor, policy), RunParams{IdempotencyKey: "p3", Program: "/bin/false"}); resp.Status != 403 || code(resp) != "capability_denied" {
+		t.Errorf("P-3: a program no entry admits answered %d %s, want 403 capability_denied", resp.Status, code(resp))
 	}
 	byOp := r.grant(
 		entry(ns, allowances{Programs: []string{"/bin/true"}}, "run"),
@@ -64,24 +71,42 @@ func TestTheFirstCoveringEntrysAllowancesApply(t *testing.T) {
 		t.Skip("no /dev/ptmx")
 	}
 	tty := &Terminal{Cols: 80, Rows: 24, Term: "dumb"}
-	borrowed := r.grant(
+	mixed := r.grant(
 		entry(ns, allowances{Programs: []string{"/bin/sh"}}, "spawn"),
-		entry(ns, allowances{Programs: []string{"/bin/sh"}, Terminal: true}, "spawn", "signal"),
+		entry(ns, allowances{Programs: []string{"/bin/echo"}, Terminal: true}, "spawn", "signal"),
 	)
-	if resp := r.call(borrowed, "spawn", HandlerPattern+"/", SpawnParams{IdempotencyKey: "b", Program: "/bin/sh", Terminal: tty, IdleHangupMs: ms(5000)}, TypeSpawn); resp.Status != 403 {
-		t.Errorf("a terminal only a later covering entry allows answered %d, want 403", resp.Status)
+	if resp := r.call(mixed, "spawn", HandlerPattern+"/", SpawnParams{IdempotencyKey: "m", Program: "/bin/sh", Terminal: tty, IdleHangupMs: ms(5000)}, TypeSpawn); resp.Status != 403 {
+		t.Errorf("M5: a program from one entry and a terminal from another answered %d, want 403", resp.Status)
 	}
-	whole := r.grant(
-		entry(ns, allowances{Programs: []string{"/bin/sh"}, Terminal: true}, "spawn", "signal"),
+	later := r.grant(
 		entry(ns, allowances{Programs: []string{"/bin/sh"}}, "spawn"),
+		entry(ns, allowances{Programs: []string{"/bin/sh"}, Terminal: true}, "spawn", "signal"),
 	)
-	resp = r.call(whole, "spawn", HandlerPattern+"/", SpawnParams{IdempotencyKey: "w", Program: "/bin/sh", Terminal: tty, IdleHangupMs: ms(5000)}, TypeSpawn)
+	resp = r.call(later, "spawn", HandlerPattern+"/", SpawnParams{IdempotencyKey: "w", Program: "/bin/sh", Terminal: tty, IdleHangupMs: ms(5000)}, TypeSpawn)
 	if resp.Status != 200 {
-		t.Fatalf("control: the first covering entry naming the program and a terminal answered %d %s", resp.Status, code(resp))
+		t.Fatalf("a later entry admitting the program and a terminal answered %d %s, want 200", resp.Status, code(resp))
 	}
 	var res Result
 	_ = fromEntity(resp.Result, &res)
-	r.call(whole, "signal", HandlerPattern+"/"+res.Record.ID, SignalParams{Signal: "kill"}, TypeSignal)
+	r.call(later, "signal", HandlerPattern+"/"+res.Record.ID, SignalParams{Signal: "kill"}, TypeSignal)
+}
+
+// -P P-9 (M3 on the wire): a holder admits what its delegate admits. The
+// holder's second entry, delegated alone (§5.6 covers it by that one parent
+// entry), starts X; so does the holder. Under first-wins the holder was
+// refused X while its delegate ran it. The chain itself is the core's to
+// verify; here each capability is presented as dispatch would hand it over.
+func TestP9_AHolderAdmitsWhatItsDelegateAdmits(t *testing.T) {
+	r := newRig(t)
+	floor := types.GrantEntry{Handlers: types.CapabilityScope{Include: []string{"*"}},
+		Resources: types.CapabilityScope{Include: []string{"/*/*"}}, Operations: types.CapabilityScope{Include: []string{"*"}}}
+	policy := entry(HandlerPattern+"/*", allowances{Programs: []string{"/bin/true"}}, "run")
+	if _, resp := r.run(r.grant(policy), RunParams{IdempotencyKey: "delegate", Program: "/bin/true"}); resp.Status != 200 {
+		t.Errorf("the delegate (the second entry alone) answered %d %s, want 200", resp.Status, code(resp))
+	}
+	if _, resp := r.run(r.grant(floor, policy), RunParams{IdempotencyKey: "holder", Program: "/bin/true"}); resp.Status != 200 {
+		t.Errorf("the holder answered %d %s, want 200: it must admit what its delegate admits", resp.Status, code(resp))
+	}
 }
 
 func ms(n uint64) *uint64 { return &n }
@@ -204,7 +229,7 @@ func TestPROC14_AGrantCoveringThePathReachesAProcess(t *testing.T) {
 func TestTheSharedSurface(t *testing.T) {
 	r := newRig(t)
 	res, resp := r.run(r.grant(literal(false, "/bin/true")), RunParams{IdempotencyKey: "q", Program: "/bin/true"})
-	if resp.Status != 200 || res.Log != "/"+string(r.kp.PeerID())+"/host/process/"+res.Record.ID+"/output" || res.Output == nil || len(*res.Output) != 0 {
+	if resp.Status != 200 || res.Log != "/"+string(r.kp.PeerID())+"/host/process-output/"+res.Record.ID+"/output" || res.Output == nil || len(*res.Output) != 0 {
 		t.Errorf("run answered %d, log %q, output %v; want the log and an empty inline output", resp.Status, res.Log, res.Output)
 	}
 	if resp.Result.Type != TypeResult {
@@ -219,7 +244,7 @@ func TestTheSharedSurface(t *testing.T) {
 	}
 	resp = r.call(g, "spawn", HandlerPattern+"/", SpawnParams{IdempotencyKey: "t1", Program: "/bin/sh", Terminal: &Terminal{Cols: 80, Rows: 24, Term: "dumb"}}, TypeSpawn)
 	var sp Result
-	if resp.Status != 200 || resp.Result.Type != TypeResult || fromEntity(resp.Result, &sp) != nil || sp.Log != "/"+string(r.kp.PeerID())+"/host/process/"+sp.Record.ID+"/output" || sp.Output != nil {
+	if resp.Status != 200 || resp.Result.Type != TypeResult || fromEntity(resp.Result, &sp) != nil || sp.Log != "/"+string(r.kp.PeerID())+"/host/process-output/"+sp.Record.ID+"/output" || sp.Output != nil {
 		t.Fatalf("spawn answered %d %q %+v, want the record and its log", resp.Status, resp.Result.Type, sp)
 	}
 	path := HandlerPattern + "/" + sp.Record.ID

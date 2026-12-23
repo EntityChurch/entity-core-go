@@ -618,8 +618,11 @@ func WithRemotePeer(peerID crypto.PeerID, addr string) Option {
 // Includes a separate query grant entry with explicit constraints and
 // allowances per PROPOSAL-CAPABILITY-GRANT-ALLOWANCES (v7.14) so both
 // the constraint and allowance pathways are exercised in open-access mode.
-// Constraints: wildcard type_scope (required for content_store scope).
-// Allowances: content_store scope (full access to all entities).
+// Constraints: wildcard type_scope. Allowances: content_store scope with
+// content_store_types (companion DRAFT 3 §1.2: the types a content-store
+// query returns without a path are an allowance), reached only by naming
+// `scope: "content_store"` (QUERY 1.13): a query naming no scope is a tree
+// query here, as under any grant.
 func OpenAccessGrants() []types.GrantEntry {
 	// General wildcard grant — covers all handlers/ops/resources/peers.
 	// Resources include both "*" (canonicalizes to /{local}/* — local
@@ -653,7 +656,8 @@ func OpenAccessGrants() []types.GrantEntry {
 	}
 
 	queryAllowanceData := types.QueryAllowancesData{
-		Scope: "content_store",
+		Scope:             "content_store",
+		ContentStoreTypes: &types.CapabilityScope{Include: []string{"*"}},
 	}
 	allowanceRaw, err := ecf.Encode(queryAllowanceData)
 	if err != nil {

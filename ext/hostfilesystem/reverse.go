@@ -62,6 +62,18 @@ func (h *Handler) reverseWriteLoop(ctx context.Context, events <-chan store.Tree
 				continue
 			}
 
+			// A write to a watcher's configuration may be the owner naming
+			// the current hold (Am. 8 19.1).
+			if rest, ok := strings.CutPrefix(barePath, watchPathPrefix); ok && !strings.Contains(rest, "/") {
+				h.mu.Lock()
+				w := h.watchers[rest]
+				h.mu.Unlock()
+				if w != nil {
+					w.checkConfirm()
+				}
+				continue
+			}
+
 			h.mu.Lock()
 			root := h.findRootMapping(barePath, h.localNS)
 			h.mu.Unlock()
@@ -83,9 +95,10 @@ func (h *Handler) reverseWriteLoop(ctx context.Context, events <-chan store.Tree
 
 			if evt.ChangeType == store.ChangeDeleted {
 				// Ungated: an echoed delete is definitionally "already absent
-				// from disk" and reverseDelete swallows os.IsNotExist, so it is
-				// a no-op; a genuine delete inside a burst now lands.
-				h.reverseDelete(root, barePath)
+				// from disk", a no-op; a genuine delete inside a burst lands.
+				// It never unlinks (Am. 7 18.3): reverseDelete moves the file
+				// to the trash only when the disk holds what was deleted.
+				h.reverseDelete(root, barePath, cs, evt.PreviousHash)
 				continue
 			}
 
@@ -105,8 +118,10 @@ func (h *Handler) reverseWriteLoop(ctx context.Context, events <-chan store.Tree
 				h.reverseWrite(root, barePath, ent, h.reverseAdmission(evt.Context, cs, li))
 			case entryLink:
 				h.reverseLink(root, barePath, be.target)
+				h.sawIfOnDisk(root, barePath, evt.Hash, os.ModeSymlink)
 			case entryDir:
 				h.reverseDir(root, barePath)
+				h.sawIfOnDisk(root, barePath, evt.Hash, os.ModeDir)
 			}
 		}
 	}
@@ -234,6 +249,7 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 					h.logf("host-filesystem: reverse write chmod error for %s: %v", fsPath, err)
 				}
 			}
+			h.evidence.saw(treePath, fileEntity.ContentHash)
 			return
 		}
 	}
@@ -273,6 +289,8 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 	if info, err := os.Stat(fsPath); err == nil {
 		h.statCache.Update(fsPath, info, blobHash, blobData.Chunking, incomingChunkSize)
 	}
+	// The write landed: this entity is on this peer's disk (diskstate.go).
+	h.evidence.saw(treePath, fileEntity.ContentHash)
 }
 
 // reverseLink writes a link entry to disk as written (FILES A14-6): its
@@ -323,28 +341,71 @@ func (h *Handler) reverseDir(root *RootMapping, treePath string) {
 	}
 }
 
-// reverseDelete removes a file, a link (never its target) or an empty
-// directory from the filesystem (§5.4).
-func (h *Handler) reverseDelete(root *RootMapping, treePath string) {
+// reverseDelete applies a deletion that arrived from the tree (§5.4 as
+// HOST-FILESYSTEM Am. 7 18.3 amends it). It never unlinks a file or link: a
+// deletion is the one reverse write the tree cannot rebuild, and the bytes may
+// be held nowhere else. When the disk holds what the tree deleted (previous,
+// compared by content), the file moves to the root's trash. When it does not
+// (a local change that raced the deletion, or a deleted entity this peer
+// cannot read), the file stays, the conflict is logged on its path (§5.6),
+// and the watcher binds it again. An empty directory holds no bytes and is
+// removed as before; one that is no longer empty is left.
+func (h *Handler) reverseDelete(root *RootMapping, treePath string, cs store.ContentStore, previous hash.Hash) {
 	if reservedInFolder(treePath) {
 		return
 	}
+	// The tree no longer binds the path, whatever happens to the file.
+	h.evidence.forget(treePath)
 	fsPath, _, err := resolveFSPathNoFollow(root, h.localNS, treePath)
 	if err != nil {
 		h.logf("host-filesystem: reverse delete resolve error for %s: %v", treePath, err)
 		return
 	}
-
-	// A directory entry unbound because a path was bound below it leaves a
-	// directory that is no longer empty: nothing to remove.
-	if info, err := os.Lstat(fsPath); err == nil && info.IsDir() && !dirIsEmpty(root, fsPath) {
+	defer h.statCache.Invalidate(fsPath)
+	info, err := os.Lstat(fsPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			h.logf("host-filesystem: reverse delete stat error for %s: %v", fsPath, err)
+		}
 		return
 	}
-	if err := os.Remove(fsPath); err != nil && !os.IsNotExist(err) {
-		h.logf("host-filesystem: reverse delete error for %s: %v", fsPath, err)
+	if info.IsDir() {
+		// A directory entry unbound because a path was bound below it leaves
+		// a directory that is no longer empty: nothing to remove.
+		if !dirIsEmpty(root, fsPath) {
+			return
+		}
+		if err := os.Remove(fsPath); err != nil && !os.IsNotExist(err) {
+			h.logf("host-filesystem: reverse delete error for %s: %v", fsPath, err)
+		}
+		return
 	}
-	// L7: drop the cache entry — the path no longer maps to a blob_hash.
-	h.statCache.Invalidate(fsPath)
+	rel, err := filepath.Rel(root.FSRoot, fsPath)
+	if err != nil {
+		return
+	}
+	if !h.diskHoldsDeleted(cs, info, fsPath, previous) {
+		h.logf("host-filesystem: conflict at %s: the disk no longer holds what was deleted there; kept, and bound again (Am. 7 18.3)", treePath)
+		h.rebind(root, rel)
+		return
+	}
+	dest, err := h.moveToTrash(root, filepath.ToSlash(rel), fsPath)
+	if err != nil {
+		h.logf("host-filesystem: reverse delete of %s not applied, the file is kept: %v", fsPath, err)
+		return
+	}
+	h.logf("host-filesystem: reverse delete: %s moved to %s", treePath, dest)
+}
+
+// rebind queues rel, beneath root, for the root's watcher to bind again: a
+// file the tree deleted that the disk still holds changed.
+func (h *Handler) rebind(root *RootMapping, rel string) {
+	h.mu.Lock()
+	w := h.watchers[root.Name]
+	h.mu.Unlock()
+	if w != nil {
+		w.requeue(rel)
+	}
 }
 
 // currentDiskBlobHash returns the blob_hash for the on-disk file under the
@@ -357,4 +418,21 @@ func (h *Handler) reverseDelete(root *RootMapping, treePath string) {
 // blob's own — NOT the local default — or identical content hashes apart.
 func (h *Handler) currentDiskBlobHash(fsPath string, chunking, chunkSize uint64) (hash.Hash, error) {
 	return diskBlobHash(h.statCache, fsPath, chunking, chunkSize)
+}
+
+// sawIfOnDisk records hh as seen on this peer's disk at treePath when the
+// disk now holds an entry of that kind there: a reverse link or directory
+// write that landed (diskstate.go).
+func (h *Handler) sawIfOnDisk(root *RootMapping, treePath string, hh hash.Hash, kind os.FileMode) {
+	rel, ok := root.below(h.localNS, treePath)
+	if !ok {
+		return
+	}
+	diskRelative, err := root.diskRel(rel)
+	if err != nil {
+		return
+	}
+	if info, err := os.Lstat(filepath.Join(root.FSRoot, diskRelative)); err == nil && info.Mode()&kind != 0 {
+		h.evidence.saw(treePath, hh)
+	}
 }

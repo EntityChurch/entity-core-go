@@ -57,6 +57,86 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Changed in ways that can break an existing caller
 
+- **`host/filesystem` binds every file name in Unicode NFC, and refuses a
+  request naming a path that is not NFC** with `400 malformed_resource`. A
+  file the disk stores under another form of its name (`e` followed by a
+  combining accent, say) is bound, listed, read and written under the NFC
+  form, and a write reaches the file already there rather than creating a
+  second one. A file name that is not valid UTF-8 is not bound. When two
+  files on the disk have names with the same NFC form, the name stays bound
+  to the file indexed first, neither file is changed, and a request that
+  would reach the other answers `409 conflict`. Unbound names and
+  collisions are kept in the root's disk-state record and logged, and a
+  collision keeps the same file across a restart.
+
+- **`system/revision` `merge` no longer answers `oscillation_detected`, and a
+  revision config's `oscillation_depth` is ignored.** The check could never
+  fire: a merge's result names the local head as a parent, so it cannot be
+  any version that came before that head. A config carrying
+  `oscillation_depth` still decodes; a value below 2 is no longer refused
+  (`config/oscillation-depth-below-minimum` is gone). A merge whose result
+  has an earlier version's content and different parents is committed as a
+  new version, as before.
+
+- **`host/filesystem` `list` refuses params that are not a
+  `host/filesystem/list-request`** with `400 invalid_params`. Send no params,
+  or a `list-request`, for the first page. Before, `list` read no params, so a
+  caller sending a placeholder (an empty map) was answered; now it is refused,
+  so a paging cursor sent under the wrong type cannot silently return the
+  first page again.
+
+- **A deletion that arrives from another peer no longer deletes a file from
+  disk.** `host/filesystem` and `local/files` move the file into a
+  `.entity-trash/` directory at the top of its root, kept 30 days by default
+  (`SetTrashRetention`), and only when the disk still holds what was deleted.
+  A file changed on disk since it was bound is left in place and bound again.
+  The trash is never listed, served or watched. Before this, an unmounted
+  share or a replaced folder on one peer could delete every replica's files
+  with nothing kept.
+- **A capability grants what each of its entries grants, in any order.** An
+  entry that covers a request and grants less for it no longer refuses or
+  narrows an access a later entry grants: a `run` of a program only the
+  second entry names is admitted, a query reaches the entry whose limit or
+  type scope admits it, and a holder is admitted everything it could delegate.
+  One entry still authorizes each access, and its terms apply whole. A grant
+  whose earlier entry was meant to cap a later one no longer caps it; write
+  the cap on the entry it caps.
+- **`host/process` starts a process under a prefix its caller names, and
+  its output has a subtree of its own.** `run` and `spawn` take as resource
+  `host/process/` or a path under it ending in `/`; the record is created at
+  `host/process/{prefix}{id}`, so a grant over `host/process/bob/*` reaches
+  exactly the processes started there. A prefix at or under a record's path
+  is `400 invalid_request`, and a repeated `idempotency_key` naming another
+  prefix is `400 invalid_params`. The output log moves from
+  `host/process/{id}/output` to `host/process-output/{prefix}{id}/output`, and
+  the `log` an answer carries says so: a grant of `get` over `host/process/*`
+  now lists processes without reading any terminal. The record's `id` stays
+  the id the peer minted.
+- **A query names its scope.** `system/query/expression` gains `scope`:
+  `"tree"` (absent) or `"content_store"` (any other value is
+  `400 invalid_scope`). An entry carrying `allowances.scope: "content_store"`
+  no longer makes a query that names no scope a content-store query: that
+  query is a tree query, answered with tree-bound results. A client that wants
+  content-store results names `scope: "content_store"`, and is refused
+  `403 scope_not_authorized` when no entry allows it.
+- **An evaluation is bounded at what it asks.** `eval` gains
+  `params.max_depth`. An entry granting more than the peer's default
+  operations or depth no longer raises an evaluation that does not ask for
+  more: a caller that wants the larger depth names `max_depth`, and the
+  larger budget `params.budget` and `bounds.budget`. An entry granting less
+  no longer caps an evaluation another entry of the same capability admits.
+- **Asking for more than a peer gives is read as asking for what it gives.**
+  An `eval` whose budget or `max_depth` is above the peer's default, or a
+  query whose `limit` is above the most a query returns, is now answered
+  under the entry that grants that much, whichever order the capability
+  lists its entries in. Before, no entry admitted such an ask, and the first
+  entry applied: a capability listing a ten-step entry before an unlimited
+  one ran the evaluation for ten steps.
+- **A query whose `type_filter` names a type the entry's `type_scope`
+  excludes is refused**, not filtered: `type_filter: "app/*"` under a
+  `type_scope` that includes `app/*` and excludes `app/secret` is
+  `403 type_not_authorized`. A query naming no `type_filter` is still
+  filtered by the entry's `type_scope`.
 - **`local/files` never reaches the peer's own state through a root, and a
   root is configured only once the peer has said where that state is.** A
   root may contain the peer's key material, store or configuration (a home
@@ -509,6 +589,16 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Added
 
+- **`host/filesystem` `list` pages.** It takes an optional
+  `host/filesystem/list-request` (`cursor`, `limit`) and returns the entries
+  ascending by the bytes of their names, at most `limit` of them (256 by
+  default, 1,000 at most), with `total` (the entries admitted) and a `cursor`
+  when more remain. Pass the `cursor` back for the next page. A `cursor` is
+  compared, never looked up, so one naming an entry that has since gone still
+  works. `limit: 0` is `400 invalid_params`. A path that is not a directory is
+  `404 directory_not_found`, and a directory the host refuses to read is
+  `403 filesystem_refused`. Before, `list` returned every entry in one answer.
+
 - **`capability.IssuedRootsFor` and `Peer.IssuedRootsFor`** name every
   unrevoked root a peer issued to an identity and holds, an expired one
   included: through its issuance record, or as the root of the chain a stored
@@ -572,6 +662,26 @@ Development lands on `dev`; `master` carries the last release.
   so does any other committed write at the path, or `HandlerContext.ReleaseBound`.
 
 ### Fixed
+
+- **Every write under a versioned prefix gets a version, even while a merge,
+  checkout, cherry-pick or revert of another prefix is running.** A write
+  that one of these operations made into a prefix another one was
+  transcribing was not versioned there until a later write. History's head
+  writers (auto-versioning, those four operations, the completion of an
+  interrupted apply, and `commit`) now take turns across the whole peer, and
+  an operation's writes into another versioned prefix are versioned there as
+  it makes them. `commit` no longer reads head and writes it with another
+  writer able to move head in between, which could leave that writer's
+  version off the history.
+
+- **A tracked root is the same whether it was built in one pass or kept up
+  write by write.** A peer publishing its `system/` tree could sign a root
+  that bound history's head pointers at values they no longer held, and its
+  HTTP tree face then answered `404` for those paths under an unchanged root.
+  A tracked root now leaves out, on both roads, the tracked roots themselves,
+  `system/history/`, `system/peer/published-root` and the peer's signature
+  over it, and it includes tracking configs as the bindings they are. A peer
+  that publishes `system/` publishes a different root hash for the same tree.
 
 - **A request this peer sends back over a session it accepted carries a
   capability it holds from the other end, or is not sent**

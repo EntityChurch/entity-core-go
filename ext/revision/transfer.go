@@ -70,8 +70,12 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 		}
 	}
 
+	// A prefix that has a history and no head (a follower that fetched and
+	// never went in) is served: the frontier was checked against the
+	// history above, the walk runs from it, and the answer carries no head
+	// (REVISION 3.18 §4.4.6). Without a frontier there is nowhere to start.
 	head, ok := hctx.LocationIndex.Get(headPath(ph))
-	if !ok {
+	if !ok && len(starts) == 0 {
 		result := types.RevisionFetchResultData{}
 		resultEntity, _ := result.ToEntity()
 		env := entity.Envelope{Root: resultEntity}
@@ -100,6 +104,23 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 	}
 	_, versionHashes, hasMore := walkHistoryFrom(hctx.Store, starts, limit, since)
 
+	// The frame budget (§4.4.6): versions in walk order while they fit in
+	// one frame, and at least one; a cut sets has_more. Each costs its own
+	// bytes, its root node's when served, and its hash in the list and the
+	// included map.
+	budget := handler.NewBudgetSplit(handler.FrameBudget(hctx), 0).Limit()
+	rd := newPathReader(hctx, params.Prefix)
+	var used uint64
+	for i, vh := range versionHashes {
+		size := fetchCost(hctx, rd, vh)
+		if i > 0 && used+size > budget {
+			versionHashes = versionHashes[:i]
+			hasMore = true
+			break
+		}
+		used += size
+	}
+
 	included := make(map[hash.Hash]entity.Entity)
 	// The root trie node of each version is included under the predicate
 	// fetch-entities serves it by (pathReader): a root with ANY binding
@@ -107,7 +128,6 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 	// (A-67 §14.1, the mixed-node row; arch -21-r G-20d-4), and the follower
 	// that asks for it is answered `missing`. A principal whose `get` covers
 	// the whole prefix gets every root, as before.
-	rd := newPathReader(hctx, params.Prefix)
 	for _, vh := range versionHashes {
 		ent, ok := hctx.Store.Get(vh)
 		if !ok {
@@ -327,4 +347,29 @@ func (h *Handler) handlePush(ctx context.Context, req *handler.Request) (*handle
 	resp, _ := handler.NewErrorResponse(501, "unsupported_operation",
 		"revision/push: this peer's push cannot send to a remote yet, so it writes no remote pointer (FOLLOWING R-8); fetch from the remote to record what it holds")
 	return resp, nil
+}
+
+// fetchCost is what one version adds to a fetch response: the version
+// entry's encoded bytes, its root node's when it is served, and its hash in
+// the versions list and twice in the included map.
+func fetchCost(hctx *handler.HandlerContext, rd *pathReader, vh hash.Hash) uint64 {
+	const perHash = 3 * 40
+	cost := uint64(perHash)
+	ent, ok := hctx.Store.Get(vh)
+	if !ok {
+		return cost
+	}
+	if raw, err := ecf.Encode(ent); err == nil {
+		cost += uint64(len(raw))
+	}
+	ver, err := types.RevisionEntryDataFromEntity(ent)
+	if err != nil || !rd.servableNode(ver.Root) {
+		return cost
+	}
+	if node, ok := hctx.Store.Get(ver.Root); ok {
+		if raw, err := ecf.Encode(node); err == nil {
+			cost += uint64(len(raw)) + perHash
+		}
+	}
+	return cost
 }

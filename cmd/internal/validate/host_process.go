@@ -16,6 +16,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/hostprocess"
 )
@@ -39,9 +40,10 @@ func runHostProcess(ctx context.Context, client *PeerClient) []CheckResult {
 	r := NewCheckRunner(catHostProcess)
 
 	r.Declare("proc_handler_present", "the host/process draft, section 3: the bridge serves host/process")
-	r.Declare("proc_2a_a_broad_grant_starts_what_its_allowances_name", "the host/process draft, Am. 5 sections 16.1, 16.4, core section 5.2: a grant of every handler, resource and operation with no allowances is refused run, alone and as the first covering entry; with an entry naming the program first, the same entries run it (PROC-2a)")
+	r.Declare("proc_2a_a_broad_grant_starts_what_its_allowances_name", "the host/process draft, Am. 5 sections 16.1, 16.4: a grant of every handler, resource and operation with no allowances is refused run (PROC-2a)")
+	r.Declare("proc_2c_an_entry_that_starts_nothing_never_hides_one_that_does", "the host/process draft, Am. 7 section 18.1, core -P DRAFT 3 section 1: a capability holding every handler, resource and operation with no allowances and an entry naming the program admits run of it in either order; a program neither names is refused (PROC-2c)")
 	r.Declare("proc_18_unnamed_program_refused", "the host/process draft, Am. 2 section 13.3, Am. 5 section 16.4: a grant naming programs refuses any other; programs [\"*\"] admits any (PROC-18)")
-	r.Declare("proc_run_answer_shape", "the host/process draft, section 5.1, 5.2, Am. 4 section 15.7: run answers the ended record, its log as an absolute path, and its output inline")
+	r.Declare("proc_run_answer_shape", "the host/process draft, section 5.1, 5.2, Am. 4 section 15.7, Am. 8 section 19.1: run answers the ended record, its log as an absolute path under host/process-output/, and its output inline")
 	r.Declare("proc_10_exit_code_is_the_programs", "the host/process draft, section 4.5: end fields are what the OS reports (PROC-4, PROC-10)")
 	r.Declare("proc_record_bound_in_the_tree", "the host/process draft, section 4.5: the record is written and survives the end (PROC-4)")
 	r.Declare("proc_3_repeated_key_starts_one", "the host/process draft, Am. 2 section 13.1: a repeated idempotency_key starts one process (PROC-3)")
@@ -56,7 +58,13 @@ func runHostProcess(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("proc_terminal_size_and_resize", "the host/process draft, section 5.1, Am. 4 section 15.7: a terminal has the size spawn named, resize changes it and answers the record")
 	r.Declare("proc_2b_a_leaf_delegated_under_a_broad_parent_admits", "the host/process draft, Am. 5 sections 16.1, 16.7: a leaf its holder delegated itself, naming a process's path, admits input under a parent of every handler, resource and operation, of the namespace, or of the path (PROC-2b)")
 	r.Declare("proc_14_a_grant_covering_the_path_reaches_the_process", "the host/process draft, Am. 5 section 16.3, Am. 4 section 15.4: another caller's namespace grant admits input to a process it did not start; a grant naming another process's path is refused; each caller's seq is its own (PROC-14)")
-	r.Declare("proc_21_run_names_the_namespace", "the host/process draft, Am. 5 section 16.2: run with no resource, or with one other than host/process/, is 400 invalid_request (PROC-21)")
+	r.Declare("proc_21_run_names_a_prefix", "the host/process draft, Am. 7 section 18.2: run with no resource, or with one not ending in /, is 400 invalid_request; run naming a prefix creates its record under it (PROC-21)")
+	r.Declare("proc_22_a_grant_over_a_prefix_is_that_prefixs_processes", "the host/process draft, Am. 7 section 18.2: a grant over a prefix starts and drives processes under it, and starts nothing outside it (PROC-22)")
+	r.Declare("proc_23_a_prefix_under_a_record_is_refused", "the host/process draft, Am. 8 section 19.2: a prefix that is, or lies under, a record's path is 400 invalid_request (PROC-23)")
+	r.Declare("proc_24_a_repeated_key_compares_the_prefix", "the host/process draft, Am. 7 section 18.2: a repeated idempotency_key naming another prefix is 400 invalid_params (PROC-24)")
+	r.Declare("proc_25_listing_records_reads_no_output", "the host/process draft, Am. 8 section 19.1: a grant of get over host/process/* lists records and reads nothing under host/process-output/ (PROC-25)")
+	r.Declare("proc_26_one_process_output_and_no_other", "the host/process draft, Am. 8 section 19.1: a grant over one process's output subtree reads its output and not another's (PROC-26)")
+	r.Declare("proc_28_a_record_id_is_the_minted_segment", "the host/process draft, Am. 9 section 20.1: a record's id is the segment the bridge minted, listed at host/process/{prefix}{id} (PROC-28)")
 	r.Declare("proc_signal_ends_the_group", "the host/process draft, section 5.1, 5.4: signal reaches the process group; ended_by caller")
 
 	peer := string(client.RemotePeerID())
@@ -90,12 +98,10 @@ func runHostProcess(ctx context.Context, client *PeerClient) []CheckResult {
 		c, sig, err := client.CreateDispatchCapabilityWithGrants(abs)
 		return held{c, sig}, err
 	}
-	// The connection grant puts this peer's floor first, and a floor of
-	// every handler, resource and operation carries no allowances, so it
-	// starts nothing (Am. 5 16.4) and, as the first entry that covers a run,
-	// is the one that authorizes it (core §5.2). The rows present the
-	// host/process entry that names their programs instead, the narrowest
-	// capability for the job.
+	// The rows present the host/process entry that names their programs, the
+	// narrowest capability for the job. Under core -P the connection grant
+	// itself would admit the same runs: its floor starts nothing and no
+	// longer hides the entry after it (PROC-2c drives that).
 	named, star := hostProcessEntries(client.Grants())
 	presented, presentErr := child(named)
 	execAs := func(h held, op, resource string, params any, typ string) answer {
@@ -191,7 +197,7 @@ func runHostProcess(ctx context.Context, client *PeerClient) []CheckResult {
 		deadline := time.Now().Add(within)
 		var head hostprocess.OutputHead
 		for {
-			ent, _, err := client.TreeGet(ctx, "host/process/"+id+"/output")
+			ent, _, err := client.TreeGet(ctx, hostprocess.OutputPattern+"/"+id+"/output")
 			if err == nil && ecf.Decode(ent.Data, &head) == nil && head.State == "ended" {
 				break
 			}
@@ -202,7 +208,7 @@ func runHostProcess(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		var b strings.Builder
 		for n := head.Oldest; n <= head.Current && head.Oldest <= head.Current; n++ {
-			ent, _, err := client.TreeGet(ctx, fmt.Sprintf("host/process/%s/output/%d", id, n))
+			ent, _, err := client.TreeGet(ctx, fmt.Sprintf("%s/%s/output/%d", hostprocess.OutputPattern, id, n))
 			if err != nil {
 				return b.String(), fmt.Errorf("page %d: %v", n, err)
 			}
@@ -382,11 +388,8 @@ func runHostProcess(ctx context.Context, client *PeerClient) []CheckResult {
 
 	// PROC-2a as Am. 5 16.7 replaces it: a grant of everything reaches the
 	// bridge like any covering grant (16.1), and what it starts is its
-	// allowances (16.4), read from the entry that authorized the request,
-	// the first that covers it (core §5.2). W, granted everything with no
-	// allowances by policy, is refused run. This validator's own child with
-	// the same broad entry first and its host/process entry second is
-	// refused; with the two swapped it runs.
+	// allowances (16.4). W, granted everything with no allowances by policy,
+	// is refused run.
 	r.Run("proc_2a_a_broad_grant_starts_what_its_allowances_name", func() CheckOutcome {
 		if out, ok := r.Require("proc_handler_present"); !ok {
 			return out
@@ -394,24 +397,35 @@ func runHostProcess(ctx context.Context, client *PeerClient) []CheckResult {
 		if x := startAs(everything(), "all-none", "/bin/sh"); x.err != nil || x.status != 403 || x.code != "capability_denied" {
 			return FailCheck(fmt.Sprintf("W's run under {*, /*/*, *} with no allowances answered %d %s (%v), want 403 capability_denied (16.4)", x.status, x.code, x.err))
 		}
-		params := func(key string) hostprocess.RunParams {
-			return hostprocess.RunParams{IdempotencyKey: stamp + "-" + key, Program: "/bin/echo", TimeoutMs: 10_000}
+		return PassCheck("everything with no allowances was refused run")
+	})
+	// PROC-2c (Am. 7 18.1, core -P DRAFT 3): the authorizing entry is the
+	// first that admits the program, so an entry of everything with no
+	// allowances never hides the host/process entry naming it, in either
+	// order. A program neither names is refused.
+	r.Run("proc_2c_an_entry_that_starts_nothing_never_hides_one_that_does", func() CheckOutcome {
+		if out, ok := r.Require("proc_handler_present"); !ok {
+			return out
 		}
-		broadFirst, err := child(everything(), named)
-		if err != nil {
-			return FailCheck("mint the broad-first child: " + err.Error())
+		params := func(key, program string) hostprocess.RunParams {
+			return hostprocess.RunParams{IdempotencyKey: stamp + "-" + key, Program: program, TimeoutMs: 10_000}
 		}
-		if x := execAs(broadFirst, "run", ns, params("broad-first"), hostprocess.TypeRun); x.err != nil || x.status != 403 || x.code != "capability_denied" {
-			return FailCheck(fmt.Sprintf("run under [everything with no allowances, the host/process entry] answered %d %s (%v), want 403 capability_denied: the first covering entry authorizes and starts nothing (core §5.2, 16.4)", x.status, x.code, x.err))
+		for _, order := range []struct {
+			name    string
+			entries []types.GrantEntry
+		}{{"broad-first", []types.GrantEntry{everything(), named}}, {"named-first", []types.GrantEntry{named, everything()}}} {
+			h, err := child(order.entries...)
+			if err != nil {
+				return FailCheck("mint the " + order.name + " child: " + err.Error())
+			}
+			if x := execAs(h, "run", ns, params(order.name, "/bin/echo"), hostprocess.TypeRun); x.err != nil || x.status != 200 {
+				return FailCheck(fmt.Sprintf("run under %s answered %d %s (%v), want 200: an entry that starts nothing never hides one that names the program (core -P)", order.name, x.status, x.code, x.err))
+			}
+			if x := execAs(h, "run", ns, params(order.name+"-unnamed", "/bin/cat"), hostprocess.TypeRun); x.err != nil || x.status != 403 || x.code != "capability_denied" {
+				return FailCheck(fmt.Sprintf("run of a program neither entry names, under %s, answered %d %s (%v), want 403 capability_denied", order.name, x.status, x.code, x.err))
+			}
 		}
-		namedFirst, err := child(named, everything())
-		if err != nil {
-			return FailCheck("mint the named-first child: " + err.Error())
-		}
-		if x := execAs(namedFirst, "run", ns, params("named-first"), hostprocess.TypeRun); x.err != nil || x.status != 200 {
-			return FailCheck(fmt.Sprintf("run under [the host/process entry, everything] answered %d %s (%v), want 200", x.status, x.code, x.err))
-		}
-		return PassCheck("everything with no allowances was refused run, alone and as the first entry; with the host/process entry first the same two entries ran it")
+		return PassCheck("[everything, the host/process entry] ran the named program in either order, and refused one neither names")
 	})
 	r.Run("proc_18_unnamed_program_refused", func() CheckOutcome {
 		if out, ok := r.Require("proc_handler_present"); !ok {
@@ -456,7 +470,7 @@ func runHostProcess(ctx context.Context, client *PeerClient) []CheckResult {
 		// One spelling: the absolute path at the serving peer. A suffix
 		// match accepted the peer-relative form too, and a two-spelling value
 		// handed to another peer names the reader's tree (rust G-13l-1).
-		if want := ns + res.Record.ID + "/output"; res.Log != want {
+		if want := "/" + peer + "/" + hostprocess.OutputPattern + "/" + res.Record.ID + "/output"; res.Log != want {
 			return FailCheck(fmt.Sprintf("log %q, want %q: the output log's path, absolute at the serving peer", res.Log, want))
 		}
 		return PassCheck(fmt.Sprintf("run answered the record %s, log %s, %d inline items", res.Record.ID, res.Log, len(*res.Output)))
@@ -711,23 +725,211 @@ func runHostProcess(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		return otherCaller(true)
 	})
-	// PROC-21 (Am. 5 16.2): run's resource is host/process/. A path under it
-	// is covered by this validator's grant, so the core admits and the
+	// pfx is this run's own prefix, so records a repeated run left behind
+	// never collide with this one's.
+	pfx := "v" + stamp + "/"
+	// under is the host/process entry narrowed to a prefix and operations:
+	// a child of this validator's own entry, so its allowances are named's.
+	under := func(prefix string, ops ...string) types.GrantEntry {
+		g := named
+		g.Resources = types.CapabilityScope{Include: []string{hostprocess.HandlerPattern + "/" + prefix + "*"}}
+		g.Operations = types.CapabilityScope{Include: ops}
+		return g
+	}
+	treeAs := func(h held, path string) answer {
+		if h.cap.ContentHash.IsZero() {
+			return answer{err: fmt.Errorf("no capability to present")}
+		}
+		params, resource, err := tree.CreateGetRequest(path, "entity")
+		if err != nil {
+			return answer{err: err}
+		}
+		env, _, err := client.SendExecuteWithCap(ctx, "entity://"+peer+"/system/tree", "get", params, resource, h.cap, h.sig, nil)
+		if err != nil {
+			return answer{err: err}
+		}
+		st, code, resp, err := extractStatusAndCode(env)
+		return answer{st, code, resp, err}
+	}
+	runAt := func(prefix, key string) (hostprocess.Result, answer) {
+		p := hostprocess.RunParams{IdempotencyKey: stamp + "-" + key, Program: "/bin/echo", Args: []string{key}, TimeoutMs: 10_000}
+		a := exec("run", ns+prefix, p, hostprocess.TypeRun)
+		var res hostprocess.Result
+		if a.err == nil && a.status == 200 {
+			if _, err := decodeResultData(a.resp, &res); err != nil {
+				a.err = err
+			}
+		}
+		return res, a
+	}
+
+	// PROC-21 (Am. 7 18.2): run's resource is a prefix. A path not ending in
+	// / is covered by this validator's grant, so the core admits and the
 	// bridge refuses; with no resource the core does not test dimension 3
-	// (core §5.2), so the bridge answers that too.
-	r.Run("proc_21_run_names_the_namespace", func() CheckOutcome {
+	// (core §5.2), so the bridge answers that too. A prefix creates the
+	// record beneath it.
+	r.Run("proc_21_run_names_a_prefix", func() CheckOutcome {
 		if out, ok := r.Require("proc_handler_present"); !ok {
 			return out
 		}
 		params := hostprocess.RunParams{IdempotencyKey: stamp + "-p21-under", Program: "/bin/echo", TimeoutMs: 10_000}
 		if x := exec("run", ns+"p21", params, hostprocess.TypeRun); x.err != nil || x.status != 400 || x.code != "invalid_request" {
-			return FailCheck(fmt.Sprintf("run at a path under host/process/ answered %d %s (%v), want 400 invalid_request", x.status, x.code, x.err))
+			return FailCheck(fmt.Sprintf("run at a path not ending in / answered %d %s (%v), want 400 invalid_request", x.status, x.code, x.err))
 		}
 		params.IdempotencyKey = stamp + "-p21-absent"
 		if x := exec("run", "", params, hostprocess.TypeRun); x.err != nil || x.status != 400 || x.code != "invalid_request" {
 			return FailCheck(fmt.Sprintf("run with no resource answered %d %s (%v), want 400 invalid_request", x.status, x.code, x.err))
 		}
-		return PassCheck("run at a path under host/process/ and run with no resource were each 400 invalid_request")
+		res, a := runAt(pfx+"p21/", "p21-prefix")
+		if a.err != nil || a.status != 200 {
+			return FailCheck(fmt.Sprintf("run naming %sp21/ answered %d %s (%v), want 200", pfx, a.status, a.code, a.err))
+		}
+		if _, err := record(pfx + "p21/" + res.Record.ID); err != nil {
+			return FailCheck(fmt.Sprintf("no record at host/process/%sp21/%s: %v", pfx, res.Record.ID, err))
+		}
+		return PassCheck("run at a path not ending in / and run with no resource were each 400 invalid_request; run naming a prefix created its record beneath it")
+	})
+	// PROC-22 (Am. 7 18.2): a grant over host/process/{pfx}a/* starts and
+	// drives under a/, and starts nothing at the namespace or under b/.
+	r.Run("proc_22_a_grant_over_a_prefix_is_that_prefixs_processes", func() CheckOutcome {
+		if out, ok := r.Require("proc_handler_present"); !ok {
+			return out
+		}
+		mine, err := child(under(pfx+"a/", "spawn", "input", "signal"))
+		if err != nil {
+			return FailCheck("mint the prefix child: " + err.Error())
+		}
+		hangup := uint64(20_000)
+		sp := hostprocess.SpawnParams{IdempotencyKey: stamp + "-p22", Program: "/bin/sh", Args: []string{"-c", "cat"}, IdleHangupMs: &hangup}
+		x := execAs(mine, "spawn", ns+pfx+"a/", sp, hostprocess.TypeSpawn)
+		var res hostprocess.Result
+		if x.err != nil || x.status != 200 {
+			return FailCheck(fmt.Sprintf("spawn under a/ answered %d %s (%v), want 200", x.status, x.code, x.err))
+		}
+		if _, err := decodeResultData(x.resp, &res); err != nil {
+			return FailCheck("decode spawn: " + err.Error())
+		}
+		path := ns + pfx + "a/" + res.Record.ID
+		defer execAs(mine, "signal", path, hostprocess.SignalParams{Signal: "kill"}, hostprocess.TypeSignal)
+		if y := execAs(mine, "input", path, hostprocess.InputParams{Seq: 0, Bytes: []byte("x")}, hostprocess.TypeInput); y.err != nil || y.status != 200 {
+			return FailCheck(fmt.Sprintf("input to its own process answered %d %s (%v), want 200", y.status, y.code, y.err))
+		}
+		for _, at := range []string{ns, ns + pfx + "b/"} {
+			sp.IdempotencyKey = stamp + "-p22-out-" + at[len(at)-2:]
+			if y := execAs(mine, "spawn", at, sp, hostprocess.TypeSpawn); y.err != nil || y.status != 403 || y.code != "capability_denied" {
+				return FailCheck(fmt.Sprintf("spawn at %s under a grant over a/ answered %d %s (%v), want 403 capability_denied", at, y.status, y.code, y.err))
+			}
+		}
+		return PassCheck("a grant over a/ spawned and drove under a/, and started nothing at host/process/ or under b/")
+	})
+	// PROC-23 (Am. 8 19.2): a prefix at or under a record's path is refused.
+	r.Run("proc_23_a_prefix_under_a_record_is_refused", func() CheckOutcome {
+		if out, ok := r.Require("proc_handler_present"); !ok {
+			return out
+		}
+		res, a := runAt(pfx+"p23/", "p23")
+		if a.err != nil || a.status != 200 {
+			return FailCheck(fmt.Sprintf("run answered %d %s (%v)", a.status, a.code, a.err))
+		}
+		params := hostprocess.RunParams{IdempotencyKey: stamp + "-p23-under", Program: "/bin/echo", TimeoutMs: 10_000}
+		if x := exec("run", ns+pfx+"p23/"+res.Record.ID+"/", params, hostprocess.TypeRun); x.err != nil || x.status != 400 || x.code != "invalid_request" {
+			return FailCheck(fmt.Sprintf("run under a record's path answered %d %s (%v), want 400 invalid_request", x.status, x.code, x.err))
+		}
+		return PassCheck("a prefix under a record's path was 400 invalid_request")
+	})
+	// PROC-24 (Am. 7 18.2): the prefix is one of the parameters 13.1 compares.
+	r.Run("proc_24_a_repeated_key_compares_the_prefix", func() CheckOutcome {
+		if out, ok := r.Require("proc_handler_present"); !ok {
+			return out
+		}
+		if _, a := runAt(pfx+"p24a/", "p24"); a.err != nil || a.status != 200 {
+			return FailCheck(fmt.Sprintf("run answered %d %s (%v)", a.status, a.code, a.err))
+		}
+		if _, a := runAt(pfx+"p24b/", "p24"); a.err != nil || a.status != 400 || a.code != "invalid_params" {
+			return FailCheck(fmt.Sprintf("the key repeated under another prefix answered %d %s (%v), want 400 invalid_params", a.status, a.code, a.err))
+		}
+		return PassCheck("a repeated idempotency_key naming another prefix was 400 invalid_params")
+	})
+	// PROC-25 (Am. 8 19.1): get over host/process/* lists records and reads
+	// nothing under host/process-output/.
+	r.Run("proc_25_listing_records_reads_no_output", func() CheckOutcome {
+		if out, ok := r.Require("proc_handler_present"); !ok {
+			return out
+		}
+		res, a := runAt(pfx+"p25/", "p25")
+		if a.err != nil || a.status != 200 {
+			return FailCheck(fmt.Sprintf("run answered %d %s (%v)", a.status, a.code, a.err))
+		}
+		lister, err := child(types.GrantEntry{Handlers: types.CapabilityScope{Include: []string{"system/tree"}},
+			Resources: types.CapabilityScope{Include: []string{hostprocess.HandlerPattern + "/*"}}, Operations: types.CapabilityScope{Include: []string{"get"}}})
+		if err != nil {
+			return FailCheck("mint the lister: " + err.Error())
+		}
+		if x := treeAs(lister, hostprocess.HandlerPattern+"/"+pfx+"p25/"+res.Record.ID); x.err != nil || x.status != 200 {
+			return FailCheck(fmt.Sprintf("get of the record under get over host/process/* answered %d %s (%v), want 200", x.status, x.code, x.err))
+		}
+		if x := treeAs(lister, hostprocess.OutputPattern+"/"+pfx+"p25/"+res.Record.ID+"/output"); x.err != nil || x.status != 403 {
+			return FailCheck(fmt.Sprintf("get of its output under get over host/process/* answered %d %s (%v), want 403", x.status, x.code, x.err))
+		}
+		return PassCheck("get over host/process/* read the record and was refused its output")
+	})
+	// PROC-26 (Am. 8 19.1): a grant over one process's output subtree reads
+	// that output and not a sibling's.
+	r.Run("proc_26_one_process_output_and_no_other", func() CheckOutcome {
+		if out, ok := r.Require("proc_handler_present"); !ok {
+			return out
+		}
+		x1, a := runAt(pfx+"p26/", "p26x")
+		if a.err != nil || a.status != 200 {
+			return FailCheck(fmt.Sprintf("run x answered %d %s (%v)", a.status, a.code, a.err))
+		}
+		y1, a := runAt(pfx+"p26/", "p26y")
+		if a.err != nil || a.status != 200 {
+			return FailCheck(fmt.Sprintf("run y answered %d %s (%v)", a.status, a.code, a.err))
+		}
+		watcher, err := child(types.GrantEntry{Handlers: types.CapabilityScope{Include: []string{"system/tree"}},
+			Resources: types.CapabilityScope{Include: []string{hostprocess.OutputPattern + "/" + pfx + "p26/" + x1.Record.ID + "/*"}}, Operations: types.CapabilityScope{Include: []string{"get"}}})
+		if err != nil {
+			return FailCheck("mint the watcher: " + err.Error())
+		}
+		if x := treeAs(watcher, hostprocess.OutputPattern+"/"+pfx+"p26/"+x1.Record.ID+"/output"); x.err != nil || x.status != 200 {
+			return FailCheck(fmt.Sprintf("get of x's output answered %d %s (%v), want 200", x.status, x.code, x.err))
+		}
+		if x := treeAs(watcher, hostprocess.OutputPattern+"/"+pfx+"p26/"+y1.Record.ID+"/output"); x.err != nil || x.status != 403 {
+			return FailCheck(fmt.Sprintf("get of y's output answered %d %s (%v), want 403", x.status, x.code, x.err))
+		}
+		return PassCheck("a grant over one process's output subtree read it and was refused a sibling's")
+	})
+	// PROC-28 (Am. 9 20.1): spawn under a prefix answers a record whose id is
+	// the one segment the bridge minted, never the prefix with it; the record
+	// is listed at host/process/{prefix}{id}, and log names the prefix.
+	r.Run("proc_28_a_record_id_is_the_minted_segment", func() CheckOutcome {
+		if out, ok := r.Require("proc_handler_present"); !ok {
+			return out
+		}
+		prefix := pfx + "p28/"
+		p := hostprocess.SpawnParams{IdempotencyKey: stamp + "-p28", Program: "/bin/echo", Args: []string{"p28"}}
+		a := exec("spawn", ns+prefix, p, hostprocess.TypeSpawn)
+		var res hostprocess.Result
+		if a.err == nil && a.status == 200 {
+			if _, err := decodeResultData(a.resp, &res); err != nil {
+				a.err = err
+			}
+		}
+		if a.err != nil || a.status != 200 {
+			return FailCheck(fmt.Sprintf("spawn under %s answered %d %s (%v)", prefix, a.status, a.code, a.err))
+		}
+		id := res.Record.ID
+		if id == "" || strings.Contains(id, "/") {
+			return FailCheck(fmt.Sprintf("the record's id is %q, want one segment with no / (the prefix is the path's, not the id's)", id))
+		}
+		if _, err := record(prefix + id); err != nil {
+			return FailCheck(fmt.Sprintf("no record listed at host/process/%s%s: %v", prefix, id, err))
+		}
+		if want := "/" + peer + "/" + hostprocess.OutputPattern + "/" + prefix + id + "/output"; res.Log != want {
+			return FailCheck(fmt.Sprintf("log is %q, want %q", res.Log, want))
+		}
+		return PassCheck("id " + id + " is one segment, listed at host/process/" + prefix + id + ", log under the prefix")
 	})
 	r.Run("proc_signal_ends_the_group", func() CheckOutcome {
 		if out, ok := r.Require("proc_handler_present"); !ok {

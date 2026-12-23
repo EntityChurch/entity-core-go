@@ -88,14 +88,17 @@ func TestReverseWrite_DeleteWithinBurstLands(t *testing.T) {
 	const treePath = "host/filesystem/rev/gone.txt"
 	fsPath := filepath.Join(tmpDir, "gone.txt")
 
-	events <- stageFile(t, cs, li, treePath, []byte("here"))
+	staged := stageFile(t, cs, li, treePath, []byte("here"))
+	events <- staged
 	waitForDisk(t, fsPath, "here")
 
-	// Delete immediately after — must remove the file, not be dropped.
+	// Delete immediately after — must remove the file from its path, not be
+	// dropped. The event carries previous_hash, as the store's does.
 	events <- store.TreeChangeEvent{
-		Path:       "/" + revTestPeerID + "/" + treePath,
-		PeerID:     revTestPeerID,
-		ChangeType: store.ChangeDeleted,
+		Path:         "/" + revTestPeerID + "/" + treePath,
+		PeerID:       revTestPeerID,
+		PreviousHash: staged.Hash,
+		ChangeType:   store.ChangeDeleted,
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {

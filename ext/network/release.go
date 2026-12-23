@@ -3,7 +3,6 @@ package network
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
@@ -201,20 +200,14 @@ func (h *Handler) handleClose(ctx context.Context, req *handler.Request) (*handl
 	return &handler.Response{Status: 200, Result: ent}, nil
 }
 
-// peerFromDeliverURI extracts the peer id from an entity://{peer}/... URI.
+// peerFromDeliverURI extracts the peer id from an entity://{peer}/... URI,
+// by the kernel's one URI grammar (entity.ParseURI).
 func peerFromDeliverURI(uri string) (string, bool) {
-	const scheme = "entity://"
-	if !strings.HasPrefix(uri, scheme) {
+	u, err := entity.ParseURI(uri)
+	if err != nil || u.PeerID == "" {
 		return "", false
 	}
-	rest := uri[len(scheme):]
-	if i := strings.IndexByte(rest, '/'); i > 0 {
-		return rest[:i], true
-	}
-	if rest != "" {
-		return rest, true
-	}
-	return "", false
+	return u.PeerID, true
 }
 
 // decodeParams ECF-decodes an entity's data into out.

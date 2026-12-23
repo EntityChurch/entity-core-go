@@ -19,7 +19,11 @@ var untypedCallerCapDecode = regexp.MustCompile(`CapabilityTokenDataFromEntity\(
 // skipOnFailure matches what follows that decode when the failure branch
 // skips the check: the check nested under `if err == nil {`, or an
 // `if err != nil { return nil }` / `return true` that admits.
-var skipOnFailure = regexp.MustCompile(`^\s*if\s+err\s*==\s*nil\s*\{|^\s*return\s+(nil|true)\b`)
+// A skip is a branch that proceeds as if the decode succeeded, or a return
+// that carries no refusal: `return nil`, `return true`, `return nil, nil`,
+// `return nil, true`. `return nil, &Denied{…}` returns an empty result AND a
+// refusal, which is not a skip.
+var skipOnFailure = regexp.MustCompile(`^\s*if\s+err\s*==\s*nil\s*\{|^\s*return\s+(nil|true)\s*(,\s*(nil|true)\s*)?(//.*)?$`)
 
 // callerCapDecodeAllowed lists functions where a failed decode falling through
 // is correct, with the reason. Adding a line is a claim that the site gates
@@ -38,6 +42,14 @@ var callerCapDecodeAllowed = map[string]string{
 // primitive/any carrying a token's fields was honored at every Level 2 check
 // on the in-process road.
 func TestNoCallerCapabilityCheckRunsOnlyWhenDecodeSucceeds(t *testing.T) {
+	for _, skip := range []string{"\treturn nil", "\t\treturn true", "\treturn nil, nil", "\treturn nil, true", "\treturn nil // not ours", "\tif err == nil {"} {
+		if !skipOnFailure.MatchString(skip) {
+			t.Fatalf("the skip pattern does not match %q: the guard is switched off", skip)
+		}
+	}
+	if skipOnFailure.MatchString("\treturn nil, &ConsultGateDenied{Reason: \"x\"}") {
+		t.Fatal("the skip pattern matches a return that carries a refusal")
+	}
 	root := repoRoot(t)
 	scanned, decodes := 0, 0
 	var hits []string

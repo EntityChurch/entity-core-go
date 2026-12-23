@@ -620,10 +620,10 @@ func TestConstraintMaxResults(t *testing.T) {
 	}
 }
 
-func TestConstraintContentStoreWithoutTypeScope(t *testing.T) {
+func TestConstraintContentStoreWithoutContentStoreTypes(t *testing.T) {
 	env := newTestEnv(t)
 
-	// Grant with content_store allowance but NO type_scope constraint — should be rejected.
+	// Grant with the content_store scope allowance but NO content_store_types — rejected.
 	grant := &types.GrantEntry{
 		Handlers:   types.CapabilityScope{Include: []string{"system/query"}},
 		Resources:  types.CapabilityScope{Include: []string{"*"}},
@@ -631,21 +631,31 @@ func TestConstraintContentStoreWithoutTypeScope(t *testing.T) {
 		Allowances: encodeCBOR(t, types.QueryAllowancesData{
 			Scope: "content_store",
 		}),
-		// No Constraints with TypeScope — this is the violation.
+		// A type_scope constraint, and no allowances.content_store_types:
+		// the content store is refused (companion DRAFT 3 §1.2). Until
+		// DRAFT 3 this type_scope admitted it, and a delegate could add one.
+		Constraints: encodeCBOR(t, types.QueryConstraintsData{
+			TypeScope: &types.CapabilityScope{Include: []string{"*"}},
+		}),
 	}
 
-	_, status := env.findWithGrant(t, types.QueryExpressionData{TypeFilter: "app/user"}, grant)
+	_, status := env.findWithGrant(t, types.QueryExpressionData{TypeFilter: "app/user", Scope: "content_store"}, grant)
 	if status != 403 {
-		t.Fatalf("expected 403 for content_store without type_scope, got %d", status)
+		t.Fatalf("expected 403 for content_store without content_store_types, got %d", status)
+	}
+	// QUERY 1.13 §1.6: the allowance no longer makes a query that names no
+	// scope a content-store query. It is a tree query, answered.
+	if _, status := env.findWithGrant(t, types.QueryExpressionData{TypeFilter: "app/user"}, grant); status != 200 {
+		t.Fatalf("a query naming no scope under a content_store entry answered %d, want 200 (a tree query)", status)
 	}
 }
 
-func TestConstraintContentStoreWithTypeScope(t *testing.T) {
+func TestConstraintContentStoreWithContentStoreTypes(t *testing.T) {
 	env := newTestEnv(t)
 
 	env.put(t, "app/users/alice", makeEntity(t, "app/user", userData{Name: "Alice"}))
 
-	// Grant with content_store allowance AND type_scope constraint — should work.
+	// Grant with both content-store allowances — should work.
 	grant := &types.GrantEntry{
 		Handlers:   types.CapabilityScope{Include: []string{"system/query"}},
 		Resources:  types.CapabilityScope{Include: []string{"*"}},
@@ -654,13 +664,14 @@ func TestConstraintContentStoreWithTypeScope(t *testing.T) {
 			TypeScope: &types.CapabilityScope{Include: []string{"*"}},
 		}),
 		Allowances: encodeCBOR(t, types.QueryAllowancesData{
-			Scope: "content_store",
+			Scope:             "content_store",
+			ContentStoreTypes: &types.CapabilityScope{Include: []string{"*"}},
 		}),
 	}
 
-	result, status := env.findWithGrant(t, types.QueryExpressionData{TypeFilter: "app/user"}, grant)
+	result, status := env.findWithGrant(t, types.QueryExpressionData{TypeFilter: "app/user", Scope: "content_store"}, grant)
 	if status != 200 {
-		t.Fatalf("expected 200 for content_store with type_scope, got %d", status)
+		t.Fatalf("expected 200 for content_store with content_store_types, got %d", status)
 	}
 	if result.Total != 1 {
 		t.Fatalf("expected 1 result, got %d", result.Total)

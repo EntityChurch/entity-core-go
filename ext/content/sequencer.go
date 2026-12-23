@@ -182,16 +182,21 @@ func (d atPeerDispatcher) Store() store.ContentStore {
 	return nil
 }
 
+// qualifyURIWithPeer qualifies a peer-relative path at peer. A URI names
+// its peer (entity.ParseURI: entity://{peer}[/path]) and an absolute path
+// is /{peer_id}/rest; both pass through unchanged. Until 2026-12-14 this
+// re-read entity://X as a path at peer, and /system/content as
+// peer-relative: a second URI grammar in the kernel, latent because the
+// one caller passes a bare system/content (found reviewing core-rust's A3
+// against go).
 func qualifyURIWithPeer(uri string, peer crypto.PeerID) string {
-	if strings.HasPrefix(uri, "entity://") {
-		rest := strings.TrimPrefix(uri, "entity://")
-		if slash := strings.IndexByte(rest, '/'); slash > 0 {
-			// Already has an authority segment — pass through unchanged.
-			return uri
-		}
-		return "entity://" + string(peer) + "/" + rest
+	if strings.HasPrefix(uri, entity.Scheme) {
+		return uri
 	}
-	return "entity://" + string(peer) + "/" + strings.TrimPrefix(uri, "/")
+	if strings.HasPrefix(uri, "/") {
+		return entity.PathToURI(uri)
+	}
+	return entity.PathToURI(store.QualifyPath(string(peer), uri))
 }
 
 // dispatcherStore extracts the local content store from the dispatcher

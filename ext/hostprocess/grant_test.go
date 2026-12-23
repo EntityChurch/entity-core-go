@@ -5,6 +5,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/types"
 )
 
 // -host-process-grant: a grant to one peer, naming programs by absolute path
@@ -54,5 +55,24 @@ func TestAllowancesProgramsStar(t *testing.T) {
 	g, err := ParseOwnerGrant(string(kp.PeerID()) + "=*")
 	if err != nil || len(g.Programs) != 1 || g.Programs[0] != "*" {
 		t.Fatalf("-host-process-grant <id>=* parsed %+v, %v", g, err)
+	}
+}
+
+// P-11 (core -P DRAFT 4 Am. 1): an allowance host/process cannot read is
+// absent for that key only. {programs: ["/bin/sh"], terminal: "yes"} still
+// starts /bin/sh and binds no terminal. Mutation: decode the allowances
+// whole (go's reading until Am. 1) → programs is lost too; red.
+func TestP11_AnUnreadableAllowanceIsAbsentForItsKey(t *testing.T) {
+	raw, err := ecf.Encode(map[string]any{"programs": []string{"/bin/sh"}, "terminal": "yes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := readAllowances(types.GrantEntry{Allowances: raw})
+	if !a.admits("/bin/sh") || a.Terminal {
+		t.Errorf("P-11: read %+v, want programs [/bin/sh] and no terminal", a)
+	}
+	raw, _ = ecf.Encode(map[string]any{"programs": "/bin/sh", "terminal": true})
+	if a := readAllowances(types.GrantEntry{Allowances: raw}); a.admits("/bin/sh") || !a.Terminal {
+		t.Errorf("P-11: read %+v, want no program and a terminal", a)
 	}
 }

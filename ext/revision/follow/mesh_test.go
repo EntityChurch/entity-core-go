@@ -26,7 +26,10 @@ import (
 )
 
 // The reference: a folder kept the same on N peers by standing follows
-// alone (APP-CONVENTION-FILES F-11, EXTENSION-REVISION §6.3). Every peer
+// alone (APP-CONVENTION-FILES F-11, EXTENSION-REVISION §6.3). It drives
+// REVISION 3.18 §11.2a's REV-THREE-PEERS-CONVERGE at five peers, and the main
+// arm of REV-DELETE-TRAVELS; it does not report the orders it drew, and the
+// latter's fetch-diff + tree:merge control is not driven here. Every peer
 // follows every other; nothing else moves a record between them. Each peer
 // is the stack entity-peer runs for this road — the root tracker, the
 // auto-versioner, revision, subscription, inbox and continuation — over

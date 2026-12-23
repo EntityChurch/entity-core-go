@@ -73,10 +73,10 @@ func publishedPrefix(prefix string) string {
 
 // PublisherHandlerPattern is the MutationContext.HandlerPattern tag the
 // publisher stamps on its own LI writes (published-root binding + signature
-// invariant pointer). Sync-hook consumers — notably tree.RootTracker — check
-// for this tag and skip the resulting events to break the publisher feedback
-// loop (publisher writes land inside the tracked prefix → would otherwise
-// advance the trie root → would fire the publisher again).
+// invariant pointer), naming the writer of each. tree.RootTracker keeps both
+// out of the tracked root by PATH (tree.summaryExcludes), not by this tag, so
+// a full rebuild excludes them too; otherwise publisher writes inside the
+// tracked prefix would advance the trie root and fire the publisher again.
 const PublisherHandlerPattern = "publishedroot/publisher"
 
 // Publisher mints and binds successive system/peer/published-root entities
@@ -324,7 +324,7 @@ func (p *Publisher) Publish(rootHash hash.Hash) (entity.Entity, error) {
 
 // maxTrailingRepublishes bounds the drain loop so a pathological feedback
 // loop degrades into a visible stall rather than a spinning goroutine. The
-// RootTracker skips PublisherHandlerPattern writes, so our own bindings do
+// RootTracker keeps our own bindings out of the tracked root, so they do
 // not advance the tracked root, and a burst-that-stopped drains in one or
 // two rounds.
 const maxTrailingRepublishes = 64

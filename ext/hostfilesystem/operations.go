@@ -3,13 +3,17 @@ package hostfilesystem
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
+	"syscall"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -37,7 +41,7 @@ func (h *Handler) handleRead(ctx context.Context, req *handler.Request) (*handle
 
 	fsPath, relativePath, err := resolveFSPath(root, string(hctx.LocalPeerID), treePath)
 	if err != nil {
-		return handler.NewErrorResponse(403, "path_traversal_rejected", err.Error())
+		return resolveRefusal(err)
 	}
 	if reservedInFolder(treePath) {
 		return handler.NewErrorResponse(400, "invalid_params", "a folder's .folder and .merge-rule are not files (APP-CONVENTION-FILES F-1, A14-2)")
@@ -163,7 +167,7 @@ func (h *Handler) handleWrite(ctx context.Context, req *handler.Request) (*handl
 
 	fsPath, relativePath, err := resolveFSPath(root, string(hctx.LocalPeerID), treePath)
 	if err != nil {
-		return handler.NewErrorResponse(403, "path_traversal_rejected", err.Error())
+		return resolveRefusal(err)
 	}
 	if reservedInFolder(treePath) {
 		return handler.NewErrorResponse(400, "invalid_params", "a folder's .folder and .merge-rule are not files (APP-CONVENTION-FILES F-1, A14-2)")
@@ -333,7 +337,16 @@ func (h *Handler) handleWrite(ctx context.Context, req *handler.Request) (*handl
 	return &handler.Response{Status: 200, Result: fileEntity, Included: included}, nil
 }
 
-// handleList lists directory contents from the filesystem (§4.2).
+// LIST_DEFAULT_LIMIT and LIST_MAX_LIMIT (§4.2).
+const (
+	listDefaultLimit = 256
+	listMaxLimit     = 1000
+)
+
+// handleList lists directory contents from the filesystem, one page at a
+// time (§4.2): the admitted entries ascending by the bytes of their names,
+// the page after params.cursor (compared, never resolved as a path), at most
+// limit entries, total the count admitted, and a cursor iff entries remain.
 func (h *Handler) handleList(ctx context.Context, req *handler.Request) (*handler.Response, error) {
 	hctx := req.Context
 	treePath, err := extractResourcePath(hctx)
@@ -350,18 +363,37 @@ func (h *Handler) handleList(ctx context.Context, req *handler.Request) (*handle
 
 	fsPath, relativePath, err := resolveFSPath(root, string(hctx.LocalPeerID), treePath)
 	if err != nil {
-		return handler.NewErrorResponse(403, "path_traversal_rejected", err.Error())
+		return resolveRefusal(err)
 	}
 
 	entries, err := os.ReadDir(fsPath)
-	if os.IsNotExist(err) {
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		// §4.0: ENOENT and ENOTDIR only.
 		return handler.NewErrorResponse(404, "directory_not_found", "directory not found: "+relativePath)
-	}
-	if err != nil {
+	case errors.Is(err, fs.ErrPermission):
+		return handler.NewErrorResponse(403, "filesystem_refused", "readdir: "+err.Error())
+	case err != nil:
 		return handler.NewErrorResponse(500, "io_error", "readdir: "+err.Error())
+	}
+	// The params are read where §4.2's handle_list reads them: after the
+	// root and the directory, so a path under no root is 404 whatever it asks.
+	var params ListRequestData
+	if req.Params.Type != "" {
+		if params, err = ListRequestDataFromEntity(req.Params); err != nil {
+			return handler.NewErrorResponse(400, "invalid_params", "decode list request: "+err.Error())
+		}
+	}
+	limit := uint64(listDefaultLimit)
+	if params.Limit != nil {
+		if *params.Limit == 0 {
+			return handler.NewErrorResponse(400, "invalid_params", "limit must be at least 1")
+		}
+		limit = min(*params.Limit, listMaxLimit)
 	}
 
 	var children []DirectoryEntryData
+	listed := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		// §8.4: a listed path or name is not listed, and not counted.
 		if root.excludedEntry(fsPath, entry.Name()) {
@@ -376,13 +408,22 @@ func (h *Handler) handleList(ctx context.Context, req *handler.Request) (*handle
 			continue
 		}
 
-		if reservedInFolder(treePath + entry.Name()) {
+		// §8.5a: an entry is listed under its bound name; one whose name is
+		// not UTF-8 is bound under none, and a collision's name is listed
+		// once, for the entry it is bound for.
+		name, ok := root.listedName(relativePath, fsPath, entry.Name())
+		if !ok || listed[name] {
+			continue
+		}
+		listed[name] = true
+
+		if reservedInFolder(treePath + name) {
 			continue
 		}
 
 		childEntry := DirectoryEntryData{
-			Name:       entry.Name(),
-			EntityPath: treePath + entry.Name(),
+			Name:       name,
+			EntityPath: treePath + name,
 			EntryType:  "file",
 		}
 		if entry.IsDir() {
@@ -402,9 +443,26 @@ func (h *Handler) handleList(ctx context.Context, req *handler.Request) (*handle
 		children = append(children, childEntry)
 	}
 
+	// Go compares strings by their bytes, which is the normative order.
+	sort.Slice(children, func(i, j int) bool { return children[i].Name < children[j].Name })
+	total := uint64(len(children))
+	after := children
+	if params.Cursor != nil {
+		i := sort.Search(len(children), func(i int) bool { return children[i].Name > *params.Cursor })
+		after = children[i:]
+	}
+	page := after
+	if uint64(len(page)) > limit {
+		page = page[:limit]
+	}
 	dirData := DirectoryData{
 		Path:     relativePath,
-		Children: children,
+		Children: page,
+		Total:    &total,
+	}
+	if len(after) > len(page) {
+		last := page[len(page)-1].Name
+		dirData.Cursor = &last
 	}
 	dirEntity, err := dirData.ToEntity()
 	if err != nil {
@@ -434,7 +492,7 @@ func (h *Handler) handleDelete(ctx context.Context, req *handler.Request) (*hand
 
 	fsPath, relativePath, err := resolveFSPath(root, string(hctx.LocalPeerID), treePath)
 	if err != nil {
-		return handler.NewErrorResponse(403, "path_traversal_rejected", err.Error())
+		return resolveRefusal(err)
 	}
 	if reservedInFolder(treePath) {
 		return handler.NewErrorResponse(400, "invalid_params", "a folder's .folder and .merge-rule are not files (APP-CONVENTION-FILES F-1, A14-2)")
@@ -536,6 +594,13 @@ func (h *Handler) handleWatch(ctx context.Context, req *handler.Request) (*handl
 	// own code: it writes through the durable index, judged against
 	// LOCAL-FILES' grant (DOMAIN-LOCAL-FILES §9; core -C Am. 8 §14).
 	own := handler.NewOwnCode(store.DurableContent(hctx.Store), store.DurableIndex(hctx.LocationIndex), hctx.LocalPeerID, hctx.LocalIdentityHash, handlerPattern).Index()
+	// Am. 7 18.1: the directory at the root's path is the one configured.
+	if err := checkRootIdentity(store.DurableContent(hctx.Store), own, rootName, root.FSRoot); errors.Is(err, ErrRootIdentityChanged) {
+		h.persistWatcherState(store.DurableContent(hctx.Store), own, rootName, "error", 0, ErrRootIdentityChanged.Error())
+		// The watcher state carries root_identity_changed (18.1); the
+		// answer is 409 conflict, the default code there (§3.3).
+		return handler.NewErrorResponse(409, "conflict", "root_identity_changed: the directory at root "+rootName+"'s path is not the one configured (Am. 7 18.1): write its configuration again to accept it")
+	}
 	w, err := newWatcher(root, debounceMs, store.DurableContent(hctx.Store), own, h.logger, h.statCache)
 	if err != nil {
 		errMsg := err.Error()
@@ -552,6 +617,7 @@ func (h *Handler) handleWatch(ctx context.Context, req *handler.Request) (*handl
 		return handler.NewErrorResponse(500, "watcher_error", "start watcher: "+errMsg)
 	}
 
+	w.owner = h
 	h.mu.Lock()
 	old, hadOld := h.watchers[rootName]
 	h.watchers[rootName] = w

@@ -87,6 +87,16 @@ func (h *Handler) lockPrefixForApply(prefix string) func() {
 	return h.av.BeginTranscription(prefix)
 }
 
+// headSection takes the peer's head section for a head writer that is not a
+// transcription (commit; R18-2), returning its release. No-op without an
+// auto-versioner.
+func (h *Handler) headSection(prefix string) func() {
+	if h.av == nil {
+		return func() {}
+	}
+	return h.av.LockPrefix(prefix)
+}
+
 func (h *Handler) Name() string { return "revision" }
 
 // Manifest returns the handler's self-description with all 18 operations.

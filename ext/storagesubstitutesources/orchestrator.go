@@ -162,7 +162,11 @@ func (o *Orchestrator) Consult(
 	// check_permission against (HandlerPatternSources, OperationConsult,
 	// ConsultResource) on the caller's grant; fail closed (absent grant
 	// denies). source_peer_id constraint narrows by claimed source.
-	if err := o.checkConsultGrant(hctx, claimedSourcePeerID); err != nil {
+	passing, err := o.consultPassing(hctx)
+	if err == nil && !anyAdmits(passing, claimedSourcePeerID, "") {
+		err = &ConsultGateDenied{Reason: "no passing entry admits source_peer_id " + claimedSourcePeerID.String()}
+	}
+	if err != nil {
 		return ConsultResult{Outcome: OutcomeDisabled, LastError: err.Error()}
 	}
 
@@ -183,6 +187,12 @@ func (o *Orchestrator) Consult(
 	// Dispatch each, in priority order.
 	res := ConsultResult{}
 	for _, e := range entries {
+		// SUBSTITUTE 1.6 §8: each source is its own access, asking the
+		// claimed publisher and its own type. A source no entry admits is
+		// not consulted.
+		if !anyAdmits(passing, claimedSourcePeerID, e.data.SubstituteType) {
+			continue
+		}
 		res.AttemptedCount++
 
 		handlerURI := substituteHandlerURI(e.data.SubstituteType)

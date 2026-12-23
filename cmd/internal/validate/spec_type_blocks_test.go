@@ -40,8 +40,18 @@ func loadSpecDocs(t *testing.T) map[string]string {
 	return docs
 }
 
+// specBlocksOwed is every spec block the committed reference deliberately
+// holds at its previous form because go has not built what the spec text
+// now says: the test stays red naming it, and UPDATE_SPEC_BLOCKS=1 keeps
+// the committed form of these blocks, so a re-derive cannot hide the
+// debt. A re-derive DID hide this one twice (9ca91c64 and bc504631), each
+// time by a session fixing what looked like a stale fixture. Build it,
+// then remove the entry and re-derive.
+var specBlocksOwed = map[string]string{}
+
 // TestSpecTypeBlocksMatchTheSpec: the committed census reference is what the
-// spec text says today. UPDATE_SPEC_BLOCKS=1 rewrites it.
+// spec text says today, except the blocks specBlocksOwed holds.
+// UPDATE_SPEC_BLOCKS=1 rewrites it, keeping those.
 func TestSpecTypeBlocksMatchTheSpec(t *testing.T) {
 	p := parseSpecTypeBlocks(loadSpecDocs(t))
 	if len(p.Blocks) < 200 {
@@ -55,6 +65,18 @@ func TestSpecTypeBlocksMatchTheSpec(t *testing.T) {
 		sort.Strings(v)
 	}
 	if os.Getenv("UPDATE_SPEC_BLOCKS") == "1" {
+		var committed specReferenceFile
+		if err := json.Unmarshal(specTypeBlocksJSON, &committed); err != nil {
+			t.Fatalf("committed reference does not decode: %v", err)
+		}
+		for n := range specBlocksOwed {
+			if bl, ok := committed.Blocks[n]; ok {
+				want.Blocks[n] = bl
+			} else {
+				delete(want.Blocks, n)
+			}
+			t.Logf("kept %s at its committed form: owed (%s)", n, specBlocksOwed[n])
+		}
 		b, err := json.MarshalIndent(want, "", " ")
 		if err != nil {
 			t.Fatal(err)
@@ -85,7 +107,20 @@ func TestSpecTypeBlocksMatchTheSpec(t *testing.T) {
 			}
 		}
 		sort.Strings(moved)
-		t.Fatalf("spec_type_blocks.json is stale against the spec (%d blocks moved: %v); re-derive with UPDATE_SPEC_BLOCKS=1 go test -run TestSpecTypeBlocksMatchTheSpec ./cmd/internal/validate/", len(moved), moved)
+		var owed, stale []string
+		for _, n := range moved {
+			if why, ok := specBlocksOwed[n]; ok {
+				owed = append(owed, n+": "+why)
+			} else {
+				stale = append(stale, n)
+			}
+		}
+		if len(stale) > 0 {
+			t.Errorf("spec_type_blocks.json is stale against the spec (%d blocks moved: %v); re-derive with UPDATE_SPEC_BLOCKS=1 go test -run TestSpecTypeBlocksMatchTheSpec ./cmd/internal/validate/", len(stale), stale)
+		}
+		if len(owed) > 0 {
+			t.Errorf("RED ON PURPOSE, do not re-derive: the spec moved past what go has built (specBlocksOwed): %v", owed)
+		}
 	}
 }
 
@@ -102,8 +137,11 @@ var goDescriptorDrift = map[string]string{
 	"system/peer/published-root":          "go publishes seq and published_at uint; the block's int is to change (arch T-4)",
 	"system/subscription":                 "go carries disclosure and subscriber_capability from the active A-67 draft",
 	"system/subscription/notification":    "go publishes uri optional, per the active A-67 draft",
-	"system/compute/subgraph":             "go carries authorized_data_hashes, absent when empty; the block is to gain it (arch T-4)",
+	"system/compute/subgraph":             "go carries authorized_data_hashes, absent when empty; the block is to gain it (arch T-4); and content_store_access, install's ask for a re-evaluation (go's reading of companion DRAFT 3, routed)",
 	"system/encrypted":                    "go carries the six per-mode fields the block lacks (arch T-3)",
+	"system/compute/install-request":      "go carries content_store_access, from the active companion to core -P (COMPUTE 3.42 §2, DRAFT 3)",
+	"system/query/allowances":             "go carries content_store_types, from the active companion to core -P (QUERY 1.13 §5.5.1, DRAFT 3)",
+	"system/query/expression":             "go carries scope, from the active companion to core -P (QUERY 1.13 §1.1)",
 }
 
 // TestProposedBlocksAreNotRuledOrOpen: a type held to a proposal's block is

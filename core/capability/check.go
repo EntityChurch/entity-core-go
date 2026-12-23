@@ -204,6 +204,46 @@ func findMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData,
 }
 
 func scopeMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData, handlerPattern string, localPeerID, granterPeerID crypto.PeerID, relaxPeers bool, declaredConstraints *[]string, valueOK ...func(string, cbor.RawMessage) bool) (types.GrantEntry, bool) {
+	var ok func(string, cbor.RawMessage) bool
+	if len(valueOK) > 0 {
+		ok = valueOK[0]
+	}
+	passes := entryPasses(execute, handlerPattern, localPeerID, granterPeerID, relaxPeers, declaredConstraints, ok)
+	for _, grant := range cap.Grants {
+		if passes(grant) {
+			return grant, true
+		}
+	}
+	return types.GrantEntry{}, false
+}
+
+// ScopePassingGrantsForHandler is ScopeMatchingGrantForHandler returning
+// EVERY entry that passes, in the capability's order, rather than the first
+// (core §5.2 as post-0.8.4 -P DRAFT 3 amends it). An entry *passes* the
+// check; whether it *admits* the access is the handler's to judge from its
+// terms (AuthorizingEntry). Empty = check_permission refuses. Like
+// ScopeMatchingGrantForHandler it is the scope step alone: the caller applies
+// validity after it.
+func ScopePassingGrantsForHandler(execute types.ExecuteData, cap types.CapabilityTokenData, handlerPattern string, localPeerID, granterPeerID crypto.PeerID, constraintKeys []string, valueOK func(string, cbor.RawMessage) bool) []types.GrantEntry {
+	declared := constraintKeys
+	if declared == nil {
+		declared = []string{}
+	}
+	passes := entryPasses(execute, handlerPattern, localPeerID, granterPeerID, false, &declared, valueOK)
+	var out []types.GrantEntry
+	for _, grant := range cap.Grants {
+		if passes(grant) {
+			out = append(out, grant)
+		}
+	}
+	return out
+}
+
+// entryPasses is the shared per-entry body of check_permission's loop: every
+// test an entry must pass for the request, and nothing the handler
+// interprets (allowances, constraint values beyond readability). One body, so
+// "the first that passes" and "every one that passes" cannot drift.
+func entryPasses(execute types.ExecuteData, handlerPattern string, localPeerID, granterPeerID crypto.PeerID, relaxPeers bool, declaredConstraints *[]string, valueOK func(string, cbor.RawMessage) bool) func(types.GrantEntry) bool {
 
 	// §5.2 extract_peer: the peer under test for the peers dimension is
 	// read from the request URI, not the local peer. Wire dispatch
@@ -216,42 +256,42 @@ func scopeMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData
 	}
 	targetPeer := extractPeer(targetLocator, localPeerID)
 
-	for _, grant := range cap.Grants {
+	return func(grant types.GrantEntry) bool {
 		// §5.2 grant_readable (0.8.3.24), before any dimension. Dimension 3 is
 		// consulted only when the request carries a resource, so a grant missing
 		// `resources` authorized every resource-less EXECUTE here until this gate
 		// (keystone G-2, measured in go). It also carries the peers readability
 		// rule (0.8.3.21), and applies under relaxPeers too.
 		if !GrantReadable(grant) {
-			continue
+			return false
 		}
 		// Core rev 4 S-13: a `constraints` key the target handler does not
 		// declare makes this entry unreadable for that handler — skipped, never
 		// a deny of the whole request, and never ignored (ignoring widens).
 		if declaredConstraints != nil && UndeclaredConstraintKey(grant.Constraints, *declaredConstraints) != "" {
-			continue
+			return false
 		}
 		// Core rev 6 S-13: a declared key whose structured value carries a
 		// field the handler does not understand makes the entry unreadable
 		// too — the handler applies that rule, since only it knows the shape.
-		if len(valueOK) > 0 && !UnderstoodConstraintValues(grant.Constraints, valueOK[0]) {
-			continue
+		if valueOK != nil && !UnderstoodConstraintValues(grant.Constraints, valueOK) {
+			return false
 		}
 
 		// Dimension 1: Operations (include AND exclude — F2 / §5.2 / §5.6).
 		if !operationsAllow(grant.Operations, execute.Operation) {
-			continue
+			return false
 		}
 
 		// Dimension 2: Handlers.
 		if !scopeContains(handlerPattern, grant.Handlers, localPeerID) {
-			continue
+			return false
 		}
 
 		// Dimension 3: Resources (when specified on execute).
 		if execute.Resource != nil {
 			if !CheckResourceScope(execute.Resource, grant.Resources, localPeerID, granterPeerID) {
-				continue
+				return false
 			}
 		}
 
@@ -277,16 +317,15 @@ func scopeMatchingGrant(execute types.ExecuteData, cap types.CapabilityTokenData
 			// internal-dispatch class the target comes from a URI a handler built,
 			// which nothing received and nothing validated.
 			if !crypto.IsCanonicalPeerID(targetPeer) {
-				continue
+				return false
 			}
 			if !MatchesPeerScope(string(targetPeer), peersScope, localPeerID) {
-				continue
+				return false
 			}
 		}
 
-		return grant, true
+		return true
 	}
-	return types.GrantEntry{}, false
 }
 
 // EffectiveTargets is the §5.2 named function (0.8.2.20): the targets a request

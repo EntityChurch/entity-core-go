@@ -812,6 +812,7 @@ func RegisterCoreTypes(r *TypeRegistry) {
 	r.OverrideField(TypeQueryMatch, "path", FieldSpec{TypeRef: TypeTreePath, Optional: true})
 	r.OverrideField(TypeQueryMatch, "type", FieldSpec{TypeRef: TypeTypeName})
 	r.OverrideField(TypeQueryConstraints, "type_scope", FieldSpec{TypeRef: "system/capability/id-scope", Optional: true})
+	r.OverrideField(TypeQueryAllowances, "content_store_types", FieldSpec{TypeRef: "system/capability/id-scope", Optional: true})
 	r.OverrideField(TypeQueryIndexConfig, "type_name", FieldSpec{TypeRef: TypeTypeName})
 
 	// Phase 5f: Encryption types (EXTENSION-ENCRYPTION v1.0). No handler

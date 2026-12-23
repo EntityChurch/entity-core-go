@@ -57,6 +57,17 @@ type watcher struct {
 	// overlap: both write through the store's cascade, and one path's writes
 	// could land out of order (W-02b-1).
 	flushMu sync.Mutex
+
+	// owner is the handler whose disk-state record this watcher reads and
+	// writes (diskstate.go). A watcher with none only adds, as §10.2's
+	// rescan did before Am. 6.
+	owner *Handler
+	// halted is Am. 7 18.1: the directory at the root's path is not the one
+	// configured, so nothing is bound or unbound. Guarded by mu.
+	halted bool
+	// held is the current hold (18.2, 19.1), guarded by holdMu.
+	holdMu sync.Mutex
+	held   *heldSet
 }
 
 func newWatcher(root *RootMapping, debounceMs uint64, cs store.ContentStore, li store.LocationIndex, logger *log.Logger, cache *statCache) (*watcher, error) {
@@ -80,6 +91,15 @@ func newWatcher(root *RootMapping, debounceMs uint64, cs store.ContentStore, li 
 		}
 		return nil
 	})
+	var incomplete *walkIncomplete
+	if errors.As(err, &incomplete) {
+		// What could be read is watched; what could not is reported, and a
+		// later rescan finds it when it can be read.
+		if logger != nil {
+			logger.Printf("host-filesystem: watching %s: %v", root.FSRoot, err)
+		}
+		err = nil
+	}
 	if err != nil {
 		fsw.Close()
 		return nil, err
@@ -168,7 +188,9 @@ func (w *watcher) queueScanned(path string, info os.FileInfo) {
 // already holds: a directory moved in arrives as one event, and fsnotify
 // reports nothing about its contents. The caller holds w.mu.
 func (w *watcher) seedDir(dir string) {
-	_ = watchedWalk(dir, func(path string, info os.FileInfo) error {
+	// A seed only adds, so an incomplete walk binds what it found; what it
+	// could not read is logged, never dropped silently (arch -14-g §4 18.5).
+	err := watchedWalk(dir, func(path string, info os.FileInfo) error {
 		if skip, ok := w.root.skipExcluded(path, info); ok {
 			return skip
 		}
@@ -181,6 +203,9 @@ func (w *watcher) seedDir(dir string) {
 		w.queueScanned(path, info)
 		return nil
 	})
+	if err != nil {
+		w.logf("host-filesystem: seeding %s: %v", dir, err)
+	}
 }
 
 // watchedWalk walks dir, calling fn for each entry, a directory BEFORE it is
@@ -192,17 +217,52 @@ func (w *watcher) seedDir(dir string) {
 // 1000 under a burst (go -13-n §3a measurement, 2026-12-13). Entries are
 // Lstat'd (never followed); one that vanished is skipped.
 func watchedWalk(dir string, fn func(path string, info os.FileInfo) error) error {
-	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	var incomplete error
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			// An entry that vanished between its listing and its visit is
+			// gone, which is what a walk reports anyway. Anything else (a
+			// directory that cannot be read, a root that is not there) means
+			// the walk did not see everything (Am. 7 18.5).
+			if path == dir || !errors.Is(err, fs.ErrNotExist) {
+				if incomplete == nil {
+					incomplete = &walkIncomplete{path: path, err: err}
+				}
+			}
 			return nil
 		}
 		info, err := d.Info()
 		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) && incomplete == nil {
+				incomplete = &walkIncomplete{path: path, err: err}
+			}
 			return nil
 		}
 		return fn(path, info)
 	})
+	if err != nil {
+		return err
+	}
+	if incomplete != nil {
+		return incomplete
+	}
+	return nil
 }
+
+// walkIncomplete is a walk that went on past an entry it could not read: what
+// it found is true, and what it did not find is no evidence of absence (Am. 7
+// 18.5: a walk that fails anywhere unbinds nothing). A caller that only adds
+// (a watch, a bind) may go on; one that would remove may not.
+type walkIncomplete struct {
+	path string
+	err  error
+}
+
+func (e *walkIncomplete) Error() string {
+	return "walk incomplete at " + e.path + ": " + e.err.Error()
+}
+
+func (e *walkIncomplete) Unwrap() error { return e.err }
 
 // Stop stops the watcher and waits for it: the event loop's final flush of
 // what is pending, and any debounce flush already running, finish before Stop
@@ -278,6 +338,9 @@ func (w *watcher) handleFSEvent(event fsnotify.Event) {
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.halted {
+		return
+	}
 
 	// A new directory is watched, and what it already holds is queued.
 	if isDir && event.Has(fsnotify.Create) {
@@ -339,12 +402,47 @@ func (w *watcher) handleError(err error) {
 // rescan is §10.2's recovery: re-walk the root, watch any directory that
 // lacks a watch, and queue a synthetic Updated event for every entry, then
 // flush through the debounce like any event. The stat cache keeps it cheap:
-// a file whose stat is unchanged is not re-read. A file deleted while events
-// were lost is not unbound by it: §10.2 seeds Updated events only.
+// a file whose stat is unchanged is not re-read.
+//
+// With an owner it also reconciles the other way (Am. 6 17.1, HFS-14): a
+// bound entry the walk did not find, positively gone, is unbound, under
+// Am. 7: the root's identity is checked before the walk counts (18.1), a
+// walk that fails anywhere unbinds nothing (18.5), and enough unbinds to
+// hold wait for the owner (18.2, 19.1).
 func (w *watcher) rescan() {
+	if w.owner != nil {
+		if errors.Is(checkRootIdentity(w.cs, w.li, w.root.Name, w.root.FSRoot), ErrRootIdentityChanged) {
+			w.halt()
+			return
+		}
+		w.mu.Lock()
+		resumed := w.halted
+		w.halted = false
+		w.mu.Unlock()
+		if resumed {
+			w.logf("host-filesystem: root %q is the directory configured again: resuming", w.root.Name)
+		}
+		w.checkConfirm()
+	}
+	found := map[string]bool{}
+	err := w.rescanWalk(found)
+	if w.owner == nil {
+		return
+	}
+	if err != nil {
+		w.setError("rescan incomplete, nothing unbound: " + err.Error())
+		return
+	}
+	w.reconcile(found)
+}
+
+// rescanWalk is the rescan's walk: it queues what it finds, records each
+// tree path in found, and returns the walk's error (walkIncomplete when it
+// went on past something it could not read).
+func (w *watcher) rescanWalk(found map[string]bool) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	_ = watchedWalk(w.root.FSRoot, func(path string, info os.FileInfo) error {
+	err := watchedWalk(w.root.FSRoot, func(path string, info os.FileInfo) error {
 		if skip, ok := w.root.skipExcluded(path, info); ok {
 			return skip
 		}
@@ -364,6 +462,11 @@ func (w *watcher) rescan() {
 		if err != nil {
 			return nil
 		}
+		// §8.5a: found under its bound name; a name that is not UTF-8 is
+		// bound under none (flush records it).
+		if name, err := boundRel(rel); err == nil {
+			found[w.root.Prefix+name] = true
+		}
 		if prev, ok := w.pending[rel]; ok {
 			if next := coalesce(prev, fsUpdated); next != -1 {
 				w.pending[rel] = next
@@ -373,9 +476,32 @@ func (w *watcher) rescan() {
 		w.pending[rel] = fsUpdated
 		return nil
 	})
+	if err != nil {
+		// Am. 7 18.5: an incomplete walk is no evidence of absence.
+		w.logf("host-filesystem: rescan of %s: %v", w.root.FSRoot, err)
+	}
 	if len(w.pending) > 0 {
 		w.armFlushLocked()
 	}
+	return err
+}
+
+// requeue queues rel for binding as a file the disk holds (Am. 7 18.3: a
+// file a remote deletion left in place because it changed is bound again).
+func (w *watcher) requeue(rel string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped {
+		return
+	}
+	if prev, ok := w.pending[rel]; ok {
+		if next := coalesce(prev, fsUpdated); next != -1 {
+			w.pending[rel] = next
+		}
+	} else {
+		w.pending[rel] = fsUpdated
+	}
+	w.armFlushLocked()
 }
 
 // coalesce applies debounce coalescing rules (§6.3).
@@ -403,13 +529,26 @@ func (w *watcher) flush() {
 	w.mu.Lock()
 	pending := w.pending
 	w.pending = make(map[string]fsEventType)
+	halted := w.halted
 	w.mu.Unlock()
+	if halted {
+		return
+	}
 	w.logf("host-filesystem: flush %d pending events", len(pending))
 
 	b := w.binder()
 	for relPath, evtType := range pending {
-		treePath := w.root.Prefix + filepath.ToSlash(relPath)
 		fsPath := filepath.Join(w.root.FSRoot, relPath)
+		// §8.5a: the name relPath is bound under, if any (names.go).
+		admit := w.admitName
+		if evtType == fsDeleted {
+			admit = w.releaseName
+		}
+		name, ok := admit(relPath)
+		if !ok {
+			continue
+		}
+		treePath := w.root.Prefix + name
 
 		// F-1 as A14-2 widens it: nothing at or below a folder's .folder is
 		// a file, and its .merge-rule is its rule record. Neither is ever
@@ -422,6 +561,7 @@ func (w *watcher) flush() {
 			if err := b.remove(treePath); err != nil {
 				w.logf("host-filesystem: watcher unbind error for %s: %v", treePath, err)
 			}
+			w.forgetSeen(treePath)
 			// L7: drop cache entry; the path no longer maps to a blob.
 			if w.cache != nil {
 				w.cache.Invalidate(fsPath)
@@ -429,7 +569,9 @@ func (w *watcher) flush() {
 			// The directory it left may now be empty (A14-1).
 			if parent := filepath.Dir(fsPath); parent != w.root.FSRoot && dirIsEmpty(w.root, parent) {
 				if rel, err := filepath.Rel(w.root.FSRoot, parent); err == nil {
-					if _, err := bindEmptyDir(b, w.root, w.root.Prefix+filepath.ToSlash(rel)); err != nil {
+					if dirName, ok := w.admitName(rel); !ok {
+						continue
+					} else if _, err := bindEmptyDir(b, w.root, w.root.Prefix+dirName); err != nil {
 						w.logf("host-filesystem: watcher bind error for %s: %v", rel, err)
 					}
 				}
@@ -461,11 +603,15 @@ func (w *watcher) flush() {
 			}
 			if _, err := bindLink(b, w.root, treePath, []byte(target)); err != nil {
 				w.logf("host-filesystem: watcher bind error for %s: %v", treePath, err)
+			} else {
+				w.sawBound(treePath)
 			}
 		case info.IsDir():
 			if dirIsEmpty(w.root, fsPath) {
 				if _, err := bindEmptyDir(b, w.root, treePath); err != nil {
 					w.logf("host-filesystem: watcher bind error for %s: %v", treePath, err)
+				} else {
+					w.sawBound(treePath)
 				}
 			}
 		case info.Mode().IsRegular():
@@ -475,6 +621,8 @@ func (w *watcher) flush() {
 				// ingest state diverged from the filesystem. Per V7 §2688 the
 				// binding did not commit.
 				w.logf("host-filesystem: watcher bind error for %s: %v", treePath, err)
+			} else {
+				w.sawBound(treePath)
 			}
 		default:
 			// A device, a FIFO or a socket: §2 cannot carry it.
@@ -558,6 +706,24 @@ func (w *watcher) binder() binder {
 func (w *watcher) writeCtx() *store.MutationContext {
 	c := *w.bgCtx
 	return &c
+}
+
+// sawBound records that the entity now bound at treePath is the one on this
+// peer's disk: the watcher just bound it from the disk, or found the disk
+// already matching it (L-2).
+func (w *watcher) sawBound(treePath string) {
+	if w.owner == nil {
+		return
+	}
+	if h, ok := w.li.Get(treePath); ok {
+		w.owner.evidence.saw(treePath, h)
+	}
+}
+
+func (w *watcher) forgetSeen(treePath string) {
+	if w.owner != nil {
+		w.owner.evidence.forget(treePath)
+	}
 }
 
 func (w *watcher) logf(format string, args ...any) {

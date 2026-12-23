@@ -43,6 +43,7 @@ const (
 	TypeWriteRequest   = "host/filesystem/write-request"
 	TypeWatchRequest   = "host/filesystem/watch-request"
 	TypeGetRequest     = "host/filesystem/get-request"
+	TypeListRequest    = "host/filesystem/list-request"
 )
 
 // FileData represents a file entity (v1.2 §5.1). Content is now a
@@ -79,9 +80,13 @@ func FileDataFromEntity(e entity.Entity) (FileData, error) {
 
 // DirectoryData represents a directory listing (§2.3).
 type DirectoryData struct {
-	Path       string               `cbor:"path"`
-	Children   []DirectoryEntryData `cbor:"children,omitempty"`
-	ModifiedAt *uint64              `cbor:"modified_at,omitempty"`
+	Path     string               `cbor:"path"`
+	Children []DirectoryEntryData `cbor:"children,omitempty"`
+	// Total is, on list, the count of admitted entries when the page was
+	// read; Cursor is present iff entries remain after this page (§4.2).
+	Total      *uint64 `cbor:"total,omitempty"`
+	Cursor     *string `cbor:"cursor,omitempty"`
+	ModifiedAt *uint64 `cbor:"modified_at,omitempty"`
 }
 
 func (d DirectoryData) ToEntity() (entity.Entity, error) {
@@ -180,6 +185,14 @@ type WatcherConfigData struct {
 	Status       string  `cbor:"status"`
 	DebounceMs   *uint64 `cbor:"debounce_ms,omitempty"`
 	ErrorMessage string  `cbor:"error_message,omitempty"`
+	// Am. 7 18.2 as Am. 8 19.1 rewrites it. Hold, HeldUnbinds: written by
+	// the handler when it holds an enumeration (status "held"). The owner
+	// releases it by writing ConfirmHold equal to Hold; MaxUnbindFraction
+	// is the owner's, in (0, 1], absent one half.
+	Hold              string   `cbor:"hold,omitempty"`
+	HeldUnbinds       *uint64  `cbor:"held_unbinds,omitempty"`
+	MaxUnbindFraction *float64 `cbor:"max_unbind_fraction,omitempty"`
+	ConfirmHold       string   `cbor:"confirm_hold,omitempty"`
 }
 
 func (d WatcherConfigData) ToEntity() (entity.Entity, error) {
@@ -271,6 +284,33 @@ func GetRequestDataFromEntity(e entity.Entity) (GetRequestData, error) {
 	var d GetRequestData
 	if err := ecf.Decode(e.Data, &d); err != nil {
 		return GetRequestData{}, err
+	}
+	return d, nil
+}
+
+// ListRequestData is list's params (§3.4): the name of the last entry of
+// the previous page, absent for the first; and the entries per page,
+// absent for LIST_DEFAULT_LIMIT.
+type ListRequestData struct {
+	Cursor *string `cbor:"cursor,omitempty"`
+	Limit  *uint64 `cbor:"limit,omitempty"`
+}
+
+func (d ListRequestData) ToEntity() (entity.Entity, error) {
+	raw, err := ecf.Encode(d)
+	if err != nil {
+		return entity.Entity{}, err
+	}
+	return entity.NewEntity(TypeListRequest, cbor.RawMessage(raw))
+}
+
+func ListRequestDataFromEntity(e entity.Entity) (ListRequestData, error) {
+	if err := requireType(e, TypeListRequest); err != nil {
+		return ListRequestData{}, err
+	}
+	var d ListRequestData
+	if err := ecf.Decode(e.Data, &d); err != nil {
+		return ListRequestData{}, err
 	}
 	return d, nil
 }

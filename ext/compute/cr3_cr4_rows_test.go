@@ -121,13 +121,16 @@ func bindHintlessLookup(r *computeRig) entity.Entity {
 }
 
 // TestCR4_TheAllowanceIsTheAuthorizingEntrys is row CR-4 as arch COMPUTE C2
-// (DRAFT 1) restates it: the installation token's first entry authorizes
-// system/compute install with no allowance; its second, for another resource,
-// carries allowances.content_store_access: true. The installed expression
-// resolves a non-compute hash with no path hint → install answers 400
-// no_authorization_path, because the entry that authorized install is the one
-// whose allowance decides. Control: the allowance on the first entry →
-// install admits, and on a dependency change the entity resolves.
+// (DRAFT 1) restates it, under companion DRAFT 3 §2: the installation
+// token's first entry authorizes system/compute install with no allowance;
+// its second, for another resource, carries allowances.content_store_access:
+// true. An install naming content_store_access → 403, because the entry
+// that authorizes install is the one whose allowance decides, and the term
+// refuses. Control: the allowance on the first entry → install admits, and
+// on a dependency change the entity resolves at Tier 0. And under that
+// entry, an install that does not name it answers 400 no_authorization_path
+// for the hint-less lookup: an entry gives Tier 0 to nothing that did not
+// ask.
 //
 // Until C2 this row installed one expression and rebound the root path to
 // another, because install refused a hint-less lookup whatever the allowance.
@@ -145,10 +148,13 @@ func TestCR4_TheAllowanceIsTheAuthorizingEntrys(t *testing.T) {
 		tok := r.token([]types.GrantEntry{install, other,
 			grantOf("system/tree", []string{"get", "put"}, "/"+r.peer+"/app/*", nil)})
 		target := bindHintlessLookup(r)
-		st, code := r.install(tok)
+		if st, code := r.install(tok); st != 400 || code != "no_authorization_path" {
+			t.Fatalf("CR-4 (not named, allowance on matched=%v): install answered %d %q, want 400 no_authorization_path", onMatched, st, code)
+		}
+		st, code := r.installAsking(tok, types.ComputeInstallRequestData{ContentStoreAccess: true})
 		if !onMatched {
-			if st != 400 || code != "no_authorization_path" {
-				t.Fatalf("CR-4 (the allowance on another entry): install answered %d %q, want 400 no_authorization_path", st, code)
+			if st != 403 || code != "capability_denied" {
+				t.Fatalf("CR-4 (named, the allowance on another entry): install answered %d %q, want 403 capability_denied", st, code)
 			}
 			continue
 		}
@@ -170,8 +176,9 @@ func TestCR4_TheAllowanceIsTheAuthorizingEntrys(t *testing.T) {
 }
 
 // TestCR5_TheAllowanceIsTrueOnly is row CR-5 (arch COMPUTE C1): as CR-4's
-// control, with the allowance's value 1, "yes", false → install answers 400
-// no_authorization_path; the value true → admitted.
+// control, an install naming content_store_access, with the allowance's
+// value 1, "yes", false → 403 (the term refuses, companion DRAFT 3); the
+// value true → admitted.
 func TestCR5_TheAllowanceIsTrueOnly(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -188,12 +195,12 @@ func TestCR5_TheAllowanceIsTrueOnly(t *testing.T) {
 		install.Allowances = allowanceOf(t, tc.v)
 		tok := r.token([]types.GrantEntry{install, grantOf("system/tree", []string{"get", "put"}, "/"+r.peer+"/app/*", nil)})
 		bindHintlessLookup(r)
-		st, code := r.install(tok)
+		st, code := r.installAsking(tok, types.ComputeInstallRequestData{ContentStoreAccess: true})
 		if tc.admit && st != 200 {
 			t.Errorf("CR-5 content_store_access: %s: install answered %d %q, want 200", tc.name, st, code)
 		}
-		if !tc.admit && (st != 400 || code != "no_authorization_path") {
-			t.Errorf("CR-5 content_store_access: %s: install answered %d %q, want 400 no_authorization_path", tc.name, st, code)
+		if !tc.admit && (st != 403 || code != "capability_denied") {
+			t.Errorf("CR-5 content_store_access: %s: install answered %d %q, want 403 capability_denied", tc.name, st, code)
 		}
 	}
 }

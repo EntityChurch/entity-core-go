@@ -54,7 +54,7 @@ func (h *Handler) handleGetRequest(_ context.Context, req *handler.Request) (*ha
 	}
 	fsPath, relativePath, err := resolveFSPath(root, string(hctx.LocalPeerID), treePath)
 	if err != nil {
-		return handler.NewErrorResponse(403, "path_traversal_rejected", err.Error())
+		return resolveRefusal(err)
 	}
 	info, err := os.Stat(fsPath)
 	switch {

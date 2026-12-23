@@ -105,7 +105,7 @@ func (r *rig) call(capEnt entity.Entity, op, resource string, params any, typ st
 // admit is what dispatch does before the bridge is reached (core §5.2): the
 // presented capability's leaf is checked by check_permission in its
 // granter's frame, a request no entry covers is refused 403 by the core, and
-// the first entry that passes is handed to the handler as MatchingGrant. The
+// every entry that passes is handed to the handler, in order (-P DRAFT 3). The
 // bridge adds nothing to it (Am. 5 16.2). The leaf's chain is the core's to
 // verify and is not re-verified here.
 func (r *rig) admit(hctx *handler.HandlerContext, op string) *handler.Response {
@@ -126,11 +126,12 @@ func (r *rig) admit(hctx *handler.HandlerContext, op string) *handler.Response {
 		return denied(err.Error())
 	}
 	req := types.ExecuteData{Operation: op, Resource: hctx.Resource}
-	g, ok := capability.FindMatchingGrantForHandler(req, capData, HandlerPattern, r.kp.PeerID(), frame, r.h.Manifest().ConstraintKeys)
-	if !ok {
+	passing := capability.ScopePassingGrantsForHandler(req, capData, HandlerPattern, r.kp.PeerID(), frame, r.h.Manifest().ConstraintKeys, nil)
+	if len(passing) == 0 {
 		return denied("no entry covers " + op)
 	}
-	hctx.MatchingGrant = &g
+	hctx.MatchingGrant = &passing[0]
+	hctx.PassingGrants = passing
 	return nil
 }
 
@@ -173,7 +174,7 @@ func stdout(res Result) []byte {
 // allowances: `{*, /*/*, *}` with none is refused run, the same entry with
 // programs ["*"] runs (16.4). Mutations: put a literal-naming check back in
 // begin → the wildcard arms are refused, red; read allowances from any entry
-// but the authorizing one → TestTheFirstCoveringEntrysAllowancesApply, red.
+// but the authorizing one → TestP1_P3_AnEntryThatStartsNothingNeverHidesOneThatDoes, red.
 func TestPROC1_2_2a_TheGrantAndItsAllowancesDecide(t *testing.T) {
 	r := newRig(t)
 	p := RunParams{IdempotencyKey: "k", Program: "/bin/true"}
@@ -500,12 +501,13 @@ func TestPROC16_PauseIsRefusedAndNothingPausesByDefault(t *testing.T) {
 func TestPROC7_ARestartReportsLost(t *testing.T) {
 	r := newRig(t)
 	rec := Record{ID: newID(), IdempotencyKey: "l", Author: "x", Program: "/bin/cat", Args: []string{}, EnvNames: []string{}, StartedAt: nowMs(), State: StateRunning}
+	rec.key = "a/" + rec.ID // under a prefix: a restart finds a record at any depth (Am. 7 18.2)
 	if err := r.h.bindRecord(rec); err != nil {
 		t.Fatal(err)
 	}
 	restarted := NewHandler(nil)
 	restarted.Bind(r.cs, r.li, r.kp.PeerID(), r.identity.ContentHash)
-	got, _ := restarted.readRecord(rec.ID)
+	got, _ := restarted.readRecord(rec.key)
 	if got.State != StateLost {
 		t.Errorf("after a restart the record is %q, want lost", got.State)
 	}

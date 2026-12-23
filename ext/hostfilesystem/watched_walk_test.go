@@ -1,6 +1,7 @@
 package hostfilesystem
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -80,4 +81,48 @@ func TestWatcher_AnOverflowRescansTheRoot(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	w.Stop()
+}
+
+// Am. 7 18.5 (arch -14-g §4): a walk that could not read part of the root
+// says so. Until 2026-12-14 watchedWalk returned nil for every walk error and
+// rescan discarded what it returned, so a half-finished walk read as a
+// complete one; under Am. 6's rescan-unbind that unbinds everything the walk
+// missed. An unreadable directory and a missing root are incomplete; a clean
+// walk is not. Mutation: return nil on a walk error → both arms red.
+func TestWatchedWalk_AnIncompleteWalkSaysSo(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 000 directory")
+	}
+	dir := t.TempDir()
+	locked := filepath.Join(dir, "locked")
+	if err := os.MkdirAll(filepath.Join(locked, "inner"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "seen.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := watchedWalk(dir, func(string, os.FileInfo) error { return nil }); err != nil {
+		t.Fatalf("control: a readable tree's walk reported %v", err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	var seen bool
+	err := watchedWalk(dir, func(p string, _ os.FileInfo) error {
+		if filepath.Base(p) == "seen.txt" {
+			seen = true
+		}
+		return nil
+	})
+	var inc *walkIncomplete
+	if !errors.As(err, &inc) {
+		t.Errorf("a walk past an unreadable directory returned %v, want walkIncomplete", err)
+	}
+	if !seen {
+		t.Error("the walk stopped at the unreadable directory; it goes on and reports")
+	}
+	if err := watchedWalk(filepath.Join(dir, "absent"), func(string, os.FileInfo) error { return nil }); !errors.As(err, &inc) {
+		t.Errorf("a walk of a missing root returned %v, want walkIncomplete", err)
+	}
 }

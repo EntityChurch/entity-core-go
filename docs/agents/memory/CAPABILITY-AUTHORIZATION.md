@@ -810,7 +810,7 @@ shapes the withdrawn rule took. `LiteralChain` is deleted. Mutation: restore it 
 reading than "no `ext/` package reads `Grants`": compute and role read grant fields for their own domain (a token's
 constraints, a requested scope's templates), and that is not re-judging.
 
-## The first entry that covers an operation decides what it starts (process Am. 5, 2026-12-13) — CANDIDATE, first bite
+## The first entry that covers an operation decides what it starts (process Am. 5, 2026-12-13) — ⛔ OVERTURNED 2026-12-14 by core `-P`; read the next entry
 
 **What happened.** With admission the core's, host/process reads `allowances` from the entry dispatch hands it
 (`hctx.MatchingGrant`: the first entry of the presented capability that passes `check_permission`, core §5.2).
@@ -827,3 +827,26 @@ operation under a connection grant whose floor covers everything. Whether the un
 
 **Gate:** `TestTheFirstCoveringEntrysAllowancesApply` (`ext/hostprocess`) pins the bridge; the wire rows present a
 child (`host_process.go`, `child`/`execAs`). Nothing yet stops a new row from sending under the connection grant.
+
+## A grant grants what each of its entries grants: the authorizing entry is the first that ADMITS (core `-P` DRAFT 3, 2026-12-14) — RATIFIED by arch's draft, gated
+
+**What happened.** The entry above was the rule for a day, and it was first-wins: an entry that passes the check and
+grants less (`{*, /*/*, *}` with no allowances) hid a later one that granted the access. Delegation (§5.6) already
+read a grant as a union, so a holder was refused what it could delegate to someone who then did it (M3). go's review
+found four more holes in the first draft of the fix, each with a failing row: a narrowing term bounded at the entry's
+value rather than the ask (COMPUTE's depth), "order never decides" overclaimed (it decides which entry narrows when
+none admits as asked: `Q-P-6`), SUBSTITUTE reading terms it never declared, and QUERY's `scope` chosen by the entry
+instead of the request.
+
+**The rule.** Dispatch hands the handler every passing entry, in order (`hctx.Passing()`). A handler that reads
+`allowances` or `constraints` picks with `capability.AuthorizingEntry`: the first that admits what the request asks
+(each unnamed term asks its default), else the first that admits all but its narrowing terms, else the refusal
+`passing[0]` gives. One entry's terms apply whole, never mixed. The access is bounded at the ask, never at a larger
+value the entry allows. A request names every choice of meaning (QUERY's `scope`); an entry's terms admit, refuse or
+narrow it, never choose it.
+
+**Gate:** `TestNoHandlerReadsTermsFromTheFirstPassingEntry` (`cmd/internal/hygiene`) refuses a term read off
+`MatchingGrant`. The rows: P-1…P-9, `Q-P-*`, `C-P-*`, `SUB-P-*`, `proc_2c` on the wire. **Before writing any rule
+that reads a grant term, state its default ask and whether it refuses or narrows, or the order of entries decides it
+again.** The fold waits on formalization's M1–M5 run (arch -14-h).
+

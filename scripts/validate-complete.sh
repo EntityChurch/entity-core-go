@@ -1147,9 +1147,9 @@ fi
 # PASS 10 — host_process: EXTENSION-HOST-PROCESS (the process draft) against a
 # target started with the bridge and two host/process entries for the
 # validator's identity: one naming the programs its rows start, one with
-# programs ["*"] (Am. 5 16.4). The peer's floor comes first in the connection
-# grant and starts nothing, so the rows present a child holding the entry
-# they need (core §5.2: the first covering entry authorizes). The open-access grant the other passes
+# programs ["*"] (Am. 5 16.4). The rows present a child holding the entry
+# they need, the narrowest capability for the job (core §5.2 as -P DRAFT 3
+# amends it: the first entry that admits the request authorizes). The open-access grant the other passes
 # run under reaches the bridge but carries no allowances, so it starts no
 # program (process Am. 5 16.4): the category is in no other pass (not in
 # ValidationSuite.Run) and moves no other pass's check_set_digest. go and rust serve it (rust -13-k §4: the same flag

@@ -31,6 +31,10 @@ type QueryExpressionData struct {
 	OrderBy         string                    `cbor:"order_by,omitempty"`
 	Descending      *bool                     `cbor:"descending,omitempty"`
 	IncludeEntities *bool                     `cbor:"include_entities,omitempty"`
+	// Scope is which entities the query may return (QUERY 1.13 §4, §5.5.2):
+	// "tree" (absent) or "content_store". The request names it; an entry's
+	// terms admit or refuse it (core §5.2 as -P DRAFT 3 amends it).
+	Scope string `cbor:"scope,omitempty"`
 }
 
 // ToEntity creates a system/query/expression entity.
@@ -129,6 +133,11 @@ type QueryConstraintsData struct {
 // These are expanding fields — absent means most restricted (tree scope only).
 type QueryAllowancesData struct {
 	Scope string `cbor:"scope,omitempty"` // "content_store" expands access; absent = tree scope
+	// ContentStoreTypes is the types a content-store query may return
+	// without a path (QUERY 1.13 §5.5.1, companion DRAFT 3 §1.2). An
+	// allowance, so a delegate cannot add it (core -P DRAFT 4 §1a); it
+	// replaces type_scope's presence as the content-store gate.
+	ContentStoreTypes *CapabilityScope `cbor:"content_store_types,omitempty"`
 }
 
 // ToEntity creates a system/query/constraints entity.

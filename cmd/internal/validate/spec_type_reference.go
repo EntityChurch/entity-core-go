@@ -51,8 +51,11 @@ var specOpenTypes = map[string]string{
 	"system/continuation/join":            "round state has no site in CONTINUATION (A-25z-2 (b), arch's)",
 	"system/subscription":                 "disclosure and subscriber_capability are the active A-67 draft (§13.1, §14.1), built ahead of the fold",
 	"system/subscription/notification":    "uri is optional in the active A-67 draft (§14.1), built ahead of the fold",
-	"system/compute/subgraph":             "authorized_data_hashes is COMPUTE §3.1's sealed set, absent when empty (arch's type-block proposal, T-4); the block is wrong",
+	"system/compute/subgraph":             "authorized_data_hashes is COMPUTE §3.1's sealed set, absent when empty (arch's type-block proposal, T-4); the block is wrong; content_store_access records install's ask for a re-evaluation (go's reading of companion DRAFT 3, routed)",
 	"system/encrypted":                    "the six mode fields are in ENCRYPTION §6.1, §7.2, §8.2's per-mode blocks (arch's type-block proposal, T-3)",
+	"system/compute/install-request":      "content_store_access is the active companion to core -P (COMPUTE 3.42 §2, DRAFT 3), built ahead of the fold",
+	"system/query/allowances":             "content_store_types is the active companion to core -P (QUERY 1.13 §5.5.1, DRAFT 3), built ahead of the fold",
+	"system/query/expression":             "scope is the active companion to core -P (QUERY 1.13 §1.1), built ahead of the fold",
 }
 
 // proposedBlock is a type's block as an active, for-build proposal states it,

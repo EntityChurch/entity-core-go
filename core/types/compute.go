@@ -440,6 +440,11 @@ type ComputeSubgraphData struct {
 	ResultPath           string      `cbor:"result_path"`
 	Status               string      `cbor:"status"`
 	AuthorizedDataHashes []hash.Hash `cbor:"authorized_data_hashes,omitempty"`
+	// ContentStoreAccess records that install asked for content-store
+	// access, so a re-evaluation re-derives install's entry from install's
+	// ask (§7.2). go's reading of companion DRAFT 3, routed: the ask is the
+	// request's, and nothing else carries it to a re-evaluation.
+	ContentStoreAccess bool `cbor:"content_store_access,omitempty"`
 }
 
 func (d ComputeSubgraphData) ToEntity() (entity.Entity, error) {
@@ -463,6 +468,10 @@ func ComputeSubgraphDataFromEntity(e entity.Entity) (ComputeSubgraphData, error)
 
 type ComputeInstallRequestData struct {
 	ResultPath string `cbor:"result_path,omitempty"`
+	// ContentStoreAccess asks for §4.2's Tier 0 for every evaluation of the
+	// installation (companion DRAFT 3 §2): admitted only by an entry with
+	// allowances.content_store_access true, refused otherwise.
+	ContentStoreAccess bool `cbor:"content_store_access,omitempty"`
 }
 
 func (d ComputeInstallRequestData) ToEntity() (entity.Entity, error) {

@@ -58,9 +58,11 @@ func TestConstraints_UnreadableFailsClosed(t *testing.T) {
 		}
 	})
 
-	// Unreadable allowances also fail closed (uniform rule; expanding fields
-	// already failed closed on a drop, but an unreadable signed field is a denial).
-	t.Run("unreadable allowances fail closed", func(t *testing.T) {
+	// Allowances that are not a map are absent in every key (core -P DRAFT 4
+	// Am. 1): the narrowest reading of an allowance is its absence, so the
+	// entry still grants the tree query it writes and never the content
+	// store. Until Am. 1 go refused the whole entry; P-11 moved it.
+	t.Run("allowances that are not a map are absent", func(t *testing.T) {
 		env := newTestEnv(t)
 		env.put(t, "app/users/alice", makeEntity(t, "app/user", userData{Name: "Alice"}))
 
@@ -71,9 +73,11 @@ func TestConstraints_UnreadableFailsClosed(t *testing.T) {
 			Operations: types.CapabilityScope{Include: []string{"find"}},
 			Allowances: cbor.RawMessage(badAllow),
 		}
-		_, status := env.findWithGrant(t, types.QueryExpressionData{TypeFilter: "app/user"}, grant)
-		if status != 403 {
-			t.Fatalf("unreadable allowances must deny (403), got %d", status)
+		if result, status := env.findWithGrant(t, types.QueryExpressionData{TypeFilter: "app/user"}, grant); status != 200 || result.Total != 1 {
+			t.Fatalf("a tree find under unreadable allowances answered %d with %d results, want 200 with 1", status, result.Total)
+		}
+		if _, status := env.findWithGrant(t, types.QueryExpressionData{TypeFilter: "app/user", Scope: "content_store"}, grant); status != 403 {
+			t.Fatalf("a content-store find under unreadable allowances answered %d, want 403", status)
 		}
 	})
 }

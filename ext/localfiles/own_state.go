@@ -101,6 +101,18 @@ func isOwnState(ownState []string, resolved string) bool {
 // entry. dir is canonicalized first: a root named through a link (on Fedora's
 // atomic desktops /home is one) lists paths the declaration never spells.
 func (root *RootMapping) ownStateEntry(dir, name string) bool {
+	// The root's trash, at its top (TrashDirName): canonicalized only when
+	// the name matches, so a walk pays nothing for it.
+	if name == TrashDirName {
+		if filepath.Clean(dir) == root.FSRoot {
+			return true
+		}
+		if cd, err := canonicalPath(dir); err == nil {
+			if cr, err := canonicalPath(root.FSRoot); err == nil && cd == cr {
+				return true
+			}
+		}
+	}
 	if len(root.ownState) == 0 {
 		return false
 	}

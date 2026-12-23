@@ -677,3 +677,20 @@ capability_denied`, before anything is written, never as a transport code, and t
 (`core/peer/remote.go`). Tests: `TestAnAcceptorCarriesOnlyACapabilityItHoldsFromTheDialer` (red with either change
 undone), and the validator row `an_ambient_send_carries_the_grant_its_target_delivered`. Not in `AGENTS.md`: it is at
 its 30 KiB cap.
+
+## A walk that swallows its errors turns every caller's error check into a no-op (HOST-FILESYSTEM Am. 7 18.5, 2026-12-14) — ANTI-PATTERN, first bite
+
+**What happened.** go's review told arch that `rescan()` discards its walk's error (`_ = watchedWalk(…)`), and arch
+wrote the rule "a walk that fails anywhere unbinds nothing" on that evidence. Fixing the `_ =` would have changed
+nothing: `watchedWalk` itself returned nil for every error `filepath.WalkDir` handed it, an unreadable directory and
+a missing root included. Every caller's `if err != nil` was dead code. Under Am. 6's rescan-unbind, `chmod 000` on
+one subdirectory would have unbound everything beneath it, on every replica, through 18.3's reverse delete.
+
+**The rule.** A decision to REMOVE (unbind, delete, revoke) on the strength of an enumeration needs proof the
+enumeration was whole, so a helper that walks reports "incomplete" distinctly from "found nothing". It may go on
+past what it cannot read, since watching and binding only add, but it never returns nil for a walk it did not finish.
+A vanished entry is not incomplete. When you find a swallowed error at a call site, read the callee before you write
+up the finding: the site may be the smaller half.
+
+**Gate:** `TestWatchedWalk_AnIncompleteWalkSaysSo` (`ext/hostfilesystem`). The Am. 6 build consumes `walkIncomplete`.
+

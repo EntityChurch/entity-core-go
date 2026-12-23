@@ -243,9 +243,12 @@ func TestQualifyURIWithPeer(t *testing.T) {
 		in, want string
 	}{
 		{"system/content", "entity://" + peer + "/system/content"},
-		{"/system/content", "entity://" + peer + "/system/content"},
+		// An absolute path names its peer (/{peer_id}/rest), never this one.
+		{"/other-peer/system/content", "entity://other-peer/system/content"},
 		{"entity://" + peer + "/system/content", "entity://" + peer + "/system/content"},
 		{"entity://other-peer/system/content", "entity://other-peer/system/content"},
+		// entity://X is peer X with no path (entity.ParseURI), never a path.
+		{"entity://other-peer", "entity://other-peer"},
 	}
 	for _, tc := range tests {
 		got := qualifyURIWithPeer(tc.in, peer)

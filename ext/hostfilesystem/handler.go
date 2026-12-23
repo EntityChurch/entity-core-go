@@ -1,6 +1,8 @@
 package hostfilesystem
 
 import (
+	"time"
+
 	"context"
 	"errors"
 	"fmt"
@@ -32,13 +34,16 @@ const handlerPattern = "host/filesystem"
 
 // Handler implements the host/filesystem domain handler per DOMAIN-LOCAL-FILES.md.
 type Handler struct {
-	mu        sync.Mutex
-	roots     map[string]*RootMapping
-	watchers  map[string]*watcher
-	localNS   string // local peer ID for namespace stripping in reverse write
-	logger    *log.Logger
-	statCache *statCache // L7 stat-cache per §10.2 SHOULD (Git racy-clean shape)
-	modes     *modeProbe // FILES A14-7: which file systems keep modes
+	mu       sync.Mutex
+	roots    map[string]*RootMapping
+	watchers map[string]*watcher
+	// trashRetention is how long a trashed file is kept (Am. 7 18.3); zero
+	// is DefaultTrashRetention.
+	trashRetention time.Duration
+	localNS        string // local peer ID for namespace stripping in reverse write
+	logger         *log.Logger
+	statCache      *statCache // L7 stat-cache per §10.2 SHOULD (Git racy-clean shape)
+	modes          *modeProbe // FILES A14-7: which file systems keep modes
 
 	// exclusions is the operator's list (§8.4), and exclusionsKnown whether
 	// it has been declared (SetExclusions). Guarded by mu.
@@ -48,6 +53,11 @@ type Handler struct {
 	// stopReverse ends the reverse-write loop; reversing counts it (Close).
 	stopReverse context.CancelFunc
 	reversing   sync.WaitGroup
+
+	// evidence is which entity this peer has seen on its disk at each path
+	// (diskstate.go): what lets an enumeration unbind (Am. 6) without
+	// unbinding a delivery whose write has not landed (§5.6).
+	evidence diskEvidence
 }
 
 // NewHandler creates a new local files handler.
@@ -140,6 +150,14 @@ func (h *Handler) StartWatching(ctx context.Context, rootName string, cs store.C
 		h.persistWatcherState(cs, own, rootName, "error", 0, msg)
 		return fmt.Errorf("%w: %s", ErrRootNotCovered, msg)
 	}
+	// Am. 7 18.1: the directory at the root's path is the one configured,
+	// or nothing of it is bound or unbound.
+	if err := checkRootIdentity(cs, own, rootName, root.FSRoot); errors.Is(err, ErrRootIdentityChanged) {
+		h.persistWatcherState(cs, own, rootName, "error", 0, ErrRootIdentityChanged.Error())
+		return fmt.Errorf("host-filesystem: root %q: %w (Am. 7 18.1): write its configuration again to accept this directory", rootName, err)
+	}
+	// §8.5a: the collisions and unbound names recorded before this start.
+	restoreNames(cs, own, root)
 	w, err := newWatcher(root, debounceMs, cs, own, h.logger, h.statCache)
 	if err != nil {
 		// Row 3: record watcher liveness as a TREE FACT so any renderer can
@@ -155,6 +173,7 @@ func (h *Handler) StartWatching(ctx context.Context, rootName string, cs store.C
 		HandlerPattern: handlerPattern,
 		Operation:      "watch",
 	}
+	w.owner = h
 
 	h.mu.Lock()
 	old, hadOld := h.watchers[rootName]
@@ -176,23 +195,25 @@ func (h *Handler) StartWatching(ctx context.Context, rootName string, cs store.C
 // path (StartWatching from Load / AddRoot) so watcher liveness is a tree fact
 // on every path, readable by any implementation. Best-effort: a persistence
 // failure must not stop the watcher, which is already running.
+//
+// The owner's max_unbind_fraction is kept. A hold is not: a watcher that
+// starts holds nothing yet (Am. 8 19.1: a confirmation is never carried to a
+// hold it did not name).
 func (h *Handler) persistWatcherState(cs store.ContentStore, li store.LocationIndex, rootName, status string, debounceMs uint64, errMsg string) {
 	if li == nil || cs == nil {
 		return
 	}
-	wc := WatcherConfigData{RootName: rootName, Status: status, ErrorMessage: errMsg}
-	if debounceMs > 0 {
-		wc.DebounceMs = &debounceMs
-	}
-	ent, err := wc.ToEntity()
-	if err != nil {
-		return
-	}
-	if _, err := cs.Put(ent); err != nil {
-		h.logf("host-filesystem: persist watcher state for %q: %v", rootName, err)
-		return
-	}
-	if err := li.Set(watchPathPrefix+rootName, ent.ContentHash); err != nil {
+	if err := updateWatcherState(cs, li, rootName, func(c *WatcherConfigData) {
+		c.Status = status
+		c.ErrorMessage = errMsg
+		c.DebounceMs = nil
+		if debounceMs > 0 {
+			c.DebounceMs = &debounceMs
+		}
+		c.Hold = ""
+		c.HeldUnbinds = nil
+		c.ConfirmHold = ""
+	}); err != nil {
 		h.logf("host-filesystem: persist watcher state for %q: %v", rootName, err)
 	}
 }
@@ -212,7 +233,7 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 		Operations: map[string]types.HandlerOperationSpec{
 			"read":   {OutputType: TypeFile},
 			"write":  {InputType: TypeWriteRequest, OutputType: TypeFile},
-			"list":   {OutputType: TypeDirectory},
+			"list":   {InputType: TypeListRequest, OutputType: TypeDirectory},
 			"delete": {OutputType: TypeDeleted},
 			"watch":  {InputType: TypeWatchRequest, OutputType: TypeWatcherConfig},
 			// v1.6 DRAFT 4 §3.2: a mounted file's bytes are read through
@@ -337,6 +358,7 @@ func (h *Handler) RegisterTypes(r *types.TypeRegistry) {
 	r.ReflectType(TypeWriteRequest, reflect.TypeOf(WriteRequestData{}))
 	r.ReflectType(TypeWatchRequest, reflect.TypeOf(WatchRequestData{}))
 	r.ReflectType(TypeGetRequest, reflect.TypeOf(GetRequestData{}))
+	r.ReflectType(TypeListRequest, reflect.TypeOf(ListRequestData{}))
 }
 
 // Handle dispatches to the operation. Admission is the core's: dispatch has

@@ -91,7 +91,7 @@ type mergeStrategyResult struct {
 // merge_config_type_scope_is_consulted AND its control, so python implements
 // step 1 and has for longer than we have. `entity-core-rust` cc6cb56 is
 // UNMEASURED, not failing — its control row fails (an all-paths-conflict
-// divergence answers `oscillation_detected`), so every cascade row against it
+// divergence answered `oscillation_detected`, a branch since retired), so every cascade row against it
 // is blocked rather than judged. Measured 2026-08-14; re-measure before citing.
 func findMergeStrategy(hctx *handler.HandlerContext, prefix, relPath string, override string, local, remote hash.Hash) strategyChoice {
 	if override != "" {

@@ -1333,7 +1333,14 @@ func localFilesExecuteWriteCarrying(ctx context.Context, client *PeerClient, bod
 // CONTENT §4.3 inline-include map.
 func localFilesExecuteSimple(ctx context.Context, client *PeerClient, operation, resourcePath string) (types.ExecuteResponseData, entity.Envelope, error) {
 	raw, _ := ecf.Encode(map[string]interface{}{})
-	paramsEnt, err := entity.NewEntity("primitive/map", cbor.RawMessage(raw))
+	// list declares an input (HOST-FILESYSTEM 0.3 §3.4): the first page at
+	// the default limit is an empty list-request. read and delete declare
+	// none, so what they are sent is ignored.
+	paramsType := "primitive/map"
+	if operation == "list" {
+		paramsType = "host/filesystem/list-request"
+	}
+	paramsEnt, err := entity.NewEntity(paramsType, cbor.RawMessage(raw))
 	if err != nil {
 		return types.ExecuteResponseData{}, entity.Envelope{}, fmt.Errorf("build params entity: %w", err)
 	}

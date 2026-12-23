@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"go.entitychurch.org/entity-core-go/core/store"
 )
@@ -22,6 +23,10 @@ type RootMapping struct {
 	// exclusions is the operator's list (§8.4), never served through this
 	// root whatever it contains. Set from the handler's declaration.
 	exclusions exclusions
+
+	// nameTab is §8.5a's record for this root (names.go), made on first use.
+	namesOnce sync.Once
+	nameTab   *nameTable
 }
 
 // AddRoot adds a root mapping and stores the config entity in the tree.
@@ -67,6 +72,11 @@ func (h *Handler) AddRoot(name string, cfg RootConfigData, cs store.ContentStore
 		return fmt.Errorf("bind config entity: %w", err)
 	}
 
+	// Am. 7 18.1: writing a root's configuration records the identity of
+	// the directory at its path anew.
+	if err := recordRootIdentity(cs, li, name, absRoot); err != nil {
+		return fmt.Errorf("record root identity: %w", err)
+	}
 	return nil
 }
 
@@ -153,7 +163,15 @@ func resolveFSPath(root *RootMapping, local, treePath string) (string, string, e
 	if !ok {
 		return "", "", fmt.Errorf("path %q is not under root %q (prefix %q)", treePath, root.Name, root.Prefix)
 	}
-	fsPath := filepath.Join(root.FSRoot, relativePath)
+	// §8.5a: a name is bound NFC, and resolves to the disk entry holding it.
+	if !isNFC(relativePath) {
+		return "", "", fmt.Errorf("%w: %q", errNameNotNFC, treePath)
+	}
+	diskRelative, err := root.diskRel(relativePath)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %q", err, treePath)
+	}
+	fsPath := filepath.Join(root.FSRoot, diskRelative)
 	if err := enforceContainment(root, fsPath, treePath); err != nil {
 		return "", "", err
 	}
@@ -196,7 +214,15 @@ func resolveFSPathNoFollow(root *RootMapping, local, treePath string) (string, s
 	if !ok {
 		return "", "", fmt.Errorf("path %q is not under root %q (prefix %q)", treePath, root.Name, root.Prefix)
 	}
-	fsPath := filepath.Join(root.FSRoot, relativePath)
+	// §8.5a: a name is bound NFC, and resolves to the disk entry holding it.
+	if !isNFC(relativePath) {
+		return "", "", fmt.Errorf("%w: %q", errNameNotNFC, treePath)
+	}
+	diskRelative, err := root.diskRel(relativePath)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %q", err, treePath)
+	}
+	fsPath := filepath.Join(root.FSRoot, diskRelative)
 	if _, err := parentContained(root, fsPath, treePath); err != nil {
 		return "", "", err
 	}

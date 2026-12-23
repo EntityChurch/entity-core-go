@@ -314,21 +314,10 @@ func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext
 			return resp, nil
 		}
 
-		// Check oscillation. detectOscillation compares full candidate-version
-		// identity (root + sorted parents) against ancestors, not just root —
-		// see dag.go::detectOscillation. The proposed parents are
-		// [localHead, remoteVersion] in the same shape the merge handler will
-		// persist below, so byte-identical match is required to flag.
-		oscillationDepth := 4
-		if hasCfg && cfg.OscillationDepth != nil {
-			oscillationDepth = int(*cfg.OscillationDepth)
-		}
-		if detectOscillation(hctx.Store, mergeTrieRoot, []hash.Hash{localHead, remoteVersion}, localHead, oscillationDepth) {
-			result := types.RevisionMergeResultData{Status: "oscillation_detected"}
-			resultEntity, _ := result.ToEntity()
-			return &handler.Response{Status: 200, Result: resultEntity}, nil
-		}
-
+		// No oscillation check (REVISION Am. 8, R18-6): the candidate names
+		// localHead as a parent, so no ancestor of localHead can be it. A
+		// result with an existing version's root and different parents is a
+		// cross-link, and is committed.
 		// Create merge version with sorted parents.
 		mergeVersion := types.RevisionEntryData{
 			Root:    mergeTrieRoot,

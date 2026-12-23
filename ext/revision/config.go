@@ -133,12 +133,6 @@ func (h *Handler) handleConfigSet(hctx *handler.HandlerContext, params types.Rev
 		}
 	}
 
-	// V5: oscillation_depth minimum.
-	if cfg.OscillationDepth != nil && *cfg.OscillationDepth < 2 {
-		return handler.NewErrorResponse(400, "config/oscillation-depth-below-minimum",
-			fmt.Sprintf("oscillation_depth must be >= 2, got %d", *cfg.OscillationDepth))
-	}
-
 	// CAS guard.
 	if params.ExpectedHash != nil {
 		currentHash, _ := hctx.LocationIndex.Get(configPathStr)

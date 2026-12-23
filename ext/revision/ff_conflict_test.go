@@ -158,7 +158,9 @@ func TestRevFFRecordsOwnConflict(t *testing.T) {
 	}
 }
 
-// TestRevFFSettlesAnyConflictAtARebindPath — KEPT §3g.3 (arch -22-a
+// TestRevFFSettlesAnyConflictAtARebindPath — REVISION 3.18 §11.2a
+// REV-FF-SETTLES-REBIND (TestRevFFRecordsOwnConflict's "one that does not
+// rebind leaves it" is REV-FF-KEEPS-BOUND-SIDE). KEPT §3g.3 (arch -22-a
 // G-21b-7 ②): a fast-forward that rebinds a path settles *a* conflict
 // recorded there, not only one a follower recorded. The leader's own
 // three-way merge leaves doc open; the follower takes the merge, edits doc

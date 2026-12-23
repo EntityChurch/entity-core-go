@@ -25,6 +25,10 @@ type queryConstraints struct {
 	Scope      string                 // "tree" (default) or "content_store"
 	MaxResults int                    // 0 = use default
 	TypeScope  *types.CapabilityScope // nil = no type restriction (tree scope only)
+	// ContentStoreTypes is the authorizing entry's
+	// allowances.content_store_types: the types a content-store result
+	// with no path may have (companion DRAFT 3 §1.3 step 6a).
+	ContentStoreTypes *types.CapabilityScope
 }
 
 const handlerPattern = "system/query"
@@ -72,22 +76,28 @@ func (h *Handler) ConstraintValueUnderstood(key string, value cbor.RawMessage) b
 		var n uint64
 		return cbor.Unmarshal(value, &n) == nil
 	case "type_scope":
-		var m map[string]cbor.RawMessage
-		if err := cbor.Unmarshal(value, &m); err != nil {
-			return false
-		}
-		for field, raw := range m {
-			if field != "include" && field != "exclude" {
-				return false
-			}
-			var list []string
-			if err := cbor.Unmarshal(raw, &list); err != nil {
-				return false
-			}
-		}
-		return true
+		return idScopeUnderstood(value)
 	}
 	return false
+}
+
+// idScopeUnderstood: an id-scope whose every field query understands,
+// include and exclude, each a list of strings.
+func idScopeUnderstood(value cbor.RawMessage) bool {
+	var m map[string]cbor.RawMessage
+	if err := cbor.Unmarshal(value, &m); err != nil {
+		return false
+	}
+	for field, raw := range m {
+		if field != "include" && field != "exclude" {
+			return false
+		}
+		var list []string
+		if err := cbor.Unmarshal(raw, &list); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // Manifest returns the handler's self-description.
@@ -145,40 +155,189 @@ func (h *Handler) Handle(ctx context.Context, req *handler.Request) (*handler.Re
 // error here too, uniformly — an unreadable field on a signed grant is a denial,
 // and no well-formed grant ever produces one.) Found while probing
 // PROPOSAL-POST-0.8.3.23 P-1 at go.
-func resolveConstraints(req *handler.Request) (queryConstraints, error) {
-	hctx := req.Context
-	if hctx == nil || hctx.MatchingGrant == nil {
+func resolveConstraints(req *handler.Request, expr *types.QueryExpressionData, countAsked bool) (queryConstraints, *handler.Response) {
+	scope := expr.Scope
+	if scope == "" {
+		scope = "tree"
+	}
+	if scope != "tree" && scope != "content_store" {
+		resp, _ := handler.NewErrorResponse(400, "invalid_scope", "scope is \"tree\" or \"content_store\" (QUERY 1.13 §5.4)")
+		return queryConstraints{}, resp
+	}
+	asked := queryAsk{scope: scope, typeFilter: expr.TypeFilter}
+	if countAsked {
+		asked.count = DefaultQueryLimit
+		if expr.Limit != nil && *expr.Limit > 0 {
+			asked.count = int(*expr.Limit)
+		}
+		// Read at most at MAX_QUERY_LIMIT, as admitsCount reads every
+		// entry's max_results (companion Am. 2, Q-P-11): a count above it is admitted by
+		// no entry, and order would pick the one that applies.
+		asked.count = min(asked.count, MaxQueryLimit)
+	}
+
+	var passing []types.GrantEntry
+	if req.Context != nil {
+		passing = req.Context.Passing()
+	}
+	if len(passing) == 0 {
+		// No entry: the peer's own act, or a context no dispatcher built. It
+		// holds no allowance, so it asks the tree and nothing narrows it.
+		if scope != "tree" {
+			resp, _ := handler.NewErrorResponse(403, "scope_not_authorized", "a content_store query needs an entry carrying allowances.scope \"content_store\" (QUERY 1.13 §5.4)")
+			return queryConstraints{}, resp
+		}
 		return queryConstraints{Scope: "tree"}, nil
 	}
 
-	c := queryConstraints{Scope: "tree"}
+	// Step 1 (QUERY 1.13 §5.2; core §5.2 as -P DRAFT 4 amends it): the
+	// authorizing entry is the first passing entry that admits the scope,
+	// the types and the count asked; when none does, the first that admits
+	// the scope and, if a type_filter is named, the types (types narrow only
+	// when none is named, count always narrows). Its terms apply whole.
+	e, ok := capability.AuthorizingEntry(passing,
+		func(g types.GrantEntry) bool {
+			q, err := readQueryEntry(g)
+			return err == nil && q.admitsScope(asked.scope) && q.admitsTypes(asked.scope, asked.typeFilter) && q.admitsCount(asked.count)
+		},
+		func(g types.GrantEntry) bool {
+			q, err := readQueryEntry(g)
+			return err == nil && q.admitsScope(asked.scope) && (asked.typeFilter == "" || q.admitsTypes(asked.scope, asked.typeFilter))
+		})
+	if !ok {
+		return queryConstraints{}, refusalOf(passing[0], asked)
+	}
+	q, _ := readQueryEntry(e)
+	c := queryConstraints{Scope: scope, MaxResults: q.maxResults, TypeScope: q.typeScope}
+	if scope == "content_store" {
+		c.ContentStoreTypes = q.contentStoreTypes
+	}
+	return c, nil
+}
 
-	// Read constraints (narrowing fields). Present-but-unreadable fails closed.
-	if len(hctx.MatchingGrant.Constraints) > 0 {
+// queryAsk is what a query asks of an entry (QUERY 1.13 §5.5's table): its
+// scope, its types ("" = every type) and its count (0 = count names none).
+type queryAsk struct {
+	scope      string
+	typeFilter string
+	count      int
+}
+
+// queryEntry is one grant entry's query terms.
+type queryEntry struct {
+	contentStore      bool
+	contentStoreTypes *types.CapabilityScope
+	maxResults        int
+	typeScope         *types.CapabilityScope
+}
+
+// readQueryEntry reads one entry's terms. Present-but-unreadable is an
+// error: that entry admits nothing (a verifier that cannot read a narrowing
+// must not grant what it cannot see), and the next may.
+func readQueryEntry(g types.GrantEntry) (queryEntry, error) {
+	var q queryEntry
+	if len(g.Constraints) > 0 {
 		var qc types.QueryConstraintsData
-		if err := ecf.Decode(hctx.MatchingGrant.Constraints, &qc); err != nil {
-			return queryConstraints{}, fmt.Errorf("unreadable grant constraints: %w", err)
+		if err := ecf.Decode(g.Constraints, &qc); err != nil {
+			return queryEntry{}, fmt.Errorf("unreadable grant constraints: %w", err)
 		}
 		if qc.MaxResults != nil {
-			c.MaxResults = int(*qc.MaxResults)
+			q.maxResults = int(*qc.MaxResults)
 		}
-		if qc.TypeScope != nil {
-			c.TypeScope = qc.TypeScope
+		q.typeScope = qc.TypeScope
+	}
+	q.contentStore, q.contentStoreTypes = readQueryAllowances(g.Allowances)
+	return q, nil
+}
+
+// readQueryAllowances reads an entry's allowances key by key. A value it
+// cannot read is absent for that key, and the entry's other terms stand
+// (core -P DRAFT 4 Am. 1, §1a's last sentence; row P-11): an absent
+// allowance is the narrowest reading, so it never admits more than the
+// granter wrote. Allowances that are not a map are absent in every key.
+// The mirror is readQueryEntry's constraints, where unreadable is the
+// whole entry, because an absent constraint is the widest reading.
+func readQueryAllowances(raw cbor.RawMessage) (contentStore bool, contentStoreTypes *types.CapabilityScope) {
+	if len(raw) == 0 {
+		return false, nil
+	}
+	var m map[string]cbor.RawMessage
+	if err := cbor.Unmarshal(raw, &m); err != nil {
+		return false, nil
+	}
+	var scope string
+	if err := cbor.Unmarshal(m["scope"], &scope); err == nil {
+		contentStore = scope == "content_store"
+	}
+	// An id-scope field this handler does not know may narrow the
+	// allowance; dropped by a decoder, it would read wider than written.
+	if v, ok := m["content_store_types"]; ok && idScopeUnderstood(v) {
+		var s types.CapabilityScope
+		if err := cbor.Unmarshal(v, &s); err == nil {
+			contentStoreTypes = &s
 		}
 	}
+	return contentStore, contentStoreTypes
+}
 
-	// Read allowances (expanding fields). Present-but-unreadable fails closed.
-	if len(hctx.MatchingGrant.Allowances) > 0 {
-		var qa types.QueryAllowancesData
-		if err := ecf.Decode(hctx.MatchingGrant.Allowances, &qa); err != nil {
-			return queryConstraints{}, fmt.Errorf("unreadable grant allowances: %w", err)
-		}
-		if qa.Scope == "content_store" {
-			c.Scope = "content_store"
-		}
+// admitsScope: "tree" is admitted by every passing entry; "content_store"
+// only by one carrying both allowances, scope and content_store_types
+// (companion DRAFT 3 §1.2). Refuses. Until DRAFT 3 the second condition was
+// a type_scope's presence: a constraint, which core §5.6 lets a delegate
+// add, so a holder refused the content store could delegate itself into it
+// (B-566, core -P DRAFT 4 §1a).
+func (q queryEntry) admitsScope(scope string) bool {
+	return scope == "tree" || (q.contentStore && q.contentStoreTypes != nil)
+}
+
+// admitsTypes: the entry's type_scope covers every type the filter matches
+// ("" = every type); absent admits every type. For a content-store query,
+// content_store_types must cover them too: it decides which of those types
+// come back without a path, and if it only filtered, a query that named its
+// types would be answered by whichever entry came first. Companion DRAFT 3
+// Am. 1 (Q-P-10), ruled as go built it: Q-P-9's rule for a partly covered
+// glob type_filter, applied to the allowance.
+func (q queryEntry) admitsTypes(scope, filter string) bool {
+	if q.typeScope != nil && !coversFilter(filter, *q.typeScope) {
+		return false
 	}
+	if scope == "content_store" && (q.contentStoreTypes == nil || !coversFilter(filter, *q.contentStoreTypes)) {
+		return false
+	}
+	return true
+}
 
-	return c, nil
+// admitsCount: max_results, read as MAX_QUERY_LIMIT when absent or larger
+// (core -P DRAFT 4 §1a: a constraint never admits more than its absence),
+// is at least the count asked. Narrows.
+func (q queryEntry) admitsCount(n int) bool {
+	return n <= effectiveMaxResults(q.maxResults)
+}
+
+// effectiveMaxResults is an entry's max_results as step 8 reads it.
+func effectiveMaxResults(maxResults int) int {
+	if maxResults <= 0 || maxResults > MaxQueryLimit {
+		return MaxQueryLimit
+	}
+	return maxResults
+}
+
+// refusalOf is the answer the first passing entry gives a query no entry
+// admits, in §5.5's order.
+func refusalOf(first types.GrantEntry, asked queryAsk) *handler.Response {
+	q, err := readQueryEntry(first)
+	var resp *handler.Response
+	switch {
+	case err != nil:
+		resp, _ = handler.NewErrorResponse(403, "capability_denied", "grant constraints are unreadable and authorize nothing")
+	case !q.admitsScope(asked.scope) && !q.contentStore:
+		resp, _ = handler.NewErrorResponse(403, "scope_not_authorized", "content_store scope needs allowances.scope \"content_store\" on the grant entry")
+	case !q.admitsScope(asked.scope):
+		resp, _ = handler.NewErrorResponse(403, "content_store_requires_types", "content_store scope requires allowances.content_store_types on the grant entry")
+	default:
+		resp, _ = handler.NewErrorResponse(403, "type_not_authorized", "type_filter does not match type_scope on grant constraints")
+	}
+	return resp
 }
 
 func (h *Handler) handleFind(ctx context.Context, req *handler.Request) (*handler.Response, error) {
@@ -187,24 +346,9 @@ func (h *Handler) handleFind(ctx context.Context, req *handler.Request) (*handle
 		return err.(*errorResp).response()
 	}
 
-	constraints, cerr := resolveConstraints(req)
-	if cerr != nil {
-		return handler.NewErrorResponse(403, "capability_denied",
-			"grant constraints are unreadable and authorize nothing")
-	}
-
-	// Content store scope requires type_scope (QUERY §5.2 step 2).
-	if constraints.Scope == "content_store" && constraints.TypeScope == nil {
-		return handler.NewErrorResponse(403, "content_store_requires_type_scope",
-			"content_store scope requires type_scope on grant constraints")
-	}
-
-	// Validate type_filter against type_scope (QUERY §5.2 step 3).
-	if constraints.TypeScope != nil && expr.TypeFilter != "" {
-		if !matchesScope(expr.TypeFilter, *constraints.TypeScope) {
-			return handler.NewErrorResponse(403, "type_not_authorized",
-				"type_filter does not match type_scope on grant constraints")
-		}
+	constraints, refused := resolveConstraints(req, expr, true)
+	if refused != nil {
+		return refused, nil
 	}
 
 	candidates := h.executeIndexLookups(expr, req.Context.LocalPeerID)
@@ -218,11 +362,8 @@ func (h *Handler) handleFind(ctx context.Context, req *handler.Request) (*handle
 	if expr.Limit != nil && *expr.Limit > 0 {
 		limit = int(*expr.Limit)
 	}
-	if constraints.MaxResults > 0 && constraints.MaxResults < limit {
-		limit = constraints.MaxResults
-	}
-	if limit > MaxQueryLimit {
-		limit = MaxQueryLimit
+	if max := effectiveMaxResults(constraints.MaxResults); limit > max {
+		limit = max
 	}
 
 	// Pagination.
@@ -289,22 +430,10 @@ func (h *Handler) handleCount(ctx context.Context, req *handler.Request) (*handl
 		return err.(*errorResp).response()
 	}
 
-	constraints, cerr := resolveConstraints(req)
-	if cerr != nil {
-		return handler.NewErrorResponse(403, "capability_denied",
-			"grant constraints are unreadable and authorize nothing")
-	}
-
-	if constraints.Scope == "content_store" && constraints.TypeScope == nil {
-		return handler.NewErrorResponse(403, "content_store_requires_type_scope",
-			"content_store scope requires type_scope on grant constraints")
-	}
-
-	if constraints.TypeScope != nil && expr.TypeFilter != "" {
-		if !matchesScope(expr.TypeFilter, *constraints.TypeScope) {
-			return handler.NewErrorResponse(403, "type_not_authorized",
-				"type_filter does not match type_scope on grant constraints")
-		}
+	// count returns a number, not results: it asks no count of an entry.
+	constraints, refused := resolveConstraints(req, expr, false)
+	if refused != nil {
+		return refused, nil
 	}
 
 	candidates := h.executeIndexLookups(expr, req.Context.LocalPeerID)
@@ -532,12 +661,17 @@ func (h *Handler) filterByConstraints(candidates []types.QueryMatchData, req *ha
 				}
 			}
 		} else {
-			// Content store scope: path check for entities that HAVE paths,
-			// pathless entities authorized by type_scope (checked in 6a).
+			// Content store scope: path check for entities that HAVE paths;
+			// a pathless entity is returned only when the entry's
+			// allowances.content_store_types covers its type (companion
+			// DRAFT 3 §1.3 step 6a).
 			if c.Path != "" && hctx != nil && !hctx.PeerOwnAct() {
 				if !checkQueryPathPermission(c.Path, hctx) {
 					continue
 				}
+			}
+			if c.Path == "" && (constraints.ContentStoreTypes == nil || !matchesScope(c.Type, *constraints.ContentStoreTypes)) {
+				continue
 			}
 		}
 
@@ -565,6 +699,24 @@ func matchesScope(typeName string, scope types.CapabilityScope) bool {
 	}
 	for _, pattern := range scope.Exclude {
 		if capability.MatchesPattern(typeName, pattern) {
+			return false
+		}
+	}
+	return true
+}
+
+// coversFilter reports whether scope covers every type filter matches
+// (QUERY §5.2 step 3 as 1.13 states it): an include covers the filter, and
+// no exclude names a type the filter matches. "" is every type.
+func coversFilter(filter string, scope types.CapabilityScope) bool {
+	if filter == "" {
+		filter = "*"
+	}
+	if !matchesScope(filter, types.CapabilityScope{Include: scope.Include}) {
+		return false
+	}
+	for _, ex := range scope.Exclude {
+		if capability.MatchesPattern(filter, ex) || matchesTypeFilter(ex, filter) {
 			return false
 		}
 	}

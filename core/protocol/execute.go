@@ -645,7 +645,17 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// handler does not declare (the stored system/handler's constraint_keys)
 	// is skipped inside the grant search; the next entry may authorize.
 	// Core rev 7 G-1: scope alone here; validity is the next step.
-	matchingGrant, permitted := capability.ScopeMatchingGrantForHandler(execData, capData, pattern, d.LocalPeerID, granterPeerID, res.handlerData.ConstraintKeys, handler.ConstraintValueCheck(h))
+	//
+	// -P DRAFT 3: every passing entry rides to the handler, in order; one
+	// that reads an entry's terms picks the authorizing entry from them
+	// (capability.AuthorizingEntry). Admission here is unchanged: some entry
+	// passes.
+	passingGrants := capability.ScopePassingGrantsForHandler(execData, capData, pattern, d.LocalPeerID, granterPeerID, res.handlerData.ConstraintKeys, handler.ConstraintValueCheck(h))
+	permitted := len(passingGrants) > 0
+	var matchingGrant types.GrantEntry
+	if permitted {
+		matchingGrant = passingGrants[0]
+	}
 	if !permitted {
 		rejectedMarker := d.bindRejectedChainErrorMarker(
 			execData, "capability_denied", execData.URI, requestingPeerIDFromExec(execData, env))
@@ -810,6 +820,7 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 		ServeBoundOf:      d.serveBoundOf,
 		ConstraintKeysOf:  d.constraintKeysOf,
 		MatchingGrant:     &matchingGrant,
+		PassingGrants:     passingGrants,
 		Resource:          normalizedResource,
 		Store:             reqStore,
 		LocationIndex:     reqIndex,

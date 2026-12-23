@@ -54,6 +54,12 @@ func (h *Handler) handleCommit(ctx context.Context, req *handler.Request) (*hand
 		cfgPtr = &cfg
 	}
 
+	// From the tree it records and its read of head to its advance, commit is
+	// a head writer in the peer's head section (§6A invariant (2), R18-2): an
+	// emit landed between its read and its write would be orphaned.
+	endSection := h.headSection(params.Prefix)
+	defer endSection()
+
 	// Build trie from current tree state.
 	trieRoot, err := computeTrieRoot(hctx, params.Prefix, cfgPtr)
 	if err != nil {
