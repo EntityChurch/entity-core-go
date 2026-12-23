@@ -17,6 +17,11 @@ package validate
 //	F-7  a dropped record ends nothing built under its token (F6)
 //	F-8  a withdrawal reaches what a dropped record leaves (§10.2)
 //
+// and, from Amendment 2 §11.4:
+//
+//	F-9  a withdrawal of a delegate leaves what another delegated to it (F7)
+//	F-10 the naming counts an entry its readers refuse, in process (F9)
+//
 // Each row changes the identity's entry before every mint it relies on, so
 // the mint is fresh: a granter that reuses under §4.2 would otherwise pass
 // without exercising anything (-F §6).
@@ -36,18 +41,20 @@ import (
 )
 
 const (
-	rowF1ScopeChange   = "handshake_token_scope_change_leaves_earlier_live"
-	rowF2Renewal       = "handshake_token_renewal_leaves_earlier_live"
-	rowF3RenewOneSess  = "renew_on_one_session_reaches_no_other"
-	rowF4Dialer        = "handshake_token_dialer_remint_leaves_earlier_live"
-	rowF5Withdrawal    = "withdrawal_reaches_every_root"
-	rowF6RemintKeeps   = "remint_ends_nothing_built_under_the_old_token"
-	rowF7DropKeeps     = "dropped_record_ends_nothing_built_under_its_token"
-	rowF8DropWithdrawn = "withdrawal_reaches_what_a_dropped_record_leaves"
-	fRef               = "ENTITY-CORE-PROTOCOL §4.2, §5.1, §6.2 CAP-4 as core PROPOSAL-POST-0.8.4-F DRAFT 1 amends them"
-	fIssuedPrefix      = "system/capability/issued/" // capability.IssuedRoot
-	fListingPageLimit  = 500
-	fListingMaxEntries = 200_000
+	rowF1ScopeChange    = "handshake_token_scope_change_leaves_earlier_live"
+	rowF2Renewal        = "handshake_token_renewal_leaves_earlier_live"
+	rowF3RenewOneSess   = "renew_on_one_session_reaches_no_other"
+	rowF4Dialer         = "handshake_token_dialer_remint_leaves_earlier_live"
+	rowF5Withdrawal     = "withdrawal_reaches_every_root"
+	rowF6RemintKeeps    = "remint_ends_nothing_built_under_the_old_token"
+	rowF7DropKeeps      = "dropped_record_ends_nothing_built_under_its_token"
+	rowF8DropWithdrawn  = "withdrawal_reaches_what_a_dropped_record_leaves"
+	rowF9Delegate       = "withdrawal_of_a_delegate_leaves_what_another_delegated"
+	rowF10NamingRefused = "withdrawal_naming_counts_an_entry_its_readers_refuse"
+	fRef                = "ENTITY-CORE-PROTOCOL §4.2, §5.1, §6.2 CAP-4 as core PROPOSAL-POST-0.8.4-F DRAFT 1 amends them"
+	fIssuedPrefix       = "system/capability/issued/" // capability.IssuedRoot
+	fListingPageLimit   = 500
+	fListingMaxEntries  = 200_000
 )
 
 func runFRows(ctx context.Context, r *CheckRunner, client *PeerClient) {
@@ -67,6 +74,10 @@ func runFRows(ctx context.Context, r *CheckRunner, client *PeerClient) {
 	r.Run(rowF6RemintKeeps, func() CheckOutcome { return probeF6RemintKeeps(ctx, client) })
 	r.Run(rowF7DropKeeps, func() CheckOutcome { return probeF7DroppedRecordKeeps(ctx, client) })
 	r.Run(rowF8DropWithdrawn, func() CheckOutcome { return probeF8WithdrawalReachesDropped(ctx, client) })
+	r.Declare(rowF9Delegate, fRef+" Amendment 2 §11.4 F-9 — S holds T_S and delegates L1 and L2 to R; R registers H1 under L1 and H2 under L2; as F-5, the harness withdraws R → both are served (F7: authority S delegated rests on S's root). Controls: a revoke of L1 → H1 403 permission_denied, H2 served; a withdrawal of S → H2 403 permission_denied")
+	r.Declare(rowF10NamingRefused, fRef+" Amendment 2 §11.4 F-10, in process — R registers a handler under L, a link of T1; T1's record dropped; the naming for R names T1 (control); L revoked, the handler 403 permission_denied → the naming for R still names T1 (F9: the naming applies no reader's verdict to the links between). Inconclusive (never a pass) where the target exposes no naming")
+	r.Run(rowF9Delegate, func() CheckOutcome { return probeF9WithdrawalOfADelegate(ctx, client) })
+	r.Run(rowF10NamingRefused, func() CheckOutcome { return probeF10NamingCountsARefusedEntry(ctx, client) })
 }
 
 // fVariant is the wide grants plus one grant that names variant n, so each n
@@ -795,4 +806,256 @@ func probeF8WithdrawalReachesDropped(ctx context.Context, client *PeerClient) Ch
 		return FailCheck("after the policy write and a revoke of every root the target names for R: " + strings.Join(bad, "; ") + " (-F §10.2)")
 	}
 	return PassCheck(fmt.Sprintf("with T1's record dropped, the target named %d roots for R, T1 among them; after revoking each, the handler is 403 permission_denied and Q's entry grants nothing", len(named)))
+}
+
+// fLinkGrants is what a link delegated for a registration carries: register
+// under system/handler, and the tree get the handler's own grant asks for
+// (rule 1: within the caller's authority). Both are within fRBase.
+func fLinkGrants() []types.GrantEntry {
+	return []types.GrantEntry{
+		{Handlers: types.CapabilityScope{Include: []string{"system/handler"}}, Resources: types.CapabilityScope{Include: []string{"/*/system/handler/*"}}, Operations: types.CapabilityScope{Include: []string{"register", "unregister"}}},
+		treeGetGrant("/*/system/type/*"),
+	}
+}
+
+// fLink is a link of parent, granted by the holder of parent (gkp, gid) to
+// grantee, carrying fLinkGrants, with what presenting it needs.
+type fLink struct {
+	cap, sig entity.Entity
+	inc      map[hash.Hash]entity.Entity
+}
+
+func fDelegateLink(parent heldToken, gkp crypto.Keypair, gid entity.Entity, grantee hash.Hash) (fLink, error) {
+	now := uint64(time.Now().UnixMilli())
+	exp := now + 5*60_000
+	ph := parent.cap.ContentHash
+	c, sig, err := createCapabilityToken(types.CapabilityTokenData{
+		Grants:    fLinkGrants(),
+		Granter:   types.SingleSigGranter(gid.ContentHash),
+		Grantee:   grantee,
+		Parent:    &ph,
+		CreatedAt: now - 1000,
+		ExpiresAt: &exp,
+	}, gkp, gid)
+	if err != nil {
+		return fLink{}, err
+	}
+	inc := map[hash.Hash]entity.Entity{ph: parent.cap, gid.ContentHash: gid, c.ContentHash: c, sig.ContentHash: sig}
+	for h, e := range parent.included {
+		inc[h] = e
+	}
+	return fLink{cap: c, sig: sig, inc: inc}, nil
+}
+
+// fHandlerUnderLink is fHandlerUnderToken with cl presenting link instead of
+// its handshake token: the handler's grant is minted under the link.
+func fHandlerUnderLink(ctx context.Context, admin, cl *PeerClient, slot string, link fLink) *CheckOutcome {
+	fail := func(o CheckOutcome) *CheckOutcome { return &o }
+	lookup, _ := types.ComputeLookupTreeData{Path: fmt.Sprintf("/%s/system/type/%s", admin.RemotePeerID(), types.TypePeer)}.ToEntity()
+	if _, err := admin.TreePut(ctx, slot+"/expr", lookup); err != nil {
+		return fail(FailCheck("put the handler's expression: " + err.Error()))
+	}
+	reqEnt, err := types.RegisterRequestData{RequestedScope: []types.GrantEntry{treeGetGrant("/*/system/type/*")}, Manifest: types.HandlerManifestData{
+		Pattern: slot, Name: slot,
+		Operations:     map[string]types.HandlerOperationSpec{"compute": {InputType: "primitive/any", OutputType: "primitive/any"}},
+		ExpressionPath: slot + "/expr",
+	}}.ToEntity()
+	if err != nil {
+		return fail(FailCheck(err.Error()))
+	}
+	env, _, err := cl.SendExecuteWithCap(ctx, fmt.Sprintf("entity://%s/system/handler", cl.RemotePeerID()), "register", reqEnt,
+		&types.ResourceTarget{Targets: []string{"system/handler/" + slot}}, link.cap, link.sig, link.inc)
+	if err != nil {
+		return fail(FailCheck("register under the delegated link: " + err.Error()))
+	}
+	if st, code, _, err := extractStatusAndCode(env); err != nil || st != 200 {
+		return fail(FailCheck(fmt.Sprintf("register under the delegated link answered %d/%q (%v), want 200", st, code, err)))
+	}
+	if st, code, err := dispatchStatus(ctx, admin, slot, "compute"); err != nil || !dispatchServed(st, code) {
+		return fail(FailCheck(fmt.Sprintf("positive control: the handler registered under the link answered %d/%q (%v), want it served", st, code, err)))
+	}
+	return nil
+}
+
+// fWithdraw is F-5's withdrawal of the identity pattern names: its entry
+// written empty, then a revoke of every root the target names for it, from
+// its issuance records and, where the target exposes one, its own naming.
+// It returns the roots revoked.
+func fWithdraw(ctx context.Context, client *PeerClient, pattern string, id hash.Hash) (map[hash.Hash]bool, *CheckOutcome) {
+	if err := pConfigure(ctx, client, pattern, []types.GrantEntry{}, nil); err != nil {
+		o := FailCheck("write the entry empty: " + err.Error())
+		return nil, &o
+	}
+	named := map[hash.Hash]bool{}
+	recs, err := fRootsNamedFor(ctx, client.recordWriter(), id)
+	if err != nil {
+		o := FailCheck("name the roots from the target's issuance records: " + err.Error())
+		return nil, &o
+	}
+	for h := range recs {
+		named[h] = true
+	}
+	if client.rootNamer != nil {
+		more, err := client.rootNamer(ctx, id)
+		if err != nil {
+			o := FailCheck("the target's naming of the identity's roots: " + err.Error())
+			return nil, &o
+		}
+		for h := range more {
+			named[h] = true
+		}
+	}
+	for h := range named {
+		if ok, why := revokeAtPeer(client, h, nil); !ok {
+			o := SkipCheck("revoke a root named in the withdrawal: " + why)
+			return nil, &o
+		}
+	}
+	return named, nil
+}
+
+func probeF9WithdrawalOfADelegate(ctx context.Context, client *PeerClient) CheckOutcome {
+	stamp := fStamp()
+	skp, spat, err := pIdentity()
+	if err != nil {
+		return FailCheck("generate S: " + err.Error())
+	}
+	sid, _ := skp.IdentityEntity()
+	rkp, rpat, err := pIdentity()
+	if err != nil {
+		return FailCheck("generate R: " + err.Error())
+	}
+	rid, _ := rkp.IdentityEntity()
+	if err := pConfigure(ctx, client, spat, fVariant(fRBase("app/f9-"+stamp+"-s"), stamp, 0), nil); err != nil {
+		return FailCheck("configure S's entry: " + err.Error())
+	}
+	if err := pConfigure(ctx, client, rpat, fVariant(fRBase("app/f9-"+stamp+"-r"), stamp, 1), nil); err != nil {
+		return FailCheck("configure R's entry: " + err.Error())
+	}
+	zs, err := connectAsKeypair(ctx, client.addr, skp)
+	if err != nil {
+		return FailCheck("authenticate S: " + err.Error())
+	}
+	defer zs.Close()
+	ts := holdToken(zs)
+	zr, err := connectAsKeypair(ctx, client.addr, rkp)
+	if err != nil {
+		return FailCheck("authenticate R: " + err.Error())
+	}
+	defer zr.Close()
+	tr := zr.CapEntity().ContentHash
+
+	// S delegates L1 and L2 to R from T_S; R registers H1 under L1, H2 under L2.
+	var links [2]fLink
+	var slots [2]string
+	for i := range links {
+		if links[i], err = fDelegateLink(ts, skp, sid, rid.ContentHash); err != nil {
+			return FailCheck(fmt.Sprintf("S delegates L%d to R: %v", i+1, err))
+		}
+		slots[i] = fmt.Sprintf("app/f9-reg%d-%s", i+1, stamp)
+		if out := fHandlerUnderLink(ctx, client, zr, slots[i], links[i]); out != nil {
+			return *out
+		}
+		slot := slots[i]
+		defer func() { _ = unregisterHandler(ctx, client, string(client.RemotePeerID()), slot) }()
+	}
+
+	// The withdrawal of R ends what this peer issued to R, not what S
+	// delegated to it (-F F7).
+	named, out := fWithdraw(ctx, client, rpat, rid.ContentHash)
+	if out != nil {
+		return *out
+	}
+	if !named[tr] {
+		return FailCheck(fmt.Sprintf("R's handshake token is not among the %d roots named for R, so the withdrawal did not reach R and the row observes nothing (F-5)", len(named)))
+	}
+	if named[ts.cap.ContentHash] {
+		return FailCheck("the withdrawal of R named T_S, a root issued to S: F3 names roots whose grantee is the identity withdrawn")
+	}
+	for i, slot := range slots {
+		if st, code, err := dispatchStatus(ctx, client, slot, "compute"); err != nil || !dispatchServed(st, code) {
+			return FailCheck(fmt.Sprintf("after the withdrawal of R, H%d (registered by R under L%d, which S delegated from T_S) answered %d/%q (%v), want served: authority S delegated rests on S's root (-F F7)", i+1, i+1, st, code, err))
+		}
+	}
+
+	// Control 1: a revoke of L1 ends every chain through it.
+	if ok, why := revokeAtPeer(client, links[0].cap.ContentHash, links[0].inc); !ok {
+		return SkipCheck(why)
+	}
+	if st, code, err := dispatchStatus(ctx, client, slots[0], "compute"); err != nil || st != 403 || code != "permission_denied" {
+		return FailCheck(fmt.Sprintf("control: after a revoke of L1, H1 answered %d/%q (%v), want 403 permission_denied, so the row did not observe what L1 holds up", st, code, err))
+	}
+	if st, code, err := dispatchStatus(ctx, client, slots[1], "compute"); err != nil || !dispatchServed(st, code) {
+		return FailCheck(fmt.Sprintf("control: a revoke of L1 also ended H2 (under L2): %d/%q (%v)", st, code, err))
+	}
+
+	// Control 2: a withdrawal of S ends what S delegated.
+	if _, out := fWithdraw(ctx, client, spat, sid.ContentHash); out != nil {
+		return *out
+	}
+	if st, code, err := dispatchStatus(ctx, client, slots[1], "compute"); err != nil || st != 403 || code != "permission_denied" {
+		return FailCheck(fmt.Sprintf("control: after a withdrawal of S, H2 (under L2, from T_S) answered %d/%q (%v), want 403 permission_denied", st, code, err))
+	}
+	return PassCheck("a withdrawal of R leaves both handlers R registered under links S delegated served; a revoke of L1 ends H1 alone; a withdrawal of S ends H2")
+}
+
+func probeF10NamingCountsARefusedEntry(ctx context.Context, client *PeerClient) CheckOutcome {
+	if client.rootNamer == nil {
+		return WarnCheck("INCONCLUSIVE: the target exposes no naming of an identity's roots that this harness can call; F-10 is in process (-F §11.4)")
+	}
+	stamp := fStamp()
+	rkp, rpat, err := pIdentity()
+	if err != nil {
+		return FailCheck("generate R: " + err.Error())
+	}
+	rid, _ := rkp.IdentityEntity()
+	if err := pConfigure(ctx, client, rpat, fVariant(fRBase("app/f10-"+stamp+"-mark"), stamp, 0), nil); err != nil {
+		return FailCheck("configure R's entry: " + err.Error())
+	}
+	z1, err := connectAsKeypair(ctx, client.addr, rkp)
+	if err != nil {
+		return FailCheck("authenticate R: " + err.Error())
+	}
+	defer z1.Close()
+	t1 := holdToken(z1)
+
+	// The stored entry rests on entry -> L -> T1.
+	link, err := fDelegateLink(t1, rkp, rid, rid.ContentHash)
+	if err != nil {
+		return FailCheck("R delegates L from T1: " + err.Error())
+	}
+	slot := "app/f10-reg-" + stamp
+	if out := fHandlerUnderLink(ctx, client, z1, slot, link); out != nil {
+		return *out
+	}
+	defer func() { _ = unregisterHandler(ctx, client, string(client.RemotePeerID()), slot) }()
+
+	recPath := fIssuedPrefix + hex.EncodeToString(t1.cap.ContentHash.Bytes())
+	if st, err := client.recordWriter().TreeRemove(ctx, recPath); err != nil || st < 200 || st >= 300 {
+		return FailCheck(fmt.Sprintf("drop T1's issuance record at %s answered %d (%v)", recPath, st, err))
+	}
+	// Control: with the record gone only the stored entry's walk names T1.
+	named, err := client.rootNamer(ctx, rid.ContentHash)
+	if err != nil {
+		return FailCheck("the naming for R: " + err.Error())
+	}
+	if !named[t1.cap.ContentHash] {
+		return FailCheck("control: with T1's record dropped and L live, the naming for R omits T1, so it does not walk the stored entry to its root (-F §10.2) and the row cannot discriminate")
+	}
+
+	// L revoked: the entry's readers now refuse it.
+	if ok, why := revokeAtPeer(client, link.cap.ContentHash, link.inc); !ok {
+		return SkipCheck(why)
+	}
+	if st, code, err := dispatchStatus(ctx, client, slot, "compute"); err != nil || st != 403 || code != "permission_denied" {
+		return FailCheck(fmt.Sprintf("control: after a revoke of L the handler answered %d/%q (%v), want 403 permission_denied, so its readers do not yet refuse the entry", st, code, err))
+	}
+	named, err = client.rootNamer(ctx, rid.ContentHash)
+	if err != nil {
+		return FailCheck("the naming for R after the revoke of L: " + err.Error())
+	}
+	if !named[t1.cap.ContentHash] {
+		return FailCheck("with L revoked, the naming for R omits T1: it applied a reader's verdict to the links between, which -F F9 strikes (the root's own state is the naming's filter)")
+	}
+	return PassCheck("with T1's record dropped, the naming for R names T1 through the stored entry, before and after a revoke of the link between them")
 }

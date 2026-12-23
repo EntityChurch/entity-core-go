@@ -118,6 +118,42 @@ func TestFRowsPassAgainstThisTree(t *testing.T) {
 	}
 }
 
+// TestGRowsPassAgainstThisTree drives core -G §6's wire rows against this
+// tree: check_path_permission reads peers, so a grant scoped to another peer
+// authorizes none of this peer's paths, and each row PASSes. Each row's
+// control (B's peers absent) must reach the path, so a token the target
+// refused at dispatch fails here rather than passing.
+func TestGRowsPassAgainstThisTree(t *testing.T) {
+	_, client, ctx := post084Peer(t)
+	r := NewCheckRunner(catSecurity)
+	runGRows(ctx, r, client)
+	for _, c := range r.Results() {
+		if c.Severity != Pass {
+			t.Errorf("%s: %s: %s", c.Name, c.Severity, c.Message)
+		}
+	}
+}
+
+// TestGRowsUnderCoreProfileSkipAsProfileKeyed: under --profile core G-2 and
+// G-3 (EXTENSION-TREE §9 operations) skip, and the gate's core pass accepts
+// a skip only when HasFailures reads it as profile-keyed. A skip it does not
+// recognize fails that pass (it did, at 8adbf74e: "V7 §9.0" without
+// "v7.72"); G-1 is a core row and still passes.
+func TestGRowsUnderCoreProfileSkipAsProfileKeyed(t *testing.T) {
+	_, client, ctx := post084Peer(t)
+	client.SetProfile(ProfileCore)
+	r := NewCheckRunner(catSecurity)
+	runGRows(ctx, r, client)
+	for _, c := range r.Results() {
+		switch {
+		case c.Name == rowG1Listing && c.Severity != Pass:
+			t.Errorf("%s under --profile core: %s: %s", c.Name, c.Severity, c.Message)
+		case c.Name != rowG1Listing && (c.Severity != Skip || !isProfileKeyedSkip(c)):
+			t.Errorf("%s under --profile core: %s, profile-keyed=%v: %s", c.Name, c.Severity, isProfileKeyedSkip(c), c.Message)
+		}
+	}
+}
+
 // peerRootNamer is F-8's naming for an in-process peer: core -F F3 as the
 // peer implements it.
 func peerRootNamer(p *peer.Peer) RootNamer {

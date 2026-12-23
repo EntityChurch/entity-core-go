@@ -768,6 +768,22 @@ func CheckPathPermission(operation, path string, cap types.CapabilityTokenData, 
 			continue
 		}
 
+		// core -G G1: `peers`, in the same grant. A path check touches THIS
+		// peer's tree, so the peer under test is localPeerID on every dispatch
+		// class (a path under a foreign peer-id prefix is local namespace,
+		// §6.3 *Peers vs resources*). Absent is the default, not a skip
+		// (§3.6); §6.8's relaxation of Dimension 4 is outbound-only and never
+		// reaches here. Before, a grant scoped to another peer authorized this
+		// peer's paths beside a sibling grant that passed dispatch: listed,
+		// extracted and merged into, while a get naming the path was refused.
+		peersScope := types.CapabilityScope{Include: []string{string(localPeerID)}}
+		if grant.Peers != nil {
+			peersScope = *grant.Peers
+		}
+		if !matchesPeerScope(string(localPeerID), peersScope) {
+			continue
+		}
+
 		// Check resource matches.
 		resourceMatched := false
 		for _, resource := range grant.Resources.Include {

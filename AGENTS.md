@@ -6,10 +6,11 @@ Read **AGENTS-STANDARD.md** first (ecosystem conventions). This file adds entity
 
 Go implementation of the Entity Core Protocol v7 — the third ground-up reference implementation (after Python and Rust), and the SDK prototype: **Go leads on new features**, cross-impl convergence is downstream feedback, not a gate.
 
-**Our addressable name is `entity-core-go`** (this repo's directory name) — that is what a routing
-packet's `To:` / `cc:` / `From:` names us as. Packets we send live in `docs/outbox/`; dated working
-memory in `docs/status/`; durable engineering memory in `docs/agents/memory/` (entered through its
-`INDEX.md`).
+**Our addressable name is `entity-core-go`** — what a packet's `To:`/`cc:`/`From:` names us as.
+**Every session, first and last: `../meta-tools/inbox`** — packets to us that no
+`docs/status/TRACKER-<sender>.md` names yet; record each with `inbox ack <packet> <state>`. Packets we
+send: `docs/outbox/` (`../meta-tools/outbox new`); dated memory `docs/status/`; durable memory
+`docs/agents/memory/` (via its `INDEX.md`).
 
 ## How we work here — tier **CORE**
 
