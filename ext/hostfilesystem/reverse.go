@@ -48,6 +48,8 @@ func (h *Handler) StartReverseWrite(ctx context.Context, events <-chan store.Tre
 func (h *Handler) reverseWriteLoop(ctx context.Context, events <-chan store.TreeChangeEvent,
 	cs store.ContentStore, li store.LocationIndex) {
 	kick := h.kickChan()
+	var quiet reconcileWindow
+	defer quiet.stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -55,14 +57,23 @@ func (h *Handler) reverseWriteLoop(ctx context.Context, events <-chan store.Tree
 		case <-kick:
 			// §5.3: bytes a pending write waits for arrived (pending.go).
 			h.drainArrived(cs, li)
-			// A14-2: a detected drop, once the queue is empty.
-			h.reconcileIfLost(len(events))
 		case evt, ok := <-events:
 			if !ok {
 				return
 			}
 			h.handleTreeEvent(evt, cs, li)
-			h.reconcileIfLost(len(events))
+		case <-quiet.fired():
+			// A14-2: a detected drop, once the queue has stayed empty, or
+			// at the bound whatever is queued.
+			queued := len(events)
+			if quiet.forced() {
+				queued = 0
+			}
+			quiet.clear()
+			h.reconcileIfLost(queued)
+		}
+		if h.lostEvents.Load() {
+			quiet.arm()
 		}
 	}
 }

@@ -24,6 +24,11 @@ func TestRegisterTypes_TheConflictRecordIsFourPointZeros(t *testing.T) {
 			t.Errorf("%s has no field %q: %v", types.TypeRevisionConflict, f, def.Fields)
 		}
 	}
+	// B-616 (arch A-21h-2): frontier is {array_of: {type_ref: primitive/any}}.
+	// Core §2.4 has no primitive/map; rust and py publish this form.
+	if fr := def.Fields["frontier"]; fr.ArrayOf == nil || fr.ArrayOf.TypeRef != "primitive/any" {
+		t.Errorf("frontier is %+v, want array_of primitive/any", fr.ArrayOf)
+	}
 	for _, f := range []string{"caller_side", "local", "remote", "strategy"} {
 		if _, ok := def.Fields[f]; ok {
 			t.Errorf("%s still describes 3.21's %q", types.TypeRevisionConflict, f)

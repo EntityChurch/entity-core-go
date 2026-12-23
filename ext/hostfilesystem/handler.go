@@ -62,6 +62,9 @@ type Handler struct {
 	// lostEvents is A14-2's detected drop: a tree event the reverse write
 	// would have received was lost (NoteEventsLost, reconcile_state.go).
 	lostEvents atomic.Bool
+	// reconcileRuns and reconcileFound count A14-2's reconciles and the
+	// paths they found, for the logs and the tests.
+	reconcileRuns, reconcileFound atomic.Int64
 	// The disk evidence's periodic write (seen_file.go).
 	seenOnce           sync.Once
 	seenStop, seenDone chan struct{}

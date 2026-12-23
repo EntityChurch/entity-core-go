@@ -138,6 +138,21 @@ func TestPost084N_ChainOfFollowsMintedUnder(t *testing.T) {
 	if c, err := MintCaveatsFor(grant, resolve, 10); err != nil || c.Depth == nil || *c.Depth != 0 {
 		t.Fatalf("a mint from the grant: %v %v, want carries 0", c.Depth, err)
 	}
+	// Every hop (arch -21-f §4, K-21c-1; keystone -21-c §2): a handler's
+	// own-behalf register mints a second grant under the first. Its chain
+	// goes on through the first grant's minted_under to the leaf, so the
+	// leaf's depth 2 is spent and a mint from it is refused. Parent-only, the
+	// chain stops at the first grant, which carries nothing, and a depth of 2
+	// would admit a third level.
+	gh := grant.ContentHash
+	grant2 := mk(types.CapabilityTokenData{Granter: granter, CreatedAt: 4, MintedUnder: &gh})
+	held[grant2.ContentHash] = grant2
+	if chain, err := ChainOf(grant2, resolve); err != nil || len(chain) != 4 {
+		t.Fatalf("ChainOf(grant2) = %d links, %v; want [grant2, grant, leaf, root]", len(chain), err)
+	}
+	if _, err := MintCaveatsFor(grant2, resolve, 10); !IsMintCaveatDenied(err) {
+		t.Fatalf("a mint two own-behalf hops below a depth-2 leaf: %v, want refused", err)
+	}
 	delete(held, leaf.ContentHash)
 	if _, err := MintCaveatsFor(grant, resolve, 10); !IsMintCaveatDenied(err) {
 		t.Fatalf("an unresolvable minted_under chain: %v, want refused", err)

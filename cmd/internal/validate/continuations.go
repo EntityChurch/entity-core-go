@@ -177,6 +177,15 @@ func dispatchCapOperations(handlerPattern, contOp string) []string {
 // handler): rooted at a's connect cap, the installer as leaf granter, granted
 // to a, the host that dispatches it — see InstallLocalContinuation.
 func InstallCrossPeerContinuation(ctx context.Context, a, b *PeerClient, installPath string, cont types.ContinuationData) error {
+	return InstallCrossPeerContinuationWith(ctx, a, b, installPath, cont, nil)
+}
+
+// InstallCrossPeerContinuationWith is InstallCrossPeerContinuation whose
+// dispatch_capability carries extra grant entries beside the one for the
+// continuation's own target: authority the dispatched operation needs from
+// another handler, as a reverse write's writer must `get` the bytes it names
+// (HOST-FILESYSTEM binding-admission Am. 4, §16.1).
+func InstallCrossPeerContinuationWith(ctx context.Context, a, b *PeerClient, installPath string, cont types.ContinuationData, extra []types.GrantEntry) error {
 	handlerPattern := handlerFromTargetURI(cont.Target)
 	peerBID := string(b.RemotePeerID())
 	// V7 v7.73 §PR-8 (granter-aware cap-resource canonicalization): cap
@@ -219,7 +228,7 @@ func InstallCrossPeerContinuation(ctx context.Context, a, b *PeerClient, install
 	// delegated link carries its parent's expires_at (landed §5.6: no expiry under a finite
 	// parent is a widening, refused at B).
 	parentExp, _ := b.ConnectionCapExpiresAt()
-	scopedCap, scopedSig, err := b.CreateChainedCapGrantedTo(b.CapEntity(), []types.GrantEntry{grant}, a.RemotePeerIdentityHash(), parentExp)
+	scopedCap, scopedSig, err := b.CreateChainedCapGrantedTo(b.CapEntity(), append([]types.GrantEntry{grant}, extra...), a.RemotePeerIdentityHash(), parentExp)
 	if err != nil {
 		return fmt.Errorf("mint B-rooted dispatch_capability: %w", err)
 	}

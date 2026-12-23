@@ -2,6 +2,7 @@ package hostfilesystem
 
 import (
 	"os"
+	"time"
 
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -25,9 +26,10 @@ import (
 //     saw there over a tree that moved (missedHolds, in flush). That is the
 //     rule; it holds with or without a detected drop.
 //   - A detected drop (the core's loss hook, NoteEventsLost) has the
-//     reverse-write loop reconcile every writable root once its queue is
-//     empty, so a missed write is recorded pending without waiting for the
-//     watcher to meet the path.
+//     reverse-write loop reconcile every writable root once its queue has
+//     stayed empty for reconcileQuiet (never later than reconcileMaxWait),
+//     so a missed write is recorded pending without waiting for the watcher
+//     to meet the path, and a burst still arriving is not read as missed.
 //   - A missed write is recorded pending with no writer (§5.6's restored
 //     entry): it guards its path and lands when the path is written again.
 //     ⛔ The owner's authority is never applied to it.
@@ -134,8 +136,72 @@ func (h *Handler) NoteEventsLost() {
 	h.pending.mu.Unlock()
 }
 
+// reconcileQuiet is how long the reverse write's queue stays empty after a
+// detected drop before every writable root is reconciled, and
+// reconcileMaxWait bounds the wait for a queue that never stays empty. A
+// pull binds its versions before their events reach the queue, which
+// empties between chunks of them, so a reconcile in such a gap reads every
+// version still on its way as missed (12-21: 6 runs and 125 paths for 100
+// missed). One run after the burst finds what was missed and nothing else.
+// A reconcile forced early by the bound costs pending records for paths
+// whose events then arrive and land with their writer, never a wrong write.
+var (
+	reconcileQuiet   = 500 * time.Millisecond
+	reconcileMaxWait = 5 * time.Second
+)
+
+// reconcileWindow is the reverse-write loop's wait for a quiet queue after a
+// drop: re-armed by every event, never later than reconcileMaxWait after it
+// was first armed. One goroutine owns it.
+type reconcileWindow struct {
+	timer *time.Timer
+	since time.Time
+}
+
+// arm (re)starts the quiet period, never past the bound.
+func (w *reconcileWindow) arm() {
+	now := time.Now()
+	if w.timer == nil {
+		w.since = now
+		w.timer = time.NewTimer(reconcileQuiet)
+		return
+	}
+	left := min(reconcileMaxWait-now.Sub(w.since), reconcileQuiet)
+	if left <= 0 {
+		return // the bound has passed: the timer fires as set
+	}
+	if !w.timer.Stop() {
+		select {
+		case <-w.timer.C:
+		default:
+		}
+	}
+	w.timer.Reset(left)
+}
+
+// forced is whether the bound, not a quiet queue, fired the timer.
+func (w *reconcileWindow) forced() bool {
+	return time.Since(w.since) >= reconcileMaxWait
+}
+
+func (w *reconcileWindow) fired() <-chan time.Time {
+	if w.timer == nil {
+		return nil
+	}
+	return w.timer.C
+}
+
+func (w *reconcileWindow) clear() { w.timer = nil }
+
+func (w *reconcileWindow) stop() {
+	if w.timer != nil {
+		w.timer.Stop()
+	}
+}
+
 // reconcileIfLost runs in the reverse-write loop: after a detected drop, once
-// the events already queued are processed, every writable root is reconciled.
+// the queue has stayed empty for reconcileQuiet (reconcileWindow), every
+// writable root is reconciled.
 func (h *Handler) reconcileIfLost(queued int) {
 	if queued > 0 || !h.lostEvents.Load() {
 		return
@@ -149,18 +215,20 @@ func (h *Handler) reconcileIfLost(queued int) {
 		}
 	}
 	h.mu.Unlock()
+	h.reconcileRuns.Add(1)
 	for _, r := range roots {
-		h.reconcileRoot(r)
+		h.reconcileFound.Add(int64(h.reconcileRoot(r, "after a lost tree event")))
 	}
 }
 
 // reconcileRoot is A14-2's comparison over one root: every path the tree
 // binds under it, and every path this peer saw there that the tree no longer
-// binds. A path with a pending write already guards itself.
-func (h *Handler) reconcileRoot(root *RootMapping) {
+// binds. A path with a pending write already guards itself. why is for the
+// log, and it returns the paths found.
+func (h *Handler) reconcileRoot(root *RootMapping, why string) int {
 	cs, li := h.diskStore(root.Name)
 	if cs == nil || li == nil {
-		return
+		return 0
 	}
 	h.mu.Lock()
 	local := h.localNS
@@ -202,5 +270,6 @@ func (h *Handler) reconcileRoot(root *RootMapping) {
 			found++
 		}
 	}
-	h.logf("host-filesystem: root %q reconciled from state after a lost tree event: %d path(s) found (A14-2)", root.Name, found)
+	h.logf("host-filesystem: root %q reconciled from state %s: %d path(s) found (A14-2)", root.Name, why, found)
+	return found
 }

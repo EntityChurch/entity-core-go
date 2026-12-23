@@ -41,6 +41,8 @@ func main() {
 	files := flag.Int("files", 300, "bulk: files copied in")
 	rounds := flag.Int("rounds", 5, "bulk: edit rounds after the case, for what grows")
 	noGit := flag.Bool("no-git", false, "bulk: skip the .git phase")
+	twoWay := flag.Bool("two-way", false, "bulk, candidate 2: after the case, link B to A as well, then a change made at B and one file edited at both ends")
+	candidate := flag.Int("candidate", 1, "bulk: HOST-FILESYSTEM §15.3's candidate, 1 (REVISION pull) or 2 (a standing subscription at A driving tree puts at B)")
 	hfs26 := flag.Bool("hfs26", false, "HFS-26 (HOST-FILESYSTEM Am. 14 A14-2): a baseline in small pulls, then one pull of every file with B started on a small --files-event-buffer, B's watcher rescanned; needs -a-db and -b-db")
 	batch := flag.Int("batch", 20, "hfs26: baseline files per pull")
 	flag.Parse()
@@ -76,7 +78,7 @@ func main() {
 		return
 	}
 	if *bulk {
-		rep, err := validate.RunDiskSyncBulk(ctx, cfg, validate.DiskSyncBulk{ADB: *aDB, BDB: *bDB, Files: *files, Rounds: *rounds, NoGit: *noGit})
+		rep, err := validate.RunDiskSyncBulk(ctx, cfg, validate.DiskSyncBulk{ADB: *aDB, BDB: *bDB, Files: *files, Rounds: *rounds, NoGit: *noGit, Candidate: *candidate, TwoWay: *twoWay})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "disk-sync:", err)
 			os.Exit(2)

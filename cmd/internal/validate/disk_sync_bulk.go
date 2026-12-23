@@ -43,6 +43,12 @@ type DiskSyncBulk struct {
 	Rounds   int    // edit rounds after the case, for what grows; zero is 5
 	NoGit    bool   // skip the .git phase
 	Quiet    time.Duration
+	// Candidate is §15.3's: 1 (zero) is REVISION pull, 2 a standing
+	// subscription at A driving tree puts at B (disk_sync_link.go).
+	Candidate int
+	// TwoWay, under candidate 2, adds a second link from B to A after the
+	// case, then a change made at B and one file edited at both ends.
+	TwoWay bool
 }
 
 // DiskSyncStoreCount is what one store holds.
@@ -58,6 +64,7 @@ type DiskSyncStoreCount struct {
 // DiskSyncPhase is one bulk phase.
 type DiskSyncPhase struct {
 	Name          string
+	From, To      string // the sides' names: A and B, or B and A for a change made at B
 	Changed       string // what the phase did to A's disk
 	Steps         []DiskSyncStep
 	OK            bool
@@ -69,6 +76,9 @@ type DiskSyncPhase struct {
 // DiskSyncBulkReport is every phase, in order.
 type DiskSyncBulkReport struct {
 	APeer, BPeer string
+	Candidate    int
+	Link         []DiskSyncStep // candidate 2: installing the standing link
+	LinkErr      error
 	Phases       []DiskSyncPhase
 }
 
@@ -86,6 +96,15 @@ func RunDiskSyncBulk(ctx context.Context, cfg DiskSyncConfig, bulk DiskSyncBulk)
 	if bulk.Quiet == 0 {
 		bulk.Quiet = 3 * time.Second
 	}
+	if bulk.Candidate == 0 {
+		bulk.Candidate = 1
+	}
+	if bulk.Candidate != 1 && bulk.Candidate != 2 {
+		return nil, fmt.Errorf("disk-sync bulk: candidate %d is not built (1 is pull, 2 a standing subscription)", bulk.Candidate)
+	}
+	if bulk.TwoWay && bulk.Candidate != 2 {
+		return nil, errors.New("disk-sync bulk: two-way is candidate 2's (candidate 1's concurrent leg is the plain mode's)")
+	}
 	if cfg.Root == "" {
 		return nil, errors.New("disk-sync bulk: no root name")
 	}
@@ -95,14 +114,21 @@ func RunDiskSyncBulk(ctx context.Context, cfg DiskSyncConfig, bulk DiskSyncBulk)
 			return nil, fmt.Errorf("disk-sync bulk: store %q cannot be counted: %w", db, err)
 		}
 	}
+	cfg.OneHolder = bulk.Candidate == 2
 	a, b, closeAll, err := dsSetup(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 	defer closeAll()
-	rep := &DiskSyncBulkReport{APeer: string(a.c.RemotePeerID()), BPeer: string(b.c.RemotePeerID())}
+	rep := &DiskSyncBulkReport{APeer: string(a.c.RemotePeerID()), BPeer: string(b.c.RemotePeerID()), Candidate: bulk.Candidate}
 	prefix := "host/filesystem/" + cfg.Root + "/"
 	r := &dsBulkRun{ctx: ctx, cfg: cfg, bulk: bulk, prefix: prefix, a: a, b: b}
+	if bulk.Candidate == 2 {
+		// A link that cannot be installed measures nothing: no phase runs.
+		if rep.Link, rep.LinkErr = dsLink(ctx, a, b, prefix); rep.LinkErr != nil {
+			return rep, nil
+		}
+	}
 
 	n := bulk.Files
 	body := func(i, gen int) []byte {
@@ -193,6 +219,9 @@ func RunDiskSyncBulk(ctx context.Context, cfg DiskSyncConfig, bulk DiskSyncBulk)
 			return fmt.Sprintf("%d files rewritten with new bytes", len(touched)), touched, nil
 		}))
 	}
+	if bulk.TwoWay {
+		r.twoWay(rep)
+	}
 	return rep, nil
 }
 
@@ -207,7 +236,8 @@ type dsBulkRun struct {
 // phase runs one bulk phase from A to B. A phase that fails records where,
 // and the next starts from the disks as this one left them.
 func (r *dsBulkRun) phase(name string, change func(dir string) (string, []string, error)) DiskSyncPhase {
-	ph := DiskSyncPhase{Name: name}
+	A, B := r.a.name, r.b.name
+	ph := DiskSyncPhase{Name: name, From: A, To: B}
 	step := func(n string, f func() (string, error)) bool {
 		t0 := time.Now()
 		d, err := f()
@@ -216,36 +246,39 @@ func (r *dsBulkRun) phase(name string, change func(dir string) (string, []string
 	}
 	var err error
 	if ph.ABefore, err = r.settled(r.bulk.ADB); err != nil {
-		ph.Steps = append(ph.Steps, DiskSyncStep{Name: "count A before", Err: err})
+		ph.Steps = append(ph.Steps, DiskSyncStep{Name: "count " + A + " before", Err: err})
 		return ph
 	}
 	if ph.BBefore, err = r.settled(r.bulk.BDB); err != nil {
-		ph.Steps = append(ph.Steps, DiskSyncStep{Name: "count B before", Err: err})
+		ph.Steps = append(ph.Steps, DiskSyncStep{Name: "count " + B + " before", Err: err})
 		return ph
 	}
 	beforeA, err := dsRootBindings(r.bulk.ADB, r.cfg.Root)
 	if err != nil {
-		ph.Steps = append(ph.Steps, DiskSyncStep{Name: "A's bindings before", Err: err})
+		ph.Steps = append(ph.Steps, DiskSyncStep{Name: A + "'s bindings before", Err: err})
 		return ph
 	}
 	var touched []string
-	if !step("change A's disk", func() (string, error) {
+	if !step("change "+A+"'s disk", func() (string, error) {
 		d, t, err := change(r.a.dir)
 		ph.Changed, touched = d, t
 		return d, err
 	}) {
 		return ph
 	}
-	if !step("A's tree settles on its disk", func() (string, error) { return r.treeSettles(beforeA, touched) }) {
+	if !step(A+"'s tree settles on its disk", func() (string, error) { return r.treeSettles(beforeA, touched) }) {
 		return ph
 	}
-	if !step("A commits", func() (string, error) {
+	if r.bulk.Candidate == 2 {
+		if !step(B+"'s tree follows "+A+"'s (the standing link)", r.bFollowsA) {
+			return ph
+		}
+	} else if !step(A+" commits", func() (string, error) {
 		v, err := revCommit(r.ctx, r.a.c, r.prefix)
 		return v.String(), err
 	}) {
 		return ph
-	}
-	if !step("B pulls from A", func() (string, error) {
+	} else if !step(B+" pulls from "+A, func() (string, error) {
 		resp, err := revCall(r.ctx, r.b.c, "pull", types.RevisionPullParamsData{Prefix: r.prefix, Remote: string(r.a.c.RemotePeerID()), RemotePrefix: r.prefix})
 		if err != nil {
 			return "", err
@@ -269,7 +302,7 @@ func (r *dsBulkRun) phase(name string, change func(dir string) (string, []string
 	}) {
 		return ph
 	}
-	if !step("B's disk equals A's", func() (string, error) {
+	if !step(B+"'s disk equals "+A+"'s", func() (string, error) {
 		return pollUntil(r.ctx, r.cfg.Wait, func() (string, bool) {
 			d, same := dsSameTree(r.a.dir, r.b.dir)
 			return d, same
@@ -278,11 +311,11 @@ func (r *dsBulkRun) phase(name string, change func(dir string) (string, []string
 		return ph
 	}
 	if ph.AAft, err = r.settled(r.bulk.ADB); err != nil {
-		ph.Steps = append(ph.Steps, DiskSyncStep{Name: "count A after", Err: err})
+		ph.Steps = append(ph.Steps, DiskSyncStep{Name: "count " + A + " after", Err: err})
 		return ph
 	}
 	if ph.BAft, err = r.settled(r.bulk.BDB); err != nil {
-		ph.Steps = append(ph.Steps, DiskSyncStep{Name: "count B after", Err: err})
+		ph.Steps = append(ph.Steps, DiskSyncStep{Name: "count " + B + " after", Err: err})
 		return ph
 	}
 	ph.OK = true
@@ -608,7 +641,17 @@ func dsCount(db, root string) (DiskSyncStoreCount, error) {
 // String is the report: each phase's steps, then what each store gained.
 func (r *DiskSyncBulkReport) String() string {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "A %s\nB %s\n", r.APeer, r.BPeer)
+	fmt.Fprintf(&sb, "A %s\nB %s\ncandidate %d\n", r.APeer, r.BPeer, r.Candidate)
+	if len(r.Link) > 0 {
+		sb.WriteString("\nlink\n")
+		for _, s := range r.Link {
+			d := s.Detail
+			if s.Err != nil {
+				d = "ERROR " + s.Err.Error()
+			}
+			fmt.Fprintf(&sb, "      %7.2fs  %-30s %s\n", s.Elapsed.Seconds(), s.Name, d)
+		}
+	}
 	for _, ph := range r.Phases {
 		mark := "ok  "
 		if !ph.OK {
@@ -626,7 +669,7 @@ func (r *DiskSyncBulkReport) String() string {
 			for _, side := range []struct {
 				n       string
 				bef, af DiskSyncStoreCount
-			}{{"A", ph.ABefore, ph.AAft}, {"B", ph.BBefore, ph.BAft}} {
+			}{{ph.From, ph.ABefore, ph.AAft}, {ph.To, ph.BBefore, ph.BAft}} {
 				fmt.Fprintf(&sb, "      %s: +%d entities (+%d bytes), +%d bindings, store files %+d bytes; now %d entities, %d bindings under the root%s\n",
 					side.n, side.af.Entities-side.bef.Entities, side.af.EntityBytes-side.bef.EntityBytes,
 					side.af.Locations-side.bef.Locations, side.af.FileBytes-side.bef.FileBytes,
@@ -660,8 +703,12 @@ func dsTypeDelta(bef, af map[string]int) string {
 	return "\n         by type: " + strings.Join(parts, ", ")
 }
 
-// AllOK reports whether every phase reached B's disk.
+// AllOK reports whether every phase reached B's disk. A run with no phase,
+// as when candidate 2's link could not be installed, is not OK.
 func (r *DiskSyncBulkReport) AllOK() bool {
+	if r.LinkErr != nil || len(r.Phases) == 0 {
+		return false
+	}
 	for _, ph := range r.Phases {
 		if !ph.OK {
 			return false

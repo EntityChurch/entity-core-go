@@ -385,3 +385,55 @@ func TestHFS26_ADirectoryHoldingOnlyTheHostsStateIsNotAnEmptyDirectory(t *testin
 		t.Error("dirIsEmpty: .entity holding .entity/host-filesystem/ reads as empty, so a cleanup would remove the host's state")
 	}
 }
+
+// A drop noted during a burst reconciles once, after the burst, and finds
+// exactly the missed paths. A pull binds its versions before its events
+// reach the reverse write, and the queue empties between chunks of them: a
+// reconcile run in such a gap reads every version whose event is still on
+// its way as missed (12-21: 6 runs and 125 paths for 100 missed in a live
+// run). Mutation: reconcile at the first empty queue, as before the quiet
+// window → several runs, and many more paths than were missed.
+func TestHFS26_ADropDuringABurstReconcilesOnceAfterIt(t *testing.T) {
+	r := newHFS26Rig(t)
+	type version struct {
+		rel     string
+		ent     hash.Hash
+		closure map[hash.Hash]entity.Entity
+	}
+	var vs []version
+	for _, rel := range r.files {
+		ent, closure := r.version(rel, "v2 "+rel)
+		vs = append(vs, version{rel, ent, closure})
+	}
+	dropped := map[string]hash.Hash{}
+	for i, v := range vs {
+		if i%3 == 0 {
+			dropped[v.rel] = v.ent
+			r.h.NoteEventsLost() // the core's loss hook, once per drop
+		} else {
+			r.deliver(v.rel, v.ent, v.closure)
+		}
+		if i%30 == 29 {
+			time.Sleep(20 * time.Millisecond) // the queue empties between chunks
+		}
+	}
+	for _, v := range vs {
+		if _, missed := dropped[v.rel]; missed {
+			continue
+		}
+		rel := v.rel
+		r.eventually(rel+" delivered did not land", func() bool { return r.onDisk(rel) == "v2 "+rel })
+	}
+	r.eventually("the reconcile after the burst recorded no missed write", func() bool {
+		for rel, ent := range dropped {
+			if !r.pendingForNobody(rel, ent) {
+				return false
+			}
+		}
+		return true
+	})
+	time.Sleep(2 * reconcileQuiet) // room for any later run
+	if runs, found := r.h.reconcileRuns.Load(), r.h.reconcileFound.Load(); runs != 1 || found != int64(len(dropped)) {
+		t.Errorf("HFS-26: a drop during a burst reconciled %d time(s) and found %d path(s); want 1 run finding the %d missed", runs, found, len(dropped))
+	}
+}

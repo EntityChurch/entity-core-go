@@ -52,7 +52,8 @@ func runEntityNative(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("expression_of_a_kind_not_evaluated_501", "ENTITY-CORE-PROTOCOL §6.1 No runnable body: register a handler whose expression_path holds an entity that is not an expression (primitive/any), dispatch → 501 unsupported_operation, never 400 invalid_expression — the caller sent no expression (control: re-registered over literal(5) → 5)")
 	r.Declare("dispatch_with_deliver_to", "V7 §6.6, PROPOSAL-DISPATCH-CONTRACT-SCOPE A.2")
 	r.Declare("empty_handler_grant_dispatches", "V7 §6.1/§6.8 CAP-1 (0.8.1) — a pure handler registered with an empty scope dispatches (200) and evaluates, the deleted \"and non-empty\" clause")
-	r.Declare("no_scope_handler_admits_nothing", "V7 §6.2 No default grant [MUST] / §6.8 serve bound, as amended by core post-0.8.3.25 B-2/B-6 (ruled 2026-10-13) — a handler registered declaring no scope (no internal_scope, requested_scope or max_scope) and directed at a path its caller can read is refused in evaluation (200 + compute/error{permission_denied}): its absence of scope admits nothing")
+	r.Declare("caller_behalf_ceiling_is_the_serve_bound", "ENTITY-CORE-PROTOCOL §6.8 row 1 (the ceiling is the serve bound), §6.3 serve_bound and check_caller_path, §6.1 (an entity-native handler's act on the caller's behalf), as core post-0.8.4 -C rows 65 and 70 amend them (folded at 0.8.4.20): an entity-native handler with grant G (system/tree get on g/*) reads, through compute/apply under lookup/scope(\"caller_capability\"), for a caller whose capability covers both. With max_scope M (system/tree get on m/*): m/x admitted, g/x refused in evaluation (200 + compute/error{permission_denied}). With no max_scope: m/x refused, g/x admitted. Red when the ceiling is the grant whatever max_scope says, or when a declared max_scope is type-tested and refused")
+	r.Declare("no_scope_handler_admits_nothing","V7 §6.2 No default grant [MUST] / §6.8 serve bound, as amended by core post-0.8.3.25 B-2/B-6 (ruled 2026-10-13) — a handler registered declaring no scope (no internal_scope, requested_scope or max_scope) and directed at a path its caller can read is refused in evaluation (200 + compute/error{permission_denied}): its absence of scope admits nothing")
 
 	peerID := string(client.RemotePeerID())
 	root := "app/validate/entity-native"
@@ -800,7 +801,141 @@ func runEntityNative(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck("the caller reads the path; the no-scope handler directed at it is refused in evaluation — absence admits nothing")
 	})
 
+	// -C rows 65 and 70: an act an entity-native handler performs on its
+	// caller's behalf is ceilinged by the handler's serve bound — its
+	// max_scope when declared, its grant when not — never by its grant
+	// whatever max_scope says. The caller covers everything, so a refusal is
+	// the ceiling's. Four arms, each its own handler: the declared bound
+	// admits what the grant does not and refuses what the grant would.
+	r.Run("caller_behalf_ceiling_is_the_serve_bound", func() CheckOutcome {
+		if out, ok := r.Require("dispatch_basic"); !ok {
+			return out
+		}
+		base := root + "/ceiling"
+		inG, inM := base+"/g/x", base+"/m/x"
+		for _, p := range []string{inG, inM} {
+			v, _ := types.ComputeLiteralData{Value: uint64(65)}.ToEntity()
+			if _, err := client.TreePut(ctx, p, v); err != nil {
+				return FailCheck("put " + p + ": " + err.Error())
+			}
+			if _, _, err := client.TreeGet(ctx, p); err != nil {
+				return FailCheck("positive control: the caller cannot read " + p + " itself, so a refusal would prove nothing: " + err.Error())
+			}
+		}
+		treeGet := func(resources ...string) types.GrantEntry {
+			return types.GrantEntry{
+				Operations: types.CapabilityScope{Include: []string{"get"}},
+				Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+				Resources:  types.CapabilityScope{Include: resources},
+			}
+		}
+		maxScope := []types.GrantEntry{treeGet(fmt.Sprintf("/%s/%s/m/*", peerID, base))}
+		arm := func(name, target string, declared []types.GrantEntry) (types.ExecuteResponseData, error) {
+			slot := base + "/" + name
+			exprPath := slot + "/expr"
+			qual := fmt.Sprintf("/%s/%s", peerID, target)
+			resLit, _ := types.ComputeLiteralData{Value: qual}.ToEntity()
+			resH := putCE(ctx, client, slot+"/res-lit", resLit)
+			applyResLit, _ := types.ComputeLiteralData{Value: types.ResourceTarget{Targets: []string{qual}}}.ToEntity()
+			applyResH := putCE(ctx, client, slot+"/apply-res-lit", applyResLit)
+			capLookup, _ := types.ComputeLookupScopeData{Name: "caller_capability"}.ToEntity()
+			capH := putCE(ctx, client, slot+"/cap-lookup", capLookup)
+			applyEnt, _ := types.ComputeApplyData{
+				Path:       "system/tree",
+				Operation:  "get",
+				Resource:   applyResH,
+				Args:       map[string]hash.Hash{"resource": resH},
+				Capability: capH,
+			}.ToEntity()
+			if _, err := client.TreePut(ctx, exprPath, applyEnt); err != nil {
+				return types.ExecuteResponseData{}, fmt.Errorf("put expression: %w", err)
+			}
+			// G: its own program (A-67 §15.4) and g/*.
+			grant := []types.GrantEntry{treeGet(fmt.Sprintf("/%s/%s/*", peerID, slot), fmt.Sprintf("/%s/%s/g/*", peerID, base))}
+			if err := registerHandlerMaxScope(ctx, client, peerID, slot, exprPath, grant, declared); err != nil {
+				return types.ExecuteResponseData{}, fmt.Errorf("register: %w", err)
+			}
+			defer func() { _ = unregisterHandler(ctx, client, peerID, slot) }()
+			return executeRaw(ctx, client, peerID, slot, "compute", nil)
+		}
+		admitted := func(resp types.ExecuteResponseData) error {
+			if resp.Status != 200 {
+				return fmt.Errorf("status %d, want 200", resp.Status)
+			}
+			var ent entity.Entity
+			if err := ecf.Decode(resp.Result, &ent); err != nil {
+				return fmt.Errorf("decode result: %w", err)
+			}
+			if ent.Type == types.TypeComputeError {
+				e, _ := types.ComputeErrorDataFromEntity(ent)
+				return fmt.Errorf("compute/error{%s}, want the read admitted", e.Code)
+			}
+			return nil
+		}
+		for _, a := range []struct {
+			name, target string
+			declared     []types.GrantEntry
+			admit        bool
+			what         string
+		}{
+			{"max-in-m", inM, maxScope, true, "max_scope M declared, target in M and outside G"},
+			{"max-in-g", inG, maxScope, false, "max_scope M declared, target in G and outside M"},
+			{"none-in-m", inM, nil, false, "no max_scope (the ceiling is G), target in M"},
+			{"none-in-g", inG, nil, true, "no max_scope (the ceiling is G), target in G"},
+		} {
+			resp, err := arm(a.name, a.target, a.declared)
+			if err != nil {
+				return FailCheck(a.what + ": " + err.Error())
+			}
+			if a.admit {
+				if err := admitted(resp); err != nil {
+					return FailCheck(a.what + ": " + err.Error())
+				}
+			} else if err := assertInEvalPermissionDenied(resp); err != nil {
+				return FailCheck(a.what + ": " + err.Error())
+			}
+		}
+		return PassCheck("an act on the caller's behalf is ceilinged by the serve bound: under max_scope M, M's path is read and G's refused; with none, G's is read and M's refused")
+	})
+
 	return r.Results()
+}
+
+// registerHandlerMaxScope is registerHandler with a declared max_scope (the
+// serve bound, §6.8; it confers nothing and never enters the grant). A nil
+// maxScope declares none.
+func registerHandlerMaxScope(ctx context.Context, client *PeerClient, peerID, pattern, expressionPath string, scope, maxScope []types.GrantEntry) error {
+	_ = unregisterHandler(ctx, client, peerID, pattern)
+	req := types.RegisterRequestData{
+		Manifest: types.HandlerManifestData{
+			Pattern: pattern,
+			Name:    pattern,
+			Operations: map[string]types.HandlerOperationSpec{
+				"compute": {InputType: "primitive/any", OutputType: "primitive/any"},
+			},
+			ExpressionPath: expressionPath,
+			InternalScope:  scope,
+			MaxScope:       maxScope,
+		},
+		RequestedScope: scope,
+	}
+	reqEnt, err := req.ToEntity()
+	if err != nil {
+		return fmt.Errorf("build register-request entity: %w", err)
+	}
+	env, _, err := client.SendExecute(ctx, fmt.Sprintf("entity://%s/system/handler", peerID), "register", reqEnt,
+		&types.ResourceTarget{Targets: []string{"system/handler/" + pattern}})
+	if err != nil {
+		return fmt.Errorf("dispatch system/handler:register: %w", err)
+	}
+	st, code, _, err := extractStatusAndCode(env)
+	if err != nil {
+		return fmt.Errorf("decode register response: %w", err)
+	}
+	if st != 200 {
+		return fmt.Errorf("register returned %d/%q", st, code)
+	}
+	return nil
 }
 
 // registerHandlerNoScope registers an entity-native handler that declares no

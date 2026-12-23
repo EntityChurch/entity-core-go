@@ -214,6 +214,16 @@ kind      = "status"      # dated conformance/validation reports — internal
 publishes = false
 
 [[area]]
+path      = "docs/validation/runs"
+kind      = "status"      # dated gate and row runs — internal
+publishes = false
+
+[[area]]
+path      = "docs/archive"
+kind      = "archive"     # closed dated documents, moved out of docs/status/ — internal
+publishes = false
+
+[[area]]
 path      = "docs/validation/spec-issues"
 kind      = "status"      # dated spec-ambiguity write-ups routed upstream — internal
 publishes = false

@@ -184,7 +184,7 @@ func cmdStart(args []string) {
 	httpPollPrefix := fs.String("http-poll-prefix", "/poll", "Chunk E: URL prefix when mounting poll on live listener (default /poll); ignored on isolated port.")
 	serveNamespace := fs.String("serve-namespace", "", "Chunk E: content-namespace scope (e.g. system/content/public). Tree binding at NAMESPACE/{hex(H)} = in-scope.")
 	serveWholeStore := fs.Bool("serve-scope-whole-store", false, "Chunk E: DEBUG OPT-IN — serve every H in local content-store (ruling §1.3 T2/T3 caveat).")
-	serveCapScope := fs.String("serve-cap-scope", "", "EXTENSION-NETWORK Amendment 5 §5A: serve under a CapTokenScope minted from INCLUDE[,INCLUDE...][:EXCLUDE[,EXCLUDE...]] resource patterns, evaluated by the same capability.CheckPathPermission the live surface uses. Go-only: absent from both sibling CLIs (enumerated in full), so dropped with a warning for rust/python. Forwarded as -serve-cap-scope to Go entity-peer.")
+	serveCapScope := fs.String("serve-cap-scope", "", "EXTENSION-NETWORK Amendment 5 §5A: serve under a CapTokenScope minted from INCLUDE[,INCLUDE...][:EXCLUDE[,EXCLUDE...]] resource patterns, evaluated by the same capability.CheckPathPermission the live surface uses. Forwarded as -serve-cap-scope to Go entity-peer and --serve-cap-scope to rust (rust 9a4e7f20); py has no such flag, so it is dropped with a warning for python.")
 	keyType := fs.String("key-type", "ed25519", "peer keypair algorithm: ed25519 (default) | ed448 (v7.67 §3). Applies when minting a new identity for this peer. Honored by all three: Go --key-type, Python --key-type, Rust `key_type` on `peer init` (cmd/entity-peer/src/main.rs, PeerAction::Init) — and peer-manager HAS been forwarding it to rust init all along (see startRustPeer below). This note read \"forwarded to Rust once its CLI lands\" until 2026-08-12 (e), which was the SECOND claim in this file to contradict the forwarding code sitting a few hundred lines beneath it. A false negative about a sibling reads as their gap and is ours."+siblingSurfaceVerifiedAt())
 	hashType := fs.String("hash-type", "sha256", "content_hash_format / home format the peer authors content + substrate under: sha256 (default, 0x00) | sha384 (0x01). V7 v7.70 §1.2. Honored by all three: Go --hash-type, Rust `hash_type` (cmd/entity-peer/src/main.rs, on both `peer start` and `peer issue-binding`), Python --hash-type. NOTE: sha384 is accepted by all three CLIs. The two spec pins that blocked it are GONE as of 2026-08-10 (verified in spec text 2026-08-11): EXTENSION-NETWORK §6.5.3.1 has no 33-byte pin left, and EXTENSION-SIGNALING §6.3 carries an explicit \"Corrected 2026-08-10\" dropping the fixed-33 requirement on inner_content_hash — it is authored content and follows the signing peer's home format. §3.1's 33-byte rendezvous_key is deliberate and NOT the defect: it is pinned to the SHA-256 floor because a rendezvous key is a reproduced lookup token, not authored content. GO NOW RUNS SHA-384 END TO END, MEASURED 2026-08-12 (e): `HASH_TYPE=sha384 ./scripts/validate-complete.sh` → 1571 · 0F · 0S · 0W / 633 / 55 / 19, exit 0 on all four passes. This sentence read \"UNMEASURED SINCE THAT CORRECTION — re-measure before relying on it\" for two days, and the honest part of that warning was warranted: the first run found 1 F plus two more defects hidden behind it, all of them §4.5a item 1a identity-format violations in our own code. Fixed; see WORK-STATUS G-9. See docs/validation/spec-issues/2026-08-10-the-33-byte-hash-*."+siblingSurfaceVerifiedAt())
 	inboxRelayRegistry := fs.String("inbox-relay-registry", "", "EXTENSION-RELAY §3.5 REGISTRY-served inbox-relay decl chain (Go-only initially): comma-separated peer-names of registries to consult (in order). The names are translated to peer-ids from state. Forwarded as --inbox-relay-registry to entity-peer.")
@@ -202,7 +202,7 @@ func cmdStart(args []string) {
 	var hostFilesystemGrants repeatedFlag
 	var filesExclude repeatedFlag
 	fs.Var(&filesExclude, "files-exclude", "go (EXTENSION-HOST-FILESYSTEM §8.4): keep a path or a name pattern out of every root. Repeatable; forwarded as -files-exclude")
-	filesEventDropModified := fs.Int("files-event-drop-modified", 0, "go, TEST FAULT INJECTION (HFS-26): the reverse write loses the first N file modifications, reported as a loss. Forwarded as -files-event-drop-modified; ignored with a warning for rust and python")
+	filesEventDropModified := fs.Int("files-event-drop-modified", 0, "go and rust, TEST FAULT INJECTION (HFS-26): the reverse write loses the first N file modifications, reported as a loss. Forwarded as -files-event-drop-modified; ignored with a warning for rust and python")
 	filesEventBuffer := fs.Int("files-event-buffer", 0, "go (EXTENSION-HOST-FILESYSTEM Am. 14 A14-2): the reverse write's tree-event buffer; 0 keeps the peer's default. A small value forces lost events, so a run measures the reconciliation from state (HFS-26). Forwarded as -files-event-buffer; ignored with a warning for rust and python")
 	filesExcludeOwnState := fs.Bool("files-exclude-own-state", true, "go (EXTENSION-HOST-FILESYSTEM §8.4): put the peer's own state on the exclusion list (the default); =false serves it through a root that contains it")
 	fs.Var(&hostFilesystemGrants, "host-filesystem-grant", "EXTENSION-HOST-FILESYSTEM: grant one peer every operation over named roots, as <IDENTITY|PEER_ID>=<ROOT>[,<ROOT>…]. IDENTITY is resolved as --host-process-grant resolves it; forwarded as the peer's -host-filesystem-grant. Go and rust (rust's --host-filesystem-grant, cmd/entity-peer/src/main.rs, read at rust f9001ebc 2026-12-20); py has no such flag, so asking on py refuses to start. Repeatable.")
@@ -851,10 +851,27 @@ func findGoBinary() string {
 	binPath := filepath.Join(binDir, "entity-peer")
 
 	fmt.Fprintf(os.Stderr, "Building entity-peer...\n")
-	build := exec.Command("go", "build", "-o", binPath, "./cmd/entity-peer")
+	// Build beside the binary and rename it into place. Two starts from one
+	// tree (validate-complete.sh runs passes 6 and 8 beside pass 1) built
+	// into the same path, so one exec'd the file while the other was still
+	// writing it: "text file busy", and the pass ran with no reference peer
+	// (2026-12-21). A rename is atomic: an exec sees the old binary or the
+	// new one, never a partial one.
+	tmpDir, err := os.MkdirTemp(binDir, "build-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: go build: %v\n", err)
+		os.Exit(1)
+	}
+	defer os.RemoveAll(tmpDir)
+	tmpPath := filepath.Join(tmpDir, "entity-peer")
+	build := exec.Command("go", "build", "-o", tmpPath, "./cmd/entity-peer")
 	build.Stderr = os.Stderr
 	if err := build.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: go build failed: %v\n", err)
+		os.Exit(1)
+	}
+	if err := os.Rename(tmpPath, binPath); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: install entity-peer: %v\n", err)
 		os.Exit(1)
 	}
 	return binPath
@@ -1026,6 +1043,11 @@ func rustStartArgs(name, addr string, debug bool, storage, history, files, httpA
 	if poll.serveNamespace != "" {
 		cmdArgs = append(cmdArgs, "--serve-namespace", poll.serveNamespace)
 	}
+	if poll.serveCapScope != "" {
+		// Rust 9a4e7f20: the same flag, the same INCLUDE[:EXCLUDE] spec
+		// (rust -21-k R-21k-1).
+		cmdArgs = append(cmdArgs, "--serve-cap-scope", poll.serveCapScope)
+	}
 	if poll.serveWholeStore {
 		// Rust handoff notes v1 ships namespace-only; warn.
 		// Rust ships serve_namespace AND serve_closure_root but NOT
@@ -1090,7 +1112,10 @@ func rustStartArgs(name, addr string, debug bool, storage, history, files, httpA
 		fmt.Fprintf(os.Stderr, "Warning: --files-event-buffer ignored for this peer type (go-only; the peer keeps its own buffer)\n")
 	}
 	if poll.filesEventDropModified > 0 {
-		fmt.Fprintf(os.Stderr, "Warning: --files-event-drop-modified ignored for this peer type (go-only test fault injection)\n")
+		// rust built the same fault, same name and meaning (rust -21-i
+		// R-21i-1): the first N modifications under host/filesystem/ are lost
+		// before the reverse write's queue, each reported as a drop.
+		cmdArgs = append(cmdArgs, "--files-event-drop-modified", strconv.Itoa(poll.filesEventDropModified))
 	}
 	if poll.reflectionEndpoints != "" {
 		// EXTENSION-SIGNALING §4.5.1 reflection_endpoints is unbuilt in this
@@ -1339,6 +1364,15 @@ func startPythonPeer(name, addr string, debug, openAccess bool, history, files, 
 	// tags `entity-core-py-perfile`, and the image's per-file label must say
 	// so before the peer starts (py -18-a P-18a-1).
 	perfile := os.Getenv("ENTITY_PY_PERFILE")
+	if perfile != "" {
+		// py retired the switch at 71eb0df: EXTENSION-REVISION 4.0 is its
+		// only build, and its Makefile no longer tags a per-file image apart.
+		// Honoring the variable ran whatever entity-core-py-perfile image was
+		// left on the host, hours stale, and scored it as py's (py -21-b
+		// P-21b-1).
+		fmt.Fprintf(os.Stderr, "Error: ENTITY_PY_PERFILE is retired: py's every build is per-file since 71eb0df. Start py without it.\n")
+		os.Exit(1)
+	}
 	pyImage := envOr("ENTITY_PYTHON_IMAGE", pyImageFor(perfile))
 	var makeVars []string
 	if perfile != "" {
@@ -1449,6 +1483,9 @@ func startPythonPeer(name, addr string, debug, openAccess bool, history, files, 
 	if poll.serveWholeStore {
 		cmdArgs = append(cmdArgs, "--serve-scope-whole-store")
 	}
+	if poll.serveCapScope != "" {
+		fmt.Fprintf(os.Stderr, "Warning: --serve-cap-scope ignored for type=python (py has no --serve-cap-scope; the peer is served without the cap scope)\n")
+	}
 	if poll.validate {
 		cmdArgs = append(cmdArgs, "--validate")
 	}
@@ -1495,7 +1532,7 @@ func startPythonPeer(name, addr string, debug, openAccess bool, history, files, 
 		fmt.Fprintf(os.Stderr, "Warning: --files-event-buffer ignored for this peer type (go-only; the peer keeps its own buffer)\n")
 	}
 	if poll.filesEventDropModified > 0 {
-		fmt.Fprintf(os.Stderr, "Warning: --files-event-drop-modified ignored for this peer type (go-only test fault injection)\n")
+		fmt.Fprintf(os.Stderr, "Warning: --files-event-drop-modified ignored for this peer type (go and rust only; test fault injection)\n")
 	}
 	if poll.reflectionEndpoints != "" {
 		// EXTENSION-SIGNALING §4.5.1 reflection_endpoints is unbuilt in this

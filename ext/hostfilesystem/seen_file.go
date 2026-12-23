@@ -172,6 +172,6 @@ func (h *Handler) beginRoot(root *RootMapping) {
 // found by comparing the tree with the evidence.
 func (h *Handler) startReconciled(root *RootMapping) {
 	if !root.ReadOnly {
-		h.reconcileRoot(root)
+		h.reconcileRoot(root, "at its start")
 	}
 }

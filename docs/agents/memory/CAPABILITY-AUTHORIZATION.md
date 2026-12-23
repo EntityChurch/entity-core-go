@@ -862,3 +862,21 @@ is meaningful on error, plus more than one caller that tolerates the error. **Th
 path where it is valid, and make the refusal's value the conservative one *inside the function*, never at each caller.
 Gates: `TestPost084N_ADenialKeepsTheTTLAndCarriesDepthZero`, the denial arms of
 `TestPost084N_MintCaveatsDepthArithmetic` (`core/capability`).
+
+## A walk over stored authority that follows `parent` stops at a handler's grant (core §6.2 rules 3 and 4, keystone F371, 2026-12-21) — ANTI-PATTERN, first bite
+
+**Symptom:** a capability is revoked (or expires); the handler registered under it is refused, but a handler *that*
+handler registered on its own behalf keeps dispatching. **Cause:** a handler's grant is a **root** (no `parent`) whose
+authority is its `minted_under`. Any walk built from §5.5's chain (`CollectAuthorityChain`, `IsRevoked`, `chainRoot`)
+follows `parent` and stops at that root, so the caller one `minted_under` further up is never read. go's rule-3 reader
+`CheckParentLink` did exactly this until `658ddf1c`; rule 4's `ChainOf` was already transitive, so go's two readers of the
+*same* stored chain disagreed, and no wire row could see it (nothing on the wire reaches an own-behalf mint).
+
+**Rule:** a read of stored authority follows the chain root's `minted_under` at every hop, for validity, revocation and
+caveats alike, fail-closed on a hop that does not resolve. **Gates:** `TestRule3ReadsEveryMintedUnderHop`,
+`TestRule3MintedUnderWalkFailsClosed`, `TestPost084N_ChainOfFollowsMintedUnder` (two-hop arm).
+
+**Open, not measured:** `storedAuthorityRoots` (`core/capability/issued.go`) still takes `chainRoot` of an entry's
+`minted_under`, so an own-behalf grant names its parent *grant* as its root, not the issued root above it. It is covered
+while the parent grant stays bound (that grant names the real root). It is wrong only if H1's grant is unbound while
+H2's stays. Check `unregister`'s cascade before calling it a defect.

@@ -55,9 +55,80 @@ fleet version. The fleet shares a cut **date**, never a number.)
 
 Development lands on `dev`; `master` carries the last release.
 
+### Fixed
+
+- **After a lost tree event, a host-filesystem root is reconciled once, after
+  the burst.** The reconcile ran whenever the reverse write's queue was
+  briefly empty, which during a pull is between its events: it ran several
+  times and recorded files whose changes were still arriving as missed, each
+  with a pending record. It now waits for the queue to stay empty for half a
+  second, and never more than five seconds after the loss. (`ext/hostfilesystem`.)
+
+- **A revoked or expired capability now ends every grant built under it, at
+  any depth (core §6.2 rule 3).** When a handler, on its own behalf, registered
+  a further handler, the second handler's grant was read live after the
+  original caller's capability was revoked or expired. Only the first grant
+  under that capability was refused. The read of stored authority now follows
+  `minted_under` at every hop, as the delegation-caveat read (rule 4) already
+  did, and a hop that does not resolve is refused. (`core/capability`,
+  `CheckParentLink`.)
+- **A merge or pull that is strictly behind answers `fast_forward` whatever
+  per-call value it carries (EXTENSION-REVISION 4.2 §4.4.4).** When the remote
+  head was itself a sync merge, a call carrying a `strategy` answered `merged`.
+  The head and the data were already right. (`ext/revision`.)
+- **A merge whose per-call values decide nothing answers the sync merge's
+  state (EXTENSION-REVISION 4.2 §4.4.4, §5.1).** It no longer falls through to
+  the peer's own merge configuration: a call carrying `strategy: "manual"` was
+  resolved by the peer's own `three-way`. (`ext/revision`.)
+
+### Changed
+
+- **`system/revision/conflict` publishes `frontier` as an array of
+  `primitive/any`** (was `primitive/map`, which the core type system does not
+  define). A frontier write is a CBOR map inside the record, not an entity
+  type. The type's hash changes, and now matches the other implementations.
+  (`ext/revision`.)
+
+### Validator
+
+- **`signaling`:** a peer whose catch-all handler answers `advertise` with
+  `501` is read as not serving the optional server role, as a `404` is, when
+  a path nothing registers answers the same. Before, its eight rows failed.
+- **`capability`:** `caveat_mint_request_under_a_ttl_past_the_range_admits`.
+  A `request` under a leaf carrying `max_delegation_ttl` of 2^64 − 1 is
+  admitted and clamped by its own `ttl_ms`, exactly as under 10^12: a ceiling
+  past the representable range contributes no ceiling.
+- **`revision_perfile`:** `rev_pf_behind_a_sync_merge_is_a_fast_forward`.
+  From a version one sync merge behind, a merge of that sync merge answers
+  `fast_forward` with no per-call value, with `three-way` and with
+  `keep-both`, dry and written.
+- **`revision_perfile`:** `rev_pf_asked_merge_never_falls_to_own_resolution`.
+  Under a `manual` rule, with the peer's own `three-way` configured at the
+  path, a merge carrying `strategy: "manual"` leaves the path open; with no
+  per-call value, the peer's own write resolves it.
+- **`capability`:** `caveat_mint_register_under_no_delegation_refused`. A
+  `register` of a non-empty grant scope under a leaf carrying
+  `{no_delegation: true}` is `403 capability_denied` and writes nothing at the
+  pattern, its interface or its grant path. Controls: the same leaf with an
+  empty scope, and the leaf without caveats, each answer `200`. Before this
+  row, no row reached that refusal.
+- **`subscriptions`:** `notification_deleted_carries_no_hash`. Removing a
+  subscribed binding delivers a notification whose `hash` member is absent
+  and whose `previous_hash` names the removed binding. A `hash` present with
+  any value fails. Every earlier row read a creation's notification only.
+- **`disk-sync -candidate 2`: a folder kept the same by a standing
+  subscription.** The bulk case (hundreds of files copied in and out, edits,
+  a directory moved out, a git repository) measured with a subscription at
+  the sender driving conditional tree writes at the receiver through one
+  standing continuation, beside the existing pull measurement. `-two-way`
+  adds a link back, a change made at the receiver, and one file edited at
+  both ends at once.
+- **`peer-manager` forwards `--serve-cap-scope` to rust peers**, and warns
+  that python peers ignore it. It was dropped silently for both.
+
 ## [0.12.0] — 2026-12-21
 
-Implements `ENTITY-CORE-PROTOCOL` 0.8.4.18.
+Implements `ENTITY-CORE-PROTOCOL` 0.8.4.20.
 
 ### Changed in ways that can break an existing caller
 

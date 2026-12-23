@@ -40,6 +40,11 @@ const catSignaling = "signaling"
 // one node's real storage/dedup/TTL; the two-instance selection itself is
 // unit-tested (ext/signaling/pool_test.go). The multi-node live variant is a
 // follow-up over the -peers convergence path.
+// catchAllServesMarker names §3.3's total-handler exception in a
+// signaling skip. It is not a not-applicable marker: the skip counts, as the
+// 404 one does.
+const catchAllServesMarker = "a catch-all handler serves every unregistered path (ENTITY-CORE-PROTOCOL §3.3 total-handler exception)"
+
 func runSignaling(ctx context.Context, clientA *PeerClient, addr string) []CheckResult {
 	r := NewCheckRunner(catSignaling)
 	// CITATIONS CORRECTED 2026-08-13. Five of these six cited "brief §N" —
@@ -147,8 +152,22 @@ func runSignaling(ctx context.Context, clientA *PeerClient, addr string) []Check
 		if status == 404 {
 			return SkipCheck("target does not serve the §4/§5 rendezvous node (advertise → 404). Per §2.1 the SERVER ROLE IS OPTIONAL and the client role is the conformance surface, so this is NOT a conformance failure — the whole signaling category needs the target to BE the carrier and has nothing to exercise. Validate the peer's signaling CLIENT through a real crossing (cmd/signaling-punch against a node) instead.  THIS PROJECT IMPLEMENTS EVERYTHING: the node role unimplemented means §4/§5 and the whole punch-carrier surface go UNTESTED for this peer, so this counts toward the run's FAIL gate — do NOT wave it through with -allow-skip. §2.1 even names the cost of a single-server cohort: \"underspecification stays invisible — one implementation cannot disagree with itself.\"")
 		}
+		if status == 501 {
+			// ENTITY-CORE-PROTOCOL §3.3's total-handler exception (py -21-b
+			// P-21b-2): at a peer that registers a catch-all, no unregistered
+			// path exists, so "not served" cannot answer 404 there. It is the
+			// same fact as the 404 above only if a catch-all answers: the
+			// control sends advertise to a path nothing registers, and a
+			// catch-all answers that 501 too. A 501 the control does not
+			// reproduce is a served node refusing advertise, and fails.
+			ctl, cerr := executeRaw(ctx, clientA, string(clientA.RemotePeerID()), "system/signaling-unregistered-"+runID, "advertise", nil)
+			if cerr == nil && ctl.Status == 501 {
+				return SkipCheck(fmt.Sprintf("%s: advertise answered 501, and so did a path nothing registers (system/signaling-unregistered-%s) — the target does not serve the §4/§5 rendezvous node, and its catch-all answers for system/signaling. As the 404 case: §2.1 makes the server role optional, and an unexercised surface still counts toward the run's FAIL gate", catchAllServesMarker, runID))
+			}
+			return FailCheck(fmt.Sprintf("advertise returned 501 where a path nothing registers answered %d (%v): a handler serves system/signaling and refuses advertise", ctl.Status, cerr))
+		}
 		if status != 200 {
-			return FailCheck(fmt.Sprintf("advertise returned %d, want 200 (or 404 if this peer does not serve the §2.1 server role)", status))
+			return FailCheck(fmt.Sprintf("advertise returned %d, want 200 (or 404 if this peer does not serve the §2.1 server role; 501 where a catch-all serves the path)", status))
 		}
 		if adv.Endpoint == "" {
 			return FailCheck("advertise returned an empty endpoint")

@@ -13,6 +13,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -46,6 +47,10 @@ type DiskSyncConfig struct {
 	Wait     time.Duration // per wait; zero is 30 s
 	Large    int           // bytes of the large-file leg; zero is 4 MiB
 	NoWatch  bool          // do not start the watchers (a root left as its peer started it)
+	// OneHolder connects to both peers as one fresh identity, the person
+	// who holds both: candidate 2's subscriber at A must be in the chain
+	// of the deliver token B's side mints (SUBSCRIPTION §1.2).
+	OneHolder bool
 }
 
 // DiskSyncStep is one timed step of a leg.
@@ -156,11 +161,21 @@ func RunDiskSync(ctx context.Context, cfg DiskSyncConfig) (*DiskSyncReport, erro
 // dsSetup connects to both peers, makes each reachable from the other, and
 // starts both roots' watchers unless cfg.NoWatch. closeAll closes both.
 func dsSetup(ctx context.Context, cfg DiskSyncConfig) (*dsSide, *dsSide, func(), error) {
+	var holder crypto.Keypair
+	if cfg.OneHolder && cfg.Identity == "" {
+		kp, err := crypto.Generate()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		holder = kp
+	}
 	dial := func(addr string) (*PeerClient, error) {
 		var c *PeerClient
 		var err error
 		if cfg.Identity != "" {
 			c, err = NewPeerClientWithIdentity(addr, cfg.Identity)
+		} else if cfg.OneHolder {
+			c, err = NewPeerClientWithKeypair(addr, holder)
 		} else {
 			c, err = NewPeerClient(addr)
 		}

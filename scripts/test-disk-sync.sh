@@ -17,9 +17,14 @@
 #       §15.3's case: hundreds of changes, files copied in and out, a .git
 #       directory, each store counted (peers on --storage sqlite; go and rust)
 #       FILES=300 ROUNDS=5 NOGIT=1 shape it
+#   CANDIDATE=2 PAIRS=go:go ./scripts/test-disk-sync.sh
+#       the bulk case under §15.3's candidate 2: a standing subscription at A
+#       driving tree puts at B (implies BULK=1)
+#   CANDIDATE=2 TWOWAY=1 ...: then a link back from B to A, a change made at
+#       B, and one file edited at both ends at once
 #   HFS26=1 PAIRS=go:go ./scripts/test-disk-sync.sh
 #       HFS-26 (A14-2): B's reverse write loses the first DROP (default 100)
-#       file modifications, forced (go: --files-event-drop-modified); a
+#       file modifications, forced (go and rust: --files-event-drop-modified); a
 #       baseline of new files in pulls of BATCH (default 30), then one pull of
 #       every file rewritten: missed files are pending, none rolls back.
 #       EVENT_BUFFER sets B's buffer as well (a real overflow is rate-bound)
@@ -34,7 +39,9 @@ WAIT="${WAIT:-20s}"
 LARGE="${LARGE:-4194304}"
 BULK="${BULK:-0}"
 HFS26="${HFS26:-0}"
+CANDIDATE="${CANDIDATE:-1}"
 [ "$HFS26" = "1" ] && BULK=1
+[ "$CANDIDATE" != "1" ] && BULK=1
 [ "$BULK" = "1" ] && WAIT="${WAIT_BULK:-120s}"
 STAMP="$(date +%Y%m%d-%H%M%S)-$$"
 SCRATCH="${HOME:?}/.cache/scratch/disk-sync/${STAMP}"
@@ -106,6 +113,8 @@ for pair in $PAIRS; do
         fi
         mode=(-bulk -a-db "$sa" -b-db "$sb" -files "${FILES:-300}" -rounds "${ROUNDS:-5}")
         [ "${NOGIT:-0}" = "1" ] && mode+=(-no-git)
+        mode+=(-candidate "$CANDIDATE")
+        [ "${TWOWAY:-0}" = "1" ] && mode+=(-two-way)
         [ "$HFS26" = "1" ] && mode=(-hfs26 -a-db "$sa" -b-db "$sb" -files "${FILES:-300}" -batch "${BATCH:-30}")
     fi
     systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 \

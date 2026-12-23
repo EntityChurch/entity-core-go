@@ -17,6 +17,10 @@ import (
 
 const catSubscriptions = "subscriptions"
 
+// rowNotificationDeletedNoHash drives §2.2's notification in the deletion
+// state: hash absent, previous_hash the removed binding.
+const rowNotificationDeletedNoHash = "notification_deleted_carries_no_hash"
+
 // matchesPattern checks whether actual matches expected, allowing for qualified
 // forms. A peer may return a bare pattern ("data/*"), a qualified pattern
 // ("{peerID}/data/*"), or a full entity URI ("entity://{peerID}/data/*") — all
@@ -88,6 +92,11 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 
 	// Step 4b: Notification URI format
 	r.Declare("notification_uri_bare_path", "INBOX v5.4 §2.2 (M1)")
+	// The only notification the rows above read is a creation's, so §2.2's
+	// "absent on delete" was driven in no state at all, and the mirror
+	// recipe's removal (a put with the entity absent, §2.2) turns a present
+	// hash into an entity it cannot decode: the deletion never lands.
+	r.Declare(rowNotificationDeletedNoHash, "EXTENSION-SUBSCRIPTION §2.2 — system/subscription/notification: hash is absent on delete, previous_hash names the removed binding; the mirror recipe's removed events: notification.hash absent ⇒ a tree:put with the entity absent, under expected_hash = previous_hash")
 
 	// Step 5: Unsubscribe
 	r.Declare("unsubscribe_returns_200", "SUBSCRIPTION §6")
@@ -498,6 +507,77 @@ func runSubscriptions(ctx context.Context, client *PeerClient) []CheckResult {
 			return FailCheck(fmt.Sprintf("notification URI starts with entity:// (%q) — INBOX v5.4 §2.2 (M1) requires bare tree path", notifData.URI))
 		}
 		return PassCheck(fmt.Sprintf("notification URI is bare tree path: %s", notifData.URI))
+	})
+
+	// --- Step 4c: a deletion's notification ---
+
+	r.Run(rowNotificationDeletedNoHash, func() CheckOutcome {
+		if out, ok := r.Require("notification_fields_subscription_id"); !ok {
+			return out
+		}
+		testPath := r.Load("test_path").(string)
+		testEntity := r.Load("test_entity").(entity.Entity)
+		notifPrefix := r.Load("notif_prefix").(string)
+		before, _, err := client.TreeListing(ctx, notifPrefix)
+		if err != nil {
+			return FailCheck("list the inbox before the deletion: " + err.Error())
+		}
+		if st, err := client.TreeRemove(ctx, testPath); err != nil || st != 200 {
+			return FailCheck(fmt.Sprintf("remove %s answered %d (%v)", testPath, st, err))
+		}
+		// The deletion's notification is the entry the inbox did not hold
+		// before it, and whose event is deleted.
+		var raw map[string]cbor.RawMessage
+		var event string
+		for attempt := 0; attempt < 10 && event != "deleted"; attempt++ {
+			time.Sleep(200 * time.Millisecond)
+			after, _, err := client.TreeListing(ctx, notifPrefix)
+			if err != nil {
+				continue
+			}
+			for key := range after {
+				if _, old := before[key]; old {
+					continue
+				}
+				ent, _, err := client.TreeGet(ctx, notifPrefix+key)
+				if err != nil || ent.Type != types.TypeSubscriptionNotification {
+					continue
+				}
+				m := map[string]cbor.RawMessage{}
+				if ecf.Decode(ent.Data, &m) != nil {
+					continue
+				}
+				var ev string
+				if ecf.Decode(m["event"], &ev) == nil && ev == "deleted" {
+					raw, event = m, ev
+					break
+				}
+			}
+		}
+		if event != "deleted" {
+			return FailCheck("no notification with event deleted delivered within 2s of removing " + testPath)
+		}
+		if disclosure != types.SubscriptionDisclosureHashes {
+			_, h := raw["hash"]
+			_, ph := raw["previous_hash"]
+			if !h && !ph {
+				return PassCheck("no hash carried: this client may not get " + pattern)
+			}
+			return FailCheck("a deletion's notification carries a hash to a subscriber that may not get " + pattern)
+		}
+		// Absent, never present with any value: a zero or null hash is still a
+		// member, and the recipe's put reads whatever the member holds.
+		if v, present := raw["hash"]; present {
+			return FailCheck(fmt.Sprintf("a deletion's notification carries hash (%d bytes of CBOR); §2.2: absent on delete", len(v)))
+		}
+		var prev hash.Hash
+		if v, ok := raw["previous_hash"]; !ok || ecf.Decode(v, &prev) != nil {
+			return FailCheck("a deletion's notification carries no readable previous_hash")
+		}
+		if prev != testEntity.ContentHash {
+			return FailCheck(fmt.Sprintf("a deletion's previous_hash=%s (expected the removed binding %s)", prev, testEntity.ContentHash))
+		}
+		return PassCheck("a deletion's notification: hash absent, previous_hash is the removed binding")
 	})
 
 	// --- Step 5: Unsubscribe ---

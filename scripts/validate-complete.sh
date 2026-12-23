@@ -395,6 +395,10 @@ REF_ADDR=$(go run ./cmd/peer-manager start --name "$REF" --type go --debug \
     "${CH_PEER[@]}" \
     | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
 echo "    $REF_ADDR"
+if [ -z "$REF_ADDR" ]; then
+    echo "validate-complete: HARNESS FAILURE: the reference go peer did not start; nothing was measured" >&2
+    exit 2
+fi
 
 # Every surface the suite knows how to gate on:
 #   --signaling-node   §4/§5 rendezvous node (the punch carrier)
@@ -660,6 +664,17 @@ binding_pass() {
         --keepalive 2000,1000,2 \
         | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
     echo "    $addr (reference $ref)"
+    # Fail closed on the harness's own inputs: with an empty -reference-peer
+    # the validator skips origination and the skip is charged to the target
+    # (rust's PASS 8, 2026-12-21: the reference peer's start failed with
+    # "text file busy"). A peer that did not start is the harness's failure,
+    # and says so.
+    if [ -z "$ref" ] || [ -z "$addr" ]; then
+        echo "==> $label — HARNESS FAILURE: a peer did not start (target '${addr}', reference '${ref}'); nothing was measured against $TYPE" >&2
+        go run ./cmd/peer-manager stop "${stamp}-${STAMP}" >/dev/null 2>&1 || true
+        go run ./cmd/peer-manager stop "${stamp}ref-${STAMP}" >/dev/null 2>&1 || true
+        return 1
+    fi
     go run ./cmd/validate-peer -channel "$channel" \
         "${REQ_CARRIED_VALIDATE[@]}" \
         -addr "$addr" \
@@ -894,11 +909,10 @@ fi
 # --serve-cap-scope), so it is scored here, in its own pass, against a peer
 # whose serve_scope covers system/validate/served/* MINUS .../served/secret.
 # The category's in-scope-served arm proves the scope is not deny-all, so the
-# excluded path's 404 is attributable to the cap exclude. Go-only today (the
-# --serve-cap-scope flag is Go-only); rust/py inherit the category the moment
-# they land the flag.
+# excluded path's 404 is attributable to the cap exclude. Go and rust carry the
+# flag (rust 9a4e7f20); py inherits the category the moment it lands it.
 RC5=0
-if [ "$TYPE" = "go" ]; then
+if [ "$TYPE" = "go" ] || [ "$TYPE" = "rust" ]; then
     echo
     echo "==> PASS 5/5 — serving_cap_scope against a $TYPE peer served under a CapTokenScope (Amendment 5 §5A)"
     CS_TARGET="vccs-${STAMP}"
@@ -924,7 +938,7 @@ if [ "$TYPE" = "go" ]; then
 else
     SKIP5=1
     echo
-    echo "==> PASS 5/5 — serving_cap_scope SKIPPED for type=$TYPE (--serve-cap-scope is Go-only; rust/py inherit the category once they land the flag)"
+    echo "==> PASS 5/5 — serving_cap_scope SKIPPED for type=$TYPE (py has no --serve-cap-scope; it inherits the category once it lands the flag)"
 fi
 
 
@@ -1201,8 +1215,7 @@ fi
 # go's default build is per-file (EXTENSION-REVISION 4.0). rust builds it with
 # FEATURES=perfile (its image is
 # tagged and labelled apart; peer-manager refuses an image whose label is not
-# the build asked for), python with PERFILE=1 (tagged entity-core-py-perfile,
-# labelled org.entity.revision.perfile=1, refused the same way). A type with no
+# the build asked for). python's default build is per-file since its 71eb0df. A type with no
 # per-file build is NOT RUN, never exit 0.
 # The category runs against every target; a peer that is not per-file fails
 # every row.
@@ -1218,7 +1231,9 @@ if [ "$TYPE" = "go" ] || [ "$TYPE" = "rust" ] || [ "$TYPE" = "python" ]; then
             "${CH_PEER[@]}" \
             | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
     elif [ "$TYPE" = "python" ]; then
-        PF_ADDR=$(ENTITY_PY_PERFILE=1 go run ./cmd/peer-manager start --name "$PF_TARGET" --type "$TYPE" --debug \
+        # py's every build is per-file since its 71eb0df; there is no
+        # separate image to ask for (py -21-b P-21b-1).
+        PF_ADDR=$(go run ./cmd/peer-manager start --name "$PF_TARGET" --type "$TYPE" --debug \
             "${HASH_ARGS_PEER[@]}" \
             "${CH_PEER[@]}" \
             | sed -n 's/.*addr=\([^ ]*\).*/\1/p')

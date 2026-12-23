@@ -204,8 +204,10 @@ func (h *Handler) RegisterTypes(r *types.TypeRegistry) {
 	r.ReflectType(types.TypeRevisionEntry, reflect.TypeOf(types.RevisionEntryData{}))
 	r.ReflectType(types.TypeRevisionFetchDiffParams, reflect.TypeOf(types.RevisionFetchDiffParamsData{}))
 	// 4.0 §2.2: {path, frontier, shown?}; a frontier write is a CBOR map
-	// inside the record, not an entity type.
-	r.RegisterGoType(reflect.TypeOf(FrontierMember{}), "primitive/map")
+	// inside the record, not an entity type. Published as primitive/any (arch
+	// B-616, A-21h-2): core §2.4 has no primitive/map, and rust and py publish
+	// the same, so the type hash agrees across the cohort.
+	r.RegisterGoType(reflect.TypeOf(FrontierMember{}), "primitive/any")
 	r.ReflectType(types.TypeRevisionConflict, reflect.TypeOf(FrontierConflict{}))
 	r.ReflectType(types.TypeRevisionCommitParams, reflect.TypeOf(types.RevisionCommitParamsData{}))
 	r.ReflectType(types.TypeRevisionCommitResult, reflect.TypeOf(types.RevisionCommitResultData{}))

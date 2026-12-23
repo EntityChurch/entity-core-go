@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -125,9 +126,20 @@ func ensureImage(repoDir, image string, makeVars ...string) {
 	}
 	fmt.Fprintf(os.Stderr, "peer-manager: %s %s image via `make build` in %s (%s)...\n", verb, image, repoDir, plan.reason)
 
+	began := time.Now().Add(-2 * time.Second)
 	if err := runMakeBuild(repoDir, plan.noCache, makeVars...); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: `make build` failed in %s: %v\n", repoDir, err)
 		os.Exit(1)
+	}
+	// A build with no cache always makes a new image. If the image this peer
+	// will run is older than the build, the sibling's make tagged another
+	// name, and running it would score a stale image as the current tree
+	// (py's retired per-file tag, 2026-12-21).
+	if plan.noCache {
+		if created, ok := podmanImageCreated(image); !ok || created.Before(began) {
+			fmt.Fprintf(os.Stderr, "Error: `make build` in %s did not produce %s (the image is from %v, the build began %v): the build tags another name, so the image is not this tree\n", repoDir, image, created.Format(time.RFC3339), began.Format(time.RFC3339))
+			os.Exit(1)
+		}
 	}
 
 	// Record provenance so the next run off this commit hits the fast path.
@@ -304,6 +316,19 @@ func supersededSrcTags(listed []string, sha string) []string {
 
 func podmanImageExists(ref string) bool {
 	return exec.Command("podman", "image", "exists", ref).Run() == nil
+}
+
+// podmanImageCreated is when the image was built, and whether podman could say.
+func podmanImageCreated(ref string) (time.Time, bool) {
+	out, err := exec.Command("podman", "image", "inspect", "--format", "{{.Created.Unix}}", ref).Output()
+	if err != nil {
+		return time.Time{}, false
+	}
+	sec, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return time.Unix(sec, 0), true
 }
 
 func podmanTag(src, dst string) error {

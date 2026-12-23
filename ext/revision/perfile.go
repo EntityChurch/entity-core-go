@@ -1485,11 +1485,12 @@ type pfMerge struct {
 	open  []string
 	// differ is the paths where the cover's members differ (§3 step 2): at
 	// the path, its record, or a kept copy of it. A conflict open anywhere
-	// else is inherited, and the merge's answer does not count it (§16.1).
+	// else is inherited, and the merge's answer does not count it (4.2 §3.6 step 4).
 	differ map[string]bool
 }
 
-// said is the open paths a merge's answer names (DRAFT 9 §16.1): those it
+// said is the open paths a merge's answer names (4.2 §3.6 step 4, folded
+// from DRAFT 9 §16.1): those it
 // computes, where the cover's members differ. A conflict every member
 // already records is inherited; .conflicts/ shows it, the answer does not.
 func (m pfMerge) said(open []string) []string {

@@ -91,25 +91,51 @@ func (e *ErrParentLink) Unwrap() error { return e.Err }
 // is this peer and the parent's grantee is the caller — so no linkage is
 // checked across it. An unresolvable parent is revoked, as is_revoked reads an
 // unresolvable link.
+//
+// The read follows minted_under at every hop (core §6.2 rule 3, read as rule
+// 4's walk; arch -21-f §4, keystone F371): when the named token's chain ends
+// at a root that was itself minted under another token — a handler's grant,
+// minted at its caller's request — that token is read the same way, so
+// revoking the caller's token ends every own-behalf mint built under it, at
+// any depth. Before, the read stopped at the root, and a grant two hops below
+// a revoked caller stayed live (TestRule3ReadsEveryMintedUnderHop).
 func CheckParentLink(parent hash.Hash, cs store.ContentStore, li store.LocationIndex) error {
+	seen := map[hash.Hash]bool{}
+	for {
+		if seen[parent] || len(seen) > maxChainDepth {
+			return &ErrParentLink{Err: fmt.Errorf("%w: the minted_under walk cycles or exceeds %d hops", ecerrors.ErrCapabilityRevoked, maxChainDepth), Parent: parent}
+		}
+		seen[parent] = true
+		next, err := checkOneParentLink(parent, cs, li)
+		if err != nil || next == nil {
+			return err
+		}
+		parent = *next
+	}
+}
+
+// checkOneParentLink is one hop of CheckParentLink: the named token and its
+// persisted §5.5 chain. It returns the minted_under of the chain's root, if
+// that root carries one, for the next hop.
+func checkOneParentLink(parent hash.Hash, cs store.ContentStore, li store.LocationIndex) (*hash.Hash, error) {
 	ent, ok := cs.Get(parent)
 	if !ok {
-		return &ErrParentLink{Err: fmt.Errorf("%w: parent does not resolve", ecerrors.ErrCapabilityRevoked), Parent: parent}
+		return nil, &ErrParentLink{Err: fmt.Errorf("%w: parent does not resolve", ecerrors.ErrCapabilityRevoked), Parent: parent}
 	}
 	// Core -H H1 at stored authority (§6.5): the persisted chain is read as
 	// a chain, so every link of it is a system/capability/token.
 	if err := linkIsCapabilityToken(ent); err != nil {
-		return &ErrParentLink{Err: fmt.Errorf("%w: %v", ecerrors.ErrCapabilityRevoked, err), Parent: parent}
+		return nil, &ErrParentLink{Err: fmt.Errorf("%w: %v", ecerrors.ErrCapabilityRevoked, err), Parent: parent}
 	}
 	pd, err := types.CapabilityTokenDataFromEntity(ent)
 	if err != nil {
-		return &ErrParentLink{Err: fmt.Errorf("%w: parent does not decode (%v)", ecerrors.ErrCapabilityRevoked, err), Parent: parent}
+		return nil, &ErrParentLink{Err: fmt.Errorf("%w: parent does not decode (%v)", ecerrors.ErrCapabilityRevoked, err), Parent: parent}
 	}
 	switch CapabilityValidNow(pd) {
 	case NotYetValid:
-		return &ErrParentLink{Err: ecerrors.ErrCapabilityNotYetValid, Parent: parent}
+		return nil, &ErrParentLink{Err: ecerrors.ErrCapabilityNotYetValid, Parent: parent}
 	case PastEnd:
-		return &ErrParentLink{Err: ecerrors.ErrCapabilityExpired, Parent: parent}
+		return nil, &ErrParentLink{Err: ecerrors.ErrCapabilityExpired, Parent: parent}
 	}
 	// -41-C F9 (DRAFT 3): "valid" is §5.5's, and §5.5 judges every link of a
 	// chain by one predicate. The chain is the one this peer persisted when
@@ -118,27 +144,33 @@ func CheckParentLink(parent hash.Hash, cs store.ContentStore, li store.LocationI
 	// so an ancestor that had expired kept the grant minted under it alive.
 	chain, err := CollectAuthorityChain(ent, StoreResolver(cs))
 	if err != nil {
-		return &ErrParentLink{Err: fmt.Errorf("%w: the persisted chain is not held (%v)", ecerrors.ErrCapabilityRevoked, err), Parent: parent}
+		return nil, &ErrParentLink{Err: fmt.Errorf("%w: the persisted chain is not held (%v)", ecerrors.ErrCapabilityRevoked, err), Parent: parent}
 	}
 	for _, link := range chain[1:] {
 		if err := linkIsCapabilityToken(link); err != nil {
-			return &ErrParentLink{Err: fmt.Errorf("%w: %v", ecerrors.ErrCapabilityRevoked, err), Parent: parent}
+			return nil, &ErrParentLink{Err: fmt.Errorf("%w: %v", ecerrors.ErrCapabilityRevoked, err), Parent: parent}
 		}
 		ld, err := types.CapabilityTokenDataFromEntity(link)
 		if err != nil {
-			return &ErrParentLink{Err: fmt.Errorf("%w: link %s does not decode (%v)", ecerrors.ErrCapabilityRevoked, link.ContentHash, err), Parent: parent}
+			return nil, &ErrParentLink{Err: fmt.Errorf("%w: link %s does not decode (%v)", ecerrors.ErrCapabilityRevoked, link.ContentHash, err), Parent: parent}
 		}
 		switch CapabilityValidNow(ld) {
 		case NotYetValid:
-			return &ErrParentLink{Err: fmt.Errorf("%w: ancestor %s", ecerrors.ErrCapabilityNotYetValid, link.ContentHash), Parent: parent}
+			return nil, &ErrParentLink{Err: fmt.Errorf("%w: ancestor %s", ecerrors.ErrCapabilityNotYetValid, link.ContentHash), Parent: parent}
 		case PastEnd:
-			return &ErrParentLink{Err: fmt.Errorf("%w: ancestor %s", ecerrors.ErrCapabilityExpired, link.ContentHash), Parent: parent}
+			return nil, &ErrParentLink{Err: fmt.Errorf("%w: ancestor %s", ecerrors.ErrCapabilityExpired, link.ContentHash), Parent: parent}
 		}
 	}
 	if IsRevoked(ent, RevocationContext{ContentStore: cs, LocationIndex: li}) {
-		return &ErrParentLink{Err: ecerrors.ErrCapabilityRevoked, Parent: parent}
+		return nil, &ErrParentLink{Err: ecerrors.ErrCapabilityRevoked, Parent: parent}
 	}
-	return nil
+	rd := pd
+	if len(chain) > 1 {
+		if rd, err = types.CapabilityTokenDataFromEntity(chain[len(chain)-1]); err != nil {
+			return nil, &ErrParentLink{Err: fmt.Errorf("%w: root does not decode (%v)", ecerrors.ErrCapabilityRevoked, err), Parent: parent}
+		}
+	}
+	return rd.MintedUnder, nil
 }
 
 // PersistCallerChain makes S-15 rule 3's reader answerable after the request

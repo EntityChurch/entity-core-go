@@ -121,19 +121,24 @@ func (h *Handler) pfGoIn(ctx context.Context, hctx *handler.HandlerContext, para
 	}
 	// §5: a merge a person asks for decides, in one writing version on the
 	// cover, what the sync merge left open and the call's values decide.
-	asked := false
-	if call := pfCallOf(params); call.asked() && (len(m.cover) > 1 || !mutPfAskedTwoOnly) && len(m.open) > 0 && !mutPfAskedIgnored {
+	call := pfCallOf(params)
+	if call.asked() && (len(m.cover) > 1 || !mutPfAskedTwoOnly) && len(m.open) > 0 && !mutPfAskedIgnored {
 		v, open := w.askedMerge(m, localHead, remote, call)
 		if w.err != nil {
 			return walkFailure("merge", w.err)
 		}
 		if !v.IsZero() {
-			target, m.open, asked = v, open, true
+			target, m.open = v, open
 		}
 	}
 	// §9.3: what this peer's own configuration resolves of what the sync
-	// merge left open is its own write, on top, in this same going-in.
-	if !asked && len(m.cover) > 1 && len(m.open) > 0 {
+	// merge left open is its own write, on top, in this same going-in —
+	// only where the call carries no per-call value. 4.2 §4.4.4: `if asked
+	// is not empty: asked_decisions … elif len(N) > 1: own_resolution`. A
+	// call whose values decide nothing answers the sync merge's state; it
+	// never falls through to the peer's configuration (before: a call
+	// carrying `manual` was resolved by the peer's own three-way).
+	if !call.asked() && len(m.cover) > 1 && len(m.open) > 0 {
 		own := pfOwnConfig{
 			entries: func(p string, typeNames []string) []ownEntry {
 				return peerMergeEntries(hctx, p, typeNames)
@@ -164,8 +169,14 @@ func (h *Handler) pfGoIn(ctx context.Context, hctx *handler.HandlerContext, para
 		return ok200("already_ahead", hash.Hash{}, nil)
 	}
 	said := m.said(m.open)
+	// The word is fast_forward exactly where 4.2's pseudocode takes that arm:
+	// the local head is behind and the merge lands on the remote's own
+	// version. The cover's size is not that test: a remote that is a sync
+	// merge covers two writing versions, and a strictly-behind call that
+	// carried any per-call value answered merged (workbench G-21d-1).
+	ff := rel == relBehind && target == remote
 	if dry {
-		if len(m.cover) == 1 && !asked {
+		if ff {
 			return ok200("fast_forward", target, nil)
 		}
 		if len(said) > 0 {
@@ -176,10 +187,11 @@ func (h *Handler) pfGoIn(ctx context.Context, hctx *handler.HandlerContext, para
 	if resp := h.transcribe(hctx, params.Prefix, "merge", localHead, target, &warnings, stale); resp != nil {
 		return resp
 	}
-	if len(m.cover) == 1 && !asked {
+	if ff {
 		return ok200("fast_forward", target, nil)
 	}
-	// The word counts what this merge computes (§16.1); an inherited
+	// The word counts what this merge computes (4.2 §3.6 step 4, folded from
+	// DRAFT 9 §16.1); an inherited
 	// conflict stays in .conflicts/ and is not named here.
 	status := "merged"
 	if len(said) > 0 {
