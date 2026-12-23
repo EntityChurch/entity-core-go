@@ -97,3 +97,88 @@ func TestEveryArmedRecordWriterBeginsItsGeneration(t *testing.T) {
 		t.Fatalf("armed-record writers:\n  %s", strings.Join(problems, "\n  "))
 	}
 }
+
+// markedRecordPackages are the extensions whose armed record's authority
+// leaves out a field the handler itself rewrites (handler.ContinuationAuthority,
+// InstallationAuthority, DeliveryAuthority): a decrement, a join's round, a
+// freeze, a renewal. There the generation survives the handler's own rebind,
+// so it cannot end the old record's proof; the written mark does
+// (handler.BeginWrittenRecord, binding-admission §24.1). REVISION's apply
+// record and IDENTITY's peer_config name the whole record and need none.
+var markedRecordPackages = []string{"ext/continuation", "ext/compute", "ext/subscription", "ext/network"}
+
+// armedRecordWrite is a binding these packages make from their own code.
+var armedRecordWrite = regexp.MustCompile(`\.TreeSet\(|\bw\.Set\(`)
+
+// notARecord names the writes in those packages that bind no armed record,
+// by a token on the line: a §3.10 lost-error marker.
+var notARecord = []string{"markerPath"}
+
+// TestEveryOwnWriteOfAnArmedRecordMarksIt fails on a binding in a
+// markedRecordPackages file whose function begins no written mark before it.
+// Such a write either binds a record its own engine will not arm (the mark is
+// what arms it), or, if the arming check were loosened to let it through,
+// leaves the record it replaced armed: a put of the old bytes would re-arm a
+// spent count, a fired round, a frozen installation or a renewed
+// subscription. Go had the second before 2026-12-12: a continuation of two
+// executions dispatched three times.
+func TestEveryOwnWriteOfAnArmedRecordMarksIt(t *testing.T) {
+	root := repoRoot(t)
+	writes, marked := 0, 0
+	var problems []string
+	for _, pkg := range markedRecordPackages {
+		ents, err := os.ReadDir(filepath.Join(root, pkg))
+		if err != nil {
+			t.Fatalf("read %s: %v", pkg, err)
+		}
+		for _, e := range ents {
+			name := e.Name()
+			if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(root, pkg, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(string(b), "\n")
+			for i, l := range lines {
+				if !armedRecordWrite.MatchString(l) {
+					continue
+				}
+				writes++
+				skip := false
+				for _, tok := range notARecord {
+					if strings.Contains(l, tok) {
+						skip = true
+					}
+				}
+				if skip {
+					continue
+				}
+				found := false
+				for j := i - 1; j >= 0 && !strings.HasPrefix(lines[j], "func "); j-- {
+					if strings.Contains(lines[j], "BeginWrittenRecord") {
+						found = true
+						break
+					}
+				}
+				if found {
+					marked++
+					continue
+				}
+				problems = append(problems, pkg+"/"+name+":"+strconv.Itoa(i+1)+": binds with no written mark begun before it in its function — "+
+					"mark the record it binds (handler.BeginWrittenRecord, then Bound), or add the line's token to notARecord with the reason")
+			}
+		}
+	}
+	// Fail closed on its own input: the writes known to exist.
+	if writes < 8 || marked < 6 {
+		problems = append(problems, "found "+strconv.Itoa(writes)+" own writes and "+strconv.Itoa(marked)+" marked, want at least 8 and 6 "+
+			"(continuation's bindOwn, compute's install and freeze, subscription's subscribe and renewal, network's maintain-peer): "+
+			"the scan is not looking at them, or a writer lost its mark")
+	}
+	sort.Strings(problems)
+	if len(problems) > 0 {
+		t.Fatalf("own writes of armed records:\n  %s", strings.Join(problems, "\n  "))
+	}
+}

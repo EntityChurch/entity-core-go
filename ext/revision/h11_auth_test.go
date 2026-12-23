@@ -437,3 +437,46 @@ func TestH11_ARecordNobodyArmedSuppressesNoVersion(t *testing.T) {
 		t.Error("the record survived the emit")
 	}
 }
+
+// TestARMReplay1_AnApplyRecordPutBackAfterItsCompletionCompletesNothing is
+// ARM-REPLAY-1 at REVISION (binding-admission §24.1: a proof ends with its
+// record). An apply stopped mid-way completes at a restart and its record is
+// removed. A put then binds the record's bytes back and puts head back at the
+// record's `from` (none), as rust measured on its own kernel: at the next
+// restart the completion binds nothing, and head stays where the put left it.
+// The fixture wires no commit observer, so the proof must end at the
+// removal itself (endApplyRecord), not only on the observer's commit.
+// Control: the stopped apply's own completion advances head to the version.
+//
+// Mutation: drop the release from endApplyRecord → red (the completion
+// re-applies and head advances again).
+func TestARMReplay1_AnApplyRecordPutBackAfterItsCompletionCompletesNothing(t *testing.T) {
+	f := newAutoVersionFixture(t)
+	drain(t, f)
+	h := NewHandler()
+	h.SetAutoVersioner(f.av)
+	v, _, _ := stoppedApply(t, f, h, 6)
+	ph := f.prefixHash("data/")
+	recHash, ok := f.li.Get(applyingPath(ph))
+	if !ok {
+		t.Fatal("rig: no apply record after the stop")
+	}
+
+	f.av.Load() // the restart: the completion runs
+	if head, _ := f.head("data/"); head != v {
+		t.Fatalf("control: head is %s after the completion, want the version %s", head, v)
+	}
+	if _, ok := f.applying(t, ph); ok {
+		t.Fatal("rig: the record survived its completion")
+	}
+
+	// The put: head back at `from` (none), the record bound again.
+	f.li.Remove(headPath(ph))
+	f.li.Set(applyingPath(ph), recHash)
+	drain(t, f)
+
+	f.av.Load() // the next restart
+	if head, ok := f.head("data/"); ok {
+		t.Fatalf("an apply record put back after its completion completed again: head is %s, want none, where the put left it", head)
+	}
+}

@@ -19,8 +19,9 @@ import (
 // or nothing, when the capability is not the subscriber's own or does not
 // authorize subscribe over the pattern.
 
-// plantSlot binds a subscription record at its own slot, as a principal with
-// tree:put over system/subscription/* could: no subscribe ran.
+// plantSlot binds a subscription record at its own slot with the proof
+// subscribe leaves (armAsSubscribed), so what Load judges is the record's
+// re-decision: a capability that no longer holds, or never did.
 func plantSlot(t *testing.T, r *leanRig, id string, subscriber, subCap hash.Hash, disclosure string) {
 	t.Helper()
 	r.engine.store.Put(r.identity) // the granter's identity, as subscribe keeps it
@@ -48,6 +49,7 @@ func plantSlot(t *testing.T, r *leanRig, id string, subscriber, subCap hash.Hash
 	if err := r.engine.locationIndex.Set("system/subscription/"+id, h); err != nil {
 		t.Fatal(err)
 	}
+	armAsSubscribed(t, r.engine.store, r.kp.PeerID(), "system/subscription/"+id, ent)
 }
 
 // restart is a fresh engine over the same store and tree, loaded.
@@ -281,6 +283,7 @@ func TestStoredVerdictLoad_ANonAbsolutePatternArmsNothing(t *testing.T) {
 	if err := r.engine.locationIndex.Set("system/subscription/sub-bare", h); err != nil {
 		t.Fatal(err)
 	}
+	armAsSubscribed(t, r.engine.store, r.kp.PeerID(), "system/subscription/sub-bare", ent)
 
 	e := restart(r)
 	if got, ok := armed(e, "sub-bare"); ok {

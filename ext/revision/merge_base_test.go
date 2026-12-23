@@ -223,8 +223,41 @@ func TestCheckRelationship_AFoundAnswerIsNeverRefused(t *testing.T) {
 	}
 }
 
-// REV-SHALLOW-REFUSES at the handler: a bare merge, find-ancestor and status
-// each answer 409 shallow_history naming the boundary, never a guess.
+// REV-SHALLOW-RELATION-3 (FOLLOWING Am. 6 §16.2), at the walk: two diverged
+// heads over a common X whose parent is not held. Both walks reach X, so it
+// hides neither head → diverged, and the base is X. Control: a boundary only
+// one walk reaches → no answer, naming it.
+func TestCheckRelationship_ABoundaryBothWalksReachHidesNeitherHead(t *testing.T) {
+	r := newDagRig()
+	x := r.version(t, true, r.version(t, false))
+	a := r.version(t, true, x)
+	b := r.version(t, true, x)
+	for _, pair := range [][2]hash.Hash{{a, b}, {b, a}} {
+		if rel, sv := checkRelationship(r.cs, pair[0], pair[1]); rel != relDiverged || !sv.IsZero() {
+			t.Fatalf("relationship = %q %s; want diverged: X is reached by both walks", rel, sv)
+		}
+		if ba := mergeBase(r.cs, pair[0], pair[1]); ba.base != x || !ba.shallow.IsZero() {
+			t.Fatalf("mergeBase = %+v; want base %s (X)", ba, x)
+		}
+	}
+
+	// Control: b's side reaches its own boundary y, which a's walk never
+	// reaches; b could lie behind it, so there is no answer.
+	r2 := newDagRig()
+	x2 := r2.version(t, true, r2.version(t, false))
+	a2 := r2.version(t, true, x2)
+	y := r2.version(t, true, r2.version(t, false))
+	b2 := r2.version(t, true, x2, y)
+	for _, pair := range [][2]hash.Hash{{a2, b2}, {b2, a2}} {
+		if rel, sv := checkRelationship(r2.cs, pair[0], pair[1]); rel != "" || sv != y {
+			t.Fatalf("control: relationship = %q %s; want no answer naming %s (y)", rel, sv, y)
+		}
+	}
+}
+
+// REV-SHALLOW-REFUSES at the handler: a bare merge and find-ancestor each
+// answer 409 shallow_history naming the boundary, never a guess. status walks
+// nothing and answers 200 at the same state (FOLLOWING Am. 6 §16.1).
 func TestShallowHistory_MergeFindAncestorAndStatusRefuse(t *testing.T) {
 	h := NewHandler()
 	hctx := newTestContext()
@@ -258,7 +291,9 @@ func TestShallowHistory_MergeFindAncestorAndStatusRefuse(t *testing.T) {
 	resp, _ = h.Handle(context.Background(), makeRequest(t, hctx, "find-ancestor", types.RevisionAncestorParamsData{Prefix: "data/", VersionA: mine.Version, VersionB: newest}))
 	want("find-ancestor", resp)
 	resp, _ = h.Handle(context.Background(), makeRequest(t, hctx, "status", types.RevisionStatusParamsData{Prefix: "data/"}))
-	want("status", resp)
+	if st, _ := types.RevisionStatusDataFromEntity(resp.Result); resp.Status != 200 || st.Head != mine.Version {
+		t.Fatalf("status at a cut remote history: %d head %s; want 200 head %s: status walks nothing (§16.1)", resp.Status, st.Head, mine.Version)
+	}
 
 	// Control: the hidden version held → merge proceeds, status answers.
 	hctx.Store.Put(hiddenEnt)

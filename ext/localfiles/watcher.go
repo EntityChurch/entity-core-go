@@ -38,6 +38,7 @@ type watcher struct {
 	cancel     context.CancelFunc
 	bgCtx      *store.MutationContext // background context for watcher writes; each write takes a copy (writeCtx)
 	cache      *statCache             // L7 fast-path; shared with handler
+	modes      *modeProbe             // FILES A14-7: which file systems keep modes
 
 	// Debounce buffer: relative path → latest event type.
 	pending map[string]fsEventType
@@ -89,6 +90,7 @@ func newWatcher(root *RootMapping, debounceMs uint64, cs store.ContentStore, li 
 		li:         li,
 		logger:     logger,
 		cache:      cache,
+		modes:      defaultModeProbe,
 		pending:    make(map[string]fsEventType),
 	}, nil
 }
@@ -121,20 +123,10 @@ func (w *watcher) initialScan() {
 		if err != nil || info == nil {
 			return nil
 		}
-		if info.IsDir() {
-			if matchesExclude(info.Name(), w.root.Exclude) {
-				return filepath.SkipDir
-			}
-			return nil
+		w.queueScanned(path, info)
+		if info.IsDir() && matchesExclude(info.Name(), w.root.Exclude) && path != w.root.FSRoot {
+			return filepath.SkipDir
 		}
-		if fileSkipped(info.Name(), w.root.Exclude, w.root.Include) {
-			return nil
-		}
-		relPath, relErr := filepath.Rel(w.root.FSRoot, path)
-		if relErr != nil {
-			return nil
-		}
-		w.pending[relPath] = fsCreated
 		return nil
 	})
 	hasPending := len(w.pending) > 0
@@ -142,6 +134,47 @@ func (w *watcher) initialScan() {
 	if hasPending {
 		w.flush()
 	}
+}
+
+// queueScanned queues one path a walk found, the caller holding w.mu: a
+// file or a link (FILES A14-1: a link is indexed as written), and a directory
+// below the root, which flush binds as a directory entry only while it is
+// empty. A walk never follows a link (filepath.Walk reports it by Lstat).
+func (w *watcher) queueScanned(path string, info os.FileInfo) {
+	if path == w.root.FSRoot || isModeProbe(path) {
+		return
+	}
+	if info.IsDir() {
+		if matchesExclude(info.Name(), w.root.Exclude) {
+			return
+		}
+	} else if fileSkipped(info.Name(), w.root.Exclude, w.root.Include) {
+		return
+	}
+	relPath, err := filepath.Rel(w.root.FSRoot, path)
+	if err != nil {
+		return
+	}
+	w.pending[relPath] = fsCreated
+}
+
+// seedDir watches a directory created under the mount and queues what it
+// already holds: a directory moved in arrives as one event, and fsnotify
+// reports nothing about its contents. The caller holds w.mu.
+func (w *watcher) seedDir(dir string) {
+	_ = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info == nil {
+			return nil
+		}
+		if info.IsDir() {
+			if matchesExclude(info.Name(), w.root.Exclude) {
+				return filepath.SkipDir
+			}
+			_ = w.fsw.Add(path)
+		}
+		w.queueScanned(path, info)
+		return nil
+	})
 }
 
 // Stop stops the watcher and waits for it: the event loop's final flush of
@@ -197,28 +230,32 @@ func (w *watcher) handleFSEvent(event fsnotify.Event) {
 		return
 	}
 
-	// Skip directories (tracked implicitly via their contents). Include
-	// filter does NOT apply to dirs — otherwise an Include of "*.md"
-	// would refuse to add a subdir watch.
-	info, err := os.Stat(event.Name)
-	if err == nil && info.IsDir() {
-		// If a new directory is created, add it to the watcher.
-		if event.Has(fsnotify.Create) {
-			w.fsw.Add(event.Name)
-		}
+	if isModeProbe(event.Name) {
 		return
 	}
+
+	// A directory (never a link to one: Lstat, so a link is indexed as a
+	// link and never watched through) is queued so flush can bind it while
+	// it is empty (A14-1). Include does NOT apply to dirs — otherwise an
+	// Include of "*.md" would refuse to add a subdir watch.
+	info, err := os.Lstat(event.Name)
+	isDir := err == nil && info.IsDir()
 
 	// Apply include patterns (file-only). When stat fails (e.g. a
 	// delete event after the file is gone), apply Include on the
 	// basename anyway — a deleted non-included file shouldn't trigger
 	// downstream ingest cleanup since it was never ingested.
-	if !matchesInclude(baseName, w.root.Include) {
+	if !isDir && !matchesInclude(baseName, w.root.Include) {
 		return
 	}
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
+
+	// A new directory is watched, and what it already holds is queued.
+	if isDir && event.Has(fsnotify.Create) {
+		w.seedDir(event.Name)
+	}
 
 	// Determine event type and coalesce with existing pending events (§6.3).
 	var evtType fsEventType
@@ -284,143 +321,148 @@ func (w *watcher) flush() {
 	w.mu.Unlock()
 	w.logf("localfiles: flush %d pending events", len(pending))
 
+	b := w.binder()
 	for relPath, evtType := range pending {
 		treePath := w.root.Prefix + filepath.ToSlash(relPath)
+		fsPath := filepath.Join(w.root.FSRoot, relPath)
+
+		// F-1 as A14-2 widens it: nothing at or below a folder's .folder is
+		// a file, and its .merge-rule is its rule record. Neither is ever
+		// indexed from a disk, created or deleted there.
+		if reservedInFolder(treePath) {
+			continue
+		}
 
 		if evtType == fsDeleted {
-			var rmErr error
-			if cw, ok := w.li.(store.ContextualWriter); ok && w.bgCtx != nil {
-				_, _, _, rmErr = cw.RemoveWithContext(treePath, w.writeCtx())
-			} else {
-				_, _, rmErr = w.li.Remove(treePath)
-			}
-			if rmErr != nil {
-				w.logf("localfiles: watcher unbind error for %s: %v", treePath, rmErr)
+			if err := b.remove(treePath); err != nil {
+				w.logf("localfiles: watcher unbind error for %s: %v", treePath, err)
 			}
 			// L7: drop cache entry; the path no longer maps to a blob.
 			if w.cache != nil {
-				w.cache.Invalidate(filepath.Join(w.root.FSRoot, relPath))
+				w.cache.Invalidate(fsPath)
+			}
+			// The directory it left may now be empty (A14-1).
+			if parent := filepath.Dir(fsPath); parent != w.root.FSRoot && dirIsEmpty(w.root, parent) {
+				if rel, err := filepath.Rel(w.root.FSRoot, parent); err == nil {
+					if _, err := bindEmptyDir(b, w.root, w.root.Prefix+filepath.ToSlash(rel)); err != nil {
+						w.logf("localfiles: watcher bind error for %s: %v", rel, err)
+					}
+				}
 			}
 			continue
 		}
 
-		fsPath := filepath.Join(w.root.FSRoot, relPath)
-
-		// Apply BOTH §8.3 defenses — the same enforceContainment the EXECUTE
-		// side runs, not a local approximation of half of it.
-		//
-		// This used to Lstat the leaf only. That refuses a symlinked FILE but
-		// not a symlinked PARENT DIRECTORY: a file appearing under a planted
-		// directory symlink Lstats as an ordinary file, so the watcher ingested
-		// content from outside the root into the content store and the tree and
-		// propagated it cross-peer. §8.3 names the watcher's debounce-flush
-		// ingest as one of the six callsites that MUST apply both, and it was
-		// applying one.
-		if err := enforceContainment(w.root, fsPath, relPath); err != nil {
+		// §8.3's parent-traversal defense — the same one the EXECUTE side
+		// runs. A file appearing under a planted directory symlink resolves
+		// outside the root and is refused here. The leaf is never followed:
+		// a link is indexed as a link (A14-1), a file is read only after
+		// Lstat says it is regular.
+		if _, err := parentContained(w.root, fsPath, relPath); err != nil {
 			w.logf("localfiles: watcher refusing %s: %v", fsPath, err)
 			continue
 		}
-		if _, err := os.Lstat(fsPath); err != nil {
-			// File may have been deleted between event and flush.
-			continue
-		}
-
-		// Skip directories.
-		info, err := os.Stat(fsPath)
+		info, err := os.Lstat(fsPath)
 		if err != nil {
-			// File may have been deleted between event and flush.
-			continue
-		}
-		if info.IsDir() {
+			// Deleted between event and flush.
 			continue
 		}
 
-		// L-2 (v1.6 DRAFT 4 §11a, APP-CONVENTION-FILES F-3): bytes that hash,
-		// under the bound blob's own chunking, to the record already bound
-		// here are not a write. This is what stops a reverse write's own disk
-		// write, a touch or a rescan from minting a new record that would sync
-		// back to every replica.
-		if unchangedOnDisk(w.cache, w.cs, w.li, treePath, fsPath) {
-			continue
-		}
-
-		// L7 §10.2 fast path: a fresh stat-cache entry at the local default
-		// chunking skips the read + chunk + put. Common for notification
-		// storms on a file whose record this mount has not bound yet.
-		var blobHash hash.Hash
-		if w.cache != nil {
-			if bh, ok := w.cache.Lookup(fsPath, info, types.ChunkingFastCDC, types.DefaultChunkSize); ok {
-				if _, held := w.cs.Get(bh); held {
-					blobHash = bh
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			target, err := os.Readlink(fsPath)
+			if err != nil {
+				w.logf("localfiles: watcher readlink error for %s: %v", fsPath, err)
+				continue
+			}
+			if _, err := bindLink(b, w.root, treePath, []byte(target)); err != nil {
+				w.logf("localfiles: watcher bind error for %s: %v", treePath, err)
+			}
+		case info.IsDir():
+			if dirIsEmpty(w.root, fsPath) {
+				if _, err := bindEmptyDir(b, w.root, treePath); err != nil {
+					w.logf("localfiles: watcher bind error for %s: %v", treePath, err)
 				}
 			}
+		case info.Mode().IsRegular():
+			if _, err := bindFile(b, w.modes, w.root, w.fileSource(treePath, fsPath, info)); err != nil {
+				// Watcher is a background goroutine — no caller to propagate
+				// to. Loud log is the contract: the operator must see that
+				// ingest state diverged from the filesystem. Per V7 §2688 the
+				// binding did not commit.
+				w.logf("localfiles: watcher bind error for %s: %v", treePath, err)
+			}
+		default:
+			// A device, a FIFO or a socket: §2 cannot carry it.
+			w.logf("localfiles: watcher skipping %s: not a file, a link or a directory", fsPath)
 		}
-		if blobHash.IsZero() {
+	}
+}
+
+// fileSource is what the watcher knows of a regular file: L-2 over the bytes,
+// the canonical blob built only if an entry is written (the stat cache's
+// fast path first), and the disk's time as the declaration a bridge makes
+// for bytes nobody else wrote. No media type: an extension guess is a host's
+// display-time inference and never goes into a record that travels (F-2).
+func (w *watcher) fileSource(treePath, fsPath string, info os.FileInfo) fileSource {
+	return fileSource{
+		treePath: treePath,
+		fsPath:   fsPath,
+		// L-2 (APP-CONVENTION-FILES F-3): bytes that hash, under the bound
+		// blob's own chunking, to the content already bound here are not a
+		// write. This is what stops a reverse write's own disk write, a touch
+		// or a rescan from minting a new entry that would sync to every
+		// replica.
+		unchanged: unchangedOnDisk(w.cache, w.cs, w.li, treePath, fsPath),
+		declared:  DeclarationData{ModifiedAt: diskModifiedAt(info)},
+		blob: func() (hash.Hash, error) {
+			// L7 §10.2 fast path: a fresh stat-cache entry at the canonical
+			// chunking skips the read + chunk + put.
+			if w.cache != nil {
+				if bh, ok := w.cache.Lookup(fsPath, info, types.ChunkingFastCDC, types.DefaultChunkSize); ok {
+					if _, held := w.cs.Get(bh); held {
+						return bh, nil
+					}
+				}
+			}
 			rawBytes, err := os.ReadFile(fsPath)
 			if err != nil {
-				w.logf("localfiles: watcher read error for %s: %v", fsPath, err)
-				continue
+				return hash.Hash{}, err
 			}
-
-			// CONTENT 3.9 §1.3 — the canonical blob. Edit stability does the
-			// cost-of-edit work: a 1-byte change re-uses almost all chunks;
-			// only the boundary-disturbed chunk is new.
-			blobEnt, chunkEntities, err := content.BuildCanonical(rawBytes)
+			// CONTENT 3.9 §1.3 — the canonical blob (W6).
+			bh, err := content.StoreCanonical(rawBytes, w.cs)
 			if err != nil {
-				w.logf("localfiles: watcher build blob error for %s: %v", fsPath, err)
-				continue
+				return hash.Hash{}, err
 			}
-			for _, c := range chunkEntities {
-				if _, err := w.cs.Put(c); err != nil {
-					w.logf("localfiles: watcher chunk put error for %s: %v", fsPath, err)
-					continue
-				}
-			}
-			bh, err := w.cs.Put(blobEnt)
-			if err != nil {
-				w.logf("localfiles: watcher blob put error for %s: %v", fsPath, err)
-				continue
-			}
-			blobHash = bh
 			if w.cache != nil {
-				w.cache.Update(fsPath, info, blobHash, types.ChunkingFastCDC, types.DefaultChunkSize)
+				w.cache.Update(fsPath, info, bh, types.ChunkingFastCDC, types.DefaultChunkSize)
 			}
-		}
+			return bh, nil
+		},
+	}
+}
 
-		// L-1: the bound record is app/files/file. These bytes are new at
-		// this path and nobody declared a writer's time, so the disk's
-		// modification time is the declaration, taken once, here. No media
-		// type: an extension guess is a host's display-time inference and
-		// never goes into a record that travels (F-2).
-		fileData := AppFileData{
-			Content:    blobHash,
-			Size:       uint64(info.Size()),
-			ModifiedAt: diskModifiedAt(info),
-		}
-		fileEntity, err := fileData.ToEntity()
-		if err != nil {
-			w.logf("localfiles: watcher file entity error: %v", err)
-			continue
-		}
-		fh, err := w.cs.Put(fileEntity)
-		if err != nil {
-			w.logf("localfiles: watcher store error: %v", err)
-			continue
-		}
-		var setErr error
-		if cw, ok := w.li.(store.ContextualWriter); ok && w.bgCtx != nil {
-			_, setErr = cw.SetWithContext(treePath, fh, w.writeCtx())
-		} else {
-			setErr = w.li.Set(treePath, fh)
-		}
-		if setErr != nil {
-			// Watcher is a background goroutine — no caller to propagate to.
-			// Loud log is the contract: the operator must see that ingest
-			// state diverged from the filesystem. Per V7 §2688 the binding
-			// did not commit; the file is effectively absent from the tree.
-			w.logf("localfiles: watcher bind error for %s: %v", treePath, setErr)
-			continue
-		}
+// binder is the watcher's write road: its own-code index, each write under a
+// fresh copy of its mutation context.
+func (w *watcher) binder() binder {
+	return binder{
+		cs:  w.cs,
+		li:  w.li,
+		put: w.cs.Put,
+		set: func(p string, h hash.Hash) error {
+			if cw, ok := w.li.(store.ContextualWriter); ok && w.bgCtx != nil {
+				_, err := cw.SetWithContext(p, h, w.writeCtx())
+				return err
+			}
+			return w.li.Set(p, h)
+		},
+		remove: func(p string) error {
+			if cw, ok := w.li.(store.ContextualWriter); ok && w.bgCtx != nil {
+				_, _, _, err := cw.RemoveWithContext(p, w.writeCtx())
+				return err
+			}
+			_, _, err := w.li.Remove(p)
+			return err
+		},
 	}
 }
 

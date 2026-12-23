@@ -121,5 +121,38 @@ func DeclaredExclusions() []DeclaredExclusion {
 				"the highest-consequence hole in this extension and the one an in-process test is least " +
 				"able to speak for.",
 		},
+		{
+			VectorID: "REV-PULL-OPEN-ONLY-FIRST",
+			SpecRef:  "EXTENSION-REVISION §4.4.8 as amended by PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3r.2; its satisfaction mode ruled at §3s.2 (GUIDE-CONFORMANCE §5.2b.1)",
+			Why: "Open-only is a host's mark on its own dispatch: no wire field produces it, so no " +
+				"conformance client can put a pull into open-only mode. No seam is added to make it " +
+				"reachable, since its only purpose would be the test (§3s.2).",
+			SatisfiedBy: "in-process: TestDialOnly_IsReadBeforeTheOutboundGate (core/protocol/nodial_test.go) — " +
+				"a handler whose grant does not reach the remote sub-dispatches under the open-only option " +
+				"with no session open → 503 no_open_connection, and nothing is sent; with a session open, " +
+				"or without the option, the outbound gate judges and refuses 403.",
+			Mutation: "EXECUTED 2026-12-12 at go, by hand (not in the unit suite: that would need the seam " +
+				"§3s.2 declines): the open-only check in Dispatcher's remote branch (core/protocol/local.go) " +
+				"moved below authorizeOutboundSubdispatch → the open-only row answered 403 capability_denied, " +
+				"red. Restored.",
+			Voids: "This exclusion is void the moment a wire field, or any caller a conformance client can " +
+				"reach, sets the open-only option on a pull. The row is then driven over the wire.",
+		},
+		{
+			VectorID: "REV-STALE-PICK-1",
+			SpecRef:  "EXTENSION-REVISION §4.4 (cherry-pick, revert) as amended by PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3q.3; its satisfaction mode ruled at §3s.2 (GUIDE-CONFORMANCE §5.2b.1)",
+			Why: "The row needs head to move between the operation's read of head and its compare-and-swap. " +
+				"Over the wire that is a race no conformance client can order, and no seam is added to " +
+				"order it (§3s.2).",
+			SatisfiedBy: "in-process: TestStalePickAndRevert_HeadMovesBeforeTheSwap (ext/revision/stale_pick_test.go) — " +
+				"a test-side store hook moves head after cherry-pick / revert read it and before the swap → " +
+				"200 stale_local_head_retry, no version key, source / reverted as the request named them, " +
+				"and head left where the other writer put it.",
+			Mutation: "EXECUTED 2026-12-12 at go, by hand: the stale answers of cherry-pick and revert " +
+				"(ext/revision/cherry_pick.go, revert.go) filled `version` with the version they had built → " +
+				"both arms red (\"a stale answer carries version\"). Restored.",
+			Voids: "This exclusion is void if a wire caller can order a head move between the read and the " +
+				"swap (a hold or a hook reachable over the wire). The row is then driven over the wire.",
+		},
 	}
 }

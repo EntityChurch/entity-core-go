@@ -38,6 +38,9 @@ func (h *Handler) handleRead(ctx context.Context, req *handler.Request) (*handle
 	if err != nil {
 		return handler.NewErrorResponse(403, "path_traversal_rejected", err.Error())
 	}
+	if reservedInFolder(treePath) {
+		return handler.NewErrorResponse(400, "invalid_params", "a folder's .folder and .merge-rule are not files (APP-CONVENTION-FILES F-1, A14-2)")
+	}
 
 	info, err := os.Stat(fsPath)
 	if os.IsNotExist(err) {
@@ -85,14 +88,18 @@ func (h *Handler) handleRead(ctx context.Context, req *handler.Request) (*handle
 		return handler.NewErrorResponse(500, "internal_error", "create file entity: "+err.Error())
 	}
 
-	// L-1: the result above is local/files/file and is never bound; the
-	// path binds app/files/file. L-2: bytes the bound record already names
-	// are not a write, so a read of an unchanged file binds nothing.
-	if !unchangedBytes(store.DurableContent(hctx.Store), store.DurableIndex(hctx.LocationIndex), treePath, rawBytes, blobHash) {
-		rec := AppFileData{Content: blobHash, Size: uint64(info.Size()), ModifiedAt: diskModifiedAt(info)}
-		if err := bindFileRecord(hctx, treePath, rec, "read"); err != nil {
-			return handler.NewErrorResponse(500, "storage_error", "bind file record: "+err.Error())
-		}
+	// FILES A14-1: the result above is local/files/file and is never bound;
+	// the path binds a file-bundle entry. F-3: an unchanged entry (bytes and
+	// flag) is not a write, so a read of an unchanged file binds nothing.
+	src := fileSource{
+		treePath:  treePath,
+		fsPath:    fsPath,
+		unchanged: unchangedBytes(store.DurableContent(hctx.Store), store.DurableIndex(hctx.LocationIndex), treePath, rawBytes, blobHash),
+		blob:      func() (hash.Hash, error) { return blobHash, nil },
+		declared:  DeclarationData{ModifiedAt: diskModifiedAt(info)},
+	}
+	if _, err := bindFile(hctxBinder(hctx, "read"), h.modes, root, src); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "bind file entry: "+err.Error())
 	}
 
 	// DOMAIN-LOCAL-FILES v1.3 §10.5 V3 — when the root is configured with
@@ -156,6 +163,9 @@ func (h *Handler) handleWrite(ctx context.Context, req *handler.Request) (*handl
 	fsPath, relativePath, err := resolveFSPath(root, string(hctx.LocalPeerID), treePath)
 	if err != nil {
 		return handler.NewErrorResponse(403, "path_traversal_rejected", err.Error())
+	}
+	if reservedInFolder(treePath) {
+		return handler.NewErrorResponse(400, "invalid_params", "a folder's .folder and .merge-rule are not files (APP-CONVENTION-FILES F-1, A14-2)")
 	}
 
 	params, err := WriteRequestDataFromEntity(req.Params)
@@ -267,18 +277,35 @@ func (h *Handler) handleWrite(ctx context.Context, req *handler.Request) (*handl
 		return handler.NewErrorResponse(500, "internal_error", "create file entity: "+err.Error())
 	}
 
-	// L-1 / L-2, as at read: the path binds app/files/file unless the bytes
-	// are the ones its record already names (an app saving without a
-	// change). The record's media type is the caller's declaration or
-	// nothing; the result's may be a guess, because the result is not bound.
+	// As at read: the path binds a file-bundle entry unless the entry bound
+	// there is the one this write would bind (an app saving without a
+	// change). Its content is the canonical blob (W6): a content-mode write
+	// naming a blob chunked otherwise binds the bytes re-chunked, and its
+	// result still names the caller's blob. The writer's declarations —
+	// the caller's media type or nothing, and the time — sit beside the
+	// entry (A14-2); the result's media type may be a guess, because the
+	// result is not bound.
 	if info != nil {
 		h.statCache.Update(fsPath, info, blobHash, blobChunking(blobEnt), blobChunkSize(blobEnt))
 	}
-	if !unchangedOnDisk(h.statCache, store.DurableContent(hctx.Store), store.DurableIndex(hctx.LocationIndex), treePath, fsPath) {
-		rec := AppFileData{Content: blobHash, Size: size, MediaType: declaredMediaType(params.MediaType), ModifiedAt: modTime}
-		if err := bindFileRecord(hctx, treePath, rec, "write"); err != nil {
-			return handler.NewErrorResponse(500, "storage_error", "bind file record: "+err.Error())
-		}
+	src := fileSource{
+		treePath:  treePath,
+		fsPath:    fsPath,
+		unchanged: unchangedOnDisk(h.statCache, store.DurableContent(hctx.Store), store.DurableIndex(hctx.LocationIndex), treePath, fsPath),
+		blob: func() (hash.Hash, error) {
+			if hasBytes {
+				return blobHash, nil
+			}
+			raw, err := os.ReadFile(fsPath)
+			if err != nil {
+				return hash.Hash{}, err
+			}
+			return content.StoreCanonical(raw, hctx.Store)
+		},
+		declared: DeclarationData{MediaType: declaredMediaType(params.MediaType), ModifiedAt: modTime},
+	}
+	if _, err := bindFile(hctxBinder(hctx, "write"), h.modes, root, src); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "bind file entry: "+err.Error())
 	}
 
 	// §4.3 inline-include: blob always, chunks when small. Bytes-mode
@@ -344,6 +371,10 @@ func (h *Handler) handleList(ctx context.Context, req *handler.Request) (*handle
 			continue
 		}
 
+		if reservedInFolder(treePath + entry.Name()) {
+			continue
+		}
+
 		childEntry := DirectoryEntryData{
 			Name:       entry.Name(),
 			EntityPath: treePath + entry.Name(),
@@ -399,6 +430,9 @@ func (h *Handler) handleDelete(ctx context.Context, req *handler.Request) (*hand
 	fsPath, relativePath, err := resolveFSPath(root, string(hctx.LocalPeerID), treePath)
 	if err != nil {
 		return handler.NewErrorResponse(403, "path_traversal_rejected", err.Error())
+	}
+	if reservedInFolder(treePath) {
+		return handler.NewErrorResponse(400, "invalid_params", "a folder's .folder and .merge-rule are not files (APP-CONVENTION-FILES F-1, A14-2)")
 	}
 
 	existed := true
@@ -824,6 +858,13 @@ func modeToKeep(fsPath string) os.FileMode {
 // closes the "10 GB OOMs the receiver" cliff DOMAIN-LOCAL-FILES v1.3
 // Amendment 1 L4 named.
 func streamReassembleToFile(get func(hash.Hash) (entity.Entity, bool), blobEnt entity.Entity, fsPath string) error {
+	return streamReassembleToFileMode(get, blobEnt, fsPath, modeToKeep(fsPath))
+}
+
+// streamReassembleToFileMode is streamReassembleToFile leaving the file with
+// mode, set on the temp before the rename: the reverse write of a file entry
+// applies its executable flag that way (FILES A14-6).
+func streamReassembleToFileMode(get func(hash.Hash) (entity.Entity, bool), blobEnt entity.Entity, fsPath string, mode os.FileMode) error {
 	// CONTENT 3.9 §2.1, §3.3: a malformed blob is never reassembled, and every
 	// chunk's length is checked against the blob's sizes as it streams.
 	blob, err := content.DecodeWellFormed(blobEnt)
@@ -883,7 +924,7 @@ func streamReassembleToFile(get func(hash.Hash) (entity.Entity, bool), blobEnt e
 	// CG-08e-1): a temp file is created 0600, and a replacing write that
 	// set a literal 0644 cleared an executable bit on every sync. Set on
 	// the temp before the rename, so the path never shows another mode.
-	_ = os.Chmod(tmpPath, modeToKeep(fsPath))
+	_ = os.Chmod(tmpPath, mode)
 	if err := os.Rename(tmpPath, fsPath); err != nil {
 		cleanup()
 		return err

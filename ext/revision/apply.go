@@ -83,6 +83,11 @@ type applyWriter struct {
 	// apply with errApplyWithdrawn. A first apply checked every binding
 	// before its first write (authorizeTranscription) and leaves it nil.
 	bindOK func(path string) bool
+	// release, when set, ends every retention at a path whose record this
+	// writer removed (handler.ReleaseBound): the apply record's proof ends
+	// with the record, whether or not a commit observer is wired
+	// (binding-admission §24.1).
+	release func(path string) error
 	// recorded, when set, is called once the record is bound.
 	recorded func()
 }
@@ -258,8 +263,21 @@ func applyVersion(w applyWriter, prefix, ph string, from, target, capability has
 	if stopAt("record", len(steps)) {
 		return errApplyStopped
 	}
-	if err := w.remove(applyingPath(ph)); err != nil {
+	if err := endApplyRecord(w, ph); err != nil {
 		return fmt.Errorf("remove apply record: %w", err)
+	}
+	return nil
+}
+
+// endApplyRecord removes the apply record at ph and ends its proof: a
+// record a put binds back after this carries no generation, and its
+// completion binds nothing (binding-admission §24.1, row ARM-REPLAY-1).
+func endApplyRecord(w applyWriter, ph string) error {
+	if err := w.remove(applyingPath(ph)); err != nil {
+		return err
+	}
+	if w.release != nil {
+		return w.release(applyingPath(ph))
 	}
 	return nil
 }
@@ -312,7 +330,7 @@ func completeApply(w applyWriter, ph string, standing func(types.RevisionApplyin
 	}
 	head, hasHead := w.get(headPath(ph))
 	if hasHead && head == rec.Version {
-		return rec.Prefix, true, w.remove(applyingPath(ph))
+		return rec.Prefix, true, endApplyRecord(w, ph)
 	}
 	if hasHead == rec.From.IsZero() || (hasHead && head != rec.From) {
 		// Head is neither the version applied nor its from: something else
@@ -321,21 +339,21 @@ func completeApply(w applyWriter, ph string, standing func(types.RevisionApplyin
 		// binding that landed was conditional, so it is a live write the next
 		// version records. go answered an error here, which also let a record
 		// nobody armed stop the prefix's versioning on every emit.
-		return rec.Prefix, true, w.remove(applyingPath(ph))
+		return rec.Prefix, true, endApplyRecord(w, ph)
 	}
 	if rec.Capability.IsZero() {
-		return rec.Prefix, true, w.remove(applyingPath(ph))
+		return rec.Prefix, true, endApplyRecord(w, ph)
 	}
 	sw, holds, err := standing(rec)
 	if err != nil {
 		return rec.Prefix, true, err
 	}
 	if !holds {
-		return rec.Prefix, true, w.remove(applyingPath(ph))
+		return rec.Prefix, true, endApplyRecord(w, ph)
 	}
 	err = applyVersion(sw, rec.Prefix, ph, rec.From, rec.Version, rec.Capability)
 	if errors.Is(err, errApplyWithdrawn) {
-		return rec.Prefix, true, w.remove(applyingPath(ph))
+		return rec.Prefix, true, endApplyRecord(w, ph)
 	}
 	return rec.Prefix, true, err
 }
@@ -451,8 +469,9 @@ func hctxWriter(hctx *handler.HandlerContext, op string, warnings *[]types.Revis
 			}
 			return err
 		},
-		cs:  hctx.Store,
-		cas: hctx.LocationIndex.CompareAndSwap,
+		release: hctx.ReleaseBound,
+		cs:      hctx.Store,
+		cas:     hctx.LocationIndex.CompareAndSwap,
 	}
 }
 

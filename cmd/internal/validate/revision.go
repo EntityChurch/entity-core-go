@@ -97,6 +97,25 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare(rowRevisionAncestorsAdmitted, revisionAncestorsDeclaration)
 	r.Declare(rowAmbientSendCarriesTheDeliveredGrant, ambientSendCarriesTheDeliveredGrantDeclaration)
 	r.Declare(rowRevisionDeferFetchEntities, revisionDeferFetchEntitiesDeclaration)
+	// REVISION DRAFT 2's wire rows (revision_draft2_shallow.go,
+	// revision_draft2_rule.go).
+	r.Declare(rowRevShallowRefuses, revShallowRefusesDecl)
+	r.Declare(rowRevShallowCommon, revShallowCommonDecl)
+	r.Declare(rowRevShallowRelation1, revShallowRelation1Decl)
+	r.Declare(rowRevShallowRelation2, revShallowRelation2Decl)
+	r.Declare(rowRevShallowRelation3, revShallowRelation3Decl)
+	r.Declare(rowRevShallowDeepen2, revShallowDeepen2Decl)
+	r.Declare(rowRevPullDeepen404, revPullDeepen404Decl)
+	r.Declare(rowRevPullRefused, revPullRefusedDecl)
+	r.Declare(rowRevPullWithheld, revPullWithheldDecl)
+	r.Declare(rowRevPullUnreachable, revPullUnreachableDecl)
+	r.Declare(rowRevPullSincePointer, revPullSincePointerDecl)
+	r.Declare(rowRevRuleFromBase, revRuleFromBaseDecl)
+	r.Declare(rowRevRuleNamesNoHandler, revRuleNamesNoHandlerDecl)
+	r.Declare(rowRevRuleChangesAtBase, revRuleChangesAtBaseDecl)
+	r.Declare(rowRevRuleMarker, revRuleMarkerDecl)
+	r.Declare(rowRevKeepBothOrderBeside, revKeepBothOrderBesideDecl)
+	r.Declare(rowRevKeepBothName, revKeepBothNameDecl)
 
 	r.Declare("commit_version_nonzero", "REVISION §4.3.1")
 	r.Declare("commit_root_nonzero", "REVISION §4.3.1")
@@ -2694,6 +2713,10 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 	runRevisionPutPerPath(ctx, client, r)
 	runRevisionPartialReaderRows(ctx, client, r)
 	runRevisionDeferRows(ctx, client, r)
+	// REVISION DRAFT 2's wire rows (FOLLOWING R-3, R-4; kept-version H-8,
+	// H-14, H-15).
+	addDraft2ShallowRows(ctx, client, r)
+	addDraft2RuleRows(ctx, client, r)
 
 	return r.Results()
 }

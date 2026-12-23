@@ -7,6 +7,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -218,4 +219,25 @@ func setupSigningEngine(t *testing.T) (store.ContentStore, store.LocationIndex, 
 	t.Helper()
 	engine, kp, identity := setupTestEngine(t)
 	return engine.store, engine.locationIndex, kp, identity
+}
+
+// armAsSubscribed gives a record bound at path by hand the proof subscribe
+// leaves (binding-admission §20.1, §24.1): a generation under its delivery
+// authority, and the written mark on the record. A test that plants a record
+// to exercise Load's re-decision calls it, so that what fails is the
+// re-decision and not the proof.
+func armAsSubscribed(t *testing.T, cs store.ContentStore, local crypto.PeerID, path string, ent entity.Entity) {
+	t.Helper()
+	d, err := types.SubscriptionDataFromEntity(ent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	abs := capability.Canonicalize(path, local)
+	durable := store.DurableContent(cs)
+	if err := store.Retain(durable, d.DeliverToken, store.BoundEffect(abs, handler.DeliveryAuthority(d.DeliverToken, d.SubscriberCapability))); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Retain(durable, ent.ContentHash, store.WrittenEffect(abs, ent.ContentHash)); err != nil {
+		t.Fatal(err)
+	}
 }

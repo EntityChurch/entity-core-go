@@ -33,12 +33,20 @@ func computeGrant(t testing.TB, e *Engine, cs store.ContentStore, li store.Locat
 }
 
 // armSubgraph retains grant under the subgraph record's installation
-// authority at its path, as install does: the proof that install wrote the
+// authority at its path, and marks the record written, as install does: the proof that install wrote the
 // record (binding-admits Am. 7 §20.1), for a test that binds one by hand.
 func armSubgraph(t testing.TB, cs store.ContentStore, local, qualifiedPath string, sg types.ComputeSubgraphData, grant hash.Hash) {
 	t.Helper()
 	abs := capability.Canonicalize(qualifiedPath, crypto.PeerID(local))
 	if err := store.Retain(store.DurableContent(cs), grant, store.BoundEffect(abs, handler.InstallationAuthority(sg))); err != nil {
+		t.Fatal(err)
+	}
+	// and marks the record as the one install wrote (binding-admission §24.1).
+	ent, err := sg.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Retain(store.DurableContent(cs), ent.ContentHash, store.WrittenEffect(abs, ent.ContentHash)); err != nil {
 		t.Fatal(err)
 	}
 }

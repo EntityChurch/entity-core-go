@@ -58,6 +58,7 @@ func TestHoleS3_LoadRegistersOnlyWhatIsBoundAtTheSubscriptionLocation(t *testing
 		if err := li.Set(path, h); err != nil {
 			t.Fatal(err)
 		}
+		armAsSubscribed(t, cs, kp.PeerID(), path, ent)
 	}
 	mk("sub-legit", "system/subscription/sub-legit")
 	mk("sub-planted", "data/planted")

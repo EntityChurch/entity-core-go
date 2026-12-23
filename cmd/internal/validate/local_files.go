@@ -87,7 +87,7 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 		r.Declare("write_status_200", "LOCAL-FILES v1.3 §5.4")
 		r.Declare("write_written_flag", "LOCAL-FILES v1.3 §5.4")
 		r.Declare("write_read_back_blob_hash", "LOCAL-FILES v1.3 §5.4")
-		r.Declare(rowBoundRecordIsAppFile, lfL1Declaration)
+		r.Declare(rowBoundRecordIsBundleEntry, lfL1Declaration)
 		r.Declare(rowUnchangedBytesNotRebound, lfL2Declaration)
 		r.Declare(rowCS3, lfCS3Declaration)
 		r.Declare(rowCS4, lfCS4Declaration)
@@ -365,11 +365,11 @@ func runLocalFiles(ctx context.Context, client *PeerClient) []CheckResult {
 		// above BOUND at the path, as distinct from what it returned, and a
 		// second save of the same bytes. Both are read over the wire with a
 		// tree get, so they need no access to the peer's disk.
-		r.Run(rowBoundRecordIsAppFile, func() CheckOutcome {
+		r.Run(rowBoundRecordIsBundleEntry, func() CheckOutcome {
 			if out, ok := r.Require("write_status_200"); !ok {
 				return out
 			}
-			return boundRecordIsAppFile(ctx, client, roundTripBase+"validate-write.txt")
+			return boundRecordIsBundleEntry(ctx, client, roundTripBase+"validate-write.txt", []byte(writeBody))
 		})
 		r.Run(rowUnchangedBytesNotRebound, func() CheckOutcome {
 			if out, ok := r.Require("write_status_200"); !ok {

@@ -774,3 +774,66 @@ func TestAuditSubgraphRejectsBuiltinApplyCarryingCapabilityOrResource(t *testing
 		t.Fatalf("handler-path apply carrying a resource must install, got %v", r.Err)
 	}
 }
+
+// TestARMReplay1_TheActiveRecordAFreezeReplacedReEvaluatesNothing is
+// ARM-REPLAY-1 at COMPUTE (binding-admission §24.1: a proof ends with its
+// record). A cascade-depth trigger freezes the installation, rebinding its
+// record with status frozen; the active record, put back at the subgraph
+// path, re-evaluates nothing on the next trigger, so a freeze cannot be
+// undone by a put. Control: the same installation, never frozen, writes its
+// result on the same trigger.
+//
+// Red before: InstallationAuthority names the record without its status, so
+// the generation survived the freeze and the put-back record re-evaluated.
+// Mutation: make Engine.armed skip handler.RecordWritten → red.
+func TestARMReplay1_TheActiveRecordAFreezeReplacedReEvaluatesNothing(t *testing.T) {
+	for _, freeze := range []bool{true, false} {
+		cs := store.NewMemoryContentStore()
+		li := store.NewMemoryLocationIndex()
+		engine := NewEngine(cs, li, nil)
+		computeGrant(t, engine, cs, li)
+		engine.localPeerID = "testpeer"
+
+		lookupPath := "/testpeer/app/value"
+		lookupEnt := mustE(types.ComputeLookupTreeData{Path: lookupPath}.ToEntity())
+		lookupHash, _ := cs.Put(lookupEnt)
+		exprPath := store.QualifyPath("testpeer", "app/expr")
+		li.Set(exprPath, lookupHash)
+		valueHash, _ := cs.Put(mustE(types.ComputeLiteralData{Value: uint64(1)}.ToEntity()))
+		li.Set(lookupPath, valueHash)
+		resultPath := store.QualifyPath("testpeer", "app/expr/result")
+		sgPath := store.QualifyPath("testpeer", subgraphPrefix+deterministicID(exprPath))
+		sgData := types.ComputeSubgraphData{
+			RootExpressionPath: exprPath,
+			RootExpression:     lookupHash,
+			InstallationGrant:  makeTestGrant(t, cs, li),
+			ResultPath:         resultPath,
+			Status:             "active",
+		}
+		sgEnt, _ := sgData.ToEntity()
+		sgHash, _ := cs.Put(sgEnt)
+		li.Set(sgPath, sgHash)
+		armSubgraph(t, cs, "testpeer", sgPath, sgData, sgHash)
+		engine.registerSubgraphDependencies(subgraphPrefix+deterministicID(exprPath), exprPath, lookupEnt)
+
+		if freeze {
+			depth := uint64(DefaultMaxCascadeDepth)
+			engine.OnTreeChange(store.TreeChangeEvent{Path: lookupPath, Hash: valueHash, ChangeType: store.ChangeModified, Context: &store.MutationContext{CascadeDepth: &depth}})
+			if cur, _ := li.Get(sgPath); cur == sgHash {
+				t.Fatal("rig: the cascade-depth trigger did not freeze the installation")
+			}
+			li.Set(sgPath, sgHash) // the active record, put back
+		}
+		before, _ := li.Get(resultPath)
+		next, _ := cs.Put(mustE(types.ComputeLiteralData{Value: uint64(2)}.ToEntity()))
+		li.Set(lookupPath, next)
+		engine.OnTreeChange(store.TreeChangeEvent{Path: lookupPath, Hash: next, ChangeType: store.ChangeModified})
+		after, _ := li.Get(resultPath)
+		switch {
+		case freeze && after != before:
+			t.Fatalf("the active record a freeze replaced, put back, re-evaluated: the result path moved %s → %s; want unchanged", before, after)
+		case !freeze && (after.IsZero() || after == before):
+			t.Fatalf("control: the installation never frozen did not write its result (%s → %s)", before, after)
+		}
+	}
+}

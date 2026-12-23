@@ -207,12 +207,15 @@ func findVersion(cs store.ContentStore, target, from hash.Hash) (found bool, bou
 }
 
 // checkRelationship is §3.4's check_relationship as FOLLOWING Am. 4 §14.1
-// rules it. in_sync, behind and ahead are found: a walk reached the other
-// head, and nothing it did not reach can undo that, so a found answer is never
-// refused. diverged is an absence — neither walk reached the other head — and
-// is an answer only when neither walk reached a version whose parents are not
-// all held. Otherwise there is no answer: shallow is the smallest such
-// version either walk reached, and the operation that asked answers 409
+// and Am. 6 §16.2 rule it. in_sync, behind and ahead are found: a walk reached
+// the other head, and nothing it did not reach can undo that, so a found
+// answer is never refused. diverged is an absence — neither walk reached the
+// other head — and is an answer only when the walks were complete for that
+// question: every version either walk reached whose parents are not all held
+// was reached by both. A boundary both walks reached is an ancestor of both
+// heads, and a head behind it would be its own ancestor, so it hides neither
+// head (§16.2). Otherwise there is no answer: shallow is the smallest boundary
+// reached by exactly one walk, and the operation that asked answers 409
 // shallow_history naming it. Two heads with no common ancestor are diverged,
 // from a complete walk.
 func checkRelationship(cs store.ContentStore, local, remote hash.Hash) (rel string, shallow hash.Hash) {
@@ -232,11 +235,19 @@ func checkRelationship(cs store.ContentStore, local, remote hash.Hash) (rel stri
 	if foundRemote {
 		return relAhead, hash.Hash{}
 	}
-	for x := range bndL {
-		bndR[x] = true
+	oneWalk := make(map[hash.Hash]bool)
+	for x := range bndR {
+		if !bndL[x] {
+			oneWalk[x] = true
+		}
 	}
-	if len(bndR) > 0 {
-		return "", smallestHash(bndR)
+	for x := range bndL {
+		if !bndR[x] {
+			oneWalk[x] = true
+		}
+	}
+	if len(oneWalk) > 0 {
+		return "", smallestHash(oneWalk)
 	}
 	return relDiverged, hash.Hash{}
 }

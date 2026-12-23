@@ -261,9 +261,25 @@ type scriptedRevisionRemote struct {
 	included map[hash.Hash]entity.Entity // carried by fetch
 	serves   map[hash.Hash]entity.Entity // served by fetch-entities
 
-	mu    sync.Mutex
-	asked []string          // operations received, in order
-	envs  []entity.Envelope // the requests as they arrived, root and included
+	// onFetch, when set, answers each fetch in place of `fetch`/`included`:
+	// a status (an error with code when >= 400), the result and its
+	// included map. It sees the request's params, so a row can answer a
+	// deepen's frontier page differently from the first page
+	// (revision_draft2.go).
+	onFetch func(types.RevisionFetchParamsData) (uint, string, types.RevisionFetchResultData, map[hash.Hash]entity.Entity)
+
+	mu          sync.Mutex
+	asked       []string                        // operations received, in order
+	envs        []entity.Envelope               // the requests as they arrived, root and included
+	fetchParams []types.RevisionFetchParamsData // each fetch's params, in order
+}
+
+// FetchParams returns the params of every fetch the remote answered, in
+// order.
+func (s *scriptedRevisionRemote) FetchParams() []types.RevisionFetchParamsData {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]types.RevisionFetchParamsData(nil), s.fetchParams...)
 }
 
 // Received returns the requests the remote answered, as they arrived.
@@ -297,8 +313,26 @@ func (c *PeerClient) handleRevisionRemote(env entity.Envelope) bool {
 	var result entity.Entity
 	switch execData.Operation {
 	case "fetch":
-		root, _ := st.fetch.ToEntity()
-		result, _ = entity.Envelope{Root: root, Included: st.included}.ToEntity()
+		var pe entity.Entity
+		var params types.RevisionFetchParamsData
+		if ecf.Decode(execData.Params, &pe) == nil {
+			_ = ecf.Decode(pe.Data, &params)
+		}
+		st.mu.Lock()
+		st.fetchParams = append(st.fetchParams, params)
+		st.mu.Unlock()
+		fr, inc := st.fetch, st.included
+		if st.onFetch != nil {
+			var code string
+			status, code, fr, inc = st.onFetch(params)
+			if status >= 400 {
+				raw, _ := ecf.Encode(types.ErrorData{Code: code, Message: "the validator's scripted remote refuses this fetch"})
+				result, _ = entity.NewEntity(types.TypeError, cbor.RawMessage(raw))
+				break
+			}
+		}
+		root, _ := fr.ToEntity()
+		result, _ = entity.Envelope{Root: root, Included: inc}.ToEntity()
 	case "fetch-entities":
 		var pe entity.Entity
 		var params types.RevisionFetchEntitiesParamsData

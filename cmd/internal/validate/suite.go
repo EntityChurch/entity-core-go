@@ -1141,6 +1141,11 @@ func (s *ValidationSuite) RunConvergence(ctx context.Context, peerAddrs []string
 	// Needs a writable local/files root at both.
 	report.AddAll(runContentExchange(ctx, clients))
 
+	// REVISION DRAFT 2, the two-peer row: FOLLOWING Am. 5 §15's
+	// REV-RULE-ORDER-FROM-BASE. A is the target, B a second peer; each
+	// follows the other and goes in under the base's rule record alone.
+	report.AddAll(runRevisionMultiPeer(ctx, clients))
+
 	// EXTENSION-RELAY v1.0 three-peer behavioral gate: terminal-hop forward
 	// (A → B(relay) → C), §6.2.1 offline-stranger fallback (A → B with C
 	// unreachable, then C polls), and §3.5 forged-redirection defense (bad-

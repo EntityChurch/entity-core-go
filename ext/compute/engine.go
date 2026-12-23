@@ -79,13 +79,23 @@ func (e *Engine) ownIndex() store.LocationIndex {
 // naming a token install retained for another principal beside a result path
 // or a sealed set of its own choosing, runs nothing. A content store that
 // keeps no retentions can say nothing, and the record is not trusted.
-func (e *Engine) armed(qualifiedPath string, sg types.ComputeSubgraphData) (bool, error) {
+//
+// The generation survives a freeze, which rebinds the record with a new
+// status, so the record must also carry the mark of COMPUTE's own last write
+// at the path (handler.RecordWritten): the active record a freeze replaced,
+// bound again by a put, re-evaluates nothing (binding-admission §24.1, row
+// ARM-REPLAY-1). bound is the record's hash as the path binds it.
+func (e *Engine) armed(qualifiedPath string, sg types.ComputeSubgraphData, bound hash.Hash) (bool, error) {
 	a := handler.InstallationAuthority(sg)
 	if a == "" {
 		return false, nil
 	}
 	abs := capability.Canonicalize(qualifiedPath, crypto.PeerID(e.localPeerID))
-	return store.RetainsUnder(store.DurableContent(e.store), store.BoundEffect(abs, a))
+	ok, err := store.RetainsUnder(store.DurableContent(e.store), store.BoundEffect(abs, a))
+	if err != nil || !ok {
+		return ok, err
+	}
+	return handler.RecordWritten(e.store, abs, bound)
 }
 
 // resultWriteCovered reports whether the installer's token covers a write at
@@ -349,8 +359,18 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 		return handler.NewErrorResponse(500, "internal_error", err.Error())
 	}
 
+	// The record is marked as the one install wrote, so it arms only until
+	// it is replaced or consumed (binding-admission §24.1).
+	mark, err := hctx.BeginWrittenRecord(store.QualifyPath(e.localPeerID, subgraphPath), subgraphHash)
+	if err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "mark subgraph: "+err.Error())
+	}
+	defer mark.Abandon()
 	if _, err := hctx.TreeSet(store.QualifyPath(e.localPeerID, subgraphPath), subgraphHash, "install"); err != nil {
 		return handler.NewErrorResponse(500, "storage_error", "bind subgraph: "+err.Error())
+	}
+	if err := mark.Bound(); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "mark subgraph: "+err.Error())
 	}
 	if err := retention.Bound(); err != nil {
 		return handler.NewErrorResponse(500, "storage_error", "release the replaced installation's chain: "+err.Error())
@@ -456,7 +476,7 @@ func (e *Engine) reEvaluate(expressionURI, subgraphPath string, evt store.TreeCh
 	if sgData.Status == "frozen" {
 		return
 	}
-	switch ok, err := e.armed(qualifiedSGPath, sgData); {
+	switch ok, err := e.armed(qualifiedSGPath, sgData, sgHash); {
 	case err != nil:
 		e.debugf("re-evaluation of %s not run: whether install wrote its record could not be read (%v)", subgraphPath, err)
 		return
@@ -704,9 +724,20 @@ func (e *Engine) freezeSubgraph(qualifiedPath string, sgData types.ComputeSubgra
 		log.Printf("[compute] freeze %s: no index", qualifiedPath)
 		return
 	}
+	// The frozen record is COMPUTE's own write: it carries the mark, and the
+	// active record it replaces loses its own (binding-admission §24.1).
+	mark, err := handler.BeginWrittenRecordIn(e.store, e.locationIndex, crypto.PeerID(e.localPeerID), qualifiedPath, frozenHash)
+	if err != nil {
+		log.Printf("[compute] freeze %s: mark: %v", qualifiedPath, err)
+		return
+	}
+	defer mark.Abandon()
 	if err := w.Set(qualifiedPath, frozenHash); err != nil {
 		log.Printf("[compute] freeze %s refused: %v", qualifiedPath, err)
 		return
+	}
+	if err := mark.Bound(); err != nil {
+		log.Printf("[compute] freeze %s: mark: %v", qualifiedPath, err)
 	}
 
 	e.debugf("frozen subgraph at %s: %s", qualifiedPath, code)
@@ -769,7 +800,7 @@ func (e *Engine) RebuildDependencyIndex() {
 		if sgData.Status != "active" {
 			continue
 		}
-		if ok, err := e.armed(entry.Path, sgData); err != nil || !ok {
+		if ok, err := e.armed(entry.Path, sgData, entry.Hash); err != nil || !ok {
 			log.Printf("[compute] the subgraph record at %s is not armed (install did not write it, or that could not be read: %v): not registered", entry.Path, err)
 			continue
 		}

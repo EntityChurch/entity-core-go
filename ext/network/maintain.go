@@ -357,8 +357,18 @@ func (h *Handler) bindContinuation(hctx *handler.HandlerContext, path string, co
 	if err != nil {
 		return fmt.Errorf("store continuation for %s: %w", path, err)
 	}
+	// The record is marked as the one maintain-peer last wrote, so it arms
+	// only until it is replaced or consumed (binding-admission §24.1).
+	mark, err := hctx.BeginWrittenRecord(path, contHash)
+	if err != nil {
+		return fmt.Errorf("mark continuation for %s: %w", path, err)
+	}
+	defer mark.Abandon()
 	if _, err := hctx.TreeSet(path, contHash, "maintain-peer"); err != nil {
 		return fmt.Errorf("bind continuation at %s: %w", path, err)
+	}
+	if err := mark.Bound(); err != nil {
+		return fmt.Errorf("mark continuation at %s: %w", path, err)
 	}
 	return retention.Bound()
 }
@@ -662,6 +672,10 @@ func (h *Handler) handleRestoreSubscriptions(ctx context.Context, req *handler.R
 		// A failed unbind is not counted as dropped: it is still bound.
 		if _, ok, _, err := hctx.TreeRemove(entry.Path, "restore-subscriptions"); err == nil && ok {
 			dropped++
+			// The record's proof ends with it (binding-admission §24.1).
+			if err := hctx.ReleaseBound(entry.Path); err != nil {
+				h.debugf("restore-subscriptions %s: release %s: %v", peerID, entry.Path, err)
+			}
 		}
 	}
 	h.debugf("restore-subscriptions %s: %d retained, %d dropped", peerID, retained, dropped)

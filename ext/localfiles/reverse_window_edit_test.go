@@ -52,8 +52,8 @@ func TestReverseWindow_AnOperatorsEditReachesTheTree(t *testing.T) {
 		fh, _ := m.li.Get(m.prefix + "notes.md")
 		e, _ := m.cs.Get(fh)
 		if got, ok := fileContent(e); ok && got == want {
-			if e.Type != TypeAppFile {
-				t.Fatalf("C reached the tree as %s; L-1 binds %s", e.Type, TypeAppFile)
+			if e.Type != TypeBundleFile {
+				t.Fatalf("C reached the tree as %s; A14-1 binds %s", e.Type, TypeBundleFile)
 			}
 			return
 		}

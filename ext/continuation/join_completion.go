@@ -210,6 +210,11 @@ func joinDispatchData(join types.ContinuationJoinData) types.ContinuationData {
 func (h *Handler) advanceJoinLifecycle(hctx *handler.HandlerContext, joinPath string, join types.ContinuationJoinData) {
 	if join.RemainingExecutions != nil {
 		if remaining := h.handleRemainingExecutions(hctx, joinPath, join.RemainingExecutions); remaining > 0 {
+			// The reset rebinds the join with the count just decremented,
+			// never the count this round started with. Until 2026-12-12 it
+			// bound the round's own, so a counted join of two or more never
+			// counted down and fired without end.
+			join.RemainingExecutions = &remaining
 			h.resetJoinRound(hctx, joinPath, join)
 		}
 		return
@@ -230,7 +235,7 @@ func (h *Handler) resetJoinRound(hctx *handler.HandlerContext, joinPath string, 
 		debugLog("join %s: reset store failed: %v", joinPath, err)
 		return
 	}
-	if _, err := hctx.TreeSet(joinPath, updatedHash, "advance"); err != nil {
+	if err := bindOwn(hctx, joinPath, updatedHash, "advance"); err != nil {
 		// Surfaced rather than swallowed: a failed reset leaves the join
 		// holding a stale round, which is the wedge this whole file exists to
 		// prevent, so an operator needs to see it.

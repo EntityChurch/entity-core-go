@@ -198,10 +198,22 @@ func RetentionEndObserver(durable store.ContentStore) func(store.TreeChangeEvent
 		// RetainsUnder is a shortcut. If the store cannot say, the release
 		// runs anyway: it is this committed change's own act, and its
 		// failure is the store's.
-		if retains, err := store.RetainsUnder(durable, prefix); err == nil && !retains {
-			return
+		if retains, err := store.RetainsUnder(durable, prefix); err != nil || retains {
+			_ = store.ReleaseExcept(durable, prefix, boundEffectOf(durable, evt.Path, evt.Hash))
 		}
-		_ = store.ReleaseExcept(durable, prefix, boundEffectOf(durable, evt.Path, evt.Hash))
+		// The written mark ends with the record (binding-admission §24.1):
+		// every mark at the path ends but the one naming the record the path
+		// now binds. A handler marks a record before it binds it, so its own
+		// write keeps its own mark; any other write ends the proof, and the
+		// same bytes bound again later carry none.
+		wprefix := store.WrittenPrefix(evt.Path)
+		if retains, err := store.RetainsUnder(durable, wprefix); err != nil || retains {
+			except := ""
+			if !evt.Hash.IsZero() {
+				except = store.WrittenEffect(evt.Path, evt.Hash)
+			}
+			_ = store.ReleaseExcept(durable, wprefix, except)
+		}
 	}
 }
 
@@ -306,7 +318,12 @@ func (hctx *HandlerContext) ReleaseBound(path string) error {
 	if hctx.Store == nil {
 		return errors.New("release: no store in this context")
 	}
-	return store.ReleaseExcept(store.DurableContent(hctx.Store), store.BoundPrefix(capability.Canonicalize(path, hctx.LocalPeerID)), "")
+	abs := capability.Canonicalize(path, hctx.LocalPeerID)
+	durable := store.DurableContent(hctx.Store)
+	if err := store.ReleaseExcept(durable, store.WrittenPrefix(abs), ""); err != nil {
+		return err
+	}
+	return store.ReleaseExcept(durable, store.BoundPrefix(abs), "")
 }
 
 var aheadSeq atomic.Uint64

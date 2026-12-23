@@ -138,9 +138,30 @@ func (h *Handler) advanceAtPath(ctx context.Context, hctx *handler.HandlerContex
 	return advancementNotFound()
 }
 
+// bindOwn binds h at path as this handler's own write of its record — an
+// install, a decrement, a join's round — marking the exact record first, so
+// the record arms only while it is the one written last (binding-admission
+// §24.1: the proof ends with the record). The mark is begun before the
+// binding and settled after it.
+func bindOwn(hctx *handler.HandlerContext, path string, h hash.Hash, op string) error {
+	mark, err := hctx.BeginWrittenRecord(path, h)
+	if err != nil {
+		return err
+	}
+	defer mark.Abandon()
+	if _, err := hctx.TreeSet(path, h, op); err != nil {
+		return err
+	}
+	return mark.Bound()
+}
+
 // armedRecord reports whether the continuation or join bound at path is one
 // install wrote: a retention generation is held at its path under
-// handler.ContinuationAuthority(the record). Only such a record arms its
+// handler.ContinuationAuthority(the record), and the record carries the mark
+// of the handler's own last write there (handler.RecordWritten). The
+// generation survives a decrement or a round change; the mark does not, so
+// bytes the handler replaced or consumed, bound again by a put, arm nothing
+// (binding-admission §24.1, row ARM-REPLAY-1). Only such a record arms its
 // dispatch_capability (binding-admits Am. 1 §4's never-armed row: "the engine
 // wields only authority its own validating operation stored … A direct-put
 // entry is never armed"; Am. 7 §20.1). A record bound by tree put, naming a
@@ -161,8 +182,17 @@ func armedRecord(hctx *handler.HandlerContext, path string, ent entity.Entity) b
 	}
 	if !ok {
 		log.Printf("[continuation] the record at %s is not one install wrote: it advances nothing (binding-admits Am. 1 §4)", path)
+		return false
 	}
-	return ok
+	written, err := handler.RecordWritten(hctx.Store, abs, ent.ContentHash)
+	if err != nil {
+		log.Printf("[continuation] %s: whether this record is the one last written could not be read (%v): not advanced", path, err)
+		return false
+	}
+	if !written {
+		log.Printf("[continuation] the record at %s is not the one this handler last wrote there: it advances nothing (binding-admission §24.1)", path)
+	}
+	return written
 }
 
 // advanceForward implements the forward advancement algorithm (spec §3.4).
@@ -972,7 +1002,7 @@ func (h *Handler) advanceJoinSlot(ctx context.Context, hctx *handler.HandlerCont
 	if err != nil {
 		return nil, fmt.Errorf("store updated join: %w", err)
 	}
-	if _, err := hctx.TreeSet(joinPath, updatedHash, "advance"); err != nil {
+	if err := bindOwn(hctx, joinPath, updatedHash, "advance"); err != nil {
 		return nil, fmt.Errorf("bind updated join %s: %w", joinPath, err)
 	}
 
@@ -1045,7 +1075,7 @@ func (h *Handler) handleRemainingExecutions(hctx *handler.HandlerContext, path s
 		if err != nil {
 			return current
 		}
-		if _, err := hctx.TreeSet(path, newHash, "advance"); err != nil {
+		if err := bindOwn(hctx, path, newHash, "advance"); err != nil {
 			debugLog("continuation: bind %s after decrement failed: %v", path, err)
 			return current
 		}
@@ -1064,7 +1094,7 @@ func (h *Handler) handleRemainingExecutions(hctx *handler.HandlerContext, path s
 		if err != nil {
 			return current
 		}
-		if _, err := hctx.TreeSet(path, newHash, "advance"); err != nil {
+		if err := bindOwn(hctx, path, newHash, "advance"); err != nil {
 			debugLog("continuation: bind join %s after decrement failed: %v", path, err)
 			return current
 		}

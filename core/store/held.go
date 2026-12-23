@@ -111,6 +111,22 @@ func BoundEffect(path, authority string) string {
 	return BoundPrefix(path) + authority
 }
 
+// WrittenPrefix is the prefix every written mark at path shares
+// (WrittenEffect). path is absolute, /{peer_id}/rest.
+func WrittenPrefix(path string) string {
+	return "written " + path + "@"
+}
+
+// WrittenEffect names the mark that the record h, bound at path, is the one
+// its validating operation last wrote there (binding-admission §20.1, as
+// §24.1 ends it: the proof ends with the record). A generation (BoundEffect)
+// survives the handler's own rebinds of one authority; a mark names the exact
+// record, so a record the handler replaced or consumed, bound again by
+// anyone, carries none.
+func WrittenEffect(path string, h hash.Hash) string {
+	return WrittenPrefix(path) + h.String()
+}
+
 // ReleaseExcept ends every effect named with prefix except the one named
 // except (Retainer.ReleaseExcept).
 func ReleaseExcept(cs ContentStore, prefix, except string) error {

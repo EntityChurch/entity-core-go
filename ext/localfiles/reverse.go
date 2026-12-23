@@ -75,6 +75,11 @@ func (h *Handler) reverseWriteLoop(ctx context.Context, events <-chan store.Tree
 			if strings.HasPrefix(barePath, "system/") {
 				continue
 			}
+			// A folder's .folder and .merge-rule are never written to a disk
+			// (F-1 as A14-2 widens it; REVISION DRAFT 2 R-4).
+			if reservedInFolder(barePath) {
+				continue
+			}
 
 			if evt.ChangeType == store.ChangeDeleted {
 				// Ungated: an echoed delete is definitionally "already absent
@@ -88,11 +93,21 @@ func (h *Handler) reverseWriteLoop(ctx context.Context, events <-chan store.Tree
 			if !ok {
 				continue
 			}
-			if _, isFile := fileContent(ent); !isFile {
+			be, ok := readEntry(ent)
+			if !ok {
 				continue
 			}
-
-			h.reverseWrite(root, barePath, ent, h.reverseAdmission(evt.Context, cs, li))
+			// The reverse write materializes all three entries (FILES
+			// A14-6): a file with its flag, a link as written, an empty
+			// directory.
+			switch be.kind {
+			case entryFile, entryLegacy:
+				h.reverseWrite(root, barePath, ent, h.reverseAdmission(evt.Context, cs, li))
+			case entryLink:
+				h.reverseLink(root, barePath, be.target)
+			case entryDir:
+				h.reverseDir(root, barePath)
+			}
 		}
 	}
 }
@@ -160,15 +175,20 @@ func (h *Handler) reverseAdmission(mc *store.MutationContext, cs store.ContentSt
 // blob early, extract chunk_size, pass through to circuit breaker.
 func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity entity.Entity,
 	admit func(hash.Hash) (entity.Entity, bool)) {
-	// The bound record is an app/files/file (L-1); a v1.5 peer's
-	// local/files/file is read too, never bound by this handler.
-	blobHash, ok := fileContent(fileEntity)
-	if !ok {
+	// The bound entry is a file-bundle file (A14-1); a pre-A14 record is
+	// read too, never bound by this handler, and written keeping the disk's
+	// mode, since it carries no flag.
+	be, ok := readEntry(fileEntity)
+	if !ok || (be.kind != entryFile && be.kind != entryLegacy) {
 		h.logf("localfiles: reverse write: %s binds no readable file record", treePath)
 		return
 	}
+	blobHash := be.content
 
-	fsPath, _, err := resolveFSPath(root, h.localNS, treePath)
+	// The leaf is never followed: whatever sits there is replaced by the
+	// rename (a link a sync bound earlier included), and read only if it is
+	// a regular file.
+	fsPath, _, err := resolveFSPathNoFollow(root, h.localNS, treePath)
 	if err != nil {
 		h.logf("localfiles: reverse write resolve error for %s: %v", treePath, err)
 		return
@@ -202,9 +222,19 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 		incomingChunkSize = types.DefaultChunkSize
 	}
 
-	if currentHash, err := h.currentDiskBlobHash(fsPath, blobData.Chunking, incomingChunkSize); err == nil {
-		if currentHash == blobHash {
-			return // already matches
+	mode := modeToKeep(fsPath)
+	if be.kind == entryFile {
+		mode = fileMode(mode, be.executable)
+	}
+	if info, err := os.Lstat(fsPath); err == nil && info.Mode().IsRegular() {
+		if currentHash, err := h.currentDiskBlobHash(fsPath, blobData.Chunking, incomingChunkSize); err == nil && currentHash == blobHash {
+			// The bytes already match; only the flag may differ.
+			if info.Mode().Perm() != mode {
+				if err := os.Chmod(fsPath, mode); err != nil {
+					h.logf("localfiles: reverse write chmod error for %s: %v", fsPath, err)
+				}
+			}
+			return
 		}
 	}
 
@@ -232,7 +262,7 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 	// ~1× + one chunk in flight — addresses workbench's Stage 3 Case 5
 	// heap delta observation and satisfies CONTENT v3.6 §7.2 streaming
 	// reassembly SHOULD ≥ 64 MiB.
-	if err := streamReassembleToFile(admit, blobEnt, fsPath); err != nil {
+	if err := streamReassembleToFileMode(admit, blobEnt, fsPath, mode); err != nil {
 		h.logf("localfiles: reverse write error for %s: %v", fsPath, err)
 		return
 	}
@@ -245,14 +275,71 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 	}
 }
 
-// reverseDelete removes a file from the filesystem (§5.4).
+// reverseLink writes a link entry to disk as written (FILES A14-6): its
+// target, never resolved or followed, created beside the path and renamed
+// over it, so the path never shows a half-written state. A link that
+// already holds the target is left alone.
+func (h *Handler) reverseLink(root *RootMapping, treePath string, target []byte) {
+	fsPath, _, err := resolveFSPathNoFollow(root, h.localNS, treePath)
+	if err != nil {
+		h.logf("localfiles: reverse link resolve error for %s: %v", treePath, err)
+		return
+	}
+	if info, err := os.Lstat(fsPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if cur, err := os.Readlink(fsPath); err == nil && cur == string(target) {
+			return
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(fsPath), 0755); err != nil {
+		h.logf("localfiles: reverse link mkdir error: %v", err)
+		return
+	}
+	tmp := filepath.Join(filepath.Dir(fsPath), "."+filepath.Base(fsPath)+".link.tmp")
+	_ = os.Remove(tmp)
+	if err := os.Symlink(string(target), tmp); err != nil {
+		h.logf("localfiles: reverse link error for %s: %v", fsPath, err)
+		return
+	}
+	if err := os.Rename(tmp, fsPath); err != nil {
+		_ = os.Remove(tmp)
+		h.logf("localfiles: reverse link rename error for %s: %v", fsPath, err)
+		return
+	}
+	h.statCache.Invalidate(fsPath)
+}
+
+// reverseDir writes an empty directory entry to disk (FILES A14-6).
+func (h *Handler) reverseDir(root *RootMapping, treePath string) {
+	fsPath, _, err := resolveFSPathNoFollow(root, h.localNS, treePath)
+	if err != nil {
+		h.logf("localfiles: reverse dir resolve error for %s: %v", treePath, err)
+		return
+	}
+	if info, err := os.Lstat(fsPath); err == nil && info.IsDir() {
+		return
+	}
+	if err := os.MkdirAll(fsPath, 0755); err != nil {
+		h.logf("localfiles: reverse dir error for %s: %v", fsPath, err)
+	}
+}
+
+// reverseDelete removes a file, a link (never its target) or an empty
+// directory from the filesystem (§5.4).
 func (h *Handler) reverseDelete(root *RootMapping, treePath string) {
-	fsPath, _, err := resolveFSPath(root, h.localNS, treePath)
+	if reservedInFolder(treePath) {
+		return
+	}
+	fsPath, _, err := resolveFSPathNoFollow(root, h.localNS, treePath)
 	if err != nil {
 		h.logf("localfiles: reverse delete resolve error for %s: %v", treePath, err)
 		return
 	}
 
+	// A directory entry unbound because a path was bound below it leaves a
+	// directory that is no longer empty: nothing to remove.
+	if info, err := os.Lstat(fsPath); err == nil && info.IsDir() && !dirIsEmpty(root, fsPath) {
+		return
+	}
 	if err := os.Remove(fsPath); err != nil && !os.IsNotExist(err) {
 		h.logf("localfiles: reverse delete error for %s: %v", fsPath, err)
 	}

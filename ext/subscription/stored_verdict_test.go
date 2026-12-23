@@ -78,6 +78,7 @@ func TestStoredVerdict_LoadArmsNoRecordWithoutThePair(t *testing.T) {
 		if err := li.Set("system/subscription/"+id, h); err != nil {
 			t.Fatal(err)
 		}
+		armAsSubscribed(t, cs, kp.PeerID(), "system/subscription/"+id, ent)
 	}
 	bind("sub-whole", types.SubscriptionDisclosureEvent, capH)          // control
 	bind("sub-pre-pair", "", hash.Hash{})                               // written before the pair existed

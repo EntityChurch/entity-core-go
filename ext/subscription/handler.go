@@ -267,8 +267,18 @@ func (e *Engine) HandleSubscribe(ctx context.Context, req *handler.Request) (*ha
 	if err != nil {
 		return nil, fmt.Errorf("store subscription: %w", err)
 	}
+	// The record is marked as the one subscribe wrote, so after a restart
+	// it arms only if it is still that record (binding-admission §24.1).
+	mark, err := hctx.BeginWrittenRecord(subPath, subHash)
+	if err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "mark subscription: "+err.Error())
+	}
+	defer mark.Abandon()
 	if _, err := hctx.TreeSet(subPath, subHash, "subscribe"); err != nil {
 		return nil, fmt.Errorf("bind subscription %s: %w", subscriptionID, err)
+	}
+	if err := mark.Bound(); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "mark subscription: "+err.Error())
 	}
 	if err := retention.Bound(); err != nil {
 		return handler.NewErrorResponse(500, "storage_error", "release a replaced subscription's chain: "+err.Error())
@@ -361,8 +371,16 @@ func (e *Engine) handleRenewal(hctx *handler.HandlerContext, existingID string, 
 	if err != nil {
 		return nil, fmt.Errorf("store updated subscription: %w", err)
 	}
+	mark, err := hctx.BeginWrittenRecord(subPath, newHash)
+	if err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "mark subscription: "+err.Error())
+	}
+	defer mark.Abandon()
 	if _, err := hctx.TreeSet(subPath, newHash, "subscribe"); err != nil {
 		return nil, fmt.Errorf("bind updated subscription %s: %w", subPath, err)
+	}
+	if err := mark.Bound(); err != nil {
+		return handler.NewErrorResponse(500, "storage_error", "mark subscription: "+err.Error())
 	}
 	if err := retention.Bound(); err != nil {
 		return handler.NewErrorResponse(500, "storage_error", "release the replaced token's chain: "+err.Error())

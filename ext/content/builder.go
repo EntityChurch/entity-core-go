@@ -83,6 +83,38 @@ func BuildCanonical(data []byte) (entity.Entity, []entity.Entity, error) {
 	return BuildBlob(data, chunker.ChunkFastCDC(data, types.DefaultChunkSize), types.ChunkingFastCDC, types.DefaultChunkSize)
 }
 
+// CanonicalBlobHashIn is the hash, in content-hash format alg, of the
+// canonical blob BuildCanonical would make of data, its chunks hashed in the
+// same format. Nothing is stored: it is how a peer derives a key that must
+// meet another peer's (derive-to-meet, e.g. a floor-format key on a peer of
+// another home format), and how a reader checks a blob it was handed is the
+// canonical one for bytes it holds.
+func CanonicalBlobHashIn(alg byte, data []byte) (hash.Hash, error) {
+	ranges := chunker.ChunkFastCDC(data, types.DefaultChunkSize)
+	if err := checkRangesCover(ranges, uint64(len(data))); err != nil {
+		return hash.Hash{}, err
+	}
+	chunks := make([]hash.Hash, 0, len(ranges))
+	sizes := make([]uint64, 0, len(ranges))
+	for _, r := range ranges {
+		raw, err := ecf.Encode(types.ContentChunkData{Payload: data[r.Start:r.End]})
+		if err != nil {
+			return hash.Hash{}, err
+		}
+		ch, err := hash.ComputeFormat(alg, types.TypeContentChunk, raw)
+		if err != nil {
+			return hash.Hash{}, err
+		}
+		chunks = append(chunks, ch)
+		sizes = append(sizes, r.End-r.Start)
+	}
+	raw, err := ecf.Encode(types.ContentBlobData{TotalSize: uint64(len(data)), ChunkSize: types.DefaultChunkSize, Chunking: types.ChunkingFastCDC, Chunks: chunks, Sizes: sizes})
+	if err != nil {
+		return hash.Hash{}, err
+	}
+	return hash.ComputeFormat(alg, types.TypeContentBlob, raw)
+}
+
 // StoreCanonical is BuildCanonical, writing the blob and its chunks to the
 // content store and nothing else (StoreBlob's caveat applies: store-only
 // content is not servable through system/content:get).

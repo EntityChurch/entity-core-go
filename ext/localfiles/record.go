@@ -5,7 +5,6 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
-	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -15,10 +14,13 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
-// TypeAppFile is the record bound at every path under a mapped prefix
-// (DOMAIN-LOCAL-FILES v1.6 DRAFT 4 §11a L-1, APP-CONVENTION-FILES F-2).
-// local/files/file stays the shape of a read and write RESULT only and is
-// never bound.
+// TypeAppFile is L-1's record (DOMAIN-LOCAL-FILES v1.6 DRAFT 4 §11a,
+// APP-CONVENTION-FILES F-2), retired by FILES Amendment 14: a path now binds
+// a file-bundle entry (bundle.go). It is still READ — a peer that has not
+// built A14 binds it, and this peer's own records from before A14 carry it —
+// and a record bound so is rebound once as an entry on its next index, its
+// declarations carried beside it. local/files/file stays the shape of a read
+// and write RESULT only and is never bound.
 const TypeAppFile = "app/files/file"
 
 // AppFileData is F-2's file record: its bytes, and nothing a disk observed.
@@ -54,19 +56,15 @@ func AppFileDataFromEntity(e entity.Entity) (AppFileData, error) {
 	return d, nil
 }
 
-// fileContent is the blob a bound file record names. It reads an
-// app/files/file and, as a reader only, a v1.5 local/files/file a peer that
-// has not built L-1 still binds; this handler never binds the latter.
+// fileContent is the blob a bound file names: a file-bundle entry's
+// (FILES A14-1) and, as a reader only, a pre-A14 app/files/file or a v1.5
+// local/files/file. This handler binds neither of the last two.
 func fileContent(e entity.Entity) (hash.Hash, bool) {
-	switch e.Type {
-	case TypeAppFile:
-		d, err := AppFileDataFromEntity(e)
-		return d.Content, err == nil && !d.Content.IsZero()
-	case TypeFile:
-		d, err := FileDataFromEntity(e)
-		return d.Content, err == nil && !d.Content.IsZero()
+	be, ok := readEntry(e)
+	if !ok || (be.kind != entryFile && be.kind != entryLegacy) {
+		return hash.Hash{}, false
 	}
-	return hash.Hash{}, false
+	return be.content, true
 }
 
 // boundBlob is the blob of the file record bound at treePath: what L-2
@@ -147,21 +145,6 @@ func unchangedBytes(cs store.ContentStore, li store.LocationIndex, treePath stri
 	}
 	got, err := blobHashOf(raw, bd.Chunking, bd.ChunkSize)
 	return err == nil && got == bound
-}
-
-// bindFileRecord binds the app/files/file record for new bytes at treePath
-// (L-1) through the handler context, so the tree's own effects run.
-func bindFileRecord(hctx *handler.HandlerContext, treePath string, rec AppFileData, operation string) error {
-	re, err := rec.ToEntity()
-	if err != nil {
-		return err
-	}
-	rh, err := hctx.Store.Put(re)
-	if err != nil {
-		return err
-	}
-	_, err = hctx.TreeSet(treePath, rh, operation)
-	return err
 }
 
 // diskBlobHash is the blob hash of the file at fsPath under one chunking,

@@ -31,6 +31,7 @@ type Handler struct {
 	localNS   string // local peer ID for namespace stripping in reverse write
 	logger    *log.Logger
 	statCache *statCache // L7 stat-cache per §10.2 SHOULD (Git racy-clean shape)
+	modes     *modeProbe // FILES A14-7: which file systems keep modes
 
 	// stopReverse ends the reverse-write loop; reversing counts it (Close).
 	stopReverse context.CancelFunc
@@ -44,6 +45,7 @@ func NewHandler(logger *log.Logger) *Handler {
 		watchers:  make(map[string]*watcher),
 		logger:    logger,
 		statCache: newStatCache(),
+		modes:     defaultModeProbe,
 	}
 }
 
@@ -308,6 +310,12 @@ func (h *Handler) RegisterTypes(r *types.TypeRegistry) {
 	r.ReflectType(TypeFile, reflect.TypeOf(FileData{}))
 	// L-1: the record bound at a mount's paths (APP-CONVENTION-FILES F-2).
 	r.ReflectType(TypeAppFile, reflect.TypeOf(AppFileData{}))
+	// FILES Amendment 14: what a mount's paths bind, and the declaration
+	// beside a file entry.
+	r.ReflectType(TypeBundleFile, reflect.TypeOf(BundleFileData{}))
+	r.ReflectType(TypeBundleLink, reflect.TypeOf(BundleLinkData{}))
+	r.ReflectType(TypeBundleDirectory, reflect.TypeOf(BundleDirectoryData{}))
+	r.ReflectType(TypeDeclaration, reflect.TypeOf(DeclarationData{}))
 	r.ReflectType(TypeDirectory, reflect.TypeOf(DirectoryData{}))
 	r.ReflectType(TypeDeleted, reflect.TypeOf(DeletedData{}))
 	r.ReflectType(TypeRootConfig, reflect.TypeOf(RootConfigData{}))

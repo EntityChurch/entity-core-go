@@ -5,12 +5,15 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/store"
+	"go.entitychurch.org/entity-core-go/ext/content"
 	"go.entitychurch.org/entity-core-go/ext/localfiles"
 )
 
@@ -87,13 +90,14 @@ func still(t *testing.T, peers []*meshPeer, what string) {
 	}
 }
 
-func recordAt(t *testing.T, m *meshPeer, name string) localfiles.AppFileData {
+// recordAt is the file entry a path binds (FILES A14-1).
+func recordAt(t *testing.T, m *meshPeer, name string) localfiles.BundleFileData {
 	t.Helper()
 	e, ok := m.cs.Get(m.files()[name])
 	if !ok {
 		t.Fatalf("[%s] %s binds nothing held", m.name, name)
 	}
-	rec, err := localfiles.AppFileDataFromEntity(e)
+	rec, err := localfiles.BundleFileDataFromEntity(e)
 	if err != nil {
 		t.Fatalf("[%s] %s: %v", m.name, name, err)
 	}
@@ -115,9 +119,16 @@ func TestMesh_AFileMadeOnOneDiskIsOneRecordOnBothAndDoesNotBounceBack(t *testing
 		t.Fatal(err)
 	}
 	got := converged(t, peers, "a file made on a's disk", func(f map[string]hash.Hash) bool { _, ok := f["n.txt"]; return ok })
-	made := recordAt(t, a.meshPeer, "n.txt")
-	if made.MediaType != nil {
-		t.Errorf("the record carries a media type nobody declared: %q", *made.MediaType)
+	recordAt(t, a.meshPeer, "n.txt")
+	for p, h := range got {
+		if !strings.HasPrefix(p, ".folder/declared/") {
+			continue
+		}
+		e, _ := a.cs.Get(h)
+		var d localfiles.DeclarationData
+		if ecf.Decode(e.Data, &d) == nil && d.MediaType != nil {
+			t.Errorf("the declaration beside n.txt carries a media type nobody declared: %q", *d.MediaType)
+		}
 	}
 
 	// The byte leg lands on b's disk: the same bytes, at b's own time.
@@ -145,7 +156,7 @@ func TestMesh_AFileMadeOnOneDiskIsOneRecordOnBothAndDoesNotBounceBack(t *testing
 		t.Fatal(err)
 	}
 	converged(t, peers, "an edit on b's disk", func(f map[string]hash.Hash) bool { return f["n.txt"] != got["n.txt"] })
-	if recordAt(t, a.meshPeer, "n.txt").Size != uint64(len(edited)) {
+	if eb, _, _ := content.BuildCanonical(edited); recordAt(t, a.meshPeer, "n.txt").Content != eb.ContentHash {
 		t.Fatal("a holds a record for n.txt that is not b's edit")
 	}
 }

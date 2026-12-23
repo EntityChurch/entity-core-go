@@ -168,16 +168,16 @@ func (m *meshPeer) autoVersion(t *testing.T) {
 	}
 }
 
-// file is an APP-CONVENTION-FILES F-2 record. The bytes are not this test's
-// subject (F-14); content names them.
+// file is a person's file: a file-bundle entry (APP-CONVENTION-FILES A14-1).
+// The bytes are not this test's subject (F-14); content names them.
 func file(text string) entity.Entity {
 	rawText, _ := ecf.Encode([]byte(text))
 	blob, err := entity.NewEntity("app/files/test-bytes", cbor.RawMessage(rawText))
 	if err != nil {
 		panic(err)
 	}
-	raw, _ := ecf.Encode(map[string]any{"content": blob.ContentHash, "size": uint64(len(text))})
-	e, _ := entity.NewEntity("app/files/file", cbor.RawMessage(raw))
+	raw, _ := ecf.Encode(map[string]any{"content": blob.ContentHash})
+	e, _ := entity.NewEntity("app/file-bundle/file", cbor.RawMessage(raw))
 	return e
 }
 

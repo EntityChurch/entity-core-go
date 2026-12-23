@@ -82,8 +82,8 @@ func storeJoin(t *testing.T, hctx *handler.HandlerContext, path string, join typ
 }
 
 // armAsInstalled retains the record's dispatch_capability under its
-// authority at its path, as install does: the proof install wrote it
-// (armedRecord). A record naming no dispatch_capability is left unarmed:
+// authority at its path, and marks the record written, as install does: the
+// proof install wrote it (armedRecord). A record naming no dispatch_capability is left unarmed:
 // install stores none such.
 func armAsInstalled(t *testing.T, hctx *handler.HandlerContext, path string, ent entity.Entity) {
 	t.Helper()
@@ -99,6 +99,10 @@ func armAsInstalled(t *testing.T, hctx *handler.HandlerContext, path string, ent
 	}
 	abs := capability.Canonicalize(path, hctx.LocalPeerID)
 	if err := store.Retain(store.DurableContent(hctx.Store), d.DispatchCapability, store.BoundEffect(abs, a)); err != nil {
+		t.Fatal(err)
+	}
+	// and marks the exact record, as install's write does (bindOwn).
+	if err := store.Retain(store.DurableContent(hctx.Store), ent.ContentHash, store.WrittenEffect(abs, ent.ContentHash)); err != nil {
 		t.Fatal(err)
 	}
 }

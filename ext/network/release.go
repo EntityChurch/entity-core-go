@@ -55,6 +55,11 @@ func (h *Handler) handleReleasePeer(ctx context.Context, req *handler.Request) (
 			// A failed unbind is not reported as cleaned up.
 			if _, ok, _, err := hctx.TreeRemove(entry.Path, "release-peer"); err == nil && ok {
 				cleanedUp = append(cleanedUp, entry.Path)
+				// The record's proof ends with it, observer or none
+				// (binding-admission §24.1).
+				if err := hctx.ReleaseBound(entry.Path); err != nil {
+					h.debugf("release-peer %s: release %s: %v", peerID, entry.Path, err)
+				}
 			}
 		}
 	}

@@ -15,6 +15,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -319,6 +320,17 @@ func TestSqliteSubscriptionLoadAfterRestart(t *testing.T) {
 			t.Fatalf("store put: %v", err)
 		}
 		ep.p.LocationIndex().Set("system/subscription/"+subID, h)
+		// The proof subscribe leaves beside its record (binding-admission
+		// §20.1, §24.1): a generation under the delivery authority and the
+		// written mark. Both are retentions in the sqlite store, so the
+		// restart below reads them back from disk.
+		abs := "/" + string(kp.PeerID()) + "/system/subscription/" + subID
+		if err := store.Retain(store.DurableContent(ep.p.Store()), subCap.ContentHash, store.BoundEffect(abs, handler.DeliveryAuthority(sub.DeliverToken, sub.SubscriberCapability))); err != nil {
+			t.Fatalf("retain the subscription's generation: %v", err)
+		}
+		if err := store.Retain(store.DurableContent(ep.p.Store()), h, store.WrittenEffect(abs, h)); err != nil {
+			t.Fatalf("mark the subscription record: %v", err)
+		}
 
 		// A record written before the pair existed: the pre-1.0 clean
 		// break, it does not re-arm.

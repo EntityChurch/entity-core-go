@@ -174,13 +174,42 @@ func resolveFSPath(root *RootMapping, local, treePath string) (string, string, e
 // `label` is what appears in the error — a tree path on the EXECUTE side, a
 // relative path on the watcher side.
 func enforceContainment(root *RootMapping, fsPath, label string) error {
+	resolvedPath, err := parentContained(root, fsPath, label)
+	if err != nil {
+		return err
+	}
+	return refuseLeafSymlink(resolvedPath, label)
+}
+
+// resolveFSPathNoFollow is resolveFSPath for a caller that acts on the leaf
+// itself and never through it: the bridge indexing a link as written, and the
+// reverse write replacing or removing whatever sits at the leaf (a rename and
+// an unlink act on the directory entry, never its target). Parent containment
+// is applied in full; a leaf symlink is not refused, because nothing here
+// follows it (FILES A14-1: a link is stored as written, never followed).
+func resolveFSPathNoFollow(root *RootMapping, local, treePath string) (string, string, error) {
+	relativePath, ok := root.below(local, treePath)
+	if !ok {
+		return "", "", fmt.Errorf("path %q is not under root %q (prefix %q)", treePath, root.Name, root.Prefix)
+	}
+	fsPath := filepath.Join(root.FSRoot, relativePath)
+	if _, err := parentContained(root, fsPath, treePath); err != nil {
+		return "", "", err
+	}
+	return fsPath, relativePath, nil
+}
+
+// parentContained is §8.3's parent-traversal defense: the canonical parent of
+// fsPath lies under the canonical root. It returns the leaf joined under the
+// canonical parent.
+func parentContained(root *RootMapping, fsPath, label string) (string, error) {
 	// Path traversal prevention: resolve symlinks and verify containment.
 	canonical, err := filepath.EvalSymlinks(root.FSRoot)
 	if err != nil {
 		// If root doesn't exist yet, use Abs instead.
 		canonical, err = filepath.Abs(root.FSRoot)
 		if err != nil {
-			return fmt.Errorf("resolve root: %w", err)
+			return "", fmt.Errorf("resolve root: %w", err)
 		}
 	}
 
@@ -191,7 +220,7 @@ func enforceContainment(root *RootMapping, fsPath, label string) error {
 		// Parent may not exist either (e.g., create_dirs). Check what we can.
 		canonicalParent, err = filepath.Abs(parentDir)
 		if err != nil {
-			return fmt.Errorf("resolve path: %w", err)
+			return "", fmt.Errorf("resolve path: %w", err)
 		}
 	}
 	resolvedPath := filepath.Join(canonicalParent, filepath.Base(fsPath))
@@ -205,9 +234,13 @@ func enforceContainment(root *RootMapping, fsPath, label string) error {
 	// ordinary file), or a bare `../peerroot-backup/x` join. Require either
 	// exact equality with the root or a separator at the boundary.
 	if resolvedPath != canonical && !strings.HasPrefix(resolvedPath, canonical+string(filepath.Separator)) {
-		return fmt.Errorf("path traversal rejected: %q escapes root %q", label, root.FSRoot)
+		return "", fmt.Errorf("path traversal rejected: %q escapes root %q", label, root.FSRoot)
 	}
+	return resolvedPath, nil
+}
 
+// refuseLeafSymlink is §8.3's leaf-symlink defense.
+func refuseLeafSymlink(resolvedPath, label string) error {
 	// Leaf-symlink rejection. The EvalSymlinks(parentDir) above defends
 	// against parent-component escape; the leaf basename is joined
 	// unresolved (the leaf may not exist yet on writes), which leaves a

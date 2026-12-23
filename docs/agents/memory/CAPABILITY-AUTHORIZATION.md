@@ -707,6 +707,30 @@ extension's code as the peer's). The fix was to build no context: `handler.Begin
 index and peer directly. Gates: `TestPeerConfigPlantedByPutConfersNothing`; the hygiene gate above now covers
 `IdentityPeerConfigData`.
 
+## A proof named so it survives the handler's own rewrite survives a replay (binding-admission §24.1, 2026-12-12) — ANTI-PATTERN, first bite
+
+go's §20.1 proof is a retention generation named by (path, authority). To keep the kept chains from being re-kept on
+every decrement, the authority leaves out what the handler rewrites in place: a continuation's `remaining_executions`,
+a join's round, a COMPUTE installation's `status`. A SUBSCRIPTION's `Load` read no proof at all. **The property that
+lets the handler's own rebind keep the proof is the same property that lets a `put` of the old bytes keep it.**
+Measured: a continuation of two executions dispatched three times; a completed join round fired again; a frozen
+installation re-evaluated; a cancelled or renewed subscription re-armed at the next restart. Rust found the same class
+in its apply record (signature-only proof). Arch ruled it as §24.1: *the proof ends with the record.*
+
+The fix keeps the generation for the chains and adds a **written mark** on the exact record a handler's own write binds
+(`handler.BeginWrittenRecord` before the bind, `Bound` after). The next own write ends the previous mark, any other
+committed write at the path ends it (`RetentionEndObserver`), and `ReleaseBound` ends it. A record arms with both. Two
+side lessons:
+- **A proof that ends only through a commit observer ends only where one is wired.** REVISION's apply record held at the
+  peer and replayed in an observer-less fixture. End the proof at the removal itself (`endApplyRecord`).
+- **The probe found a plain bug the rows never reached:** the join round reset rebound the pre-decrement count, so a
+  counted join never counted down. A row that drives a count through more rounds than its count is what found it.
+
+**When you name a proof, ask what else produces the same name.** If the handler's own rewrite keeps it, a writer of the
+old bytes keeps it too. Gates: `TestEveryOwnWriteOfAnArmedRecordMarksIt` (cmd/internal/hygiene: every own write in the
+four packages begins a mark); the `TestARMReplay1_*` rows in continuation, compute, subscription and revision;
+`TestWrittenRecord_TheMarkEndsWithTheRecord` (core, memory and sqlite).
+
 ## `x/*` does not cover `x`: a grant for a tree of paths names its root too (TREE §3.4.1, 2026-12-11) — ANTI-PATTERN, first bite
 
 Arch ruled the root tracker writes under the tree's grant, `put` on `system/tree/root/*`. But `RootStoragePath("/")`

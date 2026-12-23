@@ -20,7 +20,7 @@ import (
 // §5.5 with EXTENSION-CONTENT 3.9 §3.3's *differs* rule, folded at arch
 // 8b05434 from
 // PROPOSAL-A-CHUNK-SIZE-IS-THE-SENDER-S-CLAIM-A-CHUNKER-REFUSES-WHAT-IT-CANNOT-COMPUTE-AND-A-RECOMPUTE-THAT-CANNOT-RUN-ANSWERS-DIFFERS
-// (§4 rows; its §6 is the fold record). Each drives the reverse write: a tree put of an app/files/file at a
+// (§4 rows; its §6 is the fold record). Each drives the reverse write: a tree put of a file entry (app/file-bundle/file) at a
 // mapped path, its blob and chunk carried in the request, is a remote write
 // the handler takes to disk. The disk is read back over the wire with the
 // handler's own `read`, which reads the file, so no row needs the peer's disk.
@@ -43,7 +43,7 @@ const (
 // write is event-driven, so it is awaited, never assumed.
 const csDeadline = 10 * time.Second
 
-// csRemoteWrite binds an app/files/file for data at path with one chunk,
+// csRemoteWrite binds a file entry (app/file-bundle/file) for data at path with one chunk,
 // recording chunking and chunkSize in the blob as given. A chunk_size of 0
 // is the sender's claim, which a receiver must survive (CONTENT 3.9 §3.3).
 func csRemoteWrite(ctx context.Context, client *PeerClient, path string, data []byte, chunking, chunkSize uint64) error {
@@ -55,7 +55,7 @@ func csRemoteWrite(ctx context.Context, client *PeerClient, path string, data []
 	for _, c := range chunks {
 		carried[c.ContentHash] = c
 	}
-	rec, err := localfiles.AppFileData{Content: blob.ContentHash, Size: uint64(len(data))}.ToEntity()
+	rec, err := localfiles.BundleFileData{Content: blob.ContentHash}.ToEntity()
 	if err != nil {
 		return fmt.Errorf("build record: %w", err)
 	}
@@ -162,7 +162,7 @@ func runLocalFilesChunkSize(ctx context.Context, r *CheckRunner, client *PeerCli
 		}
 		cleanup = append(cleanup, path)
 		if err := csRemoteWrite(ctx, client, path, bPrime, types.ChunkingFastCDC, 0); err != nil {
-			return FailCheck("the remote write (tree put of an app/files/file, blob at chunk_size 0): " + err.Error())
+			return FailCheck("the remote write (tree put of a file entry, blob at chunk_size 0): " + err.Error())
 		}
 		took, got, err := csAwaitBytes(ctx, client, path, bPrime)
 		if !bytes.Equal(got, bPrime) {

@@ -31,7 +31,7 @@ var blobProducerSites = map[string]struct {
 	n    int
 	what string
 }{
-	"ext/content/builder.go":                           {6, "BuildBlob and StoreBlob (definitions, and StoreBlob's call of BuildBlob), the blob literal BuildBlob writes, and BuildCanonical's ChunkFastCDC + BuildBlob at the one target"},
+	"ext/content/builder.go":                           {8, "BuildBlob and StoreBlob (definitions, and StoreBlob's call of BuildBlob), the blob literal BuildBlob writes, BuildCanonical's ChunkFastCDC + BuildBlob at the one target, and CanonicalBlobHashIn's ChunkFastCDC + blob literal: the same canonical blob hashed in a named format and stored nowhere (FILES A14-2's floor key; a reader checking W6)"},
 	"ext/content/chunker/fixed.go":                     {1, "ChunkFixed's definition: §3.2, kept so a reader can reproduce a declared chunking 0"},
 	"ext/content/chunker/fastcdc.go":                   {1, "ChunkFastCDC's definition"},
 	"ext/localfiles/record.go":                         {4, "chunkRanges/blobHashOf: the L-2/§5.5 recompute at the bound blob's OWN declared pair (a reader comparing, never a writer), and boundBlob's default pair holder"},

@@ -18,9 +18,9 @@ import (
 )
 
 // DOMAIN-LOCAL-FILES v1.6 DRAFT 4 §11a L-1 and L-2, with APP-CONVENTION-FILES
-// F-2 and F-3: the record bound at a mount's path is app/files/file and
-// carries nothing a disk observed, and bytes the bound record already names
-// are not a write. Together they are what keeps a folder followed between
+// F-2 and F-3 as FILES Amendment 14 amends them: the entry bound at a mount's
+// path is a file-bundle entry and carries nothing a disk observed, and an
+// entry the path already binds is not a write. Together they are what keeps a folder followed between
 // peers from bouncing through the disk (LF-RECORD-PORTABLE, FILES-NO-BOUNCE):
 // the reverse write's own disk write must produce no tree write back.
 
@@ -33,15 +33,22 @@ type l1Mount struct {
 	li     store.LocationIndex
 	dir    string
 	prefix string
+	modes  *modeProbe // nil: the process's probe
 }
 
 func newL1Mount(t *testing.T) *l1Mount {
+	t.Helper()
+	return newL1MountAt(t, "local/files/rev/")
+}
+
+// newL1MountAt mounts a fresh directory at prefix: a person's folder when the
+// prefix is files/{id}/.
+func newL1MountAt(t *testing.T, prefix string) *l1Mount {
 	t.Helper()
 	dir := t.TempDir()
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 	h := NewHandler(nil)
-	const prefix = "local/files/rev/"
 	if err := h.AddRoot("rev", RootConfigData{Prefix: prefix, FilesystemRoot: dir}, cs, li); err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +67,9 @@ func (m *l1Mount) scan(t *testing.T) {
 	w, err := newWatcher(root, 10, m.cs, m.li, nil, m.h.statCache)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if m.modes != nil {
+		w.modes = m.modes
 	}
 	defer w.fsw.Close()
 	w.initialScan()
@@ -113,8 +123,8 @@ func (m *l1Mount) remoteRecord(t *testing.T, name string, body []byte, modifiedA
 		m.cs.Put(c)
 	}
 	blob, _ := m.cs.Put(blobEnt)
-	mt := modifiedAt
-	re, err := AppFileData{Content: blob, Size: uint64(len(body)), ModifiedAt: &mt}.ToEntity()
+	_ = modifiedAt // the writer's time travels beside the entry (A14-2), not in it
+	re, err := BundleFileData{Content: blob}.ToEntity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,48 +139,43 @@ func (m *l1Mount) remoteRecord(t *testing.T, name string, body []byte, modifiedA
 	}
 }
 
-// TestL1_TheWatcherBindsAnAppFilesFileThatCarriesNothingTheDiskObserved: a
-// file that exists only on the disk is bound as app/files/file with content,
-// size and the disk's time as the declaration, and no path, no media type
-// guessed from ".txt", and no written flag.
+// TestA14_TheWatcherBindsAFileEntryThatCarriesNothingTheDiskObserved: a
+// file that exists only on the disk is bound as an app/file-bundle/file whose
+// only member is its content (FILES A14-1): no size, no time, no path, no
+// media type guessed from ".txt", no written flag, and no executable member
+// for a file whose owner-execute bit is clear.
 //
-// Mutation witness: bind FileData from the watcher again and this reds on
-// the type and on the path and media_type members.
-func TestL1_TheWatcherBindsAnAppFilesFileThatCarriesNothingTheDiskObserved(t *testing.T) {
+// Mutation witness: bind AppFileData from the producer again and this reds on
+// the type and on the size and modified_at members.
+func TestA14_TheWatcherBindsAFileEntryThatCarriesNothingTheDiskObserved(t *testing.T) {
 	m := newL1Mount(t)
 	fsPath := filepath.Join(m.dir, "notes.txt")
 	if err := os.WriteFile(fsPath, []byte("only on this disk\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	info, _ := os.Stat(fsPath)
 	m.scan(t)
 
 	_, e := m.bound(t, "notes.txt")
-	if e.Type != TypeAppFile {
-		t.Fatalf("bound record is %q, want %q (L-1)", e.Type, TypeAppFile)
+	if e.Type != TypeBundleFile {
+		t.Fatalf("bound record is %q, want %q (A14-1)", e.Type, TypeBundleFile)
 	}
-	keys := recordKeys(t, e)
-	for k := range keys {
-		if k != "content" && k != "size" && k != "modified_at" {
-			t.Errorf("bound record carries %q, which is not F-2's (a disk observation or a guess)", k)
-		}
+	if keys := recordKeys(t, e); len(keys) != 1 || !keys["content"] {
+		t.Errorf("bound entry carries %v, want content alone", keys)
 	}
-	rec, err := AppFileDataFromEntity(e)
+	d, err := BundleFileDataFromEntity(e)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.ModifiedAt == nil || *rec.ModifiedAt != uint64(info.ModTime().UnixMilli()) {
-		t.Errorf("modified_at = %v, want the disk's time at first index", rec.ModifiedAt)
-	}
-	if rec.Size != uint64(info.Size()) {
-		t.Errorf("size = %d, want %d", rec.Size, info.Size())
+	canon, _, _ := content.BuildCanonical([]byte("only on this disk\n"))
+	if d.Content != canon.ContentHash {
+		t.Errorf("content = %s, want the canonical blob %s (W6)", d.Content, canon.ContentHash)
 	}
 }
 
-// TestL1_ReadAndWriteReturnLocalFilesFileAndBindAppFilesFile: the result
-// keeps v1.5's shape; the binding is the convention's record. A write's
-// declared media type is the record's, and an undeclared one is absent.
-func TestL1_ReadAndWriteReturnLocalFilesFileAndBindAppFilesFile(t *testing.T) {
+// TestA14_ReadAndWriteReturnLocalFilesFileAndBindAnEntry: the result keeps
+// v1.5's shape; the binding is a file-bundle entry, and no declaration of
+// either kind lands in it.
+func TestA14_ReadAndWriteReturnLocalFilesFileAndBindAnEntry(t *testing.T) {
 	m := newL1Mount(t)
 	if err := os.WriteFile(filepath.Join(m.dir, "r.md"), []byte("# read\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -178,25 +183,23 @@ func TestL1_ReadAndWriteReturnLocalFilesFileAndBindAppFilesFile(t *testing.T) {
 	if resp := m.do(t, "read", "r.md", entity.Entity{}); resp.Result.Type != TypeFile {
 		t.Fatalf("read result is %q, want %q", resp.Result.Type, TypeFile)
 	}
-	if _, e := m.bound(t, "r.md"); e.Type != TypeAppFile || recordKeys(t, e)["media_type"] {
-		t.Fatalf("read bound %q with members %v; want app/files/file with no guessed media_type", e.Type, recordKeys(t, e))
+	if _, e := m.bound(t, "r.md"); e.Type != TypeBundleFile || len(recordKeys(t, e)) != 1 {
+		t.Fatalf("read bound %q with members %v; want a file entry with content alone", e.Type, recordKeys(t, e))
 	}
 
 	if resp := m.do(t, "write", "w.bin", makeWriteParams([]byte("undeclared"), false)); resp.Result.Type != TypeFile {
 		t.Fatalf("write result is %q, want %q", resp.Result.Type, TypeFile)
 	}
-	if _, e := m.bound(t, "w.bin"); e.Type != TypeAppFile || recordKeys(t, e)["media_type"] || recordKeys(t, e)["written"] {
-		t.Fatalf("write bound %q with members %v", e.Type, recordKeys(t, e))
-	}
-
 	mt := "text/x-declared"
 	raw, _ := ecf.Encode(WriteRequestData{Bytes: []byte("declared"), MediaType: &mt})
 	params, _ := entity.NewEntity(TypeWriteRequest, raw)
-	m.do(t, "write", "d.txt", params)
-	_, e := m.bound(t, "d.txt")
-	rec, err := AppFileDataFromEntity(e)
-	if err != nil || rec.MediaType == nil || *rec.MediaType != mt {
-		t.Fatalf("declared media type not carried: %+v %v", rec, err)
+	if resp := m.do(t, "write", "d.txt", params); resp.Result.Type != TypeFile {
+		t.Fatalf("write result is %q, want %q", resp.Result.Type, TypeFile)
+	}
+	for _, name := range []string{"w.bin", "d.txt"} {
+		if _, e := m.bound(t, name); e.Type != TypeBundleFile || len(recordKeys(t, e)) != 1 {
+			t.Fatalf("write bound %q with members %v at %s", e.Type, recordKeys(t, e), name)
+		}
 	}
 }
 
@@ -263,10 +266,8 @@ func TestL2_ATouchIsNotAWriteAndAnEditIs(t *testing.T) {
 	if got == first {
 		t.Fatal("an edit did not rebind the path")
 	}
-	info, _ := os.Stat(fsPath)
-	rec, _ := AppFileDataFromEntity(e)
-	if rec.ModifiedAt == nil || *rec.ModifiedAt != uint64(info.ModTime().UnixMilli()) {
-		t.Errorf("the edit's record declares %v, want the disk's time of the edit", rec.ModifiedAt)
+	if e.Type != TypeBundleFile {
+		t.Errorf("the edit bound %q, want %q", e.Type, TypeBundleFile)
 	}
 }
 
@@ -307,8 +308,8 @@ func TestGetRequest_ServesABlobCutAtAnotherChunkSize(t *testing.T) {
 	}
 	m.remoteRecord(t, "g.txt", body, 7)
 	_, e := m.bound(t, "g.txt")
-	rec, _ := AppFileDataFromEntity(e)
-	resp, ed := getRequest(t, m.h, m.hctx, m.prefix+"g.txt", rec.Content, blobChunks(t, m.cs, rec.Content))
+	bh, _ := fileContent(e)
+	resp, ed := getRequest(t, m.h, m.hctx, m.prefix+"g.txt", bh, blobChunks(t, m.cs, bh))
 	if resp.Status != 200 {
 		t.Fatalf("get-request of the bound blob: %d %s", resp.Status, ed.Code)
 	}
@@ -328,8 +329,7 @@ func TestL2_ARecordWhoseBlobIsNotHeldIsNotReboundWhenItsBytesLand(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	mt := uint64(99)
-	re, _ := AppFileData{Content: blobEnt.ContentHash, Size: uint64(len(body)), ModifiedAt: &mt}.ToEntity()
+	re, _ := BundleFileData{Content: blobEnt.ContentHash}.ToEntity()
 	want, _ := m.cs.Put(re)
 	m.li.Set(m.prefix+"late.txt", want)
 

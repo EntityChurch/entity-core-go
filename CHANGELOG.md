@@ -57,6 +57,36 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Changed in ways that can break an existing caller
 
+- **A mounted path binds a file-bundle entry, not `app/files/file`**
+  (`APP-CONVENTION-FILES` Amendment 14). The local-files bridge binds a file
+  as `app/file-bundle/file` `{content, ? executable: true}`, a link as
+  `app/file-bundle/link` `{target}`, stored as written and never followed, and
+  an empty directory as `app/file-bundle/directory` `{}`. `executable` is the
+  owner-execute bit, read by a fresh stat where the file system was probed and
+  keeps modes; elsewhere the flag already bound is kept. A file's size is its
+  blob's `total_size`, and its time and media type are no longer in what is
+  bound. Inside a person's folder (`files/{id}/`) they sit beside a new entry,
+  once, as an `app/files/declaration` at
+  `files/{id}/.folder/declared/{entry_hex}/{declaration_hex}`. Both keys are
+  floor-format hex, so peers of different home formats name one path. A
+  content-mode `write` naming a blob chunked otherwise binds the canonical
+  blob of the same bytes; its result still names the caller's. A flag-only
+  change is a write, and a re-save of the same bytes is not. The reverse write
+  writes all three kinds: it applies the flag, creates the link and makes the
+  directory.
+
+  **What a reader must change:** code that reads a mounted path's binding as
+  `app/files/file` reads nothing at a path this release binds. `AppFileData`
+  is still read, from a peer that has not made this change and from records
+  stored before it, and a stored `app/files/file` whose bytes are unchanged
+  on the disk is rebound once as an entry on its next index, carrying its
+  media type and time into the declaration. `read` and `write` results keep
+  the `local/files/file` shape.
+
+  Inside a person's folder, nothing at or below `.folder`, and no
+  `.merge-rule` at the folder's top, is a file. The bridge never indexes
+  either from the disk or writes either to it, and `read`, `write` and
+  `delete` answer them `400 invalid_params`.
 - **The peer's own act ends at the root** (`ENTITY-CORE-PROTOCOL` §6.8 row 3,
   §5.2 state (b)). A dispatch made with `LocalExecuteRequest.PeerOwnAct` and no
   capability now reaches its handler unchecked, as the peer's own act; it was
@@ -444,6 +474,24 @@ Development lands on `dev`; `master` carries the last release.
   writes no root; a peer installs the grant at start. The tracker wrote the
   roots unchecked, and the tree handler held no grant.
 - **`handler.PeerConfigAuthority` is `capability.PeerConfigAuthority`.**
+- **A stored record arms only while it is the record its own operation last
+  wrote.** A `system/continuation` record (and a join), a `system/compute`
+  installation and a `system/subscription` record are acted on only if the
+  handler's own write bound that exact record. A decrement, a round reset, a
+  freeze or a renewal replaces it, and `unsubscribe` or a last execution
+  consumes it. After that, the same bytes bound again by a `put` arm nothing:
+  a continuation's count cannot be reset, a completed join round cannot fire
+  again, a frozen installation cannot be revived, and a cancelled or renewed
+  subscription is not re-armed at the next start. A record written by an
+  earlier build carries no such mark and arms nothing: re-install it, or
+  subscribe again.
+- **`system/revision` `status` no longer walks history**, and it answers `200`
+  where a remote pointer's history is cut. It used to answer `409
+  shallow_history`. The relationship to a remote is observable where it is
+  acted on, at `merge` and `pull`. **`merge` of two diverged heads whose only
+  cut is a version both histories reach now merges**, with that version as its
+  base. It used to answer `409 shallow_history`. A cut that only one side's
+  history reaches still answers `409`, naming the smallest such version.
 
 ### Added
 
@@ -503,6 +551,11 @@ Development lands on `dev`; `master` carries the last release.
   reports a session the other end ended by `CLOSE`, as opposed to one cut.
 - **`LocalExecuteRequest.Included` reaches a remote target** as the request's
   `included`; it reached only a local handler.
+- **`handler.BeginWrittenRecord`, `handler.BeginWrittenRecordIn` and
+  `handler.RecordWritten`**, with `store.WrittenEffect` and
+  `store.WrittenPrefix`: a mark that a record bound at a path is the one its
+  handler's own write bound there. The handler's next write ends the mark, and
+  so does any other committed write at the path, or `HandlerContext.ReleaseBound`.
 
 ### Fixed
 
@@ -595,6 +648,14 @@ Development lands on `dev`; `master` carries the last release.
   under that handler's grant**, not on the authority of the request they run
   during. `system/revision` follow's subscribe and unsubscribe at the followed
   peer are dispatched as the peer's own act.
+- **A join installed with `remaining_executions` of two or more counts
+  down.** The round reset rebound the count the round started with, so such a
+  join fired without end.
+- **Removing an unfinished `system/revision` apply record ends the authority
+  it carried**, and so do `system/network` `release-peer` and
+  `restore-subscriptions` for the records they remove. Neither depends on a
+  commit observer any more. Without one, the apply record bound back after its
+  completion completed again.
 
 ### Validator
 
@@ -838,6 +899,18 @@ Development lands on `dev`; `master` carries the last release.
   signed `200` with no `request`, and a signed refusal with no `request`.
   Each time the target must relay the honest answer. Skips where the target
   does not host the conformance handlers.
+- **`revision`:** `rev_shallow_merge_has_no_relationship_across_a_boundary`
+  and `rev_shallow_merge_answers_a_found_ahead` replace the two `status` rows:
+  `merge` refuses across a cut that one side's history reaches, `status` at
+  the same state answers `200`, and `merge` answers `fast_forward` at full
+  depth and `already_ahead` where the head descends from the pointer.
+  `rev_shallow_boundary_both_walks_reach_hides_neither_head` is new.
+  `rev_shallow_common_boundary_has_no_base` checks its second control at
+  `merge` as well.
+- **Two declared exclusions:** REV-PULL-OPEN-ONLY-FIRST and REV-STALE-PICK-1
+  are measured in process. No conformance client can put a pull into
+  open-only mode, or order a head move between an operation's read and its
+  swap. Each names its test and the mutation that turned it red.
 
 ## [0.11.0] — 2026-12-03
 

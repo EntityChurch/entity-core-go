@@ -114,9 +114,9 @@ func (h *Handler) mergeAs(ctx context.Context, req *handler.Request, sup supplie
 		return h.fastForward(ctx, hctx, params, hash.Hash{}, params.RemoteVersion)
 	}
 
-	// FOLLOWING Am. 4 §14.1: a relationship the walk could not establish
-	// across a shallow boundary is no answer, and the merge does not act on
-	// it.
+	// FOLLOWING Am. 4 §14.1, Am. 6 §16.2: a relationship the walk could not
+	// establish across a boundary only one walk reached is no answer, and the
+	// merge does not act on it.
 	relationship, shallow := checkRelationship(hctx.Store, localHead, params.RemoteVersion)
 	if !shallow.IsZero() {
 		return shallowHistory("merge", shallow), nil

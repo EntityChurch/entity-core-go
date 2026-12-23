@@ -341,6 +341,15 @@ func (e *Engine) Load(localPeerID crypto.PeerID) {
 				id, entry.Path, sub.Pattern)
 			continue
 		}
+		// Only a record subscribe wrote, and still the one it wrote last,
+		// arms (binding-admission §20.1, §24.1): a generation under its
+		// delivery authority, and the written mark on this exact record. A
+		// record unsubscribe consumed or a renewal replaced, bound again by
+		// a put, carries no mark and is not re-armed by a restart.
+		if ok, err := e.subscribeWrote(cs, localPeerID, entry.Path, entry.Hash, sub); err != nil || !ok {
+			e.logf("not arming subscription %s at %s: not the record subscribe last wrote there (binding-admission §24.1; %v)", id, entry.Path, err)
+			continue
+		}
 		// The stored verdict is an optimisation, never authority (SA-PY-136).
 		// system/subscription/{id} can be written by tree:put as well as by
 		// subscribe, and a slot record names whatever capability hash its
@@ -474,6 +483,19 @@ func (e *Engine) RegisterPeerOwn(sub types.SubscriptionData) {
 		s.peerOwn = true
 	}
 	e.mu.Unlock()
+}
+
+// subscribeWrote reports whether the subscription record bound at path is one
+// subscribe (or its renewal) wrote and is still the one it wrote last there:
+// a retention generation under its delivery authority, and the written mark
+// on the record (handler.RecordWritten). A non-nil error is a store failure.
+func (e *Engine) subscribeWrote(cs store.ContentStore, local crypto.PeerID, path string, bound hash.Hash, sub types.SubscriptionData) (bool, error) {
+	abs := capability.Canonicalize(path, local)
+	ok, err := store.RetainsUnder(store.DurableContent(cs), store.BoundEffect(abs, handler.DeliveryAuthority(sub.DeliverToken, sub.SubscriberCapability)))
+	if err != nil || !ok {
+		return ok, err
+	}
+	return handler.RecordWritten(cs, abs, bound)
 }
 
 // IsPeerOwn reports whether id names an armed subscription of the peer's own.

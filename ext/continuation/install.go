@@ -304,7 +304,7 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 	if err != nil {
 		return handler.NewErrorResponse(500, "internal_error", "store continuation: "+err.Error())
 	}
-	if _, err := hctx.TreeSet(installPath, contHash, "install"); err != nil {
+	if err := bindOwn(hctx, installPath, contHash, "install"); err != nil {
 		return handler.NewErrorResponse(500, "storage_error", "bind continuation: "+err.Error())
 	}
 	if err := retention.Bound(); err != nil {
