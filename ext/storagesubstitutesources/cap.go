@@ -104,8 +104,14 @@ func (o *Orchestrator) checkConsultGrant(hctx *handler.HandlerContext, claimedSo
 
 	// Per VerifyChain Site 3 the chain root equals the local peer — use
 	// LocalPeerID for both canonicalization axes (PR-8 self-issued case).
-	grant, ok := capability.FindMatchingGrant(execute, capData,
-		HandlerPatternSources, hctx.LocalPeerID, hctx.LocalPeerID)
+	//
+	// §5.6: an entry carrying a constraint key this gate does not enforce is
+	// SKIPPED, so a readable sibling entry may still authorize. Until
+	// 2026-12-09 this matched with FindMatchingGrant, which skips nothing, and
+	// enforceConsultConstraints then denied the whole request on the first
+	// entry's unknown key — fail-closed, but not §5.6.
+	grant, ok := capability.FindMatchingGrantForHandler(execute, capData,
+		HandlerPatternSources, hctx.LocalPeerID, hctx.LocalPeerID, consultConstraintKeys)
 	if !ok {
 		return &ConsultGateDenied{Reason: fmt.Sprintf(
 			"no matching grant for (%s, %s, resource=%v)",
@@ -117,6 +123,10 @@ func (o *Orchestrator) checkConsultGrant(hctx *handler.HandlerContext, claimedSo
 	}
 	return nil
 }
+
+// consultConstraintKeys are the constraint keys the consult gate enforces: its
+// declared set for §5.6's per-entry skip.
+var consultConstraintKeys = []string{"source_peer_id"}
 
 // consultConstraints decodes the ruling §4 narrowing fields off a grant.
 // Recognized and enforced: `source_peer_id`, byte-equal per V7 §5.6.

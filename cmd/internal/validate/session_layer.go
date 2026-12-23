@@ -406,7 +406,7 @@ func establishedRaw(addr string) (*rawSession, crypto.Keypair, protocol.SessionH
 	return r, kp, sh, nil
 }
 
-func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload int) []CheckResult {
+func runSessionLayer(ctx context.Context, client *PeerClient, newClient func() (*PeerClient, error), declaredMaxPayload int) []CheckResult {
 	if !SessionMode {
 		// The session is core (B C-11), so a run without it is not a clean
 		// category: it is one that was not measured, and a skip counts as a
@@ -469,6 +469,7 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 	declareSessionCarried(r)
 	declareSessionFold27(r)
 	declareSessionAmend28(r)
+	declareAbsentRequiredMemberRow(r)
 	declareSessionPost08329(r)
 	r.Declare("session_unauthored_non_connect_401", "V7 §4.6/§4.7/§6.5 as amended by core post-0.8.3.25 B C-14 (ruled 2026-10-13): an EXECUTE with no author whose target is not system/protocol/connect → 401 authentication_failed — §5.2's signature step is what an absent author fails (was not_session_author under S-12 rev 4)")
 	r.Declare("session_renew_returns_current_grant", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-6 (K-8): connect:renew on an established session returns the current grant, needing neither author nor capability, and carries its token")
@@ -740,6 +741,9 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 	// -42-A DRAFT 3 P1, P3, P4.
 	runSession42aRows(r, addr, declaredMaxPayload)
 	runSessionTruncationRows(r, addr)
+	// CORE-PREADMISSION-REFUSAL-1 (b) and (f), in the core profile.
+	declarePreadmissionCoreRows(r)
+	runPreadmissionCoreRows(ctx, r, newClient, declaredMaxPayload)
 	type refusalBuild = func(kp, other crypto.Keypair, sh protocol.SessionHello, b []byte) (entity.Envelope, error)
 	refusalOutcome := func(wantStatus uint, wantCode string, build refusalBuild) CheckOutcome {
 		{
@@ -1027,6 +1031,7 @@ func runSessionLayer(ctx context.Context, client *PeerClient, declaredMaxPayload
 	runSessionCarried(r, addr)
 	runSessionFold27(r, addr)
 	runSessionAmend28(r, addr)
+	runAbsentRequiredMemberRow(r, addr)
 	runSessionPost08329(r, addr)
 	r.Run("session_unauthored_non_connect_401", func() CheckOutcome {
 		rs, _, sh, err := establishedRaw(addr)

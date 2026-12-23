@@ -106,6 +106,11 @@ type PeerClient struct {
 	bgDone    chan struct{}
 	bgErr     error // read-side error; set before bgDone closes
 
+	// bgUncorrelated, when set, receives every response that carries no
+	// request_id, ahead of the single-in-flight fallback: a pre-admission
+	// refusal sent while a request is in flight (TapUncorrelated).
+	bgUncorrelated atomic.Pointer[chan []byte]
+
 	// writeMu serializes outbound writes on the shared connection. The
 	// suite is single-in-flight on the request side, but the GUIDE-
 	// CONFORMANCE §7a.2a reentry flow has the background reader writing
@@ -404,6 +409,13 @@ func (c *PeerClient) routeBGResponse(raw []byte, env entity.Envelope) {
 		}
 		return
 	}
+	if tap := c.bgUncorrelated.Load(); tap != nil {
+		select {
+		case *tap <- raw:
+		default:
+		}
+		return
+	}
 	if c.bgWaiters.Load() == 1 {
 		delivered := false
 		c.bgPending.Range(func(k, v any) bool {
@@ -641,6 +653,17 @@ func (c *PeerClient) ReservePreadmissionSink() func() {
 			c.bgWaiters.Add(-1)
 		}
 	}
+}
+
+// TapUncorrelated routes every response that carries no request_id to the
+// returned channel until the returned func is called, so a probe that has a
+// request in flight can still read the pre-admission refusal of a frame it
+// injected beside it (§4.11: such a refusal carries no request). Requires the
+// background reader; without it the channel never receives.
+func (c *PeerClient) TapUncorrelated() (<-chan []byte, func()) {
+	ch := make(chan []byte, 4)
+	c.bgUncorrelated.Store(&ch)
+	return ch, func() { c.bgUncorrelated.CompareAndSwap(&ch, nil) }
 }
 
 // SetVerbose enables wire trace output on stderr.

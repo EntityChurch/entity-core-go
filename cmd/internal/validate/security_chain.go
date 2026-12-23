@@ -51,7 +51,7 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	r.Declare("chain_max_delegation_ttl_denied", "V7 §5.7 (delegation caveats)")
 	r.Declare("chain_operation_exclude_denied", "V7 §5.2/§5.6 (F2)")
 	r.Declare("chain_per_link_temporal_denied", "V7 §5.5 (F3)")
-	r.Declare("chain_mid_link_expiry_denied", "V7 §5.5 per-link validity (V1), retargeted by PROPOSAL-POST-0.8.4-A R7 — a 3-link chain whose middle link has an empty interval (not_before after expires_at), every expires_at inside its parent's and the leaf valid → 403 capability_expired (-E E6 orders the empty-interval test first); control: the same chain with a non-empty middle interval, admitted (skipped where the peer is not armed for admission)")
+	r.Declare("chain_mid_link_expiry_denied", "V7 §5.5 per-link validity (V1), isolated from §5.6 attenuation — a 3-link chain whose middle link has an empty interval (not_before after expires_at), every expires_at inside its parent's and the leaf valid → 403 capability_expired (-E E6 orders the empty-interval test first); control: the same chain with a non-empty middle interval, admitted (skipped where the peer is not armed for admission)")
 	r.Declare("chain_parent_exclude_drop_denied", "V7 §5.6 (F4)")
 	r.Declare("chain_malformed_resource_pattern", "V7 §1.11 fail-closed (F5)")
 	r.Declare("chain_content_hash_substitution", "V7 §5.2 (F6)")
@@ -255,6 +255,10 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	})
 	// -41-B DRAFT 5 G4-a; -41-C DRAFT 3 G10-a, G11-a.
 	runDraft5ChainRows(r, client, admitSkip)
+	declareExpiredChainOrderRow(r)
+	runExpiredChainOrderRow(r, client)
+	runExactSetOnRequestRow(r, client)
+	runCallerAcceptanceRow(context.Background(), r, client)
 	runDraft41CRows(r, client, admitSkip)
 	// post-0.8.4 -A R4, -E E6.
 	runPost084AERows(r, client, admitSkip)
@@ -725,8 +729,8 @@ func probeContentHashSubstitution(client *PeerClient) CheckResult {
 		"chain_content_hash_substitution", "V7 §5.2 (F6)")
 }
 
-// probeChainMidLinkExpiryDenied (V1, V7 §5.5 per-link validity), retargeted
-// by PROPOSAL-POST-0.8.4-A R7: a 3-link self-delegated chain whose MIDDLE
+// probeChainMidLinkExpiryDenied (V1, V7 §5.5 per-link validity), isolated
+// from §5.6's attenuation (core -A R7, which moved no text): a 3-link self-delegated chain whose MIDDLE
 // link has an empty validity interval (not_before 10 min ahead, expires_at 3
 // min ahead) under a valid leaf → 403 capability_expired. A walk that judges
 // only the leaf's validity admits it.
@@ -737,7 +741,7 @@ func probeContentHashSubstitution(client *PeerClient) CheckResult {
 // so the row duplicated chain_link_expiring_after_parent_denied and never
 // reached per-link validity. No construction by expires_at alone can isolate
 // it — a leaf expiring with or before an expired parent is itself expired —
-// and an empty interval on the interior link can (R7). Every expires_at here
+// and an empty interval on the interior link can (§5.5). Every expires_at here
 // is inside its parent's, so the chain step passes; the leaf is valid; the
 // middle link fails validity's empty-interval test, which (-E E6) is decided
 // before its future start, so the code is capability_expired. The control is
@@ -745,7 +749,7 @@ func probeContentHashSubstitution(client *PeerClient) CheckResult {
 // not armed for admission skips, as the other admit-gated chain rows do.
 func probeChainMidLinkExpiryDenied(client *PeerClient) CheckResult {
 	const name = "chain_mid_link_expiry_denied"
-	const ref = "V7 §5.5 per-link validity, as PROPOSAL-POST-0.8.4-A R7 isolates it (an empty interval on the interior link) and ENTITY-CORE-PROTOCOL 0.8.4.11 §5.5 orders it (core -E E6, folded)"
+	const ref = "ENTITY-CORE-PROTOCOL §5.5 per-link validity, isolated by an empty interval on the interior link (a leaf outliving its parent fails §5.6 attenuation first, 403 capability_denied); §5.5 decides the empty interval before a future start"
 	now := uint64(time.Now().UnixMilli())
 	const minute = 60 * 1000
 	rootExp, midExp, leafExp := now+4*minute, now+3*minute, now+2*minute

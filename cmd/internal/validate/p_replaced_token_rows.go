@@ -21,6 +21,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/types"
+	"go.entitychurch.org/entity-core-go/ext/conformance"
 	"go.entitychurch.org/entity-core-go/ext/relay"
 )
 
@@ -106,6 +107,7 @@ func holdToken(c *PeerClient) heldToken {
 // each inbound session authenticate delivers.
 type grantCatcher struct {
 	peer   *peer.Peer
+	kp     crypto.Keypair
 	ln     net.Listener
 	addr   string
 	id     string
@@ -179,7 +181,7 @@ func (g *grantCatcher) close() {
 }
 
 func startGrantCatcher(kp crypto.Keypair) (*grantCatcher, error) {
-	g := &grantCatcher{}
+	g := &grantCatcher{kp: kp}
 	rh := relay.NewHandler()
 	p, err := peer.New(
 		peer.WithIdentity(kp),
@@ -216,12 +218,47 @@ func startGrantCatcher(kp crypto.Keypair) (*grantCatcher, error) {
 	return g, nil
 }
 
-// dialHarness has the target dial g by forwarding through it toward a
-// destination nobody can reach, and waits for a delivered grant. The forward's
-// own outcome is not judged; the dial is what this needs.
+// dialHarness has the target dial g and waits for a delivered grant. Two
+// roads, the core one first: the conformance seam's dispatch-outbound
+// (GUIDE-CONFORMANCE §7a, core §6.13(b)), a sub-dispatch to g's echo under a
+// credential g minted for the target; then EXTENSION-RELAY's forward through
+// g toward a destination nobody can reach. Neither's own outcome is judged;
+// the dial is what this needs. Until 2026-12-09 only the relay road existed,
+// so at a peer with no relay handler the rows that need a dial were
+// INCONCLUSIVE everywhere (keystone -08-e G-K08e-3).
 func dialHarness(ctx context.Context, client *PeerClient, g *grantCatcher, want int) error {
 	if _, err := client.TreePut(ctx, transportProfilePath(g.hexID), tcpProfileEntityFor(g.id, g.addr)); err != nil {
 		return fmt.Errorf("publish the harness peer's transport profile on the target: %w", err)
+	}
+	waitDelivered := func() bool {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if len(g.delivered()) >= want {
+				return true
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		return false
+	}
+	if client.HasConformanceHandlers(ctx) {
+		gID, err := g.kp.IdentityEntity()
+		if err != nil {
+			return err
+		}
+		resource := fmt.Sprintf("/%s/%s", g.id, conformance.PatternEcho)
+		capEnt, _, sig, err := client.mintReentryCapBy([]string{"echo"}, func(gr map[interface{}]interface{}) {
+			gr["resources"] = map[interface{}]interface{}{"include": []interface{}{resource}}
+		}, g.kp, gID)
+		if err != nil {
+			return fmt.Errorf("mint the harness peer's credential for the target: %w", err)
+		}
+		b := &ocoCounterpart{kp: g.kp, identity: gID, p: g.peer}
+		for attempt := 0; attempt < 2; attempt++ {
+			_, _ = client.sendDispatchOutboundToB(ctx, b, capEnt, sig, false)
+			if waitDelivered() {
+				return nil
+			}
+		}
 	}
 	for attempt := 0; attempt < 3; attempt++ {
 		dest, err := crypto.Generate()
@@ -241,12 +278,8 @@ func dialHarness(ctx context.Context, client *PeerClient, g *grantCatcher, want 
 			return err
 		}
 		_, _, _ = relayExecute(ctx, client, relay.OpForward, params, map[hash.Hash]entity.Entity{inner.ContentHash: inner})
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			if len(g.delivered()) >= want {
-				return nil
-			}
-			time.Sleep(50 * time.Millisecond)
+		if waitDelivered() {
+			return nil
 		}
 	}
 	return errNoDial

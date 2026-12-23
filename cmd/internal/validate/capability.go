@@ -336,6 +336,9 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 		return FailCheck(fmt.Sprintf("remote delegate caller returned %d; expected 501 unsupported_operation per closeout F1", respData.Status))
 	})
 
+	runRevokeZeroSpellingsRow(ctx, r, client, uri)
+	runRequestNeverMatchRow(ctx, r, client, uri)
+
 	r.Run("revoke_rejects_zero_token", func() CheckOutcome {
 		// v7.62 §10: input type is now revoke-request, not the marker.
 		params, err := (types.CapabilityRevokeRequestData{

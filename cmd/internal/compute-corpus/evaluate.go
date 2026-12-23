@@ -85,6 +85,49 @@ func corpusTreePut(cs store.ContentStore, li store.LocationIndex) func(string, s
 
 // evalVector runs one vector to its boundary outcome.
 func evalVector(v Vector) (Outcome, error) {
+	run, serr := evaluateVector(v)
+	if serr != nil {
+		return Outcome{}, serr
+	}
+	result, err, cs, li := run.result, run.evalErr, run.cs, run.li
+
+	// BoundaryPath: the boundary is the entity WRITTEN to that path (read out of
+	// band), not the eval result — the only way to observe §2.4 code-only. If
+	// nothing was written (an impl that propagated instead of materializing), fall
+	// through to the normal result reduction, which still diverges from a writer.
+	if v.BoundaryPath != "" {
+		if o, ok, berr := boundaryFromWrittenPath(v.BoundaryPath, li, cs); berr != nil {
+			return Outcome{}, berr
+		} else if ok {
+			return o, nil
+		}
+	}
+
+	if err != nil {
+		if ce, ok := err.(*compute.ComputeError); ok {
+			return Outcome{Kind: OutcomeError, Code: ce.Code, Message: ce.Message}, nil
+		}
+		// A non-ComputeError escaping the evaluator is a harness-visible defect,
+		// not a vector outcome: it has no spec-defined code, so recording it as
+		// an error outcome would invent one and let a crash cross-bless green.
+		return Outcome{}, fmt.Errorf("evaluate returned a non-compute error: %w", err)
+	}
+
+	return boundaryOf(result, cs)
+}
+
+// vectorRun is one in-process evaluation before it is reduced to an Outcome:
+// the raw result, the evaluator's error, and the stores it ran over.
+type vectorRun struct {
+	result  interface{}
+	evalErr error
+	cs      store.ContentStore
+	li      store.LocationIndex
+}
+
+// evaluateVector runs one vector in-process. Its error is a harness fault in
+// setting the vector up, never an outcome; the evaluator's is in evalErr.
+func evaluateVector(v Vector) (vectorRun, error) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 
@@ -92,27 +135,27 @@ func evalVector(v Vector) (Outcome, error) {
 	for i, ve := range v.Entities {
 		ent, err := entity.NewEntity(ve.Type, ve.Data)
 		if err != nil {
-			return Outcome{}, fmt.Errorf("entity %d (%s): %w", i, ve.Type, err)
+			return vectorRun{}, fmt.Errorf("entity %d (%s): %w", i, ve.Type, err)
 		}
 		if _, err := cs.Put(ent); err != nil {
-			return Outcome{}, fmt.Errorf("store entity %d: %w", i, err)
+			return vectorRun{}, fmt.Errorf("store entity %d: %w", i, err)
 		}
 		byHash[string(ent.ContentHash.Bytes())] = ent
 	}
 	for path, h := range v.Tree {
 		if err := li.Set(path, h); err != nil {
-			return Outcome{}, fmt.Errorf("tree %q: %w", path, err)
+			return vectorRun{}, fmt.Errorf("tree %q: %w", path, err)
 		}
 	}
 
 	root, ok := byHash[string(v.Root.Bytes())]
 	if !ok {
-		return Outcome{}, fmt.Errorf("root %s not in closure", v.Root)
+		return vectorRun{}, fmt.Errorf("root %s not in closure", v.Root)
 	}
 
 	var bindings map[string]interface{}
 	if err := ecf.Decode(v.Bindings, &bindings); err != nil {
-		return Outcome{}, fmt.Errorf("decode bindings: %w", err)
+		return vectorRun{}, fmt.Errorf("decode bindings: %w", err)
 	}
 	scope := compute.NewScope()
 	for k, val := range bindings {
@@ -141,30 +184,7 @@ func evalVector(v Vector) (Outcome, error) {
 
 	budget := compute.NewBudget(v.Budget.Operations, v.Budget.Depth)
 	result, err := compute.Evaluate(root, scope, budget, ctx)
-
-	// BoundaryPath: the boundary is the entity WRITTEN to that path (read out of
-	// band), not the eval result — the only way to observe §2.4 code-only. If
-	// nothing was written (an impl that propagated instead of materializing), fall
-	// through to the normal result reduction, which still diverges from a writer.
-	if v.BoundaryPath != "" {
-		if o, ok, berr := boundaryFromWrittenPath(v.BoundaryPath, li, cs); berr != nil {
-			return Outcome{}, berr
-		} else if ok {
-			return o, nil
-		}
-	}
-
-	if err != nil {
-		if ce, ok := err.(*compute.ComputeError); ok {
-			return Outcome{Kind: OutcomeError, Code: ce.Code, Message: ce.Message}, nil
-		}
-		// A non-ComputeError escaping the evaluator is a harness-visible defect,
-		// not a vector outcome: it has no spec-defined code, so recording it as
-		// an error outcome would invent one and let a crash cross-bless green.
-		return Outcome{}, fmt.Errorf("evaluate returned a non-compute error: %w", err)
-	}
-
-	return boundaryOf(result, cs)
+	return vectorRun{result: result, evalErr: err, cs: cs, li: li}, nil
 }
 
 // boundaryFromWrittenPath reads the entity at a tree path after evaluation and

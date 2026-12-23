@@ -57,6 +57,12 @@ type reentryEchoState struct {
 	// the servicing side (a deliver_token, CONTINUATION §3.6a) reads it here.
 	mu     sync.Mutex
 	served []entity.Envelope
+
+	// forge, when set, builds a response the handler writes on the
+	// connection AHEAD of the real one, for the same request: the caller's
+	// acceptance test (§3.3) decides which of the two it takes.
+	forge  func(env entity.Envelope, execData types.ExecuteData) (entity.Envelope, error)
+	forged atomic.Int32
 }
 
 // Served returns the inbound EXECUTE envelopes served since arming.
@@ -166,6 +172,15 @@ func (c *PeerClient) handleReentryEcho(env entity.Envelope) bool {
 	// indefinitely.
 	wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if st.forge != nil {
+		if fake, ferr := st.forge(env, execData); ferr == nil {
+			if werr := c.writeEnvelope(wctx, fake); werr == nil {
+				st.forged.Add(1)
+			}
+		} else if c.verbose {
+			fmt.Fprintf(progressOut, "  [reentry-echo] build forged response: %v\n", ferr)
+		}
+	}
 	if err := c.writeEnvelope(wctx, respEnv); err != nil {
 		if c.verbose {
 			fmt.Fprintf(progressOut, "  [reentry-echo] write response: %v\n", err)

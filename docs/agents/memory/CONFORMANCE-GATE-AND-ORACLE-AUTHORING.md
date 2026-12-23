@@ -1092,3 +1092,25 @@ tell is a PASS message that does not name the code it saw.
 
 **Gates:** `TestFloorBlockDiffHasTeeth` (seven mutations, each a difference) and `TestGoPublishesEveryFloorTypeAsItsBlock`
 for the census; each rewritten row is otherwise teeth-by-control only. No general check yet.
+
+**Second bite, another shape (2026-12-09):** not a wire row but a unit test over a corpus vector.
+`TestV325CornerOutcomes` asserted CV-9a's boundary was *a value*, not *which* value. When B-474 made code read through
+`lookup/tree` run with no authority, the vector answered `[not_found, not_found, not_found]` (still a value), measured
+nothing of §8.3, and stayed green until py read it. Now `TestCV9aContainsDepthExceededAtTheMiddleElementOnly` pins the
+elements. This is two bites in two shapes, so the rule is earned for ratification, but it has no general enforcement
+point yet; until one exists it stays a candidate (§3: a discipline with no gate does not count).
+
+## A sampled row reaches whatever its sample lands on, and the count moves it (2026-12-09)
+
+**What bit:** `v9_prefix_key_form` sampled eight served keys by stride over the sorted key set. One key,
+`system/peer/published-root`, is the publisher's own head: a trie cannot bind the head that signs it, so it always
+holds an earlier one and differs from the tree-face under a stable root at every kernel. The stride reaches it or not
+depending on how many keys the trie holds; rust added bindings this round and failed 6 of 12 passes, having passed 9
+of 9 before. It is go's row, and it could have hit go's own peer just as easily.
+
+**The rule:** a sampled row's assertion holds for every key it can sample, or excludes by rule the keys where it
+cannot — never by the luck of the count. When a row's pass rate moves with no change to the peer behaviour it names,
+suspect the sample before the peer. Fix: `publishersOwnHead` (`1c625908`); the head still has to resolve.
+
+**Gate:** `TestPublishersOwnHeadIsOnlyThePublishersHeadPath` (the exclusion is exactly that path, in the publisher's
+own namespace). No row runs v9 against a trie whose stride lands on the head.

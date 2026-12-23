@@ -472,8 +472,10 @@ func (h *Handler) handleRevoke(ctx context.Context, req *handler.Request) (*hand
 	// caller's grant must cover system/capability/revocations/{hex(target)}
 	// as it covers every other write — a grant scoped to app/only/* revokes
 	// nothing. The request names its target in params, not in `resource`, so
-	// dispatch's resource dimension did not see it; this is that check.
-	if resp := hctx.CheckPathCapability("revoke", corecap.RevocationPathFor(rr.Token)); resp != nil {
+	// dispatch's resource dimension did not see it; this is that check, under
+	// the act's authority (B-466): a handler revoking on its own behalf is
+	// judged by its own grant, not refused for having no caller.
+	if resp := hctx.CheckActPath("revoke", corecap.RevocationPathFor(rr.Token)); resp != nil {
 		return resp, nil
 	}
 
@@ -549,7 +551,11 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 	// (S-7). The request names its entry in params, not in `resource`, so
 	// dispatch's resource dimension did not see it, and a configure grant
 	// scoped to one entry could otherwise write any, `default` included.
-	if resp := hctx.CheckPathCapability("configure", PolicyPathPrefix+"/"+pe.PeerPattern); resp != nil {
+	// Judged under the act's authority (B-466), as the entry is bounded
+	// below: until 2026-12-09 this read the caller's capability alone, so a
+	// handler's own-behalf configure was refused here and the own-behalf
+	// bound below was unreachable.
+	if resp := hctx.CheckActPath("configure", PolicyPathPrefix+"/"+pe.PeerPattern); resp != nil {
 		return resp, nil
 	}
 	// §3.6 / §5.2 grant_readable at configure (0.8.3.24, P-2): a stored policy

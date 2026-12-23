@@ -35,7 +35,7 @@ func runG7Rows(r *CheckRunner, client *PeerClient, keepDeclared bool, keepWhy st
 	r.Declare(rowG7aMultiSigStoredSignature, "ENTITY-CORE-PROTOCOL §5.5 (M4), §6.5, §6.8 as amended by core PROPOSAL-POST-0.8.3.41-B DRAFT 6 G7 — G7-a's multi-signature arm: a recorded 2-of-3 root listing the peer, the check identity and a third, signed by the peer and the check identity, with the check identity's signature kept at the responder; presented with that signature omitted it is below threshold, 403 capability_denied: M4 counts what the request carries. Control: carried, admitted")
 	r.Run(rowG7aStoredSignatureNotPresented, func() CheckOutcome {
 		if !keepDeclared {
-			return PassCheck(fmt.Sprintf("not applicable: the target registers no handler at system/signature (%s)", keepWhy))
+			return keepNotApplicable(keepWhy)
 		}
 		if admitSkip != "" {
 			return SkipCheck(admitSkip)
@@ -47,7 +47,7 @@ func runG7Rows(r *CheckRunner, client *PeerClient, keepDeclared bool, keepWhy st
 	})
 	r.Run(rowG7aMultiSigStoredSignature, func() CheckOutcome {
 		if !keepDeclared {
-			return PassCheck(fmt.Sprintf("not applicable: the target registers no handler at system/signature (%s)", keepWhy))
+			return keepNotApplicable(keepWhy)
 		}
 		if admitSkip != "" {
 			return SkipCheck(admitSkip)

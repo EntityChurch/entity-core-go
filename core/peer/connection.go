@@ -875,10 +875,18 @@ func (c *Connection) serve(ctx context.Context) {
 				}
 				// §4.10(a): oversize rejected at the length prefix (nothing past
 				// the prefix was read), so no request_id to correlate. Best-effort
-				// 413 coded frame, then close — the stream is misaligned (the body
-				// was never consumed) so keeping it would desync the next frame.
+				// 413 coded frame. The prefix completed, so the stream is
+				// synchronized once the declared body is past: §4.11 makes the
+				// close a choice, and with an admitted request in flight forbids
+				// it. Skip the body unbuffered and keep serving; only a stream
+				// that ends inside it closes (keystone -08-e G-K08e-2).
 				if respEnv, perr := c.signRefusal(hash.Hash{})(buildPayloadTooLargeResponse()); perr == nil {
 					_ = c.SendEnvelope(respEnv)
+				}
+				if n, ok := wire.DeclaredOversize(err); ok {
+					if _, derr := io.CopyN(io.Discard, c.conn, int64(n)); derr == nil {
+						continue
+					}
 				}
 				return
 			case dispUndecodableContinue:
@@ -2274,7 +2282,9 @@ const (
 	dispSilentClose recvDisposition = iota
 	// dispOversizeClose: the length prefix exceeded the maximum (§4.10(a)),
 	// detected at the prefix with the body never read. 413 payload_too_large
-	// best-effort, then close (the stream is misaligned).
+	// best-effort; then the body is skipped unbuffered and the connection
+	// continues (§4.11: the prefix completed). Only a stream that ends inside
+	// the body closes.
 	dispOversizeClose
 	// dispUndecodableContinue: a WHOLE frame was read (stream synchronized on the
 	// next boundary) that will not decode into an Envelope. 400 invalid_request,

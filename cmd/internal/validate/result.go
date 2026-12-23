@@ -201,7 +201,7 @@ func (r *Report) HasFailures() bool {
 		if isEnvironmentSkip(c) {
 			continue
 		}
-		if isTotalHandlerSkip(c) {
+		if isTotalHandlerSkip(c) || isConditionalHandlerSkip(c) {
 			continue
 		}
 		return true
@@ -221,6 +221,15 @@ func (r *Report) HasFailures() bool {
 // gate still scored the SKIP, so a spec-mandated declared SKIP failed the run.
 func isTotalHandlerSkip(c CheckResult) bool {
 	return strings.Contains(c.Message, totalHandlerSkipMarker)
+}
+
+// isConditionalHandlerSkip reports whether a SKIP is core
+// PROPOSAL-POST-0.8.3.38-B Amendment 1 B2's not-applicable: a row that drives
+// a conditional handler's operation (system/signature:keep) at a peer whose
+// probe answered 404 handler_not_found. Not a pass, and not a failure of the
+// row; keyed on keepNotApplicableMarker, which only keepNotApplicable stamps.
+func isConditionalHandlerSkip(c CheckResult) bool {
+	return c.Severity == Skip && strings.Contains(c.Message, keepNotApplicableMarker)
 }
 
 // isEnvironmentSkip reports whether a SKIP is conditioned on a local-test-
@@ -452,7 +461,7 @@ func (r *Report) WriteText(w io.Writer, failuresOnly bool) {
 	// are auto-allowlisted by HasFailures; surface them in their own
 	// bucket so the reader can tell "intentional by --profile core" from
 	// "user said allow this" from "the rest count as FAIL".
-	var allowedSkip, profileSkip, envSkip, postureSkip, unallowedSkip int
+	var allowedSkip, profileSkip, envSkip, postureSkip, naSkip, unallowedSkip int
 	for _, c := range r.Checks {
 		if c.Severity != Skip {
 			continue
@@ -466,6 +475,8 @@ func (r *Report) WriteText(w io.Writer, failuresOnly bool) {
 			envSkip++
 		case isTotalHandlerSkip(c):
 			postureSkip++
+		case isConditionalHandlerSkip(c):
+			naSkip++
 		default:
 			unallowedSkip++
 		}
@@ -515,6 +526,9 @@ func (r *Report) WriteText(w io.Writer, failuresOnly bool) {
 	}
 	if postureSkip > 0 {
 		fmt.Fprintf(w, "         %d skip(s) are §3.3 total-handler declared SKIPs (0.8.2.8) — the peer registers a catch-all, so the 404 row is unconstructible and the peer is conformant; exempt from the FAIL gate\n", postureSkip)
+	}
+	if naSkip > 0 {
+		fmt.Fprintf(w, "         %d skip(s) are NOT-APPLICABLE (core -38-B Am. 1 B2) — system/signature:keep answered 404 handler_not_found, so the keep rows have no input; not a pass, exempt from the FAIL gate\n", naSkip)
 	}
 	if allowedSkip > 0 {
 		fmt.Fprintf(w, "         %d skip(s) allowlisted via -allow-skip — exempt from the FAIL gate\n", allowedSkip)
@@ -804,7 +818,7 @@ func (r *Report) unexercisedSurfaces() []string {
 	seen := make(map[string]bool)
 	var out []string
 	for _, c := range r.Checks {
-		if c.Severity != Skip || r.allowedSkips[c.Name] || isProfileKeyedSkip(c) || isTotalHandlerSkip(c) {
+		if c.Severity != Skip || r.allowedSkips[c.Name] || isProfileKeyedSkip(c) || isTotalHandlerSkip(c) || isConditionalHandlerSkip(c) {
 			continue
 		}
 		surface, how := "unclassified", "read the check's message"

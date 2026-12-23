@@ -49,7 +49,12 @@ import (
 // B-474 closes (code read through the tree runs with no authority, and the
 // lambda's body does not resolve). Restated by self-application, same depth
 // budget, same 5 levels. 362 vectors; the cross-bless is owed again.
-const goldenCorpusSHA256 = "39194adbbe9d0ad6bf68e0dcdc0a220648afd0e5dd31a3c56424192b19fec185"
+// Re-pinned 2026-12-09: worked/v325-corner/cv9a still recursed through
+// compute/lookup/tree, so under B-474 every element answered not_found and it
+// measured nothing of §8.3 (found by py). Restated by self-application, same
+// [1, 60, 1] over Depth 24; TestCV9aContainsDepthExceededAtTheMiddleElementOnly
+// pins its elements. 362 vectors; the cross-bless is owed again.
+const goldenCorpusSHA256 = "65dd031f28d777d4710f43a84f2e7a4d28080323f123b5dd0fd073789a06f7ab"
 
 const frozenCorpusPath = "testdata/compute-corpus-v1.cbor"
 

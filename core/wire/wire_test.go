@@ -3,10 +3,13 @@ package wire
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"testing"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
 
 	"github.com/fxamacker/cbor/v2"
@@ -83,6 +86,17 @@ func TestReadFrameMaxSizeReject(t *testing.T) {
 	_, err := ReadFrame(&buf)
 	if err == nil {
 		t.Fatal("expected error for oversized frame length")
+	}
+	// The error names the length the prefix declared and reads nothing past
+	// the prefix, so a reader that keeps the stream can skip the body.
+	if !errors.Is(err, ecerrors.ErrFrameTooLarge) {
+		t.Fatalf("ReadFrame error %v is not ErrFrameTooLarge", err)
+	}
+	if n, ok := DeclaredOversize(fmt.Errorf("serve: %w", err)); !ok || n != uint32(MaxFrameSize+1) {
+		t.Fatalf("DeclaredOversize = %d, %v; want %d, true", n, ok, MaxFrameSize+1)
+	}
+	if buf.Len() != 10 {
+		t.Fatalf("ReadFrame consumed %d bytes past the prefix; want none", 10-buf.Len())
 	}
 }
 

@@ -75,6 +75,15 @@ func splitAbsolutePath(abs string) (peerID, treePath string, ok bool) {
 	return rest[:i], rest[i+1:], true
 }
 
+// publishersOwnHead reports whether the reconstructed (peer, path) is the
+// publisher's own head pointer, `system/peer/published-root` in its own
+// namespace. The sample is a stride over the sorted keys, so whether it lands
+// here depends on how many keys the trie holds: without this exclusion v9
+// failed intermittently at any kernel whose key count moved the stride onto it.
+func publishersOwnHead(peerID, treePath, publisherID string) bool {
+	return peerID == publisherID && treePath == types.PublishedRootStoragePath()
+}
+
 // fetchPublishedTrie fetches the published root and mirrors its trie, returning
 // the root plus every (relative_key → value_hash) pair the peer serves.
 func fetchPublishedTrie(ctx context.Context, pollURL string) (httplive.PublishedRoot, map[string]hash.Hash, *CheckOutcome) {
@@ -255,6 +264,17 @@ func runPublishedRootKeyForm(ctx context.Context, pollURL string) CheckOutcome {
 					"trusts. Either declare the prefix you key by, or re-key to the prefix you declare. "+
 					"(This is the assertion a trie-rebuild equality check cannot make — §12.1.)",
 				pr.Data.Prefix, absPrefix, k, abs, err))
+		}
+		if publishersOwnHead(pid, treePath, pr.Data.PeerID) {
+			// The head path is the one key whose binding no head can commit
+			// to: a root cannot contain the entity that signs it, so a trie
+			// that holds this path binds an EARLIER head, and the publisher's
+			// own write of the new head triggers no republish (that loop runs
+			// away). It differs from the tree-face under a stable root at
+			// every kernel whose trie holds it. Resolving is the key-form
+			// assertion, and it held above; hash equality is not owed here.
+			checked++
+			continue
 		}
 		if want := bindings[k]; got != want {
 			// The trie is a SNAPSHOT at pr.Data.RootHash; the tree-face answers

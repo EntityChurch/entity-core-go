@@ -19,9 +19,15 @@ import (
 // authorize system/tree:get on P. A fresh signer is refused 400 invalid_params
 // before any signature check, so these rows sign with the validator's key. The rows DRAFT 5
 // to 7 added, including the two this file held while KP-1 and KP-3 were open,
-// are in security_signature_keep_d7.go. A peer that registers no handler at
-// system/signature passes every keep row as not declared (item 3c, Floor).
+// are in security_signature_keep_d7.go. At a peer that registers no handler at
+// system/signature every keep row is not-applicable, never a pass (core
+// PROPOSAL-POST-0.8.3.38-B Amendment 1 B2; keepHandlerHosted).
 const keepRef = "V7 §6.2 as amended by post-0.8.3.30 C DRAFT 4 item 3c"
+
+// keepNotApplicableMarker is the phrase a keep row stamps where the target
+// registers no handler at system/signature. isConditionalHandlerSkip keys on
+// it, so the gate does not fail the run for it, and it is never a PASS.
+const keepNotApplicableMarker = "not-applicable: no handler at system/signature (core -38-B Am. 1 B2)"
 
 const (
 	rowKeepStores     = "signature_keep_stores_what_verifies"
@@ -38,7 +44,7 @@ func declareSignatureKeepRows(r *CheckRunner) {
 
 func runSignatureKeepRows(r *CheckRunner, client *PeerClient) {
 	ctx := context.Background()
-	declared, why := keepHandlerDeclared(ctx, client)
+	declared, why := keepHandlerHosted(ctx, client)
 	for _, row := range append([]struct {
 		name  string
 		probe func() CheckOutcome
@@ -49,7 +55,7 @@ func runSignatureKeepRows(r *CheckRunner, client *PeerClient) {
 	}, signatureKeepD7Probes(ctx, client)...) {
 		if !declared {
 			r.Run(row.name, func() CheckOutcome {
-				return PassCheck(fmt.Sprintf("the target registers no handler at system/signature (%s); keep is required only of a peer that hosts a handler that keeps a signature (%s)", why, keepRef))
+				return keepNotApplicable(why)
 			})
 			continue
 		}
@@ -59,18 +65,44 @@ func runSignatureKeepRows(r *CheckRunner, client *PeerClient) {
 	runG7Rows(r, client, declared, why)
 }
 
-// keepHandlerDeclared reports whether the target registers system/signature,
-// read from its handler manifest. An unreadable listing is not "not
-// declared": it is reported, and the rows run (and FAIL) rather than pass.
-func keepHandlerDeclared(ctx context.Context, client *PeerClient) (bool, string) {
-	exists, err := treeGetExistsClient(ctx, client, "system/handler/system/signature")
+// keepHandlerHosted is core PROPOSAL-POST-0.8.3.38-B Amendment 1 B2: at a
+// peer that registers no handler at system/signature every row that drives
+// keep is not-applicable, and the check establishes that by the probe's
+// answer, 404 handler_not_found. Any other answer means a handler answered,
+// so the rows run. The manifest is not read: a catch-all answers keep without
+// a system/handler/system/signature binding, and an unreadable listing must
+// never turn into a row that measured nothing. A probe that gets no answer
+// runs the rows, which then FAIL on their own.
+//
+// The probe is a keep of the caller's genuine signature over an entity bound
+// nowhere: a hosting peer answers 404 target_not_held and stores nothing.
+func keepHandlerHosted(ctx context.Context, client *PeerClient) (bool, string) {
+	unheld, err := cFreshTarget("keep-hosted-probe")
 	if err != nil {
-		return true, "manifest unreadable: " + err.Error()
+		return true, "the B2 probe could not be built: " + err.Error()
 	}
-	if !exists {
-		return false, "no system/handler/system/signature"
+	sig, id, err := signFor(client.Keypair(), unheld.ContentHash)
+	if err != nil {
+		return true, "the B2 probe could not be signed: " + err.Error()
 	}
-	return true, ""
+	kr, err := keep(ctx, client, sig, id, keepPathFor(unheld))
+	if err != nil {
+		return true, "the B2 probe got no answer: " + err.Error()
+	}
+	return !keepProbeNotHosted(kr.status, kr.code), fmt.Sprintf("system/signature:keep answered %d/%q", kr.status, kr.code)
+}
+
+// keepProbeNotHosted is B2's condition: only 404 handler_not_found says no
+// handler is registered at system/signature. 404 target_not_held is a
+// handler's answer.
+func keepProbeNotHosted(status uint, code string) bool {
+	return status == 404 && code == "handler_not_found"
+}
+
+// keepNotApplicable is a keep row's outcome where keepHandlerHosted found no
+// handler: a declared SKIP carrying keepNotApplicableMarker, never a PASS.
+func keepNotApplicable(why string) CheckOutcome {
+	return SkipCheck(fmt.Sprintf("%s: %s; system/signature is required only of a peer that hosts a handler whose operations keep a signature for a caller (core -C Am. 4 row 55), so this row has no input here (%s)", keepNotApplicableMarker, why, keepRef))
 }
 
 func signatureHandlerURI(client *PeerClient) string {

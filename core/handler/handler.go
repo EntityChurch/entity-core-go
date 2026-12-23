@@ -665,6 +665,37 @@ func (hctx *HandlerContext) CheckPathCapability(operation, path string) *Respons
 	return nil
 }
 
+// CheckActPath is the path check for an act a handler takes and must bound by
+// the authority it runs under (§6.2; B-466): the peer's own act passes, and
+// otherwise ActAuthority's capability — the caller's presented capability, or
+// absent one the dispatching handler's own grant — must cover operation on
+// path. It differs from CheckPathCapability only for a handler's own-behalf
+// sub-dispatch, which that check refuses for having no caller before the
+// handler's grant is read. An act at no authority is refused.
+func (hctx *HandlerContext) CheckActPath(operation, path string) *Response {
+	authority, own := hctx.ActAuthority()
+	if own {
+		return nil
+	}
+	if authority.ContentHash.IsZero() {
+		return noAuthorityResponse(path)
+	}
+	capData, err := capability.DecodeCapability(authority)
+	if err != nil {
+		return undecodablePrincipal(path)
+	}
+	frame, ferr := hctx.callerGranterFrame(capData)
+	if ferr != nil || !capability.CheckPathPermission(operation, path, capData, hctx.HandlerPattern, hctx.LocalPeerID, frame, hctx.constraintKeysOf(hctx.HandlerPattern)...) {
+		resp, err := NewErrorResponse(403, "capability_denied",
+			"insufficient authority for path: "+path)
+		if err != nil {
+			return &Response{Status: 403}
+		}
+		return resp
+	}
+	return nil
+}
+
 // CheckCallerPath performs the §6.8 row-1 Level-2 path check for a caller-SERVING
 // access (check_caller_path, ENTITY-CORE-PROTOCOL §6.3, 0.8.3.1): the caller's
 // capability AND the handler's serve bound (ctx.serve_bound) must BOTH cover the

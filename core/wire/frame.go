@@ -2,6 +2,7 @@ package wire
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 
@@ -48,7 +49,7 @@ func ReadFrame(r io.Reader) ([]byte, error) {
 
 	length := binary.BigEndian.Uint32(lenBuf[:])
 	if int(length) > MaxFrameSize {
-		return nil, fmt.Errorf("%w: frame too large: %d bytes (max %d)", ecerrors.ErrFrameTooLarge, length, MaxFrameSize)
+		return nil, &FrameTooLargeError{Length: length}
 	}
 
 	data := make([]byte, length)
@@ -56,4 +57,29 @@ func ReadFrame(r io.Reader) ([]byte, error) {
 		return nil, fmt.Errorf("read frame payload: %w", err)
 	}
 	return data, nil
+}
+
+// FrameTooLargeError is ReadFrame's ErrFrameTooLarge: the length prefix
+// declared more than MaxFrameSize, and nothing past the prefix was read.
+// Length is what the prefix declared, so a reader that keeps the stream can
+// skip the body (ENTITY-CORE-PROTOCOL §4.11: the prefix completed, so the
+// stream is synchronized on the next frame boundary once the body is past).
+type FrameTooLargeError struct {
+	Length uint32
+}
+
+func (e *FrameTooLargeError) Error() string {
+	return fmt.Sprintf("%v: frame too large: %d bytes (max %d)", ecerrors.ErrFrameTooLarge, e.Length, MaxFrameSize)
+}
+
+func (e *FrameTooLargeError) Unwrap() error { return ecerrors.ErrFrameTooLarge }
+
+// DeclaredOversize returns the length an oversize prefix declared, when err
+// is (or wraps) ReadFrame's FrameTooLargeError.
+func DeclaredOversize(err error) (uint32, bool) {
+	var e *FrameTooLargeError
+	if errors.As(err, &e) {
+		return e.Length, true
+	}
+	return 0, false
 }

@@ -304,19 +304,25 @@ var v325CornerVectors = []workedVector{
 		id:     "worked/v325-corner/cv9a-map-depth-exceeded-contains",
 		budget: VecBudget{Operations: 100000, Depth: 24},
 		build: func(b *irBuilder) hash.Hash {
-			b.feature("v325-corner", "closure", "map", "error-path", "depth")
-			const path = "corpus/fn/depth"
-			// f(k) = if k<=0 then 0 else 1 + f(k-1) — non-tail, so depth grows per level.
+			b.feature("v325-corner", "closure", "map", "error-path", "depth", "self-application")
+			// f(self, k) = if k<=0 then 0 else 1 + self(self, k-1) — non-tail, so
+			// depth grows per level. Tied by self-application, never through
+			// compute/lookup/tree: code read from the tree runs with no
+			// authority (EXTENSION-COMPUTE §4.8, arch B-474), so the tree form
+			// answered not_found for every element and measured nothing of §8.3.
+			self := b.lookupScope("self")
 			recur := b.arith("add", b.lit(int64(1)),
-				b.applyClosure(b.lookupTree(path), map[string]hash.Hash{
-					"k": b.arith("sub", b.lookupScope("k"), b.lit(int64(1))),
+				b.applyClosure(self, map[string]hash.Hash{
+					"self": self,
+					"k":    b.arith("sub", b.lookupScope("k"), b.lit(int64(1))),
 				}))
 			guard := b.compare("lte", b.lookupScope("k"), b.lit(int64(0)))
-			f := b.lambda([]string{"k"}, b.ifE(guard, b.lit(int64(0)), &recur))
-			b.at(path, f)
-			mapFn := b.lambda([]string{"x"}, b.applyClosure(b.lookupTree(path),
-				map[string]hash.Hash{"k": b.lookupScope("x")}))
-			return probe(b, b.mapB(b.lit([]interface{}{int64(1), int64(60), int64(1)}), mapFn))
+			fn := b.lambda([]string{"self", "k"}, b.ifE(guard, b.lit(int64(0)), &recur))
+			f := b.lookupScope("f")
+			mapFn := b.lambda([]string{"x"}, b.applyClosure(f,
+				map[string]hash.Hash{"self": f, "k": b.lookupScope("x")}))
+			return probe(b, b.letE(map[string]hash.Hash{"f": fn},
+				b.mapB(b.lit([]interface{}{int64(1), int64(60), int64(1)}), mapFn)))
 		},
 	},
 	{

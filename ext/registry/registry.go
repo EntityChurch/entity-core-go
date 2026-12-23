@@ -329,9 +329,9 @@ func (h *Handler) handleSetResolverConfig(_ context.Context, req *handler.Reques
 	// change" and rewrite the pin under registry-configure alone (rust caught
 	// this 2026-08-20). When they differ, the caller's capability MUST also
 	// authorize OpPinBindings, else refuse 403 not_entitled and write nothing. A
-	// byte-identical pin list needs only registry-configure. (The local owner —
-	// zero CallerCapability, or a `*` self-owner grant — passes:
-	// CheckPathCapability is a no-op when no caller cap is presented.)
+	// byte-identical pin list needs only registry-configure. (The peer's own
+	// act passes; with no caller capability anything else is refused, since
+	// core -C Amendment 1 made the own act the dispatch's explicit state.)
 	subPins, err := rawPinnedBindings(cfgEnt.Data)
 	if err != nil {
 		return handler.NewErrorResponse(400, "invalid_params",

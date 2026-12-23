@@ -93,36 +93,11 @@ func runPreadmissionRefusal(ctx context.Context, newClient func() (*PeerClient, 
 	// fresh returns a connected + handshaked dedicated client (and its closer), or
 	// a non-empty error string. Each arm gets its own so the closing arms (c, d)
 	// never affect the others.
-	fresh := func() (*PeerClient, func(), string) {
-		c, err := newClient()
-		if err != nil {
-			return nil, func() {}, "new dedicated client: " + err.Error()
-		}
-		if cErr := c.Connect(ctx); cErr != nil {
-			c.Close()
-			return nil, func() {}, "connect dedicated client: " + cErr.Error()
-		}
-		if _, ok := runConnectivity(ctx, c); !ok {
-			c.Close()
-			return nil, func() {}, "handshake on dedicated client failed"
-		}
-		return c, func() { c.Close() }, ""
-	}
+	fresh := func() (*PeerClient, func(), string) { return preadmissionDedicated(ctx, newClient) }
 
-	treeURIOf := func(c *PeerClient) string {
-		return fmt.Sprintf("entity://%s/system/tree", c.RemotePeerID())
-	}
-	// frame wraps a payload in the 4-byte big-endian length prefix, producing a
-	// complete on-wire frame the peer reads whole (so the framing arm continues).
-	frame := func(payload []byte) []byte {
-		b := make([]byte, 4+len(payload))
-		binary.BigEndian.PutUint32(b[:4], uint32(len(payload)))
-		copy(b[4:], payload)
-		return b
-	}
-	// {0xA1, 0x00}: CBOR opens a 1-pair map (0xA1) with a first key (0x00) and no
-	// value — valid framing, a complete frame, but undecodable as an Envelope.
-	undecodableCBOR := func() []byte { return frame([]byte{0xA1, 0x00}) }
+	treeURIOf := preadmissionTreeURI
+	frame := preadmissionFrame
+	undecodableCBOR := preadmissionUndecodable
 
 	// (a1) whole-but-undecodable CBOR -> 400 invalid_request, connection survives.
 	r.Run("preadmission_undecodable_cbor_invalid_request", func() CheckOutcome {
@@ -441,3 +416,40 @@ func decodeRawStatusCode(raw []byte) (uint, string) {
 	st, code, _, _ := extractStatusAndCode(env)
 	return st, code
 }
+
+// preadmissionDedicated returns a connected and handshaked dedicated client
+// and its closer, or a non-empty error string. A refused frame may close the
+// connection it arrives on, so every pre-admission arm runs on its own.
+func preadmissionDedicated(ctx context.Context, newClient func() (*PeerClient, error)) (*PeerClient, func(), string) {
+	c, err := newClient()
+	if err != nil {
+		return nil, func() {}, "new dedicated client: " + err.Error()
+	}
+	if cErr := c.Connect(ctx); cErr != nil {
+		c.Close()
+		return nil, func() {}, "connect dedicated client: " + cErr.Error()
+	}
+	if _, ok := runConnectivity(ctx, c); !ok {
+		c.Close()
+		return nil, func() {}, "handshake on dedicated client failed"
+	}
+	return c, func() { c.Close() }, ""
+}
+
+func preadmissionTreeURI(c *PeerClient) string {
+	return fmt.Sprintf("entity://%s/system/tree", c.RemotePeerID())
+}
+
+// preadmissionFrame wraps a payload in the 4-byte big-endian length prefix,
+// producing a complete on-wire frame the peer reads whole.
+func preadmissionFrame(payload []byte) []byte {
+	b := make([]byte, 4+len(payload))
+	binary.BigEndian.PutUint32(b[:4], uint32(len(payload)))
+	copy(b[4:], payload)
+	return b
+}
+
+// preadmissionUndecodable is {0xA1, 0x00}, framed: CBOR opens a 1-pair map
+// (0xA1) with a first key (0x00) and no value. A complete frame, undecodable
+// as an Envelope.
+func preadmissionUndecodable() []byte { return preadmissionFrame([]byte{0xA1, 0x00}) }

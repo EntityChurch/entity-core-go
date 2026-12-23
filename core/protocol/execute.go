@@ -154,6 +154,9 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 	// a params whose hash is false reaches the handler, and go's store then
 	// refuses it as 500 internal_error).
 	if connState != nil {
+		if rerr := requiredMembersPresent(env.Root.Data); rerr != nil {
+			return entity.Envelope{}, &undecodedRoot{requestID: execData.RequestID, cause: rerr}
+		}
 		if perr := paramsIsEntity(execData.Params); perr != nil {
 			return entity.Envelope{}, &undecodedRoot{requestID: execData.RequestID, cause: perr}
 		}
@@ -979,6 +982,28 @@ func statedMinimums(d types.ExecuteData) error {
 	}
 	if d.Resource != nil && len(d.Resource.Targets) == 0 {
 		return fmt.Errorf("resource has no targets: system/protocol/resource-target.targets is required and MUST contain at least one entry (§3.2, NTS §9.4a; D-2, D-11)")
+	}
+	return nil
+}
+
+// requiredExecuteMembers are the members §3.2 declares without optional:
+// true.
+var requiredExecuteMembers = []string{"request_id", "uri", "operation", "params"}
+
+// requiredMembersPresent is member types on presence (§5.2: "an absent
+// required member is refused here"). The struct decode reads an absent uri or
+// operation as "", which then reached the address gate (404
+// handler_not_found) or the operation's existence (501); an absent member is
+// structure, 400 invalid_request, ahead of both (keystone -08-e G-K08e-8).
+func requiredMembersPresent(data cbor.RawMessage) error {
+	var m map[string]cbor.RawMessage
+	if err := cbor.Unmarshal(data, &m); err != nil {
+		return fmt.Errorf("execute data is not a map: %w", err)
+	}
+	for _, k := range requiredExecuteMembers {
+		if _, ok := m[k]; !ok {
+			return fmt.Errorf("%s is absent: §3.2 declares it required, and member types refuses an absent required member (§5.2)", k)
+		}
 	}
 	return nil
 }

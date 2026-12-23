@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -293,6 +294,76 @@ func TestOpenConnectionOnly_AFailedSendAnswersTheTransportsCode(t *testing.T) {
 			sd, derr := types.PeerStatusDataFromEntity(ent)
 			if derr != nil || sd.Status != types.PeerStatusSuspect || sd.Reason != types.PeerStatusReasonTransportError {
 				t.Fatalf("B's status after the failed send: %+v %v, want suspect / transport-error", sd, derr)
+			}
+		})
+	}
+}
+
+// TestOpenConnectionOnly_AFailedSendIsNotResentOverTheTargetsSession is
+// NET-OPEN-ONLY-2's no-resend clause in the shape py had (py -08-c §2 item 1):
+// B also holds a session it opened to A, which step 1a may use. A's send to B
+// over A's own session is severed before any byte reaches B; the dispatch
+// answers the transport's code, and B never runs the request, because nothing
+// resends it over B's session either. The proxy forwards nothing after the
+// cut, so any get B dispatches after it is a resend.
+func TestOpenConnectionOnly_AFailedSendIsNotResentOverTheTargetsSession(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		marked bool
+	}{
+		{"marked", true},
+		{"control: unmarked", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gets atomic.Int32
+			b := startPeer(t, WithSession(true), WithDispatchHook("count", func(ev handler.DispatchEvent) {
+				if ev.Phase == handler.DispatchEntry && ev.Operation == "get" && strings.HasSuffix(ev.TargetURI, "/system/tree") {
+					gets.Add(1)
+				}
+			}))
+			px := startSeveringProxy(t, b.Addr().String())
+			a := startPeer(t, WithSession(true), WithRemotePeer(b.PeerID(), px.addr()))
+			uri, req, res := treeGet(t, b.PeerID())
+
+			if resp, err := a.remoteExecute(context.Background(), uri, "get", req, res); err != nil || resp.Status != 200 {
+				t.Fatalf("A dials B: %v %v", resp, err)
+			}
+			if err := b.RegisterRemote(a.PeerID(), a.Addr().String()); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.EnsureConnected(context.Background(), a.PeerID()); err != nil {
+				t.Fatalf("B dials A: %v", err)
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for a.inboundForReentry(b.PeerID()) == nil {
+				if time.Now().After(deadline) {
+					t.Fatal("harness: A holds no session B opened, so the resend this test looks for has no road")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if n := gets.Load(); n != 1 {
+				t.Fatalf("B dispatched %d gets before the cut, want 1", n)
+			}
+
+			px.armed.Store(true)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if tc.marked {
+				ctx = handler.ContextOpenConnectionOnly(ctx)
+			}
+			resp, err := a.remoteExecute(ctx, uri, "get", req, res)
+			if px.cuts.Load() == 0 {
+				t.Fatal("harness: the proxy cut nothing, so no send failed")
+			}
+			if resp != nil {
+				t.Fatalf("a severed send was answered %d: it was resent and run", resp.Status)
+			}
+			if code, ok := handler.TransportErrorCode(err); !ok || (code != handler.CodeConnectionBroken && code != handler.CodeRecvTimeout) {
+				t.Fatalf("a severed send failed with %v, want connection_broken or recv_timeout", err)
+			}
+			time.Sleep(failedSendQuiet)
+			if n := gets.Load(); n != 1 {
+				t.Fatalf("B dispatched %d gets, want still 1: the failed send was resent (§6.11(c))", n)
 			}
 		})
 	}

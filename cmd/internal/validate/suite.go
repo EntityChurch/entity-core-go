@@ -620,7 +620,9 @@ func (s *ValidationSuite) Run(ctx context.Context) (*Report, error) {
 	runCat(catNegotiation, func() []CheckResult { return runNegotiation(ctx, client) })
 	// Core post-0.8.3.25 S-1/S-2/S-6/S-12: the session, over the run's
 	// channel. A run with no session reports it not measured (a SKIP).
-	runCat(catSessionLayer, func() []CheckResult { return runSessionLayer(ctx, client, s.effectiveDeclaredMaxPayload()) })
+	runCat(catSessionLayer, func() []CheckResult {
+		return runSessionLayer(ctx, client, s.newClient, s.effectiveDeclaredMaxPayload())
+	})
 	// EXTENSION-INBOX §3.2a step 5: carried admission judges the carried
 	// request's own deadline and once (G-16b-2). Applicability is decided by
 	// a positive control, never a declaration.
@@ -992,7 +994,7 @@ func (s *ValidationSuite) RunCategory(ctx context.Context, category string) (*Re
 	case catNegotiation:
 		report.AddAll(runNegotiation(ctx, client))
 	case catSessionLayer:
-		report.AddAll(runSessionLayer(ctx, client, s.effectiveDeclaredMaxPayload()))
+		report.AddAll(runSessionLayer(ctx, client, s.newClient, s.effectiveDeclaredMaxPayload()))
 	case catAuthz:
 		report.AddAll(runAuthz(ctx, client))
 	case catPublishedRoot:

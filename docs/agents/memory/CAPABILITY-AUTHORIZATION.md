@@ -589,6 +589,14 @@ scan that did not run. Rows: F-17, C-3; per-site tests `*_B466`.
 (capability configure's -41-C F2 path check), the author shape is still open for a request **authored by this
 peer's own identity that presents a capability**. Drive that case, not only the sub-dispatch.
 
+**And the case the upstream check hides (2026-12-09):** that same F2 check read the caller's capability alone, so
+it refused a handler's **own-behalf** configure (no caller, not the own act) before the act's authority was read —
+the `SubDispatchGrant` branch below it was dead, and revoke's S-7 check had the same shape. Fail-closed, so nothing
+reported it; rust's audit found the twin at its IDENTITY configure. A path check ahead of an `ActAuthority` bound
+judges under the same authority: `HandlerContext.CheckActPath` (`e20493eb`,
+`TestAHandlersOwnBehalfConfigureAndRevokeAreJudgedByItsGrant`). Drive all three rows at every such site: caller,
+own-behalf, own act. No scan checks the ordering yet.
+
 ## A pass over the whole chain is not a step of the per-link loop (-41-B G4, -41-C G11, core -K K2, 2026-12-08) — RATIFIED
 
 §5.5 runs the structural pass (type, M3, `NEVER_MATCH`) over **every** link, then the address-format pass over every

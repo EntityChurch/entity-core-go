@@ -230,6 +230,11 @@ Development lands on `dev`; `master` carries the last release.
   Only a dispatch marked as the peer's own act (`handler.OriginPeer`, with no
   capability) mints unbounded. Anything else is `403 capability_denied`. An
   in-process register with no capability and no origin used to mint unbounded.
+- **A request missing `request_id`, `uri`, `operation` or `params` is
+  `400 invalid_request`.** An absent `uri` answered `404 handler_not_found`
+  and an absent `operation` `501 unsupported_operation`; the four are
+  required, and an absent required member is refused before anything else
+  is judged.
 
 ### Added
 
@@ -276,6 +281,19 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Fixed
 
+- **A handler acting on its own behalf can `configure` a policy entry and
+  `revoke` a token within its own grant.** Both checked the path they write
+  against the caller's capability alone, so with no caller they answered `403
+  capability_denied` before the handler's grant was read. The path is now
+  judged under the authority the act runs under: the peer's own act, else the
+  caller's capability, else the handler's own grant
+  (`HandlerContext.CheckActPath`). Nothing changes for a request that presents
+  a capability.
+- **A SUBSTITUTE consult capability with one entry the gate cannot enforce is
+  no longer refused outright.** An entry carrying a constraint other than
+  `source_peer_id` is skipped, and another entry of the same capability may
+  still authorize the consult. Before, the first matching entry decided, and
+  its unknown constraint refused the whole consult.
 - **A withdrawal no longer reports itself complete past an entry it cannot
   read.** `Peer.IssuedRootsFor` read an entity at an authority home whose data
   is not a map as resting on no root; it now counts it as not judged, names the
@@ -302,9 +320,26 @@ Development lands on `dev`; `master` carries the last release.
   reads the manifest again and verifies the new head, up to three reads and only
   while the manifest keeps changing. The same manifest served again without its
   signature is still an error.
+- **A frame over the size limit no longer ends the connection.** The peer
+  answers `413 payload_too_large`, skips the declared body without buffering
+  it, and keeps serving; a request already in flight on the connection still
+  gets its response. Only a stream that ends inside the body closes.
 
 ### Validator
 
+- `published_root.v9_prefix_key_form` no longer compares the hash of the
+  publisher's own head path, `system/peer/published-root`. A published trie
+  cannot bind the head that signs it, so that one binding always names an
+  earlier head; the row's sample reached it or not depending on how many keys
+  the trie held, and failed intermittently at a peer whose key count put it
+  there. The path must still resolve.
+- `compute-corpus emit --peer` opens a session (`--channel`, default `ecs`), so
+  it reaches current peers again; it dialled with a pre-session frame, which
+  every peer closes. The corpus vector
+  `worked/v325-corner/cv9a-map-depth-exceeded-contains` reached its function
+  through `compute/lookup/tree`, so every element answered `not_found` and it
+  measured nothing of depth; it is restated by self-application, and the
+  corpus is now 362 vectors at sha256 `65dd031f…`.
 - Six `security` rows check that a mint revokes nothing and that a withdrawal
   reaches every root: `handshake_token_scope_change_leaves_earlier_live`,
   `handshake_token_renewal_leaves_earlier_live`,
@@ -333,6 +368,68 @@ Development lands on `dev`; `master` carries the last release.
   manifest is bound, and matched if present at one where it is not, under
   either profile. The three envelope types are judged against the core's
   `core/envelope` block.
+- The `system/signature:keep` rows, and
+  `chain_signature_kept_at_responder_not_carried_403` and
+  `multisig_signature_kept_at_responder_not_carried_403`, are not-applicable at
+  a peer where `system/signature:keep` answers `404 handler_not_found`: a skip
+  the summary names and the failure gate does not count, never a pass. Any
+  other answer runs them. They passed at such a peer, read from its handler
+  listing, so they measured nothing there.
+- Two `session_layer` rows, so `--profile core` measures the pre-admission
+  refusals it skipped: `core_preadmission_wrong_root_type_invalid_request` (a
+  root of a third type, and a hello sent by the initiator, on an established
+  session → `400 invalid_request`) and
+  `core_preadmission_multiplex_inflight_survives` (with a request in flight,
+  a whole but undecodable frame, a third-typed root and a frame over the
+  declared maximum are each answered with their own code, the request in
+  flight gets its `200`, and a new request after it gets `200`). The
+  `preadmission_refusal` rows still run under `--profile full`.
+- `security.chain_expired_request_precedes_unrun_format_and_unresolvable_grantee`:
+  an expired, validly signed request whose capability, carried parent or leaf
+  grantee is under a format the peer does not run, or whose leaf has no
+  grantee, is `403 request_expired`; each request live answers its chain
+  code, so the row tells the deadline's place in the order from a peer that
+  never reaches the chain.
+- `format_agility.varint_format_code_one_encoding_at_three_sites`: a hash
+  whose format code is a nine-byte minimal varint is
+  `400 unsupported_content_hash_format`; one whose code is ten bytes long
+  (ending `0x01`, or `0x02`, also at a 33-byte total) or not minimal
+  (`80 00`) is malformed. Each is driven as an `included` key
+  (`400 invalid_request`), as the request's `capability` (`400
+  invalid_request`, naming the request) and as a carried link's `parent`
+  (`403 capability_denied`).
+- `session_layer.session_member_types_absent_required_member_invalid_request`:
+  an own request with `request_id`, `uri`, `operation` or `params` absent is
+  each `400 invalid_request`.
+- `capability.revoke_token_other_zero_spellings_400_invalid_params`: a
+  `revoke` whose `token` is `h''`, `h'00'`, or a run of 32 or 34 zero bytes
+  is `400 invalid_params`: none of them is the zero hash, and each is a hash
+  that does not decode. Control: a well-formed token naming no capability,
+  `200`.
+- `capability.request_never_match_pattern_400_invalid_path`: a `request`
+  whose grant has `*/x` as its resources include, in its resources exclude,
+  or as its handlers include is `400 invalid_path`. An exclude that matches
+  nothing would mint a grant wider than the one asked for. Control: `/*/x`
+  in the exclude, `200`.
+- `security.request_path_signature_strict_verification_exact_set`: the
+  twelve cases of Ed25519's exact verification set, driven on a request:
+  as a delegated link's signature (the ten refusals `403 capability_denied`,
+  the two accepts served) and as the request's own signature, its author the
+  case's key (the ten `401`, the two served). The set was driven only
+  through `keep`, which refuses every case before it verifies anything.
+- `security.serving_dialer_sends_authenticate_grant` and
+  `security.handshake_token_dialer_remint_leaves_earlier_live` have the
+  target dial the harness peer through `system/validate/dispatch-outbound`
+  when the target hosts it, before trying the relay extension. Either row
+  was inconclusive at every peer without a relay handler; at a peer run
+  with the conformance handlers it is now decided.
+- `security.caller_discards_a_response_that_fails_acceptance`: the target as
+  a caller. Its sub-dispatch through `system/validate/dispatch-outbound` is
+  answered first by a forged response and then honestly: unsigned, signed by
+  another key, with its signature altered, naming a request never sent, a
+  signed `200` with no `request`, and a signed refusal with no `request`.
+  Each time the target must relay the honest answer. Skips where the target
+  does not host the conformance handlers.
 
 ## [0.11.0] — 2026-12-03
 

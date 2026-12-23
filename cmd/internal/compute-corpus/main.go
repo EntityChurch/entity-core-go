@@ -32,6 +32,7 @@ import (
 	"sort"
 	"strings"
 
+	"go.entitychurch.org/entity-core-go/cmd/internal/validate"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 )
 
@@ -276,6 +277,7 @@ func runEmit(args []string) error {
 	peer := fs.String("peer", "",
 		"drive a live peer at host:port over system/compute:eval instead of evaluating in-process (requires a --profile wire corpus)")
 	identity := fs.String("identity", "", "identity name for the peer connection")
+	channel := fs.String("channel", "ecs", "binding to dial with --peer: ecs, tls13 or plain (validate-peer's -channel)")
 	implLabel := fs.String("impl", "", "impl name to record; defaults to core-go, or the peer address when --peer is used")
 	gitCommit := fs.String("git-commit", "", "source revision to stamp (ADR-0012); defaults to $GIT_COMMIT, then `git rev-parse HEAD`")
 	if err := fs.Parse(args); err != nil {
@@ -310,6 +312,12 @@ func runEmit(args []string) error {
 			return fmt.Errorf("emit --peer needs a %q-profile corpus, got %q — "+
 				"EXTENSION-COMPUTE §3.2 evaluates from an empty scope, so a peer cannot receive root bindings; "+
 				"regenerate with --profile wire", profileWire, c.Profile)
+		}
+		// Every connection is a session over a named binding. Without this the
+		// client opened with a pre-session frame, which every peer since the
+		// session became mandatory closes with no byte, so --peer reached none.
+		if err := validate.UseChannel(*channel); err != nil {
+			return fmt.Errorf("emit: %w", err)
 		}
 		ctx := context.Background()
 		d, err := newPeerDriver(ctx, *peer, *identity)

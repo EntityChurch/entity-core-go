@@ -443,6 +443,8 @@ func runFormatAgility(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck("CAP-FREEZE-1: cap-chain walker rejected cross-format-code link with §5.3 freeze (Reading A — chain's own link content_hashes)")
 	})
 
+	// §7.3 One encoding on the wire (keystone -08-e G-K08e-6).
+	runVarintWireRow(ctx, r, client)
 	return r.Results()
 }
 
