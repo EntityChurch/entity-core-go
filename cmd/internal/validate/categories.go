@@ -43,6 +43,7 @@ func AllCategories() []string {
 		catHandlers,
 		catHistory,
 		catHostProcess,
+		catHostWorkload,
 		catIdentity,
 		catInboxCarried,
 		catLiveness,

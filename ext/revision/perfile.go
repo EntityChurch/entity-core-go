@@ -392,6 +392,20 @@ func keptCopyOwner(q string) (string, bool) {
 	return dir + seg[:i] + seg[i+len(mark)+8:], true
 }
 
+// isUnitCopy reports whether q is a kept copy of a conflict unit root holds:
+// copy-shaped AND binding the frontier entity its name was made from. The
+// shape alone is not enough (§18.1: an edited copy is an ordinary file).
+func (w *pfWalk) isUnitCopy(root hash.Hash, q string) bool {
+	if _, ok := keptCopyOwner(q); !ok {
+		return false
+	}
+	if mutPfPickCopyShape {
+		return true
+	}
+	u := w.unitOf(root, q)
+	return u != nil && u.path != q && u.path != strings.TrimPrefix(q, conflictsDir)
+}
+
 // unitOf is the conflict unit root holds that q is a member of (§4): p, its
 // record, and each kept copy root binds for it. Nil where q is in none.
 func (w *pfWalk) unitOf(root hash.Hash, q string) *pfUnit {
@@ -587,6 +601,9 @@ func (w *pfWalk) writesAt(root, base hash.Hash, q string) bool {
 	if strings.HasPrefix(q, conflictsDir) {
 		if mutPfRecordWrite {
 			return w.at(root, q) != w.at(base, q)
+		}
+		if mutPfAcceptNoWrite {
+			return false
 		}
 		if w.at(base, q).IsZero() {
 			return false
@@ -1549,6 +1566,11 @@ func writerRecords(cs store.ContentStore, parentRoot, root hash.Hash) (hash.Hash
 	}
 	for k, ch := range changed {
 		if !strings.HasPrefix(k, conflictsDir) || types.IsDeletionMarker(ch.TargetHash) || written[k] {
+			continue
+		}
+		if mutPfLeftoverKept && types.IsDeletionMarker(ch.BaseHash) {
+			// §11.2 as a mutation: the leftover the live tree holds over the
+			// parent's marker goes into the version.
 			continue
 		}
 		if mutPfWriterDrop {

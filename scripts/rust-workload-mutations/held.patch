@@ -1,0 +1,11 @@
+--- a/bindings/sdk-conventions/workload/src/supervisor.rs	2026-12-18 09:28:12.928395504 -0600
++++ b/bindings/sdk-conventions/workload/src/supervisor.rs	2026-12-18 09:28:12.929395504 -0600
+@@ -1546,7 +1546,7 @@
+ ) -> Result<Entity, Refusal> {
+     let found = match admission {
+         Admission::NotJudged => load(peer, hash).await.map_err(storage)?,
+-        Admission::Supplied(supplied) => supplied.get(hash).cloned(),
++        Admission::Supplied(supplied) => match supplied.get(hash).cloned() { Some(e) => Some(e), None => load(peer, hash).await.map_err(storage)? },
+     };
+     found.ok_or_else(|| {
+         refused(

@@ -26,8 +26,11 @@ func filesOwnGrant(t testing.TB, h *Handler, cs store.ContentStore, li store.Loc
 		t.Fatal(err)
 	}
 	h.mu.Lock()
-	if h.localNS == "" {
-		h.localNS = string(kp.PeerID())
-	}
+	named := h.localNS != ""
 	h.mu.Unlock()
+	if !named {
+		if err := h.SetLocalPeerID(kp.PeerID()); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

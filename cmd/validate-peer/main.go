@@ -26,6 +26,7 @@ func main() {
 	httpPeers := flag.String("http-peers", "", "HTTP listener URLs of -peers, paired by index (comma-separated, e.g., http://h1:9003/entity,http://h2:9004/entity). Enables the cross-peer-subscription-over-HTTP gate (PROPOSAL-TRANSPORT-FAMILY §7.3 R1).")
 	wsPeers := flag.String("ws-peers", "", "WebSocket-live URLs of -peers, paired by index (comma-separated, e.g., ws://h1:9004/ws,ws://h2:9004/ws). Thread F WebSocket-substrate gate (NETWORK §6.5.2b): when set, the three relay categories publish WS profiles for B↔C↔registry so RELAY §3.1.1 terminal-hop delivery rides binary WS messages. Preempts -http-peers per-index.")
 	identity := flag.String("identity", "", "use named identity from ~/.entity/identities/ (e.g., framework-admin)")
+	workloadImage := flag.String("workload-image", "", "host_workload: the image the target's --workload-runner names, <repository>@sha256:<hex>; a row's stack runs on it")
 	jsonOutput := flag.Bool("json", false, "output JSON instead of human-readable text")
 	jsonOut := flag.String("json-out", "", "write JSON report to this file AND print the text summary to stdout (replaces the save-then-reparse pattern)")
 	category := flag.String("category", "", "run only a specific category (see -list-categories for the full set)")
@@ -134,6 +135,7 @@ func main() {
 		}
 	}
 	validate.SetExcludedSelectors(excludeSel)
+	validate.SetWorkloadImage(*workloadImage)
 	onlySel := make(map[string]bool)
 	for _, sel := range strings.Split(*only, ",") {
 		if sel = strings.TrimSpace(sel); sel != "" {

@@ -5,6 +5,7 @@ package revision
 // validate's rev_pf_asked_merge_decides.
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -186,5 +187,59 @@ func TestPerFile_AskedMergeSideIsWhatOnlyOneHeadHolds(t *testing.T) {
 	}
 	if got := r.at(v, "doc"); got != eb {
 		t.Fatalf("doc binds %s, want b's %s", got, eb)
+	}
+}
+
+// §5 on a one-member cover (rust -18-a §1): the local head a is behind a
+// writing version c that carries doc open between a's write and b's. The
+// sync merge is the fast-forward to c, and it leaves doc open; source-wins
+// takes b's write, the one reachable from c and not from a, in a writing
+// version whose parent is c. target-wins has no write of its own side (a's
+// is reachable from c), so nothing is minted and the answer is the
+// fast-forward's. Through the merge operation. Red under mut_pfaskedtwoonly
+// (go before rust -18-a: a one-member cover decided nothing).
+func TestPerFile_AskedMergeDecidesOnAFastForward(t *testing.T) {
+	needSpike(t)
+	for _, c := range []struct {
+		strategy string
+		decides  bool
+	}{{"source-wins", true}, {"target-wins", false}} {
+		t.Run(c.strategy, func(t *testing.T) {
+			o := newPfOne(t)
+			base := o.commit(hash.Hash{}, map[string]hash.Hash{"doc": o.ent(map[string]any{"v": 0}), mergeRulePath: o.rule("manual", "")})
+			eb := o.ent(map[string]any{"v": "b"})
+			a := o.commit(base, map[string]hash.Hash{"doc": o.ent(map[string]any{"v": "a"})})
+			b := o.commit(base, map[string]hash.Hash{"doc": eb})
+			remote := o.commit(o.goIn(a, b), map[string]hash.Hash{"q": o.ent(map[string]any{"q": 1})})
+			if o.record(remote, "doc") == nil {
+				t.Fatal("rig: the remote does not carry doc open")
+			}
+			o.checkout(a)
+			if err := o.hctx.LocationIndex.Set(tagListPrefix(testPH(o.hctx, "data/"))+"remote", remote); err != nil {
+				t.Fatal(err)
+			}
+			resp, err := o.h.Handle(context.Background(), makeRequest(t, o.hctx, "merge",
+				types.RevisionMergeParamsData{Prefix: "data/", RemoteVersion: remote, Strategy: c.strategy}))
+			if err != nil || resp.Status != 200 {
+				t.Fatalf("merge: %v %v", resp, err)
+			}
+			head, _ := o.hctx.LocationIndex.Get(headPath(testPH(o.hctx, "data/")))
+			if !c.decides {
+				if head != remote {
+					t.Fatalf("nothing to decide: head %s, want the fast-forward to %s", head, remote)
+				}
+				return
+			}
+			e := o.entryOf(head)
+			if head == remote || e.Derived || !slices.Equal(e.Parents, []hash.Hash{remote}) {
+				t.Fatalf("head %s parents %v derived %v: want a writing version whose one parent is the remote", head, e.Parents, e.Derived)
+			}
+			if o.at(head, "doc") != eb {
+				t.Fatal("source-wins did not take the write only the remote reaches")
+			}
+			if !types.IsDeletionMarker(o.rawAt(head, conflictsDir+"doc")) {
+				t.Fatal(".conflicts/doc does not bind the marker (§15.2)")
+			}
+		})
 	}
 }

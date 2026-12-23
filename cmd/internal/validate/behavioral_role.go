@@ -81,6 +81,7 @@ func runBehavioralRole(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("tv_rv_1_15_concurrent_assign_lww", "VALIDATION-PROFILE-ROLE TV-RV-1.15 / RR-4 (concurrent :assign LWW)")
 	r.Declare(rowRoleObserve1, refRoleObserve1)
 	r.Declare(rowRoleObserve2, refRoleObserve2)
+	r.Declare(rowRoleTemplateDims, refRoleTemplateDims)
 
 	idHash := client.IdentityEntity().ContentHash
 	idHex := hex.EncodeToString(idHash.Bytes())
@@ -2080,6 +2081,7 @@ func runBehavioralRole(ctx context.Context, client *PeerClient) []CheckResult {
 
 	r.Run(rowRoleObserve1, func() CheckOutcome { return probeRoleObserve1(ctx, client) })
 	r.Run(rowRoleObserve2, func() CheckOutcome { return probeRoleObserve2(ctx, client) })
+	r.Run(rowRoleTemplateDims, func() CheckOutcome { return probeRoleTemplateDims(ctx, client) })
 
 	return r.Results()
 }

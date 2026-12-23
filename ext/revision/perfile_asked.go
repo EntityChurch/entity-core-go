@@ -28,6 +28,9 @@ import (
 //     that keeps what the sync merge shows is a write too: it closes the
 //     record.
 //   - Nothing decided, no version: the answer is the sync merge's.
+//   - A one-member cover decides too (rust -18-a §1): a fast-forward to a
+//     version that carries an open conflict is the sync merge of §3, and
+//     the caller's decision there is a writing version over that member.
 //
 // A follow never asks (§5): it goes in with no per-call value.
 
@@ -83,7 +86,7 @@ func (c pfCall) under(base *ruleRecord, p string) *ruleRecord {
 // head, remote the version it goes in to. It answers the writing version
 // (zero: nothing decided) and the paths still open.
 func (w *pfWalk) askedMerge(m pfMerge, local, remote hash.Hash, call pfCall) (hash.Hash, []string) {
-	if len(m.open) == 0 || len(m.cover) < 2 {
+	if len(m.open) == 0 || (len(m.cover) < 2 && mutPfAskedTwoOnly) {
 		return hash.Hash{}, m.open
 	}
 	var base *ruleRecord

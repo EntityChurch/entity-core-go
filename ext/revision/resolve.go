@@ -41,6 +41,10 @@ func (h *Handler) handleResolve(ctx context.Context, req *handler.Request) (*han
 		return resp, nil
 	}
 
+	if perFile && !mutPfResolveRetired { // per-file §6.1 retires the store read below
+		return pfResolve(hctx, params.Prefix, params.Path, params.Resolved), nil
+	}
+
 	cPath := conflictPath(ph, params.Path)
 	conflictHash, exists := hctx.LocationIndex.Get(cPath)
 	if !exists {

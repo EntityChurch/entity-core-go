@@ -41,6 +41,11 @@ func (h *Handler) handleRevert(ctx context.Context, req *handler.Request) (*hand
 	if resp := hctx.CheckCallerPath("revert", params.Prefix); resp != nil {
 		return resp, nil
 	}
+	if perFile {
+		if resp := pfPickStrategy(params.Strategy); resp != nil {
+			return resp, nil
+		}
+	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -107,6 +112,22 @@ func (h *Handler) handleRevert(ctx context.Context, req *handler.Request) (*hand
 	if !ok {
 		resp, _ := handler.NewErrorResponse(500, "internal_error", "failed to load local version")
 		return resp, nil
+	}
+
+	// Per-file DRAFT 10 §18.3: one writing version or none, no record.
+	if perFile && !mutPfPick321 {
+		var warnings []types.RevisionCascadeWarningData
+		stale := func() *handler.Response { return staleRevert(params.Version) }
+		v, undecided, resp := h.pfPick(hctx, params.Prefix, "revert", revertVer.Root, parentRoot, localHead, localVer.Root, params.Strategy, &warnings, stale)
+		if resp != nil {
+			return resp, nil
+		}
+		result := types.RevisionRevertResultData{Status: "reverted", Version: v, Reverted: params.Version, CascadeWarnings: warnings}
+		if len(undecided) > 0 {
+			result = types.RevisionRevertResultData{Status: "undecided", Reverted: params.Version, Conflicts: undecided}
+		}
+		resultEntity, _ := result.ToEntity()
+		return &handler.Response{Status: 200, Result: resultEntity}, nil
 	}
 
 	// Augment the parent's trie with explicit deletion markers at paths

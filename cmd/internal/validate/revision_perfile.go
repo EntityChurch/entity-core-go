@@ -63,8 +63,17 @@ func runRevisionPerFile(ctx context.Context, client *PeerClient) []CheckResult {
 
 	r.Declare("rev_pf_asked_side_is_what_one_head_holds", "EXTENSION-REVISION §4.4.4, as amended by PROPOSAL-EACH-FILE-IS-DECIDED-BY-ITS-OWN-WRITES-A-SYNC-MERGE-DECIDES-NOTHING-AND-A-CONFLICT-TRAVELS-IN-THE-VERSION §5 (REV-ASKED-MERGE-DECIDES, the side): source-wins takes the frontier writes reachable from the remote and not the local head; a write both hold is no one's side, so with the local head holding a and gone on and the remote holding a and b, doc takes b")
 
+	r.Declare("rev_pf_asked_merge_on_a_fast_forward", "EXTENSION-REVISION §4.4.4, as amended by PROPOSAL-EACH-FILE-IS-DECIDED-BY-ITS-OWN-WRITES-A-SYNC-MERGE-DECIDES-NOTHING-AND-A-CONFLICT-TRAVELS-IN-THE-VERSION §5, §16.4 (REV-ASKED-MERGE-DECIDES, a one-member cover): the local head a is behind c, a commit on the sync merge of a and b that carries doc open; merging c with source-wins decides doc in a writing version whose one parent is c, binding b's write and the marker at .conflicts/doc; with target-wins no write is the local head's own, so it is the fast-forward to c")
+	r.Declare("rev_pf_resolve_reads_the_record_in_the_tree", "EXTENSION-REVISION §4.4.5, as amended by PROPOSAL-EACH-FILE-IS-DECIDED-BY-ITS-OWN-WRITES-A-SYNC-MERGE-DECIDES-NOTHING-AND-A-CONFLICT-TRAVELS-IN-THE-VERSION §4, §6.1, §11.2, §13.2 (resolve does one of a person's writes in one act; the reading proposed as py's SA-PY-187): after a sync merge leaves doc open, resolve naming the entity doc shows answers 200 with remaining_conflicts 0; naming the other write's entity, bound at neither doc nor a kept copy, answers 404 resolved_not_found; a second resolve answers 404 no_conflict; the next commit binds what doc showed and the marker at .conflicts/doc")
 	r.Declare("rev_pf_merge_word", "EXTENSION-REVISION §4.4.4, as amended by PROPOSAL-EACH-FILE-IS-DECIDED-BY-ITS-OWN-WRITES-A-SYNC-MERGE-DECIDES-NOTHING-AND-A-CONFLICT-TRAVELS-IN-THE-VERSION §16.1 (the word a merge answers): a sync merge that leaves a conflict open at a path it computes answers merged_with_conflicts naming it, and its dry run would_conflict; one that leaves none open answers merged, and its dry run would_merge")
 	r.Declare("rev_pf_merge_word_inherited", "EXTENSION-REVISION §4.4.4, as amended by PROPOSAL-EACH-FILE-IS-DECIDED-BY-ITS-OWN-WRITES-A-SYNC-MERGE-DECIDES-NOTHING-AND-A-CONFLICT-TRAVELS-IN-THE-VERSION §16.1 (a conflict the merge does not compute is not counted): two commits on top of one open conflict, each writing another path, merge as merged naming nothing, and the dry run would_merge; the version still records the conflict at .conflicts/{p}")
+	r.Declare("rev_pf_leftover_record_is_not_a_write", "EXTENSION-REVISION §2.2, §4.4.1, as amended by PROPOSAL-EACH-FILE-IS-DECIDED-BY-ITS-OWN-WRITES-A-SYNC-MERGE-DECIDES-NOTHING-AND-A-CONFLICT-TRAVELS-IN-THE-VERSION §11.2, §13.2, §15.2 (REV-LEFTOVER-RECORD-IS-NOT-A-WRITE, both shapes): the live tree holds a record at .conflicts/doc its head does not bind — the old record over an accept's marker, or an older record over the newer one of a conflict still open — and a commit writes another path; that version binds its head's marker or record and what doc showed, and a write to doc from the first conflict, going in, is open against doc's real frontier")
+	r.Declare("rev_pf_accept_closes_where_it_goes_in", "EXTENSION-REVISION §2.2, §4.4.4, as amended by PROPOSAL-EACH-FILE-IS-DECIDED-BY-ITS-OWN-WRITES-A-SYNC-MERGE-DECIDES-NOTHING-AND-A-CONFLICT-TRAVELS-IN-THE-VERSION §11.2, §13.2 (REV-ACCEPT-IS-AN-ABSENCE, single-peer form): a version that still holds doc open, a commit elsewhere on the sync merge, goes in with the accept in either order; the merge leaves doc closed, binds what doc showed, and binds no record at .conflicts/doc")
+	r.Declare(rowPfResolveEditedCopy, refPfResolveEditedCopy)
+	r.Declare(rowPfResolveUnitOnly, refPfResolveUnitOnly)
+	r.Declare(rowPfAskedNothingIn, refPfAskedNothingIn)
+	r.Declare(rowPfPickDecides, refPfPickDecides)
+	r.Declare(rowPfPickOverOpen, refPfPickOverOpen)
 
 	if !PerFile {
 		return skipCategory(catRevisionPerFile, "not asked: the target is not declared a per-file build (validate-peer -perfile); per-file is a build switch, and this category never guesses it")
@@ -606,6 +615,123 @@ func runRevisionPerFile(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck("source-wins takes the write only the remote head holds")
 	})
 
+	r.Run("rev_pf_asked_merge_on_a_fast_forward", func() CheckOutcome {
+		w := newPfWire(ctx, client, "pfaskff")
+		f, out, ok := w.fork("doc", 2)
+		if !ok {
+			return out
+		}
+		a, b := f.writes[0], f.writes[1]
+		sync, err := w.merge(a, b)
+		if err != nil {
+			return FailCheck("rig: the sync merge: " + err.Error())
+		}
+		c, err := w.commitAt(sync.Version, map[string]entity.Entity{"q": pfEnt("q")}, nil)
+		if err != nil {
+			return FailCheck("rig: a commit on the sync merge: " + err.Error())
+		}
+		ce, err := w.entry(c)
+		if err != nil {
+			return FailCheck("rig: read c: " + err.Error())
+		}
+		if _, out, ok := w.mustRecord(ce.Root, "doc"); !ok {
+			return out
+		}
+		tw, err := w.mergeWith(a, c, "target-wins")
+		if err != nil {
+			return FailCheck("merge with target-wins: " + err.Error())
+		}
+		if tw.Status != "fast_forward" || tw.Version != c {
+			return FailCheck(fmt.Sprintf("target-wins from behind c answered %s %s, want fast_forward to c (%s): a's write is reachable from c, so the local head has no side of its own", tw.Status, tw.Version, c))
+		}
+		sw, err := w.mergeWith(a, c, "source-wins")
+		if err != nil {
+			return FailCheck("merge with source-wins: " + err.Error())
+		}
+		if sw.Version.IsZero() || sw.Version == c || slices.Contains(sw.Conflicts, "doc") {
+			return FailCheck(fmt.Sprintf("source-wins from behind c answered %s version %s conflicts %v; want a writing version on c that decides doc (§5: the sync merge here is the fast-forward, and it leaves doc open)", sw.Status, sw.Version, sw.Conflicts))
+		}
+		sv, err := w.entry(sw.Version)
+		if err != nil {
+			return FailCheck("read the asked merge: " + err.Error())
+		}
+		if sv.Derived || !slices.Equal(sv.Parents, []hash.Hash{c}) {
+			return FailCheck(fmt.Sprintf("the asked merge has parents %v, derived %v; want one parent, c (%s), and a writing version", sv.Parents, sv.Derived, c))
+		}
+		if got, _, err := w.at(sv.Root, "doc"); err != nil || got != f.ents[1] {
+			return FailCheck(fmt.Sprintf("doc binds %s, want b's write %s, the one reachable from c and not from a", got, f.ents[1]))
+		}
+		if msg := w.wantMarker(sv.Root, ".conflicts/doc", "the asked merge"); msg != "" {
+			return FailCheck(msg + " (§15.2)")
+		}
+		return PassCheck("from behind a version carrying doc open: target-wins fast-forwards; source-wins mints a writing version on c with b's write and the marker")
+	})
+
+	r.Run("rev_pf_resolve_reads_the_record_in_the_tree", func() CheckOutcome {
+		w := newPfWire(ctx, client, "pfresolve")
+		f, out, ok := w.fork("doc", 2)
+		if !ok {
+			return out
+		}
+		sync, err := w.merge(f.writes[0], f.writes[1])
+		if err != nil {
+			return FailCheck("rig: the sync merge: " + err.Error())
+		}
+		sv, err := w.entry(sync.Version)
+		if err != nil {
+			return FailCheck("rig: read the sync merge: " + err.Error())
+		}
+		rec, out, ok := w.mustRecord(sv.Root, "doc")
+		if !ok {
+			return out
+		}
+		other := f.ents[0]
+		if other == rec.Shown {
+			other = f.ents[1]
+		}
+		resolve := func(resolved *hash.Hash) (uint, string, types.RevisionResolveResultData, error) {
+			var res types.RevisionResolveResultData
+			resp, err := client.RevisionExecute(ctx, "resolve", types.RevisionResolveParamsData{Prefix: w.prefix, Path: "doc", Resolved: resolved})
+			if err != nil {
+				return 0, "", res, err
+			}
+			if resp.Status != 200 {
+				return resp.Status, revisionErrorCode(resp), res, nil
+			}
+			_, err = decodeRevisionResult(resp, &res)
+			return 200, "", res, err
+		}
+		if st, code, _, err := resolve(&other); err != nil || st != 404 || code != "resolved_not_found" {
+			return FailCheck(fmt.Sprintf("resolve naming the write doc does not show (%s), bound at neither doc nor a kept copy, answered %d %q (%v); want 404 resolved_not_found", other, st, code, err))
+		}
+		shown := rec.Shown
+		st, code, res, err := resolve(&shown)
+		if err != nil || st != 200 {
+			return FailCheck(fmt.Sprintf("resolve naming what doc shows answered %d %q (%v); want 200: the conflict is the record the live tree holds at .conflicts/doc (§11.2), not the retired peer-local store (§6.1)", st, code, err))
+		}
+		if res.RemainingConflicts != 0 {
+			return FailCheck(fmt.Sprintf("remaining_conflicts %d after the only conflict was resolved, want 0", res.RemainingConflicts))
+		}
+		if st, code, _, err := resolve(&shown); err != nil || st != 404 || code != "no_conflict" {
+			return FailCheck(fmt.Sprintf("a second resolve answered %d %q (%v); want 404 no_conflict", st, code, err))
+		}
+		v, err := revCommit(ctx, client, w.prefix)
+		if err != nil {
+			return FailCheck("commit after resolve: " + err.Error())
+		}
+		ve, err := w.entry(v)
+		if err != nil {
+			return FailCheck("read the commit: " + err.Error())
+		}
+		if got, _, err := w.at(ve.Root, "doc"); err != nil || got != shown {
+			return FailCheck(fmt.Sprintf("the commit after resolve binds %s at doc, want what doc showed (%s)", got, shown))
+		}
+		if msg := w.wantMarker(ve.Root, ".conflicts/doc", "the commit after resolve"); msg != "" {
+			return FailCheck(msg + " (§13.2: in a version the accept is the marker)")
+		}
+		return PassCheck("resolve reads the record in the tree: the other write not admitted, accept 200 with 0 remaining, a second resolve no_conflict, and the next commit binds doc and the marker")
+	})
+
 	r.Run("rev_pf_merge_word", func() CheckOutcome {
 		w := newPfWire(ctx, client, "pfword")
 		f, out, ok := w.fork("doc", 2)
@@ -676,6 +802,195 @@ func runRevisionPerFile(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		return PassCheck("an inherited conflict is not counted: merged, dry run would_merge, and .conflicts/doc is still in the version")
 	})
+
+	r.Run("rev_pf_leftover_record_is_not_a_write", func() CheckOutcome {
+		// Arm 1: the accepted conflict's record, back in the live tree over
+		// the marker its head binds. Arm 2: an older record of a conflict
+		// still open, in the live tree over the newer one its head binds.
+		// Neither is a write: the commit of another path carries the head's
+		// own record or marker, and doc's frontier is untouched.
+		w := newPfWire(ctx, client, "pfleftover")
+		f, out, ok := w.fork("doc", 3)
+		if !ok {
+			return out
+		}
+		m, err := w.merge(f.writes[0], f.writes[1])
+		if err != nil {
+			return FailCheck("rig: the sync merge: " + err.Error())
+		}
+		mv, err := w.entry(m.Version)
+		if err != nil {
+			return FailCheck("read the merge: " + err.Error())
+		}
+		shown, _, err := w.at(mv.Root, "doc")
+		if err != nil {
+			return FailCheck("read doc: " + err.Error())
+		}
+		oldHash, out, ok := w.mustRecordHash(mv.Root, "doc")
+		if !ok {
+			return out
+		}
+		old, err := w.get(mv.Root, oldHash)
+		if err != nil {
+			return FailCheck("fetch the record: " + err.Error())
+		}
+		ze := pfEnt("doc-from-the-conflict")
+		z, err := w.commitAt(m.Version, map[string]entity.Entity{"doc": ze}, nil)
+		if err != nil {
+			return FailCheck("rig: a write to doc from the conflict: " + err.Error())
+		}
+
+		// Arm 1.
+		x, err := w.commitAt(m.Version, nil, []string{".conflicts/doc"})
+		if err != nil {
+			return FailCheck("rig: accept (remove .conflicts/doc, commit): " + err.Error())
+		}
+		y, err := w.commitAt(x, map[string]entity.Entity{".conflicts/doc": old, "other": pfEnt("other")}, nil)
+		if err != nil {
+			return FailCheck("rig: a commit of another path over the accept, the old record in the live tree: " + err.Error())
+		}
+		yv, err := w.entry(y)
+		if err != nil {
+			return FailCheck("read the commit: " + err.Error())
+		}
+		if msg := w.wantMarker(yv.Root, ".conflicts/doc", "the commit over a leftover record"); msg != "" {
+			return FailCheck("arm 1: " + msg + " (§11.2: a record present in the live tree is in no version; §15.2: a writing version carries the marker its base binds)")
+		}
+		if got, _, err := w.at(yv.Root, "doc"); err != nil || got != shown {
+			return FailCheck(fmt.Sprintf("arm 1: the commit over a leftover record binds doc %s, want what the accept kept, %s", got, shown))
+		}
+		g, err := w.merge(y, z)
+		if err != nil {
+			return FailCheck("arm 1: the write from the conflict going in: " + err.Error())
+		}
+		if !slices.Contains(g.Conflicts, "doc") {
+			return FailCheck(fmt.Sprintf("arm 1: the write from the conflict went in with conflicts %v: doc is not open between the accept and the write", g.Conflicts))
+		}
+		gv, err := w.entry(g.Version)
+		if err != nil {
+			return FailCheck("read the merge: " + err.Error())
+		}
+		gr, out, ok := w.mustRecord(gv.Root, "doc")
+		if !ok {
+			return out
+		}
+		if msg := gr.names([]hash.Hash{x, z}, []hash.Hash{shown, ze.ContentHash}); msg != "" {
+			return FailCheck("arm 1: " + msg + " — want the accept and the write from the conflict (doc's real frontier)")
+		}
+
+		// Arm 2.
+		m2, err := w.merge(m.Version, f.writes[2])
+		if err != nil {
+			return FailCheck("rig: the third write going in: " + err.Error())
+		}
+		m2v, err := w.entry(m2.Version)
+		if err != nil {
+			return FailCheck("read the second merge: " + err.Error())
+		}
+		newHash, out, ok := w.mustRecordHash(m2v.Root, "doc")
+		if !ok {
+			return out
+		}
+		if newHash == oldHash {
+			return FailCheck("rig: the record naming three writes has the bytes of the one naming two")
+		}
+		shown2, _, err := w.at(m2v.Root, "doc")
+		if err != nil {
+			return FailCheck("read doc: " + err.Error())
+		}
+		y2, err := w.commitAt(m2.Version, map[string]entity.Entity{".conflicts/doc": old, "other": pfEnt("other-2")}, nil)
+		if err != nil {
+			return FailCheck("rig: a commit of another path over the open conflict, an older record in the live tree: " + err.Error())
+		}
+		y2v, err := w.entry(y2)
+		if err != nil {
+			return FailCheck("read the commit: " + err.Error())
+		}
+		if h, bound, err := w.at(y2v.Root, ".conflicts/doc"); err != nil || !bound || h != newHash {
+			return FailCheck(fmt.Sprintf("arm 2: the commit over an older record binds %s at .conflicts/doc (bound %v, err %v), want its head's record %s (§11.2: the leftover is no write; §12.3: a writing version's records are its base state's — a dropped record is an accept nobody made)", h, bound, err, newHash))
+		}
+		if got, _, err := w.at(y2v.Root, "doc"); err != nil || got != shown2 {
+			return FailCheck(fmt.Sprintf("arm 2: the commit over an older record binds doc %s, want what its head shows, %s", got, shown2))
+		}
+		g2, err := w.merge(y2, z)
+		if err != nil {
+			return FailCheck("arm 2: the write from the conflict going in: " + err.Error())
+		}
+		if !slices.Contains(g2.Conflicts, "doc") {
+			return FailCheck(fmt.Sprintf("arm 2: the write from the first conflict went in with conflicts %v: the third write it never saw is not open against it", g2.Conflicts))
+		}
+		g2v, err := w.entry(g2.Version)
+		if err != nil {
+			return FailCheck("read the merge: " + err.Error())
+		}
+		g2r, out, ok := w.mustRecord(g2v.Root, "doc")
+		if !ok {
+			return out
+		}
+		if msg := g2r.names([]hash.Hash{f.writes[2], z}, []hash.Hash{f.ents[2], ze.ContentHash}); msg != "" {
+			return FailCheck("arm 2: " + msg + " — want the third write and the write from the first conflict (doc's real frontier)")
+		}
+		return PassCheck("a record left in the live tree is no write: over a marker and over a newer record, the commit carries its head's and doc's frontier is untouched")
+	})
+
+	r.Run("rev_pf_accept_closes_where_it_goes_in", func() CheckOutcome {
+		w := newPfWire(ctx, client, "pfacceptin")
+		f, out, ok := w.fork("doc", 2)
+		if !ok {
+			return out
+		}
+		m, err := w.merge(f.writes[0], f.writes[1])
+		if err != nil {
+			return FailCheck("rig: the sync merge: " + err.Error())
+		}
+		mv, err := w.entry(m.Version)
+		if err != nil {
+			return FailCheck("read the merge: " + err.Error())
+		}
+		shown, _, err := w.at(mv.Root, "doc")
+		if err != nil {
+			return FailCheck("read doc: " + err.Error())
+		}
+		if _, out, ok := w.mustRecordHash(mv.Root, "doc"); !ok {
+			return out
+		}
+		x, err := w.commitAt(m.Version, nil, []string{".conflicts/doc"})
+		if err != nil {
+			return FailCheck("rig: accept (remove .conflicts/doc, commit): " + err.Error())
+		}
+		o, err := w.commitAt(m.Version, map[string]entity.Entity{"other": pfEnt("elsewhere")}, nil)
+		if err != nil {
+			return FailCheck("rig: a commit elsewhere on the open conflict: " + err.Error())
+		}
+		for _, side := range []struct {
+			name          string
+			local, remote hash.Hash
+		}{{"the accept into the open head", o, x}, {"the open head into the accept", x, o}} {
+			g, err := w.merge(side.local, side.remote)
+			if err != nil {
+				return FailCheck(side.name + ": " + err.Error())
+			}
+			if slices.Contains(g.Conflicts, "doc") {
+				return FailCheck(fmt.Sprintf("%s answered conflicts %v: the accept did not close doc where it went in", side.name, g.Conflicts))
+			}
+			if g.Version.IsZero() {
+				return FailCheck(fmt.Sprintf("%s answered %s and named no version: the two heads diverge", side.name, g.Status))
+			}
+			gv, err := w.entry(g.Version)
+			if err != nil {
+				return FailCheck("read the merge: " + err.Error())
+			}
+			if got, _, err := w.at(gv.Root, "doc"); err != nil || got != shown {
+				return FailCheck(fmt.Sprintf("%s binds doc %s, want what was shown and accepted, %s", side.name, got, shown))
+			}
+			if h, bound, err := w.at(gv.Root, ".conflicts/doc"); err != nil || (bound && !pfIsMarker(h)) {
+				return FailCheck(fmt.Sprintf("%s still binds a record at .conflicts/doc (%s, err %v): the accept did not close the conflict", side.name, h, err))
+			}
+		}
+		return PassCheck("the accept closes doc where it goes in, in either order: what was shown is bound and no record remains")
+	})
+
+	runRevisionPerFileD10(ctx, client, r)
 
 	return r.Results()
 }

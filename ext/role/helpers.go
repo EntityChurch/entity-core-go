@@ -161,7 +161,11 @@ func isExcluded(li store.LocationIndex, context string, peerHash hash.Hash) bool
 }
 
 // resolveTemplates substitutes {context} and {peer_id} in a grant entry's
-// path values per §5.2. Template resolution is purely textual — no path
+// handlers and resources, and nowhere else (§5.2: "not peers, operations, or
+// constraints"). A substituted value is matched as a tree path; an operation
+// name or a peer id is not one, so those dimensions are copied as written.
+// Substituting them too made the derived capability differ from a kernel that
+// reads the text, which §4.6 forbids. Template resolution is purely textual — no path
 // normalization or validation. The resolved paths are validated as part
 // of normal grant verification.
 //
@@ -184,16 +188,20 @@ func resolveTemplates(g types.GrantEntry, ctxValue string, peerHash hash.Hash) t
 	out := types.GrantEntry{
 		Handlers:    resolveScope(g.Handlers, repl),
 		Resources:   resolveScope(g.Resources, repl),
-		Operations:  resolveScope(g.Operations, repl),
+		Operations:  resolveScope(g.Operations, asWritten),
 		Constraints: g.Constraints,
 		Allowances:  g.Allowances,
 	}
 	if g.Peers != nil {
-		s := resolveScope(*g.Peers, repl)
+		s := resolveScope(*g.Peers, asWritten)
 		out.Peers = &s
 	}
 	return out
 }
+
+// asWritten copies a scope without substituting anything: the dimensions §5.2
+// leaves alone still get their own slices, so the input is never aliased.
+var asWritten = strings.NewReplacer()
 
 func resolveScope(s types.CapabilityScope, repl *strings.Replacer) types.CapabilityScope {
 	out := types.CapabilityScope{}

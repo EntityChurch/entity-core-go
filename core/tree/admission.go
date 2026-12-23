@@ -27,6 +27,10 @@ import (
 // capScoped reports whether the request is at a principal's request, and so
 // whether a hash it names must be admitted before it is used. Only the peer's
 // own act is unscoped (core -C Amendment 1), never a merely absent capability.
+// The unscoped road is a dispatch the peer marks as its own and that presents
+// no capability (protocol.LocalExecuteRequest{PeerOwnAct: true}, startup,
+// a handler it starts). A call that presents a capability — any SDK call made
+// as a principal, in process or not — is scoped (workbench-go W-18a-2).
 func capScoped(hctx *handler.HandlerContext) bool {
 	return !hctx.PeerOwnAct()
 }

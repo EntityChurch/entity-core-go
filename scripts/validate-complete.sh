@@ -1203,17 +1203,24 @@ fi
 # peer binary is keyed by GOFLAGS, so this start never rebuilds the default
 # binary another pass's peer runs), rust with FEATURES=perfile (its image is
 # tagged and labelled apart; peer-manager refuses an image whose label is not
-# the build asked for). python has no per-file build: NOT RUN, never exit 0.
+# the build asked for), python with PERFILE=1 (tagged entity-core-py-perfile,
+# labelled org.entity.revision.perfile=1, refused the same way). A type with no
+# per-file build is NOT RUN, never exit 0.
 # The category runs only under -perfile, which says the target is per-file; a
 # peer that is not fails every row rather than skipping them.
 RC11=0
 SKIP11=0
 echo
-if [ "$TYPE" = "go" ] || [ "$TYPE" = "rust" ]; then
+if [ "$TYPE" = "go" ] || [ "$TYPE" = "rust" ] || [ "$TYPE" = "python" ]; then
     echo "==> PASS 11 — revision_perfile: $TYPE built per-file"
     PF_TARGET="vcpf-${STAMP}"
     if [ "$TYPE" = "go" ]; then
         PF_ADDR=$(GOFLAGS=-tags=spike_perfile go run ./cmd/peer-manager start --name "$PF_TARGET" --type "$TYPE" --debug \
+            "${HASH_ARGS_PEER[@]}" \
+            "${CH_PEER[@]}" \
+            | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
+    elif [ "$TYPE" = "python" ]; then
+        PF_ADDR=$(ENTITY_PY_PERFILE=1 go run ./cmd/peer-manager start --name "$PF_TARGET" --type "$TYPE" --debug \
             "${HASH_ARGS_PEER[@]}" \
             "${CH_PEER[@]}" \
             | sed -n 's/.*addr=\([^ ]*\).*/\1/p')

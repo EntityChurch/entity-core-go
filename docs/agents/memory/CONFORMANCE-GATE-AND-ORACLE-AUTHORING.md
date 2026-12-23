@@ -1512,3 +1512,22 @@ The name matched; the seam did not.
 it. Green means it is a different row, however it is named. Write the row's own test, and say in both docstrings
 which seam each one drives. Enforcement: `TestFollowingAm16_RevCheckoutLeavesALiveWrite` (red under
 `mut_checkoutbind`; the gap test is not). Candidate: one bite.
+
+## A row about what a caller cannot do presents a capability holding only that row's entries (2026-12-18 (j), candidate)
+
+**First bite, at go's harness, on rust's host/workload.** WL-7 configured a blind principal with only a host/workload
+entry, and rust admitted its apply of an input it could not read. Rust was right: a connection grant is the floor
+joined with the policy entry (core §4.4; rust `assemble_inbound_grants`), and under `--debug-grants` the floor reads
+everything. A configured principal is not a narrow principal. **Every principal in such a row presents a child
+capability holding exactly its entries** (`host_workload.go`'s `as`; `host_process.go`'s `child` does the same).
+`--admin-identity` is no way out at rust: a seed entry is written only where none is bound, so the bridge's entry never
+reaches an identity the file seeded. Two corollaries met on the same row set:
+
+- **S-15 bounds `configure` by what the configurer presents, and an allowance attenuates only by being dropped.** A
+  row can hand a principal only the allowance values its own connection grant holds verbatim. An arm that needs another
+  value is NOT REACHED, and the row's text says so. Never pass it silently.
+- **The mutation plants the bug the row names** (a re-application of the cheap-only rule above). `any(|_k| true)` in
+  `admits_kind` still refuses an entry with no `payload_kinds`, so WL-1 stayed green under it. `is_empty() || …` is
+  the bug WL-1 is about.
+
+Enforcement: the teeth run, `scripts/rust-workload-mutations.sh`. A row is rowed only with a patch that turns it red.

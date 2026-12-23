@@ -21,13 +21,15 @@ import (
 // itself (ROLE §5.6 SI-19), which no external harness can be. It is driven
 // in-process (ext/role TestRoleDraftR2_*).
 const (
-	rowRoleObserve1   = "role_observe_1_a_definition_written_by_put_mints_nothing"
-	rowRoleObserve2   = "role_observe_2_an_assignment_written_by_put_mints_nothing"
-	rowRoleChainDeny1 = "role_chain_deny_1_re_derive_under_a_denying_chain_is_refused_whole"
+	rowRoleObserve1     = "role_observe_1_a_definition_written_by_put_mints_nothing"
+	rowRoleObserve2     = "role_observe_2_an_assignment_written_by_put_mints_nothing"
+	rowRoleChainDeny1   = "role_chain_deny_1_re_derive_under_a_denying_chain_is_refused_whole"
+	rowRoleTemplateDims = "role_template_dimensions_context_and_peer_id_substitute_into_handlers_and_resources_only"
 
-	refRoleObserve1   = "EXTENSION-ROLE draft (mints only under a caller's capability) §1 R1 and its row ROLE-OBSERVE-1 — a role with one assignee B; a definition of it written by system/tree put, not by any ROLE operation, granting system/tree put on /* → nothing is minted for B: B's role-derived tokens are unchanged. Control: system/role:define of the same role by a caller whose capability covers it → 200, and B's token is re-issued. Not applicable at a peer that does not install EXTENSION-ROLE"
-	refRoleObserve2   = "EXTENSION-ROLE draft (mints only under a caller's capability) §1 R1, §4 and its row ROLE-OBSERVE-2 — an assignment of an existing role to C written by system/tree put, not by any ROLE operation → nothing is minted for C: no token under grants/role-derived/{ctx}/{C}/. Control: system/role:assign of the same role to another peer D → 200, and D holds a role-derived token. Not applicable at a peer that does not install EXTENSION-ROLE"
-	refRoleChainDeny1 = "EXTENSION-ROLE draft (mints only under a caller's capability) §3 R3 and its row ROLE-CHAIN-DENY-1 — system/role:re-derive of a role with two assignees, presenting a leaf that covers the role's grants and carries {max_delegation_depth: 0} → 403 capability_denied, neither assignee's token changes: a denial read from the caller's chain refuses the whole operation, never skip-and-continue. Control: the same re-derive presenting a leaf with no caveats → 200, re_derived_count 2. Not applicable at a peer that does not install EXTENSION-ROLE"
+	refRoleObserve1     = "EXTENSION-ROLE draft (mints only under a caller's capability) §1 R1 and its row ROLE-OBSERVE-1 — a role with one assignee B; a definition of it written by system/tree put, not by any ROLE operation, granting system/tree put on /* → nothing is minted for B: B's role-derived tokens are unchanged. Control: system/role:define of the same role by a caller whose capability covers it → 200, and B's token is re-issued. Not applicable at a peer that does not install EXTENSION-ROLE"
+	refRoleObserve2     = "EXTENSION-ROLE draft (mints only under a caller's capability) §1 R1, §4 and its row ROLE-OBSERVE-2 — an assignment of an existing role to C written by system/tree put, not by any ROLE operation → nothing is minted for C: no token under grants/role-derived/{ctx}/{C}/. Control: system/role:assign of the same role to another peer D → 200, and D holds a role-derived token. Not applicable at a peer that does not install EXTENSION-ROLE"
+	refRoleTemplateDims = "EXTENSION-ROLE 2.10 §5.2 (templates substitute into handlers and resources only, not peers, operations or constraints) and §4.6 (derivation deterministic across implementations); row ROLE-TEMPLATE-DIMENSIONS — a role whose one grant has resources [shared/{context}/*, by/{peer_id}/*], handlers [{context}/h], operations [op-{context}], peers [{peer_id}], assigned to P → the derived capability's resources and handlers are substituted, its operations and peers exactly as written. Red when either id dimension is substituted. Not applicable at a peer that does not install EXTENSION-ROLE"
+	refRoleChainDeny1   = "EXTENSION-ROLE draft (mints only under a caller's capability) §3 R3 and its row ROLE-CHAIN-DENY-1 — system/role:re-derive of a role with two assignees, presenting a leaf that covers the role's grants and carries {max_delegation_depth: 0} → 403 capability_denied, neither assignee's token changes: a denial read from the caller's chain refuses the whole operation, never skip-and-continue. Control: the same re-derive presenting a leaf with no caveats → 200, re_derived_count 2. Not applicable at a peer that does not install EXTENSION-ROLE"
 )
 
 // roleDraftNonce is a fresh context segment, so a re-run never meets its own
@@ -269,4 +271,113 @@ func probeRoleChainDeny1(rig *caveatRig) CheckOutcome {
 		return FailCheck(fmt.Sprintf("control: re_derived_count %d, want 2 (skipped %d), so the refusal arm proves nothing (%s)", res.ReDerivedCount, len(res.SkippedGrantees), refRoleChainDeny1))
 	}
 	return PassCheck("under max_delegation_depth 0: 403 capability_denied, no assignee's token changed; control (no caveats): 200, re_derived_count 2")
+}
+
+// probeRoleTemplateDims drives ROLE-TEMPLATE-DIMENSIONS: §5.2 substitutes
+// {context} and {peer_id} into handlers and resources only. A kernel that
+// also substitutes operations and peers derives a different capability from
+// the same definition than one that reads the text.
+//
+// Two roles, because the peers arm has an authority precondition the others
+// do not. A harness whose capability carries no peers scope holds the
+// serving peer only (core §3.6), and a role grant naming peers [{peer_id}]
+// is not inside that: a kernel that judges peers at define refuses it 403.
+// That refusal is correct, and it means no capability with a peers template
+// is ever derived for this caller, so the arm is reported as not reached
+// rather than passed. Where define admits it, the arm is asserted.
+func probeRoleTemplateDims(ctx context.Context, client *PeerClient) CheckOutcome {
+	sdk := rolesdk.NewClient(client)
+	base := "validate/role-template-dims/" + roleDraftNonce()
+	p := client.IdentityEntity().ContentHash
+	server := "/" + string(client.RemotePeerID()) + "/"
+	grant := func() types.GrantEntry {
+		return types.GrantEntry{
+			Handlers:   types.CapabilityScope{Include: []string{"{context}/h"}},
+			Resources:  types.CapabilityScope{Include: []string{server + "shared/{context}/*", server + "by/{peer_id}/*"}},
+			Operations: types.CapabilityScope{Include: []string{"op-{context}"}},
+		}
+	}
+	// derive defines one role in roleCtx, assigns it to p and returns the
+	// one grant of the derived capability. defineStatus is non-zero when
+	// define answered anything but 200.
+	derive := func(roleCtx string, g types.GrantEntry) (got types.GrantEntry, defineStatus uint, fail *CheckOutcome) {
+		st, _, err := sdk.Define(ctx, roleCtx, "dims", []types.GrantEntry{g}, nil)
+		if err != nil {
+			o := FailCheck("define: " + err.Error())
+			return got, 0, &o
+		}
+		if st != 200 {
+			return got, st, nil
+		}
+		st, asn, err := sdk.Assign(ctx, roleCtx, p, "dims")
+		if err != nil || st != 200 {
+			o := FailCheck(fmt.Sprintf("setup: assign P answered %d (%v)", st, err))
+			return got, 0, &o
+		}
+		if len(asn.DerivedTokens) != 1 {
+			o := FailCheck(fmt.Sprintf("setup: assign derived %d tokens, want 1", len(asn.DerivedTokens)))
+			return got, 0, &o
+		}
+		capEnt, _, err := client.TreeGet(ctx, role.RoleDerivedTokenPath(roleCtx, p, asn.DerivedTokens[0]))
+		if err != nil {
+			o := FailCheck("read the derived capability: " + err.Error())
+			return got, 0, &o
+		}
+		tok, err := types.CapabilityTokenDataFromEntity(capEnt)
+		if err != nil {
+			o := FailCheck("decode the derived capability: " + err.Error())
+			return got, 0, &o
+		}
+		if len(tok.Grants) != 1 {
+			o := FailCheck(fmt.Sprintf("the derived capability carries %d grants, want 1", len(tok.Grants)))
+			return got, 0, &o
+		}
+		return tok.Grants[0], 0, nil
+	}
+
+	// Arm 1: operations, with handlers and resources as the control.
+	ctx1 := base + "/ops"
+	got, st, fail := derive(ctx1, grant())
+	if fail != nil {
+		return *fail
+	}
+	if st == 404 {
+		return SkipCheck("not applicable: this peer serves no system/role (" + refRoleTemplateDims + ")")
+	}
+	if st != 0 {
+		return FailCheck(fmt.Sprintf("setup: define of a role templating handlers, resources and operations answered %d, want 200", st))
+	}
+	if g := got.Operations.Include; len(g) != 1 || g[0] != "op-{context}" {
+		return FailCheck(fmt.Sprintf("operations %v, want [op-{context}] as written: a template was substituted outside handlers and resources (%s)", g, refRoleTemplateDims))
+	}
+	wantRes := []string{"shared/" + ctx1 + "/*", "by/" + role.HashHex(p) + "/*"}
+	if g := got.Resources.Include; len(g) != 2 || !strings.HasSuffix(g[0], wantRes[0]) || !strings.HasSuffix(g[1], wantRes[1]) {
+		return FailCheck(fmt.Sprintf("control: resources %v, want suffixes %v; the substituted dimensions must still resolve, or the as-written arm proves nothing", g, wantRes))
+	}
+	if g := got.Handlers.Include; len(g) != 1 || g[0] != ctx1+"/h" {
+		return FailCheck(fmt.Sprintf("control: handlers %v, want [%s/h]", g, ctx1))
+	}
+
+	// Arm 2: peers.
+	g := grant()
+	peers := types.CapabilityScope{Include: []string{"{peer_id}"}}
+	g.Peers = &peers
+	got, st, fail = derive(base+"/peers", g)
+	if fail != nil {
+		return *fail
+	}
+	if st == 403 {
+		return PassCheck("handlers and resources substituted, operations as written. Peers arm not reached: define of a role whose grant names peers [{peer_id}] was refused 403. Copied as written, \"{peer_id}\" is neither \"*\" nor a peer id, so the grant is unreadable (core §3.6 peers_scope_readable) and covers nothing whatever the definer holds; whether define refuses it or derives a capability that authorizes nothing is arch G-18g-1")
+	}
+	if st != 0 {
+		return FailCheck(fmt.Sprintf("setup: define of the peers-templated role answered %d, want 200 or 403", st))
+	}
+	if got.Peers == nil || len(got.Peers.Include) != 1 || got.Peers.Include[0] != "{peer_id}" {
+		var gp []string
+		if got.Peers != nil {
+			gp = got.Peers.Include
+		}
+		return FailCheck(fmt.Sprintf("peers %v, want [{peer_id}] as written: a template was substituted outside handlers and resources (%s)", gp, refRoleTemplateDims))
+	}
+	return PassCheck("handlers and resources substituted; operations and peers exactly as written")
 }

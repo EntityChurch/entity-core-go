@@ -59,6 +59,27 @@ package revision
 //	                          record drops it (against §12.3's trap)
 //	-tags mut_pfnoreread      a shallow follower refused its derived tree
 //	                          does not re-read (against §12.4's retry)
+//	-tags mut_pfleftoverkept  a writer keeps a record the live tree holds
+//	                          where its parent binds the marker (against
+//	                          §11.2: a leftover is in no version)
+//	-tags mut_pfacceptnowrite the marker an accept binds under .conflicts/
+//	                          is read as no write (against §11.2, §13.2)
+//
+// And one per DRAFT 10 pick rule (§18.3):
+//
+//	-tags mut_pfpick321       a per-file pick runs 3.21's: it records what it
+//	                          cannot apply in the retired store and answers
+//	                          *_with_conflicts (against §18.3)
+//	-tags mut_pfpickopenblind a pick reads an open conflict at a path it would
+//	                          write as no decision, and closes it unasked
+//	                          (against §18.3's second clause)
+//	-tags mut_pfresolveendswrite resolve unbinds whatever the kept copy's
+//	                          name binds, a person's edit included (against
+//	                          §18.1: resolve ends displays, never a write)
+//	-tags mut_pfresolveanyheld resolve admits any held entity, member of the
+//	                          unit or not (against §18.1)
+//	-tags mut_pfaskedfirst    an asked merge in sync or ahead is read before
+//	                          the relationship (against §18.2)
 //
 // And one per DRAFT 8 rule (§15.5):
 //
@@ -135,8 +156,19 @@ var (
 	mutPfMarkerAbsent bool
 	mutPfAskedIgnored bool // §5: a per-call value read as no value (the spike before it)
 
-	mutPfWordInherited bool // DRAFT 9 §16.1: the answer counts a conflict every member already records
-	mutPfDryRun321     bool // DRAFT 9 §16.1: a per-file dry run answered by 3.21's merge
+	mutPfWordInherited    bool // DRAFT 9 §16.1: the answer counts a conflict every member already records
+	mutPfDryRun321        bool // DRAFT 9 §16.1: a per-file dry run answered by 3.21's merge
+	mutPfAskedTwoOnly     bool // §5: a one-member cover decides nothing (go before rust -18-a)
+	mutPfResolveRetired   bool // §4/§6.1: per-file resolve reads the retired peer-local store, as before
+	mutPfLeftoverKept     bool // §11.2: a writer keeps a record the live tree holds where its parent binds the marker
+	mutPfAcceptNoWrite    bool // §11.2/§13.2: the marker under .conflicts/ is no write, so an accept closes nothing where it goes in
+	mutPfPick321          bool // DRAFT 10 §18.3: a per-file pick runs 3.21's and records a conflict
+	mutPfPickOpenBlind    bool // DRAFT 10 §18.3: an open conflict at a path a pick writes needs no decision
+	mutPfPickCopyShape    bool // §18.1/§18.3: a pick skips every copy-shaped path, an edited copy too (py SA-PY-190)
+	mutPfPickKeepsCopies  bool // §11.3/§18.3: a pick that closes a unit keeps its kept copies (rust PF-PICK-COPIES)
+	mutPfResolveEndsWrite bool // DRAFT 10 §18.1: resolve unbinds an edited kept copy
+	mutPfResolveAnyHeld   bool // DRAFT 10 §18.1: resolve admits an entity outside the unit
+	mutPfAskedFirst       bool // DRAFT 10 §18.2: an asked merge in sync or ahead decides
 
 	mutBehindUnbounded  bool // A5: behind since expanded whole, as before the bound
 	mutGenUncached      bool // A5: no generation kept between operations

@@ -1,0 +1,11 @@
+--- a/bindings/sdk-conventions/workload/src/supervisor.rs	2026-12-18 09:28:12.920395504 -0600
++++ b/bindings/sdk-conventions/workload/src/supervisor.rs	2026-12-18 09:28:12.921395504 -0600
+@@ -826,7 +826,7 @@
+         let runner = BTreeMap::from([
+             (kind.clone(), image_hash),
+             (format!("{kind}_runner"), offered.offered.runner),
+-            (format!("{kind}_stack"), description.payload),
++            (format!("{kind}_stack"), request.description),
+         ]);
+         let run = Run {
+             id: id.clone(),

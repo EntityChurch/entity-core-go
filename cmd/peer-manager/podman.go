@@ -171,6 +171,30 @@ func checkRustFeatures(image, want, got string) error {
 	return fmt.Errorf("%s image carries %s=%q, but ENTITY_RUST_FEATURES=%q: the image is not the build asked for. Rebuild it (ENTITY_PM_NO_CACHE=1), or check rust's Makefile still tags a FEATURES build apart and labels it", image, rustFeaturesLabel, got, want)
 }
 
+// pyPerFileLabel is the label py's image carries saying whether its revision
+// handler runs the per-file merge ("1"; empty for the default build).
+const pyPerFileLabel = "org.entity.revision.perfile"
+
+// pyImageFor names the image for py's build, as py's Makefile tags it:
+// `entity-core-py`, or `entity-core-py-perfile` for `PERFILE=1`.
+// ENTITY_PYTHON_IMAGE still overrides it.
+func pyImageFor(perfile string) string {
+	if perfile == "" {
+		return defaultPythonImage
+	}
+	return defaultPythonImage + "-perfile"
+}
+
+// checkPyPerFile refuses an image whose per-file label is not the build asked
+// for, both ways, as checkRustFeatures does: an unlabelled image cannot prove
+// it is per-file, and a per-file image must never be scored as the default.
+func checkPyPerFile(image, want, got string) error {
+	if got == want {
+		return nil
+	}
+	return fmt.Errorf("%s image carries %s=%q, but ENTITY_PY_PERFILE=%q: the image is not the build asked for. Rebuild it (ENTITY_PM_NO_CACHE=1), or check py's Makefile still tags a PERFILE build apart and labels it", image, pyPerFileLabel, got, want)
+}
+
 // buildPlan is the decision ensureImage makes before touching podman.
 type buildPlan struct {
 	skip    bool   // the exact source is already built — do nothing

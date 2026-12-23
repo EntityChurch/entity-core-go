@@ -1,0 +1,11 @@
+--- a/bindings/sdk-conventions/workload/src/supervisor.rs	2026-12-18 09:28:12.903395503 -0600
++++ b/bindings/sdk-conventions/workload/src/supervisor.rs	2026-12-18 09:28:12.904395503 -0600
+@@ -931,7 +931,7 @@
+             .into_iter()
+             .filter(|(p, _)| !p[prefix.len()..].contains('/'))
+             .filter_map(|(_, e)| Run::from_entity(&e).ok())
+-            .find(|r| r.idempotency_key == key))
++            .find(|r| r.idempotency_key == key && false))
+     }
+ 
+     async fn put(&self, peer: &PeerContext, path: &str, entity: Entity) -> Result<Hash, Refusal> {

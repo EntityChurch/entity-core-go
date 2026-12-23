@@ -129,6 +129,37 @@ func TestResolveTemplates_PeerIDSubstitution(t *testing.T) {
 	}
 }
 
+// §5.2: templates substitute into handlers and resources only. operations
+// and peers keep the literal text (ROLE-TEMPLATE-DIMENSIONS, arch -18-j).
+func TestResolveTemplates_OnlyHandlersAndResources(t *testing.T) {
+	peers := types.CapabilityScope{Include: []string{"{peer_id}"}}
+	g := types.GrantEntry{
+		Handlers:   types.CapabilityScope{Include: []string{"{context}/h"}},
+		Resources:  types.CapabilityScope{Include: []string{"shared/{context}/*", "by/{peer_id}/*"}},
+		Operations: types.CapabilityScope{Include: []string{"op-{context}"}},
+		Peers:      &peers,
+	}
+	peer := makeFakeHash(0xab)
+	got := resolveTemplates(g, "g/a", peer)
+	if got.Handlers.Include[0] != "g/a/h" {
+		t.Errorf("handlers = %v, want g/a/h", got.Handlers.Include)
+	}
+	if got.Resources.Include[0] != "shared/g/a/*" || got.Resources.Include[1] != "by/"+HashHex(peer)+"/*" {
+		t.Errorf("resources = %v", got.Resources.Include)
+	}
+	if got.Operations.Include[0] != "op-{context}" {
+		t.Errorf("operations substituted: %v, want op-{context} as written", got.Operations.Include)
+	}
+	if got.Peers == nil || got.Peers.Include[0] != "{peer_id}" {
+		t.Errorf("peers substituted: %v, want {peer_id} as written", got.Peers)
+	}
+	got.Operations.Include[0] = "x"
+	got.Peers.Include[0] = "x"
+	if g.Operations.Include[0] != "op-{context}" || g.Peers.Include[0] != "{peer_id}" {
+		t.Error("the copied dimensions alias the input")
+	}
+}
+
 func TestResolveTemplates_NoTemplates(t *testing.T) {
 	g := types.GrantEntry{
 		Resources: types.CapabilityScope{Include: []string{"public/*"}},

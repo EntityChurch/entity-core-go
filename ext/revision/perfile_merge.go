@@ -55,12 +55,18 @@ func (h *Handler) pfGoIn(ctx context.Context, hctx *handler.HandlerContext, para
 	if !shallow.IsZero() {
 		return shallowHistory("merge", shallow)
 	}
+	if mutPfAskedFirst && pfCallOf(params).asked() && (rel == relInSync || rel == relAhead) {
+		rel = relDiverged // §18.2 as a mutation: the asked merge read before the relationship
+	}
 	switch rel {
 	case relInSync:
 		return ok200("already_in_sync", hash.Hash{}, nil)
 	case relAhead:
 		return ok200("already_ahead", hash.Hash{}, nil)
 	case relBehind:
+		if pfCallOf(params).asked() && !mutPfAskedTwoOnly {
+			break // §5: the caller decides what the fast-forward leaves open, below
+		}
 		if dry {
 			return ok200("fast_forward", remote, nil)
 		}
@@ -109,7 +115,7 @@ func (h *Handler) pfGoIn(ctx context.Context, hctx *handler.HandlerContext, para
 	// §5: a merge a person asks for decides, in one writing version on the
 	// cover, what the sync merge left open and the call's values decide.
 	asked := false
-	if call := pfCallOf(params); call.asked() && len(m.cover) > 1 && len(m.open) > 0 && !mutPfAskedIgnored {
+	if call := pfCallOf(params); call.asked() && (len(m.cover) > 1 || !mutPfAskedTwoOnly) && len(m.open) > 0 && !mutPfAskedIgnored {
 		v, open := w.askedMerge(m, localHead, remote, call)
 		if w.err != nil {
 			return walkFailure("merge", w.err)
@@ -142,7 +148,7 @@ func (h *Handler) pfGoIn(ctx context.Context, hctx *handler.HandlerContext, para
 	}
 	said := m.said(m.open)
 	if dry {
-		if len(m.cover) == 1 {
+		if len(m.cover) == 1 && !asked {
 			return ok200("fast_forward", target, nil)
 		}
 		if len(said) > 0 {
@@ -152,6 +158,9 @@ func (h *Handler) pfGoIn(ctx context.Context, hctx *handler.HandlerContext, para
 	}
 	if resp := h.transcribe(hctx, params.Prefix, "merge", localHead, target, &warnings, stale); resp != nil {
 		return resp
+	}
+	if len(m.cover) == 1 && !asked {
+		return ok200("fast_forward", target, nil)
 	}
 	// The word counts what this merge computes (§16.1); an inherited
 	// conflict stays in .conflicts/ and is not named here.

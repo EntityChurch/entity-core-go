@@ -100,7 +100,8 @@ func (h *Handler) Close() error {
 
 // StartWatching starts the fsnotify watcher for a named root. Call after AddRoot.
 // The peerIdentityHash is the content hash of the local peer's identity entity,
-// used to build execution context for watcher-triggered tree writes.
+// used to build execution context for watcher-triggered tree writes. It refuses
+// until the local peer is named (SetLocalPeerID).
 func (h *Handler) StartWatching(ctx context.Context, rootName string, cs store.ContentStore, li store.LocationIndex, peerIdentityHash hash.Hash) error {
 	h.mu.Lock()
 	root, exists := h.roots[rootName]
@@ -295,12 +296,33 @@ func (h *Handler) rootCovered(cs store.ContentStore, li store.LocationIndex, ide
 	return handler.OwnGrantCovers(store.DurableContent(cs), store.DurableIndex(li), crypto.PeerID(local), identity, handlerPattern, rootGrant(prefix))
 }
 
+// SetLocalPeerID names the peer this handler runs on, and starts nothing. A
+// watcher's writes are judged in that peer's frame (ownIndex, rootCovered), so
+// StartWatching refuses until the peer is named. StartReverseWrite names it
+// too; an embedder that writes tree→disk itself and runs no reverse-write loop
+// names it here (workbench-go W-18a-1). It refuses an id that does not decode
+// (§7.4), and a different id once the handler is named: every watcher already
+// running judges its writes in the first frame.
+func (h *Handler) SetLocalPeerID(id crypto.PeerID) error {
+	if !crypto.DecodesAsPeerID(id) {
+		return fmt.Errorf("local-files: %q does not decode as a peer id", string(id))
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.localNS != "" && h.localNS != string(id) {
+		return fmt.Errorf("local-files: the local peer is already named %s, and cannot be renamed %s", h.localNS, id)
+	}
+	h.localNS = string(id)
+	return nil
+}
+
 // ownIndex is the index LOCAL-FILES' own code writes through (core -C Am. 8
 // §14; DOMAIN-LOCAL-FILES §9): the peer's, judged against its grant, so a
 // watcher writes only what that grant covers — local/files/* — whatever
 // prefix a root config names. Until 2026-12-10 a watcher wrote through the
 // peer's index, judged by nothing. It refuses with no local peer named yet
-// (StartReverseWrite names it): a path cannot be placed without it.
+// (SetLocalPeerID or StartReverseWrite names it): a path cannot be placed
+// without it.
 func (h *Handler) ownIndex(cs store.ContentStore, li store.LocationIndex, identity hash.Hash) (store.LocationIndex, error) {
 	h.mu.Lock()
 	local := h.localNS

@@ -826,6 +826,11 @@ type RevisionCherryPickParamsData struct {
 	Prefix  string    `cbor:"prefix"`
 	Version hash.Hash `cbor:"version"`
 	Parent  hash.Hash `cbor:"parent,omitzero"`
+	// Strategy is the caller's decision at each path the pick would write
+	// that the local head wrote since, or holds open (per-file DRAFT 10
+	// §18.3): source-wins or target-wins. Absent, such a pick writes nothing
+	// and answers undecided.
+	Strategy string `cbor:"strategy,omitempty"`
 }
 
 func (d RevisionCherryPickParamsData) ToEntity() (entity.Entity, error) {
@@ -849,6 +854,11 @@ type RevisionRevertParamsData struct {
 	Prefix  string    `cbor:"prefix"`
 	Version hash.Hash `cbor:"version"`
 	Parent  hash.Hash `cbor:"parent,omitzero"`
+	// Strategy is the caller's decision at each path the pick would write
+	// that the local head wrote since, or holds open (per-file DRAFT 10
+	// §18.3): source-wins or target-wins. Absent, such a pick writes nothing
+	// and answers undecided.
+	Strategy string `cbor:"strategy,omitempty"`
 }
 
 func (d RevisionRevertParamsData) ToEntity() (entity.Entity, error) {

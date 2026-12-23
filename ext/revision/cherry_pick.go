@@ -41,6 +41,11 @@ func (h *Handler) handleCherryPick(ctx context.Context, req *handler.Request) (*
 	if resp := hctx.CheckCallerPath("cherry-pick", params.Prefix); resp != nil {
 		return resp, nil
 	}
+	if perFile {
+		if resp := pfPickStrategy(params.Strategy); resp != nil {
+			return resp, nil
+		}
+	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -103,6 +108,22 @@ func (h *Handler) handleCherryPick(ctx context.Context, req *handler.Request) (*
 	if !ok {
 		resp, _ := handler.NewErrorResponse(500, "internal_error", "failed to load local version")
 		return resp, nil
+	}
+
+	// Per-file DRAFT 10 §18.3: one writing version or none, no record.
+	if perFile && !mutPfPick321 {
+		var warnings []types.RevisionCascadeWarningData
+		stale := func() *handler.Response { return staleCherryPick(params.Version) }
+		v, undecided, resp := h.pfPick(hctx, params.Prefix, "cherry-pick", ancestorRoot, pickedVer.Root, localHead, localVer.Root, params.Strategy, &warnings, stale)
+		if resp != nil {
+			return resp, nil
+		}
+		result := types.RevisionCherryPickResultData{Status: "cherry_picked", Version: v, Source: params.Version, CascadeWarnings: warnings}
+		if len(undecided) > 0 {
+			result = types.RevisionCherryPickResultData{Status: "undecided", Source: params.Version, Conflicts: undecided}
+		}
+		resultEntity, _ := result.ToEntity()
+		return &handler.Response{Status: 200, Result: resultEntity}, nil
 	}
 
 	// Recursive three-way merge.

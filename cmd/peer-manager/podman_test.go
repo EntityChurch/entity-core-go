@@ -156,6 +156,32 @@ func TestRustFeatures_TheImageMustBeTheBuildAskedFor(t *testing.T) {
 	}
 }
 
+// py's per-file image, P-18a-1: the same two checks as rust's, on py's tag
+// and label.
+func TestPyPerFile_TheImageMustBeTheBuildAskedFor(t *testing.T) {
+	if got := pyImageFor(""); got != "entity-core-py" {
+		t.Errorf("default build image = %q, want entity-core-py", got)
+	}
+	if got := pyImageFor("1"); got != "entity-core-py-perfile" {
+		t.Errorf("per-file build image = %q, want entity-core-py-perfile (py's Makefile $(IMAGE)-perfile)", got)
+	}
+	for _, c := range []struct {
+		want, got string
+		ok        bool
+		why       string
+	}{
+		{"", "", true, "default build, default (or pre-label) image"},
+		{"1", "1", true, "per-file build, per-file image"},
+		{"1", "", false, "a default image scored as per-file"},
+		{"", "1", false, "a per-file image scored as the default"},
+	} {
+		err := checkPyPerFile("img", c.want, c.got)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: want=%q label=%q: err=%v, want ok=%v", c.why, c.want, c.got, err, c.ok)
+		}
+	}
+}
+
 func TestRunMakeBuild_PassesTheMakeVars(t *testing.T) {
 	dir := t.TempDir()
 	mk := "build:\n\t@echo \"FEATURES=$(FEATURES)\" > out.txt\n"

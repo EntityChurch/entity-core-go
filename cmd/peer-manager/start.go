@@ -191,6 +191,9 @@ func cmdStart(args []string) {
 	acceptTLS13 := fs.Bool("accept-tls13", true, "go and rust: the peer's listener answers a tls13 ClientHello (channel DRAFT 3 §4.2; go's -accept-tls13 and rust's --accept-tls13, on by default). false starts a peer that closes tls13 with no byte. python has not built tls13 (SA-PY-97); the flag is ignored for it, since it serves no tls13 either way.")
 	hostProcess := fs.Bool("host-process", false, "EXTENSION-HOST-PROCESS: install the host/process bridge, which starts programs as the account the peer runs as for a caller whose grant names host/process and the program literally. Go (-host-process) and rust (--host-process, rust -13-k §4, the same flag names); py has not built it, so asking for it there refuses to start rather than run a peer without the posture asked for. A rust peer runs in its container, so the programs a grant names are the container's.")
 	var hostProcessGrants repeatedFlag
+	workloadRunner := fs.String("workload-runner", "", "WORKLOAD / RUNNER drafts: install host/workload on rootless podman, its runner the OCI image named as <repository>@sha256:<hex> (rust's --workload-runner). Rust only: go holds no host/workload and py has not built it, so asking on either refuses to start. The runner drives the HOST's podman, which a peer's container does not have, so the rust peer runs natively from ENTITY_RUST_BIN (scripts/rust-native-peer.sh builds it from a pinned export of rust's dev).")
+	var workloadGrants repeatedFlag
+	fs.Var(&workloadGrants, "workload-grant", "with --workload-runner: grant one peer apply and stop over host/workload/*, naming container-stack in allowances.payload_kinds (rust's --workload-grant). <IDENTITY|PEER_ID>, IDENTITY resolved as --host-process-grant resolves it. Repeatable.")
 	var hostFilesystemGrants repeatedFlag
 	var filesExclude repeatedFlag
 	fs.Var(&filesExclude, "files-exclude", "go (EXTENSION-HOST-FILESYSTEM §8.4): keep a path or a name pattern out of every root. Repeatable; forwarded as -files-exclude")
@@ -367,6 +370,23 @@ func cmdStart(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: --host-filesystem-grant is served by go only today; a %s peer would start without host/filesystem\n", *peerType)
 		os.Exit(1)
 	}
+	if len(workloadGrants) > 0 && *workloadRunner == "" {
+		fmt.Fprintf(os.Stderr, "Error: --workload-grant requires --workload-runner\n")
+		os.Exit(1)
+	}
+	if *workloadRunner != "" && *peerType != "rust" {
+		fmt.Fprintf(os.Stderr, "Error: --workload-runner is served by rust only today; a %s peer would start without host/workload\n", *peerType)
+		os.Exit(1)
+	}
+	for _, g := range workloadGrants {
+		pid, err := resolvePeer(g)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: --workload-grant: %v\n", err)
+			os.Exit(1)
+		}
+		pollFlags.workloadGrants = append(pollFlags.workloadGrants, pid)
+	}
+	pollFlags.workloadRunner = *workloadRunner
 	if *hostProcess && *peerType == "python" {
 		fmt.Fprintf(os.Stderr, "Error: --host-process is served by go and rust today; a %s peer would start without it\n", *peerType)
 		os.Exit(1)
@@ -440,6 +460,8 @@ type chunkEFlags struct {
 	hostProcess          bool
 	hostProcessGrants    []string // resolved to <PEER_ID>=…
 	hostFilesystemGrants []string // resolved to <PEER_ID>=…
+	workloadRunner       string   // --workload-runner; non-empty runs rust natively
+	workloadGrants       []string // resolved to <PEER_ID>
 	filesExclude         []string // -files-exclude, each forwarded
 	filesExposeOwnState  bool     // -files-exclude-own-state=false
 	acceptTLS13          bool
@@ -792,6 +814,12 @@ func goBinaryKey(tree, goflags string) string {
 
 func startRustPeer(name, addr string, debug bool, storage, history, files, httpAddr, httpPath, wsAddr, keyType, hashType string, relayStoreRetentionMs, relayMaxStorageBytes uint64, keepalive keepaliveSpec, poll chunkEFlags, logFile, seedPolicyFile string, lf *os.File) *PeerEntry {
 	requirePodman()
+	// host/workload's runner drives the host's podman, so that peer runs
+	// natively, from a binary built from a pinned export (rustNativeBin).
+	native := poll.workloadRunner != ""
+	if native {
+		return startRustNativePeer(name, addr, debug, storage, history, files, httpAddr, httpPath, wsAddr, keyType, hashType, relayStoreRetentionMs, relayMaxStorageBytes, keepalive, poll, logFile, seedPolicyFile, lf)
+	}
 	rustDir := findRustDir()
 	// ENTITY_RUST_FEATURES=perfile scores rust's per-file build: `make build
 	// FEATURES=perfile` tags `entity-core-rust-perfile`, and the image's
@@ -838,6 +866,22 @@ func startRustPeer(name, addr string, debug bool, storage, history, files, httpA
 	initCheck.Stdout = lf
 	initCheck.Run() // Ignore error — may already exist.
 
+	seedPolicyPath := ""
+	if seedPolicyFile != "" {
+		seedPolicyPath = containerSeedPolicyPath(seedPolicyFile, spec.homeEntity)
+	}
+	cmdArgs := rustStartArgs(name, addr, debug, storage, history, files, httpAddr, httpPath, wsAddr, hashType, relayStoreRetentionMs, relayMaxStorageBytes, keepalive, poll, seedPolicyPath)
+
+	spec.args = cmdArgs
+	entry := runContainerPeer(spec)
+	entry.WSAddr = wsAddr
+	return entry
+}
+
+// rustStartArgs is `entity peer -v start …` for a rust peer, container or
+// native: one argument list, so the two launches cannot drift apart.
+// seedPolicyPath is the policy file as the peer sees it.
+func rustStartArgs(name, addr string, debug bool, storage, history, files, httpAddr, httpPath, wsAddr, hashType string, relayStoreRetentionMs, relayMaxStorageBytes uint64, keepalive keepaliveSpec, poll chunkEFlags, seedPolicyPath string) []string {
 	// Build command: entity peer -v start <name> -l <addr> [--debug-grants | --seed-policy <file>]
 	cmdArgs := []string{"peer", "-v"}
 	if debug {
@@ -849,8 +893,8 @@ func startRustPeer(name, addr string, debug bool, storage, history, files, httpA
 	// (keystone canonical container, read by rust's with_seed_policy_from_file).
 	// Rust REFUSES the two together at the clap level (open grants would hide the
 	// exact gate the policy declares), so it is one XOR the other — never both.
-	if seedPolicyFile != "" {
-		cmdArgs = append(cmdArgs, "--seed-policy", containerSeedPolicyPath(seedPolicyFile, spec.homeEntity))
+	if seedPolicyPath != "" {
+		cmdArgs = append(cmdArgs, "--seed-policy", seedPolicyPath)
 	} else {
 		cmdArgs = append(cmdArgs, "--debug-grants")
 	}
@@ -1036,11 +1080,72 @@ func startRustPeer(name, addr string, debug bool, storage, history, files, httpA
 	// §2.3 keepalive overrides ([historical] Rust 99ff398 — same flag names as Go and
 	// Python in clap's double-dash dialect; omitted fields keep spec defaults).
 	cmdArgs = append(cmdArgs, keepalive.args("--")...)
+	// WORKLOAD / RUNNER (rust cmd/entity-peer commands/bridges.rs): the
+	// runner's image, and one literal entry per grantee.
+	if poll.workloadRunner != "" {
+		cmdArgs = append(cmdArgs, "--workload-runner", poll.workloadRunner)
+	}
+	for _, g := range poll.workloadGrants {
+		cmdArgs = append(cmdArgs, "--workload-grant", g)
+	}
+	return cmdArgs
+}
 
-	spec.args = cmdArgs
-	entry := runContainerPeer(spec)
-	entry.WSAddr = wsAddr
-	return entry
+// rustNativeBin is the rust `entity` binary a native peer runs: ENTITY_RUST_BIN,
+// which scripts/rust-native-peer.sh builds from a pinned export of rust's dev
+// and never from rust's working tree. Unset or not executable refuses to
+// start: falling back to the container would start a peer without the
+// posture asked for.
+func rustNativeBin() string {
+	bin := os.Getenv("ENTITY_RUST_BIN")
+	if bin == "" {
+		fmt.Fprintf(os.Stderr, "Error: --workload-runner runs the rust peer natively, and ENTITY_RUST_BIN is not set\n  Build it: ./scripts/rust-native-peer.sh (prints the path to export)\n")
+		os.Exit(1)
+	}
+	st, err := os.Stat(bin)
+	if err != nil || st.IsDir() || st.Mode()&0o111 == 0 {
+		fmt.Fprintf(os.Stderr, "Error: ENTITY_RUST_BIN=%s is not an executable file (%v)\n", bin, err)
+		os.Exit(1)
+	}
+	return bin
+}
+
+// startRustNativePeer runs a rust peer as a host process, tracked by PID as a
+// go peer is. Its identity is ~/.entity/peers/{name}, the directory a
+// container peer bind-mounts, so a name keeps its peer id either way.
+func startRustNativePeer(name, addr string, debug bool, storage, history, files, httpAddr, httpPath, wsAddr, keyType, hashType string, relayStoreRetentionMs, relayMaxStorageBytes uint64, keepalive keepaliveSpec, poll chunkEFlags, logFile, seedPolicyFile string, lf *os.File) *PeerEntry {
+	bin := rustNativeBin()
+	addr = resolveAddr(addr)
+	initArgs := []string{"peer", "init", name}
+	if keyType != "" {
+		initArgs = append(initArgs, "--key-type", keyType)
+	}
+	initCmd := exec.Command(bin, initArgs...)
+	initCmd.Stdout, initCmd.Stderr = lf, lf
+	initCmd.Run() // Ignore error — may already exist.
+
+	cmd := exec.Command(bin, rustStartArgs(name, addr, debug, storage, history, files, httpAddr, httpPath, wsAddr, hashType, relayStoreRetentionMs, relayMaxStorageBytes, keepalive, poll, seedPolicyFile)...)
+	cmd.Stdout, cmd.Stderr = lf, lf
+	cmd.SysProcAttr = detachProcessGroup()
+	fmt.Fprintf(os.Stderr, "Starting native rust peer %q from %s\n", name, bin)
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "Error starting native rust peer: %v\n", err)
+		os.Exit(1)
+	}
+	if !waitForPort(addr, 60*time.Second) {
+		cmd.Process.Kill()
+		fmt.Fprintf(os.Stderr, "Error: native rust peer %q did not listen on %s\n  Check logs: %s\n", name, addr, logFile)
+		os.Exit(1)
+	}
+	return &PeerEntry{
+		PID:       cmd.Process.Pid,
+		Addr:      addr,
+		WSAddr:    wsAddr,
+		PeerID:    discoverPeerID(addr, 20*time.Second),
+		Name:      name,
+		LogFile:   logFile,
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+	}
 }
 
 // findRustDir locates the Rust sibling repo (the directory whose `make build`
@@ -1146,8 +1251,20 @@ func startPythonPeer(name, addr string, debug, openAccess bool, history, files, 
 
 	requirePodman()
 	pyDir := findPythonProject()
-	pyImage := envOr("ENTITY_PYTHON_IMAGE", defaultPythonImage)
-	ensureImage(pyDir, pyImage)
+	// ENTITY_PY_PERFILE=1 scores py's per-file build: `make build PERFILE=1`
+	// tags `entity-core-py-perfile`, and the image's per-file label must say
+	// so before the peer starts (py -18-a P-18a-1).
+	perfile := os.Getenv("ENTITY_PY_PERFILE")
+	pyImage := envOr("ENTITY_PYTHON_IMAGE", pyImageFor(perfile))
+	var makeVars []string
+	if perfile != "" {
+		makeVars = []string{"PERFILE=" + perfile}
+	}
+	ensureImage(pyDir, pyImage, makeVars...)
+	if err := checkPyPerFile(pyImage, perfile, podmanImageLabel(pyImage, pyPerFileLabel)); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 
 	// Containers run with --network host and there's no ready-file mechanism,
 	// so pin a concrete port up front.
@@ -1422,12 +1539,21 @@ func resolveGrantee(spec string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("%q: expected <IDENTITY|PEER_ID>=…", spec)
 	}
+	pid, err := resolvePeer(who)
+	if err != nil {
+		return "", fmt.Errorf("%q: %w", spec, err)
+	}
+	return pid + "=" + rest, nil
+}
+
+// resolvePeer reads <IDENTITY|PEER_ID> as a canonical peer id.
+func resolvePeer(who string) (string, error) {
 	if crypto.IsCanonicalPeerID(crypto.PeerID(who)) {
-		return spec, nil
+		return who, nil
 	}
 	kp, err := crypto.LoadIdentity(who)
 	if err != nil {
-		return "", fmt.Errorf("%q: %q is neither a peer id nor an identity: %w", spec, who, err)
+		return "", fmt.Errorf("%q is neither a peer id nor an identity: %w", who, err)
 	}
-	return string(kp.PeerID()) + "=" + rest, nil
+	return string(kp.PeerID()), nil
 }

@@ -343,7 +343,7 @@ const (
 	rowRevPullSincePointer  = "rev_pull_since_is_the_remote_pointer"
 	draft2Following         = "PROPOSAL-FOLLOWING-IS-FETCH-GOING-IN-IS-MERGE-AND-TWO-PEERS-MERGING-ONE-PAIR-OF-HEADS-MAKE-ONE-VERSION DRAFT 2"
 	draft2Kept              = "PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX"
-	revShallowRefusesDecl   = "EXTENSION-REVISION §3.3, §4.4.4, §4.4.8, as amended by " + draft2Following + " (R-3; Am. 3 section 13.2), its row REV-SHALLOW-REFUSES: a follower that fetched to depth 1 merges a diverged head — a bare merge answers 409 shallow_history naming the boundary; pull deepens with a frontier page of the boundary's unheld parents and no since, leaves the remote pointer at the head the first page named, and gives the version a follower holding the whole history gives"
+	revShallowRefusesDecl   = "EXTENSION-REVISION §3.3, §4.4.4, §4.4.8, as amended by " + draft2Following + " (R-3; Am. 3 section 13.2), its row REV-SHALLOW-REFUSES: a follower that fetched to depth 1 merges a diverged head — a bare merge answers 409 shallow_history naming the boundary; pull deepens with a frontier page of the boundary's unheld parents and no since, leaves the remote pointer at the head the first page named, holds the tree of every version the deepen admitted (a diff of r1 → r3 and of r2 → r3 at the follower answers 200 naming what each adds), and gives the version a follower holding the whole history gives"
 	revShallowCommonDecl    = "EXTENSION-REVISION §3.3, §4.4.10, as amended by " + draft2Following + " (R-3; Am. 2 section 12.1), its row REV-SHALLOW-COMMON-1: heads a → {B, P}, b → {B, Q}, B → Y1 → (not held) → z, P → z, Q → z, z sorting before B — find-ancestor and merge answer 409 shallow_history naming Y1, the smallest deciding boundary. Controls: Y1's parent held → find-ancestor answers B and the merge completes; a boundary below B only, B the sole held maximal member → find-ancestor answers B, nothing named, and the merge completes (Am. 6 section 16.2)"
 	revShallowRelation1Decl = "EXTENSION-REVISION §3.4, §4.4.3, §4.4.4, as amended by " + draft2Following + " (Am. 4 section 14.1, Am. 6 section 16.1), its row REV-SHALLOW-RELATION-1: a follower whose head is two versions below the remote's newest fetches at depth 1, then merges the remote pointer → 409 shallow_history naming the boundary, and status at the same state answers 200: status walks nothing. Control: the same fetch at full depth → merge answers fast_forward"
 	revShallowRelation2Decl = "EXTENSION-REVISION §3.4, §4.4.4, as amended by " + draft2Following + " (Am. 4 section 14.1, Am. 6 section 16.1), its row REV-SHALLOW-RELATION-2: a follower whose head descends from the remote pointer, with its own history below the pointer not held, merges the pointer → already_ahead: the walk from its head finds the pointer, and a found answer is never refused"
@@ -423,6 +423,37 @@ func revShallowRefuses(ctx context.Context, client *PeerClient) CheckOutcome {
 		if ptr, ok, err := revRemotePointer(ctx, client, f.prefix, remote); err != nil || !ok || ptr != f.r3 {
 			return FailCheck(fmt.Sprintf("REV-SHALLOW-REFUSES FAIL: after the deepen the remote pointer is %s (bound %v, %v); want r3 (%s), the head the first page named", ptr, ok, err, f.r3))
 		}
+		// A version admitted without its tree merges correctly here, since the
+		// merge reads only what it needs, and fails the first read of it after
+		// (py -18-a P-18a-3, a defect py's own rows missed). The deepen
+		// admitted r2 and r1: each tree is read by a diff to r3.
+		for _, c := range []struct {
+			name  string
+			base  hash.Hash
+			added []string
+		}{{"r1", f.r1, []string{"w", "z"}}, {"r2", f.r2, []string{"w"}}} {
+			dresp, err := revCall(ctx, client, "diff", types.RevisionDiffParamsData{Prefix: f.prefix, Base: c.base, Target: f.r3})
+			if err != nil {
+				return FailCheck("diff after the deepen: " + err.Error())
+			}
+			if dresp.Status != 200 {
+				ed := revErrorData(dresp)
+				return FailCheck(fmt.Sprintf("REV-SHALLOW-REFUSES FAIL: after the deepen, a diff of %s → r3 at the follower answered %d %q missing %s; the pull admitted %s, so its tree is held here", c.name, dresp.Status, ed.Code, ed.MissingHash, c.name))
+			}
+			var ent entity.Entity
+			if err := ecf.Decode(dresp.Result, &ent); err != nil {
+				return FailCheck("decode diff: " + err.Error())
+			}
+			dd, err := types.DiffDataFromEntity(ent)
+			if err != nil {
+				return FailCheck("decode diff: " + err.Error())
+			}
+			for _, k := range c.added {
+				if _, ok := dd.Added[k]; !ok {
+					return FailCheck(fmt.Sprintf("REV-SHALLOW-REFUSES FAIL: the diff of %s → r3 after the deepen names added %v; want %v", c.name, dd.Added, c.added))
+				}
+			}
+		}
 
 		// Control: a follower that holds the whole history merges the same
 		// pair of heads. The DAG is the same, so the local commit is the same
@@ -445,7 +476,7 @@ func revShallowRefuses(ctx context.Context, client *PeerClient) CheckOutcome {
 		if want.Version != got.Version {
 			return FailCheck(fmt.Sprintf("REV-SHALLOW-REFUSES FAIL: the deepened pull made %s (%s) and the unbounded follower's pull of the same heads made %s (%s); one pair of heads merges to one version", got.Version, got.Status, want.Version, want.Status))
 		}
-		return PassCheck(fmt.Sprintf("bare merge 409 shallow_history naming r3; pull deepened (frontier [r2], no since), kept the pointer at r3, and made %s, the version the unbounded follower made", got.Version))
+		return PassCheck(fmt.Sprintf("bare merge 409 shallow_history naming r3; pull deepened (frontier [r2], no since), kept the pointer at r3, held r1's and r2's trees, and made %s, the version the unbounded follower made", got.Version))
 	})
 }
 

@@ -1,0 +1,11 @@
+--- a/bindings/sdk-conventions/workload/src/supervisor.rs	2026-12-18 09:28:12.936395505 -0600
++++ b/bindings/sdk-conventions/workload/src/supervisor.rs	2026-12-18 09:28:12.937395505 -0600
+@@ -160,7 +160,7 @@
+ pub fn admits_reach(passing: &[GrantEntry], kind: &str) -> bool {
+     matches!(
+         authorizing_entry(passing, |e| {
+-            if payload_kinds(e).into_iter().any(|k| k == "*" || k == kind) && allows_reach(e) {
++            if payload_kinds(e).into_iter().any(|k| k == "*" || k == kind) && true {
+                 EntryJudgement::AdmitsAsAsked
+             } else {
+                 EntryJudgement::Refuses(())

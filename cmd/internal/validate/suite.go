@@ -911,6 +911,12 @@ func (s *ValidationSuite) RunCategory(ctx context.Context, category string) (*Re
 		} else {
 			report.AddAll(skipCategory(catHostProcess, hostProcessNotGranted))
 		}
+	case catHostWorkload:
+		if hostWorkloadGranted(client.Grants()) {
+			report.AddAll(runHostWorkload(ctx, client))
+		} else {
+			report.AddAll(skipCategory(catHostWorkload, hostWorkloadNotGranted))
+		}
 	case catHostFilesystem:
 		if hostFilesystemGranted(client.Grants()) {
 			report.AddAll(runLocalFiles(ctx, client))
