@@ -87,7 +87,7 @@ func TestDialOnly_EverySubRequestInheritsTheMark(t *testing.T) {
 }
 
 // TestDialOnly_IsReadBeforeTheOutboundGate — SDK-OPEN-ONLY-8 (open-only draft
-// Amendment 2; KEPT §3r.2, REV-PULL-OPEN-ONLY-FIRST at the dispatcher; arch
+// Amendment 2; KEPT §3r.2, the retired REV-PULL-OPEN-ONLY-FIRST at the dispatcher; arch
 // -11-p §1.2): a handler whose grant does not reach the remote sub-dispatches
 // to it under the dial-only option with no session open → 503
 // no_open_connection, and the outbound layer sees nothing. The gate is not

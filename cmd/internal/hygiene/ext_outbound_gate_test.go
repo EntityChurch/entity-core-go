@@ -25,6 +25,7 @@ var extPeerOwnAct = regexp.MustCompile(`PeerOwnAct:\s*true`)
 var extPeerOwnActAllowed = map[string]string{
 	"ext/revision/follow/follow.go:Start": "an SDK convenience a host calls (REVISION §6.3): the subscribe is the host's act, no handler's operation",
 	"ext/revision/follow/follow.go:Stop":  "the same follow's unsubscribe, by the host that started it",
+	"ext/repos/act.go:exec":               "APP-CONVENTION-REPOS's SDK: the host holding a repository creates, commits and reads it (§5a composes revision and tree operations), and merges a version it built from a directory's base (Am. 8 §13e.1); no handler's operation calls it",
 }
 
 // TestExtNeverSendsAroundTheOutboundGate: ext/ reaches another peer only

@@ -152,3 +152,26 @@ func validExcludePattern(pattern string) bool {
 		return false
 	}
 }
+
+// GlobMatch is §2.4's glob_match: whether pattern, one of the four forms,
+// matches subject. Exported so a convention that declares a prefix's
+// excludes (REPOS Am. 7 §13d.2) selects by the matcher a version is built
+// with, never a second one.
+func GlobMatch(pattern, subject string) bool { return globMatch(pattern, subject) }
+
+// ValidExcludePattern is §4.4.17 V6: pattern is one of §2.4's four forms.
+func ValidExcludePattern(pattern string) bool { return validExcludePattern(pattern) }
+
+// ConfigPath is the tree key, relative to the peer, of the config for the
+// prefix whose PrefixHash is ph.
+func ConfigPath(ph string) string { return configPath(ph) }
+
+// ChildRoot is the trie root a commit of live over a version whose trie is
+// parentRoot records (§6.1): live's bindings, and the deletion marker at
+// every path parentRoot binds that live does not, a path exclude names
+// neither carried nor marked. The root handleCommit records for the same
+// tree, so a host minting a version as a child of a version that is not the
+// head (REPOS Am. 8 §13e.1) records the root a commit there would have.
+func ChildRoot(cs store.ContentStore, parentRoot, live hash.Hash, exclude []string) (hash.Hash, error) {
+	return emitDeletionMarkers(cs, parentRoot, live, nil, "", types.RevisionConfigData{Exclude: exclude})
+}

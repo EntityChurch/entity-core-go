@@ -25,9 +25,9 @@ import (
 // system/tree:put on the prefix can bind a file entity naming another
 // folder's blob (§3.2 item 3).
 //
-// Not built here: §3.5's 503 blob_pending_sync arm for a pending reverse
-// write — go tracks no pending set, so a pending new file answers 404. And
-// go persists every chunk on read (v1.5), so a chunk is cut from the disk
+// A path whose reverse write is pending answers 503 blob_pending_sync, before
+// the stat (§3.5): a pending new file is absent from disk, and 404 would tell
+// a syncing peer to stop waiting. And go persists every chunk on read (v1.5), so a chunk is cut from the disk
 // only by re-indexing the file, never by a ranged read (§4.6 is cut C).
 func (h *Handler) handleGetRequest(_ context.Context, req *handler.Request) (*handler.Response, error) {
 	hctx := req.Context
@@ -55,6 +55,9 @@ func (h *Handler) handleGetRequest(_ context.Context, req *handler.Request) (*ha
 	fsPath, relativePath, err := resolveFSPath(root, string(hctx.LocalPeerID), treePath)
 	if err != nil {
 		return resolveRefusal(err)
+	}
+	if _, pending := h.pendingFor(root.Name, bareOf(treePath)); pending {
+		return handler.NewErrorResponse(503, "blob_pending_sync", "a reverse write for this path is pending: the tree is ahead of the disk")
 	}
 	info, err := os.Stat(fsPath)
 	switch {

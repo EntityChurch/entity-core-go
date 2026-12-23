@@ -99,6 +99,9 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare(rowRevisionDeferFetchEntities, revisionDeferFetchEntitiesDeclaration)
 	// REVISION DRAFT 2's wire rows (revision_draft2_shallow.go,
 	// revision_draft2_rule.go).
+	// FOLLOWING Am. 10's single-peer rows (revision_same_root.go).
+	declareRevSameRootRows(r)
+	declareRevAm8Rows(r)
 	r.Declare(rowRevShallowRefuses, revShallowRefusesDecl)
 	r.Declare(rowRevShallowCommon, revShallowCommonDecl)
 	r.Declare(rowRevShallowRelation1, revShallowRelation1Decl)
@@ -2717,6 +2720,8 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 	// H-14, H-15).
 	addDraft2ShallowRows(ctx, client, r)
 	addDraft2RuleRows(ctx, client, r)
+	addRevSameRootRows(ctx, client, r)
+	addRevAm8Rows(ctx, client, r)
 
 	return r.Results()
 }

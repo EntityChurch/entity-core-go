@@ -908,7 +908,11 @@ func runHostProcess(ctx context.Context, client *PeerClient) []CheckResult {
 			return out
 		}
 		prefix := pfx + "p28/"
-		p := hostprocess.SpawnParams{IdempotencyKey: stamp + "-p28", Program: "/bin/echo", Args: []string{"p28"}}
+		// An idle hangup, as every spawn row expecting 200 sets: without one
+		// the spawn asks for a detached process, which §7 leaves to each
+		// peer's declared bound, and a peer may refuse it (rust -15-c R-15c-1).
+		hangup := uint64(20_000)
+		p := hostprocess.SpawnParams{IdempotencyKey: stamp + "-p28", Program: "/bin/echo", Args: []string{"p28"}, IdleHangupMs: &hangup}
 		a := exec("spawn", ns+prefix, p, hostprocess.TypeSpawn)
 		var res hostprocess.Result
 		if a.err == nil && a.status == 200 {

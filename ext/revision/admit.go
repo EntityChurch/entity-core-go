@@ -465,3 +465,12 @@ func (r *pathReader) serves(h hash.Hash) bool {
 	}
 	return false
 }
+
+// InHistory reports whether v is a version of prefix's history (§3.1):
+// reachable by parent links from a reference the history keeps (its head,
+// branches, tags and remote-tracking references), within admitWalkLimit. It
+// asks nothing about who may read it: a handler that serves a past version
+// (REPOS Am. 9 §13f.1) has had the caller's grant checked on the path.
+func InHistory(hctx *handler.HandlerContext, prefix string, v hash.Hash) bool {
+	return !v.IsZero() && reachableFrom(hctx, versionAnchors(hctx, PrefixHash(prefix)), v)
+}

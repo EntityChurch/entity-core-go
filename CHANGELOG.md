@@ -69,6 +69,19 @@ Development lands on `dev`; `master` carries the last release.
   collisions are kept in the root's disk-state record and logged, and a
   collision keeps the same file across a restart.
 
+- **`system/revision` `merge` of two versions with the same files answers
+  `converged_identical`, naming the version head moved to.** When the two
+  heads have diverged but hold identical files, the merge no longer commits a
+  new version joining the two heads. Head moves to the one version named by
+  the commits that actually changed files under both heads: a commit already
+  held when one covers the other, otherwise a version whose parents are those
+  commits, which any peer covering the same commits computes identically.
+  Nothing in the folder is rewritten. Two peers that follow each other now
+  stop making versions once they hold the same commits; before, a burst of
+  writes on both sides could leave them making versions without end. Every
+  commit under either head stays in the history. `dry_run` answers the same
+  and moves nothing.
+
 - **`system/revision` `merge` no longer answers `oscillation_detected`, and a
   revision config's `oscillation_depth` is ignored.** The check could never
   fire: a merge's result names the local head as a parent, so it cannot be
@@ -589,6 +602,57 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Added
 
+- **`ext/filebundle`: a file bundle's name, and a bundle read from a
+  directory.** A file bundle is a set of files, each with its bytes and
+  whether it is executable, plus links and empty directories, and nothing
+  else: no times, owners or other permission bits. `filebundle.Name` gives a
+  bundle the name another implementation computes for the same files, and
+  refuses a set that is not a bundle (an entry below a file, a directory at
+  the root, a `.` or `..` segment, a path that is not UTF-8), naming each
+  failing path. `filebundle.LiftDir` reads a directory as it is on disk:
+  links are kept as links and never followed, a file is executable when its
+  owner-execute bit is set on a file system found to keep modes, and names
+  are kept exactly as the disk spells them. Anything it cannot carry (a
+  device, a FIFO, a name that is not UTF-8, a setuid bit) is left out and
+  listed in the bundle's report. `filebundle.LiftDirSelected` does the same
+  over the paths a caller chooses; a directory whose contents were all left
+  out by the caller is not recorded as an empty directory.
+  `filebundle.Listing` computes a bundle's directory listings, one per
+  directory, so a reader can show one directory without reading the whole
+  bundle: each child once, sorted by name, a file with its size and whether
+  it is executable, a link with its target, a subdirectory by its own
+  listing, and a directory of more than 1024 children split into pages of
+  1024. `filebundle.ListDir` reads a directory back from a root listing.
+
+- **`ext/repos`: repositories (the repository application convention).** A
+  repository is a versioned folder plus a few records beside it: what the
+  repository is called and which folder it versions, who made each version
+  and what they said about it, a publisher's list of repositories, and a
+  paged log. `repos.On(peer)` creates a repository from a directory,
+  commits a directory to it (a file gone from the directory is gone from the
+  version), and leaves the history alone when nothing changed. Which files
+  a version holds is declared by the repository itself, in its record's
+  `exclude` patterns, so every peer that commits to it chooses the same
+  files: a version holds every file, link and empty directory of the folder
+  that no pattern matches, and nothing is left out by any other rule (not a
+  `.gitignore`, not a list of build directories). With no `exclude`,
+  everything is versioned, `.git` included. `repos.ProposeExclude` suggests
+  patterns from a folder's `.gitignore` when a repository is created, and
+  lists the lines it could not translate. Names are kept as the disk spells
+  them. Another peer reads the list, a repository's current
+  version, its log (each version's author named only when that author's
+  signature verifies), a version's files and a file's bytes. `repos.Judge`
+  says whether an offered version is newer than the one held or only
+  different. The records are byte-identical to the Rust implementation's for
+  the same input. `repos.NewHandler` serves a repository file's bytes at
+  `app/repos` `get-request`, to a caller whose grant covers the file's path.
+  `revision.Relationship` answers whether one version descends from another.
+  Every committed version also gets a signed listing record, and
+  `Host.ListDir` lists a directory of a version from it, showing a file only
+  after checking it against the version itself; a listing that disagrees with
+  the version is set aside and the version is read in full instead, which
+  gives the same answer.
+
 - **`host/filesystem` `list` pages.** It takes an optional
   `host/filesystem/list-request` (`cursor`, `limit`) and returns the entries
   ascending by the bytes of their names, at most `limit` of them (256 by
@@ -1055,10 +1119,11 @@ Development lands on `dev`; `master` carries the last release.
   `rev_shallow_boundary_both_walks_reach_hides_neither_head` is new.
   `rev_shallow_common_boundary_has_no_base` checks its second control at
   `merge` as well.
-- **Two declared exclusions:** REV-PULL-OPEN-ONLY-FIRST and REV-STALE-PICK-1
-  are measured in process. No conformance client can put a pull into
-  open-only mode, or order a head move between an operation's read and its
-  swap. Each names its test and the mutation that turned it red.
+- **One declared exclusion:** REV-STALE-PICK-1 is measured in process. No
+  conformance client can order a head move between an operation's read and
+  its swap. It names its test and the mutation that turned it red.
+  REV-PULL-OPEN-ONLY-FIRST is no longer declared: REVISION 3.19 retired the
+  row along with the open-only rule it measured.
 
 ## [0.11.0] — 2026-12-03
 

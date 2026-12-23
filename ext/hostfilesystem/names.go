@@ -471,6 +471,12 @@ func (w *watcher) saveNames() {
 	if w.cs == nil || w.li == nil {
 		return
 	}
+	// One read-modify-write of the record at a time: the reverse write
+	// records its pending writes in the same entity (pending.go).
+	if w.owner != nil {
+		w.owner.diskStateMu.Lock()
+		defer w.owner.diskStateMu.Unlock()
+	}
 	if err := saveNames(w.cs, w.li, w.root); err != nil {
 		w.logf("host-filesystem: recording names for root %s: %v", w.root.Name, err)
 	}

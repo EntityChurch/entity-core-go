@@ -22,6 +22,7 @@ func (h *Handler) StartReverseWrite(ctx context.Context, events <-chan store.Tre
 	h.mu.Lock()
 	h.localNS = localPeerID
 	h.stopReverse = cancel
+	h.reverseCS, h.reverseLI = cs, li
 	h.mu.Unlock()
 
 	h.reversing.Add(1)
@@ -46,10 +47,14 @@ func (h *Handler) StartReverseWrite(ctx context.Context, events <-chan store.Tre
 // content check can, and it is what actually closes the write/notify loop.
 func (h *Handler) reverseWriteLoop(ctx context.Context, events <-chan store.TreeChangeEvent,
 	cs store.ContentStore, li store.LocationIndex) {
+	kick := h.kickChan()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-kick:
+			// §5.3: bytes a pending write waits for arrived (pending.go).
+			h.drainArrived(cs, li)
 		case evt, ok := <-events:
 			if !ok {
 				return
@@ -59,6 +64,15 @@ func (h *Handler) reverseWriteLoop(ctx context.Context, events <-chan store.Tree
 
 			// Only sync local tree to disk.
 			if peerID != "" && peerID != h.localNS {
+				continue
+			}
+
+			// A binding in system/content is the admission's second arm:
+			// a pending write may have been waiting for it (§5.3).
+			if strings.HasPrefix(barePath, contentNamespace+"/") {
+				if evt.ChangeType != store.ChangeDeleted {
+					h.noteContentBinding(barePath)
+				}
 				continue
 			}
 
@@ -93,6 +107,12 @@ func (h *Handler) reverseWriteLoop(ctx context.Context, events <-chan store.Tree
 				continue
 			}
 
+			// §5.6: a pending write clears when its path changes again or
+			// is unbound.
+			if rec, ok := h.pendingFor(root.Name, barePath); ok && (evt.ChangeType == store.ChangeDeleted || rec.Entity != evt.Hash) {
+				h.clearPending(root, barePath)
+			}
+
 			if evt.ChangeType == store.ChangeDeleted {
 				// Ungated: an echoed delete is definitionally "already absent
 				// from disk", a no-op; a genuine delete inside a burst lands.
@@ -115,7 +135,7 @@ func (h *Handler) reverseWriteLoop(ctx context.Context, events <-chan store.Tree
 			// directory.
 			switch be.kind {
 			case entryFile, entryLegacy:
-				h.reverseWrite(root, barePath, ent, h.reverseAdmission(evt.Context, cs, li))
+				h.reverseWrite(root, barePath, ent, h.reverseAdmission(evt.Context, cs, li), cs)
 			case entryLink:
 				h.reverseLink(root, barePath, be.target)
 				h.sawIfOnDisk(root, barePath, evt.Hash, os.ModeSymlink)
@@ -189,7 +209,7 @@ func (h *Handler) reverseAdmission(mc *store.MutationContext, cs store.ContentSt
 // "diverges" verdict on identical content). Spec restructure: fetch
 // blob early, extract chunk_size, pass through to circuit breaker.
 func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity entity.Entity,
-	admit func(hash.Hash) (entity.Entity, bool)) {
+	admit func(hash.Hash) (entity.Entity, bool), cs store.ContentStore) {
 	// The bound entry is a file-bundle file (A14-1); a pre-A14 record is
 	// read too, never bound by this handler, and written keeping the disk's
 	// mode, since it carries no flag.
@@ -211,12 +231,19 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 
 	// §5.3 restructure: fetch incoming blob early so we can extract its
 	// chunk_size for the §5.5 circuit-breaker recompute. A blob not
-	// admitted (not held, or not readable by the writer) is a silent
-	// return: reverse-write is event-driven, not request-shaped, so the
-	// next event for the path retries once the bytes arrive.
+	// admitted (not held, or not readable by the writer yet) makes the
+	// write pending (pending.go): it runs when the blob arrives.
 	blobEnt, ok := admit(blobHash)
 	if !ok {
-		h.logf("host-filesystem: reverse write blob not admitted for %s (not held, or not readable by the writer — nothing written)", treePath)
+		// A write the disk already holds is no write, and never pending: the
+		// handler's own write and the watcher's binding come back here as
+		// tree events whose context names no principal the admission reads.
+		if h.diskHolds(treePath, fsPath, fileEntity.ContentHash, blobHash) {
+			h.clearPending(root, treePath)
+			return
+		}
+		h.logf("host-filesystem: reverse write for %s pending: its blob is not held, or not admitted for its writer, yet (§5.3)", treePath)
+		h.recordPending(root, treePath, fileEntity.ContentHash, fsPath, admit, []hash.Hash{blobHash}, cs, "")
 		return
 	}
 	if blobEnt.Type != types.TypeContentBlob {
@@ -250,6 +277,16 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 				}
 			}
 			h.evidence.saw(treePath, fileEntity.ContentHash)
+			h.clearPending(root, treePath)
+			return
+		}
+	}
+
+	// §5.6: a pending write whose disk changed since it was recorded raced
+	// a local change. Both are kept; this write is not applied.
+	if rec, ok := h.pendingFor(root.Name, treePath); ok && rec.Entity == fileEntity.ContentHash {
+		if rec.Conflict || !h.diskMatchesPending(fsPath, rec) {
+			h.markConflict(root, treePath)
 			return
 		}
 	}
@@ -259,16 +296,28 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 	// admitted on its own, all of them before the file is touched.
 	// Each is re-read through admit while streaming, so no chunk is held
 	// in memory past its write.
+	// A chunk not admitted yet makes the write pending for every such chunk.
+	var waiting []hash.Hash
 	for _, c := range blobData.Chunks {
 		ce, ok := admit(c)
-		if !ok || ce.Type != types.TypeContentChunk {
-			h.logf("host-filesystem: reverse write chunk not admitted for %s (nothing written)", treePath)
+		if !ok {
+			waiting = append(waiting, c)
+			continue
+		}
+		if ce.Type != types.TypeContentChunk {
+			h.logf("host-filesystem: reverse write for %s: the blob lists a hash that is not a chunk (nothing written)", treePath)
 			return
 		}
 	}
+	if len(waiting) > 0 {
+		h.logf("host-filesystem: reverse write for %s pending: %d chunk(s) not held, or not admitted for its writer, yet (§5.3)", treePath, len(waiting))
+		h.recordPending(root, treePath, fileEntity.ContentHash, fsPath, admit, waiting, cs, "")
+		return
+	}
 
 	if err := os.MkdirAll(filepath.Dir(fsPath), 0755); err != nil {
-		h.logf("host-filesystem: reverse write mkdir error: %v", err)
+		h.logf("host-filesystem: reverse write for %s refused, pending (§5.3): mkdir: %v", treePath, err)
+		h.recordPending(root, treePath, fileEntity.ContentHash, fsPath, admit, nil, cs, refusalCode(err))
 		return
 	}
 
@@ -279,7 +328,8 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 	// heap delta observation and satisfies CONTENT v3.6 §7.2 streaming
 	// reassembly SHOULD ≥ 64 MiB.
 	if err := streamReassembleToFileMode(admit, blobEnt, fsPath, mode); err != nil {
-		h.logf("host-filesystem: reverse write error for %s: %v", fsPath, err)
+		h.logf("host-filesystem: reverse write for %s refused, pending (§5.3): %v", treePath, err)
+		h.recordPending(root, treePath, fileEntity.ContentHash, fsPath, admit, nil, cs, refusalCode(err))
 		return
 	}
 	// L7: cache the newly-written file's stat → blob_hash so the next
@@ -291,6 +341,7 @@ func (h *Handler) reverseWrite(root *RootMapping, treePath string, fileEntity en
 	}
 	// The write landed: this entity is on this peer's disk (diskstate.go).
 	h.evidence.saw(treePath, fileEntity.ContentHash)
+	h.clearPending(root, treePath)
 }
 
 // reverseLink writes a link entry to disk as written (FILES A14-6): its
@@ -435,4 +486,20 @@ func (h *Handler) sawIfOnDisk(root *RootMapping, treePath string, hh hash.Hash, 
 	if info, err := os.Lstat(filepath.Join(root.FSRoot, diskRelative)); err == nil && info.Mode()&kind != 0 {
 		h.evidence.saw(treePath, hh)
 	}
+}
+
+// diskHolds is whether the disk at fsPath already holds the file entity ent,
+// whose blob is blobHash: this peer saw ent on its disk at treePath, or the
+// disk's bytes chunk to blobHash at this peer's own chunking, which is how
+// its own writes and its watcher cut them.
+func (h *Handler) diskHolds(treePath, fsPath string, ent, blobHash hash.Hash) bool {
+	info, err := os.Lstat(fsPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	if seen, ok := h.evidence.seenAs(treePath); ok && seen == ent {
+		return true
+	}
+	cur, err := h.currentDiskBlobHash(fsPath, types.ChunkingFastCDC, types.DefaultChunkSize)
+	return err == nil && cur == blobHash
 }

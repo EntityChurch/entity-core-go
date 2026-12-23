@@ -36,8 +36,9 @@ import (
 // under no sync grant, beside the watcher state the handler already writes;
 // the evidence and the held set are in memory. So an enumeration at startup
 // unbinds nothing: this peer cannot yet tell a file deleted while it was down
-// from one whose delivery had not reached the disk when it stopped. A
-// persisted pending-write record is owed for that.
+// from one whose delivery had not reached the disk when it stopped. The
+// pending writes are persisted beside the identity (pending.go), and the
+// watcher never binds or unbinds a path one is recorded for.
 
 var errNoIdentity = errors.New("host-filesystem: this platform gives no stable directory identity")
 
@@ -63,6 +64,10 @@ type diskStateData struct {
 	// slash-separated; a name that is not UTF-8 is carried as its bytes.
 	Collisions []nameCollision `cbor:"collisions,omitempty"`
 	NotUTF8    [][]byte        `cbor:"not_utf8,omitempty"`
+	// Pending and LastRefusal are §5.3's pending reverse writes and §5.6's
+	// last refusal (pending.go).
+	Pending     []pendingWrite `cbor:"pending,omitempty"`
+	LastRefusal *refusalRecord `cbor:"last_refusal,omitempty"`
 }
 
 func readDiskState(cs store.ContentStore, li store.LocationIndex, root string) (diskStateData, bool) {
@@ -326,6 +331,9 @@ func (w *watcher) goneFromDisk(b bindingUnder) bool {
 // is unbound, unless the unbinds are many enough to hold. found holds the
 // tree paths the walk found.
 func (w *watcher) reconcile(found map[string]bool) {
+	if w.isFull() {
+		return
+	}
 	bound := w.boundUnder()
 	var gone []bindingUnder
 	for _, b := range bound {

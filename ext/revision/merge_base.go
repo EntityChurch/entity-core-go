@@ -252,6 +252,15 @@ func checkRelationship(cs store.ContentStore, local, remote hash.Hash) (rel stri
 	return relDiverged, hash.Hash{}
 }
 
+// Relationship is §3.4's check_relationship over the versions cs holds, for a
+// caller outside this handler (APP-CONVENTION-REPOS §3.2.1's descent check):
+// rel is one of "in_sync", "behind" (local is an ancestor of remote),
+// "ahead" or "diverged"; an empty rel is no answer, and shallow names the
+// boundary to fetch past before asking again.
+func Relationship(cs store.ContentStore, local, remote hash.Hash) (rel string, shallow hash.Hash) {
+	return checkRelationship(cs, local, remote)
+}
+
 // shallowHistory is the answer of an operation whose walk had no answer
 // across a shallow boundary (FOLLOWING R-3 §3.3, §11.3, §12.1, §14.1):
 // 409 shallow_history, carrying `version`, the version whose parents are not

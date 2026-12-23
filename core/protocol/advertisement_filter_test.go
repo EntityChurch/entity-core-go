@@ -159,3 +159,33 @@ func TestAdvertisementFilterKeepsTheUniversalCarveOut(t *testing.T) {
 			"the carve-out is 'backed by whatever we serve', not 'always backed'")
 	}
 }
+
+// An entry naming two handlers is DROPPED, even when each handler is served:
+// coverage is by some single advertised entry, and this peer advertises one
+// per handler (advertisedServedScope). The same entry split one per handler is
+// retained. This is the shape of process Am. 8 19.4's read as written — one
+// entry over system/tree and system/subscription — which reaches a grantee
+// through a seed or policy entry as nothing, at go as at rust (rust -15-c
+// R-15c-3). Mutation: judge coverage on the entry's first handler only → red
+// (run 2026-12-15).
+func TestAdvertisementFilterDropsAnEntryNamingTwoHandlers(t *testing.T) {
+	advertised := []types.GrantEntry{
+		entry("system/subscription", "/*/*", "*"),
+		entry("system/tree", "/*/*", "*"),
+	}
+	merged := types.GrantEntry{
+		Handlers:   scope("system/tree", "system/subscription"),
+		Resources:  scope("host/process/x/*"),
+		Operations: scope("get", "subscribe"),
+	}
+	if got := filterAdvertisedGrants([]types.GrantEntry{merged}, advertised, filterTestPeer); len(got) != 0 {
+		t.Errorf("an entry naming two handlers was retained against a one-per-handler advertisement: %v", got)
+	}
+	split := []types.GrantEntry{
+		entry("system/tree", "host/process/x/*", "get"),
+		entry("system/subscription", "host/process/x/*", "subscribe"),
+	}
+	if got := filterAdvertisedGrants(split, advertised, filterTestPeer); len(got) != 2 {
+		t.Errorf("the same read, one entry per handler, kept %d of 2", len(got))
+	}
+}

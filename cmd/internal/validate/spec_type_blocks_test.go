@@ -137,11 +137,8 @@ var goDescriptorDrift = map[string]string{
 	"system/peer/published-root":          "go publishes seq and published_at uint; the block's int is to change (arch T-4)",
 	"system/subscription":                 "go carries disclosure and subscriber_capability from the active A-67 draft",
 	"system/subscription/notification":    "go publishes uri optional, per the active A-67 draft",
-	"system/compute/subgraph":             "go carries authorized_data_hashes, absent when empty; the block is to gain it (arch T-4); and content_store_access, install's ask for a re-evaluation (go's reading of companion DRAFT 3, routed)",
+	"system/compute/subgraph":             "go carries authorized_data_hashes, absent when empty; the block is to gain it (arch T-4)",
 	"system/encrypted":                    "go carries the six per-mode fields the block lacks (arch T-3)",
-	"system/compute/install-request":      "go carries content_store_access, from the active companion to core -P (COMPUTE 3.42 §2, DRAFT 3)",
-	"system/query/allowances":             "go carries content_store_types, from the active companion to core -P (QUERY 1.13 §5.5.1, DRAFT 3)",
-	"system/query/expression":             "go carries scope, from the active companion to core -P (QUERY 1.13 §1.1)",
 }
 
 // TestProposedBlocksAreNotRuledOrOpen: a type held to a proposal's block is

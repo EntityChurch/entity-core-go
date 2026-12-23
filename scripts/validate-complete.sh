@@ -419,7 +419,7 @@ echo "    $REF_ADDR"
 #                          startup warning.
 #                      Closure scope satisfies both: the signed root's closure is
 #                      served, everything else 404s.
-#   --files            a writable HOST-FILESYSTEM root (go; rust and python: LOCAL-FILES)
+#   --files            a writable HOST-FILESYSTEM root (go, rust, python)
 #   --publish-descriptors
 #                      arms DOMAIN-LOCAL-FILES §10.5 V3 (file reads write
 #                      system/content/descriptor/{hash} into the tree). Without
@@ -504,16 +504,16 @@ for probe in "${FREE_PROBES[@]}"; do
     fi
 done
 
-# files_args <type> <dir>: a writable root named docs at <dir>. go serves
-# EXTENSION-HOST-FILESYSTEM: the root is a name (its prefix host/filesystem/docs/
-# by construction), reached under the connection's open-access grant.
-# rust and python still serve local/files and take its three-part form.
+# files_args <type> <dir>: a writable root named docs at <dir>. go and rust
+# serve EXTENSION-HOST-FILESYSTEM: the root is a name (its prefix
+# host/filesystem/docs/ by construction), reached under the connection's
+# open-access grant. rust moved at its 5bb034ef (2026-12-14) and refuses the
+# three-part form; until this line followed it, no rust target started and
+# the gate measured nothing against rust. python moved at its 78b50c7
+# (2026-12-15, py -15-a P-15a-1). An unknown type gets the same form: there
+# is no other.
 files_args() {
-    if [ "$1" = "go" ]; then
-        printf '%s\n' --files "docs:$2"
-    else
-        printf '%s\n' --files "docs:$2:local/files/docs/"
-    fi
+    printf '%s\n' --files "docs:$2"
 }
 
 echo "==> target peer ($TYPE) with every surface enabled"

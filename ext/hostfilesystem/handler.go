@@ -58,6 +58,15 @@ type Handler struct {
 	// (diskstate.go): what lets an enumeration unbind (Am. 6) without
 	// unbinding a delivery whose write has not landed (§5.6).
 	evidence diskEvidence
+
+	// pending is §5.3's pending reverse writes (pending.go); diskStateMu
+	// orders every read-modify-write of a root's disk-state record.
+	pending     pendingSet
+	diskStateMu sync.Mutex
+	// reverseCS and reverseLI are the reverse write's store and index
+	// (StartReverseWrite), where a root with no watcher keeps its record.
+	reverseCS store.ContentStore
+	reverseLI store.LocationIndex
 }
 
 // NewHandler creates a new local files handler.
@@ -179,6 +188,8 @@ func (h *Handler) StartWatching(ctx context.Context, rootName string, cs store.C
 	old, hadOld := h.watchers[rootName]
 	h.watchers[rootName] = w
 	h.mu.Unlock()
+	// §5.3, §5.6: the pending writes recorded before this start.
+	h.restorePending(cs, own, root)
 	// Outside h.mu: Stop waits for the replaced watcher's final flush.
 	if hadOld {
 		old.Stop()

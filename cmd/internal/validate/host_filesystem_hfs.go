@@ -201,6 +201,25 @@ func runHFSRows(ctx context.Context, r *CheckRunner, client *PeerClient, base st
 		raw, _ := ecf.Encode(map[string]interface{}{"action": "start"})
 		p, _ := entity.NewEntity("host/filesystem/watch-request", cbor.RawMessage(raw))
 		uri := "entity://" + peer + "/host/filesystem"
+		// §10.1: watch is MUST-iff-declared. A peer whose manifest omits it
+		// is conformant, and the row reads §10.1's consequence instead: the
+		// same presented watch on the root is 501 unsupported_operation
+		// (HOST-FILESYSTEM 0.5 A10-5). Never an F for the omission, never a
+		// skip: something is still read at that peer.
+		if out, ok := r.Require("handler_manifest_decode"); !ok {
+			return out
+		}
+		if _, declared := r.Load("handler_data").(types.HandlerInterfaceData).Operations["watch"]; !declared {
+			env, _, err := w.SendExecuteWithCap(ctx, uri, "watch", p, &types.ResourceTarget{Targets: []string{root}}, link.cap, link.sig, link.inc)
+			if err != nil {
+				return FailCheck(fmt.Sprintf("watch %s: %v", root, err))
+			}
+			st, code, _, err := extractStatusAndCode(env)
+			if err != nil || st != 501 || code != "unsupported_operation" {
+				return FailCheck(fmt.Sprintf("the manifest omits watch, and watch %s answered %d %q (%v), want 501 unsupported_operation (§10.1, A10-5)", root, st, code, err))
+			}
+			return PassCheck("the manifest omits watch, and a presented watch on the root is 501 unsupported_operation (§10.1, A10-5)")
+		}
 		for _, c := range []struct {
 			target string
 			want   uint

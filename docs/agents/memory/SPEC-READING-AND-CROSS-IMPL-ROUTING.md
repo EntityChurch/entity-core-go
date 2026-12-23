@@ -414,3 +414,26 @@ writes and which grant authorizes each write (the same question as "for every wr
 authorizes it?" in `AGENTS.md`). If one option needs a handler grant its manifest cannot name, say so in the packet;
 that usually decides it. Build against arch's committed text; a working-tree draft can be reversed within the hour.
 No gate: this is a writing rule.
+
+## A design review reads the family's map before it names a hole (2026-12-15, candidate — second bite)
+
+Go's review (a) of the forge and build chain attacked five drafts (REPOS, FILE-BUNDLE, PACKAGE, WORKLOAD, RUNNER)
+and their builds, and sent arch nine asks. It did not read `MAP-BUILDING-THE-SYSTEM-WITH-THE-SYSTEM`'s *The holes* and
+*The sources — read these before re-deriving anything*, nor the landed spec the drafts cite for moving bytes
+(`EXTENSION-SUBSTITUTE`). Result, the same day (review (b), packet `-15-e`): **four asks withdrawn, two collapsed into
+one hole arch had named in September** (the peer-to-peer substitute convention, locator Item 2b), and one claim was
+false. *"Your tree holds no format statement (searched `specs/` and `docs/proposals/`)"*: BRIDGE-NIX Am. 3 A3-2
+states `nix-derivation`. The search had used the review's own word (*request format*), not the corpus's.
+
+**First bite, other shape:** go's 11-14 relay of py item 4 skipped `COHORT-OPEN-ITEMS.md`, which had already sequenced
+it (TRACKER-arch, *Corrections go owes arch*).
+
+**The rule.** *Attack the design* (`AGENTS.md`, two modes) still starts with a first-mode read of the family:
+1. find the family's `docs/maps/MAP-*` (grep `docs/maps/` for the drafts' names) and read its *holes*, *sources* and
+   *sequence*;
+2. for each candidate hole, grep the landed specs **and** the map's sources for the **noun** (fetch, input, recipe,
+   attribution), not for the review's phrase;
+3. a hole the map already lists is reported as *"known, with these new drivers"*, never as new.
+
+No gate: this is a reading rule. What would make it one is a review template whose header row is *"family map read:
+`<MAP>` @ `<sha>`"*.

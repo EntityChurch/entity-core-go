@@ -1274,3 +1274,97 @@ measurements and quote their numbers with the commit: `ext/hostfilesystem/burst_
 with a wrapping store; a rebuild that writes the same root is not free if it writes other nodes. The defects' own
 gates are ordinary tests (`TestWatchedWalk_…`, `TestWatcher_AnOverflowRescansTheRoot`, `TestBuildTrie_Writes…`,
 `TestTriePutAll_…`, `TestEmitDeletionMarkers_ACarriedMarkerDoesNotRebuildTheTrie`); the measurements are not gates.
+
+## A new state on a road the peer's own writes travel is tested with those writes coming back (2026-12-15, candidate)
+
+`0d36981a` made a reverse write whose blob is not admitted **pending** (HOST-FILESYSTEM §5.3). Eight new rows were
+green, five mutations red, and the full unit suite passed. **The gate failed three rows in four passes.** The peer's
+own writes travel the same road: the handler's write and the watcher's binding come back to the reverse write as tree
+events with no principal, are refused admission, and had always returned silently because the disk already held them.
+As *pending* they froze the path. Every new row drove the reverse write with foreign deliveries. None drove the
+watcher and the reverse loop together. Fixed at `8bd1ff42` with a row that sends the peer's own binding back
+(`TestPending_ThePeersOwnBindingComingBackIsNeverPending`).
+
+**The rule.** When a change turns a silent return into a recorded state (pending, refused, held), list every caller
+that reaches that return, the peer's own acts first, and give each one a row. **A mutation row that panics is not
+red.** This row's first form panicked on a nil watcher context, and a FAIL line printed for it. Grep for `panic:`
+beside `--- FAIL`, as for a compile error (handoff 12-15 (a)).
+
+## A row whose failure is a race is red by chance: measure its red rate, and pair it with a row that builds the state (2026-12-15, candidate)
+
+FOLLOWING Am. 10's `REV-MUTUAL-FOLLOW-SETTLES` (`ext/revision/follow` `TestFollow_TwoMutualFollowsSettleAfterABurstOnBothSides`)
+is the row the fold names, and its mutation is the storm's mint. The first form of the row (one burst, then wait) was
+**green under that mutation**. The storm starts only when two pulls each read the other's head one merge stale, about
+once per 100–200 rounds of the posture. Disabling the fix outright and re-running showed the same thing: the old path
+stormed in 1 run of 3 and the mint mutation in 2 of 3. **So "green under the mutation" was the race not firing, not a
+row without a target.** The row became 100 rounds, each of which must meet, and was then red 3 runs of 3.
+
+**The rule:** when a row's red depends on a scheduling race, (1) run the mutation several times and write the measured
+red rate in the row's comment, and (2) put the deterministic teeth in a row that *constructs* the state the race
+produces. Here that is `TestSameRoot_AStaleCrossLinkIsReplacedNotStacked` and its wire twin
+`rev_same_root_a_stale_cross_link_is_replaced`: a stale cross-link merged against a newer head, red under the mint
+every time. Tell arch which row carries the certainty, so a fold condition never rests on a probability (go `-15-k`
+§1.3). **Before calling a mutation "no teeth", turn the fix off entirely and see whether the failure comes back at
+all.** That one step separated "the row misses it" from "the race did not fire".
+
+## A sibling's tip is the image the run used, not the checkout read at session start (2026-12-15, candidate)
+
+`peer-manager start --type rust` rebuilds the image whenever rust's checkout has moved past it. Rust committed
+`96cc23ee` mid-session, so the same-root rows ran against `96cc23ee`, while the commit message written right after
+named `1a1a043a`, the tip read hours earlier. The message is pushed and wrong. The packet (`-15-m`) carries the
+correction. **Read the tip from the image at the time of the run:** `podman image inspect entity-core-rust --format
+'{{index .Config.Labels "org.entity.git.commit"}}'`, or the `Rebuilding … predates <sha>` line peer-manager prints.
+**Enforcement candidate:** `peer-manager start` printing `built from <commit>` on every start, not only on a rebuild,
+so every log carries the tip it measured.
+
+## A green mutation is evidence only once the mutation is shown to have fired (2026-12-15 (d), ratified: two shapes in one session)
+
+Four mutations stayed green this session. Two were real lessons about the rows; **two were mutations that never
+changed behaviour**, and reading them as "the row has no teeth" would have sent a session to rewrite a correct row.
+
+- **The injected act failed silently.** C3's "a message file committed inside the prefix" wrote with `_ = h.Put(…)` at
+  an absolute path the peer-relative `Put` refuses. Every put failed, nothing changed, the row stayed green. Printing
+  the error showed it.
+- **The mutated branch is not where the value is decided.** `REV-DELETE-VS-EDIT-DEFAULT`'s first mutation changed the
+  `strategy == ""` branch of `resolveDeletionVsEntity`. The default is resolved upstream, in three places that read
+  `defaultDeletionStrategy`, so the branch is rarely reached. Mutating the constant made the row red.
+
+**The rule:** before reading a green mutation as a missing tooth, prove it fired. Never discard the injected act's
+error (`_ =`). Trace where the value under test is actually decided (A1) and mutate that site. A mutation that changes
+nothing measured is not a mutation.
+
+## A layer behind another layer is green under the first layer's bug: check each layer's own output (2026-12-15 (d), candidate)
+
+Two of this session's green mutations were real, and they had one shape. REPOS Am. 7's lift and the prefix's revision
+config both apply the record's `exclude`, so a broken lift still produced the right version: the config removed the
+path at commit. The listing reader's "the version does not bind this path" check sits before a content-hash check
+that also refuses the forged file. **Defence in depth hides a broken layer from any row that reads only the final
+answer.** The lift's bug was still real: its bundle name disagreed with the version's, so `SyncDir` would have made a
+version on every run.
+
+**The rule:** a row covering a layer that another layer backs up asserts that layer's own output (the lift's entries
+and bundle name, an unchanged sync, the refusal's reason), not only the final version. Rows:
+`TestRepos_AnEmptyDirectoryIsExcludedOnlyByAPatternMatchingItsPath`, `TestRepos_C22_…`.
+
+## Two correct mechanisms can compose into a loss, and only running them together shows it (2026-12-15 (d), candidate)
+
+A standing follow is correct, and so is a commit of a directory as it stands. Together they lose data: a directory
+that missed a followed edit commits a version that reverts it, and the follow carries the revert to every peer as a
+fast-forward. No row of either mechanism could see it, because each was right alone. It is B-568's shape again (two
+correct follows, a storm). Found while writing C3's second phase, which had to rewrite each directory from the merged
+head first. Routed as G-15o-1 (go `-15-o`), with a probe in the packet's §2. **When a row composes two mechanisms,
+ask what the second one does with the first one's output when a party is stale.**
+
+**Second bite, a different shape (2026-12-15 (e)): a fix written as a sequence of operations reopens the race it
+closes.** REPOS Am. 8's realization reads *a branch at the base, a commit on it, the merge*. Built with a checkout, the
+prefix's one working tree is the side branch for a moment, and a standing follow's pull merges into it then; the
+directory's commit reverts that edit on the branch and the merge carries the revert back. The fix's own steps compose
+with the follow exactly as the bug did. Go builds the version and merges it in **one** operation (`ext/repos`
+`mergeFromBase`; REVISION's merge admits what the peer's own act carries). **Before realizing a rule as several
+operations on shared state, ask what a concurrent writer does between them; if the answer can undo the rule, do it in
+one.** Still a candidate: both bites are one mechanism pair (follow + directory), so whether it generalizes beyond it is
+not shown.
+
+**And a third composition, found by the scenario set the same day:** a conflict tiebreak keyed on the version hash (a
+value each merge changes) makes two merges of the same contents land on different roots. Two peers converge anyway;
+four in a mesh alternate between two roots forever (go `-15-q` G-15q-1, S14). Pending arch's ruling; no rule here yet.

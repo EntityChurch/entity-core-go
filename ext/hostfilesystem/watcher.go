@@ -65,6 +65,9 @@ type watcher struct {
 	// halted is Am. 7 18.1: the directory at the root's path is not the one
 	// configured, so nothing is bound or unbound. Guarded by mu.
 	halted bool
+	// full is §5.6's bound reached: the root stops reconciling until its
+	// record has room again (pending.go). Guarded by mu.
+	full bool
 	// held is the current hold (18.2, 19.1), guarded by holdMu.
 	holdMu sync.Mutex
 	held   *heldSet
@@ -529,7 +532,7 @@ func (w *watcher) flush() {
 	w.mu.Lock()
 	pending := w.pending
 	w.pending = make(map[string]fsEventType)
-	halted := w.halted
+	halted := w.halted || w.full
 	w.mu.Unlock()
 	if halted {
 		return
@@ -554,6 +557,13 @@ func (w *watcher) flush() {
 		// a file, and its .merge-rule is its rule record. Neither is ever
 		// indexed from a disk, created or deleted there.
 		if reservedInFolder(treePath) {
+			continue
+		}
+
+		// §5.6: a path whose reverse write is pending is not a local change
+		// in either direction; a disk that changed since raced the delivery
+		// and is a conflict (pending.go).
+		if w.owner != nil && w.owner.pendingHolds(w.root, treePath, fsPath) {
 			continue
 		}
 
@@ -730,4 +740,18 @@ func (w *watcher) logf(format string, args ...any) {
 	if w.logger != nil {
 		w.logger.Printf(format, args...)
 	}
+}
+
+// setFull records whether the root's disk-state record is at its bound
+// (§5.6): while it is, nothing is bound or unbound.
+func (w *watcher) setFull(full bool) {
+	w.mu.Lock()
+	w.full = full
+	w.mu.Unlock()
+}
+
+func (w *watcher) isFull() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.full
 }

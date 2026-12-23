@@ -30,6 +30,8 @@ type countingStore struct {
 	*store.MemoryContentStore
 	mu     sync.Mutex
 	byType map[string]int
+	// bytes is the data bytes of every entity held for the first time.
+	bytes int
 }
 
 func newCountingStore() *countingStore {
@@ -40,9 +42,16 @@ func (c *countingStore) Put(e entity.Entity) (hash.Hash, error) {
 	if !c.MemoryContentStore.Has(e.ContentHash) {
 		c.mu.Lock()
 		c.byType[e.Type]++
+		c.bytes += len(e.Data)
 		c.mu.Unlock()
 	}
 	return c.MemoryContentStore.Put(e)
+}
+
+func (c *countingStore) heldBytes() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.bytes
 }
 
 func (c *countingStore) snapshot() map[string]int {

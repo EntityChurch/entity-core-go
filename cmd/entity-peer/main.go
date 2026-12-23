@@ -83,7 +83,7 @@ func main() {
 	flag.Var(&filesExclude, "files-exclude", "EXTENSION-HOST-FILESYSTEM §8.4: keep a path (it holds a /) or a name pattern (`.ssh`, `*.pem`) out of every root: refused, never listed, never watched. Repeatable")
 	filesExcludeOwnState := flag.Bool("files-exclude-own-state", true, "EXTENSION-HOST-FILESYSTEM §8.4: put this peer's own state (~/.entity and its store) on the exclusion list. On by default; =false serves it through any root that contains it")
 	flag.Var(&hostFilesystemGrants, "host-filesystem-grant", "grant one peer EXTENSION-HOST-FILESYSTEM on this peer, as <PEER_ID>=<ROOT>[,<ROOT>…]: every operation over each named root. Repeatable. A §6.9a seed entry for that peer, merged with any -host-process-grant for it")
-	flag.Var(&hostProcessGrants, "host-process-grant", "grant one peer EXTENSION-HOST-PROCESS on this peer, as <PEER_ID>=<PROGRAM>[,<PROGRAM>…][:terminal]: every operation over that peer's own processes, the programs by absolute path (13.3 allowances.programs), :terminal to let spawn open one. Repeatable; requires -host-process. A §6.9a seed entry for that peer, so it reaches the caller in the connection grant this peer signs at the handshake; as any seed entry it is written only where none is bound. The same flag as rust's --host-process-grant")
+	flag.Var(&hostProcessGrants, "host-process-grant", "grant one peer EXTENSION-HOST-PROCESS on this peer, as <PEER_ID>=<PROGRAM>[,<PROGRAM>…][:terminal]: every operation over that peer's own processes, the programs by absolute path (13.3 allowances.programs), :terminal to let spawn open one and to read the grantee's own terminals (get and subscribe over host/process/<PEER_ID>/* and host/process-output/<PEER_ID>/*, one entry per handler; Am. 8 19.4). Repeatable; requires -host-process. A §6.9a seed entry for that peer, so it reaches the caller in the connection grant this peer signs at the handshake; as any seed entry it is written only where none is bound. The same flag as rust's --host-process-grant")
 	acceptPlain := flag.Bool("accept-plain", false, "answer a plain open on this peer's listeners (channel DRAFT 3 §4.4): the session with NO confidentiality — paths, operations and identities cross in the clear; identity, declarations, authority and requests stay signed. Off, a plain open is closed with no byte. ecs, the floor, is always served. A dial speaks plain only to an address that names it (plain://host:port).")
 	openAccess := flag.Bool("open-access", false, "[DEPRECATED in v7.74; removed in v7.75] grant full access to connecting peers (degenerate seed policy default → *). Migrate to --seed-policy / WithSeedPolicy.")
 	seedPolicyFile := flag.String("seed-policy-file", "", "path to a seed-policy JSON file in the KEYSTONE CANONICAL format ({\"version\":1,\"entries\":[{\"grantee\":\"<self|default|hex|base58>\",\"grants\":[<§3.6 grant>...]}]}) — protocol-generator/shared/seed-policy/seed-policy.schema.json, per V7 v7.74 §6.9a; the v7.75 replacement for --open-access. Seeds system/capability/policy/{grantee} entries at L0. A per-identity hex grantee grants ONLY that peer, so unknown peers stay gated by the initial-grant policy — the posture a recognize-on-attest gating check needs. `self` entries are ignored (the peer-owner cap is materialized from --name).")
@@ -640,6 +640,9 @@ func main() {
 	opts = append(opts,
 		peer.WithHandler(filesH.Manifest().Pattern, filesH),
 		peer.WithTreeEventSink(filesEvents),
+		// HOST-FILESYSTEM §5.3: a pending reverse write runs when its bytes
+		// enter the store, and the store's own put hook is the signal.
+		peer.WithNamedContentHook("host-filesystem-pending", filesH.ContentStored),
 		peer.WithCloseFunc(func() { _ = filesH.Close() }),
 	)
 

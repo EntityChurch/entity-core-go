@@ -122,25 +122,6 @@ func DeclaredExclusions() []DeclaredExclusion {
 				"able to speak for.",
 		},
 		{
-			VectorID: "REV-PULL-OPEN-ONLY-FIRST",
-			SpecRef:  "EXTENSION-REVISION §4.4.8 as amended by PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3r.2; its satisfaction mode ruled at §3s.2 (GUIDE-CONFORMANCE §5.2b.1)",
-			Why: "Open-only is a host's mark on its own dispatch: no wire field produces it, so no " +
-				"conformance client can put a pull into open-only mode. No seam is added to make it " +
-				"reachable, since its only purpose would be the test (§3s.2).",
-			SatisfiedBy: "in-process: TestDialOnly_IsReadBeforeTheOutboundGate (core/protocol/nodial_test.go), " +
-				"in the posture FOLLOWING §17.2 states for this row — a follower whose owner narrowed its stored " +
-				"REVISION grant to name no peers (under the declared peers: [\"*\"] no follower is refused by its " +
-				"own grant): a handler whose grant does not reach the remote sub-dispatches under the open-only option " +
-				"with no session open → 503 no_open_connection, and nothing is sent; with a session open, " +
-				"or without the option, the outbound gate judges and refuses 403.",
-			Mutation: "EXECUTED 2026-12-12 at go, by hand (not in the unit suite: that would need the seam " +
-				"§3s.2 declines): the open-only check in Dispatcher's remote branch (core/protocol/local.go) " +
-				"moved below authorizeOutboundSubdispatch → the open-only row answered 403 capability_denied, " +
-				"red. Restored.",
-			Voids: "This exclusion is void the moment a wire field, or any caller a conformance client can " +
-				"reach, sets the open-only option on a pull. The row is then driven over the wire.",
-		},
-		{
 			VectorID: "REV-STALE-PICK-1",
 			SpecRef:  "EXTENSION-REVISION §4.4 (cherry-pick, revert) as amended by PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3q.3; its satisfaction mode ruled at §3s.2 (GUIDE-CONFORMANCE §5.2b.1)",
 			Why: "The row needs head to move between the operation's read of head and its compare-and-swap. " +

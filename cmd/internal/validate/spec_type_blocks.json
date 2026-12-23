@@ -4141,6 +4141,19 @@
     "Name": "system/compute/install-request",
     "Extends": "",
     "Fields": {
+     "content_store_access": {
+      "TypeRef": "primitive/bool",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
      "result_path": {
       "TypeRef": "system/tree/path",
       "Optional": true,
@@ -4318,6 +4331,19 @@
     "Name": "system/compute/subgraph",
     "Extends": "",
     "Fields": {
+     "content_store_access": {
+      "TypeRef": "primitive/bool",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
      "installation_grant": {
       "TypeRef": "system/hash",
       "Optional": false,
@@ -11024,6 +11050,19 @@
     "Name": "system/query/allowances",
     "Extends": "",
     "Fields": {
+     "content_store_types": {
+      "TypeRef": "system/capability/id-scope",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
      "scope": {
       "TypeRef": "primitive/string",
       "Optional": true,
@@ -11205,6 +11244,19 @@
      },
      "ref_filter": {
       "TypeRef": "system/hash",
+      "Optional": true,
+      "ArrayOf": null,
+      "MapOf": null,
+      "UnionOf": null,
+      "TypeParam": "",
+      "TypeArgs": null,
+      "Default": null,
+      "KeyType": "",
+      "ByteSize": null,
+      "Constraints": null
+     },
+     "scope": {
+      "TypeRef": "primitive/string",
       "Optional": true,
       "ArrayOf": null,
       "MapOf": null,
@@ -12286,19 +12338,6 @@
      },
      "merge_order": {
       "TypeRef": "primitive/string",
-      "Optional": true,
-      "ArrayOf": null,
-      "MapOf": null,
-      "UnionOf": null,
-      "TypeParam": "",
-      "TypeArgs": null,
-      "Default": null,
-      "KeyType": "",
-      "ByteSize": null,
-      "Constraints": null
-     },
-     "oscillation_depth": {
-      "TypeRef": "primitive/uint",
       "Optional": true,
       "ArrayOf": null,
       "MapOf": null,

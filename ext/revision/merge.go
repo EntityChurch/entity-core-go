@@ -12,14 +12,42 @@ import (
 )
 
 // handleMerge implements the merge operation per EXTENSION-REVISION v2.1 §4.4.4.
+//
+// The peer's own act may supply what it merges: the entities it carries in
+// the operation (LocalExecuteRequest.Included) are SUPPLIED, keyed by the
+// hash this peer computes (A-67 §1; core -L keys the carve-out on who
+// supplied the hash, and here that is the peer). That is how a host merges a
+// version it built from a direct read as a child of a version that is not
+// the head (REPOS Am. 8 §13e.1) in one operation, never by checking out a
+// branch a standing follow could merge into meanwhile. A caller's request
+// supplies nothing: a merge has no source_envelope (A-67 §14.1).
 func (h *Handler) handleMerge(ctx context.Context, req *handler.Request) (*handler.Response, error) {
-	return h.merge(ctx, req, nil)
+	hctx := req.Context
+	if hctx == nil || !hctx.PeerOwnAct() || len(hctx.Included) == 0 {
+		return h.merge(ctx, req, nil)
+	}
+	if resp := checkContext(hctx); resp != nil {
+		return resp, nil
+	}
+	sup := supplied{}
+	for _, ent := range hctx.Included {
+		if ent.Validate() != nil {
+			continue
+		}
+		if _, err := hctx.Store.Put(ent); err != nil {
+			resp, _ := handler.NewErrorResponse(500, "internal_error", "store a supplied entity: "+err.Error())
+			return resp, nil
+		}
+		sup[ent.ContentHash] = struct{}{}
+	}
+	return h.merge(ctx, req, sup)
 }
 
 // merge is handleMerge with the hashes this operation was SUPPLIED (A-67 §1):
 // a pull passes what it received from the remote in the same operation, so the
-// version it just fetched is admitted as supplied. The wire supplies nothing
-// to a REVISION merge.
+// version it just fetched is admitted as supplied; the peer's own act passes
+// what it carried (handleMerge). The wire supplies nothing to a REVISION
+// merge.
 //
 // authorizedAs is the operation the caller dispatched: "merge", or "pull" for
 // a pull's merge step. EXTENSION-REVISION §4.3 asks a pull for the handler
@@ -214,6 +242,16 @@ func (h *Handler) fastForward(ctx context.Context, hctx *handler.HandlerContext,
 func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext, params types.RevisionMergeParamsData, localHead, remoteVersion hash.Hash) (*handler.Response, error) {
 	ph := PrefixHash(params.Prefix)
 
+	// FOLLOWING Am. 10 §21.3: two diverged heads with one root go in by the
+	// one version named by the content versions under them, never a
+	// cross-link of the two heads themselves (the merge storm, B-568) and
+	// never max(local, remote) (a dropped lineage).
+	if lv, ok := loadVersion(hctx, localHead); ok {
+		if rv, ok := loadVersion(hctx, remoteVersion); ok && lv.Root == rv.Root {
+			return h.mergeSameRoot(ctx, hctx, params, lv.Root, localHead, remoteVersion)
+		}
+	}
+
 	// The merge base (FOLLOWING R-3): one version, the same at every peer,
 	// or 409 shallow_history where the history is not held far enough to
 	// know it. Independent histories merge against the empty trie.
@@ -315,13 +353,18 @@ func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext
 		}
 
 		// No oscillation check (REVISION Am. 8, R18-6): the candidate names
-		// localHead as a parent, so no ancestor of localHead can be it. A
-		// result with an existing version's root and different parents is a
-		// cross-link, and is committed.
+		// localHead as a parent, so no ancestor of localHead can be it. Two
+		// heads with DIFFERENT roots whose result reaches an existing root are
+		// committed as {root, sorted[local, remote]} (FOLLOWING Am. 10 §21.3's
+		// restated invariant (3)): its parents' roots differ, so it is a
+		// content version. Two heads with one root never reach here.
 		// Create merge version with sorted parents.
 		mergeVersion := types.RevisionEntryData{
 			Root:    mergeTrieRoot,
 			Parents: tree.SortedParents([]hash.Hash{localHead, remoteVersion}),
+		}
+		if mutOneParent { // the scenario set's known-bad K4 (mut_oneparent.go); false in every build without the tag
+			mergeVersion.Parents = []hash.Hash{localHead}
 		}
 		versionEntity, _ := mergeVersion.ToEntity()
 		versionHash, _ := hctx.Store.Put(versionEntity)
