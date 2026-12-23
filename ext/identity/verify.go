@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -24,13 +25,13 @@ import (
 // validator for identity attestations.
 func IdentityVerifyCert(
 	cs store.ContentStore,
-	li store.LocationIndex,
+	li store.LocationIndex, self crypto.PeerID,
 	ix *attestation.Index,
 	q *quorum.Handler,
 	attHash hash.Hash,
 	att types.AttestationData,
 ) error {
-	return newVerification().cert(cs, li, ix, q, attHash, att)
+	return newVerification().cert(cs, li, self, ix, q, attHash, att)
 }
 
 // verification is one top-level identity_verify_cert (repair set §7.7). One
@@ -52,11 +53,11 @@ func newVerification() *verification {
 // link is identity_verify_link for one statement, kept for the length of
 // the verification (repair set §7.7 rule 3, §7.15): every walk that reaches
 // a statement asks it once.
-func (v *verification) link(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, ref attestation.AttestationRef) error {
+func (v *verification) link(cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, ref attestation.AttestationRef) error {
 	if err, ok := v.links[ref.Hash]; ok {
 		return err
 	}
-	err := identityVerifyLink(cs, li, ix, q, ref.Hash, ref.Data)
+	err := identityVerifyLink(cs, li, self, ix, q, ref.Hash, ref.Data)
 	v.links[ref.Hash] = err
 	return err
 }
@@ -75,7 +76,7 @@ const errReentered = errString("verification_reentered")
 
 func (v *verification) cert(
 	cs store.ContentStore,
-	li store.LocationIndex,
+	li store.LocationIndex, self crypto.PeerID,
 	ix *attestation.Index,
 	q *quorum.Handler,
 	attHash hash.Hash,
@@ -91,7 +92,7 @@ func (v *verification) cert(
 		verifyCertTap(attHash)
 	}
 	v.active[attHash] = true
-	err := v.steps(cs, li, ix, q, attHash, att)
+	err := v.steps(cs, li, self, ix, q, attHash, att)
 	delete(v.active, attHash)
 	v.done[attHash] = err
 	return err
@@ -104,13 +105,13 @@ var verifyCertTap func(hash.Hash)
 // steps is identity_verify_cert: identity_verify_link, then step 5 once.
 func (v *verification) steps(
 	cs store.ContentStore,
-	li store.LocationIndex,
+	li store.LocationIndex, self crypto.PeerID,
 	ix *attestation.Index,
 	q *quorum.Handler,
 	attHash hash.Hash,
 	att types.AttestationData,
 ) error {
-	if err := identityVerifyLink(cs, li, ix, q, attHash, att); err != nil {
+	if err := identityVerifyLink(cs, li, self, ix, q, attHash, att); err != nil {
 		return err
 	}
 
@@ -124,7 +125,7 @@ func (v *verification) steps(
 	// links, so a cert with a good road was refused whenever a road with a
 	// revoked link sorted first (chain_link_invalid, now folded here).
 	if !quorum.IsQuorumID(cs, li, att.Attesting) {
-		if _, ok := identityChain(v, cs, li, ix, q, attHash, att); !ok {
+		if _, ok := identityChain(v, cs, li, self, ix, q, attHash, att); !ok {
 			return fmt.Errorf("chain_to_quorum_not_found")
 		}
 	}
@@ -134,8 +135,8 @@ func (v *verification) steps(
 
 // identityChain is step 5's walk: att, then each link back to the one whose
 // attesting is a quorum.
-func identityChain(v *verification, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, attHash hash.Hash, att types.AttestationData) ([]attestation.AttestationRef, bool) {
-	return attestation.WalkAttestingChain(attHash, att, IdentityIsQuorumLink(cs, li), identityFindAuthorizing(v, cs, li, ix, q), 0)
+func identityChain(v *verification, cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, attHash hash.Hash, att types.AttestationData) ([]attestation.AttestationRef, bool) {
+	return attestation.WalkAttestingChain(attHash, att, IdentityIsQuorumLink(cs, li), identityFindAuthorizing(v, cs, li, self, ix, q), 0)
 }
 
 // IdentityRecognizesAgentCert is ROLE §4.7's recognize-on-attestation (repair
@@ -152,11 +153,11 @@ func identityChain(v *verification, cs store.ContentStore, li store.LocationInde
 // links ends at one, never which chain the walk returned first, so a key
 // certified under several quorums is recognized through any of them.
 // Returns the statement on the chain that answers to the quorum.
-func IdentityRecognizesAgentCert(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, certHash hash.Hash, cert types.AttestationData) (hash.Hash, bool) {
-	if ix == nil || q == nil || identityVerifyLink(cs, li, ix, q, certHash, cert) != nil {
+func IdentityRecognizesAgentCert(cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, certHash hash.Hash, cert types.AttestationData) (hash.Hash, bool) {
+	if ix == nil || q == nil || identityVerifyLink(cs, li, self, ix, q, certHash, cert) != nil {
 		return hash.Hash{}, false
 	}
-	anchor, _ := agentAnchor(cs, li)
+	anchor, _ := agentAnchor(cs, li, self)
 	recognizes := func(link attestation.AttestationRef) bool {
 		qid := link.Data.Attesting
 		if !quorum.IsQuorumID(cs, li, qid) {
@@ -176,7 +177,7 @@ func IdentityRecognizesAgentCert(cs store.ContentStore, li store.LocationIndex, 
 	if quorum.IsQuorumID(cs, li, cert.Attesting) {
 		return certHash, recognizes(start)
 	}
-	find := identityFindAuthorizing(newVerification(), cs, li, ix, q)
+	find := identityFindAuthorizing(newVerification(), cs, li, self, ix, q)
 	chain, ok := attestation.WalkAttestingChain(certHash, cert, recognizes, find, 0)
 	if !ok || len(chain) == 0 {
 		return hash.Hash{}, false
@@ -192,7 +193,7 @@ func IdentityRecognizesAgentCert(cs store.ContentStore, li store.LocationIndex, 
 // its anchor revoked fails the chain.
 func identityVerifyLink(
 	cs store.ContentStore,
-	li store.LocationIndex,
+	li store.LocationIndex, self crypto.PeerID,
 	ix *attestation.Index,
 	q *quorum.Handler,
 	attHash hash.Hash,
@@ -232,7 +233,7 @@ func identityVerifyLink(
 		if !attestation.IsAttestationLiveWith(cs, li, ix, revRef.Hash, revRef.Data, 0, pol) {
 			continue
 		}
-		if IdentityIsAuthorizedRevoker(cs, li, ix, q, revRef.Data.Attesting, attHash, att) {
+		if IdentityIsAuthorizedRevoker(cs, li, self, ix, q, revRef.Data.Attesting, attHash, att) {
 			return fmt.Errorf("authority_revoked")
 		}
 	}
@@ -254,7 +255,7 @@ func identityVerifyLink(
 	}
 
 	// Step 4a: §9.2 is part of the verdict (repair set §7.7 rule 2).
-	if confinementRefuses(cs, li, ix, attHash, att) {
+	if confinementRefuses(cs, li, self, ix, attHash, att) {
 		return fmt.Errorf("controller_confinement: an entitled signer is a controller confined to internal/ (§9.2)")
 	}
 

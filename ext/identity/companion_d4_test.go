@@ -80,7 +80,7 @@ func companionD4SyncedCertKeepsItsSignature(t *testing.T, op string) {
 			t.Fatal(err)
 		}
 		_, bound = li.Get(path)
-		return bound, IdentityVerifyCert(cs, li, att.Index(), q, certEnt.ContentHash, cert) == nil
+		return bound, IdentityVerifyCert(cs, li, hctx.LocalPeerID, att.Index(), q, certEnt.ContentHash, cert) == nil
 	}
 
 	if bound, ok := run(t, true); !bound || !ok {

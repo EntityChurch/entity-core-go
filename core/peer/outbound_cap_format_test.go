@@ -28,7 +28,7 @@ func TestOutboundCapabilityNeverCrossesTheActiveFormat(t *testing.T) {
 	if got := conn.activeFormat(); got != hash.AlgorithmSHA256 {
 		t.Fatalf("test is vacuous: the connection negotiated 0x%02x, not the floor", got)
 	}
-	baseline, _ := conn.selectOutboundCapability()
+	baseline, _, _ := conn.selectOutboundCapability()
 	if baseline.ContentHash.Algorithm != hash.AlgorithmSHA256 {
 		t.Fatalf("baseline selection is not at the active format: 0x%02x", baseline.ContentHash.Algorithm)
 	}
@@ -48,12 +48,12 @@ func TestOutboundCapabilityNeverCrossesTheActiveFormat(t *testing.T) {
 			t.Fatal(err)
 		}
 		conn.SetOriginatingCapability(cap384, map[hash.Hash]entity.Entity{supporting.ContentHash: supporting})
-		if got, _ := conn.selectOutboundCapability(); got.ContentHash == cap384.ContentHash {
+		if got, _, _ := conn.selectOutboundCapability(); got.ContentHash == cap384.ContentHash {
 			t.Fatalf("a 0x01 originating grant was selected on a 0x00 connection (§4.5a item 5)")
 		}
 		// Control: the same grant at the active format is still preferred.
 		conn.SetOriginatingCapability(cap256, map[hash.Hash]entity.Entity{supporting.ContentHash: supporting})
-		if got, _ := conn.selectOutboundCapability(); got.ContentHash != cap256.ContentHash {
+		if got, _, _ := conn.selectOutboundCapability(); got.ContentHash != cap256.ContentHash {
 			t.Fatalf("control: the active-format originating grant was not selected")
 		}
 	})
@@ -80,7 +80,7 @@ func TestOutboundCapabilityNeverCrossesTheActiveFormat(t *testing.T) {
 		if got, ok := protocol.ReadHeldCapability(alice.Store(), alice.LocationIndex(), string(alice.PeerID()), remoteHash); !ok || got.ContentHash != held384.ContentHash {
 			t.Fatalf("test is vacuous: the durable slot does not hold the 0x01 cap")
 		}
-		got, _ := fresh.selectOutboundCapability()
+		got, _, _ := fresh.selectOutboundCapability()
 		if got.ContentHash == held384.ContentHash {
 			t.Fatalf("a 0x01 held_capability was selected on a 0x00 connection (§4.5a item 5)")
 		}

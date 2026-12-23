@@ -95,6 +95,7 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare(rowRevisionMixedNodeWithheld, revisionMixedNodeDeclaration)
 	r.Declare(rowRevisionClientFetchIsPull, revisionClientFetchDeclaration)
 	r.Declare(rowRevisionAncestorsAdmitted, revisionAncestorsDeclaration)
+	r.Declare(rowAmbientSendCarriesTheDeliveredGrant, ambientSendCarriesTheDeliveredGrantDeclaration)
 	r.Declare(rowRevisionDeferFetchEntities, revisionDeferFetchEntitiesDeclaration)
 
 	r.Declare("commit_version_nonzero", "REVISION §4.3.1")

@@ -55,7 +55,7 @@ func TestConfigureSubDispatchIsBoundedByItsAuthority_B466(t *testing.T) {
 	if st, code := configure(entity.Entity{}, f.callerCap(nil), beyond); st != 403 || code != "scope_exceeds_authority" {
 		t.Fatalf("authored by this peer, controller_grants beyond the capability it presents: %d %q, want 403 scope_exceeds_authority", st, code)
 	}
-	if _, ok := loadPeerConfig(f.cs, f.li); ok {
+	if _, ok := loadPeerConfig(f.cs, f.li, f.h.selfPeer()); ok {
 		t.Fatal("a refused configure persisted peer_config")
 	}
 	if st, code := configure(handlerGrant, entity.Entity{}, []types.GrantEntry{grantOn("system/type/*")}); st != 200 {

@@ -2,7 +2,6 @@ package revision
 
 import (
 	"context"
-	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -301,17 +300,10 @@ func applyMergeStrategy(ctx context.Context, hctx *handler.HandlerContext, cs st
 		return mergeStrategyResult{resolved: true, hash: local}
 
 	case strategyKeepBoth:
-		if local.IsZero() || remote.IsZero() {
-			return mergeStrategyResult{resolved: false}
-		}
-		hashPrefix := hex.EncodeToString(remote.Digest[:4])
-		return mergeStrategyResult{
-			resolved: true,
-			hash:     local,
-			additionalBindings: []additionalBinding{
-				{Path: path + ".keep-both-" + hashPrefix, Hash: remote},
-			},
-		}
+		// H-8 with no rule fields and no version order: the ordered local
+		// side keeps the path. A merge reaches keep-both through
+		// mergeBindingAtPath, which ranks the sides by their versions.
+		return applyKeepBoth(cs, keepBothRule{}, path, base, local, remote, hash.Hash{}, hash.Hash{})
 
 	case strategyManual:
 		return mergeStrategyResult{resolved: false}
@@ -459,93 +451,15 @@ func dispatchMergeHandler(ctx context.Context, hctx *handler.HandlerContext, han
 // into Go values and re-encoded. cs receives the merged entity; a merge that
 // will not apply passes a scratch store (scratchContent).
 func applyThreeWayMerge(cs store.ContentStore, base, local, remote hash.Hash) mergeStrategyResult {
-	if base.IsZero() || local.IsZero() || remote.IsZero() {
+	plan, ok := planFields(cs, base, local, remote)
+	if !ok || len(plan.conflicts) > 0 {
 		return mergeStrategyResult{resolved: false}
 	}
-
-	baseEnt, ok := cs.Get(base)
+	h, ok := plan.author(cs, false)
 	if !ok {
 		return mergeStrategyResult{resolved: false}
 	}
-	localEnt, ok := cs.Get(local)
-	if !ok {
-		return mergeStrategyResult{resolved: false}
-	}
-	remoteEnt, ok := cs.Get(remote)
-	if !ok {
-		return mergeStrategyResult{resolved: false}
-	}
-
-	if baseEnt.Type != localEnt.Type || baseEnt.Type != remoteEnt.Type {
-		return mergeStrategyResult{resolved: false}
-	}
-
-	baseMap, ok := fieldMap(baseEnt.Data)
-	if !ok {
-		return mergeStrategyResult{resolved: false}
-	}
-	localMap, ok := fieldMap(localEnt.Data)
-	if !ok {
-		return mergeStrategyResult{resolved: false}
-	}
-	remoteMap, ok := fieldMap(remoteEnt.Data)
-	if !ok {
-		return mergeStrategyResult{resolved: false}
-	}
-
-	allKeys := make(map[string]bool)
-	for k := range baseMap {
-		allKeys[k] = true
-	}
-	for k := range localMap {
-		allKeys[k] = true
-	}
-	for k := range remoteMap {
-		allKeys[k] = true
-	}
-
-	merged := make(map[string]cbor.RawMessage)
-	for key := range allKeys {
-		baseVal, inBase := baseMap[key]
-		localVal, inLocal := localMap[key]
-		remoteVal, inRemote := remoteMap[key]
-
-		localChanged := !sameField(inLocal, localVal, inBase, baseVal)
-		remoteChanged := !sameField(inRemote, remoteVal, inBase, baseVal)
-
-		var take cbor.RawMessage
-		var present bool
-		switch {
-		case !localChanged && !remoteChanged:
-			take, present = baseVal, inBase
-		case localChanged && !remoteChanged:
-			take, present = localVal, inLocal
-		case !localChanged && remoteChanged:
-			take, present = remoteVal, inRemote
-		case sameField(inLocal, localVal, inRemote, remoteVal):
-			take, present = localVal, inLocal
-		default:
-			return mergeStrategyResult{resolved: false}
-		}
-		if present {
-			merged[key] = take
-		}
-	}
-
-	mergedRaw, err := ecf.Encode(merged)
-	if err != nil {
-		return mergeStrategyResult{resolved: false}
-	}
-	mergedEnt, err := entity.NewEntity(baseEnt.Type, cbor.RawMessage(mergedRaw))
-	if err != nil {
-		return mergeStrategyResult{resolved: false}
-	}
-	mergedHash, err := cs.Put(mergedEnt)
-	if err != nil {
-		return mergeStrategyResult{resolved: false}
-	}
-
-	return mergeStrategyResult{resolved: true, hash: mergedHash}
+	return mergeStrategyResult{resolved: true, hash: h}
 }
 
 // fieldMap decodes data as a map of text keys to each value's own bytes. ok is

@@ -132,6 +132,13 @@ type PeerClient struct {
 	// validator plays the remote of a pull (revision_partial_reader.go).
 	// nil = drain-as-before.
 	revisionRemote *scriptedRevisionRemote
+
+	// noSessionGrant makes the session handshake deliver no grant in
+	// authenticate: S-4's initiator with an empty assembly. Set before
+	// PerformHandshake. sessionGrant is the token it delivered, zero when it
+	// delivered none.
+	noSessionGrant bool
+	sessionGrant   entity.Entity
 }
 
 // bgFrame carries one routed frame from the background reader to a waiting

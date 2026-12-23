@@ -194,9 +194,21 @@ func (d *Dispatcher) DispatchLocalExecute(ctx context.Context, req LocalExecuteR
 	// subdispatch_resource_dimension_test.go exercises both sub-dispatch directions
 	// but never enters through DispatchLocalExecute, which is how every SDK consumer
 	// dispatches.)
-	return rootCtx.Execute(ctx, req.URI, req.Operation, req.Params,
+	opts := []handler.ExecuteOption{
 		handler.WithCapability(req.CallerCapability),
-		handler.WithResource(req.Resource))
+		handler.WithResource(req.Resource),
+	}
+	// A remote target reads no hctx.Included (that is the local child's), so
+	// req.Included rides the EXECUTE's included instead: a subscribe's
+	// deliver_token and its signature reach the peer that checks them.
+	if len(req.Included) > 0 && isRemoteURI(req.URI, d.LocalPeerID) {
+		chain := make([]entity.Entity, 0, len(req.Included))
+		for _, e := range req.Included {
+			chain = append(chain, e)
+		}
+		opts = append(opts, handler.WithIncludedChain(chain))
+	}
+	return rootCtx.Execute(ctx, req.URI, req.Operation, req.Params, opts...)
 }
 
 // makeLocalExecute returns a closure that dispatches a local Execute request
@@ -388,6 +400,9 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			// -C Am. 7 §13.1: a handler the peer started is "inside an executing
 			// handler" too (HandlerPattern set), so its outbound sub-dispatch is
 			// gated here like any other; only the peer-root dispatch is not.
+			if refused := d.openOnlyRefusal(ctx, uri); refused != nil {
+				return refused, nil
+			}
 			if callerCtx.HandlerPattern != "" {
 				if code, msg, ok := d.authorizeOutboundSubdispatch(uri, operation, resource, execOpts.Capability, execOpts.IncludedChain, callerCtx.HandlerGrant); !ok {
 					d.debugf("outbound sub-dispatch to %s refused: %s: %s", uri, code, msg)

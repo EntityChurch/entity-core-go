@@ -71,6 +71,9 @@ func runRevisionPartialReaderRows(ctx context.Context, client *PeerClient, r *Ch
 	r.Run(rowRevisionAncestorsAdmitted, func() CheckOutcome {
 		return revisionAncestorsAdmitted(ctx, client)
 	})
+	r.Run(rowAmbientSendCarriesTheDeliveredGrant, func() CheckOutcome {
+		return ambientSendCarriesTheDeliveredGrant(ctx, client)
+	})
 }
 
 // revisionUnder sends one revision operation under a delegated capability
@@ -259,7 +262,15 @@ type scriptedRevisionRemote struct {
 	serves   map[hash.Hash]entity.Entity // served by fetch-entities
 
 	mu    sync.Mutex
-	asked []string // operations received, in order
+	asked []string          // operations received, in order
+	envs  []entity.Envelope // the requests as they arrived, root and included
+}
+
+// Received returns the requests the remote answered, as they arrived.
+func (s *scriptedRevisionRemote) Received() []entity.Envelope {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]entity.Envelope(nil), s.envs...)
 }
 
 func (s *scriptedRevisionRemote) Asked() []string {
@@ -279,6 +290,7 @@ func (c *PeerClient) handleRevisionRemote(env entity.Envelope) bool {
 	}
 	st.mu.Lock()
 	st.asked = append(st.asked, execData.Operation)
+	st.envs = append(st.envs, env)
 	st.mu.Unlock()
 
 	status := uint(200)

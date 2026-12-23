@@ -456,18 +456,69 @@ func resolveDeletionStrategy(hctx *handler.HandlerContext, configPrefix, relPath
 // every path of that merge above every step of §5.1's cascade; a half left
 // empty is resolved by the cascade. Read for one merge and never written.
 // Validated at call time (validate) before anything is fetched or merged.
+//
+// It also carries what the rest of FOLLOWING §4.3 item 3's precedence needs:
+// keep-both's per-call fields (H-8, §3r.1), and the merge base's rule record
+// (R-4), which — where the base binds one — decides every path the per-call
+// rule leaves open, a path no entry matches taking the default, never §5.1's
+// peer-local cascade.
 type mergeOverride struct {
 	strategy           string
 	deletionResolution string
+
+	keepBothFields      []string
+	keepBothOrder       string
+	keepBothOrderBeside string
+
+	// record is the merge base's rule record; nil where the base binds none,
+	// or the operation reads none (fast-forward, cherry-pick, revert).
+	record *ruleRecord
+	// sides holds the two ordered heads' bindings for a beside read.
+	sides *headBindings
 }
 
 // deletionStrategyFor is the per-call deletion_resolution if set, else the
-// cascade's answer for relPath.
+// merge base's rule record's (step 0), else the cascade's answer for relPath.
 func (o mergeOverride) deletionStrategyFor(hctx *handler.HandlerContext, configPrefix, relPath string) deletionStrategy {
 	if o.deletionResolution != "" {
 		return deletionStrategy(o.deletionResolution)
 	}
+	if o.record != nil {
+		return o.record.deletionFor(relPath)
+	}
 	return resolveDeletionStrategy(hctx, configPrefix, relPath)
+}
+
+// strategyFor is the per-call strategy if set, else step 0's, else §5.1's
+// cascade.
+func (o mergeOverride) strategyFor(hctx *handler.HandlerContext, configPrefix, relPath string, local, remote hash.Hash) strategyChoice {
+	if o.strategy == "" && o.record != nil {
+		return o.record.strategyFor(relPath)
+	}
+	return findMergeStrategy(hctx, configPrefix, relPath, o.strategy, local, remote)
+}
+
+// keepBoth is keep-both's rule for this merge, each field the per-call
+// value, else the record's.
+func (o mergeOverride) keepBoth() keepBothRule {
+	k := keepBothRule{
+		fields: normalizeKeepBothFields(o.keepBothFields),
+		order:  o.keepBothOrder,
+		beside: validBeside(o.keepBothOrderBeside),
+		sides:  o.sides,
+	}
+	// A per-call value read as absent (a beside that is not a clean relative
+	// path, an empty field list) gives none, and the record's decides.
+	if k.beside == "" && o.record != nil {
+		k.beside = o.record.keepBothOrderBeside
+	}
+	if k.fields == nil && o.record != nil {
+		k.fields = o.record.keepBothFields
+	}
+	if k.order == "" && o.record != nil {
+		k.order = o.record.keepBothOrder
+	}
+	return k
 }
 
 // validate answers §3c.3 item 4's 400 invalid_strategy: a per-call

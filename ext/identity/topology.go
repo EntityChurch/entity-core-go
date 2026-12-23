@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -170,7 +171,7 @@ func IdentityConfersFunction(
 // counted. The chain walk is withdrawn.
 func IdentityIsAuthorizedRevoker(
 	cs store.ContentStore,
-	li store.LocationIndex,
+	li store.LocationIndex, self crypto.PeerID,
 	ix *attestation.Index,
 	q *quorum.Handler,
 	revoker hash.Hash,
@@ -178,7 +179,7 @@ func IdentityIsAuthorizedRevoker(
 	targetCert types.AttestationData,
 ) bool {
 	target := attestation.AttestationRef{Hash: targetCertHash, Data: targetCert}
-	return removalAnswersToAnchor(cs, li, ix, q, namedHandle(cs, li, target), revoker) == nil
+	return removalAnswersToAnchor(cs, li, self, ix, q, namedHandle(cs, li, target), revoker) == nil
 }
 
 type errString string

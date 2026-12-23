@@ -316,7 +316,7 @@ func TestPublishAttestationChecksTheOldPath(t *testing.T) {
 // quorum_not_found, a row of IDENTITY's table.
 func TestConfigureNamingAnAbsentQuorumIs404(t *testing.T) {
 	s := newIdentitySeat(t)
-	_, err := Startup(context.Background(), s.h.cs, s.li, s.h.att, s.h.q, s.kp, s.identity,
+	_, err := Startup(context.Background(), s.h.cs, s.li, s.h.selfPeer(), s.h.att, s.h.q, s.kp, s.identity,
 		types.IdentityConfigureRequestData{TrustsQuorum: fakeHash(0x60)})
 	ce, ok := err.(*configureErr)
 	if !ok || ce.code != 404 || ce.kind != "quorum_not_found" {

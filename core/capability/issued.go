@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/fxamacker/cbor/v2"
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
@@ -248,6 +249,22 @@ func IssuedRootsFor(cs store.ContentStore, li store.LocationIndex, grantee hash.
 	return out, nil
 }
 
+// PeerConfigAuthority names the authority a peer_config record confers: the
+// RECORD, by its content hash, on either road `configure` takes — at a
+// caller's request (minted under the caller's capability, IDENTITY repair set
+// §7.6 rule 1) or as the peer's own act. Its trusts_quorum, controllers and
+// controller_grants are parameters no capability checks, so a generation under
+// it exists only because `configure` wrote that exact record, and a record
+// planted by tree put has none (binding-admits Am. 9 §22.2, the IDENTITY row;
+// §20.1: no record arms by an absent field). Until 2026-12-11 it was named by
+// minted_under alone, and a record with no minted_under was read as the
+// peer's own and live. Bound at system/identity/peer-config. Every reader of the record asks it
+// (binding-admits §23.4: an unproved record is not configured for any of
+// them), storedAuthorityRoots included.
+func PeerConfigAuthority(record hash.Hash) string {
+	return "identity-configure:" + record.String()
+}
+
 // storedAuthorityRoots returns the root of every chain a stored entry
 // carrying minted_under rests on, read from durable state, and a count of the
 // entries it could not judge: a bound entity that is not held, a minted_under
@@ -261,13 +278,20 @@ func IssuedRootsFor(cs store.ContentStore, li store.LocationIndex, grantee hash.
 // not its record is. Another peer's namespace, and any path outside the
 // homes, is not read: what is stored there is no authority a reader here
 // honors. An entry whose data carries no minted_under, or minted_under null
-// (§1.3), is not counted. A listing that fails is an error.
+// (§1.3), is not counted, and neither is a peer_config `configure` did not
+// write (no generation under PeerConfigAuthority): unproved, it is absent for
+// every reader (binding-admits §23.4), and a root it names rests nothing on
+// this peer. A listing that fails is an error.
 func storedAuthorityRoots(cs store.ContentStore, li store.LocationIndex) ([]entity.Entity, int, error) {
 	bound, err := authorityBindings(li)
 	if err != nil {
 		return nil, 0, storageErr("issued roots: list stored entries", err)
 	}
 	durable := store.DurableContent(cs)
+	ns := ""
+	if n, ok := li.(interface{ LocalNS() string }); ok {
+		ns = n.LocalNS()
+	}
 	unjudged := 0
 	var roots []entity.Entity
 	for _, b := range bound {
@@ -275,6 +299,16 @@ func storedAuthorityRoots(cs store.ContentStore, li store.LocationIndex) ([]enti
 		if !ok {
 			unjudged++
 			continue
+		}
+		if e.Type == types.TypeIdentityPeerConfig {
+			armed, err := store.RetainsUnder(durable, store.BoundEffect(Canonicalize(b.Path, crypto.PeerID(ns)), PeerConfigAuthority(e.ContentHash)))
+			if err != nil {
+				unjudged++
+				continue
+			}
+			if !armed {
+				continue
+			}
 		}
 		link, carries, err := storedMintedUnder(e)
 		if err != nil {

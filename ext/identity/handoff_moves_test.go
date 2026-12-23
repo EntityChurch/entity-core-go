@@ -86,7 +86,7 @@ func TestHandoffMoves_ConfigureAfterAHandoffMintsTheNewKey(t *testing.T) {
 	hk, k2 := c.v.hk, c.k(0x35)
 	c.handoff(hk, k2, c.v.cert)
 	self := c.k(0x30 + 0x0e)
-	res, err := Startup(context.Background(), c.cs, c.li, c.att, c.q, self.kp, self.id,
+	res, err := Startup(context.Background(), c.cs, c.li, c.h.selfPeer(), c.att, c.q, self.kp, self.id,
 		types.IdentityConfigureRequestData{TrustsQuorum: c.v.q, ControllerGrants: c.grants})
 	if err != nil {
 		t.Fatal(err)
@@ -112,7 +112,7 @@ func TestHandoffMoves_ConfigureAfterAHandoffMintsTheNewKey(t *testing.T) {
 func TestHandoffMoves_TheResolverAnswersTheNewKey(t *testing.T) {
 	c := newCapSeat(t, 0x40)
 	hk, k2 := c.v.hk, c.k(0x45)
-	resolve := makeIdentityResolvedResolver(c.att, c.q)
+	resolve := makeIdentityResolvedResolver(c.att, c.q, c.h.selfPeer)
 	if got, err := resolve(context.Background(), c.v.q, c.cs, c.li, 0); err != nil || got != hk.id.ContentHash {
 		t.Fatalf("control: before the handoff the resolver → %v, %v; want hk", got, err)
 	}
@@ -222,10 +222,10 @@ func TestHandoffMoves_TheAnchorStillCertifiesAHandedOffKey(t *testing.T) {
 	hk, k2 := c.v.hk, c.k(0xa5)
 	c.handoff(hk, k2, c.v.cert)
 	ix := c.att.Index()
-	if !ownQuorumCertified(c.cs, c.li, ix, c.q, c.v.q, k2.id.ContentHash) {
+	if !ownQuorumCertified(c.cs, c.li, c.h.selfPeer(), ix, c.q, c.v.q, k2.id.ContentHash) {
 		t.Error("a handoff's new key is not a handle Q certified (§8.4 item 58's handoff half, closed by §7.12)")
 	}
-	if !ownQuorumCertified(c.cs, c.li, ix, c.q, c.v.q, hk.id.ContentHash) {
+	if !ownQuorumCertified(c.cs, c.li, c.h.selfPeer(), ix, c.q, c.v.q, hk.id.ContentHash) {
 		t.Error("a handed-off key is no longer a handle Q certified: a thief-seeded entry for it would now refuse Q's own events")
 	}
 }

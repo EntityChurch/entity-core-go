@@ -60,6 +60,14 @@ type EvalContext struct {
 	// road, compute's declared max_scope. Nil is "no ceiling known here"
 	// (CheckCallerPathBounded), for a hand-built context.
 	ServeBound []types.GrantEntry
+	// CallerBehalfCeiling is, on the entity-native road, the serve bound of
+	// the handler whose expression this is: the ceiling on an act the
+	// expression makes on its caller's behalf, a compute/apply under a
+	// capability it supplies (-C Am. 10 row 70; §6.8 row 1): the manifest's
+	// max_scope when declared, the handler's own grant when not. What it does
+	// on its own behalf stays bounded by its grant, Capability (row 2). Nil
+	// off that road: the evaluation capability is the ceiling (dualCheck).
+	CallerBehalfCeiling []types.GrantEntry
 
 	// createdScopes is every compute/scope this evaluation captured itself
 	// (evalLambda → CaptureScope). A closure over one of them is an entity

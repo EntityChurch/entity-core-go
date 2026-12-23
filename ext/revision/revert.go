@@ -170,11 +170,7 @@ func (h *Handler) handleRevert(ctx context.Context, req *handler.Request) (*hand
 	// auto-version suppressed for this prefix), and only then advance head
 	// and the active branch, once. A head that moved answers
 	// stale_local_head_retry before anything is applied.
-	stale := func() *handler.Response {
-		result := types.RevisionRevertResultData{Status: "stale_local_head_retry"}
-		resultEntity, _ := result.ToEntity()
-		return &handler.Response{Status: 200, Result: resultEntity}
-	}
+	stale := func() *handler.Response { return staleRevert(params.Version) }
 	if resp := h.transcribe(hctx, params.Prefix, "revert", localHead, versionHash, &cascadeWarnings, stale); resp != nil {
 		return resp, nil
 	}
@@ -218,4 +214,13 @@ func (h *Handler) handleRevert(ctx context.Context, req *handler.Request) (*hand
 	}
 	resultEntity, _ := result.ToEntity()
 	return &handler.Response{Status: 200, Result: resultEntity}, nil
+}
+
+// staleRevert is revert's answer when head moved before anything was applied:
+// no version, since none was made, and reverted as the request named it
+// (kept-version §3q.3). Until 2026-12-11 go sent a zero hash for both.
+func staleRevert(reverted hash.Hash) *handler.Response {
+	result := types.RevisionRevertResultData{Status: "stale_local_head_retry", Reverted: reverted}
+	resultEntity, _ := result.ToEntity()
+	return &handler.Response{Status: 200, Result: resultEntity}
 }

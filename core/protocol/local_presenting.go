@@ -57,6 +57,9 @@ func (d *Dispatcher) DispatchLocalEnvelopePresenting(ctx context.Context, env en
 	for _, e := range chain {
 		links = append(links, e)
 	}
+	if refused := d.openOnlyRefusal(ctx, execData.URI); refused != nil {
+		return d.makeResponse(execData.RequestID, refused)
+	}
 	if code, msg, ok := d.authorizeOutboundSubdispatch(execData.URI, execData.Operation, execData.Resource, presented, links, handlerGrant); !ok {
 		return entity.Envelope{}, fmt.Errorf("refusing remote delivery to %s: %s: %s", execData.URI, code, msg)
 	}

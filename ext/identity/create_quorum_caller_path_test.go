@@ -206,10 +206,7 @@ func TestCreateQuorumWritesNoPeerConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cs.Put(rec)
-	if err := li.Set(identityPeerConfigPath, rec.ContentHash); err != nil {
-		t.Fatal(err)
-	}
+	bindConfiguredPeerConfig(t, cs, li, unwiredPeer, rec)
 	create(2)
 	if now, _ := li.Get(identityPeerConfigPath); now != rec.ContentHash {
 		t.Fatal("create_quorum on a peer with a peer-config changed the record (repair set §7.8)")

@@ -292,3 +292,21 @@ func (o *OwnCode) Context() *HandlerContext {
 
 // Index is Context().LocationIndex: the index every own-code write goes through.
 func (o *OwnCode) Index() store.LocationIndex { return o.Context().LocationIndex }
+
+// OwnGrantCovers reports whether the grant bound for the handler at pattern,
+// read and verified exactly as OwnCodeContext reads it, covers every entry of
+// want in the local frame (a handler grant is this peer's root; §6.2's subset
+// relation, as `request` uses it). nil when it does. An absent, unverifiable
+// or undecodable grant covers nothing, and says so: a handler that serves
+// a surface only where its own grant reaches asks this before serving it
+// (DOMAIN-LOCAL-FILES LF-2: a root its grant does not cover is not mounted).
+func OwnGrantCovers(cs store.ContentStore, li store.LocationIndex, local crypto.PeerID, localIdentity hash.Hash, pattern string, want []types.GrantEntry) error {
+	grant := loadOwnGrant(cs, li, localIdentity, pattern)
+	if grant.ContentHash.IsZero() {
+		return fmt.Errorf("%w: no verified grant is bound at %s", ErrOwnCodeWriteDenied, GrantPath(pattern))
+	}
+	if err := capability.WithinCaller(want, grant, local, local); err != nil {
+		return fmt.Errorf("%w: the grant at %s does not cover it", ErrOwnCodeWriteDenied, GrantPath(pattern))
+	}
+	return nil
+}

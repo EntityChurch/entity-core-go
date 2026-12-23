@@ -36,6 +36,10 @@ func newCapSeat(t *testing.T, seed byte) *capSeat {
 	v := s.victim(seed)
 	s.li.Remove(contactsQuorumPublishPath(v.hk.id.ContentHash))
 	self := s.k(seed + 0x0e)
+	// The peer is "p", as the rows that dispatch to it say: peer_config's
+	// proof is named in the peer's namespace, and a dispatch context and the
+	// handler must agree on who the peer is (binding-admits §22.2).
+	s.h.SetupStore(s.cs, s.li, "p")
 	s.h.SetupAuthority(self.kp, self.id)
 	installOwnGrant(t, s.h)
 	grants := []types.GrantEntry{{
@@ -43,7 +47,7 @@ func newCapSeat(t *testing.T, seed byte) *capSeat {
 		Resources:  types.CapabilityScope{Include: []string{"*"}},
 		Operations: types.CapabilityScope{Include: []string{"get"}},
 	}}
-	if _, err := Startup(context.Background(), s.cs, s.li, s.att, s.q, self.kp, self.id,
+	if _, err := Startup(context.Background(), s.cs, s.li, s.h.selfPeer(), s.att, s.q, self.kp, self.id,
 		types.IdentityConfigureRequestData{TrustsQuorum: v.q, ControllerGrants: grants}); err != nil {
 		t.Fatal(err)
 	}

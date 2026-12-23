@@ -146,7 +146,7 @@ func (f *recordFixture) arriveController(callerCap entity.Entity) (hash.Hash, []
 
 func (f *recordFixture) peerConfig() types.IdentityPeerConfigData {
 	f.t.Helper()
-	pc, ok := loadPeerConfig(f.cs, f.li)
+	pc, ok := loadPeerConfig(f.cs, f.li, f.h.selfPeer())
 	if !ok {
 		f.t.Fatal("peer_config is not bound")
 	}
@@ -183,7 +183,7 @@ func TestConfigureControllerGrantsAreBoundedByTheCaller(t *testing.T) {
 	if st, code := f.configure(f.callerCap(nil), types.IdentityConfigureRequestData{TrustsQuorum: f.qID, ControllerGrants: beyond}); st != 403 || code != "scope_exceeds_authority" {
 		t.Fatalf("controller_grants beyond the caller's capability: %d %q, want 403 scope_exceeds_authority", st, code)
 	}
-	if _, ok := loadPeerConfig(f.cs, f.li); ok {
+	if _, ok := loadPeerConfig(f.cs, f.li, f.h.selfPeer()); ok {
 		t.Fatal("a refused configure persisted peer_config")
 	}
 	within := []types.GrantEntry{grantOn("system/type/*")}
@@ -254,8 +254,8 @@ func TestADeadRecordMintsNothing(t *testing.T) {
 
 	// The peer's own act: no link, so nothing to fail.
 	f := newRecordFixture(t)
-	w := &startupWriter{cs: f.cs, li: f.li}
-	if _, err := runConfigure(context.Background(), f.cs, f.li, w, f.att, f.q, f.kp, f.local,
+	w := &startupWriter{cs: f.cs, li: f.li, self: f.h.selfPeer()}
+	if _, err := runConfigure(context.Background(), f.cs, f.li, f.h.selfPeer(), w, f.att, f.q, f.kp, f.local,
 		types.IdentityConfigureRequestData{TrustsQuorum: f.qID}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -334,8 +334,8 @@ func TestRevokingTheRecordsLinkRevokesItsControllerCaps(t *testing.T) {
 
 	// The peer's own act: no link, so a marker cascades nothing.
 	g := newRecordFixture(t)
-	w := &startupWriter{cs: g.cs, li: g.li}
-	if _, err := runConfigure(context.Background(), g.cs, g.li, w, g.att, g.q, g.kp, g.local,
+	w := &startupWriter{cs: g.cs, li: g.li, self: g.h.selfPeer()}
+	if _, err := runConfigure(context.Background(), g.cs, g.li, g.h.selfPeer(), w, g.att, g.q, g.kp, g.local,
 		types.IdentityConfigureRequestData{TrustsQuorum: g.qID}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -369,5 +369,51 @@ func TestARecordBornDeadIsCapabilityExpired(t *testing.T) {
 	}
 	if now, _ := f.li.Get(identityPeerConfigPath); now != before {
 		t.Fatal("a configure born dead changed the bound peer_config")
+	}
+}
+
+// TestIssuedRootsFor_ARootAConfiguredPeerConfigRestsOnIsNamedAndAPlantedOneIsNot:
+// a withdrawal names the caller's root a configured peer_config rests on, and
+// never one a planted record names: unproved, the record is absent for every
+// reader (binding-admits §23.4; arch -11-o §2 item 2), storedAuthorityRoots
+// included. Before 2026-12-11 storedAuthorityRoots counted any record at the
+// path that carried minted_under.
+// Mutation: drop the armed check in storedAuthorityRoots → the planted
+// record's root is named, red.
+func TestIssuedRootsFor_ARootAConfiguredPeerConfigRestsOnIsNamedAndAPlantedOneIsNot(t *testing.T) {
+	f := newRecordFixture(t)
+	cc := f.callerCap(nil)
+	if st, code := f.configure(cc, types.IdentityConfigureRequestData{TrustsQuorum: f.qID}); st != 200 {
+		t.Fatalf("configure: %d %q", st, code)
+	}
+	got, err := capability.IssuedRootsFor(f.cs, f.li, f.callerID.ContentHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != cc.ContentHash {
+		t.Fatalf("named %v, want the caller's root the configured peer_config rests on (%s)", got, cc.ContentHash)
+	}
+
+	g := newRecordFixture(t)
+	planted := g.callerCap(nil)
+	ph := planted.ContentHash
+	pc, err := types.IdentityPeerConfigData{TrustsQuorum: g.qID, MintedUnder: &ph}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []entity.Entity{planted, pc} {
+		if _, err := g.cs.Put(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := g.li.Set(identityPeerConfigPath, pc.ContentHash); err != nil {
+		t.Fatal(err)
+	}
+	got, err = capability.IssuedRootsFor(g.cs, g.li, g.callerID.ContentHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("named %v from a peer_config planted by tree put, want none", got)
 	}
 }

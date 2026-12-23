@@ -101,6 +101,15 @@ func (h *Handler) SetupStore(cs store.ContentStore, li store.LocationIndex, peer
 	h.peerID = peerID
 }
 
+// selfPeer is this peer's ID, the namespace peer_config's retention
+// generation is named in (loadPeerConfig). Read under the lock: the quorum
+// resolver registered by SetupSubstrate may run before SetupStore.
+func (h *Handler) selfPeer() crypto.PeerID {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.peerID
+}
+
 // SetupSubstrate wires the attestation and quorum handler dependencies.
 // Required before any identity operation that delegates to the substrate
 // can run — which is essentially all of them.
@@ -118,7 +127,7 @@ func (h *Handler) SetupSubstrate(att *attestation.Handler, q *quorum.Handler) er
 		att.AddEntitledSigners(h.rotationEntitled)
 	}
 	if q != nil && att != nil {
-		if err := q.RegisterResolver(types.SignerResolutionIdentityResolved, makeIdentityResolvedResolver(att, q)); err != nil {
+		if err := q.RegisterResolver(types.SignerResolutionIdentityResolved, makeIdentityResolvedResolver(att, q, h.selfPeer)); err != nil {
 			return err
 		}
 	}

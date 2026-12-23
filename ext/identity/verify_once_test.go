@@ -43,7 +43,7 @@ func newVerifyOnceFixture(t *testing.T, tag byte) *verifyOnceFixture {
 	// authorized revoker here (companion DRAFT 16 item 56).
 	pc, _ := types.IdentityPeerConfigData{TrustsQuorum: f.qID}.ToEntity()
 	f.cs.Put(pc)
-	f.li.Set(identityPeerConfigPath, pc.ContentHash)
+	bindConfiguredPeerConfig(t, f.cs, f.li, unwiredPeer, pc)
 	return f
 }
 
@@ -80,7 +80,7 @@ func (f *verifyOnceFixture) put(a types.AttestationData) hash.Hash {
 }
 
 func (f *verifyOnceFixture) verify(h hash.Hash, a types.AttestationData) error {
-	return IdentityVerifyCert(f.cs, f.li, f.att.Index(), f.q, h, a)
+	return IdentityVerifyCert(f.cs, f.li, unwiredPeer, f.att.Index(), f.q, h, a)
 }
 
 // Repair set §7.7 rule 2: every link chain[1:] passes steps 1–4 in full,
@@ -139,7 +139,7 @@ func TestIdentityVerifyCert_AMutualPairVerifies(t *testing.T) {
 			continue
 		}
 		terminate := IdentityIsQuorumLink(f.cs, f.li)
-		find := identityFindAuthorizing(nil, f.cs, f.li, f.att.Index(), f.q)
+		find := identityFindAuthorizing(nil, f.cs, f.li, unwiredPeer, f.att.Index(), f.q)
 		chainA, _ := attestation.WalkAttestingChain(hA, a, terminate, find, 0)
 		chainB, _ := attestation.WalkAttestingChain(hB, b, terminate, find, 0)
 		if len(chainA) != 3 || chainA[1].Hash != hB || chainA[2].Hash != hC ||

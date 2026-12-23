@@ -276,7 +276,7 @@ func (h *Handler) handleRevokeAttestation(ctx context.Context, req *handler.Requ
 	// (companion DRAFT 16 item 56), never the root of the target's chain:
 	// a root is not an authority (item 55), and a revocation authored by one
 	// would not count here.
-	quorumID, ok := readerAnchorFor(hctx.Store, hctx.LocationIndex, att.Index(), q, namedHandle(hctx.Store, hctx.LocationIndex, target))
+	quorumID, ok := readerAnchorFor(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID, att.Index(), q, namedHandle(hctx.Store, hctx.LocationIndex, target))
 	if !ok {
 		return handler.NewErrorResponse(400, "invalid_request",
 			"this peer holds no anchor for the target's identity")
@@ -356,7 +356,7 @@ func (h *Handler) handleRevokeAttestation(ctx context.Context, req *handler.Requ
 // authorizes, so the controller is told (PI-5 recovery_signal).
 func (h *Handler) cascadeCapCleanupOnRevoke(hctx *handler.HandlerContext, target attestation.AttestationRef) {
 	revokedAttested := target.Data.Attested
-	if anchor, ok := agentAnchor(hctx.Store, hctx.LocationIndex); ok && target.Data.Attesting == anchor &&
+	if anchor, ok := agentAnchor(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID); ok && target.Data.Attesting == anchor &&
 		IdentityConfersFunction(hctx.Store, target.Data, types.FunctionController) {
 		if f := h.endHolders(hctx, h.endedKeys(hctx, target), "revoke_attestation-cascade"); f != nil {
 			_, _, _ = emitControllerEvent(hctx, types.EventSubkindRecoverySignal, HandlerIDRevokeCapCleanup,
@@ -580,10 +580,10 @@ func (h *Handler) handleProcessAttestation(ctx context.Context, req *handler.Req
 	// produces no binding: unbinding on its failure let any caller granted
 	// the op delete an attestation a local create kept bound for its
 	// signatures (items 52 and 59; py SA-PY-112).
-	if err := IdentityVerifyCert(hctx.Store, hctx.LocationIndex, att.Index(), q, entHash, a); err != nil {
+	if err := IdentityVerifyCert(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID, att.Index(), q, entHash, a); err != nil {
 		return handler.NewErrorResponse(400, "attestation_not_verified", err.Error())
 	}
-	if r := lifecycleApplies(nil, hctx.Store, hctx.LocationIndex, att.Index(), q, entHash, a); r != nil {
+	if r := lifecycleApplies(nil, hctx.Store, hctx.LocationIndex, hctx.LocalPeerID, att.Index(), q, entHash, a); r != nil {
 		return handler.NewErrorResponse(r.status, r.code, r.msg)
 	}
 
@@ -816,11 +816,11 @@ func (h *Handler) localCreateProcessed(hctx *handler.HandlerContext, att *attest
 }
 
 func localCreateVerified(hctx *handler.HandlerContext, att *attestation.Handler, q *quorum.Handler, path string, h hash.Hash, a types.AttestationData) *handler.Response {
-	if err := IdentityVerifyCert(hctx.Store, hctx.LocationIndex, att.Index(), q, h, a); err != nil {
+	if err := IdentityVerifyCert(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID, att.Index(), q, h, a); err != nil {
 		resp, _ := handler.NewErrorResponse(400, "attestation_not_verified", err.Error())
 		return resp
 	}
-	if r := lifecycleApplies(nil, hctx.Store, hctx.LocationIndex, att.Index(), q, h, a); r != nil {
+	if r := lifecycleApplies(nil, hctx.Store, hctx.LocationIndex, hctx.LocalPeerID, att.Index(), q, h, a); r != nil {
 		resp, _ := handler.NewErrorResponse(r.status, r.code, r.msg)
 		return resp
 	}

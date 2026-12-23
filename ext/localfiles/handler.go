@@ -2,6 +2,7 @@ package localfiles
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -104,13 +106,33 @@ func (h *Handler) StartWatching(ctx context.Context, rootName string, cs store.C
 	}
 
 	const debounceMs = 2000
-	w, err := newWatcher(root, debounceMs, cs, li, h.logger, h.statCache)
+	own, err := h.ownIndex(cs, li, peerIdentityHash)
+	if err != nil {
+		return err
+	}
+	// LF-2: the watcher, the lazy population on read and the reverse write
+	// run on LOCAL-FILES' own grant (§9), so a root is mounted only where
+	// that grant covers its prefix. One it does not cover is not mounted —
+	// unmapped, so nothing of it is served or written — and its watcher
+	// state reads error naming the prefix: never half-mounted, writing one
+	// direction and refused in the other.
+	if err := h.rootCovered(cs, li, peerIdentityHash, root.Prefix); err != nil {
+		h.mu.Lock()
+		if h.roots[rootName] == root {
+			delete(h.roots, rootName)
+		}
+		h.mu.Unlock()
+		msg := fmt.Sprintf("root %q is not mounted: LOCAL-FILES' grant does not cover its prefix %q (DOMAIN-LOCAL-FILES §3.1, §9): %v", rootName, root.Prefix, err)
+		h.persistWatcherState(cs, own, rootName, "error", 0, msg)
+		return fmt.Errorf("%w: %s", ErrRootNotCovered, msg)
+	}
+	w, err := newWatcher(root, debounceMs, cs, own, h.logger, h.statCache)
 	if err != nil {
 		// Row 3: record watcher liveness as a TREE FACT so any renderer can
 		// read it, not just an in-process Go consumer. A restart/auto-started
 		// watcher that failed to start otherwise reads identically to a healthy
 		// one — the silent state a Local Files panel had to print "unknown" for.
-		h.persistWatcherState(cs, li, rootName, "error", 0, err.Error())
+		h.persistWatcherState(cs, own, rootName, "error", 0, err.Error())
 		return fmt.Errorf("create watcher: %w", err)
 	}
 	w.bgCtx = &store.MutationContext{
@@ -130,7 +152,7 @@ func (h *Handler) StartWatching(ctx context.Context, rootName string, cs store.C
 	}
 
 	w.Start(ctx)
-	h.persistWatcherState(cs, li, rootName, "active", debounceMs, "")
+	h.persistWatcherState(cs, own, rootName, "active", debounceMs, "")
 	return nil
 }
 
@@ -153,9 +175,12 @@ func (h *Handler) persistWatcherState(cs store.ContentStore, li store.LocationIn
 		return
 	}
 	if _, err := cs.Put(ent); err != nil {
+		h.logf("local-files: persist watcher state for %q: %v", rootName, err)
 		return
 	}
-	_ = li.Set("system/config/local/files/watch/"+rootName, ent.ContentHash)
+	if err := li.Set("system/config/local/files/watch/"+rootName, ent.ContentHash); err != nil {
+		h.logf("local-files: persist watcher state for %q: %v", rootName, err)
+	}
 }
 
 // Manifest returns the handler's self-description (v1.2 §5.5).
@@ -181,14 +206,20 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			"get-request": {InputType: TypeGetRequest, OutputType: types.TypeContentGetResponse},
 		},
 		InternalScope: []types.GrantEntry{
+			// §3.1's domain-native prefix, and (LF-2) the prefix of every
+			// root this peer serves: the files plane mounts a person's
+			// folder at files/{id}/ (APP-CONVENTION-FILES), so files/* is
+			// declared beside local/files/*. A root under neither is not
+			// mounted (StartWatching) unless a deployment widens this grant,
+			// which is the administration configuring that root already is.
 			{
 				Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
-				Resources:  types.CapabilityScope{Include: []string{"local/files/*"}},
+				Resources:  types.CapabilityScope{Include: []string{"local/files/*", "files/*"}},
 				Operations: types.CapabilityScope{Include: []string{"get", "put"}},
 			},
 			{
 				Handlers:   types.CapabilityScope{Include: []string{"system/subscription"}},
-				Resources:  types.CapabilityScope{Include: []string{"local/files/*"}},
+				Resources:  types.CapabilityScope{Include: []string{"local/files/*", "files/*"}},
 				Operations: types.CapabilityScope{Include: []string{"subscribe", "unsubscribe"}},
 			},
 			{
@@ -201,8 +232,72 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 				Resources:  types.CapabilityScope{Include: []string{"system/content/descriptor/*"}},
 				Operations: types.CapabilityScope{Include: []string{"put"}},
 			},
+			// LF-3: reading the root mappings at startup, and the watcher
+			// configuration `watch` writes (§9: handler-authorized).
+			{
+				Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+				Resources:  types.CapabilityScope{Include: []string{"system/config/local/files/*"}},
+				Operations: types.CapabilityScope{Include: []string{"get"}},
+			},
+			{
+				Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+				Resources:  types.CapabilityScope{Include: []string{"system/config/local/files/watch/*"}},
+				Operations: types.CapabilityScope{Include: []string{"put"}},
+			},
 		},
 	}
+}
+
+// ErrRootNotCovered is LF-2's refusal: a root whose prefix LOCAL-FILES' own
+// grant does not cover is not mounted.
+var ErrRootNotCovered = errors.New("local-files: root not mounted")
+
+// rootGrant is what serving a root takes of LOCAL-FILES' grant (LF-2):
+// system/tree get and put, and system/subscription subscribe and unsubscribe,
+// on the root's prefix.
+func rootGrant(prefix string) []types.GrantEntry {
+	under := []string{strings.TrimSuffix(prefix, "/") + "/*"}
+	return []types.GrantEntry{
+		{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Resources:  types.CapabilityScope{Include: under},
+			Operations: types.CapabilityScope{Include: []string{"get", "put"}},
+		},
+		{
+			Handlers:   types.CapabilityScope{Include: []string{"system/subscription"}},
+			Resources:  types.CapabilityScope{Include: under},
+			Operations: types.CapabilityScope{Include: []string{"subscribe", "unsubscribe"}},
+		},
+	}
+}
+
+// rootCovered is nil when LOCAL-FILES' grant, as bound and verified now,
+// covers rootGrant(prefix). It fails closed with no local peer named, and
+// with no grant bound.
+func (h *Handler) rootCovered(cs store.ContentStore, li store.LocationIndex, identity hash.Hash, prefix string) error {
+	h.mu.Lock()
+	local := h.localNS
+	h.mu.Unlock()
+	if local == "" {
+		return fmt.Errorf("the local peer is not named yet, so the grant cannot be read in its frame")
+	}
+	return handler.OwnGrantCovers(store.DurableContent(cs), store.DurableIndex(li), crypto.PeerID(local), identity, handlerPattern, rootGrant(prefix))
+}
+
+// ownIndex is the index LOCAL-FILES' own code writes through (core -C Am. 8
+// §14; DOMAIN-LOCAL-FILES §9): the peer's, judged against its grant, so a
+// watcher writes only what that grant covers — local/files/* — whatever
+// prefix a root config names. Until 2026-12-10 a watcher wrote through the
+// peer's index, judged by nothing. It refuses with no local peer named yet
+// (StartReverseWrite names it): a path cannot be placed without it.
+func (h *Handler) ownIndex(cs store.ContentStore, li store.LocationIndex, identity hash.Hash) (store.LocationIndex, error) {
+	h.mu.Lock()
+	local := h.localNS
+	h.mu.Unlock()
+	if local == "" {
+		return nil, fmt.Errorf("local-files: the local peer is not named yet, so a watcher's writes cannot be judged")
+	}
+	return handler.NewOwnCode(store.DurableContent(cs), store.DurableIndex(li), crypto.PeerID(local), identity, handlerPattern).Index(), nil
 }
 
 // RegisterTypes registers domain types into the type registry.

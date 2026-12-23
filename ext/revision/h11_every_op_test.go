@@ -59,12 +59,9 @@ func TestH11_EveryOperationCompletesAPendingApply(t *testing.T) {
 		}, nil},
 		{"fetch", func(hash.Hash) interface{} { return types.RevisionFetchParamsData{Prefix: "data/"} }, nil},
 		{"fetch-diff", func(hash.Hash) interface{} { return types.RevisionFetchDiffParamsData{Prefix: "data/"} }, nil},
-		{"push", func(hash.Hash) interface{} { return types.RevisionPushParamsData{Prefix: "data/", Remote: testRemote} },
-			func(t *testing.T, f *autoVersionFixture, v hash.Hash) {
-				if got, _ := f.li.Get(remotePath(f.prefixHash("data/"), testRemote)); got != v {
-					t.Errorf("push recorded %s for the remote, want the applied version %s", got, v)
-				}
-			}},
+		// push is not here: it answers 501 and serves nothing (FOLLOWING
+		// R-8: go's push cannot send), so there is no prefix read for an
+		// unfinished apply to precede.
 	}
 	for _, tc := range ops {
 		t.Run(tc.op, func(t *testing.T) {

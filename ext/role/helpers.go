@@ -278,15 +278,13 @@ func loadDerivedTokenLinkChecked(cs store.ContentStore, li store.LocationIndex, 
 	return link, true, nil
 }
 
-// issuedCap is the result of issueRoleDerivedCap: the cap entity, its
-// content hash, the storage path the cap was bound at, and the V7 §3.5
-// invariant pointer path its signature was bound at (the sole signature
-// location for role-derived caps — no sibling copy; see
-// issueRoleDerivedCap step 4). Rollback/sweep sites unbind both precisely.
+// issuedCap is the result of issueRoleDerivedCap: the cap's content hash
+// and the storage path it was bound at. Rollback and sweep sites unbind the
+// cap's path; the signature ROLE kept over it is never unbound by ROLE
+// (ROLE Am. 1 §8.3: it is collectable once the token is not held).
 type issuedCap struct {
-	CapHash          hash.Hash
-	CapPath          string
-	SigInvariantPath string
+	CapHash hash.Hash
+	CapPath string
 }
 
 // issueRoleDerivedCap creates and persists a role-derived capability
@@ -375,7 +373,7 @@ func issueRoleDerivedCap(
 	if err != nil {
 		return issuedCap{}, err
 	}
-	kept, release, err := hctx.KeepSignatureAhead(sigEnt, localIdentity)
+	_, release, err := hctx.KeepSignatureAhead(sigEnt, localIdentity)
 	defer release()
 	if err != nil {
 		return issuedCap{}, fmt.Errorf("keep role-derived cap signature: %w", err)
@@ -390,12 +388,9 @@ func issueRoleDerivedCap(
 			return issuedCap{}, fmt.Errorf("role-derived cap: %w", err)
 		}
 	}
-	sigInvariantPath := kept.Path
-
 	return issuedCap{
-		CapHash:          capEnt.ContentHash,
-		CapPath:          capPath,
-		SigInvariantPath: sigInvariantPath,
+		CapHash: capEnt.ContentHash,
+		CapPath: capPath,
 	}, nil
 }
 
@@ -428,17 +423,6 @@ func writeRoleDerivedTokenLink(
 		return fmt.Errorf("bind role-derived token link: %w", err)
 	}
 	return nil
-}
-
-// roleDerivedCapSigInvariantPath returns the V7 §3.5 invariant pointer
-// path the role-derived cap's signature was bound at by
-// issueRoleDerivedCap (signer = the local peer; target = capHash). The
-// sweeps bind/unbind via this so the invariant path is removed in
-// lock-step with the cap, matching the bind side exactly (no drift —
-// hctx.LocalPeerID is the same peer_id string issueRoleDerivedCap
-// recovers from localIdentity).
-func roleDerivedCapSigInvariantPath(hctx *handler.HandlerContext, capHash hash.Hash) string {
-	return types.InvariantSignaturePath(hctx.LocalPeerID.String(), capHash)
 }
 
 // sweepRoleDerivedTokens deletes every role-derived cap binding for
@@ -480,7 +464,6 @@ func sweepRoleDerivedTokens(hctx *handler.HandlerContext, context string, peerHa
 	}
 	for _, e := range entries {
 		hctx.TreeRemove(e.Path, "role-derived-sweep")
-		hctx.TreeRemove(roleDerivedCapSigInvariantPath(hctx, e.Hash), "role-derived-sweep-invariant-sig")
 	}
 	// Also clear linkage entities for this peer (all roles).
 	linkPrefix := roleRoot + "/" + context + "/" + derivedSeg + "/" + HashHex(peerHash) + "/"
@@ -519,7 +502,6 @@ func sweepRoleDerivedTokensForRole(hctx *handler.HandlerContext, context string,
 	if _, removed, _, err := hctx.TreeRemove(capPath, "unassign-revoke"); err == nil && removed {
 		revoked = append(revoked, link.TokenHash)
 	}
-	hctx.TreeRemove(roleDerivedCapSigInvariantPath(hctx, link.TokenHash), "unassign-revoke-invariant-sig")
 	hctx.TreeRemove(DerivedTokenLinkPath(context, peerHash, roleName), "unassign-link-remove")
 	return revoked, nil
 }
@@ -540,7 +522,6 @@ func revokeReDerivedOld(hctx *handler.HandlerContext, context string, peerHash h
 		return nil
 	}
 	hctx.TreeRemove(RoleDerivedTokenPath(context, peerHash, old), "re-derive-revoke")
-	hctx.TreeRemove(roleDerivedCapSigInvariantPath(hctx, old), "re-derive-revoke-invariant-sig")
 	return []hash.Hash{old}
 }
 
@@ -550,7 +531,6 @@ func revokeReDerivedOld(hctx *handler.HandlerContext, context string, peerHash h
 func rollBackIssuedCap(hctx *handler.HandlerContext, cap issuedCap, reason string) {
 	_ = revokeRoleDerived(hctx, cap.CapHash, reason) // best effort on a path already failing
 	hctx.TreeRemove(cap.CapPath, reason)
-	hctx.TreeRemove(cap.SigInvariantPath, reason)
 }
 
 // revokeRoleDerived writes the revocation marker for a role-derived

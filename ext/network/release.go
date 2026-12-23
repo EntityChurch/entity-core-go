@@ -156,11 +156,14 @@ func (h *Handler) handleStatus(ctx context.Context, req *handler.Request) (*hand
 	})
 }
 
-// handleClose implements §4.4 close: best-effort remote notification, then
-// the local §3.13 close transition. Subscription disposition follows the
-// reason (§9.1): shutdown expects the remote to drop its subscriptions;
-// idle/migration preserve them for resumption — locally there is nothing to
-// delete on either branch (release-peer owns lifecycle teardown).
+// handleClose implements §4.4 close: the session to the peer is closed by
+// core §4.0 *Close* (peer.CloseRemote: what was admitted is answered, then
+// CLOSE), then the local §3.13 close is recorded. N-16 retired §9.2's
+// `connect` `close` EXECUTE: no core declares it and no peer serves it, and an
+// EXECUTE answered 200 says nothing about which requests were admitted. The
+// reason (§9.1) stays NETWORK's local record; it decided only whether the
+// other end dropped the closer's subscriptions, which is SUBSCRIPTION's act,
+// so a peer that wants them gone cancels them there before it closes.
 func (h *Handler) handleClose(ctx context.Context, req *handler.Request) (*handler.Response, error) {
 	hctx := req.Context
 	if hctx == nil || hctx.Store == nil || hctx.LocationIndex == nil {
@@ -183,19 +186,7 @@ func (h *Handler) handleClose(ctx context.Context, req *handler.Request) (*handl
 	}
 	peerID := crypto.PeerID(params.PeerID)
 
-	// Best-effort remote close notification (§9.2). The cohort's connect
-	// handlers predate a `close` operation — an unknown_operation error (or
-	// a dead transport) must not block the local close.
-	if p.IsConnected(peerID) {
-		closeURI := fmt.Sprintf("entity://%s/system/protocol/connect", peerID)
-		if _, err := p.RemoteExecute(ctx, closeURI, "close", req.Params, nil); err != nil {
-			h.debugf("close %s: remote notification failed (best-effort): %v", peerID, err)
-		}
-	}
-
-	// Local transition: evict the pooled binding (keepalive loop exits on
-	// its next tick) and record the §3.13 close.
-	p.EvictRemoteConnection(peerID)
+	p.CloseRemote(peerID)
 	if remoteHash, err := protocol.ResolveRemoteIdentityHash(peerID, nil); err == nil {
 		protocol.RemoveConnectionState(p.LocationIndex(), string(p.PeerID()), remoteHash)
 	}

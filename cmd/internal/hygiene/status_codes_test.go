@@ -106,6 +106,7 @@ var definedStatusCodes = map[string][]string{
 		"already_decided",                // EXTENSION-REGISTRY §6a.9.3
 		"bind_already_exists",            // EXTENSION-REGISTRY §6.5 (local-name, allow_supersede=false)
 		"quorum_chain_forked",            // EXTENSION-QUORUM §6.6 (companion DRAFT 12 item 38; proposed, not yet folded)
+		"shallow_history",                // EXTENSION-REVISION §3.3 (PROPOSAL-FOLLOWING-IS-FETCH-… R-3, §11.3; proposed, folds at 3.18)
 	},
 	"429": {
 		"rate_limited",    // §3.3 default (X-10)

@@ -44,9 +44,10 @@ func (h *Handler) handleAdvance(ctx context.Context, req *handler.Request) (*han
 
 	// STANDING-MODEL §4 completion sweep — throttled, so a join whose round
 	// expired with no traffic of its own still self-heals off somebody else's.
-	// Before the cap check: reaping a foreign join is this peer's own
-	// housekeeping on its own tree, not something the caller is authorized for.
-	h.maybeSweepJoins(ctx, hctx)
+	// Before the cap check: reaping a foreign join is CONTINUATION's own code,
+	// not something the caller is authorized for, so it writes under
+	// CONTINUATION's grant (ownCodeContext), never the caller's.
+	h.maybeSweepJoins(ctx, ownCodeContext(hctx))
 
 	// Level 2 capability check — split by trigger kind per
 	// PROPOSAL-CONTINUATION-STANDING-MODEL §3 (Q2 ruling, MUST):
@@ -394,7 +395,7 @@ func (h *Handler) bindLostErrorMarkerForJoin(hctx *handler.HandlerContext, chain
 	// the very bind that wrote it, which reads as the write silently failing.
 	// Throttled, so the dispatch path does not carry a scan; best-effort, like
 	// everything else on this tree.
-	h.maybeCollectMarkers(hctx.Store, hctx.LocationIndex)
+	h.maybeCollectMarkers(hctx)
 
 	// The marker body is pinned cross-impl (§3.10.6, so its content hash
 	// agrees) and carries the code only; the message goes to the log line,

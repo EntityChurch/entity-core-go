@@ -1,6 +1,7 @@
 package revision
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -352,5 +353,87 @@ func TestH11Auth4_APeerRootApplyArmsItsOwnCompletion(t *testing.T) {
 				t.Errorf("head is %s with %d of %d bound, want the version %s and all of them", head, landed, n, v)
 			}
 		})
+	}
+}
+
+// TestH11_AForeignHeadRemovesTheRecordAndBindsNothing — REV-APPLY-FOREIGN-HEAD
+// (KEPT §3r.3 item 1): an apply stopped half way, then head moved by another
+// act. The next revision operation removes the record, binds nothing more,
+// leaves head where it is, and succeeds. go answered an error until
+// 2026-12-11.
+func TestH11_AForeignHeadRemovesTheRecordAndBindsNothing(t *testing.T) {
+	const n = 10
+	f := newAutoVersionFixture(t)
+	drain(t, f)
+	h := NewHandler()
+	h.SetAutoVersioner(f.av)
+	hctx := newTestContextWithFixture(f)
+	ph := f.prefixHash("data/")
+
+	v, added := remoteVersion(t, f, "remote", n, hash.Hash{})
+	applyStopHook = func(at string, i int) bool { return at == "bind" && i == n/2 }
+	if resp := mergeSupplied(t, h, f.underApplier(t, hctx), "data/", v); resp.Status != 500 {
+		t.Fatalf("rig: the stopped merge answered %d, want 500", resp.Status)
+	}
+	applyStopHook = nil
+	landed := landedSplit(t, f, added)
+	if landed == 0 || landed == n {
+		t.Fatalf("rig: %d of %d landed; want a half-applied tree", landed, n)
+	}
+	other := versionOf(t, f.cs, map[string]hash.Hash{"elsewhere": f.putEntity(t, "", "app/doc", map[string]string{"v": "x"})})
+	if err := f.li.Set(headPath(ph), other); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := h.Handle(context.Background(), makeRequest(t, hctx, "status", types.RevisionStatusParamsData{Prefix: "data/"}))
+	if err != nil || resp.Status != 200 {
+		t.Fatalf("the next operation answered %v / %d; want 200", err, resp.Status)
+	}
+	if _, ok := f.applying(t, ph); ok {
+		t.Error("the record survived")
+	}
+	if got := landedSplit(t, f, added); got != landed {
+		t.Errorf("%d paths bound after the record was removed; %d had landed", got, landed)
+	}
+	if head, _ := f.head("data/"); head != other {
+		t.Errorf("head is %s; want it where the other act left it, %s", head, other)
+	}
+}
+
+// TestH11_ARecordNobodyArmedSuppressesNoVersion — REV-APPLY-FORGED-NO-SUPPRESS
+// (KEPT §3r.3 item 3): a record §3l would not arm — written directly, naming
+// a version and a from that head is neither of — then a live write under an
+// auto-versioned prefix: the write is versioned. Before §3r.3 item 1 the
+// record answered an error at every emit and the prefix stopped versioning.
+func TestH11_ARecordNobodyArmedSuppressesNoVersion(t *testing.T) {
+	f := newAutoVersionFixture(t)
+	drain(t, f)
+	f.enableTracking(t, "data/")
+	f.enableAutoVersion(t, "data/", nil)
+	ph := f.prefixHash("data/")
+	f.putEntity(t, "data/a", "app/doc", map[string]string{"v": "1"})
+	first, ok := f.head("data/")
+	if !ok {
+		t.Fatal("rig: the first write was not versioned")
+	}
+
+	v, _ := remoteVersion(t, f, "remote", 3, hash.Hash{})
+	from := versionOf(t, f.cs, map[string]hash.Hash{"x": f.putEntity(t, "", "app/doc", map[string]string{"v": "from"})})
+	ent, err := types.RevisionApplyingData{Prefix: resolvePrefix("data/", f.nsID), Version: v, From: from}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.cs.Put(ent)
+	if err := f.li.Set(applyingPath(ph), ent.ContentHash); err != nil {
+		t.Fatal(err)
+	}
+
+	f.putEntity(t, "data/b", "app/doc", map[string]string{"v": "2"})
+	head, _ := f.head("data/")
+	if head == first {
+		t.Fatal("the live write was not versioned: a record nobody armed suppressed the prefix's versioning")
+	}
+	if _, ok := f.applying(t, ph); ok {
+		t.Error("the record survived the emit")
 	}
 }

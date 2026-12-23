@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -96,7 +97,7 @@ func nowRead() holderRead { return holderRead{ctx: context.Background(), ended: 
 // functionHolders walks the rotation roads of function under quorumID.
 // A road longer than max_depth (EXTENSION-ATTESTATION §9.1) yields no
 // holder: a head past the bound is not known to be one.
-func functionHolders(r holderRead, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, quorumID hash.Hash, function string) roads {
+func functionHolders(r holderRead, cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, quorumID hash.Hash, function string) roads {
 	out := roads{counted: map[hash.Hash]struct{}{}}
 	if quorumID.IsZero() || ix == nil {
 		return out
@@ -120,9 +121,9 @@ func functionHolders(r holderRead, cs store.ContentStore, li store.LocationIndex
 		case !r.ended:
 			return true
 		case r.ctxOnly:
-			return !revokedUnderRead(r, cs, li, ix, q, ref) && !confinementRefusesRead(r, cs, li, ix, ref.Hash, ref.Data)
+			return !revokedUnderRead(r, cs, li, self, ix, q, ref) && !confinementRefusesRead(r, cs, li, self, ix, ref.Hash, ref.Data)
 		default:
-			return v.link(cs, li, ix, q, ref) == nil
+			return v.link(cs, li, self, ix, q, ref) == nil
 		}
 	}
 	// admitted is what makes a next step a link (§7.14 item 1, §7.15 rule
@@ -153,7 +154,7 @@ func functionHolders(r holderRead, cs store.ContentStore, li store.LocationIndex
 		return attestation.IsAttestationLiveCtx(r.ctx, cs, li, ix, ref.Hash, ref.Data, r.asOf, pol) && verified(ref)
 	}
 	ended := func(ref attestation.AttestationRef) bool {
-		return r.ended && endedUnder(nil, cs, li, ix, q, ref.Hash, quorumID)
+		return r.ended && endedUnder(nil, cs, li, self, ix, q, ref.Hash, quorumID)
 	}
 	counts := func(ref attestation.AttestationRef) bool { return admitted(ref) && !ended(ref) }
 	roots := attestation.FindAttestationsBy(cs, ix, quorumID, func(_ hash.Hash, a types.AttestationData) bool {
@@ -215,8 +216,8 @@ func nextSteps(cs store.ContentStore, ix *attestation.Index, s attestation.Attes
 
 // controllerHolders is the set every reader of §7.12 rule 2 reads for
 // controller under quorumID, now.
-func controllerHolders(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, quorumID hash.Hash) roads {
-	return functionHolders(nowRead(), cs, li, ix, q, quorumID, types.FunctionController)
+func controllerHolders(cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, quorumID hash.Hash) roads {
+	return functionHolders(nowRead(), cs, li, self, ix, q, quorumID, types.FunctionController)
 }
 
 // descendantKeys is every key a handoff descending from s names, s's own

@@ -305,69 +305,26 @@ func (h *Handler) handlePush(ctx context.Context, req *handler.Request) (*handle
 		return resp, nil
 	}
 	params.Prefix = resolvePrefix(params.Prefix, string(hctx.LocalPeerID))
-	ph := PrefixHash(params.Prefix)
 
 	if resp := hctx.CheckCallerPath("push", params.Prefix); resp != nil {
 		return resp, nil
 	}
 
-	// H-11 item 3: an apply left unfinished at this prefix completes before
-	// the prefix is served.
-	if resp := h.settlePrefix(hctx, params.Prefix); resp != nil {
-		return resp, nil
-	}
-
-	// Get local head.
-	localHead, hasLocalHead := hctx.LocationIndex.Get(headPath(ph))
-	if !hasLocalHead {
-		result := types.RevisionPushResultData{Status: "nothing_to_push"}
-		resultEntity, _ := result.ToEntity()
-		return &handler.Response{Status: 200, Result: resultEntity}, nil
-	}
-
-	// The pointer push writes is the one pull writes, and names a peer the
-	// same way (FOLLOWING DRAFT 2 §11.3). Before this, any string was bound
-	// under remotes/, separators and dot segments included.
+	// The pointer push would write is the one pull writes, and names a peer
+	// the same way (FOLLOWING DRAFT 2 §11.3). Before this, any string was
+	// bound under remotes/, separators and dot segments included.
 	if resp := validRemoteName(params.Remote, "push"); resp != nil {
 		return resp, nil
 	}
 
-	// Get remote head for the specified remote.
-	remoteHead, hasRemote := hctx.LocationIndex.Get(remotePath(ph, params.Remote))
-
-	if hasRemote && localHead == remoteHead {
-		result := types.RevisionPushResultData{Status: "up_to_date"}
-		resultEntity, _ := result.ToEntity()
-		return &handler.Response{Status: 200, Result: resultEntity}, nil
-	}
-
-	if hasRemote {
-		rel := checkRelationship(hctx.Store, localHead, remoteHead)
-		switch rel {
-		case "behind":
-			result := types.RevisionPushResultData{Status: "behind", Message: "local is behind remote; pull first"}
-			resultEntity, _ := result.ToEntity()
-			return &handler.Response{Status: 200, Result: resultEntity}, nil
-		case "diverged":
-			result := types.RevisionPushResultData{Status: "diverged", Message: "local and remote have diverged; merge first"}
-			resultEntity, _ := result.ToEntity()
-			return &handler.Response{Status: 200, Result: resultEntity}, nil
-		}
-	}
-
-	// Count versions to push.
-	_, versionHashes := walkHistory(hctx.Store, localHead, 0, remoteHead)
-	vCount := uint64(len(versionHashes))
-
-	// Update remote head pointer.
-	if _, resp := bind(hctx, remotePath(ph, params.Remote), localHead, "push"); resp != nil {
-		return resp, nil
-	}
-
-	result := types.RevisionPushResultData{
-		Status:   "pushed",
-		Versions: &vCount,
-	}
-	resultEntity, _ := result.ToEntity()
-	return &handler.Response{Status: 200, Result: resultEntity}, nil
+	// FOLLOWING Am. 2 §12.2, R-8: remotes/{peer_id} is written only on
+	// evidence that the remote holds the version, and a peer whose push
+	// cannot send answers 501 until it can. go's push never contacted the
+	// remote: it bound the local head at the remote's pointer and answered
+	// pushed, so a later pull (H-15) walked from a version the remote did not
+	// hold (go -10-j §3.4). What push is under R-1 is open (Q9); nothing is
+	// written here until it sends and the remote answers that it holds the head.
+	resp, _ := handler.NewErrorResponse(501, "unsupported_operation",
+		"revision/push: this peer's push cannot send to a remote yet, so it writes no remote pointer (FOLLOWING R-8); fetch from the remote to record what it holds")
+	return resp, nil
 }

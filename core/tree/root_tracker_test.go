@@ -26,6 +26,7 @@ func trackerSetup(t *testing.T) (*RootTracker, store.ContentStore, store.Locatio
 
 	tracker := NewRootTracker(cs, string(kp.PeerID()), nil)
 	tracker.SetLocationIndex(li)
+	installTreeGrant(t, cs, li)
 	// We need the tracker to be a sync hook so root writes don't race with
 	// our assertions.
 	notifying.AddNamedSyncHook("root-tracker", tracker.OnTreeChange)

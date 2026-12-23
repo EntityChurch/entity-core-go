@@ -27,6 +27,7 @@ func TestStartWatchingPersistsWatcherState(t *testing.T) {
 	if err := h.AddRoot("downloads", RootConfigData{Prefix: "local/files/downloads/", FilesystemRoot: tmpDir}, cs, li); err != nil {
 		t.Fatalf("AddRoot: %v", err)
 	}
+	filesOwnGrant(t, h, cs, li)
 	if err := h.StartWatching(context.Background(), "downloads", cs, li, hash.Hash{}); err != nil {
 		t.Fatalf("StartWatching: %v", err)
 	}

@@ -448,6 +448,7 @@ func New(opts ...Option) (*Peer, error) {
 
 	// Wire remote execute.
 	dispatcher.RemoteExecute = p.remoteExecute
+	dispatcher.OpenSession = func(ctx context.Context, id crypto.PeerID) bool { return p.openSessionTo(ctx, id) != nil }
 
 	// Register configured remote peers (seeds transport addresses in tree).
 	for _, r := range cfg.remotes {

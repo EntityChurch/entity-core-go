@@ -43,6 +43,12 @@ func newMountedPeer(t *testing.T, name string) mountedPeer {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	h.StartReverseWrite(ctx, events, m.cs, m.li, string(m.p.PeerID()))
+	// LOCAL-FILES' declared grant, as a peer installs it when the handler is
+	// registered: its watcher writes under it, and a root it does not cover
+	// is not mounted (DOMAIN-LOCAL-FILES LF-2; the folder is under files/*).
+	if _, err := peer.InstallHandlerGrant(m.kp, m.p.Identity(), m.cs, m.li, h.Manifest().Pattern, h.Manifest().InternalScope); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.AddRoot("f1", localfiles.RootConfigData{Prefix: folder, FilesystemRoot: dir}, m.cs, m.li); err != nil {
 		t.Fatal(err)
 	}

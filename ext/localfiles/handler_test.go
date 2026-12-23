@@ -33,6 +33,7 @@ func newTestHandler(t *testing.T) (*Handler, *handler.HandlerContext, string) {
 		t.Fatalf("add root: %v", err)
 	}
 
+	filesOwnGrant(t, h, cs, li)
 	hctx := &handler.HandlerContext{
 		Store:          cs,
 		LocationIndex:  li,

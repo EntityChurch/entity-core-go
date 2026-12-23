@@ -34,7 +34,7 @@ func newD10(t *testing.T) *d10 {
 	q := quorum.NewHandler()
 	q.SetupStore(cs, li, "")
 	q.SetupAttestation(att)
-	if err := q.RegisterResolver(types.SignerResolutionIdentityResolved, makeIdentityResolvedResolver(att, q)); err != nil {
+	if err := q.RegisterResolver(types.SignerResolutionIdentityResolved, makeIdentityResolvedResolver(att, q, func() crypto.PeerID { return unwiredPeer })); err != nil {
 		t.Fatal(err)
 	}
 	return &d10{t: t, cs: cs, li: li, att: att, q: q}
@@ -295,7 +295,7 @@ func TestCompanionD10_ConfigureWithNoLiveControllerIs200(t *testing.T) {
 	qID := f.quorum(types.QuorumData{Signers: []hash.Hash{mID.ContentHash}, Threshold: 1})
 	kp, local := f.key(0xe2)
 	w := &startupWriter{cs: f.cs, li: f.li}
-	res, err := runConfigure(context.Background(), f.cs, f.li, w, f.att, f.q, kp, local,
+	res, err := runConfigure(context.Background(), f.cs, f.li, unwiredPeer, w, f.att, f.q, kp, local,
 		types.IdentityConfigureRequestData{TrustsQuorum: qID}, nil)
 	if err != nil {
 		t.Fatalf("configure with no live controller → %v, want 200", err)

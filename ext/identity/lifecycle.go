@@ -2,6 +2,10 @@ package identity
 
 import (
 	"fmt"
+	"log"
+
+	"go.entitychurch.org/entity-core-go/core/capability"
+	"go.entitychurch.org/entity-core-go/core/crypto"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -94,8 +98,8 @@ func lifecycleBindings(cs store.ContentStore, a types.AttestationData) (attestat
 // agentAnchor is the reader's anchor as one of the identity's agents:
 // peer-config's trusts_quorum, the anchor resolve_controller_for_grants
 // already uses. False when this peer is not configured.
-func agentAnchor(cs store.ContentStore, li store.LocationIndex) (hash.Hash, bool) {
-	pc, ok := loadPeerConfig(cs, li)
+func agentAnchor(cs store.ContentStore, li store.LocationIndex, self crypto.PeerID) (hash.Hash, bool) {
+	pc, ok := loadPeerConfig(cs, li, self)
 	if !ok || pc.TrustsQuorum.IsZero() {
 		return hash.Hash{}, false
 	}
@@ -103,8 +107,16 @@ func agentAnchor(cs store.ContentStore, li store.LocationIndex) (hash.Hash, bool
 }
 
 // loadPeerConfig reads this peer's bound peer-config; false when it is not
-// configured or the binding does not decode.
-func loadPeerConfig(cs store.ContentStore, li store.LocationIndex) (types.IdentityPeerConfigData, bool) {
+// configured, the binding does not decode, or the record is not one
+// `configure` wrote. Every read of peer_config that confers anything comes
+// through here — the arrival mints under controller_grants, and the agent
+// anchor every recognition reads (trusts_quorum) — so a record bound by tree
+// put, with a quorum, controllers or grants of the writer's choosing, confers
+// nothing anywhere (binding-admits Am. 9 §22.2, the IDENTITY row;
+// capability.PeerConfigAuthority). self is this peer, whose namespace the
+// generation is named in. A read that fails cannot say, and the record is not
+// trusted.
+func loadPeerConfig(cs store.ContentStore, li store.LocationIndex, self crypto.PeerID) (types.IdentityPeerConfigData, bool) {
 	var pc types.IdentityPeerConfigData
 	pcHash, ok := li.Get(identityPeerConfigPath)
 	if !ok {
@@ -116,6 +128,12 @@ func loadPeerConfig(cs store.ContentStore, li store.LocationIndex) (types.Identi
 	}
 	if err := ecf.Decode(ent.Data, &pc); err != nil {
 		return pc, false
+	}
+	abs := capability.Canonicalize(identityPeerConfigPath, self)
+	armed, err := store.RetainsUnder(store.DurableContent(cs), store.BoundEffect(abs, capability.PeerConfigAuthority(ent.ContentHash)))
+	if err != nil || !armed {
+		log.Printf("[identity] the peer_config at %s is not one configure wrote (read error: %v): it confers nothing (binding-admits §22.2)", abs, err)
+		return types.IdentityPeerConfigData{}, false
 	}
 	return pc, true
 }
@@ -191,16 +209,16 @@ func namedHandle(cs store.ContentStore, li store.LocationIndex, target attestati
 // and live only); and a link counts as well as a head, because a handed-off
 // key is still a handle Q certified, and without it an entry seeded by that
 // key's thief would refuse Q's own recovery at Q's agents.
-func ownQuorumCertified(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, quorumID, handle hash.Hash) bool {
-	return ownQuorumCertifiedRead(nowRead(), cs, li, ix, q, quorumID, handle)
+func ownQuorumCertified(cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, quorumID, handle hash.Hash) bool {
+	return ownQuorumCertifiedRead(nowRead(), cs, li, self, ix, q, quorumID, handle)
 }
 
 // ownQuorumCertifiedRead is ownQuorumCertified for reader rd: the resolver's
 // read (ctxOnly) carries its ctx and as_of into the certified walk.
-func ownQuorumCertifiedRead(rd holderRead, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, quorumID, handle hash.Hash) bool {
+func ownQuorumCertifiedRead(rd holderRead, cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, quorumID, handle hash.Hash) bool {
 	r := holderRead{ctx: rd.ctx, asOf: rd.asOf, ended: false, ctxOnly: rd.ctxOnly}
 	for _, fn := range []string{types.FunctionController, types.FunctionIdentifier} {
-		if functionHolders(r, cs, li, ix, q, quorumID, fn).onRoad(cs, handle) {
+		if functionHolders(r, cs, li, self, ix, q, quorumID, fn).onRoad(cs, handle) {
 			return true
 		}
 	}
@@ -214,13 +232,13 @@ func ownQuorumCertifiedRead(rd holderRead, cs store.ContentStore, li store.Locat
 // h's key is stolen, so an entry the thief seeded would otherwise refuse Q's
 // recovery and admit its own at the identity's own agents. go consulted the
 // entry first until DRAFT 16.
-func ownAnchor(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, named hash.Hash) (hash.Hash, bool) {
-	return ownAnchorRead(nowRead(), cs, li, ix, q, named)
+func ownAnchor(cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, named hash.Hash) (hash.Hash, bool) {
+	return ownAnchorRead(nowRead(), cs, li, self, ix, q, named)
 }
 
-func ownAnchorRead(rd holderRead, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, named hash.Hash) (hash.Hash, bool) {
-	anchor, ok := agentAnchor(cs, li)
-	if !ok || named.IsZero() || !ownQuorumCertifiedRead(rd, cs, li, ix, q, anchor, named) {
+func ownAnchorRead(rd holderRead, cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, named hash.Hash) (hash.Hash, bool) {
+	anchor, ok := agentAnchor(cs, li, self)
+	if !ok || named.IsZero() || !ownQuorumCertifiedRead(rd, cs, li, self, ix, q, anchor, named) {
 		return hash.Hash{}, false
 	}
 	return anchor, true
@@ -229,8 +247,8 @@ func ownAnchorRead(rd holderRead, cs store.ContentStore, li store.LocationIndex,
 // readerAnchorFor is the quorum removalAnswersToAnchor would accept for
 // named at this reader: item 58's own anchor, else the contacts entry's
 // quorum, else trusts_quorum.
-func readerAnchorFor(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, named hash.Hash) (hash.Hash, bool) {
-	if anchor, ok := ownAnchor(cs, li, ix, q, named); ok {
+func readerAnchorFor(cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, named hash.Hash) (hash.Hash, bool) {
+	if anchor, ok := ownAnchor(cs, li, self, ix, q, named); ok {
 		return anchor, true
 	}
 	if entry, ok := li.Get(contactsQuorumPublishPath(named)); ok {
@@ -239,7 +257,7 @@ func readerAnchorFor(cs store.ContentStore, li store.LocationIndex, ix *attestat
 		}
 		return hash.Hash{}, false
 	}
-	return agentAnchor(cs, li)
+	return agentAnchor(cs, li, self)
 }
 
 // removalAnswersToAnchor judges a retirement (item 55) or a revocation (item
@@ -255,12 +273,12 @@ func readerAnchorFor(cs store.ContentStore, li store.LocationIndex, ix *attestat
 //
 // K-of-N over R's current set is the event's own verification, which the
 // caller has already run.
-func removalAnswersToAnchor(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, named, r hash.Hash) *lifecycleRefusal {
-	return removalAnswersToAnchorRead(nowRead(), cs, li, ix, q, named, r)
+func removalAnswersToAnchor(cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, named, r hash.Hash) *lifecycleRefusal {
+	return removalAnswersToAnchorRead(nowRead(), cs, li, self, ix, q, named, r)
 }
 
-func removalAnswersToAnchorRead(rd holderRead, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, named, r hash.Hash) *lifecycleRefusal {
-	if anchor, ok := ownAnchorRead(rd, cs, li, ix, q, named); ok {
+func removalAnswersToAnchorRead(rd holderRead, cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, named, r hash.Hash) *lifecycleRefusal {
+	if anchor, ok := ownAnchorRead(rd, cs, li, self, ix, q, named); ok {
 		if anchor == r {
 			return nil
 		}
@@ -273,7 +291,7 @@ func removalAnswersToAnchorRead(rd holderRead, cs store.ContentStore, li store.L
 		}
 		return nil
 	}
-	if anchor, ok := agentAnchor(cs, li); ok && anchor == r {
+	if anchor, ok := agentAnchor(cs, li, self); ok && anchor == r {
 		return nil
 	}
 	return notVerified("no anchor this reader holds for the target's identity is the event's quorum")
@@ -296,14 +314,14 @@ func removalAnswersToAnchorRead(rd holderRead, cs store.ContentStore, li store.L
 //
 // A cert issued below a sub-controller has no entry at a contact, so its
 // retirement does not reach contacts — a stated cost, not a guarantee.
-func lifecycleApplies(v *verification, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, evHash hash.Hash, a types.AttestationData) *lifecycleRefusal {
+func lifecycleApplies(v *verification, cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, evHash hash.Hash, a types.AttestationData) *lifecycleRefusal {
 	target, r := lifecycleBindings(cs, a)
 	if r != nil || target.Hash.IsZero() {
 		return r
 	}
 	switch a.Kind() {
 	case types.KindIdentityRotationHandoff:
-		if targetEnded(v, cs, li, ix, q, target.Hash) {
+		if targetEnded(v, cs, li, self, ix, q, target.Hash) {
 			return notVerified("handoff of a target that has been recovered or retired")
 		}
 		return nil
@@ -311,7 +329,7 @@ func lifecycleApplies(v *verification, cs store.ContentStore, li store.LocationI
 		var props types.IdentityRotationRecoveryProperties
 		_ = types.DecodeProperties(a.Properties, &props)
 		if props.OldHandle != nil && !props.OldHandle.IsZero() {
-			if anchor, ok := ownAnchor(cs, li, ix, q, *props.OldHandle); ok {
+			if anchor, ok := ownAnchor(cs, li, self, ix, q, *props.OldHandle); ok {
 				if anchor == a.Attesting {
 					return nil
 				}
@@ -325,9 +343,9 @@ func lifecycleApplies(v *verification, cs store.ContentStore, li store.LocationI
 			}
 		}
 	case types.KindIdentityRetirement:
-		return removalAnswersToAnchor(cs, li, ix, q, namedHandle(cs, li, target), a.Attesting)
+		return removalAnswersToAnchor(cs, li, self, ix, q, namedHandle(cs, li, target), a.Attesting)
 	}
-	if anchor, ok := agentAnchor(cs, li); ok && anchor == a.Attesting {
+	if anchor, ok := agentAnchor(cs, li, self); ok && anchor == a.Attesting {
 		return nil
 	}
 	return notVerified("no anchor this reader holds for the target's identity is the event's quorum")
@@ -335,8 +353,8 @@ func lifecycleApplies(v *verification, cs store.ContentStore, li store.LocationI
 
 // targetEnded: an identity-rotation-recovery or identity-retirement of
 // target verifies here and this reader applies it.
-func targetEnded(v *verification, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, target hash.Hash) bool {
-	return endedBy(v, cs, li, ix, q, target, types.KindIdentityRotationRecovery, types.KindIdentityRetirement)
+func targetEnded(v *verification, cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, target hash.Hash) bool {
+	return endedBy(v, cs, li, self, ix, q, target, types.KindIdentityRotationRecovery, types.KindIdentityRetirement)
 }
 
 // endedUnder: an identity-retirement or identity-rotation-recovery of target
@@ -349,7 +367,7 @@ func targetEnded(v *verification, cs store.ContentStore, li store.LocationIndex,
 // the target's properties, not its liveness. The enumeration is under the
 // quorum being configured, so that quorum is the anchor (item 55) — a first
 // configure has no peer-config yet to read trusts_quorum from.
-func endedUnder(v *verification, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, target, quorumID hash.Hash) bool {
+func endedUnder(v *verification, cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, target, quorumID hash.Hash) bool {
 	v = v.orNew()
 	for _, kind := range []string{types.KindIdentityRetirement, types.KindIdentityRotationRecovery} {
 		for _, h := range ix.FindByKind(kind) {
@@ -361,7 +379,7 @@ func endedUnder(v *verification, cs store.ContentStore, li store.LocationIndex, 
 			if r != nil || t.Hash != target {
 				continue
 			}
-			if v.cert(cs, li, ix, q, ref.Hash, ref.Data) == nil {
+			if v.cert(cs, li, self, ix, q, ref.Hash, ref.Data) == nil {
 				return true
 			}
 		}
@@ -380,13 +398,13 @@ func endedUnder(v *verification, cs store.ContentStore, li store.LocationIndex, 
 // arrive changes nothing. The filter is here, not in admissible: admissible
 // also decides supersession, and a retired successor must not revive what it
 // superseded.
-func identityFindAuthorizing(v *verification, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler) attestation.FindAuthorizingFn {
+func identityFindAuthorizing(v *verification, cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler) attestation.FindAuthorizingFn {
 	v = v.orNew()
 	find := attestation.DefaultFindAuthorizingWith(cs, li, ix, 0, identityPolicy(cs, li, q))
 	return func(peer hash.Hash) []attestation.AttestationRef {
 		var out []attestation.AttestationRef
 		for _, ref := range find(peer) {
-			if v.link(cs, li, ix, q, ref) == nil && !targetEnded(v, cs, li, ix, q, ref.Hash) {
+			if v.link(cs, li, self, ix, q, ref) == nil && !targetEnded(v, cs, li, self, ix, q, ref.Hash) {
 				out = append(out, ref)
 			}
 		}
@@ -394,7 +412,7 @@ func identityFindAuthorizing(v *verification, cs store.ContentStore, li store.Lo
 	}
 }
 
-func endedBy(v *verification, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, target hash.Hash, kinds ...string) bool {
+func endedBy(v *verification, cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, target hash.Hash, kinds ...string) bool {
 	v = v.orNew()
 	for _, kind := range kinds {
 		for _, h := range ix.FindByKind(kind) {
@@ -408,10 +426,10 @@ func endedBy(v *verification, cs store.ContentStore, li store.LocationIndex, ix 
 			if types.DecodeProperties(ref.Data.Properties, &common) != nil || common.TargetCert != target {
 				continue
 			}
-			if v.cert(cs, li, ix, q, ref.Hash, ref.Data) != nil {
+			if v.cert(cs, li, self, ix, q, ref.Hash, ref.Data) != nil {
 				continue
 			}
-			if lifecycleApplies(v, cs, li, ix, q, ref.Hash, ref.Data) == nil {
+			if lifecycleApplies(v, cs, li, self, ix, q, ref.Hash, ref.Data) == nil {
 				return true
 			}
 		}
@@ -423,14 +441,14 @@ func endedBy(v *verification, cs store.ContentStore, li store.LocationIndex, ix 
 // ref verified as its revoker's statement and live at rd.asOf, both under
 // rd.ctx, by an authorized revoker judged through the same read. A
 // revocation by ref's own issuer is liveness's, which the read already asks.
-func revokedUnderRead(rd holderRead, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, ref attestation.AttestationRef) bool {
+func revokedUnderRead(rd holderRead, cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, ref attestation.AttestationRef) bool {
 	for _, rh := range attestation.FindRevocationsFor(ix, ref.Hash) {
 		rev, err := loadAttestationRef(cs, rh)
 		if err != nil || !attestation.VerifiedAsAt(rd.ctx, cs, li, ix, rev, rev.Data.Attesting, rd.asOf) ||
 			!attestation.IsAttestationLiveCtx(rd.ctx, cs, li, ix, rev.Hash, rev.Data, rd.asOf, attestation.Policy{}) {
 			continue
 		}
-		if removalAnswersToAnchorRead(rd, cs, li, ix, q, namedHandle(cs, li, ref), rev.Data.Attesting) == nil {
+		if removalAnswersToAnchorRead(rd, cs, li, self, ix, q, namedHandle(cs, li, ref), rev.Data.Attesting) == nil {
 			return true
 		}
 	}

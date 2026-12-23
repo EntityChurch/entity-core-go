@@ -3,6 +3,7 @@ package revision
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
@@ -41,6 +42,7 @@ import (
 //   - the remote leg's failures (KEPT §3k.1, H-14; remoteLegFailure), and
 //     on each no reference is written and nothing is merged:
 //   - 503 recv_timeout / connection_broken — no answer (§6.12, as itself)
+//   - 503 service_unavailable  — the dial reached no responder (§3o.1)
 //   - 503 no_open_connection   — not attempted: dial-only and nothing open
 //   - 502 remote_refused       — the remote answered an error; carries
 //     remote_status and remote_code
@@ -122,16 +124,95 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 		return &handler.Response{Status: 200, Result: resultEntity}, nil
 	}
 
-	// 4. Local merge against the freshly-fetched remote head.
+	// 4. Local merge against the freshly-fetched remote head, deepening at a
+	//    shallow boundary (FOLLOWING R-3 §3.3, Am. 3 §13.2, Am. 4 §14.1).
+	return h.pullMerge(ctx, hctx, params, localPrefix, tr)
+}
+
+// pullMerge is pull's merge half. Where the merge has no answer across a
+// shallow boundary (409 shallow_history), pull does not merge on a guess:
+// it asks the remote's `fetch` for a `frontier` page of the boundary's unheld
+// parents, with no `since`, reads every page, and merges again. The remote
+// pointer stays at the head the first page named. One deepen per boundary:
+// if the same boundary still decides after every page, the answer is 502
+// incomplete_walk, missing_hash the smallest unheld parent, declared_by the
+// boundary. A 409 naming a version whose parents are all held (the base's
+// rule record not held, §11.2) cannot be deepened, and is the answer.
+func (h *Handler) pullMerge(ctx context.Context, hctx *handler.HandlerContext, params types.RevisionPullParamsData, localPrefix string, tr *transferResult) (*handler.Response, error) {
+	deepened := map[hash.Hash]bool{}
+	for {
+		resp, err := h.pullMergeOnce(ctx, hctx, params, localPrefix, tr)
+		if err != nil {
+			return resp, err
+		}
+		boundary, ok := shallowVersion(resp)
+		if !ok {
+			return resp, nil
+		}
+		missing := unheldParents(hctx, boundary)
+		if len(missing) == 0 {
+			return resp, nil
+		}
+		if deepened[boundary] {
+			r, _ := tree.IncompleteWalkResponse(&tree.IncompleteWalkError{Missing: missing[0], DeclaredBy: boundary})
+			return r, nil
+		}
+		deepened[boundary] = true
+		more, fail := h.transfer(ctx, hctx, transferParams{
+			remote:         params.Remote,
+			localPrefix:    localPrefix,
+			remotePrefix:   firstNonEmpty(params.RemotePrefix, params.Prefix),
+			frontier:       missing,
+			allPages:       true,
+			deepenHead:     tr.head,
+			deepenBoundary: boundary,
+		})
+		if fail != nil {
+			return fail, nil
+		}
+		for k := range more.received {
+			tr.received[k] = struct{}{}
+		}
+		for k, v := range more.staged {
+			tr.staged[k] = v
+		}
+	}
+}
+
+// unheldParents is the boundary's parents not held as versions, sorted as
+// unsigned bytes.
+func unheldParents(hctx *handler.HandlerContext, boundary hash.Hash) []hash.Hash {
+	v, ok := loadVersion(hctx, boundary)
+	if !ok {
+		return nil
+	}
+	var out []hash.Hash
+	for _, p := range v.Parents {
+		if p.IsZero() {
+			continue
+		}
+		if _, held := loadVersion(hctx, p); !held {
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return hashLess(out[i], out[j]) })
+	return out
+}
+
+// pullMergeOnce is one merge of the pulled head.
+func (h *Handler) pullMergeOnce(ctx context.Context, hctx *handler.HandlerContext, params types.RevisionPullParamsData, localPrefix string, tr *transferResult) (*handler.Response, error) {
 	mergeReq := &handler.Request{
 		Operation: "merge",
 		Context:   hctx,
 	}
 	mergeParams := types.RevisionMergeParamsData{
-		Prefix:             localPrefix,
-		RemoteVersion:      tr.head,
-		Strategy:           params.Strategy,
-		DeletionResolution: params.DeletionResolution,
+		Prefix:              localPrefix,
+		RemoteVersion:       tr.head,
+		Strategy:            params.Strategy,
+		DeletionResolution:  params.DeletionResolution,
+		KeepBothFields:      params.KeepBothFields,
+		KeepBothOrder:       params.KeepBothOrder,
+		KeepBothOrderBeside: params.KeepBothOrderBeside,
 	}
 	mergeEnt, err := mergeParams.ToEntity()
 	if err != nil {
@@ -265,6 +346,14 @@ type transferParams struct {
 	// allPages: read every page of the remote fetch before using it (H-12,
 	// pull). Client-mode fetch reads one page and reports has_more.
 	allPages bool
+	// deepenHead, when set, makes this transfer a deepen (FOLLOWING Am. 3
+	// §13.2): `frontier` is a boundary's unheld parents, the versions it
+	// admits are those the frontier reaches, and the reference is rebound to
+	// deepenHead — the head the first page named — never to a head the
+	// remote has since moved to, whose closure this peer has not fetched.
+	deepenHead hash.Hash
+	// deepenBoundary is the boundary whose parents a deepen asks for.
+	deepenBoundary hash.Hash
 }
 
 // transferResult is what one transfer received.
@@ -371,6 +460,9 @@ func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p 
 			return nil, resp
 		}
 	}
+	if !p.deepenHead.IsZero() {
+		tr.head = p.deepenHead
+	}
 	if tr.head.IsZero() {
 		return tr, nil
 	}
@@ -391,7 +483,13 @@ func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p 
 	// complete holds every node of a trie already found whole and admitted in
 	// this operation; a later version's walk does not re-enter it.
 	complete := map[hash.Hash]bool{}
-	toAdmit := versionsToAdmit(hctx, tr.head, localHistory)
+	// A deepen's head is already in the history; what it newly reaches is
+	// the frontier, walked from there.
+	starts := []hash.Hash{tr.head}
+	if !p.deepenHead.IsZero() {
+		starts = p.frontier
+	}
+	toAdmit := versionsToAdmit(hctx, starts, localHistory)
 	for _, v := range toAdmit {
 		if resp := h.transferTrie(ctx, hctx, p, remoteURI, v.hash, v.Root, admitted, complete, ingest); resp != nil {
 			return nil, resp
@@ -469,13 +567,19 @@ type admitEntry struct {
 }
 
 // versionsToAdmit is every version held here and reachable by parent links
-// from head that is not in history, head first. A parent not held is not
+// from starts that is not in history, the starts first. A parent not held is not
 // reachable and admits nothing; a parent held for another history IS
 // reachable once the reference is written, and so is returned.
-func versionsToAdmit(hctx *handler.HandlerContext, head hash.Hash, history map[hash.Hash]bool) []admitEntry {
+func versionsToAdmit(hctx *handler.HandlerContext, starts []hash.Hash, history map[hash.Hash]bool) []admitEntry {
 	var out []admitEntry
-	seen := map[hash.Hash]bool{head: true}
-	queue := []hash.Hash{head}
+	seen := map[hash.Hash]bool{}
+	var queue []hash.Hash
+	for _, st := range starts {
+		if !seen[st] {
+			seen[st] = true
+			queue = append(queue, st)
+		}
+	}
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
@@ -627,6 +731,15 @@ func (h *Handler) transferFetch(ctx context.Context, hctx *handler.HandlerContex
 		return resp
 	}
 	fetchResp, err := hctx.Execute(ctx, remoteURI, "fetch", fetchEnt)
+	if err == nil && (tr.pages > 0 || !p.deepenHead.IsZero()) {
+		// A frontier pull sent is parents the remote's own versions declared
+		// (a later page, H-12; a deepen, §13.2). 404 version_not_found to it
+		// is a remote that did not serve what its history declares: 502
+		// incomplete_walk, never remote_refused (KEPT §3p.2, REV-PULL-DEEPEN-404).
+		if resp := declaredFrontierRefused(hctx, fetchResp, p, tr); resp != nil {
+			return resp
+		}
+	}
 	if err != nil || fetchResp == nil || fetchResp.Status >= 400 {
 		return remoteLegFailure("fetch", p.remote, fetchResp, err)
 	}
@@ -817,9 +930,13 @@ func collectMissingTrie(cs interface {
 // fetch-entities) did not succeed (KEPT §3k.1, H-14): one code per remedy.
 //
 //   - No answer: the transport's code, as itself (§6.12: recv_timeout,
-//     connection_broken; 503). A dial that could not open a connection has
-//     no code of its own in §6.12 or §4.7 (§4.7's are a responder's
-//     refusals), and answers connection_broken, its nearest.
+//     connection_broken; 503), for a request that was sent.
+//   - The dial reached no responder: 503 service_unavailable (kept-version
+//     §3o.1; GUIDE-CONFORMANCE §7a.1's answer to the same event). No usable
+//     profile or no establishment: no request was sent, so no §6.12 code
+//     applies, and no responder refused, so no §4.7 code does. Go's dial
+//     reports no typed handshake refusal, so a responder's §4.7 refusal
+//     reads as this too.
 //   - Not attempted: 503 no_open_connection, as itself. The caller's own
 //     dial-only policy declined to look; the remote leg did not run.
 //   - The remote answered an error: 502 remote_refused, with the remote's
@@ -833,11 +950,16 @@ func collectMissingTrie(cs interface {
 func remoteLegFailure(op, remote string, resp *handler.Response, err error) *handler.Response {
 	if err != nil {
 		msg := fmt.Sprintf("revision/%s on %s: %v", op, remote, err)
-		if code, _ := handler.TransportErrorCode(err); code == handler.CodeRecvTimeout {
+		switch code, _ := handler.TransportErrorCode(err); code {
+		case handler.CodeRecvTimeout:
 			r, _ := handler.NewErrorResponse(503, handler.CodeRecvTimeout, msg)
 			return r
+		case handler.CodeConnectionBroken:
+			r, _ := handler.NewErrorResponse(503, handler.CodeConnectionBroken, msg)
+			return r
 		}
-		r, _ := handler.NewErrorResponse(503, handler.CodeConnectionBroken, msg)
+		r, _ := handler.NewErrorResponse(503, "service_unavailable",
+			fmt.Sprintf("revision/%s on %s: the dial reached no responder, so nothing was sent: %v", op, remote, err))
 		return r
 	}
 	if resp == nil {
@@ -868,6 +990,32 @@ func remoteLegFailure(op, remote string, resp *handler.Response, err error) *han
 // arrived and is not the answer the operation declares.
 func malformedAnswer(op, remote, what string) *handler.Response {
 	r, _ := handler.NewErrorResponse(502, "protocol_error", fmt.Sprintf("revision/%s on %s: %s", op, remote, what))
+	return r
+}
+
+// declaredFrontierRefused is KEPT §3p.2's first row: the remote answered
+// 404 version_not_found to a frontier of parents its own versions declared.
+// The missing hash is the smallest of the frontier as unsigned bytes (the
+// answer does not say which one it refused), declared by the version that
+// named it — for a deepen, the boundary.
+func declaredFrontierRefused(hctx *handler.HandlerContext, resp *handler.Response, p transferParams, tr *transferResult) *handler.Response {
+	if resp == nil || resp.Status != 404 || len(p.frontier) == 0 || resp.Result.Type != types.TypeError {
+		return nil
+	}
+	if ed, err := types.ErrorDataFromEntity(resp.Result); err != nil || ed.Code != "version_not_found" {
+		return nil
+	}
+	missing := p.frontier[0]
+	for _, f := range p.frontier[1:] {
+		if hashLess(f, missing) {
+			missing = f
+		}
+	}
+	declarer := parentDeclarer(hctx, tr.versions, missing)
+	if declarer.IsZero() && !p.deepenHead.IsZero() {
+		declarer = p.deepenBoundary
+	}
+	r, _ := tree.IncompleteWalkResponse(&tree.IncompleteWalkError{Missing: missing, DeclaredBy: declarer})
 	return r
 }
 

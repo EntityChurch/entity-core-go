@@ -55,14 +55,13 @@ func TestRemoteSegment_OnlyACanonicalPeerIDNamesARemote(t *testing.T) {
 			}
 		}
 	}
-	// Control: push to a canonical id records the pointer under it, verbatim.
+	// Control: push to a canonical id passes the name check and reaches
+	// R-8's answer (501: go's push cannot send, and binds no pointer), so the
+	// 400s above are the name's.
 	p := newRevPair(t)
 	storeEntity(t, p.local, "data/a", "test/document", map[string]string{"k": "1"})
-	v := commitPrefix(t, p.h, p.local, "data/")
-	if resp := p.do(t, p.h, p.local, "push", types.RevisionPushParamsData{Prefix: "data/", Remote: testRemote}); resp.Status != 200 {
-		t.Fatalf("control: push to a canonical id answered %d %s", resp.Status, errCode(t, resp))
-	}
-	if got, _ := p.local.LocationIndex.Get(remotePath(testPH(p.local, "data/"), testRemote)); got != v {
-		t.Fatalf("control: the pointer under the canonical id is %s, want %s", got, v)
+	commitPrefix(t, p.h, p.local, "data/")
+	if resp := p.do(t, p.h, p.local, "push", types.RevisionPushParamsData{Prefix: "data/", Remote: testRemote}); resp.Status != 501 {
+		t.Fatalf("control: push to a canonical id answered %d %s, want R-8's 501", resp.Status, errCode(t, resp))
 	}
 }

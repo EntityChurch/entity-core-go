@@ -150,7 +150,8 @@ func TestIssuedRootsFor_NamesTheRootsStoredAuthorityRestsOn(t *testing.T) {
 	}
 
 	// T1: a handler grant minted under it. T2: a policy entry minted under a
-	// child of it. T3: a peer_config minted under it. T4: nothing rests on it.
+	// child of it. T3: a peer_config minted under it, armed below. T4: nothing
+	// rests on it.
 	t1, t2, t3, t4 := root(now-4), root(now-3), root(now-2), root(now-1)
 	t1h, t2h, t3h := t1.ContentHash, t2.ContentHash, t3.ContentHash
 	grant, _ := types.CapabilityTokenData{Grants: grants, Granter: types.SingleSigGranter(gid.ContentHash), Grantee: gid.ContentHash, CreatedAt: now, MintedUnder: &t1h}.ToEntity()
@@ -169,7 +170,28 @@ func TestIssuedRootsFor_NamesTheRootsStoredAuthorityRestsOn(t *testing.T) {
 	for _, tok := range []entity.Entity{t1, t2, t3, t4} {
 		drop(tok)
 	}
+
+	// The peer_config is planted: no generation under its authority says
+	// configure wrote it, so it is absent for every reader and names no root
+	// (binding-admits §23.4; arch -11-o §2 item 2).
 	got, err := IssuedRootsFor(cs, li, rid.ContentHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range got {
+		if h == t3h {
+			t.Fatalf("named T3, which only a peer_config configure never wrote rests on")
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("named %d roots with the peer_config planted, want 2 (T1, T2)", len(got))
+	}
+
+	// configure's proof: a generation under PeerConfigAuthority at its path.
+	if err := cs.Retain(pc.ContentHash, store.BoundEffect(Canonicalize("system/identity/peer-config", ""), PeerConfigAuthority(pc.ContentHash))); err != nil {
+		t.Fatal(err)
+	}
+	got, err = IssuedRootsFor(cs, li, rid.ContentHash)
 	if err != nil {
 		t.Fatal(err)
 	}

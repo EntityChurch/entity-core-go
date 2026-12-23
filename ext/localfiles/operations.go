@@ -482,7 +482,11 @@ func (h *Handler) handleWatch(ctx context.Context, req *handler.Request) (*handl
 		debounceMs = *params.DebounceMs
 	}
 
-	w, err := newWatcher(root, debounceMs, hctx.Store, hctx.LocationIndex, h.logger, h.statCache)
+	// The watcher outlives this request, and what it writes is LOCAL-FILES'
+	// own code: it writes through the durable index, judged against
+	// LOCAL-FILES' grant (DOMAIN-LOCAL-FILES §9; core -C Am. 8 §14).
+	own := handler.NewOwnCode(store.DurableContent(hctx.Store), store.DurableIndex(hctx.LocationIndex), hctx.LocalPeerID, hctx.LocalIdentityHash, handlerPattern).Index()
+	w, err := newWatcher(root, debounceMs, store.DurableContent(hctx.Store), own, h.logger, h.statCache)
 	if err != nil {
 		errMsg := err.Error()
 		wcData := WatcherConfigData{RootName: rootName, Status: "error", ErrorMessage: errMsg}

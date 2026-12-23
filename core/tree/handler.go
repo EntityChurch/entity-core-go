@@ -56,12 +56,15 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			"merge":    {InputType: types.TypeTreeMergeRequest, OutputType: types.TypeTreeMergeResult},
 			"extract":  {InputType: types.TypeTreeExtractRequest, OutputType: types.TypeEnvelope},
 		},
-		// Core post-0.8.3.25 rev 14 S-15 / §5: the tree's own grant is empty —
-		// it holds no authority of its own. What it serves a caller is bounded
-		// by this serve bound, intersected with the caller's token, and a bound
-		// confers nothing. Every tree operation checks a caller's path as get
-		// or put. Declaring this as InternalScope instead would re-create the
-		// whole-store grant under a declared name (keystone
+		// The tree's own code is its root tracker (TREE §3.4's structural
+		// summary consumer, a hook on every write), and it writes the tracked
+		// roots and nothing else (binding-admits §23.6; arch -11-o §1.1).
+		InternalScope: OwnCodeScope(),
+		// Core post-0.8.3.25 rev 14 S-15 / §5: what the tree serves a caller is
+		// bounded by this serve bound, intersected with the caller's token, and
+		// a bound confers nothing. Every tree operation checks a caller's path
+		// as get or put. Declaring this as InternalScope instead would
+		// re-create the whole-store grant under a declared name (keystone
 		// ROUTING-2026-10-12-b §2).
 		MaxScope: []types.GrantEntry{{
 			Handlers:   types.CapabilityScope{Include: []string{handlerPattern}},
@@ -69,6 +72,18 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 			Resources:  types.CapabilityScope{Include: []string{"/*/*"}},
 		}},
 	}
+}
+
+// OwnCodeScope is the tree handler's grant: put on the tracked roots, the one
+// thing its own code (the root tracker) writes. "/"'s root is bound at
+// system/tree/root itself (RootStoragePath, §3.4.1), which system/tree/root/*
+// does not cover, so both are named.
+func OwnCodeScope() []types.GrantEntry {
+	return []types.GrantEntry{{
+		Handlers:   types.CapabilityScope{Include: []string{handlerPattern}},
+		Operations: types.CapabilityScope{Include: []string{"put"}},
+		Resources:  types.CapabilityScope{Include: []string{strings.TrimSuffix(rootStoragePrefix, "/"), rootStoragePrefix + "*"}},
+	}}
 }
 
 // RegisterTypes registers tree-specific types into the registry.

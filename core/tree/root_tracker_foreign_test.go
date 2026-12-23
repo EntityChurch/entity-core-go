@@ -34,6 +34,7 @@ func TestRootTrackerNeverBuildsOnARootItDidNotWrite(t *testing.T) {
 	notifying.AddNamedSyncHook("root-tracker", tr.OnTreeChange)
 	li := store.NewNamespacedIndex(notifying, pid)
 	tr.SetLocationIndex(li)
+	installSignedTreeGrant(t, cs, li, kp)
 	tr.SetLocalPeerID(pid, id.ContentHash)
 	tr.Load()
 
@@ -106,6 +107,7 @@ func TestRootTrackerTwoSpellingsOfOnePrefixShareTheirRoot(t *testing.T) {
 	notifying.AddNamedSyncHook("root-tracker", tr.OnTreeChange)
 	li := store.NewNamespacedIndex(notifying, pid)
 	tr.SetLocationIndex(li)
+	installSignedTreeGrant(t, cs, li, kp)
 	tr.SetLocalPeerID(pid, id.ContentHash)
 	tr.Load()
 

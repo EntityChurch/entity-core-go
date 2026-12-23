@@ -293,8 +293,9 @@ func advanceHead(w applyWriter, ph string, from, target hash.Hash) error {
 // the last binding), so the same diff is replayed — conditionally, so what
 // the stop already bound and any live write since are left as they are — and
 // head then advances. A record left after head already advanced only needs
-// removing. A head that is neither is an apply this peer cannot finish: an
-// error, never a skip. It returns the prefix the record names.
+// removing. A head that is neither is an apply something else overtook: the
+// record is removed and nothing more is bound. It returns the prefix the
+// record names.
 //
 // The completion is not the peer's own act (§3j, core -C Am. 8 §14): it runs
 // under the capability the apply ran under. standing re-verifies the record's
@@ -314,7 +315,13 @@ func completeApply(w applyWriter, ph string, standing func(types.RevisionApplyin
 		return rec.Prefix, true, w.remove(applyingPath(ph))
 	}
 	if hasHead == rec.From.IsZero() || (hasHead && head != rec.From) {
-		return rec.Prefix, true, fmt.Errorf("apply of %s at %s: head is %s, neither the version applied nor its from %s", rec.Version, rec.Prefix, head, rec.From)
+		// Head is neither the version applied nor its from: something else
+		// moved the prefix after the apply stopped (KEPT §3r.3 item 1). The
+		// record is removed and nothing more is bound; head stays. Every
+		// binding that landed was conditional, so it is a live write the next
+		// version records. go answered an error here, which also let a record
+		// nobody armed stop the prefix's versioning on every emit.
+		return rec.Prefix, true, w.remove(applyingPath(ph))
 	}
 	if rec.Capability.IsZero() {
 		return rec.Prefix, true, w.remove(applyingPath(ph))

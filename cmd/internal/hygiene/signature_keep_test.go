@@ -35,8 +35,11 @@ const directSignatureBind = `(BindPlannedSignatures|PlanEnvelopeSignatures)\(`
 
 // heldSignatureScopes are the hits this gate knows about and holds, each with
 // its reason. An entry that no longer matches FAILS, so the list cannot rot.
-// Empty since R-1 (companion DRAFT 6 item 11) removed the registrant grant.
-var heldSignatureScopes = map[string]string{}
+// R-1 (companion DRAFT 6 item 11) removed the registrant grant; what is held
+// now is a read.
+var heldSignatureScopes = map[string]string{
+	"ext/relay/relay.go:Manifest": "a read, never a write: the entry's one operation is system/tree get, at a registry (another peer), of the signature on a §3.5 inbox-relay declaration (peerwiring's remote resolver, under RELAY's grant since 2026-12-11)",
+}
 
 func TestNoExtensionWritesASignaturePath(t *testing.T) {
 	root := repoRoot(t)

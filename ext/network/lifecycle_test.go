@@ -20,6 +20,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -733,5 +734,108 @@ func TestReconnectRetryExhausted(t *testing.T) {
 	time.Sleep(800 * time.Millisecond) // >= 4 periods at max=200ms
 	if after := a.rec.count("maintain-peer"); after != before {
 		t.Fatalf("retry loop still firing after retry-exhausted: %d more maintain-peer dispatches in 800ms — the give-up labelled the status but did not stop the loop", after-before)
+	}
+}
+
+// slowHandler answers once release is closed, after saying it was admitted.
+type slowHandler struct{ admitted, release chan struct{} }
+
+func (h *slowHandler) Name() string { return "test/slow" }
+
+func (h *slowHandler) Handle(ctx context.Context, req *handler.Request) (*handler.Response, error) {
+	close(h.admitted)
+	<-h.release
+	ent, err := entity.NewEntity("primitive/any", cbor.RawMessage{0xf5})
+	if err != nil {
+		return nil, err
+	}
+	return &handler.Response{Status: 200, Result: ent}, nil
+}
+
+// TestClose_EndsTheSessionByCoreCloseAndSendsNoConnectClose is NET-CLOSE-1
+// (NETWORK N-16): close ends the session by core §4.0's two-phase close. A
+// request a admitted on it before the close is answered, then a sends CLOSE,
+// and no `connect` `close` EXECUTE crosses the wire. Until 2026-12-11 go sent
+// that EXECUTE, under the session's authority and around the outbound gate, to
+// a handler no peer serves; and a drain of a connection go dialed sent CLOSE
+// over requests the other end had sent back on it, unanswered.
+// Mutations: send the EXECUTE again → b's wire counts a close, red. Close
+// instead of drain → b's request is never answered, red. Take the count out of
+// the dialer-side reader (refuseWhileDraining) → CLOSE overtakes the answer, red.
+func TestClose_EndsTheSessionByCoreCloseAndSendsNoConnectClose(t *testing.T) {
+	kpA, _ := crypto.Generate()
+	kpB, _ := crypto.Generate()
+	slow := &slowHandler{admitted: make(chan struct{}), release: make(chan struct{})}
+	var closes atomic.Int64
+	// Sessions: §4.0's CLOSE is a session-layer message (go's CLIs always run one).
+	a := startLifecyclePeer(t, kpA, "127.0.0.1:0", nil, peer.WithSession(true), peer.WithHandler("test/slow", slow))
+	b := startLifecyclePeer(t, kpB, "127.0.0.1:0", nil, peer.WithSession(true), peer.WithWireHook("count-close", func(ev peer.WireEvent) {
+		if ev.Direction != peer.WireInbound || ev.RootType != types.TypeExecute {
+			return
+		}
+		var env entity.Envelope
+		if ecf.Decode(ev.FrameBytes, &env) != nil {
+			return
+		}
+		if ed, err := types.ExecuteDataFromEntity(env.Root); err == nil && ed.Operation == "close" {
+			closes.Add(1)
+		}
+	}))
+	bID := b.p.PeerID()
+	if status, _ := execNetworkOp(t, a, "maintain-peer", mustEntity(t, types.MaintainRequestData{
+		PeerID:  string(bID),
+		Address: b.p.Addr().String(),
+	})); status != 200 {
+		t.Fatalf("maintain-peer returned %d", status)
+	}
+	if !a.p.IsConnected(bID) {
+		t.Fatal("harness: a holds no session to b after maintain-peer")
+	}
+	held := b.p.Connections()
+
+	// b sends a a request back over a's session (§6.11 reentry) and a admits it.
+	type answer struct {
+		resp *handler.Response
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		params, _ := entity.NewEntity("primitive/any", cbor.RawMessage{0xf6})
+		resp, err := b.p.RemoteExecute(ctx, "entity://"+string(a.p.PeerID())+"/test/slow", "wait", params, nil)
+		answered <- answer{resp, err}
+	}()
+	select {
+	case <-slow.admitted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("harness: a never admitted b's request")
+	}
+
+	if status, result := execNetworkOp(t, a, "close", mustEntity(t, types.CloseRequestData{
+		PeerID: string(bID),
+		Reason: "idle",
+	})); status != 200 {
+		t.Fatalf("close returned %d (%s)", status, string(result))
+	}
+	if a.p.IsConnected(bID) {
+		t.Fatal("a still holds its session to b after close")
+	}
+	time.Sleep(100 * time.Millisecond) // a CLOSE that does not wait would be on the wire by now
+	close(slow.release)
+	got := <-answered
+	if got.err != nil || got.resp == nil || got.resp.Status != 200 {
+		t.Fatalf("b's request, admitted before the close, was not answered: resp %+v, err %v", got.resp, got.err)
+	}
+	waitFor(t, 5*time.Second, "b's end of the session to end by a's CLOSE", func() bool {
+		for _, c := range held {
+			if c.EndedByClose() {
+				return true
+			}
+		}
+		return false
+	})
+	if n := closes.Load(); n != 0 {
+		t.Fatalf("b read %d close EXECUTEs: a sent the retired connect close", n)
 	}
 }

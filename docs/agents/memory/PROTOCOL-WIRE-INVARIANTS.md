@@ -639,3 +639,41 @@ row printed a pointer, not the value. **Read the bound after the applying clock 
 `now₂ + (E − now₁) ≤ E` holds by `now₂ ≤ now₁`. **Gate:** `TestC9TokenNeverOutlivesItsLiveEntry`, which runs the row
 under an F that advances 3 ms on every read, so the race fires every run (red with the old order). Second instance of
 the shape → discipline.
+
+## 2026-12-11 — a rule about an inbound request holds on both roads that serve one: the serve loop and the dialer-side reader (candidate)
+
+**Symptom.** NETWORK `close` drained a session go had dialed, and the other end's request still running on it was
+cut: `connection_broken`, not a `200`. The drain sent `CLOSE` at once.
+
+**Cause.** go serves inbound requests on two loops: the accepting end's serve loop (`connection.go`, after the
+handshake) and the **dialer-side reader**, which serves what the other end sends back over a connection this peer
+dialed (§6.11 reentry). §4.0 *Close* was built on the first only. The dialer side neither refused `503
+session_closing` while draining nor counted what it admitted, so `BeginDrain` saw no requests in flight. Every drain
+test had dialed *into* go.
+
+**Rule.** When a rule says what happens to an arriving request, find **every loop that dispatches one**. Here that
+is two loops, and each has its own admission point. Put the rule in one function that both call. The same shape
+bit at §6.3: every road §6 names, three times; see the ratified line in `AGENTS.md`.
+
+**Enforcement.** Both loops admit through `Connection.refuseWhileDraining`. It counts first and reads the drain flag
+second, so a drain and an admission cannot miss each other. `TestClose_EndsTheSessionByCoreCloseAndSendsNoConnectClose`
+drives the dialed side and goes red when the count is taken out of the reader.
+
+## 2026-12-11 — an authored request carries a capability granted TO this peer by its target, or it is not sent (core -C row 68)
+
+**Symptom.** Asked to pull from a validator identity that delivered no grant in `authenticate`, go sent its `fetch`
+back over the accepted session carrying the token **go had minted for that identity**. A conformant far end refuses it
+(`grantee ≠ author`). The comment on `selectOutboundCapability` said this case "fails closed today"; that was only true
+at the far end.
+
+**Cause.** `Connection.selectOutboundCapability` falls back to the in-memory session cap. On a dialed connection that is
+the cap the other end granted us. On an **accepted** connection it is the one we granted them.
+
+**Rule.** The capability on an authored request is one this peer holds from its target, normally the grant the target
+delivered at the handshake (§1.4 PD-2, §4.4). When none is held, the send is refused at this peer, `403
+capability_denied`, before anything is written, never as a transport code, and the connection is left alone.
+
+**Enforcement.** `grantedTo` gates both fallback slots. `errNoHeldCapability` is answered by `noHeldCapability`
+(`core/peer/remote.go`). Tests: `TestAnAcceptorCarriesOnlyACapabilityItHoldsFromTheDialer` (red with either change
+undone), and the validator row `an_ambient_send_carries_the_grant_its_target_delivered`. Not in `AGENTS.md`: it is at
+its 30 KiB cap.

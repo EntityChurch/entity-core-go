@@ -22,7 +22,7 @@ func (s *contactSeat) agentUnder(issuer key, seed byte) hash.Hash {
 }
 
 func (s *contactSeat) verifies(h hash.Hash) error {
-	return IdentityVerifyCert(s.cs, s.li, s.att.Index(), s.q, h, s.load(h))
+	return IdentityVerifyCert(s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, h, s.load(h))
 }
 
 // grindBelow is a quorum Q′ over a fresh key whose public controller cert for
@@ -114,9 +114,9 @@ func TestCompanionD16_ARecoveredTargetHoldsNothing(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
-	resolve := makeIdentityResolvedResolver(s.att, s.q)
+	resolve := makeIdentityResolvedResolver(s.att, s.q, s.h.selfPeer)
 	enumerated := func(h, attested hash.Hash) bool {
-		for _, e := range enumerateLiveControllerCerts(s.cs, s.li, s.att.Index(), s.q, v.q).heads {
+		for _, e := range enumerateLiveControllerCerts(s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, v.q).heads {
 			if e.ref.Hash == h && e.ref.Data.Attested == attested {
 				return true
 			}
@@ -280,13 +280,13 @@ func TestCompanionD16_HandleBearingIsFunctionAndPath(t *testing.T) {
 	if err := s.verifies(th); err != nil {
 		t.Fatalf("fixture: Q's retirement of the internal controller does not verify: %v", err)
 	}
-	if r := lifecycleApplies(nil, s.cs, s.li, s.att.Index(), s.q, th, ta); r != nil {
+	if r := lifecycleApplies(nil, s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, th, ta); r != nil {
 		t.Errorf("Q's retirement of the internal controller was not applied at a contact holding the identifier's entry: %v", r)
 	}
 	b := s.k(0x76)
 	qq := s.quorumOf(b)
 	xh, xa := s.lifecycle(types.KindIdentityRetirement, qq, ck.id.ContentHash, ctrl, nil, b)
-	if lifecycleApplies(nil, s.cs, s.li, s.att.Index(), s.q, xh, xa) == nil {
+	if lifecycleApplies(nil, s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, xh, xa) == nil {
 		t.Error("control: Q′'s retirement of the internal controller was applied")
 	}
 	rh, ra := s.lifecycle(types.KindIdentityRotationRecovery, q, s.k(0x77).id.ContentHash, ctrl, nil, a)

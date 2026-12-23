@@ -228,6 +228,10 @@ type ErrorData struct {
 	// NAMES-ITS-PREFIX §3k.1, H-14). Never the remote's message.
 	RemoteStatus *uint64 `cbor:"remote_status,omitempty"`
 	RemoteCode   string  `cbor:"remote_code,omitempty"`
+	// Version is carried by REVISION's 409 shallow_history: the version
+	// whose parents are not held, past which the walk had no answer
+	// (PROPOSAL-FOLLOWING-IS-FETCH-… R-3 §11.3, §12.1, §14.1).
+	Version hash.Hash `cbor:"version,omitzero"`
 }
 
 // ToEntity creates a system/protocol/error entity.

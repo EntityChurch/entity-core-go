@@ -474,6 +474,65 @@ func (p *Peer) Drain(ctx context.Context) {
 	}
 }
 
+// refuseWhileDraining is §4.0 Close's admission rule for an arriving EXECUTE,
+// on either end of a session. It counts the request as admitted, then reads
+// whether the session is draining: counting first means BeginDrain, which sets
+// draining and then reads the count, either sees this request or this request
+// sees the drain, never neither. Draining, the count is taken back and the
+// request is refused 503 session_closing (not admitted), or after CLOSE read
+// and discarded; true means the caller does nothing more with it. Otherwise
+// the caller owns the count and takes it back when the request is answered.
+//
+// §5.2's order puts 503 session_closing before member types, so an EXECUTE
+// whose members do not decode is answered too, with the request_id read
+// best-effort (§4.11).
+func (c *Connection) refuseWhileDraining(env entity.Envelope) bool {
+	c.inflight.Add(1)
+	if !c.draining.Load() {
+		return false
+	}
+	c.inflight.Add(-1)
+	if c.closeSent.Load() {
+		return true
+	}
+	if resp, err := c.drainRefusal(env); err == nil {
+		_ = c.SendEnvelope(resp)
+	}
+	return true
+}
+
+// EndedByClose reports a session the other end ended by §4.0's CLOSE, as
+// opposed to one still open or truncated (step 4). A connection with no
+// session reports false.
+func (c *Connection) EndedByClose() bool {
+	sc, ok := c.conn.(*session.Conn)
+	return ok && sc.PeerClosed()
+}
+
+// CloseRemote closes the session this peer holds to peerID by §4.0's
+// two-phase close: the connection leaves the pool, so nothing new is sent on
+// it, then stops admitting, answers what it admitted, sends CLOSE, and ends at
+// the other end's CLOSE or the drain deadline. It returns at once; the drain
+// runs on. A pooled endpoint with no session has no CLOSE and is closed. No
+// connection held is a no-op. This is EXTENSION-NETWORK close (N-16: core
+// §4.0 *Close*, never a `connect` `close` EXECUTE).
+func (p *Peer) CloseRemote(peerID crypto.PeerID) {
+	p.remote.mu.Lock()
+	ep, ok := p.remote.conns[peerID]
+	delete(p.remote.conns, peerID)
+	p.remote.mu.Unlock()
+	if !ok {
+		return
+	}
+	if c, isConn := ep.(*Connection); isConn {
+		if _, isSession := c.conn.(*session.Conn); isSession {
+			c.BeginDrain()
+			return
+		}
+	}
+	ep.Close()
+}
+
 // scheduleReplacement drains a session before MaxSessionAge, so it is
 // replaced by a fresh exchange rather than cut (§4.0).
 func (c *Connection) scheduleReplacement() {

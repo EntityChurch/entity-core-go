@@ -599,6 +599,15 @@ func (h *Handler) Manifest() types.HandlerManifestData {
 				Resources:  types.CapabilityScope{Include: []string{"system/inbox", "system/inbox/*"}},
 				Operations: types.CapabilityScope{Include: []string{"receive"}},
 			},
+			// §3.5 declaration lookup at a registry (peerwiring's remote
+			// resolver): tree get on the declaration and on its signature at
+			// the destination's invariant pointer. The registry's delivered
+			// grant answers WHERE, as for the terminal hop.
+			{
+				Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+				Resources:  types.CapabilityScope{Include: []string{"system/peer/inbox-relay/*", "/*/system/signature/*"}},
+				Operations: types.CapabilityScope{Include: []string{"get"}},
+			},
 		},
 	}
 }

@@ -1187,3 +1187,34 @@ resolved, which another category deleting its own config in the same pass produc
 The guard now covers both branches. A key that cannot be judged is not counted, and a sample with none judged fails
 rather than passes. **When you write such a check, list every read of the live surface and give each the same race
 guard, and make "nothing could be judged" a failure.**
+
+## 2026-12-11 — a reworded validator message moves `check_set_digest`: read the digest from a run, never infer it
+
+Two go packets told py and arch that a commit which only reworded a skip message left the digest where the oracle had
+it. It did not. `checkset.go` hashes the **source of each check's declaring function**, plus every other declaration
+in `cmd/internal/validate`, so any byte changed there moves the digest, comments included. The next gate run printed
+a different digest over identical counts, and arch had already quoted the stale one.
+**Rule:** a packet that quotes a digest quotes it from the gate log of the commit it names. A commit touching
+`cmd/internal/validate/` moves the oracle, however small the edit. The counts can stay identical while the digest
+moves.
+
+## 2026-12-11 — a validator B-side that serves without reading what arrived cannot fail a sender (row 68, K-11a-1)
+
+Every row where the target sends back over the validator's session (the reentry echo, the scripted REVISION remote)
+answered whatever arrived, and the validator delivered no grant in `authenticate`. Go, on an accepted connection with
+no grant from the dialer, carried the token **it had minted for the dialer**, and `pull_admits_every_reachable_version`
+passed on it for weeks. Nothing looked at `capability` on arrival, so no row could fail a sender that carried the wrong
+one or none. Keystone measured the same class in its generated peers and asked for the check.
+
+Two lessons, one per side:
+- **A row about what a sender puts on the wire needs a send whose gate passes.** The §7a.1 scaffold's ambient arm
+  never sends: its grant is narrow and names no peers, so the sender's own gate refuses every foreign target. The sender
+  check rides REVISION's `pull` instead, whose grant reaches every peer for `fetch` and which presents nothing. Before
+  writing a sender row, find the send that actually crosses the wire on a conformant peer.
+- **When the validator plays a peer, it plays all of it.** It now delivers a grant in `authenticate` (S-4), as a peer
+  that dials does. Before this, a conformant target had nothing to carry on the reentry road, and a defective one could
+  not be told from it.
+
+Gates: `an_ambient_send_carries_the_grant_its_target_delivered` (`revision`), and
+`TestAnAcceptorCarriesOnlyACapabilityItHoldsFromTheDialer` (`core/peer`), each red with the fix undone. Promotion: a
+first bite of "the far end of a probe judges nothing". It is a candidate, not a rule.

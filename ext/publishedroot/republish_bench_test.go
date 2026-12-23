@@ -10,6 +10,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -88,6 +89,9 @@ func buildRepublishStack(tb testing.TB, prefix string, opts ...PublisherOption) 
 	// emits events, or it has no index at all and silently tracks nothing —
 	// which looks exactly like a publisher that never fires.
 	tracker.SetLocationIndex(nli)
+	if _, err := peer.InstallHandlerGrant(kp, identity, cs, nli, "system/tree", tree.OwnCodeScope()); err != nil {
+		tb.Fatal(err)
+	}
 	tracker.Load()
 	if err := pub.SetupAuthority(nli, kp, identity, true); err != nil {
 		tb.Fatalf("setup authority: %v", err)

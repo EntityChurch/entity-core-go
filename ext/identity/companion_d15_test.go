@@ -63,10 +63,10 @@ func (s *contactSeat) lifecycle(kind string, attesting, attested, target hash.Ha
 
 // applies: identity_verify_cert, then this reader's anchor (item 55).
 func (s *contactSeat) applies(h hash.Hash, a types.AttestationData) error {
-	if err := IdentityVerifyCert(s.cs, s.li, s.att.Index(), s.q, h, a); err != nil {
+	if err := IdentityVerifyCert(s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, h, a); err != nil {
 		return err
 	}
-	if r := lifecycleApplies(nil, s.cs, s.li, s.att.Index(), s.q, h, a); r != nil {
+	if r := lifecycleApplies(nil, s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, h, a); r != nil {
 		return r
 	}
 	return nil
@@ -77,8 +77,7 @@ func (s *contactSeat) trusts(q hash.Hash) {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	s.cs.Put(ent)
-	s.li.Set(identityPeerConfigPath, ent.ContentHash)
+	bindConfiguredPeerConfig(s.t, s.cs, s.li, s.h.selfPeer(), ent)
 }
 
 func (s *contactSeat) revokePublish(q, p hash.Hash, signedBy key) {
@@ -159,7 +158,7 @@ func TestCompanionD15_ARevokedAnchorIsDead(t *testing.T) {
 	}
 	s.revokePublish(v.q, p2, v.a)
 	rh, ra := s.lifecycle(types.KindIdentityRotationRecovery, v.q, s.k(0x32).id.ContentHash, v.cert, &old, v.a)
-	if IdentityVerifyCert(s.cs, s.li, s.att.Index(), s.q, rh, ra) != nil {
+	if IdentityVerifyCert(s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, rh, ra) != nil {
 		t.Fatal("fixture: the recovery does not verify")
 	}
 	if err := s.applies(rh, ra); err == nil {
@@ -192,7 +191,7 @@ func TestCompanionD15_AQuorumCannotNameAHandleAlone(t *testing.T) {
 	q, qq := s.quorumOf(a), s.quorumOf(b)
 	h := hk.id.ContentHash
 	hostile := s.handleCert(qq, h, b)
-	if err := IdentityVerifyCert(s.cs, s.li, s.att.Index(), s.q, hostile, s.load(hostile)); err != nil {
+	if err := IdentityVerifyCert(s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, hostile, s.load(hostile)); err != nil {
 		t.Fatalf("fixture: Q′'s cert for h does not verify: %v", err)
 	}
 	hp := s.publish(qq, []key{b}, nil, h, b)
@@ -325,10 +324,10 @@ func TestCompanionD15_ALifecycleEventAnswersToTheReadersAnchor(t *testing.T) {
 					oh = &old
 				}
 				hh, ha := s.lifecycle(kind, qq, b.id.ContentHash, v.cert, oh, b)
-				if err := IdentityVerifyCert(s.cs, s.li, s.att.Index(), s.q, hh, ha); err != nil {
+				if err := IdentityVerifyCert(s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, hh, ha); err != nil {
 					t.Fatalf("fixture: Q′'s %s does not verify: %v", kind, err)
 				}
-				if r := lifecycleApplies(nil, s.cs, s.li, s.att.Index(), s.q, hh, ha); r == nil || r.code != "attestation_not_verified" {
+				if r := lifecycleApplies(nil, s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, hh, ha); r == nil || r.code != "attestation_not_verified" {
 					t.Fatalf("Q′'s %s of a cert under Q was applied at the %s (%v)", kind, reader, r)
 				}
 				hh, ha = s.lifecycle(kind, v.q, s.k(0x73).id.ContentHash, v.cert, oh, v.a)
@@ -355,20 +354,20 @@ func TestCompanionD15_AChainsRootIsNotAnAuthority(t *testing.T) {
 	s.sign(v.hk.kp, v.hk.id, agent)
 	s.handleCert(qq, v.hk.id.ContentHash, b) // Q′ claims the issuing key
 	hh, ha := s.lifecycle(types.KindIdentityRetirement, qq, agentKey.id.ContentHash, agent, nil, b)
-	if err := IdentityVerifyCert(s.cs, s.li, s.att.Index(), s.q, hh, ha); err != nil {
+	if err := IdentityVerifyCert(s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, hh, ha); err != nil {
 		t.Fatalf("fixture: Q′'s retirement does not verify: %v", err)
 	}
-	if lifecycleApplies(nil, s.cs, s.li, s.att.Index(), s.q, hh, ha) == nil {
+	if lifecycleApplies(nil, s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, hh, ha) == nil {
 		t.Fatal("Q′'s retirement of the victim's agent cert was applied once a chain from it ends at Q′")
 	}
 	wrong := s.k(0x84).id.ContentHash
 	rh, ra := s.lifecycle(types.KindIdentityRotationRecovery, v.q, s.k(0x85).id.ContentHash, v.cert, &wrong, v.a)
-	if r := lifecycleApplies(nil, s.cs, s.li, s.att.Index(), s.q, rh, ra); r == nil || r.status != 400 {
+	if r := lifecycleApplies(nil, s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, rh, ra); r == nil || r.status != 400 {
 		t.Fatalf("a recovery whose old_handle is not target_cert's attested → %v, want 400", r)
 	}
 	missing := makeFakeHash(0x86)
 	rh, ra = s.lifecycle(types.KindIdentityRotationRecovery, v.q, s.k(0x87).id.ContentHash, missing, nil, v.a)
-	if r := lifecycleApplies(nil, s.cs, s.li, s.att.Index(), s.q, rh, ra); r == nil || r.status != 404 || r.code != "attestation_not_found" {
+	if r := lifecycleApplies(nil, s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, rh, ra); r == nil || r.status != 404 || r.code != "attestation_not_found" {
 		t.Fatalf("a recovery whose target is not found → %v, want 404 attestation_not_found", r)
 	}
 }
@@ -505,14 +504,14 @@ func TestCompanionD15_AQuorumsRevocationVerifiesAsItsStatement(t *testing.T) {
 	s := newContactSeat(t)
 	v := s.victim(0xc0)
 	unsigned := s.put(revocationOf(v.q, v.cert))
-	if IdentityVerifyCert(s.cs, s.li, s.att.Index(), s.q, unsigned, s.load(unsigned)) == nil {
+	if IdentityVerifyCert(s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, unsigned, s.load(unsigned)) == nil {
 		t.Fatal("control: an unsigned revocation by Q verified")
 	}
 	rev := revocationOf(v.q, v.cert)
 	rev.Properties, _ = types.EncodeProperties(types.RevocationProperties{Kind: types.KindRevocation, Reason: "signed"})
 	h := s.put(rev)
 	s.sign(v.a.kp, v.a.id, h)
-	if err := IdentityVerifyCert(s.cs, s.li, s.att.Index(), s.q, h, rev); err != nil {
+	if err := IdentityVerifyCert(s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, h, rev); err != nil {
 		t.Fatalf("a revocation K-of-N signed by Q's set does not verify: %v", err)
 	}
 }
@@ -525,7 +524,7 @@ func TestCompanionD15_ARetiredControllerIsNotEnumerated(t *testing.T) {
 	s := newContactSeat(t)
 	v := s.victim(0xd0)
 	live := func() bool {
-		for _, c := range enumerateLiveControllerCerts(s.cs, s.li, s.att.Index(), s.q, v.q).heads {
+		for _, c := range enumerateLiveControllerCerts(s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, v.q).heads {
 			if c.ref.Hash == v.cert {
 				return true
 			}

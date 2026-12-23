@@ -19,7 +19,7 @@ import (
 func (c *capSeat) configureMints(seed byte) map[hash.Hash]bool {
 	c.t.Helper()
 	self := c.k(seed + 0x0e)
-	res, err := Startup(context.Background(), c.cs, c.li, c.att, c.q, self.kp, self.id,
+	res, err := Startup(context.Background(), c.cs, c.li, c.h.selfPeer(), c.att, c.q, self.kp, self.id,
 		types.IdentityConfigureRequestData{TrustsQuorum: c.v.q, ControllerGrants: c.grants})
 	if err != nil {
 		c.t.Fatal(err)
@@ -65,7 +65,7 @@ func TestCutH_ARecoveryOfTheHandoffRevivesNothing(t *testing.T) {
 	if got, ok := c.li.Get(publicCertPath(rh)); !ok || got != rh {
 		t.Fatal("fixture: Q's recovery of the handoff was refused on arrival")
 	}
-	live := enumerateLiveControllerCerts(c.cs, c.li, c.att.Index(), c.q, c.v.q)
+	live := enumerateLiveControllerCerts(c.cs, c.li, c.h.selfPeer(), c.att.Index(), c.q, c.v.q)
 	if _, ok := live.head(c.v.cert); ok || live.holds(hk.id.ContentHash) {
 		t.Error("a recovery of hk's handoff made C a holder again: the handed-off key holds controller beside the recovery's key (§7.14 item 1)")
 	}
@@ -81,7 +81,7 @@ func TestCutH_ARecoveryOfTheHandoffRevivesNothing(t *testing.T) {
 	if m := c.configureMints(0x10); !m[k3.id.ContentHash] || len(m) != 1 {
 		t.Errorf("configure after a recovery of the handoff minted %v; want k3's cap alone", m)
 	}
-	resolve := makeIdentityResolvedResolver(c.att, c.q)
+	resolve := makeIdentityResolvedResolver(c.att, c.q, c.h.selfPeer)
 	if got, err := resolve(context.Background(), c.v.q, c.cs, c.li, 0); err != nil || got != k3.id.ContentHash {
 		t.Errorf("the resolver after a recovery of the handoff → %v, %v; want k3", got, err)
 	}
@@ -116,7 +116,7 @@ func TestCutH_ARevocationOfTheHandoffRestoresTheRotatedCert(t *testing.T) {
 	rev := c.put(revocationOf(hk.id.ContentHash, hh))
 	c.sign(hk.kp, hk.id, rev)
 	mergeInOrder(t, c.contactSeat, true, []bind{{publicCertPath(rev), rev}})
-	live := enumerateLiveControllerCerts(c.cs, c.li, c.att.Index(), c.q, c.v.q)
+	live := enumerateLiveControllerCerts(c.cs, c.li, c.h.selfPeer(), c.att.Index(), c.q, c.v.q)
 	if _, ok := live.head(c.v.cert); !ok {
 		t.Fatal("hk's revocation of its own handoff did not make C the head again")
 	}
@@ -151,7 +151,7 @@ func TestCutH_QRecoversItsRecoveredControllerAgain(t *testing.T) {
 	if c.cached(k3.id.ContentHash) != foreign {
 		t.Fatal("fixture: the foreign publish signed by k3 did not seed the entry for k3")
 	}
-	if !ownQuorumCertified(c.cs, c.li, c.att.Index(), c.q, c.v.q, k3.id.ContentHash) {
+	if !ownQuorumCertified(c.cs, c.li, c.h.selfPeer(), c.att.Index(), c.q, c.v.q, k3.id.ContentHash) {
 		t.Error("Q's recovered key k3 is not a handle Q certified: Q's recoveries are not roots of the certified check")
 	}
 	old3 := k3.id.ContentHash
@@ -252,7 +252,7 @@ func TestCutH_ROLERecognizesOnlyATrustedOrEnteredQuorum(t *testing.T) {
 	ah := c.put(agent)
 	c.sign(x.kp, x.id, ah)
 	ix := c.att.Index()
-	if IdentityVerifyCert(c.cs, c.li, ix, c.q, ah, agent) != nil {
+	if IdentityVerifyCert(c.cs, c.li, c.h.selfPeer(), ix, c.q, ah, agent) != nil {
 		t.Fatal("fixture: the foreign identity's agent cert does not verify, so the row measures the verifier, not the quorum link")
 	}
 	if recognizes(c, ah, agent) {
@@ -267,7 +267,7 @@ func TestCutH_ROLERecognizesOnlyATrustedOrEnteredQuorum(t *testing.T) {
 
 // recognizes is ROLE §4.7 at this agent, through identity.
 func recognizes(c *capSeat, h hash.Hash, a types.AttestationData) bool {
-	_, ok := IdentityRecognizesAgentCert(c.cs, c.li, c.att.Index(), c.q, h, a)
+	_, ok := IdentityRecognizesAgentCert(c.cs, c.li, c.h.selfPeer(), c.att.Index(), c.q, h, a)
 	return ok
 }
 

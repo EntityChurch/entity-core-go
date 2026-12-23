@@ -649,76 +649,38 @@ func TestFetchEntities_RejectsInvalidHash(t *testing.T) {
 
 // --- Push ---
 
-func TestPush_NothingToPush(t *testing.T) {
+// TestPush_WritesNoPointerItCannotProve is REV-PUSH-POINTER-1 (FOLLOWING
+// Am. 2 §12.2, R-8), in process: go's push cannot send, so it answers 501
+// unsupported_operation and writes nothing at remotes/{peer_id} — with
+// versions to push, with none, and over a pointer fetch already wrote. It
+// never answers pushed for a version only it holds. Before R-8 it bound the
+// local head at the remote's pointer and answered pushed with no remote
+// contacted (go -10-j §3.4). The control, a fetch writing the pointer to the
+// head the remote served, is TestH15_* (pull's since pointer).
+// Mutation: restore the pointer bind → the pointer reads the local head.
+func TestPush_WritesNoPointerItCannotProve(t *testing.T) {
 	h := NewHandler()
 	hctx := newTestContext()
-
-	// No commits → nothing to push.
-	req := makeRequest(t, hctx, "push", types.RevisionPushParamsData{
-		Prefix: "data/",
-		Remote: testRemote,
-	})
-	resp, err := h.Handle(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
+	ph := PrefixHash(resolvePrefix("data/", string(hctx.LocalPeerID)))
+	push := func(stage string) {
+		t.Helper()
+		resp, err := h.Handle(context.Background(), makeRequest(t, hctx, "push", types.RevisionPushParamsData{Prefix: "data/", Remote: testRemote}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Status != 501 || errCode(t, resp) != "unsupported_operation" {
+			t.Fatalf("%s: push answered %d %s, want 501 unsupported_operation (R-8: it cannot send)", stage, resp.Status, errCode(t, resp))
+		}
+		if at, ok := hctx.LocationIndex.Get(remotePath(ph, testRemote)); ok {
+			t.Fatalf("%s: push bound %s at the remote's pointer, which no answer from the remote proved", stage, at)
+		}
 	}
-
-	pushResult, _ := types.RevisionPushResultDataFromEntity(resp.Result)
-	if pushResult.Status != "nothing_to_push" {
-		t.Fatalf("expected nothing_to_push, got %s", pushResult.Status)
+	push("no versions")
+	for _, v := range []string{"1", "2"} {
+		storeEntity(t, hctx, "data/file", "test/doc", map[string]string{"v": v})
+		if resp, _ := h.Handle(context.Background(), makeRequest(t, hctx, "commit", types.RevisionCommitParamsData{Prefix: "data/"})); resp.Status != 200 {
+			t.Fatalf("fixture: commit answered %d", resp.Status)
+		}
 	}
-}
-
-func TestPush_InitialPush(t *testing.T) {
-	h := NewHandler()
-	hctx := newTestContext()
-
-	// Create V1, V2.
-	storeEntity(t, hctx, "data/file", "test/doc", map[string]string{"v": "1"})
-	req := makeRequest(t, hctx, "commit", types.RevisionCommitParamsData{Prefix: "data/"})
-	h.Handle(context.Background(), req)
-
-	storeEntity(t, hctx, "data/file", "test/doc", map[string]string{"v": "2"})
-	req = makeRequest(t, hctx, "commit", types.RevisionCommitParamsData{Prefix: "data/"})
-	h.Handle(context.Background(), req)
-
-	// Push to origin.
-	req = makeRequest(t, hctx, "push", types.RevisionPushParamsData{
-		Prefix: "data/",
-		Remote: testRemote,
-	})
-	resp, err := h.Handle(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	pushResult, _ := types.RevisionPushResultDataFromEntity(resp.Result)
-	if pushResult.Status != "pushed" {
-		t.Fatalf("expected pushed, got %s", pushResult.Status)
-	}
-	if pushResult.Versions == nil || *pushResult.Versions != 2 {
-		t.Fatal("should report 2 versions pushed")
-	}
-}
-
-func TestPush_UpToDate(t *testing.T) {
-	h := NewHandler()
-	hctx := newTestContext()
-
-	storeEntity(t, hctx, "data/file", "test/doc", map[string]string{"v": "1"})
-	req := makeRequest(t, hctx, "commit", types.RevisionCommitParamsData{Prefix: "data/"})
-	h.Handle(context.Background(), req)
-
-	// Push once.
-	req = makeRequest(t, hctx, "push", types.RevisionPushParamsData{Prefix: "data/", Remote: testRemote})
-	h.Handle(context.Background(), req)
-
-	// Push again — should be up to date.
-	req = makeRequest(t, hctx, "push", types.RevisionPushParamsData{Prefix: "data/", Remote: testRemote})
-	resp, _ := h.Handle(context.Background(), req)
-	pushResult, _ := types.RevisionPushResultDataFromEntity(resp.Result)
-
-	if pushResult.Status != "up_to_date" {
-		t.Fatalf("expected up_to_date, got %s", pushResult.Status)
-	}
+	push("two versions")
 }

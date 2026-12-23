@@ -13,10 +13,11 @@ import (
 // ROLE only ever adds markers, and put under revocations/ is administration
 // (core §6.2), so the grant names revoke there and nothing else.
 //
-// One prefix beyond the draft's grant: system/signature/*, where the sweep
-// unbinds a revoked token's signature at its invariant pointer as
-// bookkeeping (sweepRoleDerivedTokens). Named to arch in go -10-j; the
-// draft's enumeration omits it.
+// Nothing under system/signature/ (ROLE Am. 1 §8.3): the signature ROLE keeps
+// over each token is the peer's own keep, through the execution context, and
+// needs no entry here. ROLE never unbinds it — a kept signature is never
+// removed by its keeper (core §6.2); when ROLE stops holding the token it is
+// collectable, and collecting it is the store's.
 func OwnCodeScope() []types.GrantEntry {
 	return []types.GrantEntry{
 		{
@@ -25,7 +26,6 @@ func OwnCodeScope() []types.GrantEntry {
 			Resources: types.CapabilityScope{Include: []string{
 				"system/role/*",
 				"system/capability/grants/role-derived/*",
-				"system/signature/*",
 			}},
 		},
 		{

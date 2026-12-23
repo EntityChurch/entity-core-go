@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -25,8 +26,9 @@ import (
 //
 // The deterministic tie-break across multi-controller deployments uses
 // lowest content_hash per §3.2's resolve_controller_for_grants algorithm.
-func makeIdentityResolvedResolver(att *attestation.Handler, q *quorum.Handler) quorum.SignerResolver {
+func makeIdentityResolvedResolver(att *attestation.Handler, q *quorum.Handler, peer func() crypto.PeerID) quorum.SignerResolver {
 	return func(ctx context.Context, identityRef hash.Hash, cs store.ContentStore, li store.LocationIndex, asOf uint64) (hash.Hash, error) {
+		self := peer()
 		quorumID := identityRef
 		// The holders of controller under the quorum at asOf (repair set
 		// §7.12): a top-level controller cert, a recovery of one, or a
@@ -44,7 +46,7 @@ func makeIdentityResolvedResolver(att *attestation.Handler, q *quorum.Handler) q
 		// identity's admissible, which does not. A recovered or retired
 		// statement is not current (companion DRAFT 16 item 57).
 		live := functionHolders(holderRead{ctx: ctx, asOf: asOf, ended: true, ctxOnly: true},
-			cs, li, att.Index(), q, quorumID, types.FunctionController)
+			cs, li, self, att.Index(), q, quorumID, types.FunctionController)
 		if len(live.heads) == 0 {
 			return hash.Hash{}, fmt.Errorf("identity_not_found_or_no_controller: %s", quorumID)
 		}

@@ -314,7 +314,7 @@ func (h *Handler) arrivingStatement(evt store.TreeChangeEvent) (entity.Entity, t
 // so a write's statements can be judged again until they agree.
 func (h *Handler) refuseArrival(evt store.TreeChangeEvent, ent entity.Entity, a types.AttestationData) bool {
 	h.mu.RLock()
-	cs, li, att, q := h.cs, h.li, h.att, h.q
+	cs, li, att, q, self := h.cs, h.li, h.att, h.q, h.peerID
 	h.mu.RUnlock()
 	// The receiving side keeps what it relies on (companion DRAFT 4 item
 	// 22): the cert's entitled signatures that the request binding it
@@ -331,14 +331,14 @@ func (h *Handler) refuseArrival(evt store.TreeChangeEvent, ent entity.Entity, a 
 	if a.Kind() == types.KindRevocation {
 		return false
 	}
-	if err := IdentityVerifyCert(cs, li, att.Index(), q, ent.ContentHash, a); err != nil {
+	if err := IdentityVerifyCert(cs, li, self, att.Index(), q, ent.ContentHash, a); err != nil {
 		return true
 	}
 	// A lifecycle event answers to this reader's own anchor (companion
 	// DRAFT 15 item 55; §9.4 for a contact's recovery, items 46, 49, 50), or
 	// it is unbound.
 	// §9.2 is step 4a of the verdict above (repair set §7.7).
-	return lifecycleApplies(nil, cs, li, att.Index(), q, ent.ContentHash, a) != nil
+	return lifecycleApplies(nil, cs, li, self, att.Index(), q, ent.ContentHash, a) != nil
 }
 
 // applyArrival runs an accepted statement's effects that another verdict

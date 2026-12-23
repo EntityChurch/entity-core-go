@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -121,13 +122,6 @@ func PolicyAuthority(mintedUnder hash.Hash) string {
 	return "configure:" + mintedUnder.String()
 }
 
-// PeerConfigAuthority names the authority IDENTITY's `configure` stores at a
-// caller's request: peer_config, minted under the caller's capability
-// (IDENTITY repair set §7.6 rule 1). Bound at system/identity/peer-config.
-func PeerConfigAuthority(mintedUnder hash.Hash) string {
-	return "identity-configure:" + mintedUnder.String()
-}
-
 // ApplyAuthority names the authority a REVISION `applying` record keeps: the
 // capability the apply ran under (PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-
 // NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX §3j.2), whose chain the record's
@@ -162,10 +156,10 @@ func BoundAuthority(e entity.Entity) (string, bool) {
 		return PolicyAuthority(*d.MintedUnder), true
 	case types.TypeIdentityPeerConfig:
 		var d types.IdentityPeerConfigData
-		if ecf.Decode(e.Data, &d) != nil || d.MintedUnder == nil || d.MintedUnder.IsZero() {
+		if ecf.Decode(e.Data, &d) != nil {
 			return "", false
 		}
-		return PeerConfigAuthority(*d.MintedUnder), true
+		return capability.PeerConfigAuthority(e.ContentHash), true
 	case types.TypeComputeSubgraph:
 		var d types.ComputeSubgraphData
 		if ecf.Decode(e.Data, &d) != nil || d.InstallationGrant.IsZero() {
@@ -245,16 +239,23 @@ type BoundRetention struct {
 // every path that does not reach Bound (a deferred Abandon after Bound is a
 // no-op).
 func (hctx *HandlerContext) BeginBoundRetention(path, authority string) (*BoundRetention, error) {
-	if hctx.Store == nil || hctx.LocationIndex == nil {
+	return BeginBoundRetentionIn(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID, path, authority)
+}
+
+// BeginBoundRetentionIn is BeginBoundRetention for a write made with no
+// handler context: a peer's startup configuration, against its own store and
+// tree. local is the peer whose namespace path is in.
+func BeginBoundRetentionIn(cs store.ContentStore, li store.LocationIndex, local crypto.PeerID, path, authority string) (*BoundRetention, error) {
+	if cs == nil || li == nil {
 		return nil, errors.New("bound retention: no store or tree in this context")
 	}
 	if authority == "" {
 		return nil, errors.New("bound retention: no authority")
 	}
-	abs := capability.Canonicalize(path, hctx.LocalPeerID)
+	abs := capability.Canonicalize(path, local)
 	return &BoundRetention{
-		durable: store.DurableContent(hctx.Store),
-		idx:     store.DurableIndex(hctx.LocationIndex),
+		durable: store.DurableContent(cs),
+		idx:     store.DurableIndex(li),
 		path:    abs,
 		written: path,
 		effect:  store.BoundEffect(abs, authority),

@@ -688,3 +688,33 @@ An extension that writes another extension's record from its own code is that re
 leaves the same proof (`ext/network` `bindContinuation`). Also: a structural refusal the record's own shape decides
 (W9, no `dispatch_capability`) is judged **before** the arming check, or the arming check hides it as "no record".
 Gates: `TestEveryArmedRecordWriterBeginsItsGeneration` (cmd/internal/hygiene), `TestW9IsJudgedBeforeArming`.
+
+**Third site, IDENTITY `peer_config` (2026-12-11, b1011a).** Two lessons the earlier sites did not teach:
+
+- **The proof gates the READER, not just the mint.** Arch's row named the arrival hook's controller-cap mint, but
+  `peer_config.trusts_quorum` is also the agent anchor every recognition reads (ROLE §4.7's initial-role mint
+  included). Put the check in the one reader every use goes through (`loadPeerConfig`), and an unproved record reads
+  as "not configured" everywhere. Name the authority by the **record's** content hash: naming it by `minted_under`
+  let a planted record that kept the caller's link and widened its grants keep the generation.
+- **A proof named in the peer's namespace needs every reader to know the peer.** `BoundEffect` canonicalizes the path,
+  so the anchor readers needed `self crypto.PeerID` threaded through identity's verification graph. Two traps came out
+  of it. `Startup` had used the identity keypair's ID, which is not necessarily the peer's. Fixtures had dispatched as
+  peer `"p"` against a handler wired as `""`, which nothing noticed until a check was named in a namespace. Also,
+  `"peer1"` is not a decodable peer ID, so `CheckPermission*` answers false for it, silently: use `mustPeerID`.
+
+Two gates disagreed about a hand-built `HandlerContext` (one wants `Origin` stated, the other forbids marking an
+extension's code as the peer's). The fix was to build no context: `handler.BeginBoundRetentionIn` takes the store,
+index and peer directly. Gates: `TestPeerConfigPlantedByPutConfersNothing`; the hygiene gate above now covers
+`IdentityPeerConfigData`.
+
+## `x/*` does not cover `x`: a grant for a tree of paths names its root too (TREE §3.4.1, 2026-12-11) — ANTI-PATTERN, first bite
+
+Arch ruled the root tracker writes under the tree's grant, `put` on `system/tree/root/*`. But `RootStoragePath("/")`
+is `system/tree/root` itself, so every `"/"` tracker was refused. REVISION's universal-prefix row caught it
+(`TestAutoVersion_TheUniversalPrefixDoesNotVersionALocalHistoryWrite`). **When you declare a grant for a family of
+paths, list the family's members from the code that builds them (here `RootStoragePath`), not from the ruling's
+pattern.** Gate: `TestRootTracker_WritesTheRootsUnderTheTreeHandlersGrant`, which writes `"/"`'s root.
+
+A second lesson came from the same session. Arch's list of `ext/` sites sending around the outbound gate named three,
+and the source scan found a fourth (`follow.Start`, through `RemoteExecuteWithIncluded`). **Build the gate first,
+then fix what it finds.** The list is what someone saw; the gate is what exists.

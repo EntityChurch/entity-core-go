@@ -115,7 +115,7 @@ func TestCapLifetime_ConfigureTakesTheLatestOfAControllersCerts(t *testing.T) {
 			}())} {
 				c.li.Set(publicCertPath(h), h)
 			}
-			if _, err := Startup(context.Background(), c.cs, c.li, c.att, c.q, c.k(0x50+0x0e).kp, c.k(0x50+0x0e).id,
+			if _, err := Startup(context.Background(), c.cs, c.li, c.h.selfPeer(), c.att, c.q, c.k(0x50+0x0e).kp, c.k(0x50+0x0e).id,
 				types.IdentityConfigureRequestData{TrustsQuorum: c.v.q, ControllerGrants: c.grants}); err != nil {
 				t.Fatal(err)
 			}

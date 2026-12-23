@@ -149,11 +149,7 @@ func (h *Handler) handleCherryPick(ctx context.Context, req *handler.Request) (*
 	// auto-version suppressed for this prefix), and only then advance head
 	// and the active branch, once. A head that moved answers
 	// stale_local_head_retry before anything is applied.
-	stale := func() *handler.Response {
-		result := types.RevisionCherryPickResultData{Status: "stale_local_head_retry"}
-		resultEntity, _ := result.ToEntity()
-		return &handler.Response{Status: 200, Result: resultEntity}
-	}
+	stale := func() *handler.Response { return staleCherryPick(params.Version) }
 	if resp := h.transcribe(hctx, params.Prefix, "cherry-pick", localHead, versionHash, &cascadeWarnings, stale); resp != nil {
 		return resp, nil
 	}
@@ -197,4 +193,13 @@ func (h *Handler) handleCherryPick(ctx context.Context, req *handler.Request) (*
 	}
 	resultEntity, _ := result.ToEntity()
 	return &handler.Response{Status: 200, Result: resultEntity}, nil
+}
+
+// staleCherryPick is cherry-pick's answer when head moved before anything was
+// applied: no version, since none was made, and source as the request named
+// it (kept-version §3q.3). Until 2026-12-11 go sent a zero hash for both.
+func staleCherryPick(source hash.Hash) *handler.Response {
+	result := types.RevisionCherryPickResultData{Status: "stale_local_head_retry", Source: source}
+	resultEntity, _ := result.ToEntity()
+	return &handler.Response{Status: 200, Result: resultEntity}
 }

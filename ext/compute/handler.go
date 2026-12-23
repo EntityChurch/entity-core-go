@@ -516,6 +516,10 @@ func (h *Handler) EvaluateAtPath(ctx context.Context, exprPath string, req *hand
 		Included:         hctx.Included,
 		ConstraintKeysOf: hctx.ConstraintKeysOf,
 		SubgraphRoot:     exprPath,
+		// -C Am. 10 row 70: what dispatch derived from this handler's
+		// max_scope (or its grant, when it declares none) bounds an act on
+		// the caller's behalf; Capability, its grant, bounds its own.
+		CallerBehalfCeiling: hctx.ServeBound,
 		DispatchExecute: func(path, op string, resource *types.ResourceTarget, params entity.Entity, override *entity.Entity) (*handler.Response, error) {
 			cap := grant
 			if override != nil {

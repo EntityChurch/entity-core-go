@@ -13,8 +13,9 @@ import (
 // armedRecordLiteral matches the construction of a record whose binding arms
 // authority only where a retention generation named by that record is held
 // (binding-admits Am. 1 §4, Am. 7 §20.1; handler.BoundAuthority): a
-// continuation, a join, a compute subgraph, a revision apply record.
-var armedRecordLiteral = regexp.MustCompile(`types\.(ContinuationData|ContinuationJoinData|ComputeSubgraphData|RevisionApplyingData)\{`)
+// continuation, a join, a compute subgraph, a revision apply record, an
+// IDENTITY peer_config (Am. 9 §22.2).
+var armedRecordLiteral = regexp.MustCompile(`types\.(ContinuationData|ContinuationJoinData|ComputeSubgraphData|RevisionApplyingData|IdentityPeerConfigData)\{`)
 
 // beginsGeneration is the call that makes a binding one its validating
 // operation wrote.
@@ -30,6 +31,8 @@ var armedRecordElsewhere = map[string]string{
 	"ext/continuation/advance.go":         "an in-memory dispatch descriptor for on_error, never bound",
 	"ext/continuation/join_completion.go": "an in-memory dispatch descriptor built from the armed join, never bound",
 	"ext/revision/follow/follow.go":       "bound through system/continuation install, which begins the generation",
+	"ext/identity/handler.go":             "the zero value, for type reflection; no record is built",
+	"ext/identity/lifecycle.go":           "the zero value a refused read returns; never bound",
 }
 
 // TestEveryArmedRecordWriterBeginsItsGeneration fails on a file under core/
@@ -80,9 +83,9 @@ func TestEveryArmedRecordWriterBeginsItsGeneration(t *testing.T) {
 	if scanned < 100 {
 		t.Fatalf("scanned only %d Go files under core/ and ext/ — the guard is not looking at the tree", scanned)
 	}
-	if begins < 3 {
-		problems = append(problems, "found "+strconv.Itoa(begins)+" armed-record writers that begin a generation, want at least 3 "+
-			"(compute, network, revision): a writer lost its generation, or the pattern no longer matches")
+	if begins < 4 {
+		problems = append(problems, "found "+strconv.Itoa(begins)+" armed-record writers that begin a generation, want at least 4 "+
+			"(compute, network, revision, identity): a writer lost its generation, or the pattern no longer matches")
 	}
 	for f := range armedRecordElsewhere {
 		if !seen[f] {

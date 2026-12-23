@@ -8,6 +8,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -136,9 +137,11 @@ func TestTreeConfigOverridesBuilderRetention(t *testing.T) {
 	// An old marker that a short window would collect.
 	path := bindMarker(t, cs, li, "chain-cfg", collectNow-2*DefaultMarkerRetentionMs)
 
-	// With no tree config, the builder's RetainMarkersForever holds → survives.
+	// With no tree config, the builder's RetainMarkersForever holds → survives,
+	// under a grant that would let the sweep collect it.
+	installOwnGrant(t, cs, li, h.Manifest().InternalScope)
 	h.lastCollect = time.Time{}
-	h.maybeCollectMarkers(cs, li)
+	h.maybeCollectMarkers(&handler.HandlerContext{Store: cs, LocationIndex: li})
 	if _, present := li.Get(path); !present {
 		t.Fatalf("marker collected while builder said retain-forever and no tree config was set")
 	}

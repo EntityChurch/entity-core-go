@@ -309,14 +309,17 @@ func probeResumeAuthor1(ctx context.Context, r *CheckRunner, client *PeerClient)
 	// brake: 429 bounds_exceeded without suspended_at establishes it; with
 	// suspended_at, an entry is bound there or the peer has a suspension
 	// handler that wrote nothing (FAIL); a peer that serves it does not brake
-	// at the dispatch layer, which §10.2 makes a SKIP until §3.9 is ruled.
+	// at the dispatch layer. §3.9 requires that brake of every request whose
+	// inherited chain_depth is past the ceiling, so the row's input cannot be
+	// built for the PEER's gap, and the skip stays scored: it names §3.9, so
+	// the red is not read as this row's.
 	n0 := resumeRowNonce()
 	brake, err := probeInboundBrake(ctx, client, "system/validate/ra1-brake-"+n0)
 	if err != nil {
 		return FailCheck("the brake probe: " + err.Error())
 	}
 	if !brake.braked {
-		return SkipCheck(fmt.Sprintf("a request whose bounds.chain_depth is 2^32 answered %d %q, not 429 bounds_exceeded: this peer does not brake an inbound request at the dispatch layer (§3.9), so neither the row's condition nor its input can be established here; -D Am. 5 section 10.2 makes that a SKIP until it is ruled (%s)", brake.status, brake.code, resumeAuthor1Ref))
+		return SkipCheck(fmt.Sprintf("a request whose bounds.chain_depth is 2^32 answered %d %q, not 429 bounds_exceeded: this peer does not brake an inbound request at the dispatch layer, which EXTENSION-CONTINUATION §3.9 requires (chain_depth is inherited across peer boundaries, and past the peer's maximum the dispatch layer answers 429 bounds_exceeded, suspending only if it registers a suspension handler). That is the peer's gap, not this row's: the row's input cannot be built until the peer brakes, so the skip is scored (%s)", brake.status, brake.code, resumeAuthor1Ref))
 	}
 	if brake.suspendedAt == "" {
 		return SkipCheck(fmt.Sprintf(resumeAuthor1NotApplicableMarker+": a request whose bounds.chain_depth is 2^32 answered 429 bounds_exceeded carrying no suspended_at — §3.9: \"If no suspension handler is registered, the dispatch layer returns the error response without creating a suspended entity\" — so a depth-brake suspension, the row's input, does not arise here (%s)", resumeAuthor1Ref))

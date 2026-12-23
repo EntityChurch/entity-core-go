@@ -67,8 +67,10 @@ func TestPullFailure_RemoteRefusedCarriesItsStatusAndCode(t *testing.T) {
 }
 
 // REV-PULL-UNREACHABLE: no answer. The transport's code passes through as
-// itself, status and code unchanged; a dial that never opened answers
-// connection_broken, its nearest §6.12 code.
+// itself, status and code unchanged, for a request that was sent; a dial that
+// reached no responder sent nothing and answers 503 service_unavailable
+// (kept-version §3o.1, the first edge). Before §3o.1 go answered it
+// connection_broken, which says a session was open and broke.
 func TestPullFailure_NoAnswerIsTheTransportsCode(t *testing.T) {
 	for _, c := range []struct {
 		err  error
@@ -76,7 +78,7 @@ func TestPullFailure_NoAnswerIsTheTransportsCode(t *testing.T) {
 	}{
 		{&handler.TransportError{Code: handler.CodeRecvTimeout, Err: errors.New("deadline")}, handler.CodeRecvTimeout},
 		{&handler.TransportError{Code: handler.CodeConnectionBroken, Err: errors.New("closed")}, handler.CodeConnectionBroken},
-		{errors.New("remote connection to x: dial tcp: connection refused"), handler.CodeConnectionBroken},
+		{errors.New("remote connection to x: dial tcp: connection refused"), "service_unavailable"},
 	} {
 		p, _ := remoteWithOneVersion(t)
 		p.local.Execute = func(context.Context, string, string, entity.Entity, ...handler.ExecuteOption) (*handler.Response, error) {

@@ -59,6 +59,13 @@
 // The subscribe and the pull's reads at A ride B's connection capability
 // from A, so A must grant B `system/subscription` `subscribe` on the head
 // path and `system/revision` `fetch` and `fetch-entities` on P.
+//
+// Start and Stop are the host's code, not REVISION's: this package is an SDK
+// convenience a host calls, and no handler's operation makes the subscribe or
+// the unsubscribe (core -C Am. 8 §14; binding-admits §23.1, *the executing
+// handler*). So both are the peer's own act, dispatched as one
+// (LocalExecuteRequest.PeerOwnAct), never sent around the dispatcher
+// (cmd/internal/hygiene TestExtNeverSendsAroundTheOutboundGate).
 package follow
 
 import (
@@ -219,9 +226,14 @@ func Start(ctx context.Context, p *peer.Peer, s Spec) (*Follow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("follow: build subscribe: %w", err)
 	}
-	resp, err := p.RemoteExecuteWithIncluded(ctx, "entity://"+string(s.Remote)+"/system/subscription", "subscribe", sub,
-		&types.ResourceTarget{Targets: []string{f.HeadPattern}},
-		map[hash.Hash]entity.Entity{tok.ContentHash: tok, tokSig.ContentHash: tokSig, p.Identity().ContentHash: p.Identity()})
+	resp, err := p.Dispatcher().DispatchLocalExecute(ctx, protocol.LocalExecuteRequest{
+		URI:        "entity://" + string(s.Remote) + "/system/subscription",
+		Operation:  "subscribe",
+		Params:     sub,
+		Resource:   &types.ResourceTarget{Targets: []string{f.HeadPattern}},
+		Included:   map[hash.Hash]entity.Entity{tok.ContentHash: tok, tokSig.ContentHash: tokSig, p.Identity().ContentHash: p.Identity()},
+		PeerOwnAct: true, // the host's own act: see Authority above
+	})
 	if err != nil {
 		return nil, fmt.Errorf("follow: subscribe on %s: %w", s.Remote, err)
 	}
@@ -271,7 +283,12 @@ func (f *Follow) Stop(ctx context.Context) error {
 		return err
 	}
 	var errs []error
-	resp, err := f.p.RemoteExecute(ctx, "entity://"+string(f.Remote)+"/system/subscription", "unsubscribe", cancel, nil)
+	resp, err := f.p.Dispatcher().DispatchLocalExecute(ctx, protocol.LocalExecuteRequest{
+		URI:        "entity://" + string(f.Remote) + "/system/subscription",
+		Operation:  "unsubscribe",
+		Params:     cancel,
+		PeerOwnAct: true, // the host's own act: see Authority above
+	})
 	switch {
 	case err != nil:
 		errs = append(errs, fmt.Errorf("unsubscribe on %s: %w", f.Remote, err))

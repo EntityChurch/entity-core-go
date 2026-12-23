@@ -323,3 +323,20 @@ func TestMesh_AFolderIsKeptTheSameOnFivePeersByStandingFollowsAlone(t *testing.T
 		t.Logf("after two edits apart: %q = %s (b1 %v, b4 %v)", n, h, h == b1.ContentHash, h == b4.ContentHash)
 	}
 }
+
+// TestFollow_StopUnsubscribesOnTheRemoteAsTheHostsOwnAct: Stop's unsubscribe
+// is the host's act, dispatched as the peer's own (arch -11-o G-11o-1 named it
+// REVISION's code sending around the outbound gate; it was peer.RemoteExecute).
+// The remote answers it 200 and the continuation is unbound.
+// Mutation: drop PeerOwnAct from Stop's request → 403 no principal at this
+// peer, red.
+func TestFollow_StopUnsubscribesOnTheRemoteAsTheHostsOwnAct(t *testing.T) {
+	peers := buildMesh(t, 2)
+	f := peers[0].follows[0]
+	if err := f.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if _, held := peers[0].li.Get(f.InboxPath); held {
+		t.Fatalf("the continuation is still bound at %s after Stop", f.InboxPath)
+	}
+}

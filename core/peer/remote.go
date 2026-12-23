@@ -747,6 +747,9 @@ func (p *Peer) remoteExecute(ctx context.Context, uri, operation string, params 
 	}
 
 	respEnv, err := conn.Execute(ctx, uri, operation, params, resource, async...)
+	if errors.Is(err, errNoHeldCapability) {
+		return noHeldCapability(peerID, err)
+	}
 	if err != nil {
 		// Transport error on a connection we believed active (§10 step 1):
 		// evict the dead conn from the pool AND demote peer liveness to
@@ -764,6 +767,15 @@ func (p *Peer) remoteExecute(ctx context.Context, uri, operation string, params 
 	p.markPeerActivity(peerID)
 
 	return decodeExecuteResponse(respEnv, p.Store(), p.LocationIndex())
+}
+
+// noHeldCapability is a send this peer refused before writing it: it holds no
+// capability from peerID, and an authored request carries one (core -C Am. 9
+// row 68). It is this peer's authorization refusal, 403 capability_denied,
+// never a transport code (GUIDE-CONFORMANCE §7a.1a), and the connection is
+// left as it is: nothing failed on it.
+func noHeldCapability(peerID crypto.PeerID, err error) (*handler.Response, error) {
+	return handler.NewErrorResponse(403, "capability_denied", fmt.Sprintf("remote execute to %s: %v", peerID, err))
 }
 
 // transportFailure is a failed send as its caller answers it
@@ -860,6 +872,9 @@ func (p *Peer) RemoteExecuteWithIncluded(ctx context.Context, uri, operation str
 	switch c := conn.(type) {
 	case *Connection:
 		respEnv, err := c.ExecuteWithIncluded(ctx, uri, operation, params, resource, extras)
+		if errors.Is(err, errNoHeldCapability) {
+			return noHeldCapability(peerID, err)
+		}
 		if err != nil {
 			p.demotePeerOnTransportError(peerID, c, err)
 			// As remoteExecute: the transport's code, no resend.

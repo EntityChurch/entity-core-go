@@ -288,10 +288,14 @@ func (w *watcher) flush() {
 		treePath := w.root.Prefix + filepath.ToSlash(relPath)
 
 		if evtType == fsDeleted {
+			var rmErr error
 			if cw, ok := w.li.(store.ContextualWriter); ok && w.bgCtx != nil {
-				cw.RemoveWithContext(treePath, w.writeCtx())
+				_, _, _, rmErr = cw.RemoveWithContext(treePath, w.writeCtx())
 			} else {
-				w.li.Remove(treePath)
+				_, _, rmErr = w.li.Remove(treePath)
+			}
+			if rmErr != nil {
+				w.logf("localfiles: watcher unbind error for %s: %v", treePath, rmErr)
 			}
 			// L7: drop cache entry; the path no longer maps to a blob.
 			if w.cache != nil {

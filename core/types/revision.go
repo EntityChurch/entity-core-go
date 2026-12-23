@@ -16,8 +16,12 @@ const (
 	TypeRevisionEntry       = "system/revision/entry"
 	TypeRevisionConflict    = "system/revision/conflict"
 	TypeRevisionMergeConfig = "system/revision/merge-config"
-	TypeRevisionConfig      = "system/revision/config"
-	TypeRevisionStatus      = "system/revision/status"
+	// TypeRevisionMergeRule is a prefix's rule record, bound at its
+	// trie-relative `.merge-rule` (PROPOSAL-FOLLOWING-IS-FETCH-… R-4 §4.3,
+	// Am. 5 §15). Validated when the merge reads it, never at write.
+	TypeRevisionMergeRule = "system/revision/merge-rule"
+	TypeRevisionConfig    = "system/revision/config"
+	TypeRevisionStatus    = "system/revision/status"
 	// TypeRevisionApplying is the peer-local record an unfinished
 	// transcription leaves at system/revision/{H}/applying (H-11 item 3).
 	// The spec names what it carries and no type; this name is go's.
@@ -488,6 +492,13 @@ type RevisionMergeParamsData struct {
 	// rule (H-7, PROPOSAL-A-KEPT-VERSION-… §3c.3 item 2). Like Strategy, it
 	// outranks every step of §5.1's cascade for this merge only.
 	DeletionResolution string `cbor:"deletion_resolution,omitempty"`
+	// KeepBothFields, KeepBothOrder and KeepBothOrderBeside are keep-both's
+	// per-call fields (KEPT H-8 item 2, §3r.1): read for this merge, never
+	// written, each outranking the merge base's rule record (FOLLOWING §4.3
+	// item 3).
+	KeepBothFields      []string `cbor:"keep_both_fields,omitempty"`
+	KeepBothOrder       string   `cbor:"keep_both_order,omitempty"`
+	KeepBothOrderBeside string   `cbor:"keep_both_order_beside,omitempty"`
 }
 
 func (d RevisionMergeParamsData) ToEntity() (entity.Entity, error) {
@@ -578,6 +589,11 @@ type RevisionPullParamsData struct {
 	Depth              *uint64   `cbor:"depth,omitempty"`
 	Strategy           string    `cbor:"strategy,omitempty"`
 	DeletionResolution string    `cbor:"deletion_resolution,omitempty"`
+	// keep-both's per-call fields, forwarded unchanged to the merge (KEPT
+	// H-8 item 2, §3r.1).
+	KeepBothFields      []string `cbor:"keep_both_fields,omitempty"`
+	KeepBothOrder       string   `cbor:"keep_both_order,omitempty"`
+	KeepBothOrderBeside string   `cbor:"keep_both_order_beside,omitempty"`
 }
 
 func (d RevisionPullParamsData) ToEntity() (entity.Entity, error) {
@@ -1110,7 +1126,7 @@ func RevisionTagResultDataFromEntity(e entity.Entity) (RevisionTagResultData, er
 // RevisionCherryPickResultData is the data payload for system/revision/cherry-pick-result.
 type RevisionCherryPickResultData struct {
 	Status          string                       `cbor:"status"`
-	Version         hash.Hash                    `cbor:"version"`
+	Version         hash.Hash                    `cbor:"version,omitzero"` // absent on stale_local_head_retry (kept-version §3q.3)
 	Source          hash.Hash                    `cbor:"source"`
 	Conflicts       []string                     `cbor:"conflicts,omitempty"`
 	CascadeWarnings []RevisionCascadeWarningData `cbor:"cascade_warnings,omitempty"`
@@ -1135,7 +1151,7 @@ func RevisionCherryPickResultDataFromEntity(e entity.Entity) (RevisionCherryPick
 // RevisionRevertResultData is the data payload for system/revision/revert-result.
 type RevisionRevertResultData struct {
 	Status          string                       `cbor:"status"`
-	Version         hash.Hash                    `cbor:"version"`
+	Version         hash.Hash                    `cbor:"version,omitzero"` // absent on stale_local_head_retry (kept-version §3q.3)
 	Reverted        hash.Hash                    `cbor:"reverted"`
 	Conflicts       []string                     `cbor:"conflicts,omitempty"`
 	CascadeWarnings []RevisionCascadeWarningData `cbor:"cascade_warnings,omitempty"`

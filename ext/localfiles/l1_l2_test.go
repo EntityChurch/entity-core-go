@@ -46,6 +46,7 @@ func newL1Mount(t *testing.T) *l1Mount {
 		t.Fatal(err)
 	}
 	hctx := &handler.HandlerContext{Store: cs, LocationIndex: li, HandlerPattern: "local/files"}
+	filesOwnGrant(t, h, cs, li)
 	return &l1Mount{h: h, hctx: hctx, cs: cs, li: li, dir: dir, prefix: prefix}
 }
 

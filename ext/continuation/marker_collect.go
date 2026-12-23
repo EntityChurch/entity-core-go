@@ -3,6 +3,7 @@ package continuation
 import (
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/store"
 )
@@ -61,7 +62,11 @@ const collectThrottle = time.Minute
 // until something binds again. That is conformant — §3.4 A.1 makes the window an
 // ELIGIBILITY threshold ("GC-eligible after"), not a deadline — and it is bounded
 // by one window's worth of markers on an idle peer.
-func (h *Handler) maybeCollectMarkers(cs store.ContentStore, li store.LocationIndex) {
+//
+// The sweep is CONTINUATION's own code, whatever request it rides: it unbinds
+// through the own-code index, judged against CONTINUATION's grant (core -C
+// Am. 8 §14; binding-admits §23.6), never on the request's authority.
+func (h *Handler) maybeCollectMarkers(hctx *handler.HandlerContext) {
 	// Throttle first — the tree lookup for the config knob and the sweep both
 	// stay off the dispatch path except once per collectThrottle window.
 	now := time.Now()
@@ -72,7 +77,8 @@ func (h *Handler) maybeCollectMarkers(cs store.ContentStore, li store.LocationIn
 	}
 	h.lastCollect = now
 	h.mu.Unlock()
-	h.maybeCollectMarkersAt(cs, li, uint64(now.UnixMilli()))
+	own := ownCodeContext(hctx)
+	h.maybeCollectMarkersAt(own.Store, own.LocationIndex, uint64(now.UnixMilli()))
 }
 
 // maybeCollectMarkersAt resolves the effective retention window and sweeps at a

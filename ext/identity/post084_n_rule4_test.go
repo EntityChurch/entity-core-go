@@ -43,7 +43,7 @@ func TestPost084NRule4_IdentityConfigureIsJudgedAsADelegationFromTheCaller(t *te
 	if st, code := f.configure(noDel, types.IdentityConfigureRequestData{TrustsQuorum: f.qID, ControllerGrants: []types.GrantEntry{grantOn("system/type/*")}}); st != 403 || code != "capability_denied" {
 		t.Errorf("configure under a no_delegation caller: %d %q, want 403 capability_denied", st, code)
 	}
-	if _, ok := loadPeerConfig(f.cs, f.li); ok {
+	if _, ok := loadPeerConfig(f.cs, f.li, f.h.selfPeer()); ok {
 		t.Fatal("a refused configure persisted peer_config")
 	}
 	if st, code := f.configure(noDel, types.IdentityConfigureRequestData{TrustsQuorum: f.qID, ControllerGrants: []types.GrantEntry{}}); st != 200 {
@@ -147,17 +147,21 @@ func TestPost084NAm1_AControllerCapLivesWithinTheCallersTTL(t *testing.T) {
 }
 
 // TestPost084NAm3_AControllerCapLeftWithNoLifetimeIsNeverMinted is core -N
-// Am. 3 §12 at IDENTITY: rule 4's clamp does not exempt a controller cap from
-// §6.2 rule 2. Under a caller chain carrying max_delegation_ttl 0:
-//   - configure with no live controller mints nothing and answers 200;
-//   - a controller arriving under that record mints nothing, and the effect
-//     reports the refusal (cap_issue_failed);
-//   - configure again, the controller now live, is 403 capability_expired
-//     before its first write.
+// Am. 3 §12 at IDENTITY, with ROLE Am. 1 §8.4 (arch -10-t, G-10j-5): rule
+// 4's clamp does not exempt a controller cap from §6.2 rule 2, and configure
+// under a chain that can mint nothing is refused before its first write — on
+// the request alone, whether or not a controller is live yet (R3's rule:
+// nothing the record stores could ever be used). Under a caller chain
+// carrying max_delegation_ttl 0:
+//   - configure with controller_grants is 403 capability_expired, with no
+//     controller live, and writes no peer_config;
+//   - a controller arriving afterwards is minted nothing;
+//   - so is configure with empty controller_grants: a controller cap is
+//     minted per controller whatever its grants, and none has a lifetime.
 //
 // Control: the same steps under max_delegation_ttl 60000 mint the cap.
-// Mutations: drop grantController's empty-interval refusal → the arrival mints
-// an already-expired cap; drop configure's → configure answers 200 (or 500).
+// Mutation: gate configure's refusal on a live controller (the reading before
+// §8.4) → the first configure answers 200 and writes the record.
 func TestPost084NAm3_AControllerCapLeftWithNoLifetimeIsNeverMinted(t *testing.T) {
 	under := func(f *recordFixture, ttl uint64) entity.Entity {
 		t.Helper()
@@ -175,19 +179,19 @@ func TestPost084NAm3_AControllerCapLeftWithNoLifetimeIsNeverMinted(t *testing.T)
 
 	f := newRecordFixture(t)
 	zero := under(f, 0)
-	f.configureUnder(zero)
-	ctl, fails := f.arriveController(zero)
+	grants := []types.GrantEntry{grantOn("system/type/*")}
+	if st, code := f.configure(zero, types.IdentityConfigureRequestData{TrustsQuorum: f.qID, ControllerGrants: grants}); st != 403 || code != "capability_expired" {
+		t.Fatalf("configure under a max_delegation_ttl 0 chain, no controller live: %d %q, want 403 capability_expired", st, code)
+	}
+	if _, ok := f.li.Get(identityPeerConfigPath); ok {
+		t.Fatal("a refused configure wrote peer_config")
+	}
+	ctl := f.controllerArrives(zero)
 	if _, ok := f.controllerCap(ctl); ok {
-		t.Fatal("a controller arriving under a max_delegation_ttl 0 record was minted a cap that is already expired")
+		t.Fatal("a controller arriving after a refused configure was minted a cap")
 	}
-	if len(fails) != 1 || fails[0].errCode != "cap_issue_failed" {
-		t.Fatalf("the arrival's refused mint reported %+v, want one cap_issue_failed", fails)
-	}
-	if st, code := f.configure(zero, types.IdentityConfigureRequestData{TrustsQuorum: f.qID, ControllerGrants: []types.GrantEntry{grantOn("system/type/*")}}); st != 403 || code != "capability_expired" {
-		t.Fatalf("configure under a max_delegation_ttl 0 chain with a live controller: %d %q, want 403 capability_expired", st, code)
-	}
-	if _, ok := f.controllerCap(ctl); ok {
-		t.Fatal("a refused configure minted a controller cap")
+	if st, code := f.configure(zero, types.IdentityConfigureRequestData{TrustsQuorum: f.qID}); st != 403 || code != "capability_expired" {
+		t.Fatalf("configure under a max_delegation_ttl 0 chain with empty controller_grants (a live controller would still be minted a cap): %d %q, want 403 capability_expired", st, code)
 	}
 
 	g := newRecordFixture(t)

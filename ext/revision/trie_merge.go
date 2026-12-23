@@ -357,8 +357,13 @@ func mergeBindingAtPath(
 			return
 		}
 
-		choice := findMergeStrategy(hctx, configPrefix, relativeKey, override.strategy, hashLocal, hashRemote)
-		result := applyMergeStrategy(ctx, hctx, cs, choice, relativeKey, hashBase, hashLocal, hashRemote)
+		choice := override.strategyFor(hctx, configPrefix, relativeKey, hashLocal, hashRemote)
+		var result mergeStrategyResult
+		if choice.strategy == strategyKeepBoth {
+			result = applyKeepBoth(cs, override.keepBoth(), relativeKey, hashBase, hashLocal, hashRemote, localVersion, remoteVersion)
+		} else {
+			result = applyMergeStrategy(ctx, hctx, cs, choice, relativeKey, hashBase, hashLocal, hashRemote)
+		}
 
 		if result.resolved {
 			merged[relativeKey] = result.hash

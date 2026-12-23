@@ -68,6 +68,7 @@ func runNetwork(ctx context.Context, client *PeerClient, keepaliveEnvelopeMs int
 	r.Declare(rowConcurrentMaintainFailedFirst, concurrentMaintainRef)
 	r.Declare(rowConcurrentMaintainOneSession, concurrentMaintainRef)
 	r.Declare(rowMaintainOnRelationshipAway, concurrentMaintainRef)
+	r.Declare(rowNetClose1Dialer, netClose1DialerRef)
 
 	if client.Profile() == ProfileCore {
 		for _, name := range []string{
@@ -80,6 +81,7 @@ func runNetwork(ctx context.Context, client *PeerClient, keepaliveEnvelopeMs int
 			rowConcurrentMaintainFailedFirst,
 			rowConcurrentMaintainOneSession,
 			rowMaintainOnRelationshipAway,
+			rowNetClose1Dialer,
 		} {
 			r.Run(name, func() CheckOutcome {
 				return SkipCheck("outside --profile core (NETWORK-extension handler, V7 §9.0)")
@@ -454,6 +456,7 @@ func runNetwork(ctx context.Context, client *PeerClient, keepaliveEnvelopeMs int
 
 	runDialIntoSilentCounterpart(ctx, r, client)
 	runConcurrentMaintainRows(ctx, r, client, keepaliveEnvelopeMs)
+	r.Run(rowNetClose1Dialer, func() CheckOutcome { return probeNetClose1Dialer(ctx, client) })
 
 	return r.Results()
 }

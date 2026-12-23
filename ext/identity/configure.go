@@ -24,11 +24,24 @@ import (
 type configureWriter interface {
 	put(ent entity.Entity, path, op string) (hash.Hash, error)
 	remove(path, op string) (hash.Hash, bool, error)
+	// retention begins peer_config's retention generation for authority:
+	// configure is the record's validating operation on every road, and
+	// leaves the same proof on each (binding-admits Am. 9 §22.1, §22.2).
+	retention(authority string) (*handler.BoundRetention, error)
 }
 
 type startupWriter struct {
-	cs store.ContentStore
-	li store.LocationIndex
+	cs   store.ContentStore
+	li   store.LocationIndex
+	self crypto.PeerID
+}
+
+func (w *startupWriter) retention(authority string) (*handler.BoundRetention, error) {
+	return handler.BeginBoundRetentionIn(w.cs, w.li, w.self, identityPeerConfigPath, authority)
+}
+
+func (w *hctxWriter) retention(authority string) (*handler.BoundRetention, error) {
+	return w.hctx.BeginBoundRetention(identityPeerConfigPath, authority)
 }
 
 func (w *startupWriter) put(ent entity.Entity, path, op string) (hash.Hash, error) {
@@ -85,18 +98,22 @@ func (w *hctxWriter) remove(path, op string) (hash.Hash, bool, error) {
 // foundation; identity startup is the authority-chain provisioning period.
 // V7's "bootstrap types" terminology is slated for future cleanup but is
 // out of scope for this round.
+// self is the peer whose store this is: the namespace peer_config's proof
+// is named in, which every later reader of the record checks (loadPeerConfig).
+// It is the peer's ID, not the identity keypair's.
 func Startup(
 	ctx context.Context,
 	cs store.ContentStore,
 	li store.LocationIndex,
+	self crypto.PeerID,
 	att *attestation.Handler,
 	q *quorum.Handler,
 	kp crypto.Keypair,
 	localIdentity entity.Entity,
 	req types.IdentityConfigureRequestData,
 ) (types.IdentityConfigureResultData, error) {
-	w := &startupWriter{cs: cs, li: li}
-	return runConfigure(ctx, cs, li, w, att, q, kp, localIdentity, req, nil)
+	w := &startupWriter{cs: cs, li: li, self: self}
+	return runConfigure(ctx, cs, li, w.self, w, att, q, kp, localIdentity, req, nil)
 }
 
 // callerRequest marks a configure at a caller's request (core §6.2 *Mints at
@@ -149,7 +166,7 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 		caller = &callerRequest{hctx: hctx, authority: authority}
 	}
 	w := &hctxWriter{hctx: hctx, local: identityEnt.ContentHash}
-	result, err := runConfigure(ctx, hctx.Store, hctx.LocationIndex, w, att, q, kp, identityEnt, params, caller)
+	result, err := runConfigure(ctx, hctx.Store, hctx.LocationIndex, hctx.LocalPeerID, w, att, q, kp, identityEnt, params, caller)
 	if err != nil {
 		return errorFromConfigureErr(err)
 	}
@@ -175,7 +192,7 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 func runConfigure(
 	ctx context.Context,
 	cs store.ContentStore,
-	li store.LocationIndex,
+	li store.LocationIndex, self crypto.PeerID,
 	w configureWriter,
 	att *attestation.Handler,
 	q *quorum.Handler,
@@ -208,7 +225,7 @@ func runConfigure(
 	// phases 3 and 4 then do nothing, and configure answers 200 with
 	// caps: [] and persists peer_config. A binding still needs its
 	// controller live (400 binding_controller_not_live, below).
-	live := enumerateLiveControllerCerts(cs, li, att.Index(), q, params.TrustsQuorum)
+	live := enumerateLiveControllerCerts(cs, li, self, att.Index(), q, params.TrustsQuorum)
 	for i, b := range params.Bindings {
 		if err := validateBindingControllerLive(cs, att.Index(), b, live); err != nil {
 			if ce, ok := err.(*configureErr); ok {
@@ -229,7 +246,6 @@ func runConfigure(
 	// peer's grant to its controller, expiring no later than the record.
 	var expiresAt *uint64
 	var mintedUnder *hash.Hash
-	var retention *handler.BoundRetention
 	if caller != nil {
 		hctx := caller.hctx
 		// Core -N rule 4: a controller cap is a token this peer mints on
@@ -264,26 +280,58 @@ func runConfigure(
 		// controller cap this configure mints now stands under the caller's
 		// chain, and rule 4's clamp does not exempt it. Left with no lifetime
 		// — a chain carrying max_delegation_ttl 0 — the mint is refused
-		// before configure's first write. With no live controller nothing is
-		// minted here; an arrival under the record mints nothing (grantController).
-		if len(live.heads) > 0 {
+		// before configure's first write. The refusal turns on the request
+		// alone, never on whether a controller is live yet (ROLE Am. 1 §8.4,
+		// R3's rule: nothing the record stores could ever be used). Unlike
+		// the depth denial above, empty controller_grants do not escape it:
+		// a controller cap is minted per controller whatever its grants, and
+		// none can have a lifetime under this chain.
+		{
 			now := nowMillis()
 			carry, _ := hctx.MintCaveats(caller.authority, now)
 			if exp := carry.ClampExpiry(now, bound.ExpiresAt); exp != nil && *exp <= now {
 				return zeroResult(), &configureErr{code: 403, kind: "capability_expired",
-					msg: "configure: the controller capability would have an empty validity interval (expires_at not later than created_at): a peer never stores a grant that is already empty (§6.2 rule 2)"}
+					msg: "configure: the caller's chain leaves every controller capability this record would mint no lifetime (expires_at not later than created_at): a peer never stores a grant that is already empty (§6.2 rule 2)"}
 			}
 		}
-		retention, err = hctx.BeginBoundRetention(identityPeerConfigPath, handler.PeerConfigAuthority(bound.MintedUnder))
-		if err != nil {
-			return zeroResult(), &configureErr{code: 500, kind: "internal_error", msg: err.Error()}
-		}
-		defer retention.Abandon()
-		if err := hctx.KeepCapability(caller.authority, retention.Effect()); err != nil {
+		expiresAt, mintedUnder = bound.ExpiresAt, &bound.MintedUnder
+	}
+
+	// The record, built before anything is minted so its retention
+	// generation can be begun first. peer_config arms the arrival mints
+	// (controller caps under controller_grants, agent recognition under
+	// trusts_quorum) only where a generation under PeerConfigAuthority(this
+	// record) is held, and only configure begins one (binding-admits Am. 9
+	// §22.2, the IDENTITY row). Both roads leave it: the peer's own act is
+	// made by the same validating operation and leaves the same proof, and
+	// no record arms because minted_under is absent (§20.1). The generation
+	// holds the record itself, and at a caller's request the caller's chain
+	// too (§7.6 rule 3).
+	pc := types.IdentityPeerConfigData{
+		TrustsQuorum:     params.TrustsQuorum,
+		ControllerGrants: params.ControllerGrants,
+		Bindings:         params.Bindings,
+		ExpiresAt:        expiresAt,
+		MintedUnder:      mintedUnder,
+	}
+	pcEnt, err := pc.ToEntity()
+	if err != nil {
+		return zeroResult(), &configureErr{code: 500, kind: "internal_error", msg: err.Error()}
+	}
+	retention, err := w.retention(capability.PeerConfigAuthority(pcEnt.ContentHash))
+	if err != nil {
+		return zeroResult(), &configureErr{code: 500, kind: "internal_error", msg: err.Error()}
+	}
+	defer retention.Abandon()
+	if err := store.Retain(store.DurableContent(cs), pcEnt.ContentHash, retention.Effect()); err != nil {
+		return zeroResult(), &configureErr{code: 500, kind: "internal_error",
+			msg: "failed to begin peer_config's retention (binding-admits §22.2): " + err.Error()}
+	}
+	if caller != nil {
+		if err := caller.hctx.KeepCapability(caller.authority, retention.Effect()); err != nil {
 			return zeroResult(), &configureErr{code: 500, kind: "internal_error",
 				msg: "failed to persist the caller's capability chain (§7.6 rule 3): " + err.Error()}
 		}
-		expiresAt, mintedUnder = bound.ExpiresAt, &bound.MintedUnder
 	}
 
 	// Phase 4: issue one local peer→controller cap per distinct verified
@@ -321,24 +369,11 @@ func runConfigure(
 	}
 
 	// Phase 5: register_bindings — persist peer-config last.
-	pc := types.IdentityPeerConfigData{
-		TrustsQuorum:     params.TrustsQuorum,
-		ControllerGrants: params.ControllerGrants,
-		Bindings:         params.Bindings,
-		ExpiresAt:        expiresAt,
-		MintedUnder:      mintedUnder,
-	}
-	pcEnt, err := pc.ToEntity()
-	if err != nil {
-		return zeroResult(), &configureErr{code: 500, kind: "internal_error", msg: err.Error()}
-	}
 	if _, err := w.put(pcEnt, identityPeerConfigPath, "configure-peer-config"); err != nil {
 		return zeroResult(), &configureErr{code: 500, kind: "storage_error", msg: err.Error()}
 	}
-	if retention != nil {
-		if err := retention.Bound(); err != nil {
-			return zeroResult(), &configureErr{code: 500, kind: "internal_error", msg: err.Error()}
-		}
+	if err := retention.Bound(); err != nil {
+		return zeroResult(), &configureErr{code: 500, kind: "internal_error", msg: err.Error()}
 	}
 
 	return types.IdentityConfigureResultData{
@@ -358,12 +393,12 @@ func runConfigure(
 // so a handoff's new key was never a controller here.
 func enumerateLiveControllerCerts(
 	cs store.ContentStore,
-	li store.LocationIndex,
+	li store.LocationIndex, self crypto.PeerID,
 	ix *attestation.Index,
 	q *quorum.Handler,
 	quorumID hash.Hash,
 ) roads {
-	return controllerHolders(cs, li, ix, q, quorumID)
+	return controllerHolders(cs, li, self, ix, q, quorumID)
 }
 
 // validateBindingStructure runs PI-2 phase-1 binding checks: non-zero

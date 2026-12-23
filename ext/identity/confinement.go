@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -23,14 +24,14 @@ import (
 // retirement's arrival give one verdict. A three-key controller is the handle
 // and is never in it. A reader holding no internal cert — a contact — has an
 // empty set: §9.2 acts where the cert is held.
-func confinedKeys(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index) map[hash.Hash]bool {
-	return confinedKeysCtx(context.Background(), cs, li, ix)
+func confinedKeys(cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index) map[hash.Hash]bool {
+	return confinedKeysCtx(context.Background(), cs, li, self, ix)
 }
 
 // confinedKeysCtx is confinedKeys with the anchor's K-of-N under ctx, for the
 // resolver's read (DRAFT 11 item 29).
-func confinedKeysCtx(ctx context.Context, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index) map[hash.Hash]bool {
-	anchor, ok := agentAnchor(cs, li)
+func confinedKeysCtx(ctx context.Context, cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index) map[hash.Hash]bool {
+	anchor, ok := agentAnchor(cs, li, self)
 	if !ok || ix == nil {
 		return nil
 	}
@@ -79,16 +80,16 @@ func confinedKeysCtx(ctx context.Context, cs store.ContentStore, li store.Locati
 // would carry a confined key's authority onto public/ one hop removed. Until
 // cut E go asked it of the top-level statement only, beside the verifier at
 // each operation and at arrival.
-func confinementRefuses(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, attHash hash.Hash, a types.AttestationData) bool {
-	return confinementRefusesRead(nowRead(), cs, li, ix, attHash, a)
+func confinementRefuses(cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, attHash hash.Hash, a types.AttestationData) bool {
+	return confinementRefusesRead(nowRead(), cs, li, self, ix, attHash, a)
 }
 
 // confinementRefusesRead is step 4a for reader rd, its K-of-N under rd.ctx.
-func confinementRefusesRead(rd holderRead, cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, attHash hash.Hash, a types.AttestationData) bool {
+func confinementRefusesRead(rd holderRead, cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, attHash hash.Hash, a types.AttestationData) bool {
 	if a.Kind() == types.KindRevocation || ix == nil || !underPublic(cs, li, attHash, a) {
 		return false
 	}
-	set := confinedKeysCtx(rd.ctx, cs, li, ix)
+	set := confinedKeysCtx(rd.ctx, cs, li, self, ix)
 	if len(set) == 0 {
 		return false
 	}

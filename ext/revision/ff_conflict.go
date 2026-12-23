@@ -71,6 +71,9 @@ func (h *Handler) classifyFastForward(ctx context.Context, hctx *handler.Handler
 	conflicts, err := classifyMerge(ctx, hctx, params, mine, theirs, tip)
 	if err != nil {
 		if isOwn {
+			if se, ok := err.(*shallowHistoryError); ok {
+				return out, shallowHistory("merge", se.version)
+			}
 			return out, walkFailure("merge", err)
 		}
 		out.unknown = true
@@ -100,7 +103,11 @@ func classifyMerge(ctx context.Context, hctx *handler.HandlerContext, params typ
 		return nil, &tree.IncompleteWalkError{Missing: theirs, DeclaredBy: declaredBy}
 	}
 	var base types.RevisionEntryData
-	if ancestor, found := findCommonAncestor(hctx.Store, mine, theirs); found {
+	ba := mergeBase(hctx.Store, mine, theirs)
+	if !ba.shallow.IsZero() {
+		return nil, &shallowHistoryError{version: ba.shallow}
+	}
+	if ancestor := ba.base; !ancestor.IsZero() {
 		if base, ok = loadVersion(hctx, ancestor); !ok {
 			return nil, &tree.IncompleteWalkError{Missing: ancestor, DeclaredBy: declaredBy}
 		}
@@ -128,9 +135,15 @@ func classifyMerge(ctx context.Context, hctx *handler.HandlerContext, params typ
 	}
 	// Only the conflicts are wanted: what a resolved path would store is
 	// held in scratch and dropped (FOLLOWING DRAFT 2 §11.1 item 4).
+	// The rule the merge applied: the same base's rule record (R-4).
+	override, err := overrideFor(hctx.Store, params, ba.base, base.Root,
+		map[hash.Hash]hash.Hash{mine: mineVer.Root, theirs: theirVer.Root})
+	if err != nil {
+		return nil, err
+	}
 	_, _, conflicts, err := trieMergeBindings(
 		ctx, newScratchContent(hctx.Store), hctx, params.Prefix,
-		mergeOverride{strategy: params.Strategy, deletionResolution: params.DeletionResolution},
+		override,
 		base.Root, localRoot, remoteRoot, orderedLocal, orderedRemote,
 	)
 	if err != nil {

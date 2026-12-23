@@ -85,7 +85,7 @@ func TestConfinement_FourKeyInternalControllerUnderPublic(t *testing.T) {
 			if !arrive(internalCertPath(ret), ret) {
 				t.Fatalf("%s: fixture: Q's retirement of c was refused: %v", arm, s.applies(ret, s.load(ret)))
 			}
-			if !confinedKeys(s.cs, s.li, s.att.Index())[c.id.ContentHash] {
+			if !confinedKeys(s.cs, s.li, s.h.selfPeer(), s.att.Index())[c.id.ContentHash] {
 				t.Error("a retired internal controller left §9.2's set: an ended controller stays confined (repair set §7.1)")
 			}
 			continue

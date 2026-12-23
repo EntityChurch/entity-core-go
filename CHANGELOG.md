@@ -421,6 +421,30 @@ Development lands on `dev`; `master` carries the last release.
   required, and an absent required member is refused before anything else
   is judged.
 
+- **A stale `system/revision` `cherry-pick` or `revert` carries no
+  `version`**, and names what was asked for. When head moved before anything
+  was applied, the answer is `200 stale_local_head_retry` with no `version`
+  member (none was made), `source` or `reverted` as the request named it.
+  All three were sent as a zero hash.
+- **`system/network` `close` sends no `close` request to the other peer.** It
+  closes the session by the core's two-phase close: the requests the session
+  admitted are answered, then it sends `CLOSE`. A peer that wants its
+  subscriptions at the other end removed cancels them before it closes; the
+  close `reason` is recorded locally only.
+- **An inbox-relay declaration is looked up at a registry under the
+  `system/relay` handler's grant** (`peerwiring.RemoteTreeInboxRelayResolver`).
+  The lookup is checked as an outbound request of that handler, presenting the
+  grant the registry delivered when this peer connected. A peer that runs no
+  `system/relay` handler, or whose relay grant does not cover `system/tree`
+  `get` on the declaration and its signature, looks nothing up there. The
+  handler's manifest declares that `get`.
+- **The `system/tree` handler holds a grant, and its root tracker writes
+  under it**: `put` on `system/tree/root` and below it (`tree.OwnCodeScope`).
+  A `tree.RootTracker` over a store where the tree handler holds no grant
+  writes no root; a peer installs the grant at start. The tracker wrote the
+  roots unchecked, and the tree handler held no grant.
+- **`handler.PeerConfigAuthority` is `capability.PeerConfigAuthority`.**
+
 ### Added
 
 - **`capability.IssuedRootsFor` and `Peer.IssuedRootsFor`** name every
@@ -471,8 +495,24 @@ Development lands on `dev`; `master` carries the last release.
   arm nothing without an open session. `relay.ContextInboxRelayResolver` lets
   an inbox-relay lookup made for such a dispatch carry it.
 
+- **`protocol.Dispatcher.OwnCodeRemoteExecute`** sends a request a handler's
+  own code makes (a lookup, a cleanup) to another peer, checked against that
+  handler's grant as an outbound request; a credential the target minted for
+  this peer may widen only which peer it reaches. **`Peer.CloseRemote`** closes
+  the session to a peer by the two-phase close. **`Connection.EndedByClose`**
+  reports a session the other end ended by `CLOSE`, as opposed to one cut.
+- **`LocalExecuteRequest.Included` reaches a remote target** as the request's
+  `included`; it reached only a local handler.
+
 ### Fixed
 
+- **A request this peer sends back over a session it accepted carries a
+  capability it holds from the other end, or is not sent**
+  (`ENTITY-CORE-PROTOCOL` §1.4 PD-2, §3.2, §4.4). When the peer that dialed
+  delivered no grant in `authenticate`, the request carried the token this
+  peer had issued to that peer, which the other end refuses. The send is now
+  refused here, before anything is written, `403 capability_denied`, and the
+  session is left open.
 - **`system/tree:put` with `entity: null` removes the binding**, as an absent
   `entity` does (`ENTITY-CORE-PROTOCOL` §3.9, §6.3): `200` when bound, `404
   not_found` when not, `403` when the path check refuses. It was refused `400
@@ -543,8 +583,30 @@ Development lands on `dev`; `master` carries the last release.
   it, and keeps serving; a request already in flight on the connection still
   gets its response. Only a stream that ends inside the body closes.
 
+- **A session this peer dialed drains as the core's close requires.** A
+  request the other end sent over it is answered before this peer's `CLOSE`,
+  and while it drains a new one is refused `503 session_closing`. The drain
+  sent `CLOSE` over requests still running and admitted new ones; a session
+  the peer accepted was already right.
+- **`capability.IssuedRootsFor` names no root that a `peer_config` written by
+  a plain tree `put` rests on.** Only a record `system/identity` `configure`
+  wrote counts, as for every other reader of it.
+- **`system/continuation`'s join sweep and expired-marker collection write
+  under that handler's grant**, not on the authority of the request they run
+  during. `system/revision` follow's subscribe and unsubscribe at the followed
+  peer are dispatched as the peer's own act.
+
 ### Validator
 
+- **The validator delivers a grant in `authenticate`**, as a peer that dials
+  does (§4.4), so a request the target sends back over the validator's session
+  has a capability to carry.
+- **`revision`:** `an_ambient_send_carries_the_grant_its_target_delivered`.
+  The target pulls from the validator over the validator's own session. The
+  `fetch` it sends back must carry the grant the validator delivered, with the
+  token, its granter and its signature in `included` (`ENTITY-CORE-PROTOCOL`
+  §1.4 PD-2, §3.2, §4.4). Control: on a session whose `authenticate` delivered
+  no grant, no `fetch` arrives.
 - **`origination`:** `a_send_the_transport_breaks_under_answers_503_and_is_not_resent`
   has the target send twice to the validator over one session, and the
   validator breaks the transport under the second. It requires `503

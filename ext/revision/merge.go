@@ -52,8 +52,7 @@ func (h *Handler) mergeAs(ctx context.Context, req *handler.Request, sup supplie
 
 	// H-7 (§3c.3 item 4): a per-call rule is validated when it is written,
 	// which is now — before anything is ingested, merged or bound.
-	override := mergeOverride{strategy: params.Strategy, deletionResolution: params.DeletionResolution}
-	if resp := override.validate(); resp != nil {
+	if resp := (mergeOverride{strategy: params.Strategy, deletionResolution: params.DeletionResolution}).validate(); resp != nil {
 		return resp, nil
 	}
 
@@ -115,7 +114,13 @@ func (h *Handler) mergeAs(ctx context.Context, req *handler.Request, sup supplie
 		return h.fastForward(ctx, hctx, params, hash.Hash{}, params.RemoteVersion)
 	}
 
-	relationship := checkRelationship(hctx.Store, localHead, params.RemoteVersion)
+	// FOLLOWING Am. 4 §14.1: a relationship the walk could not establish
+	// across a shallow boundary is no answer, and the merge does not act on
+	// it.
+	relationship, shallow := checkRelationship(hctx.Store, localHead, params.RemoteVersion)
+	if !shallow.IsZero() {
+		return shallowHistory("merge", shallow), nil
+	}
 
 	switch relationship {
 	case "in_sync":
@@ -209,15 +214,21 @@ func (h *Handler) fastForward(ctx context.Context, hctx *handler.HandlerContext,
 func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext, params types.RevisionMergeParamsData, localHead, remoteVersion hash.Hash) (*handler.Response, error) {
 	ph := PrefixHash(params.Prefix)
 
-	// Find common ancestor. If none exists, merge with empty base.
-	ancestor, found := findCommonAncestor(hctx.Store, localHead, remoteVersion)
+	// The merge base (FOLLOWING R-3): one version, the same at every peer,
+	// or 409 shallow_history where the history is not held far enough to
+	// know it. Independent histories merge against the empty trie.
+	ba := mergeBase(hctx.Store, localHead, remoteVersion)
+	if !ba.shallow.IsZero() {
+		return shallowHistory("merge", ba.shallow), nil
+	}
+	ancestor := ba.base
 
 	// Load all three versions' trie roots.
 	localVer, _ := loadVersion(hctx, localHead)
 	remoteVer, _ := loadVersion(hctx, remoteVersion)
 
 	var ancestorVer types.RevisionEntryData
-	if found {
+	if !ancestor.IsZero() {
 		ancestorVer, _ = loadVersion(hctx, ancestor)
 	} else {
 		// No common ancestor: use empty trie root as base.
@@ -249,6 +260,17 @@ func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext
 
 	dryRun := params.DryRun != nil && *params.DryRun
 
+	// The merge's rule: per-call fields, then the merge base's rule record
+	// (FOLLOWING R-4 step 0), read from the base and never from either head.
+	override, rerr := overrideFor(hctx.Store, params, ancestor, ancestorVer.Root,
+		map[hash.Hash]hash.Hash{localHead: localVer.Root, remoteVersion: remoteVer.Root})
+	if se, ok := rerr.(*shallowHistoryError); ok {
+		return shallowHistory("merge", se.version), nil
+	}
+	if rerr != nil {
+		return walkFailure("merge", rerr), nil
+	}
+
 	// Recursive three-way merge — skips unchanged subtrees via hash comparison.
 	// A dry run stores no merged entity (FOLLOWING DRAFT 2 §11.1 item 4).
 	var mergeCS store.ContentStore = hctx.Store
@@ -257,7 +279,7 @@ func (h *Handler) performMerge(ctx context.Context, hctx *handler.HandlerContext
 	}
 	mergedBindings, deletions, conflicts, werr := trieMergeBindings(
 		ctx,
-		mergeCS, hctx, params.Prefix, mergeOverride{strategy: params.Strategy, deletionResolution: params.DeletionResolution},
+		mergeCS, hctx, params.Prefix, override,
 		ancestorVer.Root, mergeLocalRoot, mergeRemoteRoot,
 		mergeLocalHead, mergeRemoteVersion,
 	)

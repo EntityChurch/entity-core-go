@@ -90,7 +90,7 @@ func TestMergeOrder_PublishAndRecoveryInOneMerge(t *testing.T) {
 
 		// Q's recovery of the handle onto nk, signed by a: carried, unbound.
 		rh, ra := s.lifecycle(types.KindIdentityRotationRecovery, q, nk.id.ContentHash, cert, &handle, a)
-		if err := IdentityVerifyCert(s.cs, s.li, s.att.Index(), s.q, rh, ra); err != nil {
+		if err := IdentityVerifyCert(s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, rh, ra); err != nil {
 			t.Fatalf("fixture: the recovery does not verify: %v", err)
 		}
 
@@ -156,7 +156,7 @@ func TestMergeOrder_QuorumAndItsCertInOneMerge(t *testing.T) {
 
 		if got, ok := li.Get(publicCertPath(cert)); !ok || got != cert {
 			t.Errorf("cert first=%v: a correct cert was unbound; verifies now: %v", certFirst,
-				IdentityVerifyCert(s.cs, s.li, s.att.Index(), s.q, cert, certA))
+				IdentityVerifyCert(s.cs, s.li, s.h.selfPeer(), s.att.Index(), s.q, cert, certA))
 		}
 	}
 }

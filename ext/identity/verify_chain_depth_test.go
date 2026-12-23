@@ -73,7 +73,7 @@ func TestIdentityVerifyCert_ChainAtTheDepthBound(t *testing.T) {
 		sign(signerKp, signerID, ent.ContentHash)
 
 		computed = 0
-		err = IdentityVerifyCert(cs, li, att.Index(), q, ent.ContentHash, c)
+		err = IdentityVerifyCert(cs, li, unwiredPeer, att.Index(), q, ent.ContentHash, c)
 		switch {
 		case i <= 32 && err != nil:
 			t.Fatalf("the %d-attestation chain did not verify: %v; want accepted (§9.1: a chain of at most max_depth 32)", i, err)

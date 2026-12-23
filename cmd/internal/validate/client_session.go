@@ -57,8 +57,17 @@ func (c *PeerClient) performSessionHandshake(ctx context.Context) []CheckResult 
 		return append(checks, fail(cat, "negotiate_active_hash_format", "V7 §4.5", "no common content_hash_format with the responder"))
 	}
 	c.activeHashFormat = active
+	var grant *types.CapabilityGrantData
+	var grantInc map[hash.Hash]entity.Entity
+	if !c.noSessionGrant {
+		tok, inc, err := c.mintSessionGrant(sh.Identity.ContentHash, active)
+		if err != nil {
+			return append(checks, fail(cat, "authenticate_create", "S-4", "mint the session grant: "+err.Error()))
+		}
+		grant, grantInc, c.sessionGrant = &types.CapabilityGrantData{Token: tok.ContentHash}, inc, tok
+	}
 	auth, err := protocol.CreateSessionAuthenticate(c.keypair, sh.PeerID, c.sessionConn.Channel(), binding[:],
-		protocol.DefaultAdvertisedHashFormats(), protocol.DefaultAdvertisedKeyTypes(), nil, nil)
+		protocol.DefaultAdvertisedHashFormats(), protocol.DefaultAdvertisedKeyTypes(), grant, grantInc)
 	if err != nil {
 		return append(checks, fail(cat, "authenticate_create", "S-2", "build session authenticate: "+err.Error()))
 	}
@@ -66,6 +75,47 @@ func (c *PeerClient) performSessionHandshake(ctx context.Context) []CheckResult 
 		return append(checks, fail(cat, "authenticate_send", "S-2", "send session authenticate: "+err.Error()))
 	}
 	return c.finishHandshake(ctx, checks)
+}
+
+// mintSessionGrant is S-4's initiator half as the validator plays it: like a
+// peer that dials, it grants the peer it dialed, so a request that peer
+// authors back over this session has a capability to carry (core -C Am. 9
+// row 68: the grant the target delivered at the handshake, §4.4). The token
+// is minted under the session's active format, as a peer's handshake grant
+// is. It is broad: the validator enforces nothing a narrower one would show
+// at the far end of a target's send, and a sender that judges its held
+// grant's coverage before sending must not be stopped by the validator's
+// choice of scope.
+func (c *PeerClient) mintSessionGrant(grantee hash.Hash, format byte) (entity.Entity, map[hash.Hash]entity.Entity, error) {
+	now := uint64(time.Now().UnixMilli())
+	expires := now + uint64((2 * time.Hour).Milliseconds())
+	tok, err := types.CapabilityTokenData{
+		Grants: []types.GrantEntry{{
+			Handlers:   types.CapabilityScope{Include: []string{"*"}},
+			Operations: types.CapabilityScope{Include: []string{"*"}},
+			Resources:  types.CapabilityScope{Include: []string{"*"}},
+		}},
+		Granter:   types.SingleSigGranter(c.identityEntity.ContentHash),
+		Grantee:   grantee,
+		CreatedAt: now,
+		ExpiresAt: &expires,
+	}.ToEntityFormat(format)
+	if err != nil {
+		return entity.Entity{}, nil, err
+	}
+	sig, err := types.SignatureData{
+		Target:    tok.ContentHash,
+		Signer:    c.identityEntity.ContentHash,
+		Signature: c.keypair.Sign(tok.ContentHash.Bytes()),
+	}.ToEntityFormat(format)
+	if err != nil {
+		return entity.Entity{}, nil, err
+	}
+	return tok, map[hash.Hash]entity.Entity{
+		tok.ContentHash:              tok,
+		sig.ContentHash:              sig,
+		c.identityEntity.ContentHash: c.identityEntity,
+	}, nil
 }
 
 // sendAs sends env, an EXECUTE authored by kp, the way a session-mode peer

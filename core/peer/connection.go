@@ -746,7 +746,16 @@ func (c *Connection) reader() {
 		// here share writeMu with our own outbound Executes, so they
 		// interleave safely, and request_id correlates each one.
 		if env.Root.Type == types.TypeExecute {
+			// §4.0 Close on the dialed end too: a draining session admits
+			// nothing new, and what it admits is counted, so BeginDrain sends
+			// CLOSE only after it is answered. Until 2026-12-11 this branch did
+			// neither, so a drain of a connection this peer dialed (NETWORK
+			// close, N-16) sent CLOSE over reentry requests still running.
+			if c.refuseWhileDraining(env) {
+				continue
+			}
 			if vErr := c.validateRecv("inbound execute", env); vErr != nil {
+				c.inflight.Add(-1)
 				c.debugf("[%s] reader: inbound EXECUTE failed validation: %v", c.conn.RemoteAddr(), vErr)
 				// N4 (0.8.2.24 §1): decode-boundary refusal of a reach-back
 				// EXECUTE — the root decoded as a valid EXECUTE so the request_id
@@ -763,10 +772,12 @@ func (c *Connection) reader() {
 			default:
 				// Saturated: drop rather than grow the reader's backlog. The
 				// originator's per-request deadline surfaces it.
+				c.inflight.Add(-1)
 				c.debugf("[%s] reader: inbound EXECUTE dropped — dispatch pool saturated", c.conn.RemoteAddr())
 				continue
 			}
 			go func(env entity.Envelope) {
+				defer c.inflight.Add(-1)
 				defer func() { <-sem }()
 				respEnv, dErr := c.peer.dispatcher.DispatchEnvelope(context.Background(), env, c.connState)
 				if dErr != nil {
@@ -1160,17 +1171,10 @@ func (c *Connection) serve(ctx context.Context) {
 		// nothing new — an EXECUTE is refused 503 session_closing (not
 		// admitted; its sender resends it elsewhere) — and after its CLOSE it
 		// reads and discards every EXECUTE without admitting or recording it.
-		if c.draining.Load() && env.Root.Type == types.TypeExecute {
-			if c.closeSent.Load() {
-				continue
-			}
-			// §5.2's order puts 503 session_closing before member types, so
-			// an EXECUTE whose members do not decode is answered too, with
-			// the request_id read best-effort (§4.11); it was dropped
-			// silently until 2026-10-17.
-			if resp, err := c.drainRefusal(env); err == nil {
-				_ = c.SendEnvelope(resp)
-			}
+		// §4.0 Close (core post-0.8.3.25 S-1): a draining peer admits nothing
+		// new, and what it admits is counted so the drain waits for its
+		// answer. Only an EXECUTE reaches here (the refusal above).
+		if c.refuseWhileDraining(env) {
 			continue
 		}
 
@@ -1179,10 +1183,10 @@ func (c *Connection) serve(ctx context.Context) {
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
+			c.inflight.Add(-1)
 			return
 		}
 		wg.Add(1)
-		c.inflight.Add(1)
 		go func(env entity.Envelope) {
 			defer wg.Done()
 			defer func() { <-sem }()
@@ -1780,8 +1784,12 @@ type Session struct {
 // Note the shape of slot 3 on a SERVER-side connection: the in-memory session
 // cap there is the cap we MINTED FOR THEM (grantee = the counterpart), which
 // cannot authorize anything we author — the far side compares
-// `grantee == author`. That is why an acceptor originating over a reused
-// inbound connection fails closed today, and exactly the hole slot 1 fills.
+// `grantee == author`. Slot 1 fills that hole when the initiator delivered a
+// grant. When it did not, this peer holds no capability from the counterpart,
+// and ok is false: the request is never sent. Sending the counterpart's own
+// token back put a capability on the wire that this peer does not hold, and an
+// authored request carries one this peer holds from its target (core -C Am. 9
+// row 68; §1.4 PD-2, §4.4).
 //
 // Every slot travels fully inlined, the reciprocal grant included
 // (EXTENSION-SIGNALING §6.5 carriage, step 1 of 2: an acceptor carries the
@@ -1792,10 +1800,10 @@ type Session struct {
 // active format; a durable cap minted on an earlier connection that agreed
 // another format is skipped, never transmitted (item 2). Slot 3 was minted
 // for this connection's authenticate, under its active format.
-func (c *Connection) selectOutboundCapability() (entity.Entity, map[hash.Hash]entity.Entity) {
+func (c *Connection) selectOutboundCapability() (entity.Entity, map[hash.Hash]entity.Entity, bool) {
 	active := c.activeFormat()
 	if cap, supporting, ok := c.OriginatingCapability(); ok && cap.ContentHash.Algorithm == active {
-		return cap, supporting
+		return cap, supporting, true
 	}
 	if c.peer != nil {
 		// V7.64: derive the canonical remote identity hash for the session
@@ -1807,13 +1815,27 @@ func (c *Connection) selectOutboundCapability() (entity.Entity, map[hash.Hash]en
 				c.peer.LocationIndex(),
 				string(c.peer.PeerID()),
 				remoteHash,
-			); heldOK && heldCap.ContentHash.Algorithm == active {
-				return heldCap, nil
+			); heldOK && heldCap.ContentHash.Algorithm == active && grantedTo(heldCap, c.peer.identity.ContentHash) {
+				return heldCap, nil, true
 			}
 		}
 	}
-	return *c.session.Capability, nil
+	if c.peer == nil || !grantedTo(*c.session.Capability, c.peer.identity.ContentHash) {
+		return entity.Entity{}, nil, false
+	}
+	return *c.session.Capability, nil, true
 }
+
+// grantedTo reports whether cap names grantee as its grantee: a capability
+// this peer may carry is one granted to it.
+func grantedTo(cap entity.Entity, grantee hash.Hash) bool {
+	d, err := types.CapabilityTokenDataFromEntity(cap)
+	return err == nil && d.Grantee == grantee
+}
+
+// errNoHeldCapability is an authored request this peer cannot send: it holds
+// no capability from the connection's counterpart (core -C Am. 9 row 68).
+var errNoHeldCapability = errors.New("this peer holds no capability from the remote peer, and an authored request carries one (§1.4 PD-2, §4.4): not sent")
 
 // requestExpiry is the expires_at a request authored on this connection signs
 // (carried-request DRAFT 2 §3): a deadline when the session's binding is not
@@ -1865,10 +1887,12 @@ func (c *Connection) Execute(ctx context.Context, uri, operation string, params 
 			return entity.Envelope{}, fmt.Errorf("create execute: %w", err)
 		}
 	} else {
-		effectiveCap, capSupporting := c.selectOutboundCapability()
+		effectiveCap, capSupporting, held := c.selectOutboundCapability()
 		if len(async) > 0 && async[0] != nil && async[0].CapabilityOverride != nil {
-			effectiveCap = *async[0].CapabilityOverride
-			capSupporting = nil
+			effectiveCap, capSupporting, held = *async[0].CapabilityOverride, nil, true
+		}
+		if !held {
+			return entity.Envelope{}, fmt.Errorf("execute %s: %w", operation, errNoHeldCapability)
 		}
 		var err error
 		env, err = protocol.CreateAuthenticatedExecuteFormat(
@@ -2076,10 +2100,12 @@ func (c *Connection) ExecuteWithIncluded(
 
 	requestID := protocol.NewRequestID() // carried-request §4.2a (F108): never a counter
 
-	effectiveCap, capSupporting := c.selectOutboundCapability()
+	effectiveCap, capSupporting, held := c.selectOutboundCapability()
 	if len(async) > 0 && async[0] != nil && async[0].CapabilityOverride != nil {
-		effectiveCap = *async[0].CapabilityOverride
-		capSupporting = nil
+		effectiveCap, capSupporting, held = *async[0].CapabilityOverride, nil, true
+	}
+	if !held {
+		return entity.Envelope{}, fmt.Errorf("execute %s: %w", operation, errNoHeldCapability)
 	}
 	env, err := protocol.CreateAuthenticatedExecuteFormat(
 		c.activeFormat(),

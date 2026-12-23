@@ -7,6 +7,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -100,6 +101,15 @@ type RootTracker struct {
 	// prefix share a path (RootStoragePath), and either one's write is this
 	// tracker's. Guarded by mu.
 	written map[string]hash.Hash
+
+	// own is the road every root write and removal takes: the tree handler's
+	// own code, judged against its grant (core -C Am. 8 §14). TREE §3.4's
+	// structural summary consumer is a hook on every write, so the tracker is
+	// that handler's code (binding-admits §23.6; arch -11-o §1.1), and its
+	// grant declares put on system/tree/root/* (Manifest). Until 2026-12-11
+	// it wrote through the index unjudged and only named the grant in its
+	// MutationContext. Guarded by mu; built by ownIndex.
+	own *handler.OwnCode
 }
 
 // NewRootTracker creates a tracker that will read/write through the given
@@ -138,6 +148,7 @@ func (t *RootTracker) SetLocalPeerID(id string, identityHash hash.Hash) {
 	defer t.mu.Unlock()
 	t.localPeerID = id
 	t.identity = identityHash
+	t.own = nil
 }
 
 // SetLocationIndex sets the location index used for reads and root writes.
@@ -147,6 +158,22 @@ func (t *RootTracker) SetLocationIndex(li store.LocationIndex) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.li = li
+	t.own = nil
+}
+
+// ownIndex is the index the tracker writes through: li, with every write
+// judged against the tree handler's grant (own). A write the grant does not
+// cover is refused and nothing is written.
+func (t *RootTracker) ownIndex() store.LocationIndex {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.li == nil {
+		return nil
+	}
+	if t.own == nil {
+		t.own = handler.NewOwnCode(t.cs, t.li, crypto.PeerID(t.localPeerID), t.identity, handlerPattern)
+	}
+	return t.own.Index()
 }
 
 // Load scans existing tracking-config entities and performs an initial root
@@ -465,6 +492,9 @@ func (t *RootTracker) writeRoot(li store.LocationIndex, ctx *store.MutationConte
 	t.written[rootPath] = root
 	t.mu.Unlock()
 	var setErr error
+	if own := t.ownIndex(); own != nil {
+		li = own
+	}
 	if cw, ok := li.(store.ContextualWriter); ok && ctx != nil {
 		nestedDepth := parentDepth + 1
 		nestedCtx := *ctx
@@ -528,7 +558,12 @@ func (t *RootTracker) clear(prefix string) {
 	t.mu.Lock()
 	delete(t.written, RootStoragePath(prefix, pid))
 	t.mu.Unlock()
-	li.Remove(RootStoragePath(prefix, pid))
+	if own := t.ownIndex(); own != nil {
+		li = own
+	}
+	if _, _, err := li.Remove(RootStoragePath(prefix, pid)); err != nil {
+		t.debugf("tracked root %s removal failed: %v", prefix, err)
+	}
 }
 
 // Root returns the current tracked trie root for a prefix, if enabled and

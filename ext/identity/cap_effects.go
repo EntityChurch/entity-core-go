@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"go.entitychurch.org/entity-core-go/core/capability"
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -84,7 +85,7 @@ func (h *Handler) endRevokedRoads(hctx *handler.HandlerContext) *sideEffectFailu
 	h.mu.RLock()
 	att, q := h.att, h.q
 	h.mu.RUnlock()
-	anchor, ok := agentAnchor(hctx.Store, hctx.LocationIndex)
+	anchor, ok := agentAnchor(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID)
 	if !ok || att == nil || q == nil {
 		return nil
 	}
@@ -95,7 +96,7 @@ func (h *Handler) endRevokedRoads(hctx *handler.HandlerContext) *sideEffectFailu
 	}
 	var keys []hash.Hash
 	for k := range grantees {
-		if roadRevoked(hctx.Store, hctx.LocationIndex, ix, q, anchor, k) {
+		if roadRevoked(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID, ix, q, anchor, k) {
 			keys = append(keys, k)
 		}
 	}
@@ -110,14 +111,14 @@ func (h *Handler) endRevokedRoads(hctx *handler.HandlerContext) *sideEffectFailu
 // statement it rotates. A revocation of a root ends every road from it; a
 // revocation of a handoff ends that handoff's road on, and its target is the
 // head again (§7.12, amended: a revoked handoff is not live).
-func roadRevoked(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, anchor, key hash.Hash) bool {
+func roadRevoked(cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, anchor, key hash.Hash) bool {
 	naming := attestation.FindAttestationsTargeting(cs, ix, key, func(_ hash.Hash, a types.AttestationData) bool {
 		return IdentityConfersFunction(cs, a, types.FunctionController)
 	})
 	for _, s := range naming {
 		revoked, cur := false, s
 		for depth := 0; depth < attestation.DefaultMaxChainDepth; depth++ {
-			revoked = revoked || revokedByCounting(cs, li, ix, q, cur)
+			revoked = revoked || revokedByCounting(cs, li, self, ix, q, cur)
 			if cur.Data.Kind() != types.KindIdentityRotationHandoff {
 				// A root: a cert or a recovery, Q's own statement.
 				if revoked && cur.Data.Attesting == anchor {
@@ -139,7 +140,7 @@ func roadRevoked(cs store.ContentStore, li store.LocationIndex, ix *attestation.
 // statement's own issuer among its revokers (liveness's self-revocation): a
 // revocation of ref verified as its revoker's statement, live under
 // identity's admissible, by ref's issuer or an authorized revoker.
-func revokedByCounting(cs store.ContentStore, li store.LocationIndex, ix *attestation.Index, q *quorum.Handler, ref attestation.AttestationRef) bool {
+func revokedByCounting(cs store.ContentStore, li store.LocationIndex, self crypto.PeerID, ix *attestation.Index, q *quorum.Handler, ref attestation.AttestationRef) bool {
 	pol := identityPolicy(cs, li, q)
 	for _, rh := range attestation.FindRevocationsFor(ix, ref.Hash) {
 		rev, err := loadAttestationRef(cs, rh)
@@ -148,7 +149,7 @@ func revokedByCounting(cs store.ContentStore, li store.LocationIndex, ix *attest
 			continue
 		}
 		if rev.Data.Attesting == ref.Data.Attesting ||
-			IdentityIsAuthorizedRevoker(cs, li, ix, q, rev.Data.Attesting, ref.Hash, ref.Data) {
+			IdentityIsAuthorizedRevoker(cs, li, self, ix, q, rev.Data.Attesting, ref.Hash, ref.Data) {
 			return true
 		}
 	}
@@ -190,7 +191,7 @@ func (h *Handler) maybeIssueLocalControllerCap(hctx *handler.HandlerContext, att
 	if !ready || att == nil || q == nil {
 		return nil
 	}
-	pc, ok := loadPeerConfig(hctx.Store, hctx.LocationIndex)
+	pc, ok := loadPeerConfig(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID)
 	if !ok || pc.TrustsQuorum.IsZero() {
 		return nil
 	}
@@ -205,7 +206,7 @@ func (h *Handler) maybeIssueLocalControllerCap(hctx *handler.HandlerContext, att
 	if !IdentityConfersFunction(hctx.Store, a, types.FunctionController) {
 		return nil
 	}
-	live := enumerateLiveControllerCerts(hctx.Store, hctx.LocationIndex, att.Index(), q, pc.TrustsQuorum)
+	live := enumerateLiveControllerCerts(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID, att.Index(), q, pc.TrustsQuorum)
 	c, ok := live.head(attHash)
 	if !ok {
 		return nil
@@ -245,11 +246,11 @@ func (h *Handler) endHolders(hctx *handler.HandlerContext, keys []hash.Hash, rea
 	h.mu.RLock()
 	att, q := h.att, h.q
 	h.mu.RUnlock()
-	anchor, ok := agentAnchor(hctx.Store, hctx.LocationIndex)
+	anchor, ok := agentAnchor(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID)
 	if !ok || att == nil || q == nil {
 		return nil
 	}
-	live := enumerateLiveControllerCerts(hctx.Store, hctx.LocationIndex, att.Index(), q, anchor)
+	live := enumerateLiveControllerCerts(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID, att.Index(), q, anchor)
 	failed, seen := 0, map[hash.Hash]struct{}{}
 	for _, k := range keys {
 		if _, dup := seen[k]; dup || k.IsZero() || live.holds(k) {
@@ -275,7 +276,7 @@ func (h *Handler) endHolders(hctx *handler.HandlerContext, keys []hash.Hash, rea
 // anchor"). A contact's ending moves a contacts entry (§9.4) and ends no
 // capability here.
 func endsUnderAnchor(hctx *handler.HandlerContext, a types.AttestationData) bool {
-	anchor, ok := agentAnchor(hctx.Store, hctx.LocationIndex)
+	anchor, ok := agentAnchor(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID)
 	return ok && a.Attesting == anchor
 }
 
@@ -349,11 +350,11 @@ func (h *Handler) revokeLocalCapsForRotated(hctx *handler.HandlerContext, attHas
 		h.mu.RLock()
 		att, q := h.att, h.q
 		h.mu.RUnlock()
-		anchor, ok := agentAnchor(hctx.Store, hctx.LocationIndex)
+		anchor, ok := agentAnchor(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID)
 		if !ok || att == nil || q == nil {
 			return nil
 		}
-		live := enumerateLiveControllerCerts(hctx.Store, hctx.LocationIndex, att.Index(), q, anchor)
+		live := enumerateLiveControllerCerts(hctx.Store, hctx.LocationIndex, hctx.LocalPeerID, att.Index(), q, anchor)
 		if _, onRoad := live.counted[attHash]; !onRoad {
 			return nil
 		}

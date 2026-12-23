@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -802,6 +803,7 @@ func main() {
 	policyDeps := role.PolicyResolverDeps{
 		Store:          p.Store(),
 		Locations:      p.LocationIndex(),
+		LocalPeerID:    p.PeerID(),
 		AttestationIdx: attH.Index(),
 		Quorum:         quorumH,
 	}
@@ -969,12 +971,16 @@ func main() {
 		if err := filesH.AddRoot(rootName, cfg, p.Store(), p.LocationIndex()); err != nil {
 			log.Fatalf("add files root: %v", err)
 		}
-		if err := filesH.StartWatching(engineCtx, rootName, p.Store(), p.LocationIndex(), p.Identity().ContentHash); err != nil {
-			log.Printf("WARNING: failed to start file watcher: %v", err)
+		if err := filesH.StartWatching(engineCtx, rootName, p.Store(), p.LocationIndex(), p.Identity().ContentHash); errors.Is(err, localfiles.ErrRootNotCovered) {
+			log.Printf("WARNING: %v", err)
 		} else {
-			log.Printf("File watcher started for %s", rootName)
+			if err != nil {
+				log.Printf("WARNING: failed to start file watcher: %v", err)
+			} else {
+				log.Printf("File watcher started for %s", rootName)
+			}
+			log.Printf("Local files: %s → %s (tree prefix: %s)", rootName, rootPath, rootPrefix)
 		}
-		log.Printf("Local files: %s → %s (tree prefix: %s)", rootName, rootPath, rootPrefix)
 	}
 
 	// The mDNS watcher starts here, after every tree hook is wired. Its

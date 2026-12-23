@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
-	"go.entitychurch.org/entity-core-go/core/capability"
 	"time"
+
+	"go.entitychurch.org/entity-core-go/core/capability"
+	"go.entitychurch.org/entity-core-go/core/crypto"
 
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -144,8 +146,16 @@ func (r *RemoteTreeInboxRelayResolver) fetchTree(ctx context.Context, registryPe
 	if err != nil {
 		return entity.Entity{}, err
 	}
+	// The lookup is RELAY's own code: it goes out through the outbound gate
+	// under RELAY's grant, presenting the grant the registry delivered on
+	// connect (core -C Am. 8 §14; arch -11-o G-11o-1). Until 2026-12-11 it
+	// went out under the session's authority, with no gate.
+	grant, chain, err := r.peer.HeldGrant(ctx, crypto.PeerID(registryPeerID))
+	if err != nil {
+		return entity.Entity{}, err
+	}
 	uri := "entity://" + registryPeerID + "/system/tree"
-	resp, err := r.peer.RemoteExecute(ctx, uri, "get", params, resource)
+	resp, err := r.peer.Dispatcher().OwnCodeRemoteExecute(ctx, relay.HandlerPattern, uri, "get", params, resource, grant, chain)
 	if err != nil {
 		return entity.Entity{}, err
 	}

@@ -120,6 +120,7 @@ func ReadRoleDefinition(cs store.ContentStore, li store.LocationIndex, context, 
 func RecognizeIdentityCert(
 	cs store.ContentStore,
 	li store.LocationIndex,
+	self crypto.PeerID,
 	idx *attestation.Index,
 	q *quorum.Handler,
 	connectingPeerHash hash.Hash,
@@ -128,7 +129,7 @@ func RecognizeIdentityCert(
 		return false, hash.Hash{}
 	}
 	for _, ac := range attestation.FindAttestationsTargeting(cs, idx, connectingPeerHash, agentCertPredicate) {
-		if top, ok := identity.IdentityRecognizesAgentCert(cs, li, idx, q, ac.Hash, ac.Data); ok {
+		if top, ok := identity.IdentityRecognizesAgentCert(cs, li, self, idx, q, ac.Hash, ac.Data); ok {
 			return true, top
 		}
 	}
@@ -152,8 +153,12 @@ type PolicyResolverDeps struct {
 	Store          store.ContentStore
 	Locations      store.LocationIndex
 	AttestationIdx *attestation.Index
-	Quorum         *quorum.Handler                  // identity's verifier needs it (§7.14 item 5)
-	DebugLog       func(format string, args ...any) // optional debug trace
+	Quorum         *quorum.Handler // identity's verifier needs it (§7.14 item 5)
+	// LocalPeerID is this peer: the namespace its peer_config's proof is
+	// named in. A peer_config configure did not write confers no anchor,
+	// so recognition finds nothing (binding-admits §22.2).
+	LocalPeerID crypto.PeerID
+	DebugLog    func(format string, args ...any) // optional debug trace
 }
 
 // ResolveGrants is the policy dispatch entry point. Given a connecting
@@ -202,7 +207,7 @@ func (d PolicyResolverDeps) ResolveGrants(connectingPeerID crypto.PeerID, connec
 			}
 			return d.grantsForDefaultRole(policy)
 		}
-		recognized, ctrlHash := RecognizeIdentityCert(d.Store, d.Locations, d.AttestationIdx, d.Quorum, connectingPeerHash)
+		recognized, ctrlHash := RecognizeIdentityCert(d.Store, d.Locations, d.LocalPeerID, d.AttestationIdx, d.Quorum, connectingPeerHash)
 		if d.DebugLog != nil {
 			d.DebugLog("role/policy: peer=%s recognized=%v controller=%s default_role=%q",
 				connectingPeerID, recognized, ctrlHash, policy.DefaultRole)

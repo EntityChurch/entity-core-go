@@ -64,7 +64,7 @@ func TestOriginatingCapabilityTakesPrecedence(t *testing.T) {
 
 	// Baseline: no connection-scoped grant installed, so the selection comes
 	// from the durable/in-memory slots.
-	baseline, baselineSupporting := conn.selectOutboundCapability()
+	baseline, baselineSupporting, _ := conn.selectOutboundCapability()
 	if len(baselineSupporting) != 0 {
 		t.Fatalf("baseline selection carried supporting entities; only a connection-scoped grant does that")
 	}
@@ -84,7 +84,7 @@ func TestOriginatingCapabilityTakesPrecedence(t *testing.T) {
 
 	conn.SetOriginatingCapability(cap, map[hash.Hash]entity.Entity{supporting.ContentHash: supporting})
 
-	got, gotSupporting := conn.selectOutboundCapability()
+	got, gotSupporting, _ := conn.selectOutboundCapability()
 	if got.ContentHash != cap.ContentHash {
 		t.Fatalf("origination read the durable slot (%s), not the connection-scoped grant (%s) — an unpersisted reciprocal grant would be invisible",
 			got.ContentHash, cap.ContentHash)

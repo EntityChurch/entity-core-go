@@ -77,7 +77,7 @@ func TestCompanionD3_IdentityAuthorityRevocationCountsOnlyWhenSigned(t *testing.
 	cert := makeIdentityCert(ck.ContentHash, sub.ContentHash, types.FunctionController, types.ModePublic)
 	hCert := put(cert)
 	signAs(ctrl, ck, hCert)
-	if err := IdentityVerifyCert(cs, li, att.Index(), q, hCert, cert); err != nil {
+	if err := IdentityVerifyCert(cs, li, unwiredPeer, att.Index(), q, hCert, cert); err != nil {
 		t.Fatalf("the sub-controller cert does not verify: %v", err)
 	}
 
@@ -90,14 +90,14 @@ func TestCompanionD3_IdentityAuthorityRevocationCountsOnlyWhenSigned(t *testing.
 	// not count it.
 	pc, _ := types.IdentityPeerConfigData{TrustsQuorum: qID}.ToEntity()
 	cs.Put(pc)
-	li.Set(identityPeerConfigPath, pc.ContentHash)
+	bindConfiguredPeerConfig(t, cs, li, unwiredPeer, pc)
 	rev := types.AttestationData{Attesting: qID, Attested: hCert, Properties: props}
 	hRev := put(rev)
-	if err := IdentityVerifyCert(cs, li, att.Index(), q, hCert, cert); err != nil {
+	if err := IdentityVerifyCert(cs, li, unwiredPeer, att.Index(), q, hCert, cert); err != nil {
 		t.Fatalf("an unsigned revocation from the authorized revoker's hash revoked the cert: %v", err)
 	}
 	sign(hRev)
-	if err := IdentityVerifyCert(cs, li, att.Index(), q, hCert, cert); err == nil || err.Error() != "authority_revoked" {
+	if err := IdentityVerifyCert(cs, li, unwiredPeer, att.Index(), q, hCert, cert); err == nil || err.Error() != "authority_revoked" {
 		t.Fatalf("control: the quorum-signed revocation → %v, want authority_revoked", err)
 	}
 	_ = entity.Entity{}

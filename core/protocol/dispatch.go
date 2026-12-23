@@ -44,6 +44,12 @@ type Dispatcher struct {
 	// construction. Nil means remote execution is not available.
 	RemoteExecute func(ctx context.Context, uri, operation string, params entity.Entity, resource *types.ResourceTarget, async ...*AsyncDelivery) (*handler.Response, error)
 
+	// OpenSession reports whether an active session with peerID is open, in
+	// either direction, establishing nothing. Set by Peer. The dial-only
+	// option is read against it before the outbound gate (openOnlyRefusal);
+	// nil leaves the option to the outbound layer alone.
+	OpenSession func(ctx context.Context, peerID crypto.PeerID) bool
+
 	// EvaluateExpression handles compute-backed handler dispatch (V7 §3.7, §6.6).
 	// When a tree-walked handler has expression_path, dispatch calls this with
 	// the same Request that a compiled handler would receive. The compute

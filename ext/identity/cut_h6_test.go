@@ -27,7 +27,7 @@ func TestCutH6_TheAnchorsRevocationOfTheHandoffEndsTheNewKeysHold(t *testing.T) 
 	if err := c.verifies(hh); err == nil {
 		t.Fatal("fixture: Q's revocation of H does not count against H at step 3")
 	}
-	live := enumerateLiveControllerCerts(c.cs, c.li, c.att.Index(), c.q, c.v.q)
+	live := enumerateLiveControllerCerts(c.cs, c.li, c.h.selfPeer(), c.att.Index(), c.q, c.v.q)
 	if live.holds(k2.id.ContentHash) {
 		t.Error("k2 holds controller after the anchor revoked its handoff: the walk counted a statement the verifier refuses (§7.15 rule 2)")
 	}
@@ -40,7 +40,7 @@ func TestCutH6_TheAnchorsRevocationOfTheHandoffEndsTheNewKeysHold(t *testing.T) 
 	if m := c.configureMints(0x70); !m[hk.id.ContentHash] || m[k2.id.ContentHash] {
 		t.Errorf("configure after Q's revocation of H minted %v; want hk's cap and not k2's", m)
 	}
-	resolve := makeIdentityResolvedResolver(c.att, c.q)
+	resolve := makeIdentityResolvedResolver(c.att, c.q, c.h.selfPeer)
 	if got, err := resolve(context.Background(), c.v.q, c.cs, c.li, 0); err != nil || got != hk.id.ContentHash {
 		t.Errorf("the resolver after Q's revocation of H → %v, %v; want hk", got, err)
 	}
@@ -55,7 +55,7 @@ func TestCutH6_ARevocationOfTheHandoffByItsNewKeyCountsForNothing(t *testing.T) 
 	rev := c.put(revocationOf(k2.id.ContentHash, hh))
 	c.sign(k2.kp, k2.id, rev)
 	mergeInOrder(t, c.contactSeat, true, []bind{{publicCertPath(rev), rev}})
-	if !enumerateLiveControllerCerts(c.cs, c.li, c.att.Index(), c.q, c.v.q).holds(k2.id.ContentHash) {
+	if !enumerateLiveControllerCerts(c.cs, c.li, c.h.selfPeer(), c.att.Index(), c.q, c.v.q).holds(k2.id.ContentHash) {
 		t.Error("k2's own revocation of H ended k2's hold: a revocation by neither the issuer nor the anchor counted")
 	}
 	if !c.capAuthorizes(k2.id.ContentHash) {
@@ -76,14 +76,14 @@ func TestCutH6_AHandoffToAConfinedKeyMovesNothing(t *testing.T) {
 	sub := c.put(makeIdentityCert(m.id.ContentHash, s.id.ContentHash, types.FunctionController, types.ModeInternal))
 	c.sign(m.kp, m.id, sub)
 	mergeInOrder(t, c.contactSeat, true, []bind{{internalCertPath(ctl), ctl}, {internalCertPath(sub), sub}})
-	if !confinedKeys(c.cs, c.li, c.att.Index())[s.id.ContentHash] {
+	if !confinedKeys(c.cs, c.li, c.h.selfPeer(), c.att.Index())[s.id.ContentHash] {
 		t.Fatal("fixture: m's sub-controller cert did not put s in §9.2's set")
 	}
 	hh, _ := c.handoff(hk, s, c.v.cert)
 	if err := c.verifies(hh); err == nil {
 		t.Fatal("fixture: the public handoff of C to a confined key verifies")
 	}
-	live := enumerateLiveControllerCerts(c.cs, c.li, c.att.Index(), c.q, c.v.q)
+	live := enumerateLiveControllerCerts(c.cs, c.li, c.h.selfPeer(), c.att.Index(), c.q, c.v.q)
 	if live.holds(s.id.ContentHash) {
 		t.Error("a handoff refused at step 4a moved controller to the confined key (§7.15 rule 2)")
 	}

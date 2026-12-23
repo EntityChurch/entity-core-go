@@ -368,12 +368,18 @@ func (ctx *EvalContext) constraintKeysOf(handlerPattern string) []string {
 	return ctx.ConstraintKeysOf(handlerPattern)
 }
 
-// dualCheck enforces the handler-grant ceiling on compute/apply with an explicit
-// capability override (PROPOSAL-ENTITY-NATIVE-HANDLER-DISPATCH §3.2,
-// PROPOSAL-COMPUTE-APPLY-RESOURCE-CEILING F2). Both the eval context's
-// capability and the provided capability MUST cover the target at full
-// resolution including resource; otherwise the override could be used to
-// escape the handler's scope.
+// dualCheck enforces the ceiling on compute/apply with an explicit capability
+// override (PROPOSAL-ENTITY-NATIVE-HANDLER-DISPATCH §3.2,
+// PROPOSAL-COMPUTE-APPLY-RESOURCE-CEILING F2). Both the ceiling and the
+// provided capability MUST cover the target at full resolution including
+// resource; otherwise the override could be used to escape the handler's
+// scope. On the entity-native road the act is the caller's, and its ceiling
+// is the handler's serve bound, CallerBehalfCeiling (-C Am. 10 row 70: its
+// max_scope when declared, its grant when not), read in the local frame.
+// Until row 70 go bounded it by the handler's grant whatever max_scope said,
+// refusing an act inside max_scope and outside the grant and admitting one
+// inside the grant and outside a narrower max_scope. Off that road the
+// ceiling is the evaluation capability.
 // With no evaluation capability the ceiling is skipped only for the peer's
 // own act, by its explicit mark; anything else has no authority and is
 // refused (core §5.2; -F F13: a null is no authority; arch -07-h §2 item 3,
@@ -386,7 +392,13 @@ func dualCheck(ctx *EvalContext, provided *entity.Entity, targetPath, targetOp s
 		return newComputeError(ErrPermissionDenied,
 			"compute/apply override: no evaluation capability and not the peer's own act: no authority to bound it")
 	}
-	if !ctx.Capability.ContentHash.IsZero() {
+	if ctx.CallerBehalfCeiling != nil {
+		bound := types.CapabilityTokenData{Grants: ctx.CallerBehalfCeiling}
+		if !capability.CheckPermissionForHandler(exec, bound, targetPath, peerID, peerID, ctx.constraintKeysOf(targetPath)) {
+			return newComputeError(ErrPermissionDenied,
+				"the handler's serve bound does not cover target: "+targetPath+":"+targetOp)
+		}
+	} else if !ctx.Capability.ContentHash.IsZero() {
 		ceilingData, err := capability.DecodeCapability(ctx.Capability)
 		if err != nil {
 			return newComputeError(ErrPermissionDenied,

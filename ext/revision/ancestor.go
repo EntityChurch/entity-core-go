@@ -9,7 +9,8 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// handleFindAncestor implements the find-ancestor operation per EXTENSION-REVISION v2.1.
+// handleFindAncestor implements the find-ancestor operation per EXTENSION-REVISION v2.1,
+// returning the merge base FOLLOWING R-3 defines.
 func (h *Handler) handleFindAncestor(ctx context.Context, req *handler.Request) (*handler.Response, error) {
 	hctx := req.Context
 	if resp := checkContext(hctx); resp != nil {
@@ -56,10 +57,13 @@ func (h *Handler) handleFindAncestor(ctx context.Context, req *handler.Request) 
 			return resp, nil
 		}
 	}
-	result := types.RevisionAncestorResultData{}
-	if ancestor, found := findCommonAncestor(hctx.Store, params.VersionA, params.VersionB); found {
-		result.Ancestor = ancestor
+	// FOLLOWING R-3 (§3.3 item 2): find-ancestor returns the merge base, and
+	// answers 409 shallow_history where the merge would (§11.3, §12.1).
+	ba := mergeBase(hctx.Store, params.VersionA, params.VersionB)
+	if !ba.shallow.IsZero() {
+		return shallowHistory("find-ancestor", ba.shallow), nil
 	}
+	result := types.RevisionAncestorResultData{Ancestor: ba.base}
 
 	resultEntity, err := result.ToEntity()
 	if err != nil {

@@ -174,7 +174,7 @@ func TestBindingCheckerCountsOnlyVerifiedCerts(t *testing.T) {
 	f := newD10(t)
 	pc, _ := types.IdentityPeerConfigData{TrustsQuorum: f.quorum(types.QuorumData{Threshold: 1})}.ToEntity()
 	f.cs.Put(pc)
-	f.li.Set(identityPeerConfigPath, pc.ContentHash)
+	bindConfiguredPeerConfig(t, f.cs, f.li, unwiredPeer, pc)
 	ck, ctrl := f.key(0x41)
 	_, grantee := f.key(0x42)
 	b := NewBindingChecker(f.cs, f.li, f.att, PolicyAllowAnyAttestedAgent)

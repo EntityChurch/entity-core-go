@@ -62,6 +62,23 @@ func (h *Handler) handleStatus(ctx context.Context, req *handler.Request) (*hand
 		remotes[rest] = entry.Hash
 	}
 
+	// FOLLOWING Am. 4 §14.1 (arch -11-o §1.2): status reports the follower's
+	// state against each remote pointer, and a relationship the walk cannot
+	// establish across a shallow boundary is no answer — a follower that
+	// cannot tell must not be told it is diverged. status answers 409
+	// shallow_history naming the smallest such version, over every remote.
+	var shallow hash.Hash
+	for _, ptr := range remotes {
+		if _, sv := checkRelationship(hctx.Store, headVal, ptr); !sv.IsZero() {
+			if shallow.IsZero() || hashLess(sv, shallow) {
+				shallow = sv
+			}
+		}
+	}
+	if !shallow.IsZero() {
+		return shallowHistory("status", shallow), nil
+	}
+
 	// A-67 §15.3 (-L Amendment 3 item 6): status answers per path. A path
 	// the principal may not `get` is not counted as a conflict or as
 	// pending, and is not named as a keep-both path.

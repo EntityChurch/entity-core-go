@@ -24,14 +24,14 @@ func TestCompanionD12_ConfigureIgnoresAnUnverifiedController(t *testing.T) {
 	f.sign(mkp, mID, goodCert)
 	f.put(makeIdentityCert(qID, junk.ContentHash, types.FunctionController, types.ModePublic))
 
-	live := enumerateLiveControllerCerts(f.cs, f.li, f.att.Index(), f.q, qID)
+	live := enumerateLiveControllerCerts(f.cs, f.li, unwiredPeer, f.att.Index(), f.q, qID)
 	if len(live.heads) != 1 || live.heads[0].ref.Hash != goodCert {
 		t.Fatalf("phase 2 kept %d controller(s); want the genuine one only", len(live.heads))
 	}
 
 	kp, local := f.key(0xf4)
 	w := &startupWriter{cs: f.cs, li: f.li}
-	res, err := runConfigure(context.Background(), f.cs, f.li, w, f.att, f.q, kp, local,
+	res, err := runConfigure(context.Background(), f.cs, f.li, unwiredPeer, w, f.att, f.q, kp, local,
 		types.IdentityConfigureRequestData{TrustsQuorum: qID}, nil)
 	if err != nil {
 		t.Fatalf("configure with one genuine and one unsigned controller → %v, want 200", err)

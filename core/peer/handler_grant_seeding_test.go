@@ -48,8 +48,14 @@ func TestCreateHandlerGrants_NoScopeHandlerGetsNoGrant(t *testing.T) {
 	if _, ok := p.LocationIndex().Get("system/capability/grants/app/bare"); ok {
 		t.Fatal("a handler that declares no scope was minted a grant (B-2: it receives none)")
 	}
-	if _, ok := p.LocationIndex().Get("system/capability/grants/system/tree"); ok {
-		t.Fatal("system/tree declares no scope and was minted a grant (B-2)")
+	// system/tree declares its own code's scope since 2026-12-11 (the root
+	// tracker, binding-admits §23.6), and is minted exactly that.
+	if th, ok := p.LocationIndex().Get("system/capability/grants/system/tree"); !ok {
+		t.Fatal("system/tree declares its root tracker's scope and was minted no grant")
+	} else if te, _ := p.Store().Get(th); te.Type == "" {
+		t.Fatal("system/tree's grant is bound but not held")
+	} else if td, err := types.CapabilityTokenDataFromEntity(te); err != nil || len(td.Grants) != 1 || len(td.Grants[0].Operations.Include) != 1 || td.Grants[0].Operations.Include[0] != "put" {
+		t.Fatalf("system/tree's grant is %+v (%v), want put on the tracked roots only", td.Grants, err)
 	}
 	gh, ok := p.LocationIndex().Get("system/capability/grants/" + scopedPattern)
 	if !ok {

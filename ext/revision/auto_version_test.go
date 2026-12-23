@@ -77,6 +77,11 @@ func newAutoVersionFixture(t *testing.T) *autoVersionFixture {
 	if _, err := peer.InstallHandlerGrant(kp, identity, cs, nsLI, handlerPattern, (&Handler{}).Manifest().InternalScope); err != nil {
 		t.Fatal(err)
 	}
+	// The tracker writes the roots under the tree handler's grant (TREE §3.4;
+	// binding-admits §23.6), installed at start on a peer.
+	if _, err := peer.InstallHandlerGrant(kp, identity, cs, nsLI, "system/tree", tree.OwnCodeScope()); err != nil {
+		t.Fatal(err)
+	}
 
 	tracker.Load()
 	av.Load()

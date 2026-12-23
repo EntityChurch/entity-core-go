@@ -3,12 +3,15 @@ package role
 import (
 	"testing"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/attestation"
+	"go.entitychurch.org/entity-core-go/ext/identity"
 	"go.entitychurch.org/entity-core-go/ext/quorum"
 )
 
@@ -56,21 +59,35 @@ func TestRecognizeIdentityCertCountsOnlyVerifiedCerts(t *testing.T) {
 	li.Set(quorum.QuorumPath(qe.ContentHash), qe.ContentHash)
 	pc, _ := types.IdentityPeerConfigData{TrustsQuorum: qe.ContentHash}.ToEntity()
 	cs.Put(pc)
-	li.Set("system/identity/peer-config", pc.ContentHash)
+	// Bound as configure binds it, with its proof (binding-admits §22.2): a
+	// peer_config planted by li.Set alone confers no anchor.
+	var self crypto.PeerID
+	pcGen, err := (&handler.HandlerContext{Store: cs, LocationIndex: li, LocalPeerID: self}).
+		BeginBoundRetention(identity.PeerConfigPath, capability.PeerConfigAuthority(pc.ContentHash))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Retain(cs, pc.ContentHash, pcGen.Effect()); err != nil {
+		t.Fatal(err)
+	}
+	li.Set(identity.PeerConfigPath, pc.ContentHash)
+	if err := pcGen.Bound(); err != nil {
+		t.Fatal(err)
+	}
 	xk, x := key(2)
 	_, p := key(3)
 
 	ctrl := put(cert(qe.ContentHash, x.ContentHash, types.FunctionController))
 	agent := put(cert(x.ContentHash, p.ContentHash, types.FunctionAgent))
-	if ok, _ := RecognizeIdentityCert(cs, li, att.Index(), qh, p.ContentHash); ok {
+	if ok, _ := RecognizeIdentityCert(cs, li, self, att.Index(), qh, p.ContentHash); ok {
 		t.Fatal("two unsigned certs recognized P")
 	}
 	sign(mk, mID, ctrl)
-	if ok, _ := RecognizeIdentityCert(cs, li, att.Index(), qh, p.ContentHash); ok {
+	if ok, _ := RecognizeIdentityCert(cs, li, self, att.Index(), qh, p.ContentHash); ok {
 		t.Fatal("control: an unsigned agent cert under a signed controller recognized P")
 	}
 	sign(xk, x, agent)
-	if ok, _ := RecognizeIdentityCert(cs, li, att.Index(), qh, p.ContentHash); !ok {
+	if ok, _ := RecognizeIdentityCert(cs, li, self, att.Index(), qh, p.ContentHash); !ok {
 		t.Fatal("control: both certs signed, P not recognized")
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -44,6 +45,9 @@ func TestPublisherSignsOnlyARootTheTrackerWrote(t *testing.T) {
 	li := store.NewNamespacedIndex(notifying, pid)
 	tracker.SetLocationIndex(li)
 	tracker.SetLocalPeerID(pid, identity.ContentHash)
+	if _, err := peer.InstallHandlerGrant(kp, identity, cs, li, "system/tree", tree.OwnCodeScope()); err != nil {
+		t.Fatal(err)
+	}
 	tracker.Load()
 	if err := p.SetupAuthority(li, kp, identity, true); err != nil {
 		t.Fatal(err)
