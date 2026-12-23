@@ -18,10 +18,14 @@ import (
 // of the version's tree, held nowhere yet) and whether it computed: false,
 // with no answer, where a parent or the history below one is not held
 // (§10.3), the one case whose tree is fetched (§12.4's re-read). A version
-// that does not recompute is 409 derived_mismatch, as at going in.
-func (h *Handler) receiveDerived(hctx *handler.HandlerContext, v hash.Hash, e types.RevisionEntryData) (map[hash.Hash]entity.Entity, bool, *handler.Response) {
+// that does not recompute is 409 derived_mismatch, as at going in. A version
+// that recomputes is marked checked in the prefix ph's location index as
+// well as the process (checkMarks): the mark is a fact about the hash, so it
+// holds even if this transfer later fails and persists nothing.
+func (h *Handler) receiveDerived(hctx *handler.HandlerContext, ph string, v hash.Hash, e types.RevisionEntryData) (map[hash.Hash]entity.Entity, bool, *handler.Response) {
 	sc := newScratchContent(hctx.Store)
 	w := newPfWalk(sc, h.pfc())
+	w.marks = &checkMarks{li: hctx.LocationIndex, ph: ph}
 	for _, p := range e.Parents {
 		if _, ok := w.entry(p); !ok {
 			return nil, false, nil

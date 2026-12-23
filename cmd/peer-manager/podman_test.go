@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -122,5 +123,56 @@ func TestGitStamp(t *testing.T) {
 	}
 	if sha2, dirty2 := gitStamp(dir); sha2 != sha || !dirty2 {
 		t.Fatalf("dirty tree: got (%q,%v), want (%q,true)", sha2, dirty2, sha)
+	}
+}
+
+// A-17g-1: rust's per-file build is scored only when the image proves it is
+// that build. Each arm names the wrong score it prevents.
+func TestRustFeatures_TheImageMustBeTheBuildAskedFor(t *testing.T) {
+	if got := rustImageFor(""); got != "entity-core-rust" {
+		t.Errorf("default build image = %q, want entity-core-rust", got)
+	}
+	if got := rustImageFor("perfile"); got != "entity-core-rust-perfile" {
+		t.Errorf("perfile build image = %q, want entity-core-rust-perfile (rust's Makefile PEER_IMAGE)", got)
+	}
+	if got := rustImageFor("a,b"); got != "entity-core-rust-a-b" {
+		t.Errorf("two-feature image = %q, want entity-core-rust-a-b", got)
+	}
+	for _, c := range []struct {
+		want, got string
+		ok        bool
+		why       string
+	}{
+		{"", "", true, "default build, default (or pre-label) image"},
+		{"perfile", "perfile", true, "per-file build, per-file image"},
+		{"perfile", "", false, "a default binary scored as per-file"},
+		{"", "perfile", false, "a per-file binary scored as the default"},
+		{"perfile", "other", false, "the wrong feature set"},
+	} {
+		err := checkRustFeatures("img", c.want, c.got)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: want=%q label=%q: err=%v, want ok=%v", c.why, c.want, c.got, err, c.ok)
+		}
+	}
+}
+
+func TestRunMakeBuild_PassesTheMakeVars(t *testing.T) {
+	dir := t.TempDir()
+	mk := "build:\n\t@echo \"FEATURES=$(FEATURES)\" > out.txt\n"
+	if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte(mk), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Fatalf("make not on PATH: this row cannot measure anything without it")
+	}
+	if err := runMakeBuild(dir, false, "FEATURES=perfile"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "out.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(b)); got != "FEATURES=perfile" {
+		t.Errorf("make saw %q, want FEATURES=perfile", got)
 	}
 }

@@ -151,12 +151,19 @@ func Start(ctx context.Context, p *peer.Peer, s Spec) (*Follow, error) {
 		p:           p,
 	}
 
+	// Under per-file a per-call value makes a pull a merge a person asks for
+	// (§5), which never runs on a follow: a follow goes in by the sync merge
+	// alone (FOLLOWING R-1), and the folder's rule is its .merge-rule.
+	strategy, deletion := s.Strategy, s.DeletionResolution
+	if revision.PerFileOn() {
+		strategy, deletion = "", ""
+	}
 	pullRaw, err := ecf.Encode(types.RevisionPullParamsData{
 		Prefix:             s.Prefix,
 		Remote:             string(s.Remote),
 		RemotePrefix:       s.RemotePrefix,
-		Strategy:           s.Strategy,
-		DeletionResolution: s.DeletionResolution,
+		Strategy:           strategy,
+		DeletionResolution: deletion,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("follow: encode pull params: %w", err)

@@ -438,7 +438,7 @@ func TestFetch_Since(t *testing.T) {
 	// Fetch since V1 → should return V2, V3 only.
 	req := makeRequest(t, hctx, "fetch", types.RevisionFetchParamsData{
 		Prefix: "data/",
-		Since:  versionHashes[0],
+		Since:  types.SinceList{versionHashes[0]},
 	})
 	resp, _ := h.Handle(context.Background(), req)
 	root, _ := unwrapEnvelope(t, resp)

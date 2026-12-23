@@ -80,25 +80,26 @@ func revRuleOrderFromBase(ctx context.Context, a, b *PeerClient) CheckOutcome {
 			return FailCheck("REV-RULE-ORDER-FROM-BASE fixture: B's first pull of the base from A " + err.Error())
 		}
 		// Each side edits the entry and declares it beside; A's time is later.
-		side := func(c *PeerClient, content string, t uint64) (hash.Hash, hash.Hash, error) {
+		side := func(c *PeerClient, content string, t uint64) (hash.Hash, entity.Entity, error) {
 			e := file(content)
 			for p, x := range map[string]entity.Entity{doc: e, ".d/" + floorHexOf(e) + "/k": decl(t)} {
 				if _, err := c.TreePut(ctx, pfx+p, x); err != nil {
-					return hash.Hash{}, hash.Hash{}, err
+					return hash.Hash{}, e, err
 				}
 			}
 			v, err := revCommit(ctx, c, pfx)
-			return v, e.ContentHash, err
+			return v, e, err
 		}
-		va, docA, err := side(a, "from A", 300)
+		va, entA, err := side(a, "from A", 300)
 		if err != nil {
 			return FailCheck("A: " + err.Error())
 		}
-		vb, docB, err := side(b, "from B", 200)
+		vb, entB, err := side(b, "from B", 200)
 		if err != nil {
 			return FailCheck("B: " + err.Error())
 		}
-		if !hashBytesLess(docB, docA) {
+		docA, docB := entA.ContentHash, entB.ContentHash
+		if !floorLess(entB, entA) {
 			continue // A's entry is low: the order and the content order agree; redraw
 		}
 		// Each follows the other (client-mode fetch), then goes in.

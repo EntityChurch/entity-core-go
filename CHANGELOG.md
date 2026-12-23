@@ -57,6 +57,22 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Changed in ways that can break an existing caller
 
+- **`system/revision` `fetch` and `pull` take `since` as a list of versions,
+  and `types.RevisionFetchParamsData.Since` and
+  `types.RevisionPullParamsData.Since` are now `types.SinceList`.** A version
+  is behind `since` when it is behind any member, and a member the responder
+  cannot place is dropped alone. A pull passes the commits under the head it
+  last took from that remote, not the head itself. When that head joined two
+  heads with the same files, and the remote has since moved to a version
+  joining more, the old one is an ancestor of nothing there, and the remote
+  served its whole history again. A request carrying one hash, as earlier
+  releases send it, is read as a one-member list. Requests are sent as a list.
+
+- **`system/revision` reads `behind` and `ahead` by the commits under each
+  head.** A head that joins commits with the same files is behind a head
+  holding all of those commits, so a `merge` or `pull` from it fast-forwards
+  where it used to commit a merge.
+
 - **`host/filesystem` binds every file name in Unicode NFC, and refuses a
   request naming a path that is not NFC** with `400 malformed_resource`. A
   file the disk stores under another form of its name (`e` followed by a
@@ -601,6 +617,12 @@ Development lands on `dev`; `master` carries the last release.
   history reaches still answers `409`, naming the smallest such version.
 
 ### Added
+
+- **`tree.TrieLookup`: a binding and the trie node that names it.** It is
+  `tree.TrieGet` that also returns the node whose bucket holds the key, so a
+  reader that then fails to resolve the bound entity can report that node as
+  the `declared_by` of its `502 incomplete_walk`, as EXTENSION-TREE §3.8
+  defines it.
 
 - **`ext/filebundle`: a file bundle's name, and a bundle read from a
   directory.** A file bundle is a set of files, each with its bytes and

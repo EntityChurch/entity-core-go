@@ -237,7 +237,15 @@ func (h *Handler) handleCheckout(ctx context.Context, req *handler.Request) (*ha
 			recordSteps = append(recordSteps, st.Path) // the per-file spike, §11.2
 			continue
 		}
-		cr, err := bindIfLiveHolds(hctx, params.Prefix+st.Path, st.From, st.To, "checkout")
+		from := st.From
+		if mutCheckoutBind {
+			// The mutation: whatever the live tree holds is overwritten.
+			from = hash.Hash{}
+			if cur, ok := hctx.LocationIndex.Get(params.Prefix + st.Path); ok {
+				from = cur
+			}
+		}
+		cr, err := bindIfLiveHolds(hctx, params.Prefix+st.Path, from, st.To, "checkout")
 		if err != nil {
 			resp, _ := handler.NewErrorResponse(500, "storage_error", fmt.Sprintf("checkout: bind %s: %v", params.Prefix+st.Path, err))
 			return resp, nil

@@ -378,6 +378,7 @@ func runAutoVersion(ctx context.Context, client *PeerClient) []CheckResult {
 	addRequiredExcludeFrameRows(ctx, client, r)
 	addConfigAddressRows(ctx, client, r)
 	addCommitMarksDeleteRow(ctx, client, r)
+	addResolveReachesAutoVersionRow(ctx, client, r)
 
 	return r.Results()
 }

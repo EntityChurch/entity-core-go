@@ -732,7 +732,7 @@ prints it. A live tree that is not its head's trie is a transcription that left 
 binding in the prefix. The removal is part of the writer's write, so it carries that write's author and capability
 (`fireHeld`'s `trigger`). Routed to arch to confirm (go -16-i).
 
-## A head replaced by a version that does not descend from it breaks every site that places a version by ancestry — and a fallback that answers without an error hides it (2026-12-16, per-file DRAFT 5 §12.4) — candidate
+## A head replaced by a version that does not descend from it breaks every site that places a version by ancestry — and a fallback that answers without an error hides it (2026-12-16, per-file DRAFT 5 §12.4; second and third bites 2026-12-17) — RATIFIED
 
 A version whose parents are its cover (a 3.20 §21 cross-link; a per-file derived version) is no ancestor of the one
 that replaces it: `{A, B}` then `{A, B, C}`. Everything in REVISION that compares a version with a head, or names one
@@ -755,4 +755,28 @@ replace a head without descending from it, enumerate every ancestry read by subj
 for a run to hit the next one.
 
 **Check:** `TestPerFile_RevSinceIsACover`, `TestPerFile_RevPullRacesGoingIn`, `TestPerFile_RevPushOverADerivedHead`
-(spike), each red under its `mut_pf*` tag. The 3.21 cross-link case has no gate yet: it waits on arch's G-16k-1.
+(spike), each red under its `mut_pf*` tag. The 3.21 cross-link case: `TestFollowingAm15_RevSinceIsUnder` and
+`…RevRelationshipIsUnder` (default build, FOLLOWING §26), red under `mut_sinceone` / `mut_relancestry`.
+
+**Second bite, another site (2026-12-17): admission.** A pull computes derived head D1 and binds its remote reference
+to it; a concurrent pull rebinds the reference to D2, which does not descend from D1; the first pull's merge then finds
+D1 reachable from no reference and re-asks whether its trie was supplied. The computed nodes never were. The merge
+refused its own head `404 version_not_found` about 110 times a many-peer run, each retried by the next follow, so
+every claim passed. 3.21 has the same road without set-nodes: the transfer skipped fetching a node the principal could
+read at T1, a reference moved, and the merge's re-check at T2 refused it (1–4 a run). Fixed: what a transfer admitted
+(supplied, computed, or readable when it checked) is what its merge admits (`supplyTree`, `tr.readable`).
+**Third bite: the harness.** K4 placed the writer's "version after the put" — a head read after the put, which a
+merge in between makes a derived version — by ancestry: a false red, 8 pairs in 87 loaded S5/5 runs (arch -17-a lead
+2). And K5's supersession read only the entity the parent *showed*, so a resolution that closed a conflict naming
+the write counted it lost.
+
+**The rule (ratified):** a cross-link or derived version is a name for a set. **Every question that places a version
+in history — admission, `since`, the relationship, a walk's stop, a harness claim — answers it by the content versions
+under it (`contentUnder`), never by ancestry.** Enumerating sites by hand missed some three times (arch twice, go's
+harness once). **Gate:** `TestEveryParentReaderIsClassified` — every function in `ext/revision` that reads a
+version's parents is listed with why it is right about set-nodes; a new one fails until classified.
+
+**And the fallback half, second shape:** a failure retried by the next cycle is a fallback too. The harness claim
+`silent` fails a run when any peer bound a lost-error marker (an error a dispatch had no caller to hand to); red under
+`mut_admitrecheck`. Its first version listed the absolute path and read nothing — the markers are peer-relative — so
+it reported clean while switched off: read both spellings, and prove the claim red before trusting its green.

@@ -20,11 +20,21 @@ type FetchCounts struct {
 	SinceDropped int64 // of those, a since the responder could not place
 	Versions     int64 // versions served, every page
 	DroppedVers  int64 // versions served on first pages whose since was dropped
+	Received     int64 // versions followers received, every page
+	AlreadyHeld  int64 // of those, versions the follower already held
+	Bytes        int64 // bytes of the entities fetch pages included
+	HeldBytes    int64 // of those, bytes of entities the follower already held
 }
 
-var fc struct{ fetches, pages, given, dropped, versions, droppedVers atomic.Int64 }
+var fc struct{ fetches, pages, given, dropped, versions, droppedVers, received, held, bytes, heldBytes atomic.Int64 }
 
 func init() {
+	fetchReceived = func(served, alreadyHeld, bytes, heldBytes int) {
+		fc.received.Add(int64(served))
+		fc.held.Add(int64(alreadyHeld))
+		fc.bytes.Add(int64(bytes))
+		fc.heldBytes.Add(int64(heldBytes))
+	}
 	fetchObserved = func(page, sinceGiven, sinceDropped bool, served int) {
 		fc.fetches.Add(1)
 		fc.versions.Add(int64(served))
@@ -47,6 +57,8 @@ func ReadFetchCounts() FetchCounts {
 	return FetchCounts{
 		Fetches: fc.fetches.Swap(0), Pages: fc.pages.Swap(0), SinceGiven: fc.given.Swap(0),
 		SinceDropped: fc.dropped.Swap(0), Versions: fc.versions.Swap(0), DroppedVers: fc.droppedVers.Swap(0),
+		Received: fc.received.Swap(0), AlreadyHeld: fc.held.Swap(0),
+		Bytes: fc.bytes.Swap(0), HeldBytes: fc.heldBytes.Swap(0),
 	}
 }
 

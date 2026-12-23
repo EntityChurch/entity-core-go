@@ -59,7 +59,65 @@ package revision
 //	                          record drops it (against §12.3's trap)
 //	-tags mut_pfnoreread      a shallow follower refused its derived tree
 //	                          does not re-read (against §12.4's retry)
+//
+// And one per DRAFT 8 rule (§15.5):
+//
+//	-tags mut_pfstalemember   a path the members bind differently is read
+//	                          from the frontier, though every member holding
+//	                          its whole frontier agrees (§12.2 as DRAFT 7,
+//	                          against §15.1)
+//	-tags mut_pfmarkeromit    a writing version binds no marker under
+//	                          .conflicts/, for a unit it writes or carried
+//	                          from its parent (against §15.2)
+//	-tags mut_pfmarkerabsent  §12.3's check reads a marker and an absence
+//	                          under .conflicts/ as one value (A-17d-2,
+//	                          against §15.2)
+//
+// And FOLLOWING Am. 15 §26.4's two, in any build (the same switches as
+// mut_pfsinceone and mut_pfrelancestry):
+//
+//	-tags mut_sinceone        a pull passes its remote pointer alone as
+//	                          `since` (REV-SINCE-IS-UNDER)
+//	-tags mut_relancestry     the relationship by ancestry, never by the
+//	                          content versions under each head
+//	                          (REV-RELATIONSHIP-IS-UNDER)
+//
+// And one per DRAFT 6 rule (§13.5):
+//
+//	-tags mut_pfheadfirst     a receiver computes derived versions head
+//	                          first (against §13.1's order)
+//	-tags mut_pfmissabsent    a read the walk cannot make is read as absent
+//	                          (against §13.1: no record, the default rule)
+//
+// And go's own (go -17-a):
+//
+//	-tags mut_applyrw         an apply binds a path it read by a plain write,
+//	                          not one conditional on the read (3.21
+//	                          REV-APPLY-CONDITION-IS-ATOMIC)
+//	-tags mut_admitrecheck    a pull's merge re-checks, against references
+//	                          that may have moved, what its transfer admitted
+//	                          as locally readable, and a derived tree it
+//	                          computed is not supplied (the many-peer claim
+//	                          `silent`: its own head refused 404)
+//
+// And FOLLOWING Am. 16 §28.4's three (arch -17-d A-17d-1):
+//
+//	-tags mut_sinceatorbehind  fetch's `since` read by §3.4's at or behind:
+//	                           a cross-link whose content versions are each
+//	                           behind `since` is withheld (REV-SINCE-BEHIND)
+//	-tags mut_frontierskip     a version listed in `frontier` that is behind
+//	                           `since` is skipped (REV-FRONTIER-BEHIND-SINCE)
+//	-tags mut_checkoutbind     checkout binds the target over a live write
+//	                           (REV-CHECKOUT-LEAVES-A-LIVE-WRITE)
 var (
+	mutSinceAtOrBehind bool
+	mutFrontierSkip    bool
+	mutCheckoutBind    bool
+
+	mutPfHeadFirst    bool
+	mutPfMissAbsent   bool
+	mutAdmitRecheck   bool
+	mutApplyRW        bool
 	mutPfDerivedFetch bool
 	mutSinceOne       bool
 	mutPfRelAncestry  bool
@@ -71,6 +129,19 @@ var (
 	mutPfCover       bool
 	mutPfRecordWrite bool
 	mutPfDisplayKept bool
+
+	mutPfStaleMember  bool
+	mutPfMarkerOmit   bool
+	mutPfMarkerAbsent bool
+	mutPfAskedIgnored bool // §5: a per-call value read as no value (the spike before it)
+
+	mutPfWordInherited bool // DRAFT 9 §16.1: the answer counts a conflict every member already records
+	mutPfDryRun321     bool // DRAFT 9 §16.1: a per-file dry run answered by 3.21's merge
+
+	mutBehindUnbounded  bool // A5: behind since expanded whole, as before the bound
+	mutGenUncached      bool // A5: no generation kept between operations
+	mutHistoryWhole     bool // A5: the puller's local history built whole, as before
+	mutCheckedNoDurable bool // A5: §9.2's checked kept per process only, as before
 
 	mutPairMint     bool
 	mutOneParent    bool

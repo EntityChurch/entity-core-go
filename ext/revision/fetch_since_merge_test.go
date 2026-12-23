@@ -54,7 +54,7 @@ func TestFetch_SinceExcludesEveryAncestorOfSince(t *testing.T) {
 	p := newRevPair(t)
 	_, all := mergeHistory(t, p)
 	c1, c2, a, b, m, a2, b2, m2 := all[0], all[1], all[2], all[3], all[4], all[5], all[6], all[7]
-	fr, _ := fetchResultOf(t, p.do(t, p.remoteH, p.remote, "fetch", types.RevisionFetchParamsData{Prefix: "data/", Since: a}))
+	fr, _ := fetchResultOf(t, p.do(t, p.remoteH, p.remote, "fetch", types.RevisionFetchParamsData{Prefix: "data/", Since: sl(a)}))
 	got := map[hash.Hash]bool{}
 	for _, v := range fr.Versions {
 		got[v] = true
@@ -77,9 +77,50 @@ func TestFetch_SinceExcludesEveryAncestorOfSince(t *testing.T) {
 		want  bool
 	}{{5, false}, {4, true}} {
 		d := c.depth
-		fr, _ := fetchResultOf(t, p.do(t, p.remoteH, p.remote, "fetch", types.RevisionFetchParamsData{Prefix: "data/", Since: a, Depth: &d}))
+		fr, _ := fetchResultOf(t, p.do(t, p.remoteH, p.remote, "fetch", types.RevisionFetchParamsData{Prefix: "data/", Since: sl(a), Depth: &d}))
 		if fr.HasMore == nil || *fr.HasMore != c.want {
 			t.Errorf("depth %d since a: has_more %v, want %v", c.depth, fr.HasMore, c.want)
+		}
+	}
+}
+
+// sl is one `since`, as the list fetch-params and pull-params carry
+// (FOLLOWING Am. 15 §26.3); zero is none.
+func sl(h hash.Hash) types.SinceList {
+	if h.IsZero() {
+		return nil
+	}
+	return types.SinceList{h}
+}
+
+// TestSince_IsAnArrayOnly — EXTENSION-REVISION 3.21 §4.4.6: `since` is an
+// array of system/hash. 3.20's single hash is refused 400 invalid_params at
+// fetch and at pull, as rust and py refuse it (py -17-a P-17a-4, rust -17-c),
+// and the same hash as a one-member array is admitted. A reader that still
+// took the single form would hide a requester that never moved to 3.21.
+func TestSince_IsAnArrayOnly(t *testing.T) {
+	p := newRevPair(t)
+	_, all := mergeHistory(t, p)
+	a := all[2]
+	for _, c := range []struct {
+		name  string
+		since any
+		want  uint
+	}{
+		{"a single hash", a, 400},
+		{"a one-member array", []hash.Hash{a}, 200},
+	} {
+		resp := p.do(t, p.remoteH, p.remote, "fetch", map[string]any{"prefix": "data/", "since": c.since})
+		if resp.Status != c.want {
+			t.Errorf("fetch with `since` %s: %d %s, want %d", c.name, resp.Status, errCode(t, resp), c.want)
+		} else if c.want == 400 && errCode(t, resp) != "invalid_params" {
+			t.Errorf("fetch with `since` %s: code %s, want invalid_params", c.name, errCode(t, resp))
+		}
+		resp = p.do(t, p.h, p.local, "pull", map[string]any{"prefix": "data/", "remote": p.remoteID(), "since": c.since})
+		if resp.Status != c.want {
+			t.Errorf("pull with `since` %s: %d %s, want %d", c.name, resp.Status, errCode(t, resp), c.want)
+		} else if c.want == 400 && errCode(t, resp) != "invalid_params" {
+			t.Errorf("pull with `since` %s: code %s, want invalid_params", c.name, errCode(t, resp))
 		}
 	}
 }

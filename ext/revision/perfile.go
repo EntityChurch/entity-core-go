@@ -2,7 +2,9 @@ package revision
 
 import (
 	"bytes"
+	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -36,6 +38,11 @@ import (
 // own build: G-16g-3 (a check short of history leaves the version
 // unchecked), G-16g-4 (a derived version's parents are its cover).
 var perFile bool
+
+// PerFileOn reports whether this build runs the per-file merge (the spike's
+// build tag). A standing follow reads it: under per-file a follow goes in by
+// the sync merge alone and never carries a per-call value (§5).
+func PerFileOn() bool { return perFile }
 
 const conflictsDir = ".conflicts/"
 
@@ -130,8 +137,47 @@ type pfWalk struct {
 	below map[pfKey]map[hash.Hash]bool
 	units map[pfKey]*pfUnit
 	ws    map[hash.Hash]map[string]bool
+	named map[hash.Hash]hash.Hash // an entity read at a path → the trie node that names it (§14.2)
 	err   error
 	reads int // trie reads at a path, for the cost measurement (A-16l-1)
+	marks *checkMarks
+}
+
+// checkMarks keeps §9.2's "checked" in the location index, so a check a
+// version passed survives a restart. Without it the first going-in after a
+// start re-checked the whole history (~24,000 reads on 3,000 versions). The
+// check is a function of the version's hash (everything it reads is named
+// under it), so a version that passed always passes: a mark is never stale.
+// It means what the process cache means, no more: a version marked checked
+// stops checkHistory's walk, as a cached one does. A mark lives under the
+// prefix's own revision paths, where a writer could already move head; a lost
+// or failed write costs only a re-check. readOnly marks are read, never
+// written (a dry run writes nothing).
+type checkMarks struct {
+	li       store.LocationIndex
+	ph       string
+	readOnly bool
+}
+
+func checkedPath(ph string, v hash.Hash) string {
+	return "system/revision/" + ph + "/checked/" + hex.EncodeToString(v.Bytes())
+}
+
+func (m *checkMarks) has(v hash.Hash) bool {
+	if m == nil || mutCheckedNoDurable {
+		return false
+	}
+	h, ok := m.li.Get(checkedPath(m.ph, v))
+	return ok && h == v
+}
+
+func (m *checkMarks) put(vs ...hash.Hash) {
+	if m == nil || m.readOnly {
+		return
+	}
+	for _, v := range vs {
+		_ = m.li.Set(checkedPath(m.ph, v), v)
+	}
 }
 
 func newPfWalk(cs store.ContentStore, cache *pfCache) *pfWalk {
@@ -139,7 +185,7 @@ func newPfWalk(cs store.ContentStore, cache *pfCache) *pfWalk {
 		ents: map[hash.Hash]types.RevisionEntryData{}, gens: map[hash.Hash]int{},
 		desc: map[[2]hash.Hash]bool{}, fr: map[pfKey][]hash.Hash{},
 		below: map[pfKey]map[hash.Hash]bool{}, units: map[pfKey]*pfUnit{},
-		ws: map[hash.Hash]map[string]bool{}}
+		ws: map[hash.Hash]map[string]bool{}, named: map[hash.Hash]hash.Hash{}}
 }
 
 func (w *pfWalk) fail(err error) {
@@ -265,7 +311,7 @@ func (w *pfWalk) at(root hash.Hash, path string) hash.Hash {
 		return hash.Hash{}
 	}
 	w.reads++
-	h, found, err := tree.TrieGet(w.cs, root, path)
+	h, found, err := w.lookup(root, path)
 	if err != nil {
 		w.fail(err)
 		return hash.Hash{}
@@ -283,7 +329,7 @@ func (w *pfWalk) raw(root hash.Hash, path string) (hash.Hash, bool) {
 		return hash.Hash{}, false
 	}
 	w.reads++
-	h, found, err := tree.TrieGet(w.cs, root, path)
+	h, found, err := w.lookup(root, path)
 	if err != nil {
 		w.fail(err)
 		return hash.Hash{}, false
@@ -291,14 +337,25 @@ func (w *pfWalk) raw(root hash.Hash, path string) (hash.Hash, bool) {
 	return h, found
 }
 
-// get is the entity h, which the walk reached from declaredBy. One not held
-// fails the walk: a read that could not be made is never an absence (a
-// record not held read as no record, cached in a write set, minted versions
-// every other peer refused: go -16-l, S5/5 3/10).
-func (w *pfWalk) get(h, declaredBy hash.Hash) (entity.Entity, bool) {
+// lookup is root's binding at path, and it remembers the trie node that
+// names it: that node is the declared_by of a read of it that cannot be made.
+func (w *pfWalk) lookup(root hash.Hash, path string) (hash.Hash, bool, error) {
+	h, holder, found, err := tree.TrieLookup(w.cs, root, path)
+	if found {
+		w.named[h] = holder
+	}
+	return h, found, err
+}
+
+// get is the entity h, which the walk read at a path. One not held fails the
+// walk: a read that could not be made is never an absence (a record not held
+// read as no record, cached in a write set, minted versions every other peer
+// refused: go -16-l, S5/5 3/10). declared_by is the trie node that names h
+// (per-file §14.2, EXTENSION-TREE §3.8 R3), never the root above it.
+func (w *pfWalk) get(h hash.Hash) (entity.Entity, bool) {
 	ent, ok := w.cs.Get(h)
-	if !ok {
-		w.fail(&tree.IncompleteWalkError{Missing: h, DeclaredBy: declaredBy})
+	if !ok && !mutPfMissAbsent {
+		w.fail(&tree.IncompleteWalkError{Missing: h, DeclaredBy: w.named[h]})
 	}
 	return ent, ok
 }
@@ -309,7 +366,7 @@ func (w *pfWalk) record(root hash.Hash, p string) *FrontierConflict {
 	if h.IsZero() {
 		return nil
 	}
-	ent, ok := w.get(h, root)
+	ent, ok := w.get(h)
 	if !ok {
 		return nil
 	}
@@ -698,11 +755,17 @@ func (w *pfWalk) perPathBaseSets(q string, F []hash.Hash) []hash.Hash {
 	return w.maximal(set)
 }
 
-// entAt is the entity the write v makes at q (zero: a delete).
+// entAt is the entity the write v makes at q (zero: a delete). A writing
+// version that writes q only through another member of q's unit, and omits
+// q, holds what its base state binds there (DRAFT 8 §15.3): an omission is
+// no opinion (§10.5), never a delete.
 func (w *pfWalk) entAt(v hash.Hash, q string) hash.Hash {
 	e, ok := w.entry(v)
 	if !ok {
 		return hash.Hash{}
+	}
+	if _, found := w.raw(e.Root, q); !found && !e.Derived && len(e.Parents) > 0 {
+		return w.at(w.baseRoot(v), q)
 	}
 	return w.at(e.Root, q)
 }
@@ -880,7 +943,7 @@ func (w *pfWalk) fieldMergeN(q string, F []hash.Hash) (fieldPlan, bool) {
 	if w.entAt(B[0], q).IsZero() {
 		return fieldPlan{}, false
 	}
-	baseEnt, ok := w.get(w.entAt(B[0], q), B[0])
+	baseEnt, ok := w.get(w.entAt(B[0], q))
 	if !ok {
 		return fieldPlan{}, false
 	}
@@ -893,7 +956,7 @@ func (w *pfWalk) fieldMergeN(q string, F []hash.Hash) (fieldPlan, bool) {
 		if h.IsZero() {
 			return fieldPlan{}, false
 		}
-		ent, ok := w.get(h, hash.Hash{})
+		ent, ok := w.get(h)
 		if !ok || ent.Type != baseEnt.Type {
 			return fieldPlan{}, false
 		}
@@ -950,7 +1013,7 @@ func (w *pfWalk) fieldMergeN(q string, F []hash.Hash) (fieldPlan, bool) {
 // authorFrom is keep-both's one entity: every decided key, and each
 // conflicting key as shown has it.
 func (w *pfWalk) authorFrom(plan fieldPlan, shown hash.Hash) (hash.Hash, bool) {
-	ent, ok := w.get(shown, hash.Hash{})
+	ent, ok := w.get(shown)
 	if !ok {
 		return hash.Hash{}, false
 	}
@@ -971,6 +1034,23 @@ type pfMerge struct {
 	root  hash.Hash
 	cover []hash.Hash
 	open  []string
+	// differ is the paths where the cover's members differ (§3 step 2): at
+	// the path, its record, or a kept copy of it. A conflict open anywhere
+	// else is inherited, and the merge's answer does not count it (§16.1).
+	differ map[string]bool
+}
+
+// said is the open paths a merge's answer names (DRAFT 9 §16.1): those it
+// computes, where the cover's members differ. A conflict every member
+// already records is inherited; .conflicts/ shows it, the answer does not.
+func (m pfMerge) said(open []string) []string {
+	var out []string
+	for _, p := range open {
+		if m.differ[p] || mutPfWordInherited {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // syncMerge is §3 over heads: the cover, and the state at every path where
@@ -1022,6 +1102,17 @@ func (w *pfWalk) syncMerge(heads []hash.Hash) pfMerge {
 			cand[k] = true
 		}
 	}
+	out.differ = map[string]bool{}
+	for k := range cand {
+		if p, ok := strings.CutPrefix(k, conflictsDir); ok {
+			out.differ[p] = true
+		} else {
+			out.differ[k] = true
+			if o, ok := keptCopyOwner(k); ok {
+				out.differ[o] = true
+			}
+		}
+	}
 	for k := range bound {
 		if strings.HasPrefix(k, conflictsDir) {
 			cand[k] = true
@@ -1061,7 +1152,7 @@ func (w *pfWalk) syncMerge(heads []hash.Hash) pfMerge {
 	// conflict there shows the default rule until it is resolved (§6.2).
 	ruleHash := w.at(roots[0], mergeRulePath)
 	if paths[mergeRulePath] {
-		st := w.decide(mergeRulePath, w.frontierOf(mergeRulePath, heads), nil)
+		st := w.decideAt(mergeRulePath, heads, nil)
 		ruleHash = st.bind
 		if st.record != nil {
 			ruleHash = hash.Hash{}
@@ -1069,7 +1160,7 @@ func (w *pfWalk) syncMerge(heads []hash.Hash) pfMerge {
 	}
 	var rule *ruleRecord
 	if !ruleHash.IsZero() {
-		if ent, ok := w.get(ruleHash, roots[0]); ok && ent.Type == types.TypeRevisionMergeRule {
+		if ent, ok := w.get(ruleHash); ok && ent.Type == types.TypeRevisionMergeRule {
 			rule = parseRuleRecord(ent.Data)
 		}
 	}
@@ -1083,7 +1174,7 @@ func (w *pfWalk) syncMerge(heads []hash.Hash) pfMerge {
 	del := map[string]bool{}
 	display := map[string]hash.Hash{}
 	for _, p := range sorted {
-		st := w.decide(p, w.frontierOf(p, heads), rule)
+		st := w.decideAt(p, heads, rule)
 		if w.err != nil {
 			return pfMerge{}
 		}
@@ -1159,6 +1250,50 @@ func (w *pfWalk) syncMerge(heads []hash.Hash) pfMerge {
 	return out
 }
 
+// decideAt is the state at p over the cover (§2.2), where the deciding
+// members do not already agree (DRAFT 8 §15.1): a member's own frontier at p
+// is p's frontier under it alone, and the deciding members are those whose
+// own frontier is the cover's, or every member where none is. Where every
+// deciding member binds one entity at p (the marker included) and none binds
+// a record at .conflicts/{p}, the state is that binding: a member only behind
+// at p shows nothing a person decided, and its older binding is no reason to
+// re-read the frontier under a later rule. Elsewhere the frontier is read.
+// mut_pfstalemember is DRAFT 7's §12.2 (every member must agree).
+func (w *pfWalk) decideAt(p string, cover []hash.Hash, rule *ruleRecord) pfState {
+	F := w.frontierOf(p, cover)
+	if len(cover) < 2 || len(F) == 0 || isDisplayPath(p) || mutPfStaleMember || mutPfAgreedRead {
+		return w.decide(p, F, rule)
+	}
+	var deciding []hash.Hash
+	for _, m := range cover {
+		if slices.Equal(w.frontierOf(p, []hash.Hash{m}), F) {
+			deciding = append(deciding, m)
+		}
+	}
+	if len(deciding) == 0 {
+		deciding = cover
+	}
+	var bind hash.Hash
+	for i, m := range deciding {
+		e, ok := w.entry(m)
+		if !ok {
+			return w.decide(p, F, rule)
+		}
+		h, found := w.raw(e.Root, p)
+		if !found || !w.at(e.Root, conflictsDir+p).IsZero() || (i > 0 && h != bind) {
+			return w.decide(p, F, rule)
+		}
+		bind = h
+	}
+	if w.err != nil {
+		return pfState{}
+	}
+	if types.IsDeletionMarker(bind) {
+		return pfState{del: true}
+	}
+	return pfState{bind: bind}
+}
+
 // derivedMismatch names a derived version that does not recompute (§9.2),
 // and the first path in byte order where the roots differ.
 type derivedMismatch struct {
@@ -1208,16 +1343,30 @@ func (w *pfWalk) checkHistory(v hash.Hash) *derivedMismatch {
 		}
 		w.cache.mu.Unlock()
 	}
+	if w.err == nil {
+		w.marks.put(todo...)
+	}
 	return nil
 }
 
 func (w *pfWalk) isChecked(v hash.Hash) bool {
-	if w.cache == nil {
+	if w.cache != nil {
+		w.cache.mu.Lock()
+		ok := w.cache.checked[v]
+		w.cache.mu.Unlock()
+		if ok {
+			return true
+		}
+	}
+	if !w.marks.has(v) {
 		return false
 	}
-	w.cache.mu.Lock()
-	defer w.cache.mu.Unlock()
-	return w.cache.checked[v]
+	if w.cache != nil {
+		w.cache.mu.Lock()
+		w.cache.checked[v] = true
+		w.cache.mu.Unlock()
+	}
+	return true
 }
 
 func (w *pfWalk) markChecked(v hash.Hash) {
@@ -1226,6 +1375,7 @@ func (w *pfWalk) markChecked(v hash.Hash) {
 		w.cache.checked[v] = true
 		w.cache.mu.Unlock()
 	}
+	w.marks.put(v)
 }
 
 // checkOne is §9.2's check of one derived version, with go's G-16g-4: its
@@ -1277,13 +1427,15 @@ func (w *pfWalk) checkOne(v hash.Hash, e types.RevisionEntryData) *derivedMismat
 
 // checkRecords is §12.3's check of a writing version: under .conflicts/ it
 // binds exactly what its base state binds there, less the record of every
-// unit it writes. A difference is the first path in byte order where it
-// does not: a record the base state does not bind, other bytes than the base
-// state's, the base state's record where the version writes the unit, or no
-// binding where the base state binds one and the unit is not written
-// (writesAt). A dropped record reads as the marker or nothing: both bind no
-// record. A version with no base state has no record to carry. The check
-// reads one diff of the version against its base state, as writeSet does.
+// unit it writes, for which it binds the marker (DRAFT 8 §15.2). A
+// difference is the first path in byte order where it does not: a record the
+// base state does not bind, other bytes than the base state's, the base
+// state's record where the version writes the unit, no marker there, or no
+// binding where the base state binds a record or a marker. A marker is
+// compared as a binding: read as an absence, two byte strings pass for one
+// change (A-17d-2; mut_pfmarkerabsent). A version with no base state has no
+// record to carry. The check reads one diff of the version against its base
+// state, as writeSet does.
 func (w *pfWalk) checkRecords(v hash.Hash, e types.RevisionEntryData) *derivedMismatch {
 	if e.Derived || len(e.Parents) == 0 {
 		return nil
@@ -1318,11 +1470,21 @@ func (w *pfWalk) checkRecords(v hash.Hash, e types.RevisionEntryData) *derivedMi
 	}
 	var bad []string
 	for k := range cand {
-		want := w.at(base, k)
-		if ws[k] {
-			want = hash.Hash{}
+		if mutPfMarkerAbsent {
+			want := w.at(base, k)
+			if ws[k] {
+				want = hash.Hash{}
+			}
+			if w.at(e.Root, k) != want {
+				bad = append(bad, k)
+			}
+			continue
 		}
-		if w.at(e.Root, k) != want {
+		want, wantFound := w.raw(base, k)
+		if ws[k] && !w.at(base, k).IsZero() {
+			want, wantFound = types.CanonicalDeletionMarkerHash(), true
+		}
+		if got, found := w.raw(e.Root, k); found != wantFound || got != want {
 			bad = append(bad, k)
 		}
 	}
@@ -1402,7 +1564,36 @@ func writerRecords(cs store.ContentStore, parentRoot, root hash.Hash) (hash.Hash
 	for k := range written {
 		if !w.at(root, k).IsZero() {
 			dropped = append(dropped, k)
+		}
+		if h, found := w.raw(root, k); !found || !types.IsDeletionMarker(h) {
 			puts = append(puts, tree.Binding{Path: k, Hash: types.CanonicalDeletionMarkerHash()})
+		}
+	}
+	// A marker the parent binds under .conflicts/ is carried (§15.2), as
+	// §6.1 carries any marker: the live tree never binds one.
+	for k, h := range removed {
+		if strings.HasPrefix(k, conflictsDir) && types.IsDeletionMarker(h) {
+			puts = append(puts, tree.Binding{Path: k, Hash: h})
+		}
+	}
+	if mutPfMarkerOmit {
+		// §15.5's mutation: the version neither binds the marker for a unit
+		// it writes nor carries its parent's.
+		kept := puts[:0]
+		for _, b := range puts {
+			if !strings.HasPrefix(b.Path, conflictsDir) || !types.IsDeletionMarker(b.Hash) {
+				kept = append(kept, b)
+			}
+		}
+		puts = kept
+		all, err := tree.CollectAllBindings(cs, root, "")
+		if err != nil {
+			return hash.Hash{}, nil, nil, err
+		}
+		for k, h := range all {
+			if strings.HasPrefix(k, conflictsDir) && types.IsDeletionMarker(h) {
+				unbind = append(unbind, k)
+			}
 		}
 	}
 	if w.err != nil {

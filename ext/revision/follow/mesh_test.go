@@ -226,6 +226,16 @@ func (m *meshPeer) autoVersion(t *testing.T) {
 
 // file is a person's file: a file-bundle entry (APP-CONVENTION-FILES A14-1).
 // The bytes are not this test's subject (F-14); content names them.
+// meshRule is a .merge-rule record with one entry for every path.
+func meshRule(strategy, deletion string) entity.Entity {
+	raw, _ := ecf.Encode(map[string]any{"rules": []any{map[string]any{"pattern": "*", "strategy": strategy, "deletion_resolution": deletion}}})
+	e, err := entity.NewEntity(types.TypeRevisionMergeRule, cbor.RawMessage(raw))
+	if err != nil {
+		panic(err)
+	}
+	return e
+}
+
 func file(text string) entity.Entity {
 	rawText, _ := ecf.Encode([]byte(text))
 	blob, err := entity.NewEntity("app/files/test-bytes", cbor.RawMessage(rawText))
@@ -410,6 +420,13 @@ func wireMesh(t *testing.T, peers []*meshPeer) {
 // file made apart each reach every peer, and every peer ends at one head.
 func TestMesh_AFolderIsKeptTheSameOnFivePeersByStandingFollowsAlone(t *testing.T) {
 	peers := buildMesh(t, 5)
+
+	// The folder's rule, keep-both, travels first. The follows pass it per
+	// call too, which 3.21 reads; under per-file a follow carries no per-call
+	// value (§5), and the rule record is how a folder says keep-both.
+	rule := meshRule("keep-both", "preserve-on-conflict")
+	peers[0].put(t, ".merge-rule", &rule)
+	converged(t, peers, "the folder's rule", func(f map[string]hash.Hash) bool { return f[".merge-rule"] == rule.ContentHash })
 
 	// An edit on one peer reaches every peer.
 	a := file("alpha")

@@ -84,8 +84,10 @@ func requirePodman() {
 //     (the sibling half of this fix), a post-build mismatch against HEAD warns.
 //
 // Env: ENTITY_PM_SKIP_BUILD=1 skips the build (pre-built image / CI);
-// ENTITY_PM_NO_CACHE=1 forces a clean rebuild.
-func ensureImage(repoDir, image string) {
+// ENTITY_PM_NO_CACHE=1 forces a clean rebuild. makeVars are passed to
+// `make build` as given (rust's `FEATURES=perfile`); an image built with them
+// is tagged apart by the sibling, so the caller names that image.
+func ensureImage(repoDir, image string, makeVars ...string) {
 	if os.Getenv("ENTITY_PM_SKIP_BUILD") != "" {
 		return
 	}
@@ -123,7 +125,7 @@ func ensureImage(repoDir, image string) {
 	}
 	fmt.Fprintf(os.Stderr, "peer-manager: %s %s image via `make build` in %s (%s)...\n", verb, image, repoDir, plan.reason)
 
-	if err := runMakeBuild(repoDir, plan.noCache); err != nil {
+	if err := runMakeBuild(repoDir, plan.noCache, makeVars...); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: `make build` failed in %s: %v\n", repoDir, err)
 		os.Exit(1)
 	}
@@ -143,6 +145,30 @@ func ensureImage(repoDir, image string) {
 			fmt.Fprintf(os.Stderr, "peer-manager: WARNING — %s image revision label %q does not match %s HEAD %s; the image may not reflect the current source.\n", image, lbl, repoDir, sha)
 		}
 	}
+}
+
+// rustFeaturesLabel is the label rust's image carries naming the cargo
+// features its `entity` binary was built with (empty for the default build).
+const rustFeaturesLabel = "org.entity.cargo.features"
+
+// rustImageFor names the image for a rust build with the given cargo features,
+// as rust's Makefile tags it: `entity-core-rust`, or `entity-core-rust-<f1>-<f2>`
+// for `FEATURES=f1,f2`. ENTITY_RUST_IMAGE still overrides it.
+func rustImageFor(features string) string {
+	if features == "" {
+		return defaultRustImage
+	}
+	return defaultRustImage + "-" + strings.ReplaceAll(features, ",", "-")
+}
+
+// checkRustFeatures refuses an image whose features label is not the build
+// asked for. Fail closed both ways: an image with no label cannot prove it was
+// built with features, and a feature build must never be scored as the default.
+func checkRustFeatures(image, want, got string) error {
+	if got == want {
+		return nil
+	}
+	return fmt.Errorf("%s image carries %s=%q, but ENTITY_RUST_FEATURES=%q: the image is not the build asked for. Rebuild it (ENTITY_PM_NO_CACHE=1), or check rust's Makefile still tags a FEATURES build apart and labels it", image, rustFeaturesLabel, got, want)
 }
 
 // buildPlan is the decision ensureImage makes before touching podman.
@@ -185,8 +211,8 @@ func planImageBuild(sha string, dirty, forceEnv, srcTagExists, latestExists bool
 // assignment overrides the Makefile's `:=`, and preserves the recipe's own
 // `-t $(IMAGE)` / `--target`), carrying the build memory caps forward from
 // CAP_MEM/CAP_SWAP when set so a forced rebuild is not OOM-prone on a small box.
-func runMakeBuild(repoDir string, noCache bool) error {
-	args := []string{"build"}
+func runMakeBuild(repoDir string, noCache bool, makeVars ...string) error {
+	args := append([]string{"build"}, makeVars...)
 	if noCache {
 		caps := "--no-cache"
 		if m := os.Getenv("CAP_MEM"); m != "" {

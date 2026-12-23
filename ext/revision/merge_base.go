@@ -261,7 +261,7 @@ func checkRelationship(cs store.ContentStore, local, remote hash.Hash) (rel stri
 	case remote.IsZero():
 		return relAhead, hash.Hash{}
 	}
-	if perFile && !mutPfRelAncestry {
+	if !mutPfRelAncestry {
 		if rel, ok := relationshipByCover(cs, local, remote); ok {
 			return rel, hash.Hash{}
 		}
@@ -291,18 +291,22 @@ func checkRelationship(cs store.ContentStore, local, remote hash.Hash) (rel stri
 	return relDiverged, hash.Hash{}
 }
 
-// relationshipByCover is per-file DRAFT 5 §12.4's relationship where either
-// head is a derived version: v is at or behind h when every member of v's
-// cover is h or an ancestor of h. A derived version's parents are its cover
-// (§10.4), so it is no ancestor of the derived version that replaces it, and
-// by ancestry a remote at D1 = {A, B} would be diverged from a local at
-// D2 = {A, B, C}. A writing version's cover is itself: between two writing
-// versions this is ancestry, and it answers nothing (ok false), leaving the
-// question to the walk below, as does a cover not found (diverged or shallow).
+// relationshipByCover is the relationship by the content versions under
+// each head (FOLLOWING Am. 15 §26.3; per-file DRAFT 5 §12.4): v is at or
+// behind h when every content version under v is h or an ancestor of h. A
+// cross-link's (and a derived version's) parents are the content versions
+// under it, so it is no ancestor of the one that replaces it, and by
+// ancestry a remote at X1 = {A, B} would be diverged from a local at
+// X2 = {A, B, C}. Between two content versions this is ancestry, and it
+// answers nothing (ok false), leaving the question to the walk below, as
+// does a cover not found (diverged or shallow) or one not read.
 func relationshipByCover(cs store.ContentStore, local, remote hash.Hash) (string, bool) {
-	lc, ld := coverOf(cs, local)
-	rc, rd := coverOf(cs, remote)
-	if !ld && !rd {
+	lc, lok := contentUnder(cs, local)
+	rc, rok := contentUnder(cs, remote)
+	if !lok || !rok {
+		return "", false
+	}
+	if len(lc) == 1 && lc[0] == local && len(rc) == 1 && rc[0] == remote {
 		return "", false
 	}
 	atOrBehind := func(cover []hash.Hash, h hash.Hash) bool {
@@ -320,15 +324,6 @@ func relationshipByCover(cs store.ContentStore, local, remote hash.Hash) (string
 		return relAhead, true
 	}
 	return "", false
-}
-
-// coverOf is v's cover and whether v is derived: a derived version's parents,
-// otherwise v itself. A version not held is its own cover.
-func coverOf(cs store.ContentStore, v hash.Hash) ([]hash.Hash, bool) {
-	if e, ok := loadVersionFromStore(cs, v); ok && e.Derived && len(e.Parents) > 0 {
-		return e.Parents, true
-	}
-	return []hash.Hash{v}, false
 }
 
 // Relationship is §3.4's check_relationship over the versions cs holds, for a

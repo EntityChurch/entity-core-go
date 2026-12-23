@@ -479,7 +479,7 @@ func runConvergence(ctx context.Context, clients []*PeerClient) []CheckResult {
 
 		fetchResp, fetchEnv, err := a.RevisionExecuteFull(ctx, "fetch", types.RevisionFetchParamsData{
 			Prefix: prefix,
-			Since:  result1.Version,
+			Since:  types.SinceList{result1.Version},
 		})
 		if err != nil {
 			return FailCheck(fmt.Sprintf("fetch: %v", err))

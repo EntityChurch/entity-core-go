@@ -595,7 +595,7 @@ func keepBothSides(ctx context.Context, client *PeerClient, tag string, d d2Run,
 	}
 	for try := 0; try < 64; try++ {
 		base, l, r := mk(try)
-		if !hashBytesLess(r.ContentHash, l.ContentHash) {
+		if !floorLess(r, l) {
 			continue
 		}
 		lh, rh := floorHexOf(l), floorHexOf(r)
@@ -615,14 +615,34 @@ func keepBothSides(ctx context.Context, client *PeerClient, tag string, d d2Run,
 // floorHexOf is an entity's hash in the floor format (ECFv1-SHA-256), format
 // code included, as the beside path's segment (§3r.1 item 2).
 func floorHexOf(e entity.Entity) string {
-	if e.ContentHash.Algorithm == hash.AlgorithmSHA256 {
-		return hex.EncodeToString(e.ContentHash.Bytes())
-	}
-	fh, err := hash.ComputeFormat(hash.AlgorithmSHA256, e.Type, e.Data)
-	if err != nil {
+	fh, ok := floorHashOf(e)
+	if !ok {
 		return ""
 	}
 	return hex.EncodeToString(fh.Bytes())
+}
+
+// floorHashOf is an entity's content hash in the floor format (ECFv1-SHA-256).
+func floorHashOf(e entity.Entity) (hash.Hash, bool) {
+	if e.ContentHash.Algorithm == hash.AlgorithmSHA256 {
+		return e.ContentHash, true
+	}
+	fh, err := hash.ComputeFormat(hash.AlgorithmSHA256, e.Type, e.Data)
+	return fh, err == nil
+}
+
+// floorLess is §4.4.4's order at a path between two entities: the floor-format
+// content hashes compared as unsigned bytes, never the native ones (FOLLOWING
+// §24.6), a tie broken on the hashes' own bytes, as the kernel's contentLess.
+// A draw that asks "which side is low" on native hashes agrees with this only
+// when the native and floor orders of the draw happen to agree.
+func floorLess(a, b entity.Entity) bool {
+	fa, oka := floorHashOf(a)
+	fb, okb := floorHashOf(b)
+	if oka && okb && fa != fb {
+		return hashBytesLess(fa, fb)
+	}
+	return hashBytesLess(a.ContentHash, b.ContentHash)
 }
 
 // REV-KEEP-BOTH-ORDER-BESIDE. The local side holds the later declared time

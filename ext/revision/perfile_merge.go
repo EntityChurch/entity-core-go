@@ -5,15 +5,18 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
 // pfGoIn is going in under the per-file spike (DRAFT 2 §3, §9.2): check the
 // remote's history, then fast-forward, or mint the sync merge of the cover.
-// A per-call strategy is not read: a follow goes in by §3 only (§5), and a
-// merge a person asks for (P-4) is not part of the spike. The caller holds
-// h.mu and has admitted remote.
+// A per-call value makes it a merge a person asks for (§5, perfile_asked.go):
+// the sync merge, then the caller's decisions at what it leaves open. A
+// follow carries none and goes in by §3 only. A dry run computes the same
+// answer into a scratch store and applies nothing (DRAFT 9 §16.1): one test
+// for both words. The caller holds h.mu and has admitted remote.
 func (h *Handler) pfGoIn(ctx context.Context, hctx *handler.HandlerContext, params types.RevisionMergeParamsData, localHead, remote hash.Hash) *handler.Response {
 	ok200 := func(status string, version hash.Hash, open []string) *handler.Response {
 		r := types.RevisionMergeResultData{Status: status, Version: version, Conflicts: open}
@@ -21,16 +24,28 @@ func (h *Handler) pfGoIn(ctx context.Context, hctx *handler.HandlerContext, para
 		return &handler.Response{Status: 200, Result: ent}
 	}
 	stale := func() *handler.Response { return ok200("stale_local_head_retry", hash.Hash{}, nil) }
+	dry := params.DryRun != nil && *params.DryRun
 
 	// §9.2: every derived version in the history going in is checked once.
 	// The check computes into a scratch store: it keeps nothing.
-	chk := newPfWalk(newScratchContent(hctx.Store), h.pfc())
+	// A dry run checks with no shared cache and writes no mark: a version it
+	// found sound is checked again, and marked, by the merge that writes.
+	chkCache := h.pfc()
+	if dry {
+		chkCache = nil
+	}
+	chk := newPfWalk(newScratchContent(hctx.Store), chkCache)
+	marks := &checkMarks{li: hctx.LocationIndex, ph: PrefixHash(params.Prefix), readOnly: dry}
+	chk.marks = marks
 	if bad := chk.checkHistory(remote); bad != nil {
 		return derivedMismatchResponse(bad)
 	}
 
 	var warnings []types.RevisionCascadeWarningData
 	if localHead.IsZero() {
+		if dry {
+			return ok200("fast_forward", remote, nil)
+		}
 		if resp := h.transcribe(hctx, params.Prefix, "merge", hash.Hash{}, remote, &warnings, stale); resp != nil {
 			return resp
 		}
@@ -46,13 +61,24 @@ func (h *Handler) pfGoIn(ctx context.Context, hctx *handler.HandlerContext, para
 	case relAhead:
 		return ok200("already_ahead", hash.Hash{}, nil)
 	case relBehind:
+		if dry {
+			return ok200("fast_forward", remote, nil)
+		}
 		if resp := h.transcribe(hctx, params.Prefix, "merge", localHead, remote, &warnings, stale); resp != nil {
 			return resp
 		}
 		return ok200("fast_forward", remote, nil)
 	}
 
-	w := newPfWalk(hctx.Store, h.pfc())
+	// A dry run keeps nothing: no store, and no cache that would name what
+	// it computed by hash (§16.3).
+	var cs store.ContentStore = hctx.Store
+	w := newPfWalk(cs, h.pfc())
+	w.marks = marks
+	if dry {
+		cs = newScratchContent(hctx.Store)
+		w = newPfWalk(cs, nil)
+	}
 	m := w.syncMerge([]hash.Hash{localHead, remote})
 	if se, ok := w.err.(*shallowHistoryError); ok {
 		return shallowHistory("merge", se.version)
@@ -74,15 +100,27 @@ func (h *Handler) pfGoIn(ctx context.Context, hctx *handler.HandlerContext, para
 			resp, _ := handler.NewErrorResponse(500, "internal_error", "build the derived version")
 			return resp
 		}
-		if target, err = hctx.Store.Put(ent); err != nil {
+		if target, err = cs.Put(ent); err != nil {
 			resp, _ := handler.NewErrorResponse(500, "internal_error", "store the derived version")
 			return resp
 		}
 		w.markChecked(target) // a peer's own derived version is checked by being minted
 	}
+	// §5: a merge a person asks for decides, in one writing version on the
+	// cover, what the sync merge left open and the call's values decide.
+	asked := false
+	if call := pfCallOf(params); call.asked() && len(m.cover) > 1 && len(m.open) > 0 && !mutPfAskedIgnored {
+		v, open := w.askedMerge(m, localHead, remote, call)
+		if w.err != nil {
+			return walkFailure("merge", w.err)
+		}
+		if !v.IsZero() {
+			target, m.open, asked = v, open, true
+		}
+	}
 	// §9.3: what this peer's own configuration resolves of what the sync
 	// merge left open is its own write, on top, in this same going-in.
-	if len(m.cover) > 1 && len(m.open) > 0 {
+	if !asked && len(m.cover) > 1 && len(m.open) > 0 {
 		resolve := func(p string, base, l, r hash.Hash) (hash.Hash, bool) {
 			choice := findMergeStrategy(hctx, params.Prefix, p, "", l, r)
 			if choice.strategy != strategyHandler {
@@ -102,12 +140,24 @@ func (h *Handler) pfGoIn(ctx context.Context, hctx *handler.HandlerContext, para
 	if target == localHead {
 		return ok200("already_ahead", hash.Hash{}, nil)
 	}
+	said := m.said(m.open)
+	if dry {
+		if len(m.cover) == 1 {
+			return ok200("fast_forward", target, nil)
+		}
+		if len(said) > 0 {
+			return ok200("would_conflict", hash.Hash{}, said)
+		}
+		return ok200("would_merge", hash.Hash{}, nil)
+	}
 	if resp := h.transcribe(hctx, params.Prefix, "merge", localHead, target, &warnings, stale); resp != nil {
 		return resp
 	}
+	// The word counts what this merge computes (§16.1); an inherited
+	// conflict stays in .conflicts/ and is not named here.
 	status := "merged"
-	if len(m.open) > 0 {
+	if len(said) > 0 {
 		status = "merged_with_conflicts"
 	}
-	return ok200(status, target, m.open)
+	return ok200(status, target, said)
 }

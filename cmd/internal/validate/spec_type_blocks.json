@@ -12999,9 +12999,21 @@
       "Constraints": null
      },
      "since": {
-      "TypeRef": "system/hash",
+      "TypeRef": "",
       "Optional": true,
-      "ArrayOf": null,
+      "ArrayOf": {
+       "TypeRef": "system/hash",
+       "Optional": false,
+       "ArrayOf": null,
+       "MapOf": null,
+       "UnionOf": null,
+       "TypeParam": "",
+       "TypeArgs": null,
+       "Default": null,
+       "KeyType": "",
+       "ByteSize": null,
+       "Constraints": null
+      },
       "MapOf": null,
       "UnionOf": null,
       "TypeParam": "",

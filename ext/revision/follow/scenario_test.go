@@ -19,6 +19,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
+	"go.entitychurch.org/entity-core-go/ext/revision"
 )
 
 // The many-peer scenario set, phase 1 (arch REQUIREMENTS-2026-12-15-a, B-570):
@@ -283,7 +284,10 @@ type world struct {
 	mu      sync.Mutex
 	writes  []*Write
 	deletes []*Write // a delete's Hash is the deletion marker
-	mut     string
+	// resolved counts the (write, peer) pairs K5 found superseded by a later
+	// recorded write that descends from them (resolvedBy).
+	resolved int
+	mut      string
 }
 
 func harnessMutation() string { return os.Getenv("MANY_PEER_HARNESS_MUTATION") }
@@ -672,6 +676,133 @@ func ancestor(c *costPeer, a, head hash.Hash) bool {
 	return false
 }
 
+// writingVersion is the version at peer c that made the recorded write or
+// delete o: one parent, binding o's entity (or the marker) at o's path where
+// the parent binds something else. Zero when none is under c's head.
+func writingVersion(c *costPeer, o *Write) hash.Hash {
+	at := func(v hash.Hash) (hash.Hash, bool) {
+		d, ok := entryOf(c, v)
+		if !ok {
+			return hash.Hash{}, false
+		}
+		h, _, err := tree.TrieGet(c.cs, d.Root, o.Path)
+		return h, err == nil
+	}
+	seen := map[hash.Hash]bool{}
+	stack := []hash.Hash{c.head()}
+	for len(stack) > 0 {
+		v := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if v.IsZero() || seen[v] {
+			continue
+		}
+		seen[v] = true
+		d, ok := entryOf(c, v)
+		if !ok {
+			continue
+		}
+		if len(d.Parents) == 1 && !d.Derived {
+			if h, ok := at(v); ok && h == o.Hash {
+				if ph, ok := at(d.Parents[0]); ok && ph != o.Hash {
+					return v
+				}
+			}
+		}
+		stack = append(stack, d.Parents...)
+	}
+	return hash.Hash{}
+}
+
+// resolvedBy reports whether wr is superseded at peer c by a later write to
+// its path that descends from it (per-file §2.2): a put or a delete the
+// harness itself recorded, made at a peer holding wr in its history. A write
+// the live tree made without the harness (an auto-version of what a merge
+// left) never supersedes, so a transcription that drops a write is still a
+// K5. The answer names the superseding write.
+func (w *world) resolvedBy(c *costPeer, wr *Write) (string, bool) {
+	vw := writingVersion(w.peers[wr.Peer], wr)
+	if vw.IsZero() {
+		return "", false
+	}
+	for _, list := range [][]*Write{w.writes, w.deletes} {
+		for _, o := range list {
+			if o == wr || o.Path != wr.Path {
+				continue
+			}
+			vo := writingVersion(w.peers[o.Peer], o)
+			if vo.IsZero() || vo == vw {
+				continue
+			}
+			if ancestor(c, vw, vo) || ancestor(w.peers[o.Peer], vw, vo) {
+				what := "write"
+				if types.IsDeletionMarker(o.Hash) {
+					what = "delete"
+				}
+				return fmt.Sprintf("p%d's round-%d %s", o.Peer, o.Round, what), true
+			}
+		}
+	}
+	return "", false
+}
+
+// lostErrors counts the lost-error markers every peer bound (an error a
+// dispatch had no caller to hand to), and names their codes.
+func lostErrors(peers []*costPeer) (int, string) {
+	n := 0
+	codes := map[string]int{}
+	for _, c := range peers {
+		// The continuation binds its markers peer-relative; either form is
+		// read, so a marker is never missed by its spelling.
+		seen := map[string]bool{}
+		for _, pre := range []string{"system/runtime/chain-errors/lost/", "/" + string(c.p.PeerID()) + "/system/runtime/chain-errors/lost/"} {
+			for _, e := range c.li.List(pre) {
+				if seen[e.Path] {
+					continue
+				}
+				seen[e.Path] = true
+				n++
+				parts := strings.Split(strings.TrimPrefix(e.Path, pre), "/")
+				code := "?"
+				if len(parts) >= 3 {
+					code = parts[2]
+				}
+				codes[code]++
+			}
+		}
+	}
+	var out []string
+	for k, v := range codes {
+		out = append(out, fmt.Sprintf("%s ×%d", k, v))
+	}
+	sort.Strings(out)
+	return n, strings.Join(out, ", ")
+}
+
+// under reports whether every version in a's cover is head or an ancestor
+// of head in c's store. a's cover is read at the writer, which minted a: a
+// derived version's parents are its cover (per-file §10.4), any other
+// version is its own. A derived a that its writer replaced before any peer
+// fetched it is held nowhere else, and is placed by its cover all the same.
+// A cover member the walk cannot read is reported in why, never read as
+// absent.
+func under(writer, c *costPeer, a, head hash.Hash) (bool, string) {
+	cover := []hash.Hash{a}
+	if d, ok := entryOf(writer, a); !ok {
+		return false, fmt.Sprintf("%x not held at its writer", a.Bytes()[1:5])
+	} else if d.Derived && len(d.Parents) > 0 {
+		cover = d.Parents
+	}
+	for _, m := range cover {
+		if !ancestor(c, m, head) {
+			if _, ok := entryOf(c, m); !ok {
+				return false, fmt.Sprintf("%x, under %x, not held", m.Bytes()[1:5], a.Bytes()[1:5])
+			}
+			return false, fmt.Sprintf("%x, under %x, is no ancestor of the head", m.Bytes()[1:5], a.Bytes()[1:5])
+		}
+	}
+	return true, ""
+}
+
 // entryOf is the version entry for v in c's store.
 func entryOf(c *costPeer, v hash.Hash) (types.RevisionEntryData, bool) {
 	e, ok := c.cs.Get(v)
@@ -969,6 +1100,11 @@ func runScenario(t *testing.T, s Scenario, seed int64) Result {
 	if s.Strategy == "manual" || perFileBase() {
 		w.logConflicts()
 	}
+	defer func() {
+		if w.resolved > 0 {
+			w.t.Logf("K5: %d (write, peer) pairs superseded by a later recorded write that descends from them, where the parent's binding read alone would have counted them lost", w.resolved)
+		}
+	}()
 	for _, k := range s.Checks {
 		switch k {
 		case "K1", "K5":
@@ -981,6 +1117,16 @@ func runScenario(t *testing.T, s Scenario, seed int64) Result {
 				}
 				for y, c := range w.peers {
 					if reach[wr.Peer][y] && !holds(c, wr.Hash) && !(k == "K5" && namedInOwnConflict(c, *wr)) {
+						if k == "K5" && perFileBase() {
+							if by, ok := w.resolvedBy(c, wr); ok {
+								// per-file §2.2: a write leaves the display
+								// when a later write to its path descends
+								// from it. Logged and counted, never silent.
+								w.resolved++
+								w.t.Logf("K5: p%d's round-%d write at %s is, at p%d, superseded by %s, which descends from it (a resolution)", wr.Peer, wr.Round, wr.Path, y, by)
+								continue
+							}
+						}
 						fail(k, fmt.Sprintf("p%d does not hold p%d's round-%d write at %s (%x, after %x)", y, wr.Peer, wr.Round, wr.Path, wr.Hash.Bytes()[1:5], wr.After.Bytes()[1:5]))
 						w.traceLost(y, wr)
 					}
@@ -1020,13 +1166,31 @@ func runScenario(t *testing.T, s Scenario, seed int64) Result {
 				}
 			}
 		case "K4":
+			// After is the writer's head read after the put, which a merge
+			// landing in between makes a derived version; a derived version
+			// is no ancestor of the one that replaces it, so After is placed
+			// by its cover (arch -17-a §2 lead 2; per-file §12.4): every
+			// version under it is an ancestor of the head. How often the
+			// plain-ancestry reading would have been a false red is logged.
+			derivedAfter, byAncestryOnly := 0, 0
 			for _, wr := range w.writes {
 				for y, c := range w.peers {
-					if reach[wr.Peer][y] && !ancestor(c, wr.After, c.head()) {
-						fail(k, fmt.Sprintf("p%d's version after its round-%d write is not an ancestor of p%d's head", wr.Peer, wr.Round, y))
+					if !reach[wr.Peer][y] {
+						continue
+					}
+					ok, why := under(w.peers[wr.Peer], c, wr.After, c.head())
+					if !ok {
+						fail(k, fmt.Sprintf("p%d's version after its round-%d write is not under p%d's head (%s)", wr.Peer, wr.Round, y, why))
+					}
+					if d, held := entryOf(w.peers[wr.Peer], wr.After); held && d.Derived {
+						derivedAfter++
+						if ok && !ancestor(c, wr.After, c.head()) {
+							byAncestryOnly++
+						}
 					}
 				}
 			}
+			w.t.Logf("K4: %d (write, peer) pairs placed a derived After; %d of them are no ancestor of the head, under it by cover only", derivedAfter, byAncestryOnly)
 		case "K6":
 			// Restated by arch -15-r §2: once every peer's heads have one
 			// root, the cross-links each mints ≤ the content versions under
@@ -1074,6 +1238,14 @@ func runScenario(t *testing.T, s Scenario, seed int64) Result {
 	if len(w.writes) == 0 {
 		res.Claims["writes"] = "FAIL: the run wrote nothing, so every claim read nothing"
 	}
+	// No operation failed with no caller to tell: every error a follow's
+	// dispatch had nobody to hand to is bound as a lost-error marker, and
+	// none is expected. 440 pulls a run refused their own head (404
+	// version_not_found) and were retried silently, while every claim
+	// passed (go -17-a, admission at a moved reference).
+	if n, codes := lostErrors(w.peers); n > 0 {
+		res.Claims["silent"] = fmt.Sprintf("FAIL: %d operations failed with no caller to tell (%s)", n, codes)
+	}
 	if !ok || strings.HasPrefix(res.Claims["K3"], "FAIL") {
 		res.Heads = w.heads()
 		for y, c := range w.peers {
@@ -1119,9 +1291,14 @@ var (
 )
 
 func readHarnessDigest() string {
-	_, self, _, _ := runtime.Caller(0)
-	dir := filepath.Dir(self)
+	dir, err := os.Getwd() // the package directory under test; see revisionDir
+	if err != nil {
+		return "unreadable: " + err.Error()
+	}
 	names, _ := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	if len(names) == 0 {
+		return "unreadable: no harness sources in " + dir
+	}
 	sort.Strings(names)
 	h := sha256.New()
 	for _, n := range names {
@@ -1147,6 +1324,9 @@ func (r Result) row() string {
 	}
 	if v, ok := r.Claims["writes"]; ok {
 		cs = append(cs, v)
+	}
+	if _, ok := r.Claims["silent"]; ok {
+		cs = append(cs, "silent ✗")
 	}
 	minted, after := 0, 0
 	for i := range r.Versions {
@@ -1229,7 +1409,7 @@ func writeReport(t *testing.T) {
 	report.mu.Lock()
 	defer report.mu.Unlock()
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Many-peer scenario set, phase 1: report\n\nharness %s · %s · GOMAXPROCS %d\n\n", harnessDigest(), runtime.Version(), runtime.GOMAXPROCS(0))
+	fmt.Fprintf(&b, "# Many-peer scenario set, phase 1: report\n\nharness %s · %s · GOMAXPROCS %d\n\nbuild: %s\n\n", harnessDigest(), runtime.Version(), runtime.GOMAXPROCS(0), takeBuildStamp())
 	fmt.Fprintf(&b, "Per-edge latency and jitter are not injected in phase 1 (loopback TCP); messages sent are not counted. A skip is a failure.\n\n")
 	seen := map[string]bool{}
 	for _, r := range report.rows {
@@ -1266,8 +1446,10 @@ func writeReport(t *testing.T) {
 				fmt.Fprintf(&b, "- %s seed %d under %s, %s: %s\n", r.S.ID, r.Seed, r.Mutation, k, v)
 			}
 		}
-		if v, ok := r.Claims["writes"]; ok {
-			fmt.Fprintf(&b, "- %s seed %d: %s\n", r.S.ID, r.Seed, v)
+		for _, k := range []string{"writes", "silent"} {
+			if v, ok := r.Claims[k]; ok {
+				fmt.Fprintf(&b, "- %s seed %d, %s: %s\n", r.S.ID, r.Seed, k, v)
+			}
 		}
 	}
 	if path == "" {
@@ -1297,6 +1479,18 @@ func (w *world) traceLost(y int, wr *Write) {
 	w.t.Logf("K5 trace: p%d at %s, %d changes (LOST = p%d's round-%d write %x):", y, wr.Path, len(evs), wr.Peer, wr.Round, wr.Hash.Bytes()[1:5])
 	for i, e := range evs {
 		w.t.Logf("  %3d %s %s -> %s  %s", i, e.at.Format("15:04:05.000000"), short(e.prev), short(e.next), e.op)
+	}
+	// arch -17-a §2 lead 3: the history the merge read, so a lost write is
+	// traced from the log, never re-run for.
+	for _, z := range []int{y, wr.Peer} {
+		c := w.peers[z]
+		w.t.Logf("K5 history: p%d at %s under its head %x (W writing, D derived; F frontier and B per-path base under a merge's parents):", z, wr.Path, c.head().Bytes()[1:5])
+		for _, l := range revision.PathHistory(c.cs, c.head(), wr.Path) {
+			w.t.Logf("    %s", l)
+		}
+		if z == wr.Peer {
+			break
+		}
 	}
 }
 

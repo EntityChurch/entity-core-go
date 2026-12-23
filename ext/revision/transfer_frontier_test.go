@@ -203,7 +203,7 @@ func TestFetch_FrontierStartsTheWalkAtEachVersionInclusive(t *testing.T) {
 	if fr.Head != vs[2] {
 		t.Errorf("frontier read answers head %v, want the prefix head", fr.Head)
 	}
-	fr, _ = fetchResultOf(t, fetch(types.RevisionFetchParamsData{Frontier: []hash.Hash{vs[2]}, Since: vs[0]}))
+	fr, _ = fetchResultOf(t, fetch(types.RevisionFetchParamsData{Frontier: []hash.Hash{vs[2]}, Since: sl(vs[0])}))
 	if !eq(fr.Versions, []hash.Hash{vs[2], vs[1]}) {
 		t.Errorf("frontier [v2] since v0: versions %v, want [v2 v1]", fr.Versions)
 	}
@@ -238,7 +238,7 @@ func TestFetch_HasMoreIsExact(t *testing.T) {
 		want  bool
 	}{{3, hash.Hash{}, false}, {2, hash.Hash{}, true}, {2, vs[0], false}, {1, vs[0], true}} {
 		d := c.depth
-		fr, _ := fetchResultOf(t, p.do(t, p.remoteH, p.remote, "fetch", types.RevisionFetchParamsData{Prefix: "data/", Depth: &d, Since: c.since}))
+		fr, _ := fetchResultOf(t, p.do(t, p.remoteH, p.remote, "fetch", types.RevisionFetchParamsData{Prefix: "data/", Depth: &d, Since: sl(c.since)}))
 		if fr.HasMore == nil || *fr.HasMore != c.want {
 			t.Errorf("depth %d since-set %v: has_more %v, want %v", c.depth, !c.since.IsZero(), fr.HasMore, c.want)
 		}

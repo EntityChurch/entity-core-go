@@ -290,9 +290,14 @@ func applyVersion(w applyWriter, prefix, ph string, from, target, capability has
 		if bound {
 			read = cur
 		}
-		if types.IsDeletionMarker(b.To) {
+		switch {
+		case mutApplyRW && types.IsDeletionMarker(b.To):
+			err = w.remove(p)
+		case mutApplyRW:
+			err = w.set(p, b.To)
+		case types.IsDeletionMarker(b.To):
 			err = w.removeIf(p, read)
-		} else {
+		default:
 			err = w.setIf(p, read, b.To)
 		}
 		var cas *store.CasError

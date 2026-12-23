@@ -332,14 +332,18 @@ func TestRevApplyBindingIsConditional(t *testing.T) {
 	}
 }
 
-// TestRevApplyBindingIsConditionalInTheGap — A-16c-1: a live write that lands
-// at path p after the apply has read p and found `from`'s value, and before
-// it binds p, survives. TestRevApplyBindingIsConditional lands its write
-// between two paths, where the read sees it; this lands it inside one path's
-// read and write, the window the S5/5 lost write fell into: a put is not in
-// the head section, so nothing orders it against an apply's bind.
+// TestRevApplyBindingIsConditionalInTheGap — REV-APPLY-CONDITION-IS-ATOMIC
+// (3.21; A-16c-1): a live write that lands at path p after the apply has read
+// p and found `from`'s value, and before it binds p, survives, and the next
+// auto-version holds it. The seam is tried after each read: every path the
+// apply binds, changed and added. TestRevApplyBindingIsConditional lands its
+// write between two paths, where the read sees it; this lands it inside one
+// path's read and write, the window the S5/5 lost write fell into: a put is
+// not in the head section, so nothing orders it against an apply's bind.
+// Red under mut_applyrw (a read-then-write bind), while
+// TestRevApplyBindingIsConditional stays green under it.
 func TestRevApplyBindingIsConditionalInTheGap(t *testing.T) {
-	for _, at := range []string{"e", "i"} { // a changed path, an added one
+	for _, at := range []string{"c", "e", "f", "g", "h", "i", "j"} { // every path the apply binds
 		t.Run(at, func(t *testing.T) {
 			f := newAutoVersionFixture(t)
 			drain(t, f)
@@ -382,7 +386,19 @@ func TestRevApplyBindingIsConditionalInTheGap(t *testing.T) {
 				t.Fatalf("rig: the merge answered %d (wrote=%v)", resp.Status, wrote)
 			}
 			if got, ok := f.li.Get("data/" + at); !ok || got != live {
-				t.Errorf("data/%s is %v (bound=%v), want the live write %s: the apply clobbered a write that landed after its read", at, got, ok, live)
+				t.Fatalf("data/%s is %v (bound=%v), want the live write %s: the apply clobbered a write that landed after its read", at, got, ok, live)
+			}
+			// The next auto-version holds it.
+			f.enableTracking(t, "data/")
+			f.enableAutoVersion(t, "data/", nil)
+			f.putEntity(t, "data/next", "app/doc", map[string]string{"v": "next"})
+			next, _ := f.head("data/")
+			if next == v1 {
+				t.Fatal("rig: the put after the apply made no auto-version")
+			}
+			ne, _ := loadVersionFromStore(f.cs, next)
+			if got, found, err := tree.TrieGet(f.cs, ne.Root, at); err != nil || !found || got != live {
+				t.Errorf("the next auto-version binds data/%s to %v (found=%v, %v), want the live write %s", at, got, found, err, live)
 			}
 		})
 	}

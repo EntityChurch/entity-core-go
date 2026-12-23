@@ -745,11 +745,14 @@ poll:
 }
 
 // findGoBinary builds entity-peer from the tree peer-manager runs in, into a
-// directory keyed by that tree. It was one shared bin/entity-peer: every start
-// from any checkout, worktree or concurrent session rebuilt it, so a start in
-// one tree could exec a binary another tree had just built — a gate run in a
-// worktree measured peers built from whatever tree started a peer last
-// (2026-10-15).
+// directory keyed by that tree and by GOFLAGS. It was one shared
+// bin/entity-peer: every start from any checkout, worktree or concurrent
+// session rebuilt it, so a start in one tree could exec a binary another tree
+// had just built — a gate run in a worktree measured peers built from
+// whatever tree started a peer last (2026-10-15). GOFLAGS joined the key on
+// 2026-12-17: `go build` reads build tags from it, so a per-file start
+// (GOFLAGS=-tags=spike_perfile) rebuilt the default binary in place, under
+// any default peer the same tree was running.
 func findGoBinary() string {
 	tree, err := os.Getwd()
 	if err != nil {
@@ -759,8 +762,7 @@ func findGoBinary() string {
 	if abs, aerr := filepath.Abs(tree); aerr == nil {
 		tree = abs
 	}
-	key := sha256.Sum256([]byte(tree))
-	binDir := filepath.Join(stateDir(), "bin", hex.EncodeToString(key[:6]))
+	binDir := filepath.Join(stateDir(), "bin", goBinaryKey(tree, os.Getenv("GOFLAGS")))
 	os.MkdirAll(binDir, 0755)
 	binPath := filepath.Join(binDir, "entity-peer")
 
@@ -774,13 +776,37 @@ func findGoBinary() string {
 	return binPath
 }
 
+// goBinaryKey names the directory a tree's entity-peer is built into: one
+// per tree and GOFLAGS. Empty GOFLAGS keys as the tree alone, so the default
+// build keeps the directory it always had.
+func goBinaryKey(tree, goflags string) string {
+	in := tree
+	if goflags != "" {
+		in += "\x00" + goflags
+	}
+	key := sha256.Sum256([]byte(in))
+	return hex.EncodeToString(key[:6])
+}
+
 // --- Rust peer ---
 
 func startRustPeer(name, addr string, debug bool, storage, history, files, httpAddr, httpPath, wsAddr, keyType, hashType string, relayStoreRetentionMs, relayMaxStorageBytes uint64, keepalive keepaliveSpec, poll chunkEFlags, logFile, seedPolicyFile string, lf *os.File) *PeerEntry {
 	requirePodman()
 	rustDir := findRustDir()
-	rustImage := envOr("ENTITY_RUST_IMAGE", defaultRustImage)
-	ensureImage(rustDir, rustImage)
+	// ENTITY_RUST_FEATURES=perfile scores rust's per-file build: `make build
+	// FEATURES=perfile` tags `entity-core-rust-perfile`, and the image's
+	// features label must say so before the peer starts (A-17g-1).
+	features := os.Getenv("ENTITY_RUST_FEATURES")
+	rustImage := envOr("ENTITY_RUST_IMAGE", rustImageFor(features))
+	var makeVars []string
+	if features != "" {
+		makeVars = []string{"FEATURES=" + features}
+	}
+	ensureImage(rustDir, rustImage, makeVars...)
+	if err := checkRustFeatures(rustImage, features, podmanImageLabel(rustImage, rustFeaturesLabel)); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 
 	// Containers run with --network host and there's no ready-file mechanism,
 	// so pin a concrete port up front.

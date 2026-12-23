@@ -70,7 +70,7 @@ func TestPull_DeepensWhereABareMergeRefuses(t *testing.T) {
 		t.Fatalf("pull: %d %s; want 200 after a deepen", resp.Status, errCode(t, resp))
 	}
 	got, _ := types.RevisionMergeResultDataFromEntity(resp.Result)
-	if len(deepen) == 0 || len(deepen[0].Frontier) != 1 || deepen[0].Frontier[0] != r2 || !deepen[0].Since.IsZero() || deepen[0].Depth != nil {
+	if len(deepen) == 0 || len(deepen[0].Frontier) != 1 || deepen[0].Frontier[0] != r2 || len(deepen[0].Since) > 0 || deepen[0].Depth != nil {
 		t.Fatalf("deepen pages %+v; want a frontier of r2 alone, no since, no depth", deepen)
 	}
 	if ptr, _ := p.remoteRef(t); ptr != r3 {

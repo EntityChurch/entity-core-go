@@ -94,13 +94,17 @@ func (h *Handler) handlePull(ctx context.Context, req *handler.Request) (*handle
 	// last head it took from that remote, the exact lower bound of what is
 	// new. The pointer is written only after its trie was admitted, so the
 	// remote served it. A caller's own `since` stands.
-	// The pointer is passed as its cover (per-file DRAFT 5 §12.4): a derived
-	// pointer the remote has replaced is reached by nothing there, and a
-	// `since` the remote cannot place is dropped.
-	since := sinceOf(params.Since)
+	// The pointer is passed as the content versions under it (FOLLOWING
+	// §26.3; per-file §12.4): a cross-link or derived pointer the remote has
+	// replaced is reached by nothing there, and a `since` the remote cannot
+	// place is dropped.
+	since := []hash.Hash(params.Since)
 	if len(since) == 0 {
 		if ptr, ok := hctx.LocationIndex.Get(remotePath(PrefixHash(localPrefix), params.Remote)); ok {
 			since = pointerCover(hctx, ptr)
+		}
+		if expSinceOwn {
+			since = withOwnHead(hctx, localPrefix, since)
 		}
 	}
 
@@ -201,6 +205,9 @@ func (h *Handler) pullMerge(ctx context.Context, hctx *handler.HandlerContext, p
 		for k := range more.received {
 			tr.received[k] = struct{}{}
 		}
+		for k := range more.readable {
+			tr.readable[k] = struct{}{}
+		}
 		for k, v := range more.staged {
 			tr.staged[k] = v
 		}
@@ -227,8 +234,16 @@ func unheldParents(hctx *handler.HandlerContext, boundary hash.Hash) []hash.Hash
 	return out
 }
 
+// pullBeforeMergeHook is a test seam: called after a pull's transfer and
+// before its merge, the moment a concurrent operation can move a reference
+// the transfer reached a node through (core -Q, ADMIT-ONCE-PER-OPERATION).
+var pullBeforeMergeHook func(hctx *handler.HandlerContext)
+
 // pullMergeOnce is one merge of the pulled head.
 func (h *Handler) pullMergeOnce(ctx context.Context, hctx *handler.HandlerContext, params types.RevisionPullParamsData, localPrefix string, tr *transferResult) (*handler.Response, error) {
+	if pullBeforeMergeHook != nil {
+		pullBeforeMergeHook(hctx)
+	}
 	mergeReq := &handler.Request{
 		Operation: "merge",
 		Context:   hctx,
@@ -256,7 +271,14 @@ func (h *Handler) pullMergeOnce(ctx context.Context, hctx *handler.HandlerContex
 	// the one the remote sent, and keeping it is that hook's binding — part
 	// of the operation's bound set. A signature no hook keeps is discarded.
 	defer carryReceivedSignatures(hctx, tr.staged)()
-	return h.mergeAs(ctx, mergeReq, tr.received, "pull")
+	sup := make(supplied, len(tr.received)+len(tr.readable))
+	for k := range tr.received {
+		sup[k] = struct{}{}
+	}
+	for k := range tr.readable {
+		sup[k] = struct{}{}
+	}
+	return h.mergeAs(ctx, mergeReq, sup, "pull")
 }
 
 // carryReceivedSignatures adds to hctx's carried signatures every
@@ -397,6 +419,9 @@ type transferResult struct {
 	// received is every entity received from the remote in this operation,
 	// keyed by the hash this peer computed (A-67 §1, "supplied").
 	received supplied
+	// readable is every node and leaf the transfer admitted because the
+	// principal could read it locally when it checked, and so did not fetch.
+	readable supplied
 	// staged is what was received, by the same hash: supplied to this
 	// operation, and persisted only where it is bound (A-67 §14.1).
 	staged map[hash.Hash]entity.Entity
@@ -450,11 +475,11 @@ func (tr *transferResult) envelope() (entity.Entity, error) {
 // through the reference.
 func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p transferParams) (*transferResult, *handler.Response) {
 	remoteURI := fmt.Sprintf("entity://%s/system/revision", p.remote)
-	tr := &transferResult{included: map[hash.Hash]entity.Entity{}, received: supplied{}, staged: map[hash.Hash]entity.Entity{}}
+	tr := &transferResult{included: map[hash.Hash]entity.Entity{}, received: supplied{}, readable: supplied{}, staged: map[hash.Hash]entity.Entity{}}
 	ph := PrefixHash(p.localPrefix)
 	// This prefix's history as it stood before anything was received: what
 	// pages need not ask for, and what the admission walk need not re-admit.
-	localHistory := historySet(hctx, versionAnchors(hctx, ph))
+	localHistory := newLocalHistory(hctx.Store, versionAnchors(hctx, ph))
 
 	// Every read of the transfer goes through the staging overlay. The
 	// context reads its own store again before anything is persisted or
@@ -511,7 +536,25 @@ func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p 
 	// A node the remote names is used only if it was received in this
 	// operation or the principal may read it locally; one held here for
 	// someone else is fetched, never skipped (core -L Amendment 3 item 2).
-	admitted := admittedBy(tr.received, localReadable(hctx, p.localPrefix, ph))
+	// What this check admitted because the principal could read it locally
+	// is recorded (tr.readable), and the operation's merge admits it the
+	// same way: a reference a concurrent operation moves between the two
+	// checks must not turn a node this transfer relied on, and so did not
+	// fetch, into one the merge refuses (404 version_not_found to its own
+	// head, retried silently by the next follow).
+	readable := admittedBy(nil, localReadable(hctx, p.localPrefix, ph))
+	admitted := func(h hash.Hash, leaf bool) bool {
+		if _, ok := tr.received[h]; ok {
+			return true
+		}
+		if readable(h, leaf) {
+			if !mutAdmitRecheck {
+				tr.readable[h] = struct{}{}
+			}
+			return true
+		}
+		return false
+	}
 	// complete holds every node of a trie already found whole and admitted in
 	// this operation; a later version's walk does not re-enter it.
 	complete := map[hash.Hash]bool{}
@@ -528,6 +571,7 @@ func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p 
 	// what the remote sent is, and persisted where it is bound.
 	derive := perFile && !mutPfDerivedFetch
 	computed := map[hash.Hash]entity.Entity{}
+	supplied := map[hash.Hash]bool{} // derived trees supplied whole (supplyTree)
 	for _, v := range toAdmit {
 		if derive && v.Derived {
 			continue
@@ -548,9 +592,14 @@ func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p 
 			}
 		}
 		gw := newPfWalk(hctx.Store, nil)
-		sort.SliceStable(derived, func(i, j int) bool { return gw.gen(derived[i].hash) < gw.gen(derived[j].hash) })
+		sort.SliceStable(derived, func(i, j int) bool {
+			if mutPfHeadFirst {
+				return gw.gen(derived[i].hash) > gw.gen(derived[j].hash)
+			}
+			return gw.gen(derived[i].hash) < gw.gen(derived[j].hash)
+		})
 		for _, v := range derived {
-			made, ok, resp := h.receiveDerived(hctx, v.hash, v.RevisionEntryData)
+			made, ok, resp := h.receiveDerived(hctx, ph, v.hash, v.RevisionEntryData)
 			if resp != nil {
 				return nil, resp
 			}
@@ -559,6 +608,17 @@ func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p 
 					computed[k] = e
 					stage.Hold(e)
 				}
+				// The tree is a function of parents this operation admitted,
+				// so every node of it is supplied to this operation (A-67
+				// §1), the nodes it shares with a parent's tree included.
+				// Without this, a merge of D1 after a concurrent pull moved
+				// the remote reference to D2 (which does not descend from
+				// D1, §10.4) found D1 reachable from no reference and its
+				// trie not supplied, and refused its own head 404
+				// version_not_found: about a hundred silent refusals a
+				// many-peer run, each retried by the next follow.
+				supplyTree(hctx, tr, v.Root)
+				supplied[v.Root] = true
 				continue
 			}
 			if resp := h.transferTrie(ctx, hctx, p, remoteURI, v.hash, v.Root, admitted, complete, ingest); resp != nil {
@@ -567,6 +627,33 @@ func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p 
 				}
 				return nil, resp
 			}
+		}
+	}
+
+	// A derived version this operation received that was held already (it
+	// is not in toAdmit, and was not computed here) is supplied the same
+	// way once its check has passed: its tree is a function of its parents.
+	// Without this, a derived head held from an earlier operation whose
+	// remote reference had since moved to a version not descending from it
+	// was refused by this pull's own merge (its conflict records, leaves of
+	// the computed tree, were neither supplied nor readable).
+	if derive {
+		cw := newPfWalk(hctx.Store, h.pfc())
+		cw.marks = &checkMarks{li: hctx.LocationIndex, ph: ph, readOnly: true}
+		for _, v := range tr.versions {
+			e, ok := loadVersion(hctx, v)
+			if !ok || !e.Derived || supplied[e.Root] {
+				continue
+			}
+			if !cw.isChecked(v) {
+				if _, ok, resp := h.receiveDerived(hctx, ph, v, e); resp != nil {
+					return nil, resp
+				} else if !ok {
+					continue
+				}
+			}
+			supplyTree(hctx, tr, e.Root)
+			supplied[e.Root] = true
 		}
 	}
 
@@ -604,11 +691,52 @@ func (h *Handler) transfer(ctx context.Context, hctx *handler.HandlerContext, p 
 	return tr, nil
 }
 
+// localHistory is this prefix's history as it stood before anything was
+// received: a version held in the store the operation began with (never the
+// staging overlay) and reachable by parent links from one of its references.
+//
+// A5, the puller's half: a pull asks it only about versions it names (a
+// page's parents, the walk down from the received head), so it expands the
+// references' history only as deep as the generation asked about (behind.go),
+// never whole. A pull one version behind on 3,000 versions read 3,023
+// entities of its own store to build the set; it reads a handful.
+//
+// It keeps the bound the whole set kept: past admitWalkLimit versions read,
+// a version not yet reached is not in the history, which fails closed (the
+// transfer admits its trie again).
+type localHistory struct {
+	b     *behindSet
+	whole map[hash.Hash]bool // mut_historywhole: the set built whole, as before A5
+}
+
+func newLocalHistory(own store.ContentStore, anchors []hash.Hash) *localHistory {
+	if mutHistoryWhole {
+		return &localHistory{whole: historySet(own, anchors)}
+	}
+	return &localHistory{b: newBehindSet(own, anchors)}
+}
+
+func (l *localHistory) has(v hash.Hash) bool {
+	if l.b == nil {
+		return l.whole[v]
+	}
+	// Held first, asked of this store: a version not held is in no history
+	// this store holds. Never read off the generation, which is kept for the
+	// process by hash and so answers for a version another store holds
+	// (completeness is per store, not per hash: packet -17-k's trap).
+	if _, held := l.b.x.load(v); !held {
+		return false
+	}
+	if l.b.x.loads >= admitWalkLimit {
+		return l.b.known[v]
+	}
+	return l.b.has(v)
+}
+
 // historySet is every version reachable by parent links from anchors and
-// held here, loading at most admitWalkLimit versions (the bound
-// admitVersion's walk keeps). A version past the bound is not in the set,
-// which fails closed: the transfer admits its trie again.
-func historySet(hctx *handler.HandlerContext, anchors []hash.Hash) map[hash.Hash]bool {
+// held in cs, loading at most admitWalkLimit versions. Only the mutation
+// builds it now (localHistory).
+func historySet(cs store.ContentStore, anchors []hash.Hash) map[hash.Hash]bool {
 	seen := map[hash.Hash]bool{}
 	queue := make([]hash.Hash, 0, len(anchors))
 	for _, a := range anchors {
@@ -621,7 +749,7 @@ func historySet(hctx *handler.HandlerContext, anchors []hash.Hash) map[hash.Hash
 	for loaded := 0; len(queue) > 0 && loaded < admitWalkLimit; loaded++ {
 		cur := queue[0]
 		queue = queue[1:]
-		v, ok := loadVersion(hctx, cur)
+		v, ok := loadVersionFromStore(cs, cur)
 		if !ok {
 			continue
 		}
@@ -646,7 +774,7 @@ type admitEntry struct {
 // from starts that is not in history, the starts first. A parent not held is not
 // reachable and admits nothing; a parent held for another history IS
 // reachable once the reference is written, and so is returned.
-func versionsToAdmit(hctx *handler.HandlerContext, starts []hash.Hash, history map[hash.Hash]bool) []admitEntry {
+func versionsToAdmit(hctx *handler.HandlerContext, starts []hash.Hash, history *localHistory) []admitEntry {
 	var out []admitEntry
 	seen := map[hash.Hash]bool{}
 	var queue []hash.Hash
@@ -659,7 +787,7 @@ func versionsToAdmit(hctx *handler.HandlerContext, starts []hash.Hash, history m
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
-		if history[cur] {
+		if history.has(cur) {
 			continue
 		}
 		v, ok := loadVersion(hctx, cur)
@@ -829,6 +957,23 @@ func (h *Handler) transferFetch(ctx context.Context, hctx *handler.HandlerContex
 	if err != nil {
 		return malformedAnswer("fetch", p.remote, "decode fetch-result: "+err.Error())
 	}
+	if fetchReceived != nil {
+		held := 0
+		for _, v := range fetchResult.Versions {
+			if _, ok := loadVersionFromStore(hctx.Store, v); ok {
+				held++
+			}
+		}
+		bytes, heldBytes := 0, 0
+		for k, e := range env.Included {
+			n := len(e.Data) + len(e.Type)
+			bytes += n
+			if _, ok := hctx.Store.Get(k); ok {
+				heldBytes += n
+			}
+		}
+		fetchReceived(len(fetchResult.Versions), held, bytes, heldBytes)
+	}
 	if _, resp := ingest(env.Included); resp != nil {
 		return resp
 	}
@@ -868,7 +1013,7 @@ func (h *Handler) transferFetch(ctx context.Context, hctx *handler.HandlerContex
 // (§3f.4). The loop ends because each page must add a version: a remote
 // that says `has_more` and sends nothing new is a failed fetch.
 func (h *Handler) transferRemainingPages(ctx context.Context, hctx *handler.HandlerContext, p transferParams, remoteURI string, tr *transferResult,
-	localHistory map[hash.Hash]bool, ingest func(map[hash.Hash]entity.Entity) (int, *handler.Response)) *handler.Response {
+	localHistory *localHistory, ingest func(map[hash.Hash]entity.Entity) (int, *handler.Response)) *handler.Response {
 	for tr.hasMore {
 		frontier := pageFrontier(hctx, tr.versions, localHistory, p.since)
 		if len(frontier) == 0 {
@@ -895,8 +1040,8 @@ func (h *Handler) transferRemainingPages(ctx context.Context, hctx *handler.Hand
 // versions that are neither received nor in the local history (nor at or
 // behind `since`, KEPT §3g.1, where the walk returns nothing), in a stable
 // order.
-func pageFrontier(hctx *handler.HandlerContext, received []hash.Hash, localHistory map[hash.Hash]bool, since []hash.Hash) []hash.Hash {
-	behind := behindSince(hctx.Store, since)
+func pageFrontier(hctx *handler.HandlerContext, received []hash.Hash, localHistory *localHistory, since []hash.Hash) []hash.Hash {
+	behind := newBehindSet(hctx.Store, since)
 	got := make(map[hash.Hash]bool, len(received))
 	for _, v := range received {
 		got[v] = true
@@ -909,7 +1054,7 @@ func pageFrontier(hctx *handler.HandlerContext, received []hash.Hash, localHisto
 			continue
 		}
 		for _, parent := range ver.Parents {
-			if parent.IsZero() || got[parent] || localHistory[parent] || behind[parent] || seen[parent] {
+			if parent.IsZero() || got[parent] || seen[parent] || localHistory.has(parent) || behind.has(parent) {
 				continue
 			}
 			seen[parent] = true
@@ -1116,4 +1261,21 @@ func firstNonEmpty(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// supplyTree adds every node and leaf of the tree at root to what the
+// transfer supplies (A-67 §1): a derived version's tree, computed from
+// parents this operation admitted, the nodes it shares with a parent's tree
+// included. A §10.4 derived version is reached by no reference once its
+// reference moves to the version that replaces it, so its merge reads its
+// trie as supplied or not at all.
+func supplyTree(hctx *handler.HandlerContext, tr *transferResult, root hash.Hash) {
+	if mutAdmitRecheck {
+		return
+	}
+	nodes := map[hash.Hash]bool{}
+	tree.CollectReachableHashes(hctx.Store, root, nodes)
+	for k := range nodes {
+		tr.received[k] = struct{}{}
+	}
 }

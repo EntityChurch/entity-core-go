@@ -348,6 +348,13 @@ func (s *ValidationSuite) Run(ctx context.Context) (*Report, error) {
 		}
 		return skipCategory(catRevision, "connection grants do not cover revision operations")
 	})
+	// Category 8a: the per-file merge's rows; SKIP not-asked unless -perfile.
+	runCat(catRevisionPerFile, func() []CheckResult {
+		if client.GrantsAllow(revisionTestFamily + "gate/probe") {
+			return runRevisionPerFile(ctx, client)
+		}
+		return skipCategory(catRevisionPerFile, "connection grants do not cover revision operations")
+	})
 
 	// Category 8b: Auto-version (EXTENSION-REVISION §6.1 per-write CRDT contract).
 	runCat(catAutoVersion, func() []CheckResult {
@@ -869,6 +876,12 @@ func (s *ValidationSuite) RunCategory(ctx context.Context, category string) (*Re
 			report.AddAll(runRevision(ctx, client))
 		} else {
 			report.AddAll(skipCategory(catRevision, "connection grants do not cover revision operations"))
+		}
+	case catRevisionPerFile:
+		if client.GrantsAllow("system/validate/revision-main-0/") {
+			report.AddAll(runRevisionPerFile(ctx, client))
+		} else {
+			report.AddAll(skipCategory(catRevisionPerFile, "connection grants do not cover revision operations"))
 		}
 	case catAutoVersion:
 		if client.GrantsAllow("system/validate/auto-version-0/") {

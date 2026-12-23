@@ -138,7 +138,7 @@ func (h *Handler) mergeAs(ctx context.Context, req *handler.Request, sup supplie
 		}
 	}
 
-	if perFile && (params.DryRun == nil || !*params.DryRun) { // the per-file spike (perfile.go); false in every build without its tag
+	if perFile && (params.DryRun == nil || !*params.DryRun || !mutPfDryRun321) { // the per-file spike (perfile.go), its dry run too (DRAFT 9 §16.1); false in every build without its tag
 		return h.pfGoIn(ctx, hctx, params, localHead, params.RemoteVersion), nil
 	}
 

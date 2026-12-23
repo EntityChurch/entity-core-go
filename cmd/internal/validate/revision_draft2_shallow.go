@@ -114,7 +114,7 @@ func (d *scriptedDAG) answer(p types.RevisionFetchParamsData) (uint, string, typ
 	depth := map[hash.Hash]uint64{}
 	var queue, out []hash.Hash
 	for _, s := range starts {
-		if s.IsZero() || s == p.Since || d.withheld[s] {
+		if s.IsZero() || sinceHolds(p.Since, s) || d.withheld[s] {
 			continue
 		}
 		if _, seen := depth[s]; !seen {
@@ -130,7 +130,7 @@ func (d *scriptedDAG) answer(p types.RevisionFetchParamsData) (uint, string, typ
 			continue
 		}
 		for _, par := range d.parents[cur] {
-			if par == p.Since || d.withheld[par] {
+			if sinceHolds(p.Since, par) || d.withheld[par] {
 				continue
 			}
 			if _, seen := depth[par]; !seen {
@@ -353,7 +353,7 @@ const (
 	revPullRefusedDecl      = "EXTENSION-REVISION §4.4.8, as amended by " + draft2Kept + " H-14 (section 3k.1), its row REV-PULL-REFUSED: the remote refuses this peer's fetch 403 capability_denied → pull answers 502 remote_refused with remote_status 403 and remote_code capability_denied, and writes no binding. Control: the same remote serving everything, and the pull merges"
 	revPullWithheldDecl     = "EXTENSION-REVISION §4.4.8, as amended by " + draft2Kept + " H-14 (section 3k.1), its row REV-PULL-WITHHELD: the remote answers fetch-entities with a node its own version declares missing → 502 incomplete_walk with missing_hash and declared_by, and no binding is written. Control: the same remote serving everything, and the pull merges"
 	revPullUnreachableDecl  = "EXTENSION-REVISION §4.4.8, as amended by " + draft2Kept + " H-14 (sections 3k.1 and 3o.1), its row REV-PULL-UNREACHABLE: the remote is not reachable → the answer is ENTITY-CORE-PROTOCOL §6.12's or §4.7's code, as itself (a dial that reached no responder: 503 service_unavailable), never remote_refused, and no binding is written"
-	revPullSincePointerDecl = "EXTENSION-REVISION §4.4.6, §4.4.8, as amended by " + draft2Kept + " H-15 (section 3k.2), its row REV-PULL-SINCE-POINTER: a pull whose caller passes no since passes its remote pointer for that remote as fetch's since; a caller's own since stands. And at the responder, a since that is not a version of the history walks as if none were given, answered 200 with the whole history, while a held since stops the walk"
+	revPullSincePointerDecl = "EXTENSION-REVISION §4.4.6, §4.4.8, §11.2a, its row REV-PULL-SINCE-POINTER (3.21): A and B both edit and each pulls the other once; A edits again; B pulls A with no since: B's since is the content versions under the head it last took from A, and A's fetch returns only the versions after it. Control: B passes its own head, and the walk returns the whole history to the bound. Driven both ways round, the target as B (the since it sends) and as A (what its fetch returns)"
 )
 
 // addDraft2ShallowRows runs the rows; runRevision declares them, so the
@@ -417,7 +417,7 @@ func revShallowRefuses(ctx context.Context, client *PeerClient) CheckOutcome {
 		if len(pages) == 0 {
 			return FailCheck("REV-SHALLOW-REFUSES FAIL: the pull merged without asking the remote for the boundary's parents: no fetch with a frontier arrived, so it merged across the boundary")
 		}
-		if pg := pages[0]; len(pg.Frontier) != 1 || pg.Frontier[0] != f.r2 || !pg.Since.IsZero() {
+		if pg := pages[0]; len(pg.Frontier) != 1 || pg.Frontier[0] != f.r2 || len(pg.Since) > 0 {
 			return FailCheck(fmt.Sprintf("REV-SHALLOW-REFUSES FAIL: the deepen page asked frontier=%v since=%s; want a frontier of r3's unheld parent r2 (%s) alone, and no since (Am. 3 section 13.2)", pg.Frontier, pg.Since, f.r2))
 		}
 		if ptr, ok, err := revRemotePointer(ctx, client, f.prefix, remote); err != nil || !ok || ptr != f.r3 {
@@ -1125,112 +1125,285 @@ func revPullUnreachable(ctx context.Context, client *PeerClient) CheckOutcome {
 	return PassCheck(fmt.Sprintf("a pull from a remote with no listener answers 503 %s, as itself, and binds nothing", ed.Code))
 }
 
-// REV-PULL-SINCE-POINTER. Sender: after a pull from the validator's remote,
-// a second pull with no since sends since = the pointer the first wrote, and
-// a pull carrying its own since sends that one. Responder: at the target, a
-// fetch whose since is a held version of the history stops there; one whose
-// since is not a version of the history answers 200 with the whole history.
+// REV-PULL-SINCE-POINTER, as EXTENSION-REVISION 3.21 §11.2a lands it: A and
+// B both edit and each pulls the other once; A edits again; B pulls A with no
+// `since`: B's `since` is the content versions under the head it last took
+// from A, and A's `fetch` returns only the versions after it. Control: B
+// passes its own head, and the walk returns the whole history to the bound.
+//
+// The validator plays one writer and the target the other, both ways round,
+// on a common root r: B pulls A first, so B's pointer for A is A1, and A then
+// takes B's merge. "B's own head" in the control is B's head after a further
+// local edit, the only one A cannot place (go's reading; py's row reads it so).
+//
+// Sender (the target is B): the `since` its pull sends, read where it arrives.
+// Responder (the target is A): what its `fetch` returns for B's two sinces.
 func revPullSincePointer(ctx context.Context, client *PeerClient) CheckOutcome {
+	if out := revPullSincePointerSender(ctx, client); out.Severity() != Pass {
+		return out
+	}
+	return revPullSincePointerResponder(ctx, client)
+}
+
+// revVersionEntity is version h of prefix's history at the target, read from
+// a whole-history fetch's included map.
+func revVersionEntity(ctx context.Context, client *PeerClient, prefix string, h hash.Hash) (entity.Entity, bool) {
+	resp, env, err := client.RevisionExecuteFull(ctx, "fetch", types.RevisionFetchParamsData{Prefix: prefix})
+	if err != nil || resp.Status != 200 {
+		return entity.Entity{}, false
+	}
+	included := env.Included
+	var resultEnt entity.Entity
+	if err := ecf.Decode(resp.Result, &resultEnt); err == nil {
+		if _, inc, err := unwrapResultEnvelope(resultEnt); err == nil && inc != nil {
+			included = inc
+		}
+	}
+	e, ok := included[h]
+	return e, ok && e.ContentHash == h
+}
+
+// adopt takes the target's versions into the DAG: this remote now holds them
+// and serves their entries (the remote's side of a pull of the target).
+func (d *scriptedDAG) adopt(ctx context.Context, client *PeerClient, prefix string, vs ...hash.Hash) error {
+	for _, v := range vs {
+		e, ok := revVersionEntity(ctx, client, prefix, v)
+		if !ok {
+			return fmt.Errorf("the target's fetch of %s did not include version %s", prefix, v)
+		}
+		ved, err := types.RevisionEntryDataFromEntity(e)
+		if err != nil {
+			return fmt.Errorf("version %s: %w", v, err)
+		}
+		d.entries[v] = e
+		d.parents[v] = ved.Parents
+	}
+	return nil
+}
+
+func revPullSincePointerSender(ctx context.Context, client *PeerClient) CheckOutcome {
 	d := newScriptedDAG()
 	sr := d.remote(nil)
-	sender := remoteSession(client, sr, func(remote string) CheckOutcome {
-		pfx, resp, err := pullOneVersion(ctx, client, d, sr, "psince", remote)
-		if err != nil {
-			return FailCheck("first pull: " + err.Error())
-		}
-		if len(sr.Asked()) == 0 {
-			return notReached("REV-PULL-SINCE-POINTER", resp)
-		}
-		if _, err := revMergeResult(resp); err != nil {
-			return FailCheck("REV-PULL-SINCE-POINTER fixture: first pull " + err.Error())
-		}
-		first := d.head
-		if ptr, ok, err := revRemotePointer(ctx, client, pfx, remote); err != nil || !ok || ptr != first {
-			return FailCheck(fmt.Sprintf("REV-PULL-SINCE-POINTER fixture: after the first pull the remote pointer is %s (bound %v, %v), want %s", ptr, ok, err, first))
-		}
-		next, err := d.version(map[string]entity.Entity{"x": d.leaf("next")}, first)
+	return remoteSession(client, sr, func(remote string) CheckOutcome {
+		const row = "REV-PULL-SINCE-POINTER"
+		pfx := revisionTestPrefix("psince")
+		f, a1Leaf, a2Leaf := d.leaf("f"), d.leaf("A1"), d.leaf("A2")
+		b1Leaf, b2Leaf := d.leaf("B1"), d.leaf("B2")
+		r, err := d.version(map[string]entity.Entity{"f": f})
 		if err != nil {
 			return FailCheck("fixture: " + err.Error())
 		}
-		d.head = next
+		d.head = r
 		d.refresh(sr)
-		n := len(sr.FetchParams())
-		if _, err := revCall(ctx, client, "pull", types.RevisionPullParamsData{Prefix: pfx, Remote: remote}); err != nil {
-			return FailCheck("second pull: " + err.Error())
-		}
-		fps := sr.FetchParams()
-		if len(fps) <= n {
-			return FailCheck("REV-PULL-SINCE-POINTER FAIL: the second pull sent no fetch")
-		}
-		if fps[n].Since != first {
-			return FailCheck(fmt.Sprintf("REV-PULL-SINCE-POINTER FAIL: a pull with no since sent fetch since=%s; want the remote pointer it holds for this remote (%s), the head it last took (section 3k.2)", fps[n].Since, first))
-		}
-		// Control: the caller's own since stands.
-		own, err := revHead(ctx, client, pfx)
+		resp, err := revCall(ctx, client, "pull", types.RevisionPullParamsData{Prefix: pfx, Remote: remote})
 		if err != nil {
-			return FailCheck("head: " + err.Error())
+			return FailCheck("pull the root: " + err.Error())
 		}
-		n = len(sr.FetchParams())
-		if _, err := revCall(ctx, client, "pull", types.RevisionPullParamsData{Prefix: pfx, Remote: remote, Since: own}); err != nil {
-			return FailCheck("third pull: " + err.Error())
+		if len(sr.Asked()) == 0 {
+			return notReached(row, resp)
 		}
-		fps = sr.FetchParams()
-		if len(fps) <= n || fps[n].Since != own {
-			got := "no fetch"
-			if len(fps) > n {
-				got = fps[n].Since.String()
-			}
-			return FailCheck(fmt.Sprintf("REV-PULL-SINCE-POINTER control FAIL: a pull carrying since=%s sent %s; a caller that passes a since gets that since", own, got))
+		if _, err := revMergeResult(resp); err != nil {
+			return FailCheck(row + " fixture: B's pull of the root " + err.Error())
 		}
-		return PassCheck("")
-	})
-	if sender.Severity() != Pass {
-		return sender
-	}
-
-	// Responder, at the target: v1 ← v2 ← v3 committed locally.
-	pfx := revisionTestPrefix("psinceresp")
-	var vs []hash.Hash
-	for i := 0; i < 3; i++ {
-		if _, err := client.TreePut(ctx, pfx+fmt.Sprintf("f%d", i), d.leaf(fmt.Sprintf("resp-%d", i))); err != nil {
+		// Both edit on r.
+		if _, err := client.TreePut(ctx, pfx+"b", b1Leaf); err != nil {
 			return FailCheck("put: " + err.Error())
 		}
-		v, err := revCommit(ctx, client, pfx)
+		b1, err := revCommit(ctx, client, pfx)
 		if err != nil {
 			return FailCheck(err.Error())
 		}
-		vs = append(vs, v)
-	}
-	fetchVersions := func(since hash.Hash) ([]hash.Hash, types.ExecuteResponseData, error) {
-		resp, err := revCall(ctx, client, "fetch", types.RevisionFetchParamsData{Prefix: pfx, Since: since})
-		if err != nil || resp.Status != 200 {
-			return nil, resp, err
+		a1, err := d.version(map[string]entity.Entity{"f": f, "a": a1Leaf}, r)
+		if err != nil {
+			return FailCheck("fixture: " + err.Error())
 		}
-		var fr types.RevisionFetchResultData
-		if _, err := decodeRevisionResult(resp, &fr); err != nil {
-			return nil, resp, err
+		d.head = a1
+		d.refresh(sr)
+		// B pulls A.
+		resp, err = revCall(ctx, client, "pull", types.RevisionPullParamsData{Prefix: pfx, Remote: remote})
+		if err != nil {
+			return FailCheck("B pulls A: " + err.Error())
 		}
-		return fr.Versions, resp, nil
-	}
-	held, hresp, err := fetchVersions(vs[1])
-	if err != nil || hresp.Status != 200 || len(held) != 1 || held[0] != vs[2] {
-		return FailCheck(fmt.Sprintf("REV-PULL-SINCE-POINTER responder control FAIL: fetch since v2, a version of the history, answered %d %s versions=%v (%v); want [v3] (%s)", hresp.Status, revisionErrorCode(hresp), held, err, vs[2]))
-	}
-	unheld := d.leaf("not-a-version").ContentHash
-	all, uresp, err := fetchVersions(unheld)
-	if err != nil || uresp.Status != 200 {
-		return FailCheck(fmt.Sprintf("REV-PULL-SINCE-POINTER FAIL: fetch whose since is not a version of the history answered %d %s (%v); want 200: an unheld since is a watermark the remote cannot place, not a fault (section 3k.2)", uresp.Status, revisionErrorCode(uresp), err))
-	}
-	got := map[hash.Hash]bool{}
-	for _, v := range all {
-		got[v] = true
-	}
-	for i, v := range vs {
-		if !got[v] {
-			return FailCheck(fmt.Sprintf("REV-PULL-SINCE-POINTER FAIL: fetch with an unheld since returned %v, without v%d (%s); it walks as if no since were given", all, i+1, v))
+		if _, err := revMergeResult(resp); err != nil {
+			return FailCheck(row + " fixture: B's pull of A1 " + err.Error())
 		}
+		mb, err := revHead(ctx, client, pfx)
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		if ptr, ok, err := revRemotePointer(ctx, client, pfx, remote); err != nil || !ok || ptr != a1 {
+			return FailCheck(fmt.Sprintf("%s fixture: after B pulled A the remote pointer is %s (bound %v, %v), want A1 %s", row, ptr, ok, err, a1))
+		}
+		// A pulls B: it takes B's merge (a fast-forward), then edits again.
+		if err := d.adopt(ctx, client, pfx, b1, mb); err != nil {
+			return FailCheck(row + " fixture: A takes B's merge: " + err.Error())
+		}
+		a2, err := d.version(map[string]entity.Entity{"f": f, "a": a2Leaf, "b": b1Leaf}, mb)
+		if err != nil {
+			return FailCheck("fixture: " + err.Error())
+		}
+		d.head = a2
+		d.refresh(sr)
+		// B pulls A with no since.
+		n := len(sr.FetchParams())
+		if resp, err = revCall(ctx, client, "pull", types.RevisionPullParamsData{Prefix: pfx, Remote: remote}); err != nil {
+			return FailCheck("B pulls A again: " + err.Error())
+		}
+		fps := sr.FetchParams()
+		if len(fps) <= n {
+			return FailCheck(row + " FAIL: B's second pull of A sent no fetch")
+		}
+		if !sinceIs(fps[n].Since, a1) {
+			return FailCheck(fmt.Sprintf("%s FAIL: A and B each pulled the other once and A edited again; B's pull with no since sent fetch since=%v; want [A1 %s], the content versions under the head it last took from A (its remote pointer), not B's merge %s nor B's own B1 %s (EXTENSION-REVISION 3.21 section 4.4.8)", row, fps[n].Since, a1, mb, b1))
+		}
+		if _, err := revMergeResult(resp); err != nil {
+			return FailCheck(row + " fixture: B's second pull of A " + err.Error())
+		}
+		// Control: B passes its own head, after a further local edit.
+		if _, err := client.TreePut(ctx, pfx+"b", b2Leaf); err != nil {
+			return FailCheck("put: " + err.Error())
+		}
+		own, err := revCommit(ctx, client, pfx)
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		n = len(sr.FetchParams())
+		if _, err := revCall(ctx, client, "pull", types.RevisionPullParamsData{Prefix: pfx, Remote: remote, Since: types.SinceList{own}}); err != nil {
+			return FailCheck("control pull: " + err.Error())
+		}
+		fps = sr.FetchParams()
+		if len(fps) <= n || !sinceIs(fps[n].Since, own) {
+			got := "no fetch"
+			if len(fps) > n {
+				got = fmt.Sprint(fps[n].Since)
+			}
+			return FailCheck(fmt.Sprintf("%s control FAIL: B's pull carrying its own head %s as since sent %s; a caller that passes a since gets that since", row, own, got))
+		}
+		return PassCheck("")
+	})
+}
+
+func revPullSincePointerResponder(ctx context.Context, client *PeerClient) CheckOutcome {
+	const row = "REV-PULL-SINCE-POINTER responder"
+	d := newScriptedDAG()
+	sr := d.remote(nil)
+	return remoteSession(client, sr, func(remote string) CheckOutcome {
+		pfx := revisionTestPrefix("psinceresp")
+		f, a1Leaf, a2Leaf := d.leaf("f"), d.leaf("A1"), d.leaf("A2")
+		b1Leaf, b2Leaf := d.leaf("B1"), d.leaf("B2")
+		// A (the target) commits r, then A1 on it.
+		if _, err := client.TreePut(ctx, pfx+"f", f); err != nil {
+			return FailCheck("put: " + err.Error())
+		}
+		r, err := revCommit(ctx, client, pfx)
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		if _, err := client.TreePut(ctx, pfx+"a", a1Leaf); err != nil {
+			return FailCheck("put: " + err.Error())
+		}
+		a1, err := revCommit(ctx, client, pfx)
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		// B edits on r and pulls A: B's merge of A1 and B1.
+		if err := d.adopt(ctx, client, pfx, r, a1); err != nil {
+			return FailCheck(row + " fixture: B takes A1: " + err.Error())
+		}
+		b1, err := d.version(map[string]entity.Entity{"f": f, "b": b1Leaf}, r)
+		if err != nil {
+			return FailCheck("fixture: " + err.Error())
+		}
+		mb, err := d.version(map[string]entity.Entity{"f": f, "a": a1Leaf, "b": b1Leaf}, a1, b1)
+		if err != nil {
+			return FailCheck("fixture: " + err.Error())
+		}
+		d.head = mb
+		d.refresh(sr)
+		// A pulls B: it takes B's merge (a fast-forward), then edits again.
+		resp, err := revCall(ctx, client, "pull", types.RevisionPullParamsData{Prefix: pfx, Remote: remote})
+		if err != nil {
+			return FailCheck("A pulls B: " + err.Error())
+		}
+		if len(sr.Asked()) == 0 {
+			return notReached(row, resp)
+		}
+		if _, err := revMergeResult(resp); err != nil {
+			return FailCheck(row + " fixture: A's pull of B's merge " + err.Error())
+		}
+		if h, err := revHead(ctx, client, pfx); err != nil || h != mb {
+			return FailCheck(fmt.Sprintf("%s fixture: after A pulled B its head is %s (%v), want B's merge %s, a fast-forward from A1", row, h, err, mb))
+		}
+		if _, err := client.TreePut(ctx, pfx+"a", a2Leaf); err != nil {
+			return FailCheck("put: " + err.Error())
+		}
+		a2, err := revCommit(ctx, client, pfx)
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		fetchVersions := func(since hash.Hash) ([]hash.Hash, types.ExecuteResponseData, error) {
+			resp, err := revCall(ctx, client, "fetch", types.RevisionFetchParamsData{Prefix: pfx, Since: types.SinceList{since}})
+			if err != nil || resp.Status != 200 {
+				return nil, resp, err
+			}
+			var fr types.RevisionFetchResultData
+			if _, err := decodeRevisionResult(resp, &fr); err != nil {
+				return nil, resp, err
+			}
+			return fr.Versions, resp, nil
+		}
+		names := map[hash.Hash]string{r: "r", a1: "A1", b1: "B1", mb: "B's merge", a2: "A2"}
+		named := func(vs []hash.Hash) string {
+			var out []string
+			for _, v := range vs {
+				if n, ok := names[v]; ok {
+					out = append(out, n)
+				} else {
+					out = append(out, v.String())
+				}
+			}
+			return fmt.Sprint(out)
+		}
+		// B's since: the content versions under the head it last took from A.
+		got, fresp, err := fetchVersions(a1)
+		if err != nil || fresp.Status != 200 {
+			return FailCheck(fmt.Sprintf("%s FAIL: fetch since [A1] answered %d %s (%v); want 200", row, fresp.Status, revisionErrorCode(fresp), err))
+		}
+		if !sameHashSet(got, []hash.Hash{a2, mb, b1}) {
+			return FailCheck(fmt.Sprintf("%s FAIL: A and B each pulled the other once and A edited again; A's fetch since [A1] returned %s; want only the versions after A1: A2, B's merge, B1 (r and A1 are behind since) (EXTENSION-REVISION 3.21 section 4.4.6)", row, named(got)))
+		}
+		// Control: B's own head after a further edit, which A cannot place.
+		own, err := d.version(map[string]entity.Entity{"f": f, "a": a1Leaf, "b": b2Leaf}, mb)
+		if err != nil {
+			return FailCheck("fixture: " + err.Error())
+		}
+		got, fresp, err = fetchVersions(own)
+		if err != nil || fresp.Status != 200 {
+			return FailCheck(fmt.Sprintf("%s control FAIL: fetch whose since is B's own head, not a version of A's history, answered %d %s (%v); want 200: an unplaceable since is a watermark, not a fault", row, fresp.Status, revisionErrorCode(fresp), err))
+		}
+		if !sameHashSet(got, []hash.Hash{a2, mb, b1, a1, r}) {
+			return FailCheck(fmt.Sprintf("%s control FAIL: fetch since B's own head, which A cannot place, returned %s; want the whole history: A2, B's merge, B1, A1, r", row, named(got)))
+		}
+		return PassCheck("A and B each pulled the other once and A edited again: B's pull with no since sent [A1], the head it last took from A, and a caller's since stands; A's fetch since [A1] returns only A2, B's merge and B1, and since B's own head, which A cannot place, the whole history")
+	})
+}
+
+// sameHashSet reports whether got and want hold the same versions, each once.
+func sameHashSet(got, want []hash.Hash) bool {
+	if len(got) != len(want) {
+		return false
 	}
-	return PassCheck("a pull with no since sends its remote pointer as since, a caller's since stands; at the responder a held since stops the walk and an unheld one walks the whole history, 200")
+	in := map[hash.Hash]bool{}
+	for _, v := range want {
+		in[v] = true
+	}
+	for _, v := range got {
+		if !in[v] {
+			return false
+		}
+		delete(in, v)
+	}
+	return len(in) == 0
 }
 
 // unreachablePeer gives the target a transport profile for a fresh peer id
@@ -1260,4 +1433,20 @@ func unreachablePeer(ctx context.Context, client *PeerClient) (string, string, f
 		}
 	}
 	return string(pid), addr, func() { kvRemovePaths(ctx, client, prefix+"primary", prefix+"primary-http") }, nil
+}
+
+// sinceHolds reports whether h is a member of `since` (FOLLOWING Am. 15
+// section 26.3: a list).
+func sinceHolds(s types.SinceList, h hash.Hash) bool {
+	for _, m := range s {
+		if m == h {
+			return true
+		}
+	}
+	return false
+}
+
+// sinceIs reports whether `since` is exactly the one version h.
+func sinceIs(s types.SinceList, h hash.Hash) bool {
+	return len(s) == 1 && s[0] == h
 }

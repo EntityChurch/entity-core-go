@@ -107,6 +107,11 @@ func TestPerFile_RevPullRacesGoingIn(t *testing.T) {
 	if ptr, _ := p.remoteRef(t); ptr != d1 {
 		t.Fatalf("the remote pointer is %s, want D1 %s, the head the pull read", ptr, d1)
 	}
+	// D1 was computed on receipt, which is its §9.2 check: marked durably,
+	// so a restart does not check it again (checkMarks).
+	if h, ok := p.local.LocationIndex.Get(checkedPath(testPH(p.local, "data/"), d1)); !ok || h != d1 {
+		t.Fatal("D1, checked on receipt, carries no durable check mark")
+	}
 }
 
 // REV-SINCE-IS-A-COVER (§12.4 site 2): F's pointer is D1; P goes in to D2,

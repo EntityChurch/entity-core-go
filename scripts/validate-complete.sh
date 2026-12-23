@@ -594,6 +594,13 @@ PASS3_ONLY="registry_issuer,substitute"
 # honest — the surface is UNARMED on this target, not covered.
 PASS4_ONLY="relay_store_bounds"
 
+# revision_perfile is the per-file merge's rows (arch's per-file proposal).
+# Per-file is a build switch at every seat that has it (rust FEATURES=perfile, go
+# -tags spike_perfile), so against the default target the category is SKIP
+# not-asked. It is scored in PASS 11, against a peer of the same type built
+# per-file.
+PERFILE_ONLY="revision_perfile"
+
 # PASS 6 and PASS 8 — every surface again, over a second and a third binding.
 #
 # The contract (channel DRAFT 3 §3) is validated only when the same layer A
@@ -662,7 +669,7 @@ binding_pass() {
         "${pi_val[@]}" \
         "${HASH_ARGS_VALIDATE[@]}" \
         -keepalive-envelope-ms 6000 \
-        -exclude "$T4_UNSATISFIABLE,$PASS3_ONLY,$PASS4_ONLY" \
+        -exclude "$T4_UNSATISFIABLE,$PASS3_ONLY,$PASS4_ONLY,$PERFILE_ONLY" \
         ${EXTRA:-}
     rc=$?
     if [ "${KEEP:-0}" != "1" ]; then
@@ -700,7 +707,7 @@ go run ./cmd/validate-peer \
     "${CH_VALIDATE[@]}" \
     "${PLAIN_REFUSED_VALIDATE[@]}" \
     -keepalive-envelope-ms 6000 \
-    -exclude "$T4_UNSATISFIABLE,$PASS3_ONLY,$PASS4_ONLY" \
+    -exclude "$T4_UNSATISFIABLE,$PASS3_ONLY,$PASS4_ONLY,$PERFILE_ONLY" \
     ${EXTRA:-}
 RC1=$?
 set -e
@@ -735,7 +742,7 @@ go run ./cmd/validate-peer \
     "${CH_VALIDATE[@]}" \
     -keepalive-envelope-ms 6000 \
     -profile core \
-    -exclude "$T4_UNSATISFIABLE,$PASS3_ONLY,$PASS4_ONLY" \
+    -exclude "$T4_UNSATISFIABLE,$PASS3_ONLY,$PASS4_ONLY,$PERFILE_ONLY" \
     ${EXTRA:-}
 RC1B=$?
 set -e
@@ -1190,16 +1197,66 @@ else
     SKIP10=1
 fi
 
-echo "PASS 0 $(outcome "${SKIP0:-0}" "$RC0") (conformance corpora, static) · PASS 0b $(outcome "${SKIP0B:-0}" "$RC0B") (conformance register, static) · PASS 1 exit $RC1 (all surfaces, closure scope) · PASS 1b exit $RC1B (core profile, same target) · PASS 2 exit $RC2 (serving_mode, namespace scope) · PASS 3 exit $RC3 (registry_issuer, registry posture) · PASS 4 exit $RC4 (relay_store_bounds, §8.1 armed) · PASS 5 $(outcome "${SKIP5:-0}" "$RC5") (serving_cap_scope, cap-token scope) · PASS 6 $(outcome "${SKIP6:-0}" "$RC6") (every surface, plain) · PASS 7 exit $RC7 (multi-peer, $TYPE as A) · PASS 7c-B exit $RC7CB (relay rotation, $TYPE as the relay) · PASS 7c-C exit $RC7CC (relay rotation, $TYPE as the destination) · PASS 7b exit $RC7B (role gating and relay destination grant, restrictive posture) · PASS 8 $(outcome "${SKIP8:-0}" "$RC8") (every surface, tls13) · PASS 9 exit $RC9 (active_format, SHA-384 home negotiated down) · PASS 10 $(outcome "${SKIP10:-0}" "$RC10") (host_process, the bridge installed and granted)"
-NOT_RUN=$(( ${SKIP0:-0} + ${SKIP0B:-0} + ${SKIP5:-0} + ${SKIP6:-0} + ${SKIP8:-0} ))
+# PASS 11 — revision_perfile against a per-file build of the target's type.
+#
+# Per-file is a build, not a flag: go builds it with -tags spike_perfile (its
+# peer binary is keyed by GOFLAGS, so this start never rebuilds the default
+# binary another pass's peer runs), rust with FEATURES=perfile (its image is
+# tagged and labelled apart; peer-manager refuses an image whose label is not
+# the build asked for). python has no per-file build: NOT RUN, never exit 0.
+# The category runs only under -perfile, which says the target is per-file; a
+# peer that is not fails every row rather than skipping them.
+RC11=0
+SKIP11=0
+echo
+if [ "$TYPE" = "go" ] || [ "$TYPE" = "rust" ]; then
+    echo "==> PASS 11 — revision_perfile: $TYPE built per-file"
+    PF_TARGET="vcpf-${STAMP}"
+    if [ "$TYPE" = "go" ]; then
+        PF_ADDR=$(GOFLAGS=-tags=spike_perfile go run ./cmd/peer-manager start --name "$PF_TARGET" --type "$TYPE" --debug \
+            "${HASH_ARGS_PEER[@]}" \
+            "${CH_PEER[@]}" \
+            | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
+    else
+        PF_ADDR=$(ENTITY_RUST_FEATURES=perfile go run ./cmd/peer-manager start --name "$PF_TARGET" --type "$TYPE" --debug \
+            "${HASH_ARGS_PEER[@]}" \
+            "${CH_PEER[@]}" \
+            | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
+    fi
+    set +e
+    if [ -z "$PF_ADDR" ]; then
+        echo "ERROR: the PASS 11 peer did not start" >&2
+        RC11=1
+    else
+        go run ./cmd/validate-peer \
+            -addr "$PF_ADDR" \
+            "${HASH_ARGS_VALIDATE[@]}" \
+            "${CH_VALIDATE[@]}" \
+            -perfile \
+            -category revision_perfile
+        RC11=$?
+    fi
+    set -e
+    if [ "${KEEP:-0}" != "1" ]; then
+        go run ./cmd/peer-manager stop "$PF_TARGET" >/dev/null 2>&1 || true
+    fi
+else
+    echo "==> PASS 11 — revision_perfile: NOT RUN ($TYPE has no per-file build)"
+    SKIP11=1
+fi
+
+echo "PASS 0 $(outcome "${SKIP0:-0}" "$RC0") (conformance corpora, static) · PASS 0b $(outcome "${SKIP0B:-0}" "$RC0B") (conformance register, static) · PASS 1 exit $RC1 (all surfaces, closure scope) · PASS 1b exit $RC1B (core profile, same target) · PASS 2 exit $RC2 (serving_mode, namespace scope) · PASS 3 exit $RC3 (registry_issuer, registry posture) · PASS 4 exit $RC4 (relay_store_bounds, §8.1 armed) · PASS 5 $(outcome "${SKIP5:-0}" "$RC5") (serving_cap_scope, cap-token scope) · PASS 6 $(outcome "${SKIP6:-0}" "$RC6") (every surface, plain) · PASS 7 exit $RC7 (multi-peer, $TYPE as A) · PASS 7c-B exit $RC7CB (relay rotation, $TYPE as the relay) · PASS 7c-C exit $RC7CC (relay rotation, $TYPE as the destination) · PASS 7b exit $RC7B (role gating and relay destination grant, restrictive posture) · PASS 8 $(outcome "${SKIP8:-0}" "$RC8") (every surface, tls13) · PASS 9 exit $RC9 (active_format, SHA-384 home negotiated down) · PASS 10 $(outcome "${SKIP10:-0}" "$RC10") (host_process, the bridge installed and granted) · PASS 11 $(outcome "${SKIP11:-0}" "$RC11") (revision_perfile, $TYPE built per-file)"
+# Every pass on the line above, counted: 0 0b 1 1b 2 3 4 5 6 7 7c-B 7c-C 7b 8 9 10 11.
+PASSES=17
+NOT_RUN=$(( ${SKIP0:-0} + ${SKIP0B:-0} + ${SKIP5:-0} + ${SKIP6:-0} + ${SKIP8:-0} + ${SKIP10:-0} + ${SKIP11:-0} ))
 if [ "$NOT_RUN" -gt 0 ]; then
-    echo "⚠ $NOT_RUN of the twelve passes did NOT RUN against this $TYPE peer. Quote this run as"
-    echo "  \"$((12 - NOT_RUN)) of twelve passes ran and exited 0\", never as \"all twelve passes exit 0\"."
+    echo "⚠ $NOT_RUN of the $PASSES passes did NOT RUN against this $TYPE peer. Quote this run as"
+    echo "  \"$((PASSES - NOT_RUN)) of $PASSES passes ran and exited 0\", never as \"all $PASSES passes exit 0\"."
 fi
 echo "Every pass prints its check_set_digest under its Summary line. A published number is that pass's"
 echo "P/W/F/S, this go commit and that digest (GUIDE-CONFORMANCE rule 7); a pass whose digest line reads"
 echo "UNAVAILABLE has no second anchor and is not publishable."
-echo "Zero failures AND zero skips is the bar for passes 1, 2, 3, 4, 5, 6, 7, 7b, 9 and 10 — read each COVERAGE"
+echo "Zero failures AND zero skips is the bar for passes 1, 2, 3, 4, 5, 6, 7, 7b, 9, 10 and 11 — read each COVERAGE"
 echo "block for anything that did not run, and close it rather than allowlisting it."
 echo
 echo "PASS 1b is the one pass that legitimately reports skips (~100), and the distinction"
@@ -1214,5 +1271,5 @@ if [ "$TREE_AT_END" != "$TREE_AT_START" ]; then
     echo "  either tree: re-run it with the tree left alone (docs may change; Go, go.mod and HEAD may not)."
     exit 1
 fi
-[ "$RC0" -eq 0 ] && [ "$RC0B" -eq 0 ] && [ "$RC1" -eq 0 ] && [ "$RC1B" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "$RC3" -eq 0 ] && [ "$RC4" -eq 0 ] && [ "$RC5" -eq 0 ] && [ "$RC6" -eq 0 ] && [ "$RC7" -eq 0 ] && [ "$RC7C" -eq 0 ] && [ "$RC7B" -eq 0 ] && [ "$RC8" -eq 0 ] && [ "$RC9" -eq 0 ] && [ "$RC10" -eq 0 ] || exit 1
+[ "$RC0" -eq 0 ] && [ "$RC0B" -eq 0 ] && [ "$RC1" -eq 0 ] && [ "$RC1B" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "$RC3" -eq 0 ] && [ "$RC4" -eq 0 ] && [ "$RC5" -eq 0 ] && [ "$RC6" -eq 0 ] && [ "$RC7" -eq 0 ] && [ "$RC7C" -eq 0 ] && [ "$RC7B" -eq 0 ] && [ "$RC8" -eq 0 ] && [ "$RC9" -eq 0 ] && [ "$RC10" -eq 0 ] && [ "$RC11" -eq 0 ] || exit 1
 exit 0

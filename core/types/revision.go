@@ -545,6 +545,32 @@ func RevisionResolveParamsDataFromEntity(e entity.Entity) (RevisionResolveParams
 	return d, nil
 }
 
+// SinceList is fetch-params' and pull-params' `since` (EXTENSION-REVISION
+// 3.21 §4.4.6): the versions the requester holds, a version being behind
+// `since` when it is behind any member. A pull passes the content versions
+// under its remote pointer: a cross-link (or a derived version) the remote
+// has replaced is no ancestor of what replaced it, so one such pointer is
+// unplaceable, while the content versions under it never are.
+//
+// An array of system/hash and nothing else. 3.20's single hash is refused
+// (the decode fails, and fetch and pull answer 400 invalid_params), as rust
+// and py refuse it: no sender of the old form is left in the cohort, and a
+// reader that still took one would hide a requester that never moved.
+type SinceList []hash.Hash
+
+// UnmarshalCBOR reads `since`: an array of hashes, and only that.
+func (s *SinceList) UnmarshalCBOR(data []byte) error {
+	if len(data) == 0 || data[0]>>5 != 4 { // major type 4: an array
+		return fmt.Errorf("since: an array of system/hash is required (EXTENSION-REVISION §4.4.6)")
+	}
+	var list []hash.Hash
+	if err := ecf.Decode(data, &list); err != nil {
+		return fmt.Errorf("since: %w", err)
+	}
+	*s = list
+	return nil
+}
+
 // RevisionFetchParamsData is the data payload for system/revision/fetch-params.
 //
 // `Remote` selects fetch's FOLLOWER half: set, the handler fetches from that
@@ -555,7 +581,7 @@ type RevisionFetchParamsData struct {
 	Prefix       string    `cbor:"prefix"`
 	RemotePrefix string    `cbor:"remote_prefix,omitempty"`
 	Remote       string    `cbor:"remote,omitempty"`
-	Since        hash.Hash `cbor:"since,omitzero"`
+	Since        SinceList `cbor:"since,omitempty"`
 	Depth        *uint64   `cbor:"depth,omitempty"`
 	// Frontier is H-12's cursor (PROPOSAL-A-KEPT-VERSION-KEEPS-EVERY-BYTE-IT-NAMES-AND-A-CONFIG-DELETE-NAMES-ITS-PREFIX
 	// §3f.4; arch -21-r G-20d-2): a set of versions, inclusive. The walk
@@ -590,7 +616,7 @@ type RevisionPullParamsData struct {
 	Prefix             string    `cbor:"prefix"`
 	RemotePrefix       string    `cbor:"remote_prefix,omitempty"`
 	Remote             string    `cbor:"remote,omitempty"`
-	Since              hash.Hash `cbor:"since,omitzero"`
+	Since              SinceList `cbor:"since,omitempty"`
 	Depth              *uint64   `cbor:"depth,omitempty"`
 	Strategy           string    `cbor:"strategy,omitempty"`
 	DeletionResolution string    `cbor:"deletion_resolution,omitempty"`

@@ -8,6 +8,7 @@ package revision
 // cut the walk at any `since` it held, until 2026-12-10.
 
 import (
+	"context"
 	"testing"
 
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -22,7 +23,7 @@ func TestPullSince_WalksFromTheLastHeadTakenFromThatRemote(t *testing.T) {
 	v1 := p.commitRemote(t)
 	pull := func(since hash.Hash) {
 		t.Helper()
-		resp := p.do(t, p.h, p.local, "pull", types.RevisionPullParamsData{Prefix: "data/", Remote: p.remoteID(), Since: since})
+		resp := p.do(t, p.h, p.local, "pull", types.RevisionPullParamsData{Prefix: "data/", Remote: p.remoteID(), Since: sl(since)})
 		if resp.Status != 200 {
 			t.Fatalf("pull: %d %s", resp.Status, errCode(t, resp))
 		}
@@ -113,13 +114,92 @@ func TestFetchSince_AVersionOutsideThisHistoryIsNoWatermark(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fr, _ := fetchResultOf(t, p.do(t, p.remoteH, p.remote, "fetch", types.RevisionFetchParamsData{Prefix: "data/", Since: stray.ContentHash}))
+	fr, _ := fetchResultOf(t, p.do(t, p.remoteH, p.remote, "fetch", types.RevisionFetchParamsData{Prefix: "data/", Since: sl(stray.ContentHash)}))
 	if !sameSet(fr.Versions, []hash.Hash{v3, v2, v1}) {
 		t.Errorf("fetch with a since outside data/'s history served %v, want the whole history", fr.Versions)
 	}
 	// Control: a since in the history still cuts the walk.
-	fr, _ = fetchResultOf(t, p.do(t, p.remoteH, p.remote, "fetch", types.RevisionFetchParamsData{Prefix: "data/", Since: v1}))
+	fr, _ = fetchResultOf(t, p.do(t, p.remoteH, p.remote, "fetch", types.RevisionFetchParamsData{Prefix: "data/", Since: sl(v1)}))
 	if !sameSet(fr.Versions, []hash.Hash{v3, v2}) {
 		t.Errorf("fetch since v1 served %v, want v3 and v2", fr.Versions)
+	}
+}
+
+// REV-PULL-SINCE-POINTER as 3.21 lands it: A and B both edit and each pulls
+// the other once; A edits again; B pulls A with no since. B's since is the
+// content versions under the head it last took from A (A1), and A's fetch
+// returns only the versions after it. Control: B passes its own head, one A
+// does not hold, and the walk returns the whole history. (After B pulls A
+// and A pulls B, A holds B's merge; go reads the control's "own head" as
+// B's head after a further local edit, the only one A cannot place.)
+func TestPullSince_EachPullsTheOtherOnce(t *testing.T) {
+	p := newRevPair(t) // local is B, remote is A
+	p.remote.Execute = func(ctx context.Context, uri, op string, params entity.Entity, _ ...handler.ExecuteOption) (*handler.Response, error) {
+		return p.h.Handle(ctx, &handler.Request{Operation: op, Params: params, Context: p.local})
+	}
+	storeEntity(t, p.remote, "data/a", "test/document", map[string]string{"k": "a1"})
+	a1 := p.commitRemote(t)
+	storeEntity(t, p.local, "data/b", "test/document", map[string]string{"k": "b1"})
+	b1 := commitPrefix(t, p.h, p.local, "data/")
+
+	if r := p.pull(t, nil); r.Status != 200 {
+		t.Fatalf("B pulls A: %d %s", r.Status, errCode(t, r))
+	}
+	mb, _ := p.local.LocationIndex.Get(headPath(testPH(p.local, "data/")))
+	r := p.do(t, p.remoteH, p.remote, "pull", types.RevisionPullParamsData{Prefix: "data/", Remote: string(p.local.LocalPeerID)})
+	if r.Status != 200 {
+		t.Fatalf("A pulls B: %d %s", r.Status, errCode(t, r))
+	}
+	storeEntity(t, p.remote, "data/a", "test/document", map[string]string{"k": "a2"})
+	a2 := p.commitRemote(t)
+	if ptr, _ := p.remoteRef(t); ptr != a1 {
+		t.Fatalf("rig: B's pointer for A is %s, want A1 %s, the head it last took", ptr, a1)
+	}
+
+	var sent []hash.Hash
+	var served []hash.Hash
+	p.wrap = func(op string, params entity.Entity, resp *handler.Response) *handler.Response {
+		if op == "fetch" {
+			_, sent, _ = decodeFetchParams(params.Data)
+			fr, _ := fetchResultOf(t, resp)
+			served = fr.Versions
+		}
+		return resp
+	}
+	if r := p.pull(t, nil); r.Status != 200 {
+		t.Fatalf("B pulls A again: %d %s", r.Status, errCode(t, r))
+	}
+	if len(sent) != 1 || sent[0] != a1 {
+		t.Errorf("B's since is %v; want the content versions under the head it last took from A: [A1 %s]", sent, a1)
+	}
+	for _, v := range served {
+		if v == a1 {
+			t.Errorf("A served A1 %s, the since itself", a1)
+		}
+	}
+	got := map[hash.Hash]bool{}
+	for _, v := range served {
+		got[v] = true
+	}
+	if !got[a2] || !got[mb] || !got[b1] || len(served) != 3 {
+		t.Errorf("A served %v; want only the versions after A1: A2 %s, B's merge %s, B1 %s", served, a2, mb, b1)
+	}
+
+	// Control: B's own head, one A does not hold.
+	storeEntity(t, p.local, "data/b", "test/document", map[string]string{"k": "b2"})
+	own := commitPrefix(t, p.h, p.local, "data/")
+	resp := p.do(t, p.h, p.local, "pull", types.RevisionPullParamsData{Prefix: "data/", Remote: p.remoteID(), Since: sl(own)})
+	if resp.Status != 200 {
+		t.Fatalf("control pull: %d %s", resp.Status, errCode(t, resp))
+	}
+	if len(sent) != 1 || sent[0] != own {
+		t.Fatalf("control: B's own since was replaced: sent %v, want [%s]", sent, own)
+	}
+	got = map[hash.Hash]bool{}
+	for _, v := range served {
+		got[v] = true
+	}
+	if !got[a1] || !got[a2] || !got[mb] || !got[b1] {
+		t.Errorf("control: a since A cannot place served %v; want the whole history (A1, B1, B's merge, A2)", served)
 	}
 }

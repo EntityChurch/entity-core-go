@@ -1,82 +1,68 @@
 package revision
 
 import (
-	"github.com/fxamacker/cbor/v2"
-
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
-// fetch's `since` is a list under per-file DRAFT 5 §12.4: a pull passes its
-// remote pointer's cover, because a version whose parents are its cover is
-// no ancestor of the one that replaces it, and a responder that cannot place
-// a single `since` serves the whole history (§12.4 site 2). A responder
-// reads either form in every build: one hash (REVISION 3.21) or a list. A
-// requester sends a list only under the spike, so the default build's bytes
-// on the wire are 3.21's.
+// fetch's `since` is a list (FOLLOWING Am. 15 §26; per-file DRAFT 5 §12.4):
+// a pull passes the content versions under its remote pointer, because a
+// cross-link or a derived version the remote has replaced is no ancestor of
+// what replaced it, and a responder that cannot place a lone `since` serves
+// the whole history. types.SinceList carries it: an array both ways; 3.20's
+// one hash is refused 400 invalid_params.
 
-// fetchParamsList is `system/revision/fetch-params` with `since` a list.
-type fetchParamsList struct {
-	Prefix       string      `cbor:"prefix"`
-	RemotePrefix string      `cbor:"remote_prefix,omitempty"`
-	Remote       string      `cbor:"remote,omitempty"`
-	Since        []hash.Hash `cbor:"since,omitempty"`
-	Depth        *uint64     `cbor:"depth,omitempty"`
-	Frontier     []hash.Hash `cbor:"frontier,omitempty"`
-}
-
-// decodeFetchParams reads fetch-params with `since` in either form. The
-// returned params' Since is zero; the list carries it.
+// decodeFetchParams reads fetch-params; the returned params' Since is
+// cleared, and the list carries it.
 func decodeFetchParams(data []byte) (types.RevisionFetchParamsData, []hash.Hash, error) {
-	var one types.RevisionFetchParamsData
-	if err := ecf.Decode(data, &one); err == nil {
-		since := sinceOf(one.Since)
-		one.Since = hash.Hash{}
-		return one, since, nil
-	}
-	var list fetchParamsList
-	if err := ecf.Decode(data, &list); err != nil {
+	var p types.RevisionFetchParamsData
+	if err := ecf.Decode(data, &p); err != nil {
 		return types.RevisionFetchParamsData{}, nil, err
 	}
-	return types.RevisionFetchParamsData{
-		Prefix: list.Prefix, RemotePrefix: list.RemotePrefix, Remote: list.Remote,
-		Depth: list.Depth, Frontier: list.Frontier,
-	}, list.Since, nil
+	since := []hash.Hash(p.Since)
+	p.Since = nil
+	return p, since, nil
 }
 
-// encodeFetchParams is fetch-params as this build sends them: `since` a list
-// under the spike, one hash otherwise. A list of more than one member is
-// sent as a list in any build; only the spike makes one.
+// encodeFetchParams is fetch-params with `since` the list.
 func encodeFetchParams(p types.RevisionFetchParamsData, since []hash.Hash) (entity.Entity, error) {
-	if !perFile && len(since) <= 1 {
-		if len(since) == 1 {
-			p.Since = since[0]
+	p.Since = types.SinceList(since)
+	return p.ToEntity()
+}
+
+// contentUnder is the content versions under v (FOLLOWING §26.3; per-file
+// §12.4): a derived version's parents under the spike (its cover, §10.4),
+// a cross-link's under() (§21.3), and v itself for any other version. ok is
+// false where a version the classification reads is not held; the caller
+// then reads v by ancestry, as before §26.
+func contentUnder(cs store.ContentStore, v hash.Hash) (members []hash.Hash, ok bool) {
+	if perFile {
+		if e, held := loadVersionFromStore(cs, v); held && e.Derived && len(e.Parents) > 0 {
+			return append([]hash.Hash(nil), e.Parents...), true
 		}
-		return p.ToEntity()
 	}
-	raw, err := ecf.Encode(fetchParamsList{
-		Prefix: p.Prefix, RemotePrefix: p.RemotePrefix, Remote: p.Remote,
-		Since: since, Depth: p.Depth, Frontier: p.Frontier,
-	})
-	if err != nil {
-		return entity.Entity{}, err
+	cw := newCoverWalk(cs)
+	u := cw.under(v)
+	if !cw.shallow.IsZero() || len(u) == 0 {
+		return nil, false
 	}
-	return entity.NewEntity(types.TypeRevisionFetchParams, cbor.RawMessage(raw))
+	return u, true
 }
 
 // pointerCover is what a pull passes as `since` for a remote pointer at v:
-// v's cover (§12.4). That is v's parents when v is a derived version, whose
-// parents are its cover (§10.4), and v itself otherwise.
+// the content versions under it (§26.3), or v itself where they cannot be
+// read. The mutation (REV-SINCE-IS-UNDER) passes the pointer alone.
 func pointerCover(hctx *handler.HandlerContext, v hash.Hash) []hash.Hash {
 	if v.IsZero() {
 		return nil
 	}
-	if perFile && !mutSinceOne {
-		if e, ok := loadVersion(hctx, v); ok && e.Derived && len(e.Parents) > 0 {
-			return append([]hash.Hash(nil), e.Parents...)
+	if !mutSinceOne {
+		if u, ok := contentUnder(hctx.Store, v); ok {
+			return u
 		}
 	}
 	return []hash.Hash{v}

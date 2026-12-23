@@ -79,6 +79,7 @@ func AllCategories() []string {
 		catResourceBounds,
 		catResourceEffective,
 		catRevision,
+		catRevisionPerFile,
 		catRole,
 		catRoute,
 		catSecurity,

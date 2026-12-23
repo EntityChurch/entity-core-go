@@ -102,6 +102,8 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 	// FOLLOWING Am. 10's single-peer rows (revision_same_root.go).
 	declareRevSameRootRows(r)
 	declareRevAm8Rows(r)
+	// FOLLOWING Am. 16's rows (revision_following_am16.go).
+	declareRevAm16Rows(r)
 	r.Declare(rowRevShallowRefuses, revShallowRefusesDecl)
 	r.Declare(rowRevShallowCommon, revShallowCommonDecl)
 	r.Declare(rowRevShallowRelation1, revShallowRelation1Decl)
@@ -2722,6 +2724,7 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 	addDraft2RuleRows(ctx, client, r)
 	addRevSameRootRows(ctx, client, r)
 	addRevAm8Rows(ctx, client, r)
+	addRevAm16Rows(ctx, client, r)
 
 	return r.Results()
 }

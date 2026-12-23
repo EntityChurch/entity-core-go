@@ -57,8 +57,9 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 	}
 
 	// H-12's cursor (KEPT §3f.4; arch -21-r G-20d-2): with `frontier`, the
-	// walk begins AT each listed version, inclusive, instead of the head, and
-	// still stops at `since`. Each must be a version of this prefix's history
+	// walk begins AT each listed version, inclusive, instead of the head.
+	// Each listed version is returned, and the walk from it still stops at
+	// `since` (FOLLOWING §28.2). Each must be a version of this prefix's history
 	// — reachable from one of its references — or the answer is the one a
 	// version not held gets: 404 version_not_found.
 	starts := params.Frontier
@@ -118,7 +119,7 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 		}
 		since = append(since, s)
 	}
-	_, versionHashes, hasMore := walkHistoryFrom(hctx.Store, starts, limit, since)
+	_, versionHashes, hasMore := walkHistoryFrom(hctx.Store, starts, limit, since, len(params.Frontier) > 0)
 
 	// The frame budget (§4.4.6): versions in walk order while they fit in
 	// one frame, and at least one; a cut sets has_more. Each costs its own
@@ -169,7 +170,8 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 	}
 
 	// has_more is §3f.4's: a version reachable from the walk's start, and
-	// not at `since`, was not returned (walkHistoryFrom). It was "the page is
+	// either listed in `frontier` or not behind `since`, was not returned
+	// (walkHistoryFrom; FOLLOWING §28.2). It was "the page is
 	// full", which answered true for a history of exactly `depth` versions.
 	result := types.RevisionFetchResultData{
 		Head:     head,
@@ -193,6 +195,13 @@ func (h *Handler) handleFetch(ctx context.Context, req *handler.Request) (*handl
 // it was dropped as unplaceable (H-15), and how many versions were served.
 // Nil in every build but a counting one (fetchcount.go; arch -16-n A-16n-1).
 var fetchObserved func(page, sinceGiven, sinceDropped bool, served int)
+
+// fetchReceived, when set, is told of every fetch page a follower received:
+// the versions served, and how many of them it already held (a version it
+// had from another peer, which `since` named no ancestor of); and the bytes
+// of the entities the page included, and of those it already held. Counting
+// builds only.
+var fetchReceived func(served, alreadyHeld, bytes, heldBytes int)
 
 // fetchDropWhy, when set, is told why a since was dropped (diagnostic).
 var fetchDropWhy func(hctx *handler.HandlerContext, ph string, since hash.Hash, held bool)

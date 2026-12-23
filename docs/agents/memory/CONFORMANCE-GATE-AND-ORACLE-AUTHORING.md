@@ -391,6 +391,12 @@ information only, and both siblings were re-run back to back at the final tip wi
 in three weeks, every one caught at the end and paid for with a re-run, is the case for the PreToolUse hook above. It
 is still unbuilt.
 
+**Fifth bite, 2026-12-17: a gate against a SIBLING still builds go from this tree.** rust's gate was running; a
+mutation of `ext/revision/resolve.go` was applied to show a new row's teeth on a separate go probe peer, on the
+reading that a rust gate does not touch go. It does: the validator is `go run` per pass, and pass 7's other peer and
+every multi-peer fixture are go peers built from disk. ⛔ fired, the run was void, and rust was re-run clean. **The
+target's type does not exempt the tree.** Teeth checks go before the gate, after it, or in a scratch worktree.
+
 ## A failure that does not reproduce in isolation may be caused by what ran before it (2026-11-02)
 
 py's pass 1b failed 69 of 79 `session_layer` rows with `no flight 2: EOF` in 22 ms, at two go runs. go re-ran
@@ -1438,7 +1444,8 @@ it never falls back to an unconditional write. **A row for such a condition land
 through a seam (`applyGapHook`), or it proves nothing. **To find one in a many-peer run:** the per-peer sync-hook trace
 (`treeTrace`, printed by K5) names the operation that took a value off its path, with the value it replaced.
 Enforcement: `TestRevApplyBindingIsConditionalInTheGap`, `TestNotifyingSetIfSeesAWriteThatLandedAfterTheRead` (red
-with the locked re-read removed). **Known instance not converted:** `checkout`'s force-state binds (go `-16-f` §2).
+with the locked re-read removed). `checkout`'s force-state binds (go `-16-f` §2) were converted at `2f6e9696`
+(A-16j-2: `bindIfLiveHolds`, `TestRevCheckoutLeavesALiveWrite`).
 
 ## A strategy that keeps every side cannot show a write lost: run a conflict claim where nothing is kept beside (2026-12-16 (d), ratified: second bite)
 
@@ -1471,3 +1478,37 @@ reads only the peer's own record (`scenario_test.go`).
 - **A run under `systemd-run --scope -p MemoryMax=…` that the shell reports as `Terminated` (exit 143) was killed by
   its memory cap.** The kernel's memcg OOM kill reads like a timeout. `journalctl --since -15min | grep oom-kill` says
   which. Run each shape of a cost measurement in its own capped process: shapes in one process sum their heaps.
+
+## A many-peer run says what it built — and the stamp is how you find out it ran somewhere else (2026-12-17)
+
+**What happened.** A red run (four K5, one K4) could not be attributed, because nothing recorded which code it
+compiled; arch had to reconstruct from a reflog that an older `perfile.go` might have been on disk (lead 1: not
+reproduced, 0/30 with that exact combination, and the swap was 1.5 s long, 32 s after a warm-cache launch). The
+harness now logs, at start and end, the commit, a digest of `git diff HEAD`, the `ext/revision` sources on disk, and
+the sources **as compiled** (embedded under `spike_perfile`, `fetchcount` or `srcdigest`; a build that does not embed
+says *not recorded*, never *matches*). Compiled ≠ disk, or a tree that changed during the run, fails it.
+
+**It caught its own operator the same day.** Two hunts launched as `cd $wt && ( load loop ) & go test …` ran in the
+*main* tree: `&` backgrounds the whole `cd && (…)` list, so only the loop changed directory. The stamp named the main
+tree's commit and diff, and its end check failed when the main tree moved. The first reading blamed the build cache
+(commit `e94d6771`'s message says so, and is wrong); the stamp was right. **Launch a long run as
+`(cd "$wt" && …)` in one subshell, and read the stamp's first line before reading any result.**
+
+**And judge supersession by the design's rule, not by what was shown.** K5 read what a later put replaced from its
+parent's *binding*, which is the shown entity; under `manual`, a write made while a record is open resolves every
+write it names. `resolvedBy`: a recorded put or delete at the path whose writing version descends from the write's —
+never an auto-version of what a merge left, so a transcription that drops a write is still a K5.
+
+
+## A test that carries a row's name is that row only once the row's own mutation turns it red (2026-12-17 (d), candidate)
+
+**What happened.** FOLLOWING §28.4 named `REV-CHECKOUT-LEAVES-A-LIVE-WRITE` with the mutation *"the unconditional
+bind"*. go already had `TestRevCheckoutLeavesALiveWrite`, so the row looked covered. Built under `mut_checkoutbind` it
+**stayed green**: it lands its put inside checkout's own read and bind (§25.5, the gap above), and the mutation only
+changes what checkout reads *before* that. §28.4's shape, a put made before the checkout starts, had no test at all.
+The name matched; the seam did not.
+
+**The rule:** before claiming an existing test is a named row, build the row's named mutation and run the test under
+it. Green means it is a different row, however it is named. Write the row's own test, and say in both docstrings
+which seam each one drives. Enforcement: `TestFollowingAm16_RevCheckoutLeavesALiveWrite` (red under
+`mut_checkoutbind`; the gap test is not). Candidate: one bite.

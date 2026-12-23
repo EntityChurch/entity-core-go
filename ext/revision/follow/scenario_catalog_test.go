@@ -120,7 +120,10 @@ func TestScenario(t *testing.T) {
 		reps = v
 	}
 	seed := scenarioSeed(t)
+	stamp := takeBuildStamp()
 	t.Logf("seed %d · mutation %s · harness %s", seed, mutation(), harnessDigest())
+	t.Logf("build: %s", stamp)
+	defer func() { stamp.check(t, takeBuildStamp()) }()
 	defer writeReport(t)
 	for _, s := range catalog() {
 		base := strings.SplitN(s.ID, "/", 2)[0]
