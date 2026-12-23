@@ -200,6 +200,10 @@ type ExecuteOpts struct {
 	// Per-dispatch and NOT inherited by sub-dispatches — it marks only the one
 	// advance the delivery mechanism initiated. See WithReactiveTrigger.
 	ReactiveTrigger bool
+	// OpenConnectionOnly adds core -I's mark to this sub-request (see
+	// HandlerContext.OpenConnectionOnly). A handler may add it; nothing
+	// removes it.
+	OpenConnectionOnly bool
 	// StoredCapability marks Capability as STORED authority: a capability
 	// this request did not carry and the wire-entry verify_request never saw
 	// — a continuation's dispatch_capability, accepted at install and wielded
@@ -297,6 +301,38 @@ func WithChainDepth(d uint64) ExecuteOption {
 // correction).
 func WithReactiveTrigger() ExecuteOption {
 	return func(o *ExecuteOpts) { o.ReactiveTrigger = true }
+}
+
+// WithOpenConnectionOnly marks a handler-initiated dispatch
+// open_connection_only (core -I I1): it, and every sub-dispatch it causes on
+// this peer, is carried by a session already established with its target or
+// fails 503 no_open_connection. A handler may add the mark to a sub-request;
+// there is no option that removes it.
+func WithOpenConnectionOnly() ExecuteOption {
+	return func(o *ExecuteOpts) { o.OpenConnectionOnly = true }
+}
+
+// openConnectionOnlyKey carries core -I's mark on a context.Context, so that
+// the outbound dispatch layer, which receives a ctx and no HandlerContext,
+// reads it before it begins a session.
+type openConnectionOnlyKey struct{}
+
+// ContextOpenConnectionOnly returns ctx carrying core -I's mark. A ctx is
+// never built from the wire, so the mark cannot arrive in one.
+func ContextOpenConnectionOnly(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, openConnectionOnlyKey{}, true)
+}
+
+// OpenConnectionOnlyFrom reports whether ctx carries core -I's mark.
+func OpenConnectionOnlyFrom(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(openConnectionOnlyKey{}).(bool)
+	return v
 }
 
 // DispatchOrigin says whose act a dispatch is (core -C Amendment 1, §6):
@@ -445,7 +481,17 @@ type HandlerContext struct {
 	// marks only the advance the delivery mechanism initiated — never its
 	// onward chain dispatches.
 	ReactiveTrigger bool
-	Included        map[hash.Hash]entity.Entity
+	// OpenConnectionOnly is core -I's mark (ENTITY-CORE-PROTOCOL §6.8
+	// *Context propagation* as -I I1 adds it): while set, an outbound
+	// dispatch made under this context begins no session and dials no
+	// transport. It is carried by a session already established with its
+	// target, in either direction, or it fails 503 no_open_connection. Set
+	// where a dispatch starts on this peer (LocalExecuteRequest) or added to
+	// a sub-request (WithOpenConnectionOnly). Every sub-dispatch inherits it
+	// and nothing clears it. It is never on the wire: an inbound EXECUTE
+	// starts a context without it.
+	OpenConnectionOnly bool
+	Included           map[hash.Hash]entity.Entity
 	// Execute dispatches a local or remote EXECUTE request from within a handler.
 	// Injected by the Dispatcher at dispatch time to avoid import cycles.
 	// Handlers call this to invoke other handlers, governed by capabilities and bounds.

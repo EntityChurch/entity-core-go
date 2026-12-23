@@ -129,6 +129,13 @@ type LocalExecuteRequest struct {
 	// Only then does a zero CallerCapability pass a caller check. Unset, a
 	// zero CallerCapability has no authority and every caller check refuses.
 	PeerOwnAct bool
+
+	// OpenConnectionOnly starts the dispatch under core -I's mark
+	// (HandlerContext.OpenConnectionOnly): it, and every sub-dispatch it
+	// causes on this peer, begins no session. A remote target is reached only
+	// over a session already established with it, else 503
+	// no_open_connection. For a pass a timer starts.
+	OpenConnectionOnly bool
 }
 
 // DispatchLocalExecute performs an in-process EXECUTE through the V7 §6.6
@@ -160,6 +167,8 @@ func (d *Dispatcher) DispatchLocalExecute(ctx context.Context, req LocalExecuteR
 		RequestID:         req.RequestID,
 		Bounds:            req.Bounds,
 		Included:          req.Included,
+		// Core -I I1: set where the dispatch starts.
+		OpenConnectionOnly: req.OpenConnectionOnly,
 	}
 	rootCtx.Execute = d.makeLocalExecute(ctx, rootCtx)
 	rootCtx.GoAsync = d.submitAsync
@@ -197,6 +206,15 @@ func (d *Dispatcher) DispatchLocalExecute(ctx context.Context, req LocalExecuteR
 func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *handler.HandlerContext) func(ctx context.Context, uri, operation string, params entity.Entity, opts ...handler.ExecuteOption) (*handler.Response, error) {
 	return func(ctx context.Context, uri, operation string, params entity.Entity, opts ...handler.ExecuteOption) (*handler.Response, error) {
 		execOpts := handler.ApplyOpts(opts)
+
+		// Core -I I1: the mark is inherited from the caller's context, may be
+		// added by the option or by a ctx already carrying it, and is never
+		// removed. It rides ctx into the outbound layer (core/peer reads it
+		// before beginning a session), whatever ctx the handler passed.
+		openOnly := callerCtx.OpenConnectionOnly || execOpts.OpenConnectionOnly || handler.OpenConnectionOnlyFrom(ctx)
+		if openOnly && !handler.OpenConnectionOnlyFrom(ctx) {
+			ctx = handler.ContextOpenConnectionOnly(ctx)
+		}
 
 		// core -C Amendment 1 / H-13: a dispatch that serves no principal and is
 		// not the peer's own act has no authority, so nothing it causes runs —
@@ -556,6 +574,8 @@ func (d *Dispatcher) makeLocalExecute(parentCtx context.Context, callerCtx *hand
 			// chain dispatches as reactive too.
 			ReactiveTrigger: execOpts.ReactiveTrigger,
 			Included:        callerCtx.Included,
+			// Core -I I1: every sub-request inherits the mark.
+			OpenConnectionOnly: openOnly,
 		}
 		childCtx.Execute = d.makeLocalExecute(ctx, childCtx)
 		childCtx.GoAsync = d.submitAsync

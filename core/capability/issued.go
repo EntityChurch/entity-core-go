@@ -181,9 +181,11 @@ func chainRoot(capEntity entity.Entity, rctx RevocationContext) (entity.Entity, 
 // nothing named. A record whose root is not stored, does not decode, or whose
 // marker read fails is counted and reported in the error, and so is a stored
 // authority entry whose bound entity is not held (F15), whose minted_under
-// does not decode, or whose chain does not resolve to a root; the roots it
-// could judge are still returned. A withdrawal is not complete while the
-// error stands: one that drops it would leave a token live without saying so.
+// does not decode (its data not a map included, §15.3), or whose chain does
+// not resolve to a root; the roots it could judge are still returned. A
+// withdrawal is complete when a naming that returns no error has been
+// followed by the revoke of every root it names (F18); an entry repaired or
+// removed is judged by calling this again, never by reading the store later.
 func IssuedRootsFor(cs store.ContentStore, li store.LocationIndex, grantee hash.Hash) ([]hash.Hash, error) {
 	if cs == nil || li == nil {
 		return nil, fmt.Errorf("%w: issued roots: no store or tree to read the records from", ecerrors.ErrStorage)
@@ -351,13 +353,15 @@ func authorityBindings(li store.LocationIndex) ([]store.LocationEntry, error) {
 
 // storedMintedUnder reads the minted_under of a stored entry by the field,
 // whatever the entry's type (-F F11): the top-level minted_under member of its
-// data. carries is false for data that is not a map, a map with no such
-// member, or minted_under null (§1.3: null is absent). A member that is
-// present and does not decode as a hash is an error: the entry may rest on a
-// root, and that cannot be read.
+// data. carries is false for a map with no such member, or minted_under null
+// (§1.3: null is absent). Data that is not a map does not decode, and neither
+// does a member that is present and not a hash: each is an error, because the
+// entry may rest on a root and that cannot be read (-F §15.3: *does not
+// decode* is the decoder's verdict, and a withdrawal's completeness does not
+// rest on the decoder being right).
 func storedMintedUnder(e entity.Entity) (link hash.Hash, carries bool, err error) {
 	if len(e.Data) == 0 || e.Data[0]>>5 != 5 { // CBOR major type 5: a map
-		return hash.Hash{}, false, nil
+		return hash.Hash{}, false, fmt.Errorf("data is not a map, so it does not decode")
 	}
 	raw, ok, err := mapMember(e.Data, mintedUnderKey)
 	if err != nil {

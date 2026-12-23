@@ -1,6 +1,6 @@
 package validate
 
-// Core PROPOSAL-POST-0.8.4-H DRAFT 1 §6: a capability is a
+// Core -H §6, folded into ENTITY-CORE-PROTOCOL 0.8.4.10: a capability is a
 // system/capability/token at every link, or the type separates nothing (H1:
 // verify_capability_chain refuses a collected entity of another type, 403
 // capability_denied, with M3's structural checks and before any signature).
@@ -31,7 +31,7 @@ import (
 const (
 	rowH1Presented = "chain_presented_entity_of_another_type_403_capability_denied"
 	rowH2Parent    = "chain_parent_link_of_another_type_403_capability_denied"
-	hRef           = "ENTITY-CORE-PROTOCOL §5.5 verify_capability_chain as core PROPOSAL-POST-0.8.4-H DRAFT 1 H1 amends it"
+	hRef           = "ENTITY-CORE-PROTOCOL 0.8.4.10 §5.5 verify_capability_chain (core -H H1, folded)"
 	// hOtherType is the type -H §6 names: open, so it keeps a token's fields.
 	hOtherType = "primitive/any"
 )

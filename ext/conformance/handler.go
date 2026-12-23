@@ -116,6 +116,14 @@ type DispatchOutboundData struct {
 	// link. It belongs to the presented arm: without the triple it is
 	// 400 invalid_params. The carrier for core POST-0.8.3.37-A's A-b and A-d.
 	ReentryAncestors []cbor.RawMessage `cbor:"reentry_ancestors"`
+	// OpenConnectionOnly asks this peer to make its sub-dispatch marked
+	// open_connection_only (core -I I1: a handler adds the mark to a
+	// sub-request it dispatches). It is the harness's local entry point for
+	// the mark, behind the same --validate opt-in: the request asks the peer
+	// to run a marked dispatch of its own, and the mark itself is never on
+	// the wire, so the EXECUTE that leaves this peer carries nothing of it.
+	// Absent or false, the dispatch is unmarked, as before.
+	OpenConnectionOnly bool `cbor:"open_connection_only,omitempty"`
 }
 
 // DispatchOutboundResult is the §7a.1 result shape — the downstream
@@ -340,6 +348,10 @@ func (h *DispatchOutboundHandler) Handle(ctx context.Context, req *handler.Reque
 		resp, _ := handler.NewErrorResponse(400, "invalid_params",
 			"build outbound params entity: "+err.Error())
 		return resp, nil
+	}
+
+	if d.OpenConnectionOnly {
+		execOpts = append(execOpts, handler.WithOpenConnectionOnly())
 	}
 
 	// Originate one outbound EXECUTE through the §6.13(b) seam. hctx.Execute

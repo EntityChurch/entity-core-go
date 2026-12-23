@@ -1,6 +1,6 @@
 package validate
 
-// Core PROPOSAL-POST-0.8.4-G DRAFT 1 §6: a grant scoped away from this peer
+// Core -G §6, folded into ENTITY-CORE-PROTOCOL 0.8.4.10: a grant scoped away from this peer
 // authorizes none of its paths (G1: check_path_permission matches peers
 // against the local peer, in the same grant).
 //
@@ -48,7 +48,7 @@ const (
 	rowG1Listing = "path_check_peers_listing_omits_entry_scoped_away"
 	rowG2Read    = "path_check_peers_extract_omits_path_scoped_away"
 	rowG3Write   = "path_check_peers_merge_refuses_path_scoped_away"
-	gRef         = "ENTITY-CORE-PROTOCOL §6.3 check_path_permission as core PROPOSAL-POST-0.8.4-G DRAFT 1 G1 amends it"
+	gRef         = "ENTITY-CORE-PROTOCOL 0.8.4.10 §6.3 check_path_permission (core -G G1, folded)"
 )
 
 func runGRows(ctx context.Context, r *CheckRunner, client *PeerClient) {

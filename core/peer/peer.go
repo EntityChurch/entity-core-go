@@ -676,6 +676,11 @@ func (p *Peer) WebSocketAddrs() []net.Addr {
 // Connect dials a remote peer. An address that names its channel
 // (SplitChannelAddress) is dialed over that binding and no other.
 func (p *Peer) Connect(ctx context.Context, addr string) (*Connection, error) {
+	// Core -I I1: a dispatch marked open_connection_only dials no transport.
+	// establishRemote refuses first; this is the floor under every dial.
+	if handler.OpenConnectionOnlyFrom(ctx) {
+		return nil, ErrNoOpenConnection
+	}
 	channel, hostport, err := SplitChannelAddress(addr)
 	if err != nil {
 		return nil, err
@@ -860,6 +865,11 @@ func (p *Peer) webSocketHandler(localURL func() string, urlPath string) http.Han
 // *Connection that drives the same handshake + Execute paths TCP uses.
 // The wire codec is byte-identical (V7 §6.5.2c L864 framing reuse).
 func (p *Peer) ConnectWebSocket(ctx context.Context, url string) (*Connection, error) {
+	// Core -I I1: a dispatch marked open_connection_only dials no transport.
+	// establishRemote refuses first; this is the floor under every dial.
+	if handler.OpenConnectionOnlyFrom(ctx) {
+		return nil, ErrNoOpenConnection
+	}
 	// One deadline from here to a verified authenticate response, the
 	// upgrade included (dialEstablishDeadline).
 	by := establishDeadline(ctx)

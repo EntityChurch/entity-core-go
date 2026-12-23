@@ -186,6 +186,10 @@ func (h *Handler) makeEvalContext(hctx *handler.HandlerContext, registerDep func
 		ServeBound:       hctx.ServeBound,
 		PeerOwnAct:       hctx.PeerOwnAct(),
 		RegisterDep:      registerDep,
+		// The allowance is a term of the entry that authorized this eval,
+		// dispatch's matched entry, as the budget is (EXTENSION-COMPUTE 3.40
+		// §4.2; core §5.2 G4).
+		HasContentStoreAccess: contentStoreAccessOf(hctx.MatchingGrant),
 		DispatchExecute: func(path, op string, resource *types.ResourceTarget, params entity.Entity, override *entity.Entity) (*handler.Response, error) {
 			cap := hctx.CallerCapability
 			if override != nil {
@@ -322,6 +326,23 @@ func computeConstraintsOfGrant(g *types.GrantEntry) (ops, depth int) {
 		return 0, 0
 	}
 	return computeLimitsFrom(constraints)
+}
+
+// contentStoreAccessOf reads `allowances.content_store_access` from ONE
+// grant entry: the entry that authorized the evaluation (EXTENSION-COMPUTE
+// 3.40 §4.2's table; core §5.2 G4). Only the value true carries it. No entry,
+// no allowances, or allowances that do not decode carry nothing: an allowance
+// expands access, so what cannot be read grants none.
+func contentStoreAccessOf(g *types.GrantEntry) bool {
+	if g == nil || len(g.Allowances) == 0 {
+		return false
+	}
+	var allowances map[string]interface{}
+	if err := ecf.Decode(g.Allowances, &allowances); err != nil {
+		return false
+	}
+	v, ok := allowances["content_store_access"].(bool)
+	return ok && v
 }
 
 // computeConstraintsOfToken finds the tightest compute limits across every grant

@@ -55,6 +55,7 @@ func main() {
 	plainRefused := flag.Bool("plain-refused", false, "assert the target was started WITHOUT plain: declares session_layer's plain_refused_unless_enabled row (a plain open is closed with no byte, channel DRAFT 3 §4.4 rule 3)")
 	requireCarried := flag.Bool("require-carried-admission", false, "the target builds EXTENSION-INBOX §3.2a carried admission: a carried-admission control that does not execute is a FAIL, not NOT APPLICABLE (the gate sets it for go)")
 	requireFetchClient := flag.Bool("require-fetch-client", false, "the target builds EXTENSION-REVISION fetch client mode (fetch with remote): a client-fetch control that shows none is a FAIL, not NOT APPLICABLE (the gate sets it for go and python)")
+	requireOpenOnly := flag.Bool("require-open-connection-only", false, "the target builds core -I (a dispatch marked open_connection_only begins no session) and its §7a dispatch-outbound honours open_connection_only: the origination.open_connection_only_* rows are declared and fail closed. Unset, they are not in the check set: -I is not folded, so a peer measured against the folded core is not scored on it (the gate sets it for go)")
 	failuresOnly := flag.Bool("failures-only", false, "show only failed/skipped/warned checks (suppresses passing checks)")
 	exclude := flag.String("exclude", "", "comma-separated selectors to exclude from output — either a whole category (local_files) or a single check (serving_mode.content_get_out_of_scope_404). Prefer the check form: excluding a category to silence a handful of checks stops scoring every other check in it, which is how a peer failing all of closure-scope serving still reported 0 failures.")
 	only := flag.String("only", "", "comma-separated selectors (a category, or category.check) — score ONLY these; every other check runs but is excluded. A selector that matches no check is an error (exit 1), never an empty pass. For a posture pass that arms one surface the main pass cannot.")
@@ -68,6 +69,7 @@ func main() {
 	flag.Parse()
 	validate.RequireCarriedAdmission = *requireCarried
 	validate.RequireFetchClient = *requireFetchClient
+	validate.RequireOpenConnectionOnly = *requireOpenOnly
 	validate.ExpectPlainRefused = *plainRefused
 	validate.FloorWebSocketURL = *wsURL
 	if err := validate.UseChannel(*channel); err != nil {

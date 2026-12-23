@@ -50,6 +50,8 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 	r.Declare("dispatch_outbound_third_peer_root_refused", "ENTITY-CORE-PROTOCOL §1.4 PD-2 (0.8.2.19) chain-ROOT granter = target (keystone F196, G-K41-1) — a single-signer credential whose chain root is a third peer C (neither the target nor the peer under test), grantee this peer, otherwise valid and covering, relaxes nothing: the sub-dispatch falls to the handler grant and is refused before it reaches the target. Control: the same credential minted by the target relaxes Dimension 4 and reaches it")
 	r.Declare("dispatch_outbound_multisig_root_refused", "GUIDE-CONFORMANCE §7a.1 plural carrier + §2.4b + §7a.1a + ENTITY-CORE-PROTOCOL §1.4 (0.8.2.19 E3/F66) — a K-of-2 multi-sig-rooted credential (the target is one of two signers) is NOT the target's sole authority and MUST NOT relax Dimension 4, even though VerifyChain accepts the root; the sub-dispatch falls to ambient and the foreign target is refused. That antecedent — VerifyChain accepting the root — is ESTABLISHED, not merely asserted, by the single-sig target-minted positive control on the SAME probe (granter form the only variable): the credential is otherwise valid and covering, so the deny is attributable to the multi-sig root and not to any unrelated defect in the mint. A deny-only check MUST establish its own antecedent, and this row names the arm that does (the single-sig control)")
 
+	declareOpenConnectionOnlyRows(r)
+
 	var subResults []CheckResult
 
 	r.Run("reference_connect", func() CheckOutcome {
@@ -416,6 +418,8 @@ func runOriginationCore(ctx context.Context, target *PeerClient, referenceAddr s
 		}
 	}
 
+	runOpenConnectionOnlyRows(ctx, r, target)
+
 	results := r.Results()
 	results = append(results, subResults...)
 	return results
@@ -458,6 +462,7 @@ func runOrigination(ctx context.Context, target *PeerClient, referenceAddr strin
 	r.Declare("chain_sync", "sub-suite DRIVER (not a spec vector) — runs the chain-sync sub-suite; its checks are scored under their own categories, this only reports that the sub-suite executed")
 	r.Declare("psync", "sub-suite DRIVER (not a spec vector) — runs the prefix extract+merge sync sub-suite; its checks are scored under their own categories")
 	r.Declare("filesync", "sub-suite DRIVER (not a spec vector) — runs the file-sync sub-suite; SKIPs unless the local/files handler is present on both peers")
+	declareOpenConnectionOnlyRows(r)
 
 	// Sub-suite results collected separately (they carry their own categories).
 	var subResults []CheckResult
@@ -598,6 +603,8 @@ func runOrigination(ctx context.Context, target *PeerClient, referenceAddr strin
 			ref.(*PeerClient).Close()
 		}
 	}
+
+	runOpenConnectionOnlyRows(ctx, r, target)
 
 	// Merge runner's own declared checks with sub-suite results.
 	results := r.Results()

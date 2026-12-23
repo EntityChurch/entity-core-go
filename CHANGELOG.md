@@ -158,6 +158,18 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Added
 
+- **A dispatch can be marked so that it opens no connection.** Set
+  `protocol.LocalExecuteRequest.OpenConnectionOnly` where a dispatch starts
+  (for a pass a timer runs), or add `handler.WithOpenConnectionOnly()` to a
+  sub-request. The dispatch and every sub-dispatch it causes on this peer reach
+  a remote only over a session already established with it, in either
+  direction, including one the remote opened. Otherwise the answer is
+  `503 no_open_connection`: nothing is dialed, no relay or traversal is tried,
+  and the peer's status is not written. A transport error on such a send still
+  marks the peer suspect. The mark is never sent: a remote serving the request
+  opens connections under its own policy. `HandlerContext.OpenConnectionOnly`,
+  `handler.ContextOpenConnectionOnly` / `OpenConnectionOnlyFrom` and
+  `peer.ErrNoOpenConnection` carry it.
 - **`capability.IssuedRootsFor` and `Peer.IssuedRootsFor`** name every
   unrevoked root a peer issued to an identity and holds, an expired one
   included: through its issuance record, or as the root of the chain a stored
@@ -189,6 +201,20 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Fixed
 
+- **A withdrawal no longer reports itself complete past an entry it cannot
+  read.** `Peer.IssuedRootsFor` read an entity at an authority home whose data
+  is not a map as resting on no root; it now counts it as not judged, names the
+  roots it can, and returns an error, so the withdrawal stays incomplete until
+  the entity is removed and the naming runs again.
+- **A compute installation is no longer frozen by a storage fault.** When the
+  store fails while a re-evaluation verifies the installation's authority, the
+  re-evaluation does not run, writes nothing and leaves the installation
+  active; the next change verifies again. A refusal (revoked, expired, not
+  held, no issuance record) still freezes it.
+- **Compute reads `allowances.content_store_access` from the grant entry that
+  authorized the evaluation**: the entry dispatch matched for `eval`, and the
+  entry `install` matched for a re-evaluation. It was read from no entry, so a
+  hash lookup with no path hint was refused whatever the grant allowed.
 - **`httplive.Outbound.FetchPublishedRoot` no longer fails when the publisher
   moves its head mid-fetch.** Under write traffic a publisher re-publishes, and
   a host serving the closure of its current signed root stops serving the

@@ -21,6 +21,8 @@
     "?.handshake_token_dialer_remint_leaves_earlier_live": "DYNAMIC",
     "?.handshake_token_renewal_leaves_earlier_live": "DYNAMIC",
     "?.handshake_token_scope_change_leaves_earlier_live": "DYNAMIC",
+    "?.open_connection_only_no_session_dials_nothing": "DYNAMIC",
+    "?.open_connection_only_open_session_carries": "DYNAMIC",
     "?.path_check_peers_extract_omits_path_scoped_away": "DYNAMIC",
     "?.path_check_peers_listing_omits_entry_scoped_away": "DYNAMIC",
     "?.path_check_peers_merge_refuses_path_scoped_away": "DYNAMIC",

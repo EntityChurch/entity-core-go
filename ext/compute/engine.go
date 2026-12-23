@@ -390,12 +390,26 @@ func (e *Engine) reEvaluate(expressionURI, subgraphPath string, evt store.TreeCh
 	// gated on a handler's grant — so this is the only place a revocation of
 	// the installation ends it. Until then only expiry was read here, and a
 	// revoked installation re-evaluated for as long as its dependencies moved.
+	//
+	// A refusal freezes; a read that fails does not (compute Am. 1 §9.1,
+	// EXTENSION-COMPUTE 3.40 §7.2, row CR-3). A failed read is no verdict on
+	// the token, and recovery from a freeze is re-installation, so this
+	// re-evaluation does not run, writes nothing, and leaves the subgraph
+	// active: the next trigger verifies again.
 	if err := capability.StoredAuthorityLive(e.store, e.locationIndex, sgData.InstallationGrant); err != nil {
+		if errors.Is(err, ecerrors.ErrStorage) {
+			e.debugf("re-evaluation of %s not run: the installation grant could not be read (%v); the subgraph stays active", subgraphPath, err)
+			return
+		}
 		e.freezeSubgraph(qualifiedSGPath, sgData, ErrInstallationGrantInvalid,
 			"Installation grant invalid: "+err.Error(), expressionURI, evt)
 		return
 	}
-	grantEnt, grantOk := e.store.Get(sgData.InstallationGrant)
+	grantEnt, grantOk, readErr := store.GetEntityChecked(e.store, sgData.InstallationGrant)
+	if readErr != nil {
+		e.debugf("re-evaluation of %s not run: the installation grant could not be read (%v); the subgraph stays active", subgraphPath, readErr)
+		return
+	}
 	if !grantOk {
 		e.freezeSubgraph(qualifiedSGPath, sgData, ErrInstallationGrantInvalid,
 			"Installation grant missing", expressionURI, evt)
@@ -448,6 +462,9 @@ func (e *Engine) reEvaluate(expressionURI, subgraphPath string, evt store.TreeCh
 		AuthorizedDataHashes: authorizedSet,
 		SubgraphRoot:         sgData.RootExpressionPath,
 		ServeBound:           reactiveServeBound(),
+		// install's matched entry carries the allowance, as it carries the
+		// budget (EXTENSION-COMPUTE 3.40 §7.2, row CR-4).
+		HasContentStoreAccess: contentStoreAccessOf(&installEntry),
 	}
 
 	budget := reactiveBudget(&installEntry)

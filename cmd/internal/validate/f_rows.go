@@ -1,6 +1,6 @@
 package validate
 
-// Core PROPOSAL-POST-0.8.4-F DRAFT 1 §6: a mint revokes nothing (F1), and a
+// Core -F §6, folded into ENTITY-CORE-PROTOCOL 0.8.4.10: a mint revokes nothing (F1), and a
 // withdrawal names every root issued to the identity (F3). They replace the
 // rows 0.8.3.38's replace-revoke owed, which asserted the opposite.
 //
@@ -51,7 +51,7 @@ const (
 	rowF8DropWithdrawn  = "withdrawal_reaches_what_a_dropped_record_leaves"
 	rowF9Delegate       = "withdrawal_of_a_delegate_leaves_what_another_delegated"
 	rowF10NamingRefused = "withdrawal_naming_counts_an_entry_its_readers_refuse"
-	fRef                = "ENTITY-CORE-PROTOCOL §4.2, §5.1, §6.2 CAP-4 as core PROPOSAL-POST-0.8.4-F DRAFT 1 amends them"
+	fRef                = "ENTITY-CORE-PROTOCOL 0.8.4.10 §4.2, §5.1, §6.2 CAP-4 (core -F, folded)"
 	fIssuedPrefix       = "system/capability/issued/" // capability.IssuedRoot
 	fListingPageLimit   = 500
 	fListingMaxEntries  = 200_000
