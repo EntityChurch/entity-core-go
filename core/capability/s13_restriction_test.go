@@ -63,7 +63,36 @@ func TestUnknownDelegationCaveat_K29(t *testing.T) {
 	}
 }
 
-func TestVerifyChainDeniesUnknownCaveat_K29(t *testing.T) {
+// withCaveatsValue replaces the token's delegation_caveats with v, raw.
+func withCaveatsValue(t *testing.T, td types.CapabilityTokenData, v any) entity.Entity {
+	t.Helper()
+	raw, err := ecf.Encode(td)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := cbor.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	m["delegation_caveats"] = v
+	data, err := ecf.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := entity.NewEntity(types.TypeCapToken, cbor.RawMessage(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+// TestVerifyChain_CaveatBindsDelegationFromItsCarrier_K1 is core -K K1 and
+// its §6 rows CAV-CARRIER-1 and -2: a caveat the verifier cannot read (unknown,
+// a non-map, a mistyped known key) admits its carrier presented alone and
+// denies a child delegated from it, 403 capability_denied. Before K1 go
+// refused the carrier for its own caveats: the unknown key in the per-link
+// loop, the other two at the typed decode.
+func TestVerifyChain_CaveatBindsDelegationFromItsCarrier_K1(t *testing.T) {
 	now := uint64(time.Now().UnixMilli())
 	exp := now + 3_600_000
 	localKP, _ := crypto.Generate()
@@ -71,38 +100,69 @@ func TestVerifyChainDeniesUnknownCaveat_K29(t *testing.T) {
 	localID, _ := localKP.IdentityEntity()
 	granteeID, _ := granteeKP.IdentityEntity()
 	depth := uint64(3)
+	grants := []types.GrantEntry{{Handlers: types.CapabilityScope{Include: []string{"system/tree"}}, Resources: types.CapabilityScope{Include: []string{"/*/*"}}, Operations: types.CapabilityScope{Include: []string{"get"}}}}
 	td := types.CapabilityTokenData{
-		Grants:            []types.GrantEntry{{Handlers: types.CapabilityScope{Include: []string{"system/tree"}}, Resources: types.CapabilityScope{Include: []string{"/*/*"}}, Operations: types.CapabilityScope{Include: []string{"get"}}}},
+		Grants:            grants,
 		Granter:           types.SingleSigGranter(localID.ContentHash),
 		Grantee:           granteeID.ContentHash,
 		CreatedAt:         now - 1000,
 		ExpiresAt:         &exp,
 		DelegationCaveats: &types.DelegationCaveats{MaxDelegationDepth: &depth},
 	}
-	// Both links signed by the granter; they differ only in one caveat field.
+	known, _ := td.ToEntity()
 	for _, tc := range []struct {
 		name    string
-		extra   string
-		wantErr bool
+		carrier entity.Entity
+		unread  bool
 	}{
-		{"known caveats only (positive control)", "", false},
-		{"an unknown caveat", "max_fanout", true},
+		{"known caveats only (control)", known, false},
+		{"an unknown caveat", withExtraCaveat(t, td, "max_fanout"), true},
+		{"caveats not a map", withCaveatsValue(t, td, uint64(5)), true},
+		{"no_delegation: 1", withCaveatsValue(t, td, map[string]any{"no_delegation": uint64(1)}), true},
 	} {
-		var link entity.Entity
-		if tc.extra == "" {
-			link, _ = td.ToEntity()
-		} else {
-			link = withExtraCaveat(t, td, tc.extra)
+		if got := UnknownDelegationCaveat(tc.carrier) != ""; got != tc.unread {
+			t.Errorf("%s: UnknownDelegationCaveat reports unread=%v, want %v", tc.name, got, tc.unread)
 		}
-		sig := signCap(t, localKP, link, localID.ContentHash)
-		included := map[hash.Hash]entity.Entity{localID.ContentHash: localID, granteeID.ContentHash: granteeID, sig.ContentHash: sig, link.ContentHash: link}
-		err := VerifyChain(link, included, localKP.PeerID())
-		if tc.wantErr && (err == nil || !errors.Is(err, ecerrors.ErrCapabilityDenied)) {
-			t.Errorf("%s: want a capability denial, got %v", tc.name, err)
+		sig := signCap(t, localKP, tc.carrier, localID.ContentHash)
+		included := map[hash.Hash]entity.Entity{localID.ContentHash: localID, granteeID.ContentHash: granteeID, sig.ContentHash: sig, tc.carrier.ContentHash: tc.carrier}
+		if err := VerifyChain(tc.carrier, included, localKP.PeerID()); err != nil {
+			t.Errorf("%s: the carrier presented alone: %v, want admitted (CAV-CARRIER-1/2)", tc.name, err)
 		}
-		if !tc.wantErr && err != nil {
-			t.Errorf("%s: %v", tc.name, err)
+
+		parent := tc.carrier.ContentHash
+		child, err := types.CapabilityTokenData{
+			Grants:    grants,
+			Granter:   types.SingleSigGranter(granteeID.ContentHash),
+			Grantee:   granteeID.ContentHash,
+			Parent:    &parent,
+			CreatedAt: now - 500,
+			ExpiresAt: &exp,
+		}.ToEntity()
+		if err != nil {
+			t.Fatal(err)
 		}
+		csig := signCap(t, granteeKP, child, granteeID.ContentHash)
+		included[csig.ContentHash] = csig
+		included[child.ContentHash] = child
+		err = VerifyChain(child, included, localKP.PeerID())
+		if tc.unread && (err == nil || !errors.Is(err, ecerrors.ErrCapabilityDenied)) {
+			t.Errorf("%s: a child delegated from the carrier: %v, want a capability denial", tc.name, err)
+		}
+		if !tc.unread && err != nil {
+			t.Errorf("%s: a child delegated from the carrier: %v, want admitted", tc.name, err)
+		}
+	}
+}
+
+// TestDelegationCaveats_UnreadNeverReEncodes: a decoded value carrying what
+// this verifier could not read is never re-encoded, which would drop it.
+func TestDelegationCaveats_UnreadNeverReEncodes(t *testing.T) {
+	if _, err := ecf.Encode(types.DelegationCaveats{Unread: "max_fanout"}); err == nil {
+		t.Fatal("encoded a delegation_caveats value with an unread key")
+	}
+	no := true
+	if _, err := ecf.Encode(types.DelegationCaveats{NoDelegation: &no}); err != nil {
+		t.Fatal(err)
 	}
 }
 

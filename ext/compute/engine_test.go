@@ -522,6 +522,9 @@ func TestInEvalPermissionDeniedReturns200(t *testing.T) {
 	lookupEnt := mustE(types.ComputeLookupTreeData{Path: forbiddenPath}.ToEntity())
 	exprHash, _ := cs.Put(lookupEnt)
 	li.Set(exprPath, exprHash)
+	// The system/handler register writes, recording the expression (core -J).
+	hdEnt := mustE(types.HandlerData{Interface: "system/handler/app/handler", ExpressionPath: exprPath, Expression: &exprHash}.ToEntity())
+	li.Set("/peer1/app/handler", mustPut(t, cs, hdEnt))
 
 	// Handler grant restricted to its own subtree only — does NOT cover
 	// /peer1/system/secret. The dispatch reaches the handler (no pre-eval

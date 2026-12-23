@@ -155,6 +155,24 @@ func (r *TypeRegistry) AddField(specName, fieldName string, spec FieldSpec) erro
 	return nil
 }
 
+// RemoveField drops a field from an already-registered type: a member a Go
+// struct carries that the published definition does not (yet) name.
+func (r *TypeRegistry) RemoveField(specName, fieldName string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	def, ok := r.definitions[specName]
+	if !ok {
+		return fmt.Errorf("RemoveField: type %q not registered", specName)
+	}
+	if _, exists := def.Fields[fieldName]; !exists {
+		return fmt.Errorf("RemoveField: field %q not in type %q", fieldName, specName)
+	}
+	delete(def.Fields, fieldName)
+	r.definitions[specName] = def
+	return nil
+}
+
 // Get retrieves a type definition by spec name.
 func (r *TypeRegistry) Get(name string) (TypeDefinition, bool) {
 	r.mu.RLock()

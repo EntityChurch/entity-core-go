@@ -105,6 +105,9 @@ func Startup(
 // Nil for the peer's own act (Startup, §6.0f).
 type callerRequest struct {
 	hctx *handler.HandlerContext
+	// authority is what the configure runs under (handler.ActAuthority):
+	// the caller's capability, or a sub-dispatching handler's own grant.
+	authority entity.Entity
 }
 
 // handleConfigure is the post-startup dispatch path (§6.1). The
@@ -135,9 +138,15 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 	// check runs there, after phases 1 and 2 (arch ROUTING-2026-11-07-b Q1:
 	// a beyond-authority configure naming a missing quorum is 404
 	// quorum_not_found). Until cut B go checked it before phase 1.
+	// Which authority is the dispatch's explicit state (B-466; -F F17), never
+	// the author: a sub-dispatch's author defaults to this peer.
 	var caller *callerRequest
-	if capability.AtCallersRequest(hctx.AuthorHash, identityEnt.ContentHash) {
-		caller = &callerRequest{hctx: hctx}
+	if authority, own := hctx.ActAuthority(); !own {
+		if authority.ContentHash.IsZero() {
+			return handler.NewErrorResponse(403, "capability_denied",
+				"configure: no authority to bound peer_config under — not a caller's request, not a handler's own sub-dispatch, and not the peer's own act (B-466)")
+		}
+		caller = &callerRequest{hctx: hctx, authority: authority}
 	}
 	w := &hctxWriter{hctx: hctx, local: identityEnt.ContentHash}
 	result, err := runConfigure(ctx, hctx.Store, hctx.LocationIndex, w, att, q, kp, identityEnt, params, caller)
@@ -223,16 +232,16 @@ func runConfigure(
 	var retention *handler.BoundRetention
 	if caller != nil {
 		hctx := caller.hctx
-		frame, ferr := hctx.CallerGranterFrame()
+		frame, ferr := hctx.AuthorityFrame(caller.authority)
 		if ferr != nil {
 			return zeroResult(), &configureErr{code: 403, kind: "scope_exceeds_authority",
-				msg: "the caller's capability does not resolve to a granter (S-15): " + ferr.Error()}
+				msg: "the authority configure runs under does not resolve to a granter (S-15): " + ferr.Error()}
 		}
-		if err := capability.WithinCaller(params.ControllerGrants, hctx.CallerCapability, frame, hctx.LocalPeerID); err != nil {
+		if err := capability.WithinCaller(params.ControllerGrants, caller.authority, frame, hctx.LocalPeerID); err != nil {
 			return zeroResult(), &configureErr{code: 403, kind: "scope_exceeds_authority",
-				msg: "controller_grants must be within the caller's capability (S-15): " + err.Error()}
+				msg: "controller_grants must be within the authority configure runs under (S-15): " + err.Error()}
 		}
-		bound, err := capability.BoundFromCaller(hctx.CallerCapability)
+		bound, err := capability.BoundFromCaller(caller.authority)
 		if errors.Is(err, ecerrors.ErrCapabilityExpired) {
 			return zeroResult(), &configureErr{code: 403, kind: "capability_expired", msg: err.Error()}
 		}
@@ -244,7 +253,7 @@ func runConfigure(
 			return zeroResult(), &configureErr{code: 500, kind: "internal_error", msg: err.Error()}
 		}
 		defer retention.Abandon()
-		if err := hctx.KeepCapability(hctx.CallerCapability, retention.Effect()); err != nil {
+		if err := hctx.KeepCapability(caller.authority, retention.Effect()); err != nil {
 			return zeroResult(), &configureErr{code: 500, kind: "internal_error",
 				msg: "failed to persist the caller's capability chain (§7.6 rule 3): " + err.Error()}
 		}
@@ -264,7 +273,7 @@ func runConfigure(
 	// and its entry keeps the caller's chain retained past this record.
 	var keep func(effect string) error
 	if caller != nil {
-		keep = func(effect string) error { return caller.hctx.KeepCapability(caller.hctx.CallerCapability, effect) }
+		keep = func(effect string) error { return caller.hctx.KeepCapability(caller.authority, effect) }
 	}
 	seen := make(map[hash.Hash]struct{}, len(live.heads))
 	caps := make([]hash.Hash, 0, len(live.heads))

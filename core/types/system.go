@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"sort"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -159,6 +160,12 @@ type HandlerData struct {
 	MaxScope       []GrantEntry `cbor:"max_scope,omitzero"` // a declared [] is kept (-41-A Z6)
 	InternalScope  []GrantEntry `cbor:"internal_scope,omitempty"`
 	ExpressionPath string       `cbor:"expression_path,omitempty"`
+	// Expression is the content hash bound at ExpressionPath when register
+	// ran; dispatch runs only that expression (core PROPOSAL-POST-0.8.4-J
+	// DRAFT 1, J1). Absent when ExpressionPath is absent or was unbound.
+	// Stored here and read by dispatch; not yet in the published
+	// system/handler definition (RegisterCoreTypes removes it until -J folds).
+	Expression *hash.Hash `cbor:"expression,omitempty"`
 	// ConstraintKeys are the grant `constraints` keys this handler enforces
 	// (core rev 4 S-13, §3.6). The dispatcher reads them from here — the stored
 	// system/handler — never from a compiled declaration. Absent means none.
@@ -565,6 +572,61 @@ type DelegationCaveats struct {
 	NoDelegation       *bool   `cbor:"no_delegation,omitempty"`
 	MaxDelegationDepth *uint64 `cbor:"max_delegation_depth,omitempty"`
 	MaxDelegationTTL   *uint64 `cbor:"max_delegation_ttl,omitempty"`
+
+	// Unread names what this verifier could not read in a received value: an
+	// unknown key, a known key of the wrong type, or the whole value when it
+	// is not a map. Set only by decoding, never encoded. Core -K K1: it denies
+	// every link delegated from the carrier (checkDelegationCaveats), never
+	// the carrier, so it must not fail the carrier's decode.
+	Unread string `cbor:"-"`
+}
+
+// knownDelegationCaveats are the `delegation_caveats` keys go enforces.
+var knownDelegationCaveats = map[string]bool{
+	"no_delegation":        true,
+	"max_delegation_depth": true,
+	"max_delegation_ttl":   true,
+}
+
+// UnmarshalCBOR decodes a received `delegation_caveats` value without failing
+// on what it cannot read: that is recorded in Unread (core -K K1). Typed
+// decoding drops an unknown key silently, so the keys are read from the raw
+// map first (core rev 3 S-13).
+func (d *DelegationCaveats) UnmarshalCBOR(b []byte) error {
+	var m map[string]cbor.RawMessage
+	if err := ecf.Decode(b, &m); err != nil {
+		*d = DelegationCaveats{Unread: "<delegation_caveats is not a map>"}
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !knownDelegationCaveats[k] {
+			*d = DelegationCaveats{Unread: k}
+			return nil
+		}
+	}
+	type plain DelegationCaveats
+	var p plain
+	if err := ecf.Decode(b, &p); err != nil {
+		*d = DelegationCaveats{Unread: "<a delegation_caveats field is mistyped>"}
+		return nil
+	}
+	*d = DelegationCaveats(p)
+	return nil
+}
+
+// MarshalCBOR refuses a value decoded with something unread: re-encoding it
+// would drop a restriction and widen the link (§2.10).
+func (d DelegationCaveats) MarshalCBOR() ([]byte, error) {
+	if d.Unread != "" {
+		return nil, fmt.Errorf("%w: delegation_caveats carries %q, which this verifier cannot read, so it cannot be re-encoded", ecerrors.ErrCapabilityDenied, d.Unread)
+	}
+	type plain DelegationCaveats
+	return ecf.Encode(plain(d))
 }
 
 // CapabilityRequestData is the data payload for system/capability/request.

@@ -10,8 +10,8 @@ sweep_cases:       300
 profile:           inproc
 spec_version:      3.20
 vectors:           362 (worked 62, sweep 300)
-bytes:             528691
-sha256:            8d2f55c80b0990d4fd94a99d21810b5c31568d38d6562f11188520c03a6dd5c0
+bytes:             528881
+sha256:            39194adbbe9d0ad6bf68e0dcdc0a220648afd0e5dd31a3c56424192b19fec185
 
 # feature coverage (vectors carrying each tag)
   assoc                        5
@@ -39,9 +39,10 @@ sha256:            8d2f55c80b0990d4fd94a99d21810b5c31568d38d6562f11188520c03a6dd
   propagated-error             1
   range                        2
   rule11-negative              1
+  self-application             1
   store-crossing               3
   tail-recursion               1
-  tree-lookup                  3
+  tree-lookup                  2
   unsigned-at-use-site         158
   v325-corner                  19
   value-form-error             9

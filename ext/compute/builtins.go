@@ -252,22 +252,25 @@ func invokeClosure(closureEnt entity.Entity, args []interface{}, scope *Scope, b
 		return nil, newComputeError(ErrMissingArgument,
 			fmt.Sprintf("closure expects %d args, got %d", len(closureData.Params), len(args)))
 	}
+	// §4.8 rule 3, as at evalApplyClosure: map/filter/fold apply a closure
+	// with the authority its hash earns, never more.
+	bodyCtx := closureFrame(closureEnt, ctx)
 	var envHash hash.Hash
 	if closureData.Env != nil {
 		envHash = *closureData.Env
 	}
-	newScope, err := LoadScope(envHash, ctx)
+	newScope, err := LoadScope(envHash, bodyCtx)
 	if err != nil {
 		return nil, err
 	}
 	for i, param := range closureData.Params {
 		newScope.Set(param, args[i])
 	}
-	bodyTarget, err := resolveOrError(closureData.Body, ctx, "closure body")
+	bodyTarget, err := resolveOrError(closureData.Body, bodyCtx, "closure body")
 	if err != nil {
 		return nil, err
 	}
-	return Evaluate(bodyTarget, newScope, budget, ctx)
+	return Evaluate(bodyTarget, newScope, budget, bodyCtx)
 }
 
 // isShortCircuitLimitCode reports whether a compute/error code SHORT-CIRCUITS

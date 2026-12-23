@@ -29,8 +29,12 @@ const (
 	// §9.1 maps and which is unchanged.
 	ErrCapabilityDenied         = "capability_denied"
 	ErrInstallationGrantInvalid = "installation_grant_invalid"
-	ErrIndexOutOfRange          = "index_out_of_range"
-	ErrCastOutOfRange           = "cast_out_of_range"
+	// ErrRootExpressionChanged: an installed subgraph's root path holds an
+	// expression whose hash is not root_expression; the subgraph freezes
+	// (EXTENSION-COMPUTE §7.2, §9.1 as arch B-474 DRAFT 1 K1 states them).
+	ErrRootExpressionChanged = "root_expression_changed"
+	ErrIndexOutOfRange       = "index_out_of_range"
+	ErrCastOutOfRange        = "cast_out_of_range"
 	// v3.25 §9.1: range(n) with a negative n, or an n exceeding the maximum
 	// representable array length, is count_out_of_range — following
 	// cast_out_of_range's precedent rather than overloading type_mismatch

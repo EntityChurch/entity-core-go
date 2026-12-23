@@ -41,12 +41,24 @@ func EmptyNode() types.SnapshotNodeData {
 
 // StoreTrieNode encodes node via ECF, wraps it as a system/tree/snapshot/node
 // entity, and stores it in the content store. Returns the content hash.
+// The node is authored in the process's home format
+// (entity.DefaultHashAlgorithm); StoreTrieNodeFormat names one.
 func StoreTrieNode(cs store.ContentStore, node types.SnapshotNodeData) (hash.Hash, error) {
+	return StoreTrieNodeFormat(cs, node, entity.DefaultHashAlgorithm())
+}
+
+// StoreTrieNodeFormat is StoreTrieNode in a named content_hash_format (alg),
+// whatever the process's home format. An alg this build does not run is an
+// error, and nothing is stored.
+//
+// It hashes the node it is given and nothing else: link and value hashes
+// inside node are stored as given, in whatever format they carry.
+func StoreTrieNodeFormat(cs store.ContentStore, node types.SnapshotNodeData, alg byte) (hash.Hash, error) {
 	raw, err := ecf.Encode(node)
 	if err != nil {
 		return hash.Hash{}, err
 	}
-	ent, err := entity.NewEntity(types.TypeTreeSnapshotNode, cbor.RawMessage(raw))
+	ent, err := entity.NewEntityFormat(alg, types.TypeTreeSnapshotNode, cbor.RawMessage(raw))
 	if err != nil {
 		return hash.Hash{}, err
 	}

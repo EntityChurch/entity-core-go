@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -121,7 +122,7 @@ func runCompute(ctx context.Context, client *PeerClient) []CheckResult {
 	// v3.8 T3: Non-tail depth still enforced (heavy — runs last among v3.8 checks).
 	r.Declare("v38_depth_non_tail", "COMPUTE §5.4 T3")
 
-	// Algorithm: recursive fibonacci via tree self-reference.
+	// Algorithm: recursive fibonacci by self-application (B-474 §4 G).
 	r.Declare("algo_fibonacci_5", "COMPUTE §4.1, §8.1")
 	r.Declare("algo_fibonacci_10", "COMPUTE §4.1, §8.1")
 
@@ -149,8 +150,8 @@ func runCompute(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("v38_tco_sum_2000", "COMPUTE §4.1 T2/T3")
 	r.Declare("v38_newton_sqrt", "COMPUTE §4.1 T2/T3")
 	r.Declare("v38_apply_handler_mode", "COMPUTE §4.1, §3.1")
-	r.Declare("v38_dynamic_handler", "COMPUTE §7.2, §4.1")
-	r.Declare("v38_dynamic_handler_swap", "COMPUTE §7.2, §4.1")
+	r.Declare("v38_dynamic_handler", "COMPUTE §7.2, §4.1 — an installed subgraph applying a lambda reached by hash to a tree input follows the input")
+	r.Declare("v38_dynamic_handler_swap", "COMPUTE §7.2, §2.5 as arch's B-474 COMPUTE draft K1 (row CX-1) amends them — rebinding an installed root freezes it with root_expression_changed; re-install runs the new expression")
 	r.Declare("v38_cascade_chain", "COMPUTE §7.2, §7.3")
 
 	// v3.10 compute/apply resource ceiling (PROPOSAL-COMPUTE-APPLY-RESOURCE-CEILING).
@@ -1305,13 +1306,13 @@ func runCompute(ctx context.Context, client *PeerClient) []CheckResult {
 
 	// Step 17: Recursive fibonacci — real algorithm test.
 	//
-	// Builds: fib = lambda(n): if(lte(n, 1), n, add(fib(n-1), fib(n-2)))
-	// where fib self-references via compute/lookup/tree (spreadsheet semantic).
-	// Then evaluates fib(10) → 55.
+	// Builds: fib = lambda(self, n): if(lte(n, 1), n, add(self(self, n-1), self(self, n-2)))
+	// by self-application, every reference by hash or scope (EXTENSION-COMPUTE
+	// §4.8). Then evaluates fib(10) → 55.
 	//
 	// Expression graph (~12 entities, ~177 eval operations):
-	//   fib-lambda body: if(lte(n, 1), n, add(apply(lookup/tree(fib), n-1), apply(lookup/tree(fib), n-2)))
-	//   fib-call: let fib = lambda in apply(fib, {n: 10})
+	//   fib-lambda body: if(lte(n, 1), n, add(apply(self, {self, n-1}), apply(self, {self, n-2})))
+	//   fib-call: let fib = <lambda by hash> in apply(fib, {self: fib, n: 10})
 
 	r.Run("algo_fibonacci_5", func() CheckOutcome {
 		if out, ok := r.Require("handler_present"); !ok {
@@ -1620,8 +1621,11 @@ func runCompute(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck("compute/apply handler mode: dispatched to system/compute eval → 50")
 	})
 
-	// Dynamic handler: installed subgraph with a tree-referenced function.
-	// fn stored at fn_path, subgraph applies fn to input. Change input → result updates.
+	// Dynamic handler: installed subgraph applying a function reached BY HASH
+	// to a tree input. Change input → result updates. Until arch's B-474 draft
+	// the function was read through lookup/tree(fn_path); read that way it is
+	// data, runs with no authority (EXTENSION-COMPUTE §4.8), and its body
+	// does not resolve.
 	r.Run("v38_dynamic_handler", func() CheckOutcome {
 		if out, ok := r.Require("handler_present"); !ok {
 			return out
@@ -1642,6 +1646,7 @@ func runCompute(ctx context.Context, client *PeerClient) []CheckResult {
 		if _, err := client.TreePut(ctx, fnPath, doubleFn); err != nil {
 			return FailCheck("put fn: " + err.Error())
 		}
+		fnHash := doubleFn.ContentHash
 
 		// input = 5
 		inputEnt, _ := types.ComputeLiteralData{Value: uint64(5)}.ToEntity()
@@ -1649,11 +1654,9 @@ func runCompute(ctx context.Context, client *PeerClient) []CheckResult {
 			return FailCheck("put input: " + err.Error())
 		}
 
-		// expr = let f = lookup/tree(fn) in apply(f, {x: lookup/tree(input)})
-		qualFn := fmt.Sprintf("/%s/%s", peerID, fnPath)
+		// expr = let f = <fn by hash> in apply(f, {x: lookup/tree(input)})
 		qualInput := fmt.Sprintf("/%s/%s", peerID, inputPath)
-		lookupFn, _ := types.ComputeLookupTreeData{Path: qualFn}.ToEntity()
-		fnRefH := putCE(ctx, client, sp+"/fn-ref", lookupFn)
+		fnRefH := fnHash
 		lookupInput, _ := types.ComputeLookupTreeData{Path: qualInput}.ToEntity()
 		inputRefH := putCE(ctx, client, sp+"/input-ref", lookupInput)
 		lookupF, _ := types.ComputeLookupScopeData{Name: "f"}.ToEntity()
@@ -1701,10 +1704,18 @@ func runCompute(ctx context.Context, client *PeerClient) []CheckResult {
 		r.Store("dynhandler_fn_path", fnPath)
 		r.Store("dynhandler_input_path", inputPath)
 		r.Store("dynhandler_result_path", resultPath)
-		return PassCheck("dynamic handler: lambda(x):x*2 installed, input=7 → result=14")
+		r.Store("dynhandler_expr_path", exprPath)
+		r.Store("dynhandler_input_ref", inputRefH)
+		r.Store("dynhandler_f_scope", fH)
+		return PassCheck("dynamic handler: lambda(x):x*2 by hash, installed, input=7 → result=14")
 	})
 
-	// Hot-swap the function: change lambda from double to triple, verify behavior changes.
+	// Swap the function: bind at the root path an expression applying
+	// lambda(x):x*3 instead. The installation runs the expression install
+	// audited, so the rebinding freezes it with root_expression_changed
+	// (EXTENSION-COMPUTE §7.2, arch B-474 K1, row CX-1); re-installing runs
+	// the new one. Until B-474 this row swapped the lambda at a tree path the
+	// subgraph read and expected the installation to run it.
 	r.Run("v38_dynamic_handler_swap", func() CheckOutcome {
 		if out, ok := r.Require("v38_dynamic_handler"); !ok {
 			return out
@@ -1714,7 +1725,12 @@ func runCompute(ctx context.Context, client *PeerClient) []CheckResult {
 		inputPath := r.Load("dynhandler_input_path").(string)
 		resultPath := r.Load("dynhandler_result_path").(string)
 
-		// Swap fn to lambda(x): x * 3
+		exprPath := r.Load("dynhandler_expr_path").(string)
+		inputRefH := r.Load("dynhandler_input_ref").(hash.Hash)
+		fH := r.Load("dynhandler_f_scope").(hash.Hash)
+		_ = fnPath
+
+		// The new root: let f = <lambda(x): x * 3 by hash> in apply(f, {x: input})
 		lookupX, _ := types.ComputeLookupScopeData{Name: "x"}.ToEntity()
 		xH := putCE(ctx, client, sp+"/swap-x", lookupX)
 		lit3, _ := types.ComputeLiteralData{Value: uint64(3)}.ToEntity()
@@ -1722,24 +1738,49 @@ func runCompute(ctx context.Context, client *PeerClient) []CheckResult {
 		tripleBody, _ := types.ComputeArithmeticData{Op: "mul", Left: xH, Right: l3H}.ToEntity()
 		tripleBodyH := putCE(ctx, client, sp+"/swap-body", tripleBody)
 		tripleFn, _ := types.ComputeLambdaData{Params: []string{"x"}, Body: tripleBodyH}.ToEntity()
-		if _, err := client.TreePut(ctx, fnPath, tripleFn); err != nil {
-			return FailCheck("swap fn: " + err.Error())
+		tripleH := putCE(ctx, client, sp+"/swap-fn", tripleFn)
+		applyExpr, _ := types.ComputeApplyData{Fn: fH, Args: map[string]hash.Hash{"x": inputRefH}}.ToEntity()
+		applyH := putCE(ctx, client, sp+"/swap-apply", applyExpr)
+		newRoot, _ := types.ComputeLetData{
+			Bindings: []types.ComputeLetBinding{{Name: "f", Value: tripleH}},
+			Body:     applyH,
+		}.ToEntity()
+		if _, err := client.TreePut(ctx, exprPath, newRoot); err != nil {
+			return FailCheck("rebind the root: " + err.Error())
 		}
 
-		// Trigger re-eval by changing input to 10.
+		ent, _, err := client.TreeGet(ctx, strings.TrimPrefix(resultPath, "/"+peerID+"/"))
+		if err != nil {
+			return FailCheck("read result after the rebinding: " + err.Error())
+		}
+		if code := computeErrorCode(ent); ent.Type != types.TypeComputeError || code != "root_expression_changed" {
+			return FailCheck(fmt.Sprintf("after rebinding the installed root, the result is %s %q; want compute/error root_expression_changed — the installation runs the expression install audited (EXTENSION-COMPUTE §7.2, B-474 K1)", ent.Type, code))
+		}
+
+		// Re-install: install audits the new expression and runs it.
+		qualExpr := fmt.Sprintf("/%s/%s", peerID, exprPath)
+		installReq, _ := types.ComputeInstallRequestData{}.ToEntity()
+		uri := fmt.Sprintf("entity://%s/system/compute", peerID)
+		env, _, err := client.SendExecute(ctx, uri, "install", installReq,
+			&types.ResourceTarget{Targets: []string{qualExpr}})
+		if err != nil {
+			return FailCheck("re-install: " + err.Error())
+		}
+		if rd, _ := types.ExecuteResponseDataFromEntity(env.Root); rd.Status != 200 {
+			return FailCheck(fmt.Sprintf("re-install: status %d", rd.Status))
+		}
 		newInput, _ := types.ComputeLiteralData{Value: uint64(10)}.ToEntity()
 		if _, err := client.TreePut(ctx, inputPath, newInput); err != nil {
 			return FailCheck("update input: " + err.Error())
 		}
-
 		val, err := readComputeResultValue(ctx, client, resultPath)
 		if err != nil {
-			return FailCheck("read swapped result: " + err.Error())
+			return FailCheck("read re-installed result: " + err.Error())
 		}
 		if !numEq(val, 30) {
-			return FailCheck(fmt.Sprintf("swapped handler triple(10): expected 30, got %v", val))
+			return FailCheck(fmt.Sprintf("re-installed triple(10): expected 30, got %v", val))
 		}
-		return PassCheck("hot-swap: lambda(x):x*3 replaces x*2, input=10 → result=30")
+		return PassCheck("rebinding the root → root_expression_changed; re-install runs lambda(x):x*3, input=10 → 30")
 	})
 
 	// Cascade chain: subgraph A's result feeds subgraph B's dependency.
@@ -3918,12 +3959,16 @@ func computeEvalConstructMultiField(ctx context.Context, client *PeerClient, pee
 
 // field("bb", construct{a,bb,ccc}) → "beta"
 func computeEvalFieldExtract(ctx context.Context, client *PeerClient, peerID, tp string) (interface{}, error) {
-	// Reuse the construct from the previous test.
+	// Reuse the construct from the previous test, BY HASH. Read through
+	// lookup/tree it is a formula that arrives as data: it runs with no
+	// authority and its fields do not resolve (EXTENSION-COMPUTE §4.8, arch
+	// B-474 K2), which this row asserted against until then.
 	constructPath := tp + "/construct"
-	qualPath := fmt.Sprintf("/%s/%s", peerID, constructPath)
-	lookupCon, _ := types.ComputeLookupTreeData{Path: qualPath}.ToEntity()
-	conH := putCE(ctx, client, tp+"/field-con", lookupCon)
-	fieldEnt, _ := types.ComputeFieldData{Name: "bb", Entity: conH}.ToEntity()
+	conEnt, _, err := client.TreeGet(ctx, constructPath)
+	if err != nil {
+		return nil, fmt.Errorf("read the construct: %w", err)
+	}
+	fieldEnt, _ := types.ComputeFieldData{Name: "bb", Entity: conEnt.ContentHash}.ToEntity()
 	path := tp + "/field-bb"
 	if _, err := client.TreePut(ctx, path, fieldEnt); err != nil {
 		return nil, err
@@ -4102,6 +4147,18 @@ func readComputeResultValue(ctx context.Context, client *PeerClient, qualifiedPa
 	return ent, nil
 }
 
+// computeErrorCode is a compute/error entity's code, "" for anything else.
+func computeErrorCode(ent entity.Entity) string {
+	if ent.Type != types.TypeComputeError {
+		return ""
+	}
+	d, err := types.ComputeErrorDataFromEntity(ent)
+	if err != nil {
+		return ""
+	}
+	return d.Code
+}
+
 func indexOf(s string, b byte) int {
 	for i := range s {
 		if s[i] == b {
@@ -4150,36 +4207,33 @@ func computeEvalTailRecursiveSum(ctx context.Context, client *PeerClient, peerID
 	accPlusN, _ := types.ComputeArithmeticData{Op: "add", Left: accH, Right: nH}.ToEntity()
 	apnH := putCE(ctx, client, p+"/apn", accPlusN)
 
-	// Self-reference via tree lookup.
-	sumIterQual := fmt.Sprintf("/%s/%s/sum-iter", peerID, tp)
-	selfRef, _ := types.ComputeLookupTreeData{Path: sumIterQual}.ToEntity()
-	selfH := putCE(ctx, client, p+"/self", selfRef)
+	// Self-application (EXTENSION-COMPUTE §4.8, arch B-474 DRAFT 1 §4 G): the
+	// lambda takes itself as `self`. Read through the tree, it would run with
+	// no authority and its body would not resolve.
+	selfScope, _ := types.ComputeLookupScopeData{Name: "self"}.ToEntity()
+	selfH := putCE(ctx, client, p+"/self", selfScope)
 
-	// Recursive call: apply(self, {n: n-1, acc: acc+n})
-	recurse, _ := types.ComputeApplyData{Fn: selfH, Args: map[string]hash.Hash{"n": nm1H, "acc": apnH}}.ToEntity()
+	// Recursive call: apply(self, {self: self, n: n-1, acc: acc+n})
+	recurse, _ := types.ComputeApplyData{Fn: selfH, Args: map[string]hash.Hash{"self": selfH, "n": nm1H, "acc": apnH}}.ToEntity()
 	recurseH := putCE(ctx, client, p+"/recurse", recurse)
 
 	// if n <= 0 then acc else recurse
 	ifExpr, _ := types.ComputeIfData{Condition: cmpH, Then: accH, Else: &recurseH}.ToEntity()
 	ifH := putCE(ctx, client, p+"/if", ifExpr)
 
-	// lambda(n, acc): <body>
-	sumIterLambda, _ := types.ComputeLambdaData{Params: []string{"n", "acc"}, Body: ifH}.ToEntity()
-	if _, err := client.TreePut(ctx, tp+"/sum-iter", sumIterLambda); err != nil {
-		return nil, fmt.Errorf("put sum-iter lambda: %w", err)
-	}
+	// lambda(self, n, acc): <body>
+	sumIterLambda, _ := types.ComputeLambdaData{Params: []string{"self", "n", "acc"}, Body: ifH}.ToEntity()
+	lambdaH := putCE(ctx, client, tp+"/sum-iter", sumIterLambda)
 
-	// Entry: let f = lookup/tree(sum-iter) in apply(f, {n: N, acc: 0})
+	// Entry: let f = <sum-iter by hash> in apply(f, {self: f, n: N, acc: 0})
 	litN, _ := types.ComputeLiteralData{Value: n}.ToEntity()
 	litNH := putCE(ctx, client, p+"/arg-n", litN)
 	lookupF, _ := types.ComputeLookupScopeData{Name: "f"}.ToEntity()
 	fH := putCE(ctx, client, p+"/f", lookupF)
-	treeRef, _ := types.ComputeLookupTreeData{Path: sumIterQual}.ToEntity()
-	treeRefH := putCE(ctx, client, p+"/tree-ref", treeRef)
-	apply, _ := types.ComputeApplyData{Fn: fH, Args: map[string]hash.Hash{"n": litNH, "acc": l0H}}.ToEntity()
+	apply, _ := types.ComputeApplyData{Fn: fH, Args: map[string]hash.Hash{"self": fH, "n": litNH, "acc": l0H}}.ToEntity()
 	applyH := putCE(ctx, client, p+"/apply", apply)
 	entry, _ := types.ComputeLetData{
-		Bindings: []types.ComputeLetBinding{{Name: "f", Value: treeRefH}},
+		Bindings: []types.ComputeLetBinding{{Name: "f", Value: lambdaH}},
 		Body:     applyH,
 	}.ToEntity()
 	entryPath := tp + "/sum-entry"
@@ -4228,14 +4282,13 @@ func computeEvalNewtonSqrt(ctx context.Context, client *PeerClient, peerID, tp s
 	nMinus1, _ := types.ComputeArithmeticData{Op: "sub", Left: nH, Right: l1H}.ToEntity()
 	nm1H := putCE(ctx, client, p+"/nm1", nMinus1)
 
-	// Self-reference
-	newtonQual := fmt.Sprintf("/%s/%s/newton-fn", peerID, tp)
-	selfRef, _ := types.ComputeLookupTreeData{Path: newtonQual}.ToEntity()
-	selfH := putCE(ctx, client, p+"/self", selfRef)
+	// Self-application (§4.8, B-474 §4 G): the lambda takes itself as `self`.
+	selfScope, _ := types.ComputeLookupScopeData{Name: "self"}.ToEntity()
+	selfH := putCE(ctx, client, p+"/self", selfScope)
 
-	// Recursive: apply(self, {x: x, guess: next_guess, n: n-1})
+	// Recursive: apply(self, {self: self, x: x, guess: next_guess, n: n-1})
 	recurse, _ := types.ComputeApplyData{Fn: selfH, Args: map[string]hash.Hash{
-		"x": xH, "guess": ngH, "n": nm1H,
+		"self": selfH, "x": xH, "guess": ngH, "n": nm1H,
 	}}.ToEntity()
 	recurseH := putCE(ctx, client, p+"/recurse", recurse)
 
@@ -4243,11 +4296,9 @@ func computeEvalNewtonSqrt(ctx context.Context, client *PeerClient, peerID, tp s
 	ifExpr, _ := types.ComputeIfData{Condition: cmpH, Then: gH, Else: &recurseH}.ToEntity()
 	ifH := putCE(ctx, client, p+"/if", ifExpr)
 
-	// lambda(x, guess, n): <body>
-	newtonLambda, _ := types.ComputeLambdaData{Params: []string{"x", "guess", "n"}, Body: ifH}.ToEntity()
-	if _, err := client.TreePut(ctx, tp+"/newton-fn", newtonLambda); err != nil {
-		return nil, fmt.Errorf("put newton lambda: %w", err)
-	}
+	// lambda(self, x, guess, n): <body>
+	newtonLambda, _ := types.ComputeLambdaData{Params: []string{"self", "x", "guess", "n"}, Body: ifH}.ToEntity()
+	lambdaH := putCE(ctx, client, tp+"/newton-fn", newtonLambda)
 
 	// Entry: apply(newton, {x: X, guess: X, n: ITERS})
 	litX, _ := types.ComputeLiteralData{Value: x}.ToEntity()
@@ -4257,15 +4308,13 @@ func computeEvalNewtonSqrt(ctx context.Context, client *PeerClient, peerID, tp s
 
 	lookupF, _ := types.ComputeLookupScopeData{Name: "f"}.ToEntity()
 	fH := putCE(ctx, client, p+"/f", lookupF)
-	treeRef, _ := types.ComputeLookupTreeData{Path: newtonQual}.ToEntity()
-	treeRefH := putCE(ctx, client, p+"/tree-ref", treeRef)
 
 	apply, _ := types.ComputeApplyData{Fn: fH, Args: map[string]hash.Hash{
-		"x": litXH, "guess": litXH, "n": litItersH,
+		"self": fH, "x": litXH, "guess": litXH, "n": litItersH,
 	}}.ToEntity()
 	applyH := putCE(ctx, client, p+"/apply", apply)
 	entry, _ := types.ComputeLetData{
-		Bindings: []types.ComputeLetBinding{{Name: "f", Value: treeRefH}},
+		Bindings: []types.ComputeLetBinding{{Name: "f", Value: lambdaH}},
 		Body:     applyH,
 	}.ToEntity()
 
@@ -4288,17 +4337,17 @@ func numEq(val interface{}, expected float64) bool {
 	return false
 }
 
-// computeEvalFibonacci builds a recursive fibonacci via tree self-reference.
+// computeEvalFibonacci builds a recursive fibonacci by self-application.
 //
 // The expression graph:
 //
-//	fib-path: lambda(n): if(lte(n, 1), n, add(apply(fib, {n: n-1}), apply(fib, {n: n-2})))
-//	eval-path: let fib=lookup/tree(fib-path) in apply(fib, {n: N})
+//	fib: lambda(self, n): if(lte(n, 1), n, add(apply(self, {self, n: n-1}), apply(self, {self, n: n-2})))
+//	eval-path: let fib = <fib by hash> in apply(fib, {self: fib, n: N})
 //
-// The lambda body references fib via lookup/tree — when the tree entity is a
-// lambda, lookup/tree evaluates it to a closure (spreadsheet semantic), which
-// can then be applied. This is the standard recursion pattern in the compute
-// extension.
+// Every reference is by hash or scope, so the whole program is supplied code
+// (EXTENSION-COMPUTE §4.8). Recursion through lookup/tree, the pattern this
+// row used until arch's B-474 draft, reads the lambda as data: it runs with
+// no authority and its body does not resolve.
 func computeEvalFibonacci(ctx context.Context, client *PeerClient, peerID, tp string, n uint64) (interface{}, error) {
 	p := tp + "/fib"
 
@@ -4324,14 +4373,13 @@ func computeEvalFibonacci(ctx context.Context, client *PeerClient, peerID, tp st
 	nm1H := putCE(ctx, client, p+"/nm1", nMinus1)
 	nm2H := putCE(ctx, client, p+"/nm2", nMinus2)
 
-	// Self-reference: lookup/tree to the fib lambda path.
-	fibQualPath := fmt.Sprintf("/%s/%s/fib-lambda", peerID, tp)
-	fibRef, _ := types.ComputeLookupTreeData{Path: fibQualPath}.ToEntity()
-	fibRefH := putCE(ctx, client, p+"/self-ref", fibRef)
+	// Self-application: the lambda takes itself as `self`.
+	selfScope, _ := types.ComputeLookupScopeData{Name: "self"}.ToEntity()
+	fibRefH := putCE(ctx, client, p+"/self", selfScope)
 
-	// apply(fib, {n: n-1}) and apply(fib, {n: n-2}).
-	applyNm1, _ := types.ComputeApplyData{Fn: fibRefH, Args: map[string]hash.Hash{"n": nm1H}}.ToEntity()
-	applyNm2, _ := types.ComputeApplyData{Fn: fibRefH, Args: map[string]hash.Hash{"n": nm2H}}.ToEntity()
+	// apply(self, {self, n: n-1}) and apply(self, {self, n: n-2}).
+	applyNm1, _ := types.ComputeApplyData{Fn: fibRefH, Args: map[string]hash.Hash{"self": fibRefH, "n": nm1H}}.ToEntity()
+	applyNm2, _ := types.ComputeApplyData{Fn: fibRefH, Args: map[string]hash.Hash{"self": fibRefH, "n": nm2H}}.ToEntity()
 	aNm1H := putCE(ctx, client, p+"/apply-nm1", applyNm1)
 	aNm2H := putCE(ctx, client, p+"/apply-nm2", applyNm2)
 
@@ -4343,30 +4391,22 @@ func computeEvalFibonacci(ctx context.Context, client *PeerClient, peerID, tp st
 	ifExpr, _ := types.ComputeIfData{Condition: condH, Then: nH, Else: &addH}.ToEntity()
 	ifH := putCE(ctx, client, p+"/if", ifExpr)
 
-	// lambda(n): <body>
-	fibLambda, _ := types.ComputeLambdaData{Params: []string{"n"}, Body: ifH}.ToEntity()
+	// lambda(self, n): <body>
+	fibLambda, _ := types.ComputeLambdaData{Params: []string{"self", "n"}, Body: ifH}.ToEntity()
+	fibLambdaH := putCE(ctx, client, tp+"/fib-lambda", fibLambda)
 
-	// Store the lambda at the tree path that the self-reference points to.
-	fibLambdaPath := tp + "/fib-lambda"
-	if _, err := client.TreePut(ctx, fibLambdaPath, fibLambda); err != nil {
-		return nil, fmt.Errorf("put fib lambda: %w", err)
-	}
-
-	// Entry point: let fib = lookup/tree(fib-path) in apply(fib, {n: N})
+	// Entry point: let fib = <fib by hash> in apply(fib, {self: fib, n: N})
 	litN, _ := types.ComputeLiteralData{Value: n}.ToEntity()
 	litNH := putCE(ctx, client, p+"/arg-n", litN)
 
 	lookupFib, _ := types.ComputeLookupScopeData{Name: "fib"}.ToEntity()
 	fibScopeH := putCE(ctx, client, p+"/fib-scope", lookupFib)
 
-	applyFib, _ := types.ComputeApplyData{Fn: fibScopeH, Args: map[string]hash.Hash{"n": litNH}}.ToEntity()
+	applyFib, _ := types.ComputeApplyData{Fn: fibScopeH, Args: map[string]hash.Hash{"self": fibScopeH, "n": litNH}}.ToEntity()
 	applyFibH := putCE(ctx, client, p+"/apply-fib", applyFib)
 
-	fibTreeRef, _ := types.ComputeLookupTreeData{Path: fibQualPath}.ToEntity()
-	fibTreeRefH := putCE(ctx, client, p+"/fib-tree-ref", fibTreeRef)
-
 	entryLet, _ := types.ComputeLetData{
-		Bindings: []types.ComputeLetBinding{{Name: "fib", Value: fibTreeRefH}},
+		Bindings: []types.ComputeLetBinding{{Name: "fib", Value: fibLambdaH}},
 		Body:     applyFibH,
 	}.ToEntity()
 

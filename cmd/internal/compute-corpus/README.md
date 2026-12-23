@@ -226,7 +226,7 @@ Now pinned:
 
 **Honest scope of this freeze — read before treating it as complete:**
 
-- Pinned state: **362 vectors, SHA `8d2f55c8…`, `spec_version 3.20`** (see `testdata/compute-corpus-v1.cbor.MANIFEST` — the manifest is the source of truth for these numbers, not this prose).
+- Pinned state: **362 vectors, SHA `39194adb…`, `spec_version 3.20`** (see `testdata/compute-corpus-v1.cbor.MANIFEST` — the manifest is the source of truth for these numbers, not this prose).
 - **The v3.25/v3.26 corner vectors CV-1…CV-6 (C-5) are FULLY seeded:** **all 9 arms** are in the
   corpus (`worked/v325-corner/*`) and verified against arch's §7c.6 outcomes (`TestV325CornerOutcomes`).
   **CV-4a and CV-5 joined** once COMPUTE v3.26 ruled the contained-error boundary (**spec-issue

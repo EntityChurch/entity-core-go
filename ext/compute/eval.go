@@ -20,6 +20,10 @@ import (
 type tailCall struct {
 	entity entity.Entity
 	scope  *Scope
+	// ctx, when set, is the context the continuation runs in: a frame without
+	// authority (EXTENSION-COMPUTE §4.8 as the B-474 draft states it). Nil
+	// keeps the current one.
+	ctx *EvalContext
 }
 
 // EvalContext provides the environment for expression evaluation.
@@ -78,6 +82,86 @@ type EvalContext struct {
 	created map[hash.Hash]bool
 	// readable caches boundReadable's answer per hash for this evaluation.
 	readable map[hash.Hash]bool
+
+	// noAuthority marks a frame without authority (EXTENSION-COMPUTE §4.8,
+	// arch B-474 DRAFT 1 K2/K3): code that arrived as data — an expression
+	// lookup/tree read, or a closure this evaluation did not build from
+	// supplied code. It holds no capability, no allowance and no sealed set,
+	// and resolves by Tier 1 only what this evaluation created. Built only by
+	// withoutAuthority, and never cleared: inside it, authority is not
+	// regained (rule 4).
+	noAuthority bool
+	// authorizedClosures is the evaluation's authorized set (§4.8 rule 3):
+	// the content hash of every closure built by a compute/lambda in a frame
+	// with authority, and of every compute/closure such a frame reached by
+	// hash. Keyed by hash, never a mark on the value, because environments are
+	// stored by hash and a captured closure comes back without one. Shared by
+	// every frame of the evaluation.
+	authorizedClosures map[hash.Hash]bool
+}
+
+// withoutAuthority is §4.8's frame without authority over ctx: the same
+// stores and the same evaluation (what it created, the authorized set), and
+// none of the reader's authority. Its capability covers nothing, so every
+// impure operation is permission_denied; it reads no allowance and no sealed
+// set; nothing supplied is admitted in it.
+func (ctx *EvalContext) withoutAuthority() *EvalContext {
+	if ctx.noAuthority {
+		return ctx
+	}
+	// Share the evaluation's state: allocate before the copy, so a write
+	// through either context lands in the one map.
+	if ctx.created == nil {
+		ctx.created = make(map[hash.Hash]bool)
+	}
+	if ctx.createdScopes == nil {
+		ctx.createdScopes = make(map[hash.Hash]bool)
+	}
+	if ctx.authorizedClosures == nil {
+		ctx.authorizedClosures = make(map[hash.Hash]bool)
+	}
+	inner := ctx.ContentStore
+	if rs, ok := inner.(*recordingStore); ok {
+		inner = rs.ContentStore
+	}
+	n := &EvalContext{
+		LocalPeerID:        ctx.LocalPeerID,
+		LocationIndex:      ctx.LocationIndex,
+		Author:             ctx.Author,
+		SubgraphRoot:       ctx.SubgraphRoot,
+		ConstraintKeysOf:   ctx.ConstraintKeysOf,
+		ServeBound:         []types.GrantEntry{},
+		createdScopes:      ctx.createdScopes,
+		created:            ctx.created,
+		authorizedClosures: ctx.authorizedClosures,
+		noAuthority:        true,
+		DispatchExecute: func(path, op string, _ *types.ResourceTarget, _ entity.Entity, _ *entity.Entity) (*handler.Response, error) {
+			return nil, newComputeError(ErrPermissionDenied,
+				"code that arrived as data runs with no authority (EXTENSION-COMPUTE §4.8): "+path+":"+op)
+		},
+	}
+	if inner != nil {
+		n.ContentStore = &recordingStore{ContentStore: inner, ctx: n}
+	}
+	return n
+}
+
+// authorizeClosure adds a closure's hash to the authorized set when the frame
+// that built or reached it has authority (§4.8 rule 3).
+func (ctx *EvalContext) authorizeClosure(h hash.Hash) {
+	if ctx.noAuthority || h.IsZero() {
+		return
+	}
+	if ctx.authorizedClosures == nil {
+		ctx.authorizedClosures = make(map[hash.Hash]bool)
+	}
+	ctx.authorizedClosures[h] = true
+}
+
+// closureRunsWithAuthority is §4.8 rule 3 at an application: the applying
+// frame has authority and the closure's hash is in the authorized set.
+func (ctx *EvalContext) closureRunsWithAuthority(h hash.Hash) bool {
+	return !ctx.noAuthority && ctx.authorizedClosures[h]
 }
 
 // recordingStore records every entity an evaluation puts, so the evaluation
@@ -151,6 +235,9 @@ func Evaluate(ent entity.Entity, scope *Scope, budget *Budget, ctx *EvalContext)
 		if tc, ok := result.(tailCall); ok {
 			ent = tc.entity
 			scope = tc.scope
+			if tc.ctx != nil {
+				ctx = tc.ctx // §4.8: a frame without authority
+			}
 			continue
 		}
 
@@ -326,7 +413,11 @@ func evalLookupTree(ent entity.Entity, scope *Scope, budget *Budget, ctx *EvalCo
 		return nil, newComputeError(ErrNotFound, "No entity at path: "+path)
 	}
 	if IsComputeExpression(treeEnt) {
-		return tailCall{entity: treeEnt, scope: scope}, nil
+		// Code read from the tree is data from whoever bound it
+		// (EXTENSION-COMPUTE §4.8 rule 2, arch B-474 K2): it runs with no
+		// authority and in an empty scope, so it can neither act under the
+		// reader's capability nor return the reader's bindings.
+		return tailCall{entity: treeEnt, scope: NewScope(), ctx: ctx.withoutAuthority()}, nil
 	}
 	return treeEnt, nil
 }
@@ -426,7 +517,13 @@ func evalLambda(ent entity.Entity, scope *Scope, ctx *EvalContext) (interface{},
 	if !envEnt.ContentHash.IsZero() {
 		closureData.Env = &envEnt.ContentHash
 	}
-	return closureData.ToEntity()
+	closure, err := closureData.ToEntity()
+	if err != nil {
+		return nil, err
+	}
+	// §4.8 rule 3: a closure built in a frame with authority is supplied code.
+	ctx.authorizeClosure(closure.ContentHash)
+	return closure, nil
 }
 
 // --- Resolution ---
@@ -436,6 +533,16 @@ func evalLambda(ent entity.Entity, scope *Scope, ctx *EvalContext) (interface{},
 // the expression names admits nothing by itself (core -L). An entity in
 // `included` counts as supplied only under the hash the peer computes.
 func resolve(h hash.Hash, ctx *EvalContext) (entity.Entity, bool) {
+	ent, ok := resolveEntity(h, ctx)
+	if ok && ent.Type == types.TypeComputeClosure {
+		// §2.3 SA-1 / §4.8 rule 3: a closure reached by hash from a frame
+		// with authority is fixed by the supplied code's bytes.
+		ctx.authorizeClosure(ent.ContentHash)
+	}
+	return ent, ok
+}
+
+func resolveEntity(h hash.Hash, ctx *EvalContext) (entity.Entity, bool) {
 	if ctx.Included != nil {
 		if ent, ok := ctx.Included[h]; ok && ent.ContentHash == h {
 			return validateComputeResolvable(ent, h, ctx, true)
@@ -458,6 +565,15 @@ func resolve(h hash.Hash, ctx *EvalContext) (entity.Entity, bool) {
 // entities stay unresolvable outside Tier 0 and Tier 2 (v3.6 D2). Anything
 // else is unresolved, which every caller answers exactly as not held.
 func validateComputeResolvable(ent entity.Entity, h hash.Hash, ctx *EvalContext, supplied bool) (entity.Entity, bool) {
+	// §4.8: a frame without authority reads no allowance and no sealed set,
+	// and Tier 1 admits only what this evaluation created — nothing by
+	// readability or supply.
+	if ctx.noAuthority {
+		if isComputeType(ent) && (ctx.created[h] || ctx.createdScopes[h]) {
+			return ent, true
+		}
+		return entity.Entity{}, false
+	}
 	if ctx.HasContentStoreAccess {
 		return ent, true
 	}

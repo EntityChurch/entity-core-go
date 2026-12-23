@@ -23,8 +23,8 @@ const truncatedRef = "ENTITY-CORE-PROTOCOL §4.11 framing row, §4.0 (arch -08-r
 // Each is the other's control: a peer that answers both alike (go and rust
 // mapped both to one error until 2026-12-08) fails one of them.
 func runSessionTruncationRows(r *CheckRunner, addr string) {
-	r.Declare("session_frame_cut_by_close_no_byte", truncatedRef+" — a2-close: on an established session, half a frame then the sender's CLOSE → the session ends with no byte (no 400, no CLOSE in reply)")
-	r.Declare("session_frame_cut_by_transport_end_invalid_request", truncatedRef+" — a2-end: on an established session, half a frame then the transport ends with no CLOSE → 400 invalid_request, then the close")
+	r.Declare("session_frame_cut_by_close_no_byte", "ENTITY-CORE-PROTOCOL §4.11 framing row, §4.0 (arch -08-r §2, conformance CORE-PREADMISSION-REFUSAL-1) — a2-close: on an established session, half a frame then the sender's CLOSE → the session ends with no byte (no 400, no CLOSE in reply)")
+	r.Declare("session_frame_cut_by_transport_end_invalid_request", "ENTITY-CORE-PROTOCOL §4.11 framing row, §4.0 (arch -08-r §2, conformance CORE-PREADMISSION-REFUSAL-1) — a2-end: on an established session, half a frame then the transport ends with no CLOSE → 400 invalid_request, then the close")
 
 	half := func() ([]byte, error) {
 		env, err := unsignedRenewEnvelope()

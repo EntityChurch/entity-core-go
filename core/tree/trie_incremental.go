@@ -2,8 +2,10 @@ package tree
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 
+	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -33,14 +35,49 @@ import (
 //     and the new hash is propagated up.
 //
 // Cost: O(depth) per call — one Put per ancestor on the modified path.
+//
+// Every node it authors is in the process's home format
+// (entity.DefaultHashAlgorithm); TriePutFormat names one.
 func TriePut(cs store.ContentStore, currentRoot hash.Hash, relativeKey string, value hash.Hash) (hash.Hash, error) {
+	return triePut(cs, currentRoot, relativeKey, value, entity.DefaultHashAlgorithm())
+}
+
+// ErrTrieFormatMismatch: a format-naming incremental update was handed a
+// root in another content_hash_format. Building on it would author the
+// modified path in one format over untouched sub-nodes in another — a root
+// in alg whose closure is not — so the update refuses instead.
+var ErrTrieFormatMismatch = errors.New("trie root is not in the requested content_hash_format")
+
+// TriePutFormat is TriePut in a named content_hash_format (alg), whatever
+// the process's home format. currentRoot is zero or a root in alg; a root in
+// another format is ErrTrieFormatMismatch and nothing is stored. Value hashes
+// are the caller's and are stored as given (see BuildTrieFormat).
+func TriePutFormat(cs store.ContentStore, currentRoot hash.Hash, relativeKey string, value hash.Hash, alg byte) (hash.Hash, error) {
+	if err := requireRootFormat(currentRoot, alg); err != nil {
+		return hash.Hash{}, err
+	}
+	return triePut(cs, currentRoot, relativeKey, value, alg)
+}
+
+func triePut(cs store.ContentStore, currentRoot hash.Hash, relativeKey string, value hash.Hash, alg byte) (hash.Hash, error) {
 	root := loadOrEmpty(cs, currentRoot)
 	h := HashKey(relativeKey)
-	newRoot, err := putAtNode(cs, root, h, 0, relativeKey, value)
+	newRoot, err := putAtNode(cs, root, h, 0, relativeKey, value, alg)
 	if err != nil {
 		return hash.Hash{}, err
 	}
-	return StoreTrieNode(cs, newRoot)
+	return StoreTrieNodeFormat(cs, newRoot, alg)
+}
+
+// requireRootFormat refuses a non-zero root whose format byte is not alg.
+// Only the root is read: a root this package authored in alg links only
+// nodes it authored in alg.
+func requireRootFormat(root hash.Hash, alg byte) error {
+	if root.IsZero() || root.Algorithm == alg {
+		return nil
+	}
+	return fmt.Errorf("%w: root %s is format 0x%02x, requested 0x%02x",
+		ErrTrieFormatMismatch, root, root.Algorithm, alg)
 }
 
 // TrieRemove unbinds relativeKey from the HAMT rooted at currentRoot and
@@ -52,7 +89,24 @@ func TriePut(cs store.ContentStore, currentRoot hash.Hash, relativeKey string, v
 //
 // The root node is exempt from the canonical-form lower bound (per
 // EXTENSION-TREE §3.1).
+//
+// Every node it authors is in the process's home format
+// (entity.DefaultHashAlgorithm); TrieRemoveFormat names one.
 func TrieRemove(cs store.ContentStore, currentRoot hash.Hash, relativeKey string) (hash.Hash, error) {
+	return trieRemove(cs, currentRoot, relativeKey, entity.DefaultHashAlgorithm())
+}
+
+// TrieRemoveFormat is TrieRemove in a named content_hash_format (alg), with
+// TriePutFormat's root rule: a non-zero root in another format is
+// ErrTrieFormatMismatch and nothing is stored.
+func TrieRemoveFormat(cs store.ContentStore, currentRoot hash.Hash, relativeKey string, alg byte) (hash.Hash, error) {
+	if err := requireRootFormat(currentRoot, alg); err != nil {
+		return hash.Hash{}, err
+	}
+	return trieRemove(cs, currentRoot, relativeKey, alg)
+}
+
+func trieRemove(cs store.ContentStore, currentRoot hash.Hash, relativeKey string, alg byte) (hash.Hash, error) {
 	if currentRoot.IsZero() {
 		return currentRoot, nil
 	}
@@ -61,14 +115,14 @@ func TrieRemove(cs store.ContentStore, currentRoot hash.Hash, relativeKey string
 		return currentRoot, nil
 	}
 	h := HashKey(relativeKey)
-	newRoot, removed, err := removeAtNode(cs, root, h, 0, relativeKey, true /* isRoot */)
+	newRoot, removed, err := removeAtNode(cs, root, h, 0, relativeKey, true /* isRoot */, alg)
 	if err != nil {
 		return hash.Hash{}, err
 	}
 	if !removed {
 		return currentRoot, nil
 	}
-	return StoreTrieNode(cs, newRoot)
+	return StoreTrieNodeFormat(cs, newRoot, alg)
 }
 
 // putAtNode applies put(relativeKey → value) within node at the given
@@ -80,6 +134,7 @@ func putAtNode(
 	level int,
 	relativeKey string,
 	value hash.Hash,
+	alg byte,
 ) (types.SnapshotNodeData, error) {
 	if level >= MaxLevel {
 		return node, fmt.Errorf("trie put: descended past MaxLevel=%d (hash collision)", MaxLevel)
@@ -113,11 +168,11 @@ func putAtNode(
 			return types.SnapshotNodeData{Map: cloneBytes(node.Map), Data: newData}, nil
 		}
 		// Bucket full → promote at next level.
-		subNode, err := promoteBucket(cs, bucket, relativeKey, value, level+1)
+		subNode, err := promoteBucket(cs, bucket, relativeKey, value, level+1, alg)
 		if err != nil {
 			return types.SnapshotNodeData{}, err
 		}
-		subHash, err := StoreTrieNode(cs, subNode)
+		subHash, err := StoreTrieNodeFormat(cs, subNode, alg)
 		if err != nil {
 			return types.SnapshotNodeData{}, err
 		}
@@ -130,11 +185,11 @@ func putAtNode(
 	if !ok {
 		return types.SnapshotNodeData{}, fmt.Errorf("trie put: child node missing: %s", entry.Link)
 	}
-	newChild, err := putAtNode(cs, child, h, level+1, relativeKey, value)
+	newChild, err := putAtNode(cs, child, h, level+1, relativeKey, value, alg)
 	if err != nil {
 		return types.SnapshotNodeData{}, err
 	}
-	newChildHash, err := StoreTrieNode(cs, newChild)
+	newChildHash, err := StoreTrieNodeFormat(cs, newChild, alg)
 	if err != nil {
 		return types.SnapshotNodeData{}, err
 	}
@@ -152,20 +207,21 @@ func promoteBucket(
 	newKey string,
 	newValue hash.Hash,
 	level int,
+	alg byte,
 ) (types.SnapshotNodeData, error) {
 	sub := EmptyNode()
 	// Insert each existing tuple, then the new one. The order doesn't
 	// affect the final canonical form (CHAMP invariant).
 	for _, t := range bucket {
 		h := HashKey(t.Key)
-		next, err := putAtNode(cs, sub, h, level, t.Key, t.ValueHash)
+		next, err := putAtNode(cs, sub, h, level, t.Key, t.ValueHash, alg)
 		if err != nil {
 			return types.SnapshotNodeData{}, err
 		}
 		sub = next
 	}
 	h := HashKey(newKey)
-	return putAtNode(cs, sub, h, level, newKey, newValue)
+	return putAtNode(cs, sub, h, level, newKey, newValue, alg)
 }
 
 // removeAtNode applies remove(relativeKey) within node at the given
@@ -182,6 +238,7 @@ func removeAtNode(
 	level int,
 	relativeKey string,
 	isRoot bool,
+	alg byte,
 ) (types.SnapshotNodeData, bool, error) {
 	p := HashSlice(h, level)
 	if !BitmapGet(node.Map, p) {
@@ -212,7 +269,7 @@ func removeAtNode(
 	if !ok {
 		return node, false, fmt.Errorf("trie remove: child node missing: %s", entry.Link)
 	}
-	newChild, removed, err := removeAtNode(cs, child, h, level+1, relativeKey, false /* isRoot */)
+	newChild, removed, err := removeAtNode(cs, child, h, level+1, relativeKey, false /* isRoot */, alg)
 	if err != nil {
 		return types.SnapshotNodeData{}, false, err
 	}
@@ -239,7 +296,7 @@ func removeAtNode(
 	}
 
 	// Sub-node remains a proper non-root node — store and update link.
-	newChildHash, err := StoreTrieNode(cs, newChild)
+	newChildHash, err := StoreTrieNodeFormat(cs, newChild, alg)
 	if err != nil {
 		return types.SnapshotNodeData{}, false, err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"path"
 	"sort"
@@ -711,7 +712,8 @@ func (p *Peer) unregisterInboundForReentry(peerID crypto.PeerID, conn *Connectio
 // 501 unsupported_operation.
 var ErrLiveHTTPFenced = errors.New("live http is fenced: no session runs over it (core §4.0; NETWORK §6.5.2c)")
 
-// ErrNoOpenConnection is core -I I2's refusal: a dispatch marked
+// ErrNoOpenConnection is core -I I2's refusal (ENTITY-CORE-PROTOCOL 0.8.4.12
+// §6.8, §6.12; EXTENSION-NETWORK 1.25 §10.4): a dispatch marked
 // open_connection_only found no session established with its target, so
 // nothing was sent and no session was begun. Callers answer it 503
 // no_open_connection (§6.12). It is not a failure observation: nothing about
@@ -794,15 +796,12 @@ func (p *Peer) remoteExecute(ctx context.Context, uri, operation string, params 
 		// guard. Also clears the §6.11 reentry entry so the next call redials
 		// rather than reusing the broken conn.
 		p.demotePeerOnTransportError(peerID, conn, err)
-		// Under the mark the demotion stands as for any dispatch, and the
-		// redispatch keeps the mark (NETWORK §10.4): it reaches step 1a, which
-		// finds the session just evicted gone and refuses.
-		if handler.OpenConnectionOnlyFrom(ctx) {
-			return p.redispatchOpenOnly(ctx, peerID, func(ep remoteEndpoint) (entity.Envelope, error) {
-				return ep.Execute(ctx, uri, operation, params, resource, async...)
-			})
-		}
-		return nil, fmt.Errorf("remote execute to %s: %w", peerID, err)
+		// Marked or not, the dispatch answers the transport's code and
+		// nothing resends it (ENTITY-CORE-PROTOCOL 0.8.4.12 §6.8, §6.11(c);
+		// EXTENSION-NETWORK 1.25 §10.4): the outcome is unknown, so a resend
+		// is the caller's, as a new request, and one made under the mark
+		// reaches step 1a.
+		return nil, transportFailure(fmt.Errorf("remote execute to %s: %w", peerID, err))
 	}
 	// §5.4 adaptive suppression: a successful exchange counts as liveness,
 	// so the keepalive loop skips its next idle ping.
@@ -811,24 +810,23 @@ func (p *Peer) remoteExecute(ctx context.Context, uri, operation string, params 
 	return decodeExecuteResponse(respEnv, p.Store(), p.LocationIndex())
 }
 
-// redispatchOpenOnly is the transport-error seam's redispatch for a dispatch
-// marked open_connection_only (NETWORK §10.4, Amendment 12 §A1): once, through
-// step 1a only. The failed session has been demoted and evicted, so this finds
-// another open session to the target or refuses 503 no_open_connection; it
-// never dials. A transport error on the redispatch is demoted as any is, and
-// is the answer.
-func (p *Peer) redispatchOpenOnly(ctx context.Context, peerID crypto.PeerID, send func(remoteEndpoint) (entity.Envelope, error)) (*handler.Response, error) {
-	ep := p.openSessionTo(ctx, peerID)
-	if ep == nil {
-		return noOpenConnection(peerID)
+// transportFailure is a failed send as its caller answers it
+// (ENTITY-CORE-PROTOCOL §6.12): recv_timeout when the per-request deadline
+// fired before a response, connection_broken otherwise (the transport closed
+// before one, or the frame could not be written). A ctx the caller cancelled
+// is neither, and is returned as it is.
+func transportFailure(err error) error {
+	switch {
+	case errors.Is(err, errRecvTimeout), errors.Is(err, context.DeadlineExceeded):
+		return &handler.TransportError{Code: handler.CodeRecvTimeout, Err: err}
+	case errors.Is(err, context.Canceled):
+		return err
 	}
-	respEnv, err := send(ep)
-	if err != nil {
-		p.demotePeerOnTransportError(peerID, ep, err)
-		return nil, fmt.Errorf("remote execute to %s: %w", peerID, err)
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return &handler.TransportError{Code: handler.CodeRecvTimeout, Err: err}
 	}
-	p.markPeerActivity(peerID)
-	return decodeExecuteResponse(respEnv, p.Store(), p.LocationIndex())
+	return &handler.TransportError{Code: handler.CodeConnectionBroken, Err: err}
 }
 
 // SendRawFrameTo writes pre-encoded envelope bytes verbatim onto the outbound
@@ -906,16 +904,8 @@ func (p *Peer) RemoteExecuteWithIncluded(ctx context.Context, uri, operation str
 		respEnv, err := c.ExecuteWithIncluded(ctx, uri, operation, params, resource, extras)
 		if err != nil {
 			p.demotePeerOnTransportError(peerID, c, err)
-			if handler.OpenConnectionOnlyFrom(ctx) {
-				return p.redispatchOpenOnly(ctx, peerID, func(ep remoteEndpoint) (entity.Envelope, error) {
-					c2, ok := ep.(*Connection)
-					if !ok {
-						return entity.Envelope{}, fmt.Errorf("unsupported transport type %T", ep)
-					}
-					return c2.ExecuteWithIncluded(ctx, uri, operation, params, resource, extras)
-				})
-			}
-			return nil, fmt.Errorf("remote execute with included to %s (tcp): %w", peerID, err)
+			// As remoteExecute: the transport's code, no resend, marked or not.
+			return nil, transportFailure(fmt.Errorf("remote execute with included to %s (tcp): %w", peerID, err))
 		}
 		p.markPeerActivity(peerID)
 		return decodeExecuteResponse(respEnv, p.Store(), p.LocationIndex())

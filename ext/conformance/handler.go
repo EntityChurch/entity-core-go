@@ -359,6 +359,19 @@ func (h *DispatchOutboundHandler) Handle(ctx context.Context, req *handler.Reque
 	// reentry path, reuses the inbound connection — no fresh dial).
 	resp, err := req.Context.Execute(ctx, d.Target, d.Operation, outboundParams, execOpts...)
 	if err != nil {
+		// A send that failed answers the transport's code (§6.12:
+		// connection_broken or recv_timeout), marked or not
+		// (ENTITY-CORE-PROTOCOL 0.8.4.12 §6.8; EXTENSION-NETWORK 1.25 §10.4).
+		switch code, _ := handler.TransportErrorCode(err); code {
+		case handler.CodeConnectionBroken:
+			errResp, _ := handler.NewErrorResponse(503, "connection_broken",
+				"originate reentry EXECUTE: "+err.Error())
+			return errResp, nil
+		case handler.CodeRecvTimeout:
+			errResp, _ := handler.NewErrorResponse(503, "recv_timeout",
+				"originate reentry EXECUTE: "+err.Error())
+			return errResp, nil
+		}
 		errResp, _ := handler.NewErrorResponse(502, "reentry_dispatch_failed",
 			"originate reentry EXECUTE: "+err.Error())
 		return errResp, nil

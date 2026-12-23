@@ -578,8 +578,36 @@ with no author and no caller capability, installed a handler holding anything it
 author is. A mint at no authority is refused. A handler acting on its own behalf mints under its own grant, which
 the sub-dispatch check ran against (`HandlerContext.SubDispatchGrant`).
 
-**Gates:** `TestNoAbsentCapabilityReadsAsThePeersOwnAct` now also scans `ctx.Capability`; the new
-`TestNoNewOwnActIsReadFromTheAuthor` lists every remaining `AtCallersRequest` site (configure, IDENTITY configure, the
-signature keep, continuation `deliver_to` at install and resume). Those are F17's shape at operations F17 did not
-rule. They were filed to arch with the -07-i report and not built here. Rows: F-17, C-3.
+**Gates:** `TestNoAbsentCapabilityReadsAsThePeersOwnAct` also scans `ctx.Capability`.
+`TestNoNewOwnActIsReadFromTheAuthor` is at zero: B-466 (2026-12-08, `969cf82d`) moved the last five author-keyed sites
+(capability and IDENTITY configure, the signature keep, continuation `deliver_to` at install and resume) onto
+`HandlerContext.ActAuthority`, and `AtCallersRequest` is gone. The test now also matches the inline comparison
+(`AuthorHash == <local identity>`) and proves both shapes on fixtures, because an empty list must not read like a
+scan that did not run. Rows: F-17, C-3; per-site tests `*_B466`.
+
+**The case a reviewer misses:** at a site that already refuses "no capability, not the peer's own act" upstream
+(capability configure's -41-C F2 path check), the author shape is still open for a request **authored by this
+peer's own identity that presents a capability**. Drive that case, not only the sub-dispatch.
+
+## A pass over the whole chain is not a step of the per-link loop (-41-B G4, -41-C G11, core -K K2, 2026-12-08) — RATIFIED
+
+§5.5 runs the structural pass (type, M3, `NEVER_MATCH`) over **every** link, then the address-format pass over every
+link, then the root's trust, and only then the per-link loop from the leaf. Go put each whole-chain test inside the
+per-link loop at some point, so a leaf's own fault answered before an earlier pass's fault elsewhere in the chain:
+the format test (G4), the `minted_under` test (G11), and then M3, `NEVER_MATCH` and the root's trust (K2). The
+last two had no wire row, so arch read K2 as moving no kernel. Three bites, three shapes: **a whole-chain test
+belongs in its own loop, ahead of `for i, current := range chain`.**
+
+**Gates:** `TestVerifyChain_StructuralPassPrecedesFormatPass_K2`, `…RootTrustPrecedesThePerLinkTests_K2`; the
+oracle row `chain_structural_pass_precedes_format_pass` (-K §6 CHAIN-PASS-1). Before adding a test to
+`verifyChain`, find its pass in §5.5's pseudocode and put it in that pass's loop.
+
+## A restriction the verifier cannot read decodes; it refuses what it restricts, and it never re-encodes (core -K K1, 2026-12-08) — CANDIDATE
+
+A typed decode that fails on a mistyped or non-map `delegation_caveats` refuses the **whole token**, everywhere it
+is decoded. That is wider than the restriction reaches (delegation from the carrier). `types.DelegationCaveats` now
+decodes tolerantly and records what it could not read (`Unread`), and the delegation step refuses on the parent's
+`Unread`. The other half is the leak: a tolerant decode followed by an encode silently drops the restriction, so
+`MarshalCBOR` refuses a value with `Unread` set. Gates: `TestVerifyChain_CaveatBindsDelegationFromItsCarrier_K1`,
+`TestDelegationCaveats_UnreadNeverReEncodes`; row `restriction_caveat_carrier_admitted`.
 

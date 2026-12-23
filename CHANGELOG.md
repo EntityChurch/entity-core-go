@@ -57,6 +57,81 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Changed in ways that can break an existing caller
 
+- **A capability chain is tested in §5.5's passes, in order.** Every link's
+  structural tests (its type, M3, a scope pattern that canonicalizes to
+  `NEVER_MATCH`) run before any link's address format is tested. The root's
+  trust is tested before any link's signature, grantee or delegation. A chain
+  with faults in two passes now answers the earlier pass's code: a structural
+  fault anywhere with an unrun-format address elsewhere is `403
+  capability_denied` (was `400 unsupported_content_hash_format`), and an
+  untrusted root is `403 capability_denied` before a link's unresolvable
+  grantee is reported.
+- **A request is not the peer's own act because this peer authored it.** At
+  `system/capability:configure`, IDENTITY `configure`, `system/signature:keep`,
+  and the `deliver_to` of continuation `install` and `resume`, the peer's own
+  act is the dispatch's explicit state, never the author. A request authored by
+  this peer's identity that presents a capability is bounded by that capability
+  like any caller's. An in-process dispatch that is neither the peer's own act
+  nor carries a capability runs under the dispatching handler's own grant, and
+  with neither is refused `403 capability_denied`. At `keep`, such a request
+  takes the caller's road: a signer other than the author is `400
+  invalid_params`. In the Go API, `capability.AtCallersRequest` is removed;
+  `handler.HandlerContext.ActAuthority` and `AuthorityFrame` are added.
+- **A delegation caveat restricts delegation from the link that carries it,
+  not that link's own use.** A presented capability whose `delegation_caveats`
+  carry a key this peer does not know, are not a map, or carry a known key of
+  the wrong type is admitted for its own grants. Any link delegated from it is
+  refused `403 capability_denied`. It was refused itself. In the Go API,
+  `types.DelegationCaveats` decodes such a value without error and records what
+  it could not read in its new `Unread` field. A value with `Unread` set does
+  not encode.
+- **Code a compute evaluation reads from the tree runs with no authority.** An
+  expression reached through `compute/lookup/tree` is evaluated with no
+  capability, no content-store allowance and no sealed set, and in an empty
+  scope; a closure runs with the evaluation's authority only if this
+  evaluation built it from supplied code or reached it by hash. A literal read
+  from the tree still yields its value. Recursion through a tree path stops
+  working: apply a lambda to itself, or reference it by hash.
+- **An installed compute subgraph runs the expression `install` audited.** A
+  root path rebound to another expression is not run: the result path receives
+  `compute/error{root_expression_changed}` and the subgraph freezes until it is
+  re-installed.
+- **An entity-native handler runs the expression `register` recorded.**
+  `register` records the hash bound at `expression_path`; a dispatch that finds
+  another binding there, or a binding where none was recorded, is refused `403
+  permission_denied` without evaluating. Changing a handler's body is a
+  `register`. A dispatch to an entity-native handler whose `expression_path` is
+  unbound answers `501 unsupported_operation` (was `404 not_found`).
+- **`install` admits a `compute/lookup/hash` with no path hint** when the grant
+  entry that authorized the install carries `content_store_access: true` (the
+  boolean `true` only). It answered `400 no_authorization_path`.
+- **A frame cut by the sender's `CLOSE` ends the session with no byte.** It was
+  answered with a signed `400 invalid_request`. A frame cut by the transport
+  ending, with no `CLOSE`, is still answered `400 invalid_request`.
+- **`system/handler/manifest` is published with no `extends`**, as its
+  definition is written.
+- **A remote dispatch whose send fails reports the transport's code.** The
+  error a remote `Execute` returns when the session closes under the request,
+  or the frame cannot be written, is a `*handler.TransportError` with code
+  `connection_broken`; when the per-request deadline fires first, `recv_timeout`
+  (ENTITY-CORE-PROTOCOL 0.8.4.12 §6.12). `handler.TransportErrorCode` reads it.
+  Its text now begins with the code. The outcome is unknown, and nothing
+  resends the request.
+- **A failed send under `open_connection_only` answers as any failed send
+  does.** It is `connection_broken` or `recv_timeout`, never `503
+  no_open_connection`, and it is not redispatched (ENTITY-CORE-PROTOCOL 0.8.4.12
+  §6.8; EXTENSION-NETWORK 1.25 §10.4). It was answered `503 no_open_connection`
+  after one retry over any other open session. The peer's status for the
+  target is still written `suspect` with reason `transport-error`.
+- **A `maintain-peer` marked `open_connection_only` with no open session is
+  refused `503 no_open_connection`** and changes nothing: no transport profile,
+  relationship, subscription or continuation is written, and an existing
+  relationship's retry is left as it is (EXTENSION-NETWORK 1.25 §10.4). It
+  answered `502 connection_failed`, after registering the address. With a
+  session open it is the ordinary `maintain-peer`.
+- **`system/validate/dispatch-outbound` answers a sub-dispatch whose send
+  failed with that send's code**, `503 connection_broken` or `503
+  recv_timeout`, where it answered `502 reentry_dispatch_failed`.
 - **A handshake mint revokes nothing.** When `authenticate`, `connect:renew` or
   the dialing end's grant mints a fresh token for a remote identity, every
   earlier token of that identity stays valid until it expires or is revoked; its

@@ -234,7 +234,9 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 	// installer chooses any inbox path here and this peer's authority writes
 	// it (G-A5). Bounded here, where the installer's capability is presented;
 	// the mint itself runs at advance, long after.
-	if deliverTo != nil && capability.AtCallersRequest(hctx.AuthorHash, hctx.LocalIdentityHash) {
+	// The peer's own act is the dispatch's explicit state (B-466; -F F17),
+	// never the author: a sub-dispatch's author defaults to this peer.
+	if deliverTo != nil {
 		if resp := boundDeliverToByInstaller(hctx, deliverTo); resp != nil {
 			return resp, nil
 		}
@@ -289,8 +291,10 @@ func (h *Handler) handleInstall(ctx context.Context, req *handler.Request) (*han
 // boundDeliverToByInstaller is §6.2 Mints at a caller's request, rule 1, on
 // the deliver_token a continuation's deliver_to will have this peer mint: its
 // one grant (the dispatcher's DeliverTokenGrant, so the bound is the mint) is
-// within the installer's presented capability, by the `request` subset
-// relation (capability.WithinCaller). A deliver_to the dispatcher would not
+// within the authority the install runs under (handler.ActAuthority: the
+// installer's presented capability, else a sub-dispatching handler's own
+// grant), by the `request` subset relation (capability.WithinCaller). The
+// peer's own act is not bounded, and an act at no authority is refused. A deliver_to the dispatcher would not
 // mint for at all — another peer's inbox, no handler — is not bounded here:
 // the mint refuses it at advance, as before.
 func boundDeliverToByInstaller(hctx *handler.HandlerContext, deliverTo *types.DeliverySpec) *handler.Response {
@@ -304,6 +308,15 @@ func boundDeliverToByInstaller(hctx *handler.HandlerContext, deliverTo *types.De
 	if strings.Contains(deliverTo.URI, "*") || strings.Contains(deliverTo.EffectiveOperation(), "*") {
 		return refuse("deliver_to " + deliverTo.URI + " " + deliverTo.EffectiveOperation() + " names a pattern; its deliver_token must name one path and one operation (EXTENSION-CONTINUATION §3.6a)")
 	}
+	authority, own := hctx.ActAuthority()
+	if own {
+		return nil
+	}
+	if authority.ContentHash.IsZero() {
+		resp, _ := handler.NewErrorResponse(403, "capability_denied",
+			"deliver_to: no authority to bound its deliver_token under — not a caller's request, not a handler's own sub-dispatch, and not the peer's own act (B-466)")
+		return resp
+	}
 	if hctx.DeliverTokenGrant == nil {
 		return refuse("deliver_to cannot be bounded by the installer's capability here: no deliver_token scope is wired")
 	}
@@ -311,11 +324,11 @@ func boundDeliverToByInstaller(hctx *handler.HandlerContext, deliverTo *types.De
 	if err != nil {
 		return nil
 	}
-	frame, err := hctx.CallerGranterFrame()
+	frame, err := hctx.AuthorityFrame(authority)
 	if err != nil {
 		return refuse("the installer's capability does not resolve to a granter: " + err.Error())
 	}
-	if err := capability.WithinCaller([]types.GrantEntry{grant}, hctx.CallerCapability, frame, hctx.LocalPeerID); err != nil {
+	if err := capability.WithinCaller([]types.GrantEntry{grant}, authority, frame, hctx.LocalPeerID); err != nil {
 		return refuse("deliver_to " + deliverTo.URI + " " + deliverTo.EffectiveOperation() + " is beyond the installer's capability (EXTENSION-CONTINUATION §3.6a): " + err.Error())
 	}
 	return nil

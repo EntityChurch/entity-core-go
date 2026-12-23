@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"sort"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -201,6 +200,32 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 		}
 	}
 
+	// §5.5's structural pass, over every link before any address is tested
+	// for its format (core -K K2: the chain step runs §5.5's passes in order,
+	// so a chain with a structural fault and a format fault in two links is
+	// 403, never 400). The type test is H1's loop above.
+	for _, link := range chain {
+		capData, err := types.CapabilityTokenDataFromEntity(link)
+		if err != nil {
+			return fmt.Errorf("%w: invalid capability data: %v", ecerrors.ErrCapabilityDenied, err)
+		}
+		// M3 structural validity, before any signature (PROPOSAL-MULTISIG-
+		// CORE-PRIMITIVE §3.3). Double-%w so callers can match either
+		// ErrCapabilityDenied or the structural class ValidateStructure
+		// returns (e.g. ErrUnresolvableGrantee for SEC-18's zero grantee).
+		if err := capData.ValidateStructure(); err != nil {
+			return fmt.Errorf("%w: %w", ecerrors.ErrCapabilityDenied, err)
+		}
+		// §5.4 (0.8.2.21 H1): a link any of whose scope patterns
+		// canonicalizes to NEVER_MATCH is an invalid capability. Unmatchable
+		// in an include grants nothing; in an exclude it carves out nothing,
+		// so the grant is silently wider than written.
+		if bad := FirstUnmatchableScopePattern(capData.Grants); bad != "" {
+			return fmt.Errorf("%w: capability carries an unmatchable scope pattern %q (§5.4 NEVER_MATCH; 0.8.2.21 H1)",
+				ecerrors.ErrCapabilityDenied, bad)
+		}
+	}
+
 	// -41-B G4 (DRAFT 6): every address inside the chain under a format this
 	// peer does not run is refused by name, never compared or resolved. The
 	// per-link loop runs leaf first, and a link's step reads its PARENT's
@@ -231,42 +256,24 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 		}
 	}
 
+	// Site 3: the root's trust (V7 §5.5; M6), after the format pass and
+	// before the per-link loop (core -K K2). It ran at the root's own step,
+	// after every other link's tests.
+	root := chain[len(chain)-1]
+	rootData, err := types.CapabilityTokenDataFromEntity(root)
+	if err != nil {
+		return fmt.Errorf("%w: invalid capability data: %v", ecerrors.ErrCapabilityDenied, err)
+	}
+	if err := verifyRootGranter(root, rootData, included, localPeerID); err != nil {
+		return err
+	}
+
 	// Per-level validation: signature, temporal, and (for non-root levels)
 	// grantee→granter linkage + attenuation + delegation caveats.
 	for i, current := range chain {
 		capData, err := types.CapabilityTokenDataFromEntity(current)
 		if err != nil {
 			return fmt.Errorf("%w: invalid capability data: %v", ecerrors.ErrCapabilityDenied, err)
-		}
-
-		// M3 content validation MUST run at chain-walk entry per
-		// PROPOSAL-MULTISIG-CORE-PRIMITIVE §3.3. Use double-%w so
-		// callers can match either ErrCapabilityDenied (general
-		// chain-rejection class) OR the specific structural-error
-		// class returned by ValidateStructure (e.g.,
-		// ErrUnresolvableGrantee for SEC-18 zero-grantee rejection).
-		if err := capData.ValidateStructure(); err != nil {
-			return fmt.Errorf("%w: %w", ecerrors.ErrCapabilityDenied, err)
-		}
-
-		// Core rev 3 S-13: a delegation caveat the verifier does not
-		// implement denies — MUST-ignore is the rule for extensibility and
-		// the wrong one for restriction, where skipping is widening.
-		if k := UnknownDelegationCaveat(current); k != "" {
-			return fmt.Errorf("%w: delegation_caveats field %q is not understood (a restriction not understood denies)", ecerrors.ErrCapabilityDenied, k)
-		}
-
-		// H1 (§5.2/§5.4, 0.8.2.21): a capability any of whose resource scope
-		// patterns is unmatchable (canonicalizes to NEVER_MATCH — a "*/"/"./"/
-		// "../"-leading pattern) is INVALID at verification. Unmatchable in an
-		// include grants nothing; in an exclude it carves out nothing, so the
-		// grant is silently wider than written (fail-open). Refused at mint/
-		// delegate too (§6.2, 400 invalid_path); here it is treated as an
-		// invalid capability. The two readings diverge across a peer boundary,
-		// so this is a MUST.
-		if bad := FirstUnmatchableScopePattern(capData.Grants); bad != "" {
-			return fmt.Errorf("%w: capability carries an unmatchable scope pattern %q (§5.4 NEVER_MATCH; 0.8.2.21 H1)",
-				ecerrors.ErrCapabilityDenied, bad)
 		}
 
 		// Per-link temporal validity (F3 / V7 §5.5) — every link, not just
@@ -302,11 +309,8 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 				ecerrors.ErrUnresolvableGrantee, current.ContentHash, capData.Grantee)
 		}
 
-		// Site 3: root granter identity check (V7 §5.5; M6).
+		// The root's trust ran before this loop (Site 3).
 		if i == len(chain)-1 {
-			if err := verifyRootGranter(current, capData, included, localPeerID); err != nil {
-				return err
-			}
 			continue
 		}
 
@@ -823,6 +827,14 @@ func checkDelegationCaveats(parent types.CapabilityTokenData, child types.Capabi
 	}
 	caveats := parent.DelegationCaveats
 
+	// Core rev 3 S-13 as corrected by -K K1: a caveat the verifier cannot
+	// read (unknown, mistyped, or a value that is not a map) denies every link
+	// delegated from its carrier, and never the carrier. Skipping it would
+	// widen what it restricts, and delegation is all a caveat restricts.
+	if caveats.Unread != "" {
+		return fmt.Errorf("%w: the parent's delegation_caveats carry %q, which this verifier cannot read (a restriction not understood denies delegation from its carrier, -K K1)", ecerrors.ErrCapabilityDenied, caveats.Unread)
+	}
+
 	if caveats.NoDelegation != nil && *caveats.NoDelegation {
 		return fmt.Errorf("%w: delegation not allowed", ecerrors.ErrCapabilityDenied)
 	}
@@ -906,44 +918,15 @@ func signatureVerifies(target, signerID hash.Hash, signer types.PeerData, includ
 	return false
 }
 
-// knownDelegationCaveats are the `delegation_caveats` fields go enforces
-// (types.DelegationCaveats; checkDelegationCaveats).
-var knownDelegationCaveats = map[string]bool{
-	"no_delegation":        true,
-	"max_delegation_depth": true,
-	"max_delegation_ttl":   true,
-}
-
-// UnknownDelegationCaveat returns the first `delegation_caveats` field of a
-// capability entity that this verifier does not implement, or "" (core rev 3
-// S-13). Typed decoding drops unknown map keys silently, so the check reads the
-// raw map. A `delegation_caveats` value that is present but not a map returns a
-// placeholder, so the caller denies.
+// UnknownDelegationCaveat returns what a capability entity's
+// `delegation_caveats` carries that this verifier cannot read (an unknown key,
+// a mistyped known key, or a value that is not a map), or "" (core rev 3 S-13;
+// types.DelegationCaveats.Unread). Under core -K K1 it denies delegation from
+// the entity, never the entity's own use.
 func UnknownDelegationCaveat(capEnt entity.Entity) string {
-	var top map[string]cbor.RawMessage
-	if err := cbor.Unmarshal(capEnt.Data, &top); err != nil {
+	d, err := types.CapabilityTokenDataFromEntity(capEnt)
+	if err != nil || d.DelegationCaveats == nil {
 		return ""
 	}
-	raw, ok := top["delegation_caveats"]
-	if !ok {
-		return ""
-	}
-	var cav map[string]cbor.RawMessage
-	if err := cbor.Unmarshal(raw, &cav); err != nil {
-		if bytes.Equal(raw, []byte{0xf6}) { // CBOR null: no caveats
-			return ""
-		}
-		return "<unreadable delegation_caveats>"
-	}
-	keys := make([]string, 0, len(cav))
-	for k := range cav {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		if !knownDelegationCaveats[k] {
-			return k
-		}
-	}
-	return ""
+	return d.DelegationCaveats.Unread
 }

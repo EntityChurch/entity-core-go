@@ -50,7 +50,7 @@ defect).
 ## Setup / environment
 
 - **Go**, `go.work` multi-module workspace — three modules, all under `go.entitychurch.org/entity-core-go/`: **`core`** (protocol library), **`ext`** (system extensions), **`cmd`** (CLIs / validation / interop). Import paths always carry the module prefix, e.g. `go.entitychurch.org/entity-core-go/core/hash`.
-- **External deps — `core` imports six:** `github.com/fxamacker/cbor/v2` (CBOR / ECF — `CoreDetEncOptions()`), `github.com/mr-tron/base58` (PeerID encoding), `golang.org/x/crypto` (ChaCha20-Poly1305, `core/session` — direct), `github.com/cloudflare/circl` (Ed448, `core/crypto`; seeded ML-KEM in `core/session` tests), `github.com/coder/websocket` (`core/peer`), `modernc.org/sqlite` (`core/store`); the last three are mislabelled `// indirect` in `core/go.mod`. X25519/ML-KEM-768 are stdlib. **`core/go.mod` is the source of truth — read it, not this line**. Dep gate: stable + predictable + 30+ days old, and prefer the library that drops in **without an adapter** — a "small adapter layer" is a sign of shape mismatch. When a handoff already names a lean pick that clears the bar, take it; don't re-litigate an obvious call.
+- **External deps:** **`core/go.mod` is the source of truth — read it, not this file** (three of `core`'s six direct deps are mislabelled `// indirect` there). Dep gate: stable + predictable + 30+ days old, and prefer the library that drops in **without an adapter** — a "small adapter layer" is a sign of shape mismatch. When a handoff already names a lean pick that clears the bar, take it; don't re-litigate an obvious call.
 - **Spec is upstream, and the V8 split moved it — there are now TWO spec repos, both siblings:**
   - **`../entity-core-protocol/specs/`** — the core protocol floor: `ENTITY-CORE-PROTOCOL.md`, `ENTITY-CBOR-ENCODING.md`, `ENTITY-NATIVE-TYPE-SYSTEM.md`. No `EXTENSION-*` lives here.
   - **`../entity-system-architecture/`** — everything else: `specs/extensions/EXTENSION-*.md` (all 25, incl. `EXTENSION-CONTINUATION.md`, `EXTENSION-NETWORK.md`), plus **`docs/proposals/PROPOSAL-*.md`** (where handed proposals actually land), `docs/status/` (arch handoffs, `WORKSTREAMS.md`), `docs/research/`.
@@ -65,7 +65,7 @@ go test ./core/... ./ext/... ./cmd/... && go test -count=1 ./cmd/internal/hygien
 go vet  ./core/... ./ext/... ./cmd/...         # vet all packages
 go test -race ./core/... ./ext/... ./cmd/...   # race detector
 go test -run TestName ./core/ecf/...           # single / targeted (stdlib testing, table-driven, no assertion lib)
-go build ./...                                  # verify compilation
+go build ./core/... ./ext/... ./cmd/...         # verify compilation (bare ./... fails under go.work)
 ```
 
 **Peers & validation — use the purpose-built tooling, the documented way.** No `go install`, no custom env, no one-off compiles, no backgrounding `entity-peer` with `&`, no building to `/tmp`. If a peer seems stale, stop and restart it — `peer-manager` rebuilds fresh on start.
@@ -170,6 +170,7 @@ These broke Python/Rust interop before. Treat them as load-bearing — a regress
 - **Every §6.3 phase runs on every road §6 names** (sync, invoked, local create/supersede/revoke; ratified 2026-11-09, third bite). Gates: `TestArrivalCapEffects_*`, `TestCapLifetime_ALocalCreateRunsTheCapEffects`. `PROTOCOL-WIRE-INVARIANTS.md`.
 - **A check gated on a successful decode refuses when the decode fails** — never `if Decode() == nil { check }` with no else; ask `crypto.DecodesAsPeerID` and refuse on false. go's hello answered 200 to undecodable peer_ids until 2026-10-06 (`PROTOCOL-WIRE-INVARIANTS.md`; gates: `TestNoPeerIDCheckRunsOnlyWhenDecodeSucceeds`, `…CallerCapability…`). Same for a granter that does not resolve: refuse, never frame it at the local peer — after R-1 that fails open (gate: `TestNoGranterFrameFallsBackToLocal`).
 - **Live is not valid; a link counts only from a counted parent; hooks take the caller's `ctx`.** Liveness never verifies a statement's signature. Gate: `TestNoLivenessFilterCountsAnUnverifiedStatement`. `CAPABILITY-AUTHORIZATION.md`.
+- **A whole-chain test runs in its §5.5 pass, never in the per-link loop** (ratified 2026-12-08, third bite: G4, G11, -K K2): structural (type, M3, `NEVER_MATCH`), then format, then root trust, then per link. Gates: `TestVerifyChain_*_K2`. `CAPABILITY-AUTHORIZATION.md`.
 - **One grant, one link** (ratified 2026-11-09): a clock-stamped mint is unique per millisecond only. A cap that would reproduce one another link holds takes a later `created_at`; both cascades read the granted-cap index, never the slots. Gate: `TestGrantedCaps_*`. `CAPABILITY-AUTHORIZATION.md`.
 - **R-1's request overlay reads as bound.** A handler deciding what to PERSIST asks `store.DurableIndex`/`DurableContent`, never `hctx.LocationIndex`/`Store` (the overlay). `PROTOCOL-WIRE-INVARIANTS.md`.
 - **No default self-grant (rev 14).** A handler's own grant is its sub-dispatch authority, its outbound E1 gate, AND its serve bound absent `max_scope`; declare each, never `/*/*` as authority. A nil serve bound means "no ceiling": an empty one must never be nil. `CAPABILITY-AUTHORIZATION.md`.

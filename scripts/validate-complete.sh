@@ -259,11 +259,12 @@ fi
 if [ "$TYPE" = "go" ] || [ "$TYPE" = "python" ]; then
     REQ_CARRIED_VALIDATE+=(-require-fetch-client)
 fi
-# Core -I (open_connection_only) is a proposal, not folded text, so its rows
-# are opt-in: a kernel's run, and keystone's measurement of the folded core,
-# are not scored on a surface nobody has asked them to build. go, rust
-# (6122c006) and python (72fe0ca) build it. Add a kernel here when it reports
-# -I built; at the fold the rows join the default set and this goes.
+# Core -I (open_connection_only) is folded (ENTITY-CORE-PROTOCOL 0.8.4.12,
+# EXTENSION-NETWORK 1.25), but keystone has not built it, so its rows stay
+# opt-in until it does (arch -08-n A-08n-1): keystone's measurement is not
+# scored on a surface it has not taken. go, rust (6122c006) and python
+# (72fe0ca) build it. When keystone reports -I built, the rows join the
+# default set and this goes.
 if [ "$TYPE" = "go" ] || [ "$TYPE" = "rust" ] || [ "$TYPE" = "python" ]; then
     REQ_CARRIED_VALIDATE+=(-require-open-connection-only)
 fi

@@ -1,6 +1,7 @@
 package compute
 
 import (
+	"fmt"
 	"github.com/fxamacker/cbor/v2"
 
 	"context"
@@ -408,6 +409,26 @@ func looksLikeExpressionPath(path string, hctx *handler.HandlerContext) bool {
 	return true
 }
 
+// recordedExpression reads system/handler.expression from the handler entity
+// dispatch resolved for this request, at its pattern. A handler entity that is
+// not there or does not decode is a fault, not a refusal.
+func recordedExpression(hctx *handler.HandlerContext) (*hash.Hash, error) {
+	path := handler.QualifyExpressionPath(hctx.LocalPeerID, hctx.HandlerPattern)
+	h, ok := hctx.LocationIndex.Get(path)
+	if !ok {
+		return nil, fmt.Errorf("entity-native dispatch: no system/handler at %s", path)
+	}
+	ent, ok := hctx.Store.Get(h)
+	if !ok || ent.Type != types.TypeHandler {
+		return nil, fmt.Errorf("entity-native dispatch: no system/handler held at %s", path)
+	}
+	var hd types.HandlerData
+	if err := ecf.Decode(ent.Data, &hd); err != nil {
+		return nil, fmt.Errorf("entity-native dispatch: system/handler at %s: %w", path, err)
+	}
+	return hd.Expression, nil
+}
+
 // EvaluateAtPath evaluates a compute expression at the given tree path.
 // Called by the dispatch layer for entity-native handlers (V7 §3.7, §6.6).
 // Receives the same Request that a compiled handler would get — extracts
@@ -426,13 +447,29 @@ func (h *Handler) EvaluateAtPath(ctx context.Context, exprPath string, req *hand
 			"entity-native handler has no validated grant (dispatcher pre-check should have rejected)")
 	}
 
+	// Core §6.1 *No runnable body*: expression_path naming no entity is 501
+	// unsupported_operation, after check_permission and the handler-grant
+	// validation (both ran before this call). go answered 404 not_found
+	// until arch -08-o §4 item 3.
 	exprHash, ok := hctx.LocationIndex.Get(exprPath)
 	if !ok {
-		return handler.NewErrorResponse(404, ErrNotFound, "No entity at expression path: "+exprPath)
+		return handler.NewErrorResponse(501, "unsupported_operation", "No runnable body: nothing is bound at expression path "+exprPath)
+	}
+	// Core -J J1 (DRAFT 1): dispatch runs only the expression register
+	// recorded. A binding with another hash, or one where register recorded
+	// none, did not come through register, and the handler grant is evidence
+	// only for code that did (§6.8 item 1). Refused without evaluating.
+	recorded, rerr := recordedExpression(hctx)
+	if rerr != nil {
+		return nil, rerr
+	}
+	if recorded == nil || *recorded != exprHash {
+		return handler.NewErrorResponse(403, ErrPermissionDenied,
+			"the expression bound at "+exprPath+" is not the one register recorded; re-register to run it")
 	}
 	expression, ok := hctx.Store.Get(exprHash)
 	if !ok {
-		return handler.NewErrorResponse(404, ErrNotFound, "No entity at expression path: "+exprPath)
+		return handler.NewErrorResponse(501, "unsupported_operation", "No runnable body: the expression bound at "+exprPath+" is not held")
 	}
 	if !IsComputeExpression(expression) {
 		return handler.NewErrorResponse(400, ErrInvalidExpression,

@@ -217,6 +217,11 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 	}
 
 	// Phase 2b: Validate compute/lookup/hash data references (D5/D6).
+	// install's authorizing entry is the one every re-evaluation re-derives
+	// (installationEntry, §7.2's install_entry_of); its allowance decides a
+	// hint-less lookup here as it does there (C1: the value true, only).
+	installEntry, entryOK := e.installationEntry(callerCap, rootPath)
+	installAllowance := entryOK && contentStoreAccessOf(&installEntry)
 	var authorizedDataHashes []hash.Hash
 	for _, entry := range audit.DataHashes {
 		if entry.Path != "" {
@@ -234,10 +239,16 @@ func (e *Engine) HandleInstall(ctx context.Context, req *handler.Request) (*hand
 					"Caller grant does not cover tree GET at: "+entry.Path)
 			}
 			authorizedDataHashes = append(authorizedDataHashes, entry.Hash)
-		} else {
+		} else if !installAllowance {
+			// No path hint, and install's authorizing entry carries no
+			// content_store_access (EXTENSION-COMPUTE §3.3 Phase 2b).
 			return handler.NewErrorResponse(400, "no_authorization_path",
 				"compute/lookup/hash without path hint requires content_store_access")
 		}
+		// No path hint, and install's authorizing entry carries the
+		// allowance (arch COMPUTE C2, DRAFT 1): every evaluation of this
+		// installation resolves the hash at Tier 0 reading the same entry
+		// (§7.2), so there is nothing to authorize here.
 	}
 
 	// Phase 3: Create subgraph metadata.
@@ -428,14 +439,25 @@ func (e *Engine) reEvaluate(expressionURI, subgraphPath string, evt store.TreeCh
 		return
 	}
 
-	// Resolve and evaluate expression.
+	// The installation runs the expression install audited, never another
+	// (EXTENSION-COMPUTE §4.8, §7.2 as arch B-474 DRAFT 1 K1 states them). A
+	// root path bound to another hash holds code install never audited, and
+	// its writer is not the installer: it is not run under the installation
+	// grant. The result path says so and the subgraph freezes; re-installation
+	// audits the new expression. Checked after the token's verification, so a
+	// re-evaluation that finds both writes installation_grant_invalid.
 	exprPath := sgData.RootExpressionPath
-	exprHash, ok := e.locationIndex.Get(exprPath)
+	boundHash, ok := e.locationIndex.Get(exprPath)
 	if !ok {
 		e.removeSubgraph(subgraphPath)
 		return
 	}
-	expression, ok := e.store.Get(exprHash)
+	if boundHash != sgData.RootExpression {
+		e.freezeSubgraph(qualifiedSGPath, sgData, ErrRootExpressionChanged,
+			"The root path holds an expression install did not audit; re-install to run it", expressionURI, evt)
+		return
+	}
+	expression, ok := e.store.Get(sgData.RootExpression)
 	if !ok || !IsComputeExpression(expression) {
 		e.removeSubgraph(subgraphPath)
 		return
@@ -584,10 +606,17 @@ func (e *Engine) freezeSubgraph(qualifiedPath string, sgData types.ComputeSubgra
 // --- Dependency Index ---
 
 func (e *Engine) registerSubgraphDependencies(subgraphPath, rootPath string, expression entity.Entity) {
-	deps := walkTreeLookups(expression, e.store, rootPath, e.localPeerID)
+	// The root path is a dependency of its own subgraph (K1): a rebinding
+	// triggers the re-evaluation that freezes it.
+	deps := append([]string{rootPath}, walkTreeLookups(expression, e.store, rootPath, e.localPeerID)...)
+	seen := make(map[string]bool, len(deps))
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, dep := range deps {
+		if seen[dep] {
+			continue
+		}
+		seen[dep] = true
 		e.dependencyIndex[dep] = append(e.dependencyIndex[dep], dependencyEntry{
 			ExpressionURI: rootPath,
 			SubgraphPath:  subgraphPath,
@@ -631,11 +660,14 @@ func (e *Engine) RebuildDependencyIndex() {
 		if sgData.Status != "active" {
 			continue
 		}
-		exprHash, ok := e.locationIndex.Get(sgData.RootExpressionPath)
-		if !ok {
+		// The installation's expression is the one install audited
+		// (EXTENSION-COMPUTE §7.1, §7.2, arch B-474 K1): its dependencies are
+		// registered, whatever the root path holds now. A rebound root is
+		// found by the root path's own dependency at its next trigger.
+		if _, ok := e.locationIndex.Get(sgData.RootExpressionPath); !ok {
 			continue
 		}
-		expression, ok := e.store.Get(exprHash)
+		expression, ok := e.store.Get(sgData.RootExpression)
 		if !ok || !IsComputeExpression(expression) {
 			continue
 		}

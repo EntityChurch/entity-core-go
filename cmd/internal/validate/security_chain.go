@@ -83,6 +83,8 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	r.Declare("restriction_undeclared_constraint_denied", "V7 §5.6 constraints as amended by core post-0.8.3.25 rev 3 S-13 (K-29) — a tree:get grant whose constraints carry a key the tree handler does not declare MUST be denied (positive control: the same grant without it is admitted)")
 	r.Declare("presented_capability_minted_under_403", c10Ref)
 	r.Declare("restriction_unknown_caveat_denied", "V7 §5.7 delegation_caveats as amended by core post-0.8.3.25 rev 3 S-13 (K-29) — a child delegated from a link carrying a delegation_caveats field the verifier does not implement is 403 capability_denied, under the reading before core -K and under -K K1 alike (positive control: the carrier with known caveats only, child presented, is admitted)")
+	r.Declare("restriction_caveat_carrier_admitted", "ENTITY-CORE-PROTOCOL §5.7 (§2.10) as corrected by core PROPOSAL-POST-0.8.4-K DRAFT 1 K1, §6 CAV-CARRIER-1 and CAV-CARRIER-2 — a link whose delegation_caveats carry an unknown key, are not a map, or carry no_delegation: 1 is admitted presented alone with grants covering the request; the same link with a child delegated beneath it is 403 capability_denied (the control)")
+	r.Declare("chain_structural_pass_precedes_format_pass", "ENTITY-CORE-PROTOCOL §5.2, §5.5 as corrected by core PROPOSAL-POST-0.8.4-K DRAFT 1 K2, §6 CHAIN-PASS-1 — a leaf whose single-sig granter is under 0x02, beneath a multi-granter root with threshold 1, is 403 capability_denied (the structural pass over every link precedes the format pass); control: the root made valid is 400 unsupported_content_hash_format")
 	declareSignatureCRows(r)
 	declareSignatureKeepRows(r)
 	r.Declare("revocation_by_holder_with_own_token", "V7 §6.2 Authorization on `revoke` (K-23) — a holder whose own token covers system/capability:revoke revokes that token with it: 200, and the token no longer authorizes")
@@ -235,6 +237,15 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 			return SkipCheck(admitSkip)
 		}
 		return probeUnknownCaveatDenied(client)
+	})
+	r.Run("restriction_caveat_carrier_admitted", func() CheckOutcome {
+		if admitSkip != "" {
+			return SkipCheck(admitSkip)
+		}
+		return probeCaveatCarrierAdmitted(client)
+	})
+	r.Run("chain_structural_pass_precedes_format_pass", func() CheckOutcome {
+		return probeChainStructuralPassFirst(client)
 	})
 	r.Run("presented_capability_minted_under_403", func() CheckOutcome {
 		if admitSkip != "" {

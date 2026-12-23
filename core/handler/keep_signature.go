@@ -139,15 +139,20 @@ func (hctx *HandlerContext) KeepAtCallersRequest(sig, identity entity.Entity) (K
 
 // callerMayGet is the remote keep's reach check (post-0.8.3.31-A DRAFT 2
 // §2.4): a system/tree:get of path by this caller would pass
-// check_caller_path (§6.3) — the presented capability, its resources read in
-// its granter's frame, AND system/tree's serve bound, which is system/tree's
+// check_caller_path (§6.3) — the authority the keep runs under
+// (ActAuthority: the presented capability, else a sub-dispatching handler's
+// own grant; B-466), its resources read in its granter's frame, AND system/tree's serve bound, which is system/tree's
 // and not this handler's (ServeBoundOf). DRAFT 1 read the capability alone,
 // so a system/tree bound narrower than the caller's grant answered held where
 // `get P` refuses. No capability, one that does not decode, a granter that
 // does not resolve, or a system/tree bound this context cannot read refuses:
 // an unknown bound is never "no ceiling".
 func (hctx *HandlerContext) callerMayGet(path string) bool {
-	capData, err := capability.DecodeCapability(hctx.CallerCapability)
+	authority, own := hctx.ActAuthority()
+	if own {
+		return false
+	}
+	capData, err := capability.DecodeCapability(authority)
 	if err != nil {
 		return false
 	}

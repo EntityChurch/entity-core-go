@@ -1066,3 +1066,29 @@ the entry between sessions so the mint is fresh, then asserts PASS, and FAIL aft
 
 - **Before writing a wire row, prove its input reaches the code under test on the wire (candidate, first bite 2026-12-07).** Our `-07-d` §5 handed ourselves a row 30 "wire shape": a delegated child carrying a grant with an unreadable `peers` value, asserting a listing omits the child it covers. No conformant peer's listing filter ever sees it — §5.6 `grant_subset` fails the child's link first (403 `capability_denied`), and a root carrying it is refused at mint — so the row would PASS everywhere and discriminate nothing. Rust's original row was in process, with a capability built directly, which is where the rule is observable. The tell: the row's PASS condition ("X is not shown") is also satisfied by an earlier refusal. Enforcement: every new row carries a control arm that is admitted (here, the `*` control) AND a mutation that turns the row red; a row with no such mutation goes in process, not on the wire (go `2b36fcae`).
   > **Second bite, different shape (2026-12-07, arch `-07-e`).** `-G` §6 stated G-2 and G-3 as a tree `get` and `put` with `resource` omitted. Neither request exists: EXTENSION-TREE answers an absent-`resource` `get` with the root listing, and `put` requires a resource. This time the input could not even be sent, rather than being refused upstream. Applying the candidate caught it before any code was written, and the defect turned out to be real on the params-path operations (`extract`, `merge`), whose rows were built with controls and with a mutation that turns them red (`b32771c7`). **Second bite, so per §3 it is due for ratification, which needs an enforcement point beyond a per-row control. None is built yet.** **How it goes to arch (operator, 2026-12-07):** a row shape go can derive from text that has already landed is decided, built, and handed over as a text correction for the fold. It is never sent as a question, and never as a new cycle. `-07-g` first went out worded as an ask and had to be restated.
+
+  > **Second bite, different shape (2026-12-08, arch B-474).** Arch's -08-o §3 named four rows asserting the behaviour
+  > B-474 removes (code read through `lookup/tree` runs under the reader's authority). There were eight, plus the
+  > compute corpus's `worked/recurse/tail-sum` vector: `v38_newton_sqrt`, `algo_fibonacci_5/10` and
+  > `eval_construct_field_extract` used the same road and were not on the list. **They were found by running the
+  > changed peer through the categories and the unit suite, not by grep and not from the list.** So the enforcement
+  > point that exists is the gate run on the changed kernel: a removed behaviour's rows fail there. Due for
+  > ratification by §3; what is still missing is a way to find the rows before the kernel changes.
+
+## A check that accepts more than one answer cannot fail the defect its name gives (2026-12-08) — CANDIDATE
+
+**What bit:** arch -08-r §1 found five oracle checks that pass a peer with the defect they are named for, and four
+are one shape. `ingest_rejects_unrepresentable_expiry` counted any non-2xx as denied (a bignum is `400
+non_canonical_ecf` at the frame, a negative `403 capability_denied`, and it read neither). `listing_get_roundtrip_fetch`
+skipped any entry without a top-level `hash` and passed on *"nothing to verify"*, so a wrapped entry was invisible.
+The floor `type_system *_match` rows flattened `extends` and downgraded optional-field differences to WARN, which hid
+go's own `system/handler/manifest` extending `system/handler/interface` for as long as the census existed.
+`chain_resources_never_match_…` drove an arm that §5.2's exclude matcher also refuses, so a peer skipping §5.5's pass
+still passed. The fifth asserted a pre-`-K` reading.
+
+**The rule:** a refusal row asserts `(status, code)` per arm; a row that verified nothing FAILs, never PASSes; a row
+whose refusal another rule also produces carries an arm only the named rule can refuse (conformance's `rn0`). The
+tell is a PASS message that does not name the code it saw.
+
+**Gates:** `TestFloorBlockDiffHasTeeth` (seven mutations, each a difference) and `TestGoPublishesEveryFloorTypeAsItsBlock`
+for the census; each rewritten row is otherwise teeth-by-control only. No general check yet.

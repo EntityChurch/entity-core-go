@@ -44,7 +44,12 @@ import (
 // contested cross-impl), held until ruled.
 // A fresh SHA is a fresh cross-bless obligation: the 359 set has not yet been
 // three-way'd (rust/py locked the 352 set; 355/358 were never three-way'd either).
-const goldenCorpusSHA256 = "8d2f55c80b0990d4fd94a99d21810b5c31568d38d6562f11188520c03a6dd5c0"
+// Re-pinned 2026-12-08 (arch B-474 DRAFT 1, EXTENSION-COMPUTE §4.8): the
+// worked/recurse/tail-sum vector recursed through compute/lookup/tree, the road
+// B-474 closes (code read through the tree runs with no authority, and the
+// lambda's body does not resolve). Restated by self-application, same depth
+// budget, same 5 levels. 362 vectors; the cross-bless is owed again.
+const goldenCorpusSHA256 = "39194adbbe9d0ad6bf68e0dcdc0a220648afd0e5dd31a3c56424192b19fec185"
 
 const frozenCorpusPath = "testdata/compute-corpus-v1.cbor"
 

@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/entity"
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -18,7 +19,17 @@ import (
 // identical to any other path that builds a trie from the same binding set,
 // which preserves the invariant required for interop with Rust/Python and for
 // future incremental optimizations that replace this function.
+//
+// Every node is authored in the process's home format
+// (entity.DefaultHashAlgorithm); BuildTrieForPrefixFormat names one.
 func BuildTrieForPrefix(cs store.ContentStore, li store.LocationIndex, localPeerID crypto.PeerID, prefix string) (hash.Hash, error) {
+	return BuildTrieForPrefixFormat(cs, li, localPeerID, prefix, entity.DefaultHashAlgorithm())
+}
+
+// BuildTrieForPrefixFormat is BuildTrieForPrefix in a named
+// content_hash_format (alg). The bindings are the index's hashes as stored;
+// only the trie nodes are authored in alg (see BuildTrieFormat).
+func BuildTrieForPrefixFormat(cs store.ContentStore, li store.LocationIndex, localPeerID crypto.PeerID, prefix string, alg byte) (hash.Hash, error) {
 	var qualifiedPrefix string
 	if strings.HasPrefix(prefix, "/") {
 		qualifiedPrefix = prefix
@@ -38,5 +49,5 @@ func BuildTrieForPrefix(cs store.ContentStore, li store.LocationIndex, localPeer
 		}
 		bindings = append(bindings, Binding{Path: rel, Hash: e.Hash})
 	}
-	return BuildTrie(cs, bindings)
+	return BuildTrieFormat(cs, bindings, alg)
 }

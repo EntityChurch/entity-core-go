@@ -1465,6 +1465,9 @@ func seedFromRegistries(typeReg *types.TypeRegistry, reg *handler.Registry, cs s
 			InternalScope:  manifest.InternalScope,
 			ExpressionPath: manifest.ExpressionPath,
 			ConstraintKeys: manifest.ConstraintKeys,
+			// core -J J1: this seeding is the handler's register; it
+			// records what is bound at expression_path now.
+			Expression: handler.BoundExpression(li, "", manifest.ExpressionPath),
 		}
 		handlerEnt, err := handlerData.ToEntity()
 		if err != nil {

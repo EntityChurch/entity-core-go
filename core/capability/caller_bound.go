@@ -18,14 +18,6 @@ import (
 // Wire: 403 scope_exceeds_authority.
 var ErrExceedsCaller = errors.New("exceeds the caller's presented capability")
 
-// AtCallersRequest reports whether a mint is at a caller's request (core
-// post-0.8.3.25 rev 14 S-15): an authenticated author other than this peer.
-// The peer's own acts — startup, local configuration, handlers it registers
-// itself, an in-process dispatch with no author — are not.
-func AtCallersRequest(author, localIdentity hash.Hash) bool {
-	return !author.IsZero() && author != localIdentity
-}
-
 // WithinCaller is S-15 rule 1: grants ⊆ the caller's presented capability,
 // by §6.2's subset relation for `request` (the relation `request` step 3
 // uses). The minted grants are the local peer's, read in the local frame; the

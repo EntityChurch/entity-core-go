@@ -69,66 +69,109 @@ func TestCR3_AStoreReadThatFailsDoesNotFreeze(t *testing.T) {
 	}
 }
 
-// allowance encodes allowances {content_store_access: true}.
-func allowance(t *testing.T) cbor.RawMessage {
+// allowanceOf encodes allowances {content_store_access: v}.
+func allowanceOf(t *testing.T, v any) cbor.RawMessage {
 	t.Helper()
-	raw, err := ecf.Encode(map[string]any{"content_store_access": true})
+	raw, err := ecf.Encode(map[string]any{"content_store_access": v})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return raw
 }
 
-// TestCR4_TheAllowanceIsTheAuthorizingEntrys is row CR-4: the installation
-// token's first entry authorizes system/compute install with no allowance;
-// its second, for another resource, carries allowances.content_store_access.
-// An expression that resolves a non-compute hash with no path hint is
-// re-evaluated on a dependency change → not_found at the result path.
-// Control: the allowance on the first entry → the entity resolves. Before
-// 3.40 go set the allowance from no entry, so the control answered not_found.
+// bindHintlessLookup binds at the rig's root path an expression that reads
+// app/x (a dependency) and resolves, with no path hint, a non-compute entity
+// held and bound nowhere. Returns that entity.
+func bindHintlessLookup(r *computeRig) entity.Entity {
+	r.t.Helper()
+	target := mustE(entity.NewEntity("app/note", cbor.RawMessage{0xa1, 0x61, 0x6e, 0x01}))
+	r.cs.Put(target)
+	byHash := mustE(types.ComputeLookupHashData{Hash: target.ContentHash}.ToEntity())
+	r.cs.Put(byHash)
+	dep := mustE(types.ComputeLookupTreeData{Path: r.xPath}.ToEntity())
+	r.cs.Put(dep)
+	let := mustE(types.ComputeLetData{Bindings: []types.ComputeLetBinding{{Name: "x", Value: dep.ContentHash}}, Body: byHash.ContentHash}.ToEntity())
+	r.cs.Put(let)
+	if err := r.li.Set(r.exprPath, let.ContentHash); err != nil {
+		r.t.Fatal(err)
+	}
+	return target
+}
+
+// TestCR4_TheAllowanceIsTheAuthorizingEntrys is row CR-4 as arch COMPUTE C2
+// (DRAFT 1) restates it: the installation token's first entry authorizes
+// system/compute install with no allowance; its second, for another resource,
+// carries allowances.content_store_access: true. The installed expression
+// resolves a non-compute hash with no path hint → install answers 400
+// no_authorization_path, because the entry that authorized install is the one
+// whose allowance decides. Control: the allowance on the first entry →
+// install admits, and on a dependency change the entity resolves.
 //
-// The row's input is not installable as written: install refuses a
-// compute/lookup/hash with no path hint whatever the allowance (§3.3's
-// no_authorization_path, at all three kernels). A re-evaluation resolves the
-// expression bound at the root path when it runs, so the row installs one
-// that reads app/x and then binds, at the same path, one that reads app/x and
-// looks up the hash. The read of the allowance is the reactive road's.
+// Until C2 this row installed one expression and rebound the root path to
+// another, because install refused a hint-less lookup whatever the allowance.
+// That route is B-474's defect (K1): a rebound root now freezes.
 func TestCR4_TheAllowanceIsTheAuthorizingEntrys(t *testing.T) {
 	for _, onMatched := range []bool{false, true} {
 		r := newComputeRig(t)
 		install := grantOf("system/compute", []string{"install"}, "/"+r.peer+"/app/*", nil)
 		other := grantOf("system/compute", []string{"install"}, "/"+r.peer+"/elsewhere/*", nil)
 		if onMatched {
-			install.Allowances = allowance(t)
+			install.Allowances = allowanceOf(t, true)
 		} else {
-			other.Allowances = allowance(t)
+			other.Allowances = allowanceOf(t, true)
 		}
 		tok := r.token([]types.GrantEntry{install, other,
 			grantOf("system/tree", []string{"get", "put"}, "/"+r.peer+"/app/*", nil)})
-		if st, code := r.install(tok); st != 200 {
-			t.Fatalf("install (allowance on the matched entry: %v): %d %s", onMatched, st, code)
+		target := bindHintlessLookup(r)
+		st, code := r.install(tok)
+		if !onMatched {
+			if st != 400 || code != "no_authorization_path" {
+				t.Fatalf("CR-4 (the allowance on another entry): install answered %d %q, want 400 no_authorization_path", st, code)
+			}
+			continue
 		}
-
-		// A non-compute entity, held and bound nowhere, looked up by hash.
-		target := mustE(entity.NewEntity("app/note", cbor.RawMessage{0xa1, 0x61, 0x6e, 0x01}))
-		r.cs.Put(target)
-		byHash := mustE(types.ComputeLookupHashData{Hash: target.ContentHash}.ToEntity())
-		r.cs.Put(byHash)
-		dep := mustE(types.ComputeLookupTreeData{Path: r.xPath}.ToEntity())
-		r.cs.Put(dep)
-		let := mustE(types.ComputeLetData{Bindings: []types.ComputeLetBinding{{Name: "x", Value: dep.ContentHash}}, Body: byHash.ContentHash}.ToEntity())
-		r.cs.Put(let)
-		if err := r.li.Set(r.exprPath, let.ContentHash); err != nil {
-			t.Fatal(err)
+		if st != 200 {
+			t.Fatalf("CR-4 control (the allowance on install's matched entry): install answered %d %q, want 200 (C2)", st, code)
 		}
-
 		r.change(7)
-		typ, code, _ := r.result()
-		if !onMatched && code != ErrNotFound {
-			t.Fatalf("CR-4 (the allowance on another entry): %s %q, want %s", typ, code, ErrNotFound)
+		typ, code, h := r.result()
+		if typ == types.TypeComputeError || typ == "" {
+			t.Fatalf("CR-4 control: on the change the result is %s %q, want the entity resolved at Tier 0", typ, code)
 		}
-		if onMatched && (typ == types.TypeComputeError || typ == "") {
-			t.Fatalf("CR-4 control (the allowance on install's matched entry): %s %q, want the entity resolved", typ, code)
+		if got, _ := r.cs.Get(h); got.ContentHash != target.ContentHash {
+			var d types.ComputeResultData
+			if err := ecf.Decode(got.Data, &d); err != nil || got.Type != types.TypeComputeResult {
+				t.Fatalf("CR-4 control: result %s is neither the entity nor a compute/result", got.Type)
+			}
+		}
+	}
+}
+
+// TestCR5_TheAllowanceIsTrueOnly is row CR-5 (arch COMPUTE C1): as CR-4's
+// control, with the allowance's value 1, "yes", false → install answers 400
+// no_authorization_path; the value true → admitted.
+func TestCR5_TheAllowanceIsTrueOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		v     any
+		admit bool
+	}{
+		{"1", uint64(1), false},
+		{`"yes"`, "yes", false},
+		{"false", false, false},
+		{"true", true, true},
+	} {
+		r := newComputeRig(t)
+		install := grantOf("system/compute", []string{"install"}, "/"+r.peer+"/app/*", nil)
+		install.Allowances = allowanceOf(t, tc.v)
+		tok := r.token([]types.GrantEntry{install, grantOf("system/tree", []string{"get", "put"}, "/"+r.peer+"/app/*", nil)})
+		bindHintlessLookup(r)
+		st, code := r.install(tok)
+		if tc.admit && st != 200 {
+			t.Errorf("CR-5 content_store_access: %s: install answered %d %q, want 200", tc.name, st, code)
+		}
+		if !tc.admit && (st != 400 || code != "no_authorization_path") {
+			t.Errorf("CR-5 content_store_access: %s: install answered %d %q, want 400 no_authorization_path", tc.name, st, code)
 		}
 	}
 }

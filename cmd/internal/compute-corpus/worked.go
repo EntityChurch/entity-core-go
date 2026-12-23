@@ -318,10 +318,12 @@ var workedVectors = []workedVector{
 	// --- 6. recurse (§3 row 6; §4c) ----------------------------------------
 
 	{
-		// The fixpoint bootstrap: a lambda stored at a tree path, referencing
-		// ITSELF through compute/lookup/tree, invoked by compute/apply. The knot
-		// (needing the body's hash to build the body) is resolved by indirecting
-		// through the path — the toolkit's job per §4c.
+		// The fixpoint by self-application: the lambda takes itself as `self`,
+		// and the entry applies it to itself. Every reference is by hash or
+		// scope, so the whole program is supplied code (EXTENSION-COMPUTE §4.8,
+		// arch B-474 DRAFT 1 §4 G). Until that draft this vector tied the knot
+		// through compute/lookup/tree; read that way the lambda is data, runs
+		// with no authority, and its body does not resolve.
 		//
 		// The self-call is in TAIL position, so §4c's "tail calls iterate
 		// without stack growth" is observable: the depth budget is deliberately
@@ -332,24 +334,25 @@ var workedVectors = []workedVector{
 		id:     "worked/recurse/tail-sum",
 		budget: VecBudget{Operations: 100000, Depth: 16},
 		build: func(b *irBuilder) hash.Hash {
-			b.feature("tail-recursion", "tree-lookup", "closure")
-			const path = "corpus/fn/sum"
+			b.feature("tail-recursion", "self-application", "closure")
 
-			self := b.lookupTree(path)
+			self := b.lookupScope("self")
 			recur := b.applyClosure(self, map[string]hash.Hash{
-				"k":   b.arith("sub", b.lookupScope("k"), b.lit(int64(1))),
-				"acc": b.arith("add", b.lookupScope("acc"), b.lookupScope("k")),
+				"self": self,
+				"k":    b.arith("sub", b.lookupScope("k"), b.lit(int64(1))),
+				"acc":  b.arith("add", b.lookupScope("acc"), b.lookupScope("k")),
 			})
 			done := b.lookupScope("acc")
 			guard := b.compare("lte", b.lookupScope("k"), b.lit(int64(0)))
 			body := b.ifE(guard, done, &recur)
-			fn := b.lambda([]string{"acc", "k"}, body)
-			b.at(path, fn)
+			fn := b.lambda([]string{"self", "acc", "k"}, body)
 
-			return probe(b, b.applyClosure(b.lookupTree(path), map[string]hash.Hash{
-				"k":   b.lit(int64(5)),
-				"acc": b.lit(int64(0)),
-			}))
+			f := b.lookupScope("f")
+			return probe(b, b.letE(map[string]hash.Hash{"f": fn}, b.applyClosure(f, map[string]hash.Hash{
+				"self": f,
+				"k":    b.lit(int64(5)),
+				"acc":  b.lit(int64(0)),
+			})))
 		},
 	},
 

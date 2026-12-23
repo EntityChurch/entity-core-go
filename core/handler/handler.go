@@ -304,10 +304,10 @@ func WithReactiveTrigger() ExecuteOption {
 }
 
 // WithOpenConnectionOnly marks a handler-initiated dispatch
-// open_connection_only (core -I I1): it, and every sub-dispatch it causes on
-// this peer, is carried by a session already established with its target or
-// fails 503 no_open_connection. A handler may add the mark to a sub-request;
-// there is no option that removes it.
+// open_connection_only (ENTITY-CORE-PROTOCOL 0.8.4.12 §6.8): it, and every
+// sub-dispatch it causes on this peer, is carried by a session already
+// established with its target or fails 503 no_open_connection. A handler may
+// add the mark to a sub-request; there is no option that removes it.
 func WithOpenConnectionOnly() ExecuteOption {
 	return func(o *ExecuteOpts) { o.OpenConnectionOnly = true }
 }
@@ -333,6 +333,40 @@ func OpenConnectionOnlyFrom(ctx context.Context) bool {
 	}
 	v, _ := ctx.Value(openConnectionOnlyKey{}).(bool)
 	return v
+}
+
+// The transport's codes (ENTITY-CORE-PROTOCOL §6.12): the caller-side answer
+// to a request whose send failed over a session believed open. Its outcome is
+// unknown (§6.11(c)): the target may have admitted it.
+const (
+	CodeConnectionBroken = "connection_broken"
+	CodeRecvTimeout      = "recv_timeout"
+)
+
+// TransportError is a remote dispatch whose send failed: the transport closed
+// before a response (connection_broken) or the per-request deadline fired
+// first (recv_timeout). It is the same for a dispatch marked
+// open_connection_only and an unmarked one (ENTITY-CORE-PROTOCOL 0.8.4.12
+// §6.8; EXTENSION-NETWORK 1.25 §10.4): nothing resends it, and it is never
+// no_open_connection, which says no frame was sent. It stays a Go error, so a
+// caller that only asks err != nil sees what it always saw; one that answers
+// on it reads the code with TransportErrorCode.
+type TransportError struct {
+	Code string // CodeConnectionBroken or CodeRecvTimeout
+	Err  error
+}
+
+func (e *TransportError) Error() string { return e.Code + ": " + e.Err.Error() }
+func (e *TransportError) Unwrap() error { return e.Err }
+
+// TransportErrorCode returns the §6.12 code err carries when it is a failed
+// send, and false for any other error.
+func TransportErrorCode(err error) (string, bool) {
+	var te *TransportError
+	if errors.As(err, &te) && te.Code != "" {
+		return te.Code, true
+	}
+	return "", false
 }
 
 // DispatchOrigin says whose act a dispatch is (core -C Amendment 1, §6):
@@ -481,8 +515,8 @@ type HandlerContext struct {
 	// marks only the advance the delivery mechanism initiated — never its
 	// onward chain dispatches.
 	ReactiveTrigger bool
-	// OpenConnectionOnly is core -I's mark (ENTITY-CORE-PROTOCOL §6.8
-	// *Context propagation* as -I I1 adds it): while set, an outbound
+	// OpenConnectionOnly is core -I's mark (ENTITY-CORE-PROTOCOL 0.8.4.12
+	// §6.8, -I I1 folded; EXTENSION-NETWORK 1.25 §10.4): while set, an outbound
 	// dispatch made under this context begins no session and dials no
 	// transport. It is carried by a session already established with its
 	// target, in either direction, or it fails 503 no_open_connection. Set
@@ -997,6 +1031,36 @@ func (hctx *HandlerContext) callerGranterFrame(capData types.CapabilityTokenData
 // never the local frame.
 func (hctx *HandlerContext) CallerGranterFrame() (crypto.PeerID, error) {
 	capData, err := capability.DecodeCapability(hctx.CallerCapability)
+	if err != nil {
+		return "", err
+	}
+	return hctx.callerGranterFrame(capData)
+}
+
+// ActAuthority is the authority an act taken at this dispatch runs under, read
+// from the dispatch's explicit state (core §5.2: *supplied explicitly, never
+// inferred*; §6.2 *Mints at a caller's request*; -F F17; B-466). own is the
+// peer's own act (PeerOwnAct), bounded by nothing. Otherwise authority is the
+// caller's presented capability or, absent one, the executing handler's own
+// grant (SubDispatchGrant: a handler acting on its own behalf), and the act is
+// bounded by it as §6.2 rules 1–3 say. A zero authority with own false is an
+// act at no authority: refuse it. The author never decides: it says who signed
+// or sent a request, not under what authority it runs.
+func (hctx *HandlerContext) ActAuthority() (authority entity.Entity, own bool) {
+	if hctx.PeerOwnAct() {
+		return entity.Entity{}, true
+	}
+	if !hctx.CallerCapability.ContentHash.IsZero() {
+		return hctx.CallerCapability, false
+	}
+	return hctx.SubDispatchGrant, false
+}
+
+// AuthorityFrame is the namespace authority's resource patterns are read in:
+// its granter's peer_id (§5.5a), resolved as CallerGranterFrame resolves the
+// caller's. An authority that does not decode as a capability is an error.
+func (hctx *HandlerContext) AuthorityFrame(authority entity.Entity) (crypto.PeerID, error) {
+	capData, err := capability.DecodeCapability(authority)
 	if err != nil {
 		return "", err
 	}

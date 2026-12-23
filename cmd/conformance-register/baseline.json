@@ -147,7 +147,6 @@
     "encryption.\u003ccomputed\u003e": "DYNAMIC",
     "entity_native.dual_check_both_pass": "UNRESOLVED",
     "entity_native.dual_check_handler_grant_blocks": "UNRESOLVED",
-    "entity_native.hot_swap_expression": "UNRESOLVED",
     "entity_native.lookup_tree_outside_scope": "UNRESOLVED",
     "entity_native.lookup_tree_within_scope": "UNRESOLVED",
     "entity_native.missing_grant_fail_closed": "UNRESOLVED",

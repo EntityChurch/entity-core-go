@@ -3,6 +3,7 @@ package tree
 import (
 	"sort"
 
+	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -27,16 +28,38 @@ type Binding struct {
 //
 // Iteration order over the input is irrelevant for the output hash because
 // CHAMP-canonical insert produces a permutation-invariant structure.
+//
+// Every node is authored in the process's home format
+// (entity.DefaultHashAlgorithm); BuildTrieFormat names one.
 func BuildTrie(cs store.ContentStore, bindings []Binding) (hash.Hash, error) {
-	if len(bindings) == 0 {
-		return StoreTrieNode(cs, EmptyNode())
-	}
-	rootHash, err := StoreTrieNode(cs, EmptyNode())
+	return BuildTrieFormat(cs, bindings, entity.DefaultHashAlgorithm())
+}
+
+// BuildTrieFormat is BuildTrie in a named content_hash_format (alg), whatever
+// the process's home format: a SHA-384-home peer can compute the
+// ECFv1-SHA-256 root of a binding set without changing its authoring default.
+//
+// What is in alg: every node this call authors — the root, every interior
+// node, and so every link hash inside a node, since a link is the hash of a
+// node the same call authored. The closure of node links is alg all the way
+// down.
+//
+// What is NOT re-derived: each binding's value hash. Values are the caller's
+// and are stored in the buckets as given, in whatever format they carry. A
+// caller that needs a closure entirely in alg (leaves included) supplies
+// value hashes in alg. The routing hash is SHA-256 of the key in every
+// format (EXTENSION-TREE §3.1, §3.3); it is not a content hash.
+//
+// Every node is Put into cs, which keys by the full hash (format byte
+// included), so nodes of two formats in one store never alias. An alg this
+// build does not run is an error.
+func BuildTrieFormat(cs store.ContentStore, bindings []Binding, alg byte) (hash.Hash, error) {
+	rootHash, err := StoreTrieNodeFormat(cs, EmptyNode(), alg)
 	if err != nil {
 		return hash.Hash{}, err
 	}
 	for _, b := range bindings {
-		rootHash, err = TriePut(cs, rootHash, b.Path, b.Hash)
+		rootHash, err = triePut(cs, rootHash, b.Path, b.Hash, alg)
 		if err != nil {
 			return hash.Hash{}, err
 		}

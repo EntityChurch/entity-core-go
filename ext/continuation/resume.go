@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -70,7 +69,9 @@ func (h *Handler) handleResume(ctx context.Context, req *handler.Request) (*hand
 	// install's does, at the resumer's request, so it is bounded the same way
 	// (§6.2 Mints at a caller's request, rule 1; §3.6a). Before the suspended
 	// entity is consumed, so a refused resume leaves it resumable.
-	if resumeReq.DeliverTo != nil && capability.AtCallersRequest(hctx.AuthorHash, hctx.LocalIdentityHash) {
+	// The peer's own act is the dispatch's explicit state, never the author
+	// (B-466; boundDeliverToByInstaller reads it).
+	if resumeReq.DeliverTo != nil {
 		if resp := boundDeliverToByInstaller(hctx, resumeReq.DeliverTo); resp != nil {
 			return resp, nil
 		}

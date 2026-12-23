@@ -79,7 +79,7 @@ var definedStatusCodes = map[string][]string{
 		"recv_timeout",         // §6.12
 		"connection_broken",    // §6.12
 		"blob_pending_sync",    // EXTENSION-CONTENT
-		"no_open_connection",   // §6.12 as core -I I2 adds it (proposed, not yet folded)
+		"no_open_connection",   // §6.12 (core -I I2, folded at 0.8.4.12)
 	},
 }
 

@@ -479,6 +479,10 @@ func (c *Connection) Close() error {
 // goroutine exiting on a wire-level read error).
 var ErrConnClosed = fmt.Errorf("connection closed")
 
+// errRecvTimeout is Execute's per-request deadline firing before a response
+// (§6.11(c)): the caller answers it recv_timeout (§6.12).
+var errRecvTimeout = errors.New("i/o timeout")
+
 // failPending delivers err to every registered pending response channel
 // and clears the map. Idempotent — second call finds an empty map.
 func (c *Connection) failPending(err error) {
@@ -1903,7 +1907,7 @@ func (c *Connection) Execute(ctx context.Context, uri, operation string, params 
 		resp = r.env
 	case <-timer.C:
 		cleanup()
-		return entity.Envelope{}, fmt.Errorf("recv response: i/o timeout")
+		return entity.Envelope{}, fmt.Errorf("recv response: %w", errRecvTimeout)
 	case <-ctx.Done():
 		cleanup()
 		return entity.Envelope{}, fmt.Errorf("recv response: %w", ctx.Err())
@@ -2103,7 +2107,7 @@ func (c *Connection) ExecuteWithIncluded(
 		resp = r.env
 	case <-timer.C:
 		cleanup()
-		return entity.Envelope{}, fmt.Errorf("recv response: i/o timeout")
+		return entity.Envelope{}, fmt.Errorf("recv response: %w", errRecvTimeout)
 	case <-ctx.Done():
 		cleanup()
 		return entity.Envelope{}, fmt.Errorf("recv response: %w", ctx.Err())

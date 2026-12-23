@@ -318,6 +318,10 @@ func (h *Handler) handleRegister(ctx context.Context, req *handler.Request) (*ha
 		InternalScope:  rr.Manifest.InternalScope,
 		ExpressionPath: rr.Manifest.ExpressionPath,
 		ConstraintKeys: rr.Manifest.ConstraintKeys,
+		// core -J J1: register is the act that chooses the code, so it
+		// records the hash bound at expression_path now; dispatch runs only
+		// that expression. Absent when nothing is bound there.
+		Expression: handler.BoundExpression(hctx.LocationIndex, hctx.LocalPeerID, rr.Manifest.ExpressionPath),
 	}
 	handlerEnt, err := handlerData.ToEntity()
 	if err != nil {

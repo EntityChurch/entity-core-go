@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -75,8 +74,12 @@ func (h *SignatureHandler) Handle(_ context.Context, req *handler.Request) (*han
 	if err != nil {
 		return handler.NewErrorResponse(400, "invalid_params", "keep-request identity: "+err.Error())
 	}
+	// The own-identity branch is the peer's own act, read from the dispatch's
+	// explicit state (B-466; -F F17), never from the author: a sub-dispatch's
+	// author defaults to this peer. Anything else is bounded as a caller's
+	// keep, by the authority it runs under (handler.ActAuthority).
 	keep := req.Context.KeepSignature
-	if capability.AtCallersRequest(req.Context.AuthorHash, req.Context.LocalIdentityHash) {
+	if !req.Context.PeerOwnAct() {
 		keep = req.Context.KeepAtCallersRequest
 	}
 	kept, err := keep(sig, identity)

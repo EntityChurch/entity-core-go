@@ -38,7 +38,9 @@ func runEntityNative(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("dual_check_both_pass", "PROPOSAL §3.2")
 	r.Declare("handler_grant_must_cover_its_program", "COMPUTE §4.1 D6")
 	r.Declare("multiple_operations", "PROPOSAL §2 (E1)")
-	r.Declare("hot_swap_expression", "PROPOSAL §1, §5")
+	r.Declare("en_pin_rebound_body_403", "ENTITY-CORE-PROTOCOL §6.1, §6.8 as core proposal post-0.8.4 -J DRAFT 1 J1 amends them, EN-PIN-1: register a handler whose expression_path holds literal(1), rebind the path to literal(99), dispatch → 403 permission_denied, nothing evaluated (control: without the rebinding → 1)")
+	r.Declare("en_pin_reregister_runs_new_body", "ENTITY-CORE-PROTOCOL §6.1, §6.2 as core proposal post-0.8.4 -J DRAFT 1 J1 amends them, EN-PIN-2: as EN-PIN-1, then register again → 99")
+	r.Declare("en_pin_bound_after_register_403", "ENTITY-CORE-PROTOCOL §6.1 as core proposal post-0.8.4 -J DRAFT 1 J1 amends it, EN-PIN-3: register with expression_path unbound, bind it, dispatch → 403 permission_denied (control: dispatch before binding → 501 unsupported_operation, No runnable body)")
 	r.Declare("dispatch_with_deliver_to", "V7 §6.6, PROPOSAL-DISPATCH-CONTRACT-SCOPE A.2")
 	r.Declare("empty_handler_grant_dispatches", "V7 §6.1/§6.8 CAP-1 (0.8.1) — a pure handler registered with an empty scope dispatches (200) and evaluates, the deleted \"and non-empty\" clause")
 	r.Declare("no_scope_handler_admits_nothing", "V7 §6.2 No default grant [MUST] / §6.8 serve bound, as amended by core post-0.8.3.25 B-2/B-6 (ruled 2026-10-13) — a handler registered declaring no scope (no internal_scope, requested_scope or max_scope) and directed at a path its caller can read is refused in evaluation (200 + compute/error{permission_denied}): its absence of scope admits nothing")
@@ -484,40 +486,96 @@ func runEntityNative(ctx context.Context, client *PeerClient) []CheckResult {
 		return PassCheck("expression branches on operation scope binding")
 	})
 
-	// 11. hot_swap_expression: replace the entity at expression_path; next call sees new logic.
-	r.Run("hot_swap_expression", func() CheckOutcome {
-		slot := root + "/swap"
+	// 11. EN-PIN-1…3 (core PROPOSAL-POST-0.8.4-J DRAFT 1 §6, arch -08-o
+	// A-08o-3): dispatch runs only the expression register recorded. These
+	// replace hot_swap_expression, which asserted the opposite (rebinding
+	// expression_path changed the next dispatch) — the behaviour -J removes.
+	enCode := func(rd types.ExecuteResponseData) string {
+		var ent entity.Entity
+		if ecf.Decode(rd.Result, &ent) != nil {
+			return ""
+		}
+		var ed types.ErrorData
+		if ecf.Decode(ent.Data, &ed) != nil {
+			return ""
+		}
+		return ed.Code
+	}
+	r.Run("en_pin_rebound_body_403", func() CheckOutcome {
+		slot := root + "/pin1"
 		exprPath := slot + "/expr"
-
 		litA, _ := types.ComputeLiteralData{Value: uint64(1)}.ToEntity()
 		if _, err := client.TreePut(ctx, exprPath, litA); err != nil {
-			return FailCheck("put expression A: " + err.Error())
+			return FailCheck("put expression: " + err.Error())
 		}
 		if err := registerHandler(ctx, client, peerID, slot, exprPath, wildcardScope(peerID)); err != nil {
 			return FailCheck("register handler: " + err.Error())
 		}
-
 		v1, err := callEntityNative(ctx, client, peerID, slot, "compute", nil)
-		if err != nil {
-			return FailCheck("dispatch A: " + err.Error())
+		if err != nil || !numEq(v1, 1) {
+			return FailCheck(fmt.Sprintf("control (no rebinding): got %v / %v, want 1", v1, err))
 		}
-		if !numEq(v1, 1) {
-			return FailCheck(fmt.Sprintf("pre-swap expected 1, got %v", v1))
-		}
-
 		litB, _ := types.ComputeLiteralData{Value: uint64(99)}.ToEntity()
 		if _, err := client.TreePut(ctx, exprPath, litB); err != nil {
-			return FailCheck("put expression B: " + err.Error())
+			return FailCheck("rebind expression_path: " + err.Error())
 		}
-
-		v2, err := callEntityNative(ctx, client, peerID, slot, "compute", nil)
+		rd, err := executeRaw(ctx, client, peerID, slot, "compute", nil)
 		if err != nil {
-			return FailCheck("dispatch B: " + err.Error())
+			return FailCheck("dispatch after rebinding: " + err.Error())
 		}
-		if !numEq(v2, 99) {
-			return FailCheck(fmt.Sprintf("post-swap expected 99, got %v", v2))
+		if rd.Status != 403 || enCode(rd) != "permission_denied" {
+			return FailCheck(fmt.Sprintf("EN-PIN-1: after rebinding expression_path to another expression, dispatch answered %d %q; want 403 permission_denied, nothing evaluated (core -J J1)", rd.Status, enCode(rd)))
 		}
-		return PassCheck("hot-swap: replacing expression at expression_path takes effect on next call")
+		return PassCheck("EN-PIN-1: rebound body → 403 permission_denied; control → 1")
+	})
+	r.Run("en_pin_reregister_runs_new_body", func() CheckOutcome {
+		slot := root + "/pin2"
+		exprPath := slot + "/expr"
+		litA, _ := types.ComputeLiteralData{Value: uint64(1)}.ToEntity()
+		if _, err := client.TreePut(ctx, exprPath, litA); err != nil {
+			return FailCheck("put expression: " + err.Error())
+		}
+		if err := registerHandler(ctx, client, peerID, slot, exprPath, wildcardScope(peerID)); err != nil {
+			return FailCheck("register handler: " + err.Error())
+		}
+		litB, _ := types.ComputeLiteralData{Value: uint64(99)}.ToEntity()
+		if _, err := client.TreePut(ctx, exprPath, litB); err != nil {
+			return FailCheck("rebind expression_path: " + err.Error())
+		}
+		if err := registerHandler(ctx, client, peerID, slot, exprPath, wildcardScope(peerID)); err != nil {
+			return FailCheck("re-register: " + err.Error())
+		}
+		v, err := callEntityNative(ctx, client, peerID, slot, "compute", nil)
+		if err != nil || !numEq(v, 99) {
+			return FailCheck(fmt.Sprintf("EN-PIN-2: after re-register, dispatch gave %v / %v; want 99 (register is how a body changes)", v, err))
+		}
+		return PassCheck("EN-PIN-2: re-register → the new body runs (99)")
+	})
+	r.Run("en_pin_bound_after_register_403", func() CheckOutcome {
+		slot := root + "/pin3"
+		exprPath := slot + "/expr"
+		if err := registerHandler(ctx, client, peerID, slot, exprPath, wildcardScope(peerID)); err != nil {
+			return FailCheck("register handler: " + err.Error())
+		}
+		rd, err := executeRaw(ctx, client, peerID, slot, "compute", nil)
+		if err != nil {
+			return FailCheck("dispatch before binding: " + err.Error())
+		}
+		if rd.Status != 501 || enCode(rd) != "unsupported_operation" {
+			return FailCheck(fmt.Sprintf("control: expression_path unbound, dispatch answered %d %q; want 501 unsupported_operation (core §6.1 No runnable body)", rd.Status, enCode(rd)))
+		}
+		lit, _ := types.ComputeLiteralData{Value: uint64(7)}.ToEntity()
+		if _, err := client.TreePut(ctx, exprPath, lit); err != nil {
+			return FailCheck("bind expression_path: " + err.Error())
+		}
+		rd, err = executeRaw(ctx, client, peerID, slot, "compute", nil)
+		if err != nil {
+			return FailCheck("dispatch after binding: " + err.Error())
+		}
+		if rd.Status != 403 || enCode(rd) != "permission_denied" {
+			return FailCheck(fmt.Sprintf("EN-PIN-3: expression_path bound after register, dispatch answered %d %q; want 403 permission_denied (register recorded none)", rd.Status, enCode(rd)))
+		}
+		return PassCheck("EN-PIN-3: bound after register → 403 permission_denied; control (unbound) → 501 unsupported_operation")
 	})
 
 	// dispatch_with_deliver_to: entity-native + async delivery must return 202.

@@ -4,16 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
+	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
-	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -146,49 +147,154 @@ func TestOpenConnectionOnly_TheTargetsSessionCarriesIt(t *testing.T) {
 	}
 }
 
-// deadEndpoint is a session believed active whose stream was severed without
-// a close reaching this end: its next send fails.
-type deadEndpoint struct{}
-
-func (deadEndpoint) Execute(context.Context, string, string, entity.Entity, *types.ResourceTarget, ...*protocol.AsyncDelivery) (entity.Envelope, error) {
-	return entity.Envelope{}, io.ErrUnexpectedEOF
+// severingProxy stands between A and B's listener. Armed, it cuts both sides
+// of every connection it carries the moment A's next bytes arrive, and
+// forwards none of them: the request A sent is lost on a session A believed
+// active, with no CLOSE reaching A (core §4.0 (4): a truncated transport).
+// B's listener stays reachable through it, so a dial from A would be counted.
+type severingProxy struct {
+	ln     net.Listener
+	target string
+	armed  atomic.Bool
+	cuts   atomic.Int64
+	mu     sync.Mutex
+	conns  []net.Conn
 }
-func (deadEndpoint) Close() error   { return nil }
-func (deadEndpoint) IsClosed() bool { return false }
 
-// TestOpenConnectionOnly_ATransportErrorStillDemotes is NET-OPEN-ONLY-2's
-// kernel half: A holds a pooled session to B whose stream is severed and A
-// has not observed it; B's listener stays reachable. A marked dispatch
-// demotes B to suspect (transport-error) exactly as an unmarked one would,
-// the redispatch keeps the mark and refuses 503 no_open_connection, and B
-// counts no handshake.
-func TestOpenConnectionOnly_ATransportErrorStillDemotes(t *testing.T) {
-	var atB authCounter
-	b := startPeer(t, WithWireHook("count", atB.hook))
-	a := startPeer(t, WithRemotePeer(b.PeerID(), b.Addr().String()))
-	a.remote.mu.Lock()
-	a.remote.conns[b.PeerID()] = deadEndpoint{}
-	a.remote.mu.Unlock()
-
-	uri, req, res := treeGet(t, b.PeerID())
-	resp, err := a.remoteExecute(handler.ContextOpenConnectionOnly(context.Background()), uri, "get", req, res)
+func startSeveringProxy(t *testing.T, target string) *severingProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("marked dispatch over a severed session: %v, want the redispatch's 503", err)
+		t.Fatal(err)
 	}
-	if code := errorCode(t, resp); resp.Status != 503 || code != "no_open_connection" {
-		t.Fatalf("marked dispatch over a severed session: %d %q, want 503 no_open_connection", resp.Status, code)
+	px := &severingProxy{ln: ln, target: target}
+	go px.serve()
+	t.Cleanup(func() {
+		ln.Close()
+		px.mu.Lock()
+		for _, c := range px.conns {
+			c.Close()
+		}
+		px.mu.Unlock()
+	})
+	return px
+}
+
+func (px *severingProxy) addr() string { return px.ln.Addr().String() }
+
+func (px *severingProxy) serve() {
+	for {
+		a, err := px.ln.Accept()
+		if err != nil {
+			return
+		}
+		b, err := net.Dial("tcp", px.target)
+		if err != nil {
+			a.Close()
+			continue
+		}
+		px.mu.Lock()
+		px.conns = append(px.conns, a, b)
+		px.mu.Unlock()
+		go px.pipe(a, b, true)
+		go px.pipe(b, a, false)
 	}
-	if n := atB.n.Load(); n != 0 {
-		t.Fatalf("B counted %d handshakes, want 0: the redispatch must keep the mark", n)
+}
+
+func (px *severingProxy) pipe(src, dst net.Conn, fromA bool) {
+	buf := make([]byte, 64<<10)
+	for {
+		n, err := src.Read(buf)
+		if n > 0 {
+			if fromA && px.armed.Load() {
+				px.cuts.Add(1)
+				src.Close()
+				dst.Close()
+				return
+			}
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				src.Close()
+				return
+			}
+		}
+		if err != nil {
+			dst.Close()
+			return
+		}
 	}
-	h, ok := statusHash(a, b.PeerID())
-	if !ok {
-		t.Fatal("no peer status written for B: the transport error must still demote (Amendment 12 §A1)")
-	}
-	ent, _ := a.Store().Get(h)
-	sd, derr := types.PeerStatusDataFromEntity(ent)
-	if derr != nil || sd.Status != types.PeerStatusSuspect || sd.Reason != types.PeerStatusReasonTransportError {
-		t.Fatalf("B's status after the transport error: %+v %v, want suspect / transport-error", sd, derr)
+}
+
+// failedSendQuiet is how long B is watched for a dial after a failed send:
+// longer than a redial to a loopback listener takes.
+const failedSendQuiet = 1500 * time.Millisecond
+
+// TestOpenConnectionOnly_AFailedSendAnswersTheTransportsCode is
+// NET-OPEN-ONLY-2 (ENTITY-CORE-PROTOCOL 0.8.4.12 §6.8, §6.12; EXTENSION-NETWORK
+// 1.25 §10.4), in process on the session path every go peer runs: A dialed B
+// and holds the session; its stream is severed under A's next request, with
+// no CLOSE reaching A, and B stays reachable. The marked dispatch answers the
+// transport's code, connection_broken or recv_timeout, and never
+// no_open_connection (a frame was sent); nothing resends it, so B counts no
+// dial; and the seam writes suspect / transport-error. The unmarked control
+// answers the same code and makes the same write, with no dial either.
+//
+// Until 0.8.4.12 go redispatched a failed marked send once through step 1a,
+// which found the evicted session gone and answered 503 no_open_connection.
+func TestOpenConnectionOnly_AFailedSendAnswersTheTransportsCode(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		marked bool
+	}{
+		{"marked", true},
+		{"control: unmarked", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var atB authCounter
+			b := startPeer(t, WithSession(true), WithWireHook("count", atB.hook))
+			px := startSeveringProxy(t, b.Addr().String())
+			a := startPeer(t, WithSession(true), WithRemotePeer(b.PeerID(), px.addr()))
+			uri, req, res := treeGet(t, b.PeerID())
+
+			// A opens the session (unmarked): the count sees the dial.
+			if resp, err := a.remoteExecute(context.Background(), uri, "get", req, res); err != nil || resp.Status != 200 {
+				t.Fatalf("A dials B: %v %v", resp, err)
+			}
+			if n := atB.n.Load(); n != 1 {
+				t.Fatalf("B counted %d handshakes for A's dial, want 1: without it a zero below is not evidence", n)
+			}
+
+			px.armed.Store(true)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if tc.marked {
+				ctx = handler.ContextOpenConnectionOnly(ctx)
+			}
+			resp, err := a.remoteExecute(ctx, uri, "get", req, res)
+			if px.cuts.Load() == 0 {
+				t.Fatal("harness: the proxy cut nothing, so no send failed")
+			}
+			if resp != nil {
+				t.Fatalf("a send severed under the request was answered %d %q, want the transport's code (connection_broken or recv_timeout), never no_open_connection: a frame was sent", resp.Status, errorCode(t, resp))
+			}
+			code, ok := handler.TransportErrorCode(err)
+			if !ok || (code != handler.CodeConnectionBroken && code != handler.CodeRecvTimeout) {
+				t.Fatalf("a send severed under the request failed with %v, want it to carry connection_broken or recv_timeout (§6.12)", err)
+			}
+
+			time.Sleep(failedSendQuiet)
+			if n := atB.n.Load(); n != 1 {
+				t.Fatalf("B counted %d handshakes after the failed send, want still 1: nothing resends it (§6.11(c))", n)
+			}
+			h, ok := statusHash(a, b.PeerID())
+			if !ok {
+				t.Fatal("no peer status for B: the failed send must demote (NETWORK §10.4, §5.4a)")
+			}
+			ent, _ := a.Store().Get(h)
+			sd, derr := types.PeerStatusDataFromEntity(ent)
+			if derr != nil || sd.Status != types.PeerStatusSuspect || sd.Reason != types.PeerStatusReasonTransportError {
+				t.Fatalf("B's status after the failed send: %+v %v, want suspect / transport-error", sd, derr)
+			}
+		})
 	}
 }
 

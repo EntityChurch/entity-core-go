@@ -525,7 +525,6 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 
 	h.mu.RLock()
 	ready := h.ready
-	localID := h.identity.ContentHash
 	h.mu.RUnlock()
 	if !ready {
 		return handler.NewErrorResponse(503, "service_unavailable",
@@ -570,17 +569,25 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 	pe.ExpiresAt, pe.MintedUnder = nil, nil
 	policyPath := PolicyPathPrefix + "/" + pe.PeerPattern
 	var retention *handler.BoundRetention
-	if corecap.AtCallersRequest(hctx.AuthorHash, localID) {
-		frame, ferr := hctx.CallerGranterFrame()
+	// Which authority is the dispatch's explicit state (B-466; -F F17), never
+	// the author: a sub-dispatch's author defaults to this peer, and reading
+	// it as the peer's own act let one write an unbounded entry.
+	authority, own := hctx.ActAuthority()
+	if !own && authority.ContentHash.IsZero() {
+		return handler.NewErrorResponse(403, "capability_denied",
+			"configure: no authority to bound the entry under — not a caller's request, not a handler's own sub-dispatch, and not the peer's own act (B-466)")
+	}
+	if !own {
+		frame, ferr := hctx.AuthorityFrame(authority)
 		if ferr != nil {
 			return handler.NewErrorResponse(403, "scope_exceeds_authority",
-				"the caller's capability does not resolve to a granter (S-15): "+ferr.Error())
+				"the authority configure runs under does not resolve to a granter (S-15): "+ferr.Error())
 		}
-		if err := corecap.WithinCaller(pe.Grants, hctx.CallerCapability, frame, hctx.LocalPeerID); err != nil {
+		if err := corecap.WithinCaller(pe.Grants, authority, frame, hctx.LocalPeerID); err != nil {
 			return handler.NewErrorResponse(403, "scope_exceeds_authority",
-				"the policy entry's grants must be within the caller's capability (S-15): "+err.Error())
+				"the policy entry's grants must be within the authority configure runs under (S-15): "+err.Error())
 		}
-		bound, err := corecap.BoundFromCaller(hctx.CallerCapability)
+		bound, err := corecap.BoundFromCaller(authority)
 		if errors.Is(err, ecerrors.ErrCapabilityExpired) {
 			return handler.NewErrorResponse(403, "capability_expired", err.Error())
 		}
@@ -596,9 +603,9 @@ func (h *Handler) handleConfigure(ctx context.Context, req *handler.Request) (*h
 			return handler.NewErrorResponse(500, "internal_error", err.Error())
 		}
 		defer retention.Abandon()
-		if err := hctx.KeepCapability(hctx.CallerCapability, retention.Effect()); err != nil {
+		if err := hctx.KeepCapability(authority, retention.Effect()); err != nil {
 			return handler.NewErrorResponse(500, "internal_error",
-				"failed to persist the caller's capability chain (S-15 rule 3): "+err.Error())
+				"failed to persist the capability chain configure runs under (S-15 rule 3): "+err.Error())
 		}
 		pe.ExpiresAt, pe.MintedUnder = bound.ExpiresAt, &bound.MintedUnder
 	}

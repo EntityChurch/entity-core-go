@@ -3,6 +3,8 @@ package validate
 import (
 	"context"
 	"fmt"
+	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,18 +28,19 @@ import (
 const (
 	rowOCONoSession   = "open_connection_only_no_session_dials_nothing"
 	rowOCOOpenSession = "open_connection_only_open_session_carries"
+	rowOCOFailedSend  = "open_connection_only_failed_send_answers_the_transports_code"
 )
 
-const ocoRef = "ENTITY-CORE-PROTOCOL §6.8, §6.12 as core PROPOSAL-POST-0.8.4-I DRAFT 1 I1/I2 adds them; EXTENSION-NETWORK §10 step 1a, §10.4 as arch's open_connection_only proposal adds them"
+const ocoRef = "ENTITY-CORE-PROTOCOL 0.8.4.12 §6.8, §6.12 (core -I I1/I2, folded); EXTENSION-NETWORK 1.25 §10 step 1a, §10.4"
 
 // RequireOpenConnectionOnly says the target builds core -I: the rows are
 // declared and run, and fail closed (validate-peer
-// -require-open-connection-only; the gate sets it for go, and for a kernel
-// once it reports -I built). Unset, the rows are not in the check set at all.
-// -I is a proposal, not folded text, so a peer measured against the folded
-// core (keystone's five at 0.8.4.10, a kernel before its -I pass) sees
-// exactly the set it would have seen without them. When -I folds, the rows
-// join the default set and this flag goes.
+// -require-open-connection-only; the gate sets it for the three kernels).
+// Unset, the rows are not in the check set at all. -I is folded
+// (ENTITY-CORE-PROTOCOL 0.8.4.12, EXTENSION-NETWORK 1.25), but keystone has
+// not built it, so a peer measured without the flag sees exactly the set it
+// would have seen without the rows. When keystone builds -I, the rows join
+// the default set and this flag goes.
 var RequireOpenConnectionOnly bool
 
 func declareOpenConnectionOnlyRows(r *CheckRunner) {
@@ -46,6 +49,7 @@ func declareOpenConnectionOnlyRows(r *CheckRunner) {
 	}
 	r.Declare(rowOCONoSession, ocoRef+" (rows I-1's refusal, NET-OPEN-ONLY-1) — the target knows B's listener and holds no session with B; its sub-dispatch to B, marked open_connection_only, answers 503 no_open_connection and B counts zero handshakes from it. Control: the same sub-dispatch unmarked reaches B, and B counts a handshake")
 	r.Declare(rowOCOOpenSession, ocoRef+" (rows I-2, NET-OPEN-ONLY-4(a)) — with the session the control opened, the same marked sub-dispatch is answered by B, and B counts no new handshake")
+	r.Declare(rowOCOFailedSend, "ENTITY-CORE-PROTOCOL 0.8.4.12 §6.8, §6.12 (core -I I1/I2, folded); EXTENSION-NETWORK 1.25 §10 step 1a, §10.4 (row NET-OPEN-ONLY-2) — the session to B is severed under the target's marked sub-dispatch, with no CLOSE reaching the target and B still reachable: it answers the transport's code (connection_broken or recv_timeout), never no_open_connection; B counts no dial after it; the target's system/peer/status for B is suspect / transport-error (or, after §5.4's grace, disconnected / transport-error: §5.4a keeps the episode's reason). Control: the same, unmarked, answers the same code with the same write and no dial")
 }
 
 // ocoCounterpart is B: a listening go peer serving system/validate/echo,
@@ -109,6 +113,85 @@ func (b *ocoCounterpart) stop() {
 	b.p.Close()
 }
 
+// ocoProxy stands between the target and B's listener; B's address in the
+// target's tree is the proxy's. Unarmed it forwards both ways. Armed, it
+// cuts both sides of every connection the moment the target's next bytes
+// arrive and forwards none of them: the request is lost on a session the
+// target believed active, and no CLOSE reaches the target (core §4.0 (4), a
+// truncated transport). B stays reachable through it, so a redial would be
+// counted.
+type ocoProxy struct {
+	ln     net.Listener
+	target string
+	armed  atomic.Bool
+	cuts   atomic.Int64
+	mu     sync.Mutex
+	conns  []net.Conn
+}
+
+func startOCOProxy(target string) (*ocoProxy, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	px := &ocoProxy{ln: ln, target: target}
+	go px.serve()
+	return px, nil
+}
+
+func (px *ocoProxy) addr() string { return px.ln.Addr().String() }
+
+func (px *ocoProxy) serve() {
+	for {
+		a, err := px.ln.Accept()
+		if err != nil {
+			return
+		}
+		b, err := net.Dial("tcp", px.target)
+		if err != nil {
+			a.Close()
+			continue
+		}
+		px.mu.Lock()
+		px.conns = append(px.conns, a, b)
+		px.mu.Unlock()
+		go px.pipe(a, b, true)
+		go px.pipe(b, a, false)
+	}
+}
+
+func (px *ocoProxy) pipe(src, dst net.Conn, fromTarget bool) {
+	buf := make([]byte, 64<<10)
+	for {
+		n, err := src.Read(buf)
+		if n > 0 {
+			if fromTarget && px.armed.Load() {
+				px.cuts.Add(1)
+				src.Close()
+				dst.Close()
+				return
+			}
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				src.Close()
+				return
+			}
+		}
+		if err != nil {
+			dst.Close()
+			return
+		}
+	}
+}
+
+func (px *ocoProxy) stop() {
+	px.ln.Close()
+	px.mu.Lock()
+	for _, c := range px.conns {
+		c.Close()
+	}
+	px.mu.Unlock()
+}
+
 // ocoOutcome is one dispatch-outbound to B: the outer answer, and B's
 // answer as the target relayed it.
 type ocoOutcome struct {
@@ -122,6 +205,23 @@ type ocoOutcome struct {
 func (o ocoOutcome) refused() bool {
 	return (o.outerStatus == 503 && o.outerCode == "no_open_connection") ||
 		(o.outerStatus == 200 && o.innerStatus == 503 && o.innerCode == "no_open_connection")
+}
+
+// transportCode is the §6.12 transport code the outcome carries, relayed or
+// wrapped, or "".
+func (o ocoOutcome) transportCode() string {
+	isTransport := func(c string) bool { return c == "connection_broken" || c == "recv_timeout" }
+	switch {
+	case o.outerStatus == 503 && isTransport(o.outerCode):
+		return o.outerCode
+	case o.outerStatus == 200 && o.innerStatus == 503 && isTransport(o.innerCode):
+		return o.innerCode
+	}
+	return ""
+}
+
+func (o ocoOutcome) String() string {
+	return fmt.Sprintf("outer=%d %q inner=%d %q", o.outerStatus, o.outerCode, o.innerStatus, o.innerCode)
 }
 
 // sendDispatchOutboundToB asks the target to dispatch echo to B under a
@@ -206,6 +306,7 @@ func runOpenConnectionOnlyRows(ctx context.Context, r *CheckRunner, target *Peer
 		return
 	}
 	var b *ocoCounterpart
+	var px *ocoProxy
 	var capEnt, sig entity.Entity
 
 	r.Run(rowOCONoSession, func() CheckOutcome {
@@ -216,11 +317,14 @@ func runOpenConnectionOnlyRows(ctx context.Context, r *CheckRunner, target *Peer
 		if b, err = startOCOCounterpart(); err != nil {
 			return FailCheck("harness: " + err.Error())
 		}
+		if px, err = startOCOProxy(b.p.Addr().String()); err != nil {
+			return FailCheck("harness: " + err.Error())
+		}
 		bHash, err := types.ComputePeerIdentityHashFromPeerID(b.p.PeerID())
 		if err != nil {
 			return FailCheck("harness: " + err.Error())
 		}
-		if _, err := target.TreePut(ctx, transportProfilePath(types.PeerIdentityHashHex(bHash)), tcpProfileEntityFor(string(b.p.PeerID()), b.p.Addr().String())); err != nil {
+		if _, err := target.TreePut(ctx, transportProfilePath(types.PeerIdentityHashHex(bHash)), tcpProfileEntityFor(string(b.p.PeerID()), px.addr())); err != nil {
 			return FailCheck("harness: publish B's listener in the target's tree: " + err.Error())
 		}
 		resource := fmt.Sprintf("/%s/%s", b.p.PeerID(), conformance.PatternEcho)
@@ -277,6 +381,95 @@ func runOpenConnectionOnlyRows(ctx context.Context, r *CheckRunner, target *Peer
 		return PassCheck(fmt.Sprintf("marked, with the session open: answered 200 by B, no new handshake (%d)", after))
 	})
 
+	r.Run(rowOCOFailedSend, func() CheckOutcome {
+		if out, ok := r.Require(rowOCOOpenSession); !ok {
+			return out
+		}
+		bHash, err := types.ComputePeerIdentityHashFromPeerID(b.p.PeerID())
+		if err != nil {
+			return FailCheck("harness: " + err.Error())
+		}
+		statusPath := types.PeerStatusPath(string(target.remotePeerID), bHash)
+
+		// severedSend sends over the open session with the proxy armed and
+		// reports the answer, whether the proxy cut a send, B's dials after
+		// it within ocoQuiet, and the target's status for B.
+		severedSend := func(marked bool) (ocoOutcome, int64, string, error) {
+			cuts := px.cuts.Load()
+			px.armed.Store(true)
+			o, err := target.sendDispatchOutboundToB(ctx, b, capEnt, sig, marked)
+			px.armed.Store(false)
+			if err != nil {
+				return o, 0, "", err
+			}
+			if px.cuts.Load() == cuts {
+				return o, 0, "", fmt.Errorf("harness: the proxy cut nothing, so no send failed (%s)", o)
+			}
+			before := b.auths.Load()
+			time.Sleep(ocoQuiet)
+			dials := b.auths.Load() - before
+			ent, _, err := target.TreeGet(ctx, statusPath)
+			if err != nil {
+				return o, dials, "", fmt.Errorf("read the target's status for B at %s: %w", statusPath, err)
+			}
+			sd, err := types.PeerStatusDataFromEntity(ent)
+			if err != nil {
+				return o, dials, "", fmt.Errorf("decode the target's status for B: %w", err)
+			}
+			return o, dials, sd.Status + " / " + sd.Reason, nil
+		}
+		// The seam writes suspect / transport-error. §5.4's grace may escalate
+		// that episode to disconnected inside ocoQuiet, and §5.4a keeps the
+		// reason that opened it, so disconnected / transport-error is the same
+		// write, one rung on (a peer with a short keepalive gets there first;
+		// the gate's does). Any other reason is not the seam's demotion.
+		seamWrite := func(st string) bool {
+			return st == types.PeerStatusSuspect+" / "+types.PeerStatusReasonTransportError ||
+				st == types.PeerStatusDisconnected+" / "+types.PeerStatusReasonTransportError
+		}
+		const wantStatus = "suspect / transport-error, or disconnected / transport-error after §5.4's grace"
+
+		marked, mDials, mStatus, err := severedSend(true)
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		if marked.refused() {
+			return FailCheck(fmt.Sprintf("the marked sub-dispatch whose send failed answered %s: no_open_connection says no frame was sent, and one was; a failed send answers the transport's code, connection_broken or recv_timeout, and nothing resends it (§6.8, NETWORK §10.4)", marked))
+		}
+		if mDials != 0 {
+			return FailCheck(fmt.Sprintf("after the marked sub-dispatch's send failed, B counted %d dial(s) from the target: nothing resends it (§6.11(c)), and under the mark nothing dials", mDials))
+		}
+		if !seamWrite(mStatus) {
+			return FailCheck(fmt.Sprintf("after the marked sub-dispatch's send failed the target's status for B is %q, want %q: the seam demotes as it does for any send (NETWORK §10.4, §5.4a)", mStatus, wantStatus))
+		}
+
+		// Control: reopen the session unmarked, then the same severed send
+		// unmarked.
+		if o, err := target.sendDispatchOutboundToB(ctx, b, capEnt, sig, false); err != nil || o.outerStatus != 200 || o.innerStatus != 200 {
+			return FailCheck(fmt.Sprintf("control: reopening the session to B gave %s %v, want 200/200", o, err))
+		}
+		ctl, cDials, cStatus, err := severedSend(false)
+		if err != nil {
+			return FailCheck("control: " + err.Error())
+		}
+		if ctl != marked {
+			return FailCheck(fmt.Sprintf("the marked sub-dispatch whose send failed answered %s, and the unmarked control %s: a failed marked send answers as any send does (NETWORK §10.4)", marked, ctl))
+		}
+		if cDials != 0 || !seamWrite(cStatus) {
+			return FailCheck(fmt.Sprintf("control: the unmarked failed send left %d dial(s) and status %q, want 0 and %q — without it the marked half is not compared against the same write", cDials, cStatus, wantStatus))
+		}
+		if code := marked.transportCode(); code != "" {
+			return PassCheck(fmt.Sprintf("marked and unmarked: %s, no dial in %v, status %s", code, ocoQuiet, mStatus))
+		}
+		// The §7a.1 scaffold wraps a sub-dispatch that failed, and defines no
+		// relay of its code; what the row can see is that the marked answer is
+		// the unmarked one and is not no_open_connection.
+		return PassCheck(fmt.Sprintf("marked and unmarked: the same answer (%s; the scaffold wraps the failed sub-dispatch, so its §6.12 code is not visible here), never no_open_connection, no dial in %v, status %s", marked, ocoQuiet, mStatus))
+	})
+
+	if px != nil {
+		px.stop()
+	}
 	if b != nil {
 		b.stop()
 	}

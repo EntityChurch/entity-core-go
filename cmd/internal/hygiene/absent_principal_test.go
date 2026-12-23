@@ -27,6 +27,7 @@ var absentCapTest = regexp.MustCompile(`(CallerCapability|ctx\.Capability)\.Cont
 var absentCapAllowed = map[string]string{
 	"core/handler/handler.go:PeerOwnAct":                    "the predicate itself",
 	"core/handler/handler.go:NoAuthority":                   "the predicate itself",
+	"core/handler/handler.go:ActAuthority":                  "zero is never an own act: PeerOwnAct is tested first, and a zero caller falls to SubDispatchGrant; a zero result is an act at no authority, which every caller refuses (B-466)",
 	"core/handler/handler.go:CheckPathCapability":           "zero passes only under PeerOwnAct, else 403",
 	"core/handler/handler.go:CheckCallerPathIn":             "zero passes only under PeerOwnAct, else 403",
 	"core/handler/handler.go:selectCapability":              "attribution only: which authority a write is recorded under",
@@ -212,31 +213,62 @@ func isHandlerContextType(e ast.Expr) bool {
 	return false
 }
 
-// authorKeyedAllowed lists every function that still decides "the peer's own
-// act" from the author (capability.AtCallersRequest) rather than the
-// explicit state (HandlerContext.PeerOwnAct). Core -F F17 (Amendment 5
-// §14.4) ruled it at register: the own act is an explicit state, and a mint
-// is bounded by the authority its access runs under. A request whose author
-// is this peer's own identity and which presents a capability is still a
-// request. register moved (9cdbd4e2). The sites below are F17's shape at
-// other operations, filed to arch as a side finding of the -07-i pass and not
-// yet ruled there. A new site fails here.
+// authorKeyedAllowed lists every function that compares a request's author
+// with this peer's own identity, with why that comparison is not an own act
+// inferred from the author. Core §5.2 makes a dispatch's authority explicit,
+// *never inferred*, and §6.2 makes the peer's own act an explicit state of the
+// dispatch (HandlerContext.PeerOwnAct; the authority is ActAuthority). -F F17
+// moved register (9cdbd4e2); B-466 moved the last five sites, and
+// capability.AtCallersRequest went with them. A new site fails here.
 var authorKeyedAllowed = map[string]string{
-	"core/protocol/signature_handler.go:Handle": "keep's own-identity branch; filed with F17's shape",
-	"ext/identity/configure.go:handleConfigure": "peer_config bound only when the author is not this peer; filed with F17's shape",
-	"ext/continuation/resume.go:handleResume":   "deliver_to bound only when the author is not this peer; filed with F17's shape",
-	"ext/continuation/install.go:handleInstall": "deliver_to bound only when the author is not this peer; filed with F17's shape",
-	"ext/capability/handler.go:handleConfigure": "a policy entry bounded only when the author is not this peer; filed with F17's shape",
+	"ext/capability/handler.go:handleDelegate": "delegate's same-peer gate: whether the operation exists for a remote caller (501), not a bound skipped; delegate always runs under the caller's capability",
 }
 
-// TestNoNewOwnActIsReadFromTheAuthor is core -F F17's rule at every site that
-// keys a mint's bound on who the author is. Three shapes of one mistake were
-// found in one pass, F13 (a null at revoke and configure), C-3 (a null in
-// compute's evaluator) and F17 (a null and an author at register), each one
-// an own act inferred rather than read. It fails closed on its inputs.
+// authorKeyedShapes are the two ways an own act is read from the author: the
+// helper B-466 removed, and the comparison it wrapped written inline.
+var authorKeyedShapes = []*regexp.Regexp{
+	regexp.MustCompile(`\bAtCallersRequest\(`),
+	regexp.MustCompile(`AuthorHash\s*(==|!=)\s*` + localIdentity + `|` + localIdentity + `\s*(==|!=)\s*[\w.]*AuthorHash`),
+}
+
+// localIdentity is how go names this peer's own identity hash at a site.
+const localIdentity = `([\w.]*LocalIdentityHash|\b[Ii]dentity(Ent)?\.ContentHash|\blocalID\b)`
+
+func authorKeyed(line string) bool {
+	for _, re := range authorKeyedShapes {
+		if re.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestNoNewOwnActIsReadFromTheAuthor is core -F F17's rule, and B-466's, at
+// every site that decides the peer's own act from who the author is. Three
+// shapes of one mistake were found in one pass, F13 (a null at revoke and
+// configure), C-3 (a null in compute's evaluator) and F17 (a null and an
+// author at register), each one an own act inferred rather than read. It
+// fails closed on its inputs: no file scanned, or a shape that no longer
+// matches its own fixture, is a failure, never a pass.
 func TestNoNewOwnActIsReadFromTheAuthor(t *testing.T) {
+	for _, fixture := range []string{
+		"if capability.AtCallersRequest(hctx.AuthorHash, hctx.LocalIdentityHash) {",
+		"if hctx.AuthorHash != hctx.LocalIdentityHash {",
+		"own := identityEnt.ContentHash == hctx.AuthorHash",
+	} {
+		if !authorKeyed(fixture) {
+			t.Fatalf("the shapes no longer match their own fixture %q: the scan cannot see a site", fixture)
+		}
+	}
+	for _, notOwnAct := range []string{
+		"keep = req.Context.KeepAtCallersRequest",
+		"if subData.SubscriberIdentity != hctx.AuthorHash {",
+	} {
+		if authorKeyed(notOwnAct) {
+			t.Fatalf("the shapes match %q, which reads no own act", notOwnAct)
+		}
+	}
 	root := repoRoot(t)
-	call := regexp.MustCompile(`\bAtCallersRequest\(`)
 	funcName := regexp.MustCompile(`^func (\([^)]*\) )?(\w+)`)
 	scanned := 0
 	seen := map[string]bool{}
@@ -261,7 +293,7 @@ func TestNoNewOwnActIsReadFromTheAuthor(t *testing.T) {
 				if m := funcName.FindStringSubmatch(line); m != nil {
 					fn = m[2]
 				}
-				if !call.MatchString(line) || strings.HasPrefix(strings.TrimSpace(line), "//") || strings.HasPrefix(line, "func ") {
+				if !authorKeyed(line) || strings.HasPrefix(strings.TrimSpace(line), "//") || strings.HasPrefix(line, "func ") {
 					continue
 				}
 				key := rel + ":" + fn
@@ -276,8 +308,8 @@ func TestNoNewOwnActIsReadFromTheAuthor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if scanned == 0 || len(seen) == 0 {
-		t.Fatalf("scanned %d files, matched %d sites: the scan did not run", scanned, len(seen))
+	if scanned == 0 {
+		t.Fatal("scanned no files: the scan did not run")
 	}
 	var stale []string
 	for k := range authorKeyedAllowed {
@@ -287,10 +319,10 @@ func TestNoNewOwnActIsReadFromTheAuthor(t *testing.T) {
 	}
 	sort.Strings(stale)
 	if len(stale) > 0 {
-		t.Errorf("allowlisted sites no longer key on the author (remove them):\n  %s", strings.Join(stale, "\n  "))
+		t.Errorf("allowlisted sites no longer compare the author (remove them):\n  %s", strings.Join(stale, "\n  "))
 	}
 	if len(hits) > 0 {
-		t.Errorf("a mint keyed on the author outside the allowlist; key the own act on HandlerContext.PeerOwnAct and bound the mint by the authority its access runs under (-F F17):\n  %s", strings.Join(hits, "\n  "))
+		t.Errorf("the peer's own act read from the author; read it from HandlerContext.PeerOwnAct and bound the act by HandlerContext.ActAuthority (-F F17, B-466):\n  %s", strings.Join(hits, "\n  "))
 	}
-	t.Logf("scanned %d files, %d author-keyed sites, all listed", scanned, len(seen))
+	t.Logf("scanned %d files, %d author-comparing sites, all listed", scanned, len(seen))
 }

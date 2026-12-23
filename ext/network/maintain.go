@@ -2,6 +2,7 @@ package network
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
+	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/protocol"
 	"go.entitychurch.org/entity-core-go/core/types"
 
@@ -58,6 +60,21 @@ func (h *Handler) handleMaintainPeer(ctx context.Context, req *handler.Request) 
 	if err != nil {
 		return handler.NewErrorResponse(400, "invalid_params",
 			"cannot derive identity hash for peer_id (status-path key required): "+err.Error())
+	}
+
+	// Under the mark (ENTITY-CORE-PROTOCOL 0.8.4.12 §6.8; EXTENSION-NETWORK
+	// 1.25 §10.4), a kept link is not declared without an open session: with
+	// reconnect on, its own retry would dial at once. Refused 503
+	// no_open_connection before anything is written: no transport profile,
+	// no relationship, no subscription, no continuation, and an existing
+	// relationship keeps its own retry (no re-arm). EnsureConnected under
+	// the mark is step 1a: it finds the open session or dials nothing. With
+	// one open, this is the ordinary maintain-peer.
+	if hctx.OpenConnectionOnly || handler.OpenConnectionOnlyFrom(ctx) {
+		if err := p.EnsureConnected(handler.ContextOpenConnectionOnly(ctx), peerID); errors.Is(err, peer.ErrNoOpenConnection) {
+			return handler.NewErrorResponse(503, "no_open_connection",
+				"no session is established with "+string(peerID)+", and a maintain-peer marked open_connection_only declares no kept link without one (NETWORK §10.4)")
+		}
 	}
 
 	// Publish the dial address as a transport profile so EnsureConnected
