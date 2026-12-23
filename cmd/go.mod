@@ -6,6 +6,7 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/fxamacker/cbor/v2 v2.9.0
 	github.com/mr-tron/base58 v1.2.0
+	modernc.org/sqlite v1.50.0
 )
 
 require (
@@ -22,7 +23,6 @@ require (
 	modernc.org/libc v1.72.0 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
-	modernc.org/sqlite v1.50.0 // indirect
 )
 
 replace go.entitychurch.org/entity-core-go/core v0.11.0 => ../core

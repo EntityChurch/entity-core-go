@@ -29,29 +29,11 @@ func grantsListRefusal(params []byte) *handler.Response {
 	return nil
 }
 
-// unreadableGrantRefusal is the second half: a requested grant that fails §5.2
-// grant_readable is 400 invalid_request, BEFORE the subset bound, so 403
-// scope_exceeds_authority is reserved for real excess. A grant unreadable ONLY
-// because a peers value decodes as a peer-id in a form §1.5 does not admit is
-// 400 unsupported_key_type; with any other defect present, invalid_request
-// (keystone G-6). The shape defects are tested across every grant first, so a
-// shape defect anywhere wins over a peers-form defect anywhere.
+// unreadableGrantRefusal is the second half: core's MintReadabilityRefusal as
+// a response (§3.6, before the subset bound).
 func unreadableGrantRefusal(grants []types.GrantEntry) *handler.Response {
-	for _, g := range grants {
-		if !g.ShapeReadable() {
-			resp, _ := handler.NewErrorResponse(400, "invalid_request",
-				"a requested grant is not readable (§5.2 grant_readable, 0.8.3.24): a map with handlers, resources and operations present as scopes, and constraints/allowances maps if present")
-			return resp
-		}
-	}
-	if bad, decodes := corecap.FirstInvalidPeersValue(grants); bad != "" {
-		if decodes {
-			resp, _ := handler.NewErrorResponse(400, "unsupported_key_type",
-				"grant peers value "+bad+" is not in the one form §1.5 admits for its key_type (§3.6); such a grant satisfies no dispatch")
-			return resp
-		}
-		resp, _ := handler.NewErrorResponse(400, "invalid_request",
-			"grant peers value "+bad+" is not a peer-id (§3.6)")
+	if code, msg := corecap.MintReadabilityRefusal(grants); code != "" {
+		resp, _ := handler.NewErrorResponse(400, code, msg)
 		return resp
 	}
 	return nil

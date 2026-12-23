@@ -27,6 +27,7 @@ type proc struct {
 	cmd   *exec.Cmd
 	stdin io.WriteCloser // nil once closed, and for a terminal (its input goes to tty)
 	tty   *os.File       // the terminal's controlling side, when it has one
+	term  *ptyState      // with it, its reader, sizes and writes (term.go)
 	pipes []io.Closer    // the read ends the drain holds
 
 	mu       sync.Mutex

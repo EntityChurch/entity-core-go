@@ -3,7 +3,9 @@ package revision
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"slices"
 	"sort"
 	"strings"
@@ -127,10 +129,12 @@ type pfWalk struct {
 	gens  map[hash.Hash]int
 	cut   map[hash.Hash]bool // a generation computed across a parent not held (genOf)
 	bnd   map[hash.Hash]bool // v is held and a parent of v is not: a boundary (boundary)
-	used  map[hash.Hash]bool // the boundaries a frontier walk stood on (atBoundary)
-	desc  map[[2]hash.Hash]bool
+	desc  map[[2]hash.Hash]descentResult
+	held  map[[2]hash.Hash]bool // heldPath
 	fr    map[pfKey][]hash.Hash
+	frb   map[pfKey][]hash.Hash // the boundaries a frontier walk's lines with no write reached (frontier)
 	below map[pfKey]map[hash.Hash]bool
+	belb  map[pfKey]map[hash.Hash]bool // the boundaries under a write (belowWrites)
 	units map[pfKey]*pfUnit
 	ws    map[hash.Hash]map[string]bool
 	named map[hash.Hash]hash.Hash // an entity read at a path → the trie node that names it (§14.2)
@@ -179,9 +183,9 @@ func (m *checkMarks) put(vs ...hash.Hash) {
 func newPfWalk(cs store.ContentStore, cache *pfCache) *pfWalk {
 	return &pfWalk{cs: cs, cache: cache,
 		ents: map[hash.Hash]types.RevisionEntryData{}, gens: map[hash.Hash]int{}, cut: map[hash.Hash]bool{},
-		bnd: map[hash.Hash]bool{}, used: map[hash.Hash]bool{},
-		desc: map[[2]hash.Hash]bool{}, fr: map[pfKey][]hash.Hash{},
-		below: map[pfKey]map[hash.Hash]bool{}, units: map[pfKey]*pfUnit{},
+		bnd: map[hash.Hash]bool{}, desc: map[[2]hash.Hash]descentResult{}, held: map[[2]hash.Hash]bool{},
+		fr: map[pfKey][]hash.Hash{}, frb: map[pfKey][]hash.Hash{},
+		below: map[pfKey]map[hash.Hash]bool{}, belb: map[pfKey]map[hash.Hash]bool{}, units: map[pfKey]*pfUnit{},
 		ws: map[hash.Hash]map[string]bool{}, named: map[hash.Hash]hash.Hash{}}
 }
 
@@ -213,14 +217,11 @@ func (w *pfWalk) gen(v hash.Hash) int {
 
 // genOf is gen, and whether every ancestor was held. A parent not held counts
 // as no parent, and reading it does not fail the walk: a generation is the
-// descent walk's bound, never an answer, and the deciding members are found
-// by reachability, which reads nothing below the frontier (4.0 §3.5;
-// REV-SHALLOW-RELATION-3, where every head descends from one held X whose
-// parent is not held). Along held parents a strict descendant still has the
-// higher generation, which is all the bound needs. A generation that met a
-// parent not held is kept for this walk only, never in the cache: a deepen
-// raises it. A descent the walk must answer across the boundary still
-// fails at entry, as before.
+// descent walk's bound, never an answer. Along held parents a strict
+// descendant still has the higher generation, which is all the bound needs.
+// A generation that met a parent not held is kept for this walk only, never
+// in the cache: a deepen raises it. What a walk knows across the boundary is
+// the descent test's (§23.2).
 func (w *pfWalk) genOf(v hash.Hash) (int, bool) {
 	if g, ok := w.gens[v]; ok {
 		return g, !w.cut[v]
@@ -263,92 +264,233 @@ func (w *pfWalk) genOf(v hash.Hash) (int, bool) {
 	return g, whole
 }
 
-// descends reports whether b strictly descends from a (§3.2's walk).
+// descentAnswer is a descent test's answer (per-file Am. 14 §23.2): yes, no,
+// or none. An unanswered descent is never no.
+type descentAnswer int
+
+const (
+	descNo descentAnswer = iota
+	descYes
+	descUnknown
+)
+
+// descentResult is a descent test's answer, and for an unanswered one the
+// versions its unanswered lines ended at, sorted: the boundaries a 409 may
+// name (§23.3).
+type descentResult struct {
+	ans  descentAnswer
+	ends []hash.Hash
+}
+
+// descent is §23.2's descent test: whether b strictly descends from a.
+// Walking down from b, a line that reaches a version whose parents are not
+// all held ends there: with no where a descends from that version through
+// held versions (a is then no ancestor of it, the history being a DAG),
+// otherwise with no answer, and the version's held parents are still walked.
+// Yes where a line finds a; no where every line ends without it and none
+// ends unanswered; otherwise no answer.
 //
 // A generation prunes only where it is whole (genOf): one cut at a parent
 // not held can be lower than the true one, and the store can gain that
 // parent within the walk (a pull's pages), so pruning on it answered "does
-// not descend" for a descent through it, and the frontier it fed gave a
-// derived root no peer holding the history computes (409 derived_mismatch
-// at a first sync, REV-SHALLOW-COMMON-1 control 1, 2026-12-19).
-//
-// A parent not held stops the walk only where a cannot lie beyond it: at a
-// version v that a descends from, a is no ancestor of v (a DAG), so v's
-// parents are not walked for it. That is how two heads over one held X
-// whose parent is not held are found diverged (REV-SHALLOW-RELATION-3).
-// Anywhere else the walk fails at the parent, as a shallow history does.
-func (w *pfWalk) descends(b, a hash.Hash) bool {
+// not descend" for a descent through it (409 derived_mismatch at a first
+// sync, REV-SHALLOW-COMMON-1 control 1, 2026-12-19).
+func (w *pfWalk) descent(b, a hash.Hash) descentResult {
 	if a == b {
-		return false
+		return descentResult{}
 	}
 	k := [2]hash.Hash{b, a}
 	if d, ok := w.desc[k]; ok {
 		return d
 	}
-	w.desc[k] = false // provisional: a walk that asks this again within itself is answered
 	ga := w.gen(a)
 	below := func(v hash.Hash) bool {
 		g, whole := w.genOf(v)
 		return whole && g <= ga
 	}
-	found := false
+	var out descentResult
 	if !below(b) {
-		seen := map[hash.Hash]bool{}
+		seen := map[hash.Hash]bool{b: true}
 		stack := []hash.Hash{b}
-		for len(stack) > 0 && !found && w.err == nil {
+		var ends []hash.Hash
+		for len(stack) > 0 && out.ans != descYes {
 			v := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
 			e, ok := w.entry(v)
 			if !ok {
-				break
+				return descentResult{}
 			}
+			var held []hash.Hash
+			whole := true
 			for _, p := range e.Parents {
 				if p == a {
-					found = true
+					out.ans = descYes
 					break
 				}
-				if seen[p] || below(p) {
-					continue
+				if w.isHeld(p) {
+					held = append(held, p)
+				} else {
+					whole = false
 				}
-				seen[p] = true
-				if _, held := w.ents[p]; !held && !w.cs.Has(p) {
-					if w.descends(a, v) {
-						continue // a is v's descendant, so never its ancestor
-					}
-					w.used[v] = true
-					w.fail(&shallowHistoryError{version: v}) // the boundary: the held version (§3.5); syncMerge names one
-
-					break
+			}
+			if out.ans == descYes {
+				break
+			}
+			if !whole && !mutShallowParentNone {
+				if w.heldPath(a, v) {
+					continue // a descends from v: it lies nowhere below v
 				}
-				stack = append(stack, p)
+				ends = append(ends, v)
+			}
+			for _, p := range held {
+				if !seen[p] && !below(p) {
+					seen[p] = true
+					stack = append(stack, p)
+				}
 			}
 		}
+		if out.ans != descYes && len(ends) > 0 {
+			sort.Slice(ends, func(i, j int) bool { return hashLess(ends[i], ends[j]) })
+			out = descentResult{ans: descUnknown, ends: ends}
+		}
 	}
-	w.desc[k] = found
+	if w.err == nil {
+		w.desc[k] = out
+	}
+	return out
+}
+
+// heldPath reports whether t strictly descends from v through held versions
+// only: §3.4's is_ancestor(v, t), a parent not held read as no parent. It is
+// the descent test's stop, never an answer of its own.
+func (w *pfWalk) heldPath(t, v hash.Hash) bool {
+	if t == v {
+		return false
+	}
+	k := [2]hash.Hash{t, v}
+	if d, ok := w.held[k]; ok {
+		return d
+	}
+	gv := w.gen(v)
+	seen := map[hash.Hash]bool{t: true}
+	stack := []hash.Hash{t}
+	found := false
+	for len(stack) > 0 && !found {
+		x := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		e, ok := w.ents[x]
+		if !ok {
+			if e, ok = loadVersionFromStore(w.cs, x); !ok {
+				continue
+			}
+			w.ents[x] = e
+		}
+		for _, p := range e.Parents {
+			if p == v {
+				found = true
+				break
+			}
+			if seen[p] || !w.isHeld(p) {
+				continue
+			}
+			if g, whole := w.genOf(p); whole && g <= gv {
+				continue
+			}
+			seen[p] = true
+			stack = append(stack, p)
+		}
+	}
+	w.held[k] = found
 	return found
 }
 
-// maximal is the members of set no other member descends from, sorted.
-func (w *pfWalk) maximal(set []hash.Hash) []hash.Hash {
-	uniq := map[hash.Hash]bool{}
-	for _, v := range set {
-		uniq[v] = true
+// isHeld reports whether the version entry v is held.
+func (w *pfWalk) isHeld(v hash.Hash) bool {
+	if _, ok := w.ents[v]; ok {
+		return true
 	}
-	var out []hash.Hash
-	for v := range uniq {
+	return w.cs.Has(v)
+}
+
+// descends reports whether b strictly descends from a, and fails the walk
+// with 409 shallow_history where the test has no answer (§23.2), naming the
+// smallest version an unanswered line ended at (§23.3).
+func (w *pfWalk) descends(b, a hash.Hash) bool {
+	d := w.descent(b, a)
+	if d.ans == descUnknown {
+		w.failShallow(d.ends)
+	}
+	return d.ans == descYes
+}
+
+// failShallow fails the walk with 409 shallow_history naming the smallest of
+// cands, compared as unsigned bytes (§23.3): the name is a function of the
+// history, never of the order a walk met the boundaries. mutShallowLargest
+// names the largest.
+func (w *pfWalk) failShallow(cands []hash.Hash) {
+	if len(cands) == 0 {
+		return
+	}
+	pick := cands[0]
+	for _, c := range cands[1:] {
+		if hashLess(c, pick) != mutShallowLargest {
+			pick = c
+		}
+	}
+	w.fail(&shallowHistoryError{version: pick})
+}
+
+// maximal is the members of set no other member descends from, sorted. A
+// member another may descend from, the test having no answer, leaves no
+// answer: the walk fails with 409 shallow_history naming the smallest
+// version any such test's lines ended at (§23.2, §23.3).
+func (w *pfWalk) maximal(set []hash.Hash) []hash.Hash {
+	out, ends := w.maximalOf(set)
+	if len(ends) > 0 && !mutShallowMaximalSoft {
+		w.failShallow(ends)
+	}
+	return out
+}
+
+// softMaximal is maximal where an unanswered descent keeps both members: a
+// superset of the maximal writes, for a walk's inner steps, which maximal
+// settles at the top.
+func (w *pfWalk) softMaximal(set []hash.Hash) []hash.Hash {
+	out, _ := w.maximalOf(set)
+	return out
+}
+
+func (w *pfWalk) maximalOf(set []hash.Hash) ([]hash.Hash, []hash.Hash) {
+	var uniq []hash.Hash
+	for _, v := range set {
+		if !slices.Contains(uniq, v) {
+			uniq = append(uniq, v)
+		}
+	}
+	sort.Slice(uniq, func(i, j int) bool { return hashLess(uniq[i], uniq[j]) })
+	var out, ends []hash.Hash
+	for _, v := range uniq {
 		top := true
-		for o := range uniq {
-			if o != v && w.descends(o, v) {
+		var vends []hash.Hash
+		for _, o := range uniq {
+			if o == v {
+				continue
+			}
+			d := w.descent(o, v)
+			if d.ans == descYes {
 				top = false
 				break
+			}
+			if d.ans == descUnknown {
+				vends = append(vends, d.ends...)
 			}
 		}
 		if top {
 			out = append(out, v)
+			ends = append(ends, vends...)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return hashLess(out[i], out[j]) })
-	return out
+	return out, ends
 }
 
 // at is root's binding at path, zero where it binds nothing or the deletion
@@ -547,7 +689,10 @@ func (w *pfWalk) baseRoot(v hash.Hash) hash.Hash {
 		w.cache.mu.Lock()
 		r, ok := w.cache.base[v]
 		w.cache.mu.Unlock()
-		if ok {
+		// A root computed into another walk's scratch store is cached
+		// with nothing of it held here: a check that refused kept no
+		// node, and the next check would fail reading it. Computed again.
+		if ok && (mutPfTrustCachedBase || w.cs.Has(r)) {
 			return r
 		}
 	}
@@ -686,30 +831,49 @@ func (w *pfWalk) writesAt(root, base hash.Hash, q string) bool {
 	return h != w.at(base, q)
 }
 
-// frontier is q's frontier under v (§2.2).
-func (w *pfWalk) frontier(q string, v hash.Hash) []hash.Hash {
+// frontier is q's frontier walk under v (§2.2, §23.2): the writes its lines
+// found, and the boundaries its lines with no write reached. A walk never
+// asks whether a boundary writes q: its base state is below it. The writes
+// are softMaximal's, a superset of the frontier where a descent between two
+// has no answer; frontierOf settles them.
+func (w *pfWalk) frontier(q string, v hash.Hash) (writes, bnds []hash.Hash) {
 	k := pfKey{v, q}
 	if f, ok := w.fr[k]; ok {
-		return f
+		return f, w.frb[k]
 	}
-	var out []hash.Hash
-	if w.boundary(v) {
-		out = w.atBoundary(q, v)
-	} else if w.writes(v, q) {
-		out = []hash.Hash{v}
-	} else if e, ok := w.entry(v); ok {
-		var all []hash.Hash
-		for _, p := range e.Parents {
-			all = append(all, w.frontier(q, p)...)
+	switch {
+	case w.boundary(v):
+		bnds = []hash.Hash{v}
+	case w.writes(v, q):
+		writes = []hash.Hash{v}
+	default:
+		if e, ok := w.entry(v); ok {
+			var all []hash.Hash
+			for _, p := range e.Parents {
+				ws, bs := w.frontier(q, p)
+				all = append(all, ws...)
+				bnds = appendUnique(bnds, bs...)
+			}
+			writes = w.softMaximal(all)
 		}
-		out = w.maximal(all)
 	}
-	w.fr[k] = out
-	return out
+	w.fr[k], w.frb[k] = writes, bnds
+	return writes, bnds
+}
+
+// appendUnique appends each of vs not already in to, keeping it sorted.
+func appendUnique(to []hash.Hash, vs ...hash.Hash) []hash.Hash {
+	for _, v := range vs {
+		if !slices.Contains(to, v) {
+			to = append(to, v)
+		}
+	}
+	sort.Slice(to, func(i, j int) bool { return hashLess(to[i], to[j]) })
+	return to
 }
 
 // boundary reports whether v is held and a parent of v is not: the edge of
-// a shallow history (§3.5, §4.4.8).
+// a shallow history (§3.3, §3.5, §4.4.8).
 func (w *pfWalk) boundary(v hash.Hash) bool {
 	if b, ok := w.bnd[v]; ok {
 		return b
@@ -723,7 +887,7 @@ func (w *pfWalk) boundary(v hash.Hash) bool {
 	}
 	b := false
 	for _, p := range e.Parents {
-		if _, held := w.ents[p]; !held && !w.cs.Has(p) {
+		if !w.isHeld(p) {
 			b = true
 			break
 		}
@@ -732,153 +896,103 @@ func (w *pfWalk) boundary(v hash.Hash) bool {
 	return b
 }
 
-// atBoundary is frontier(q, v) for a boundary v: v writes what it binds, as
-// a version with no parent does. Its write set cannot be read (its base
-// state is below the boundary), but the state it carries can, and §3.5 finds
-// the deciding members by reachability, reading nothing below the frontier
-// (REV-SHALLOW-RELATION-3: every head over one held X whose parent is not
-// held completes). Taking v for the write below it changes the identity of
-// a frontier member, never its entity, so it is sound only where that
-// identity cannot reach a record or a supersession test: v is a writing
-// version with no record at q (else its state at q is a frontier below the
-// boundary), and every version the walk reads descends from v (checked once
-// the merge is computed, boundaryCheck). Elsewhere: 409 shallow_history
-// naming v.
-func (w *pfWalk) atBoundary(q string, v hash.Hash) []hash.Hash {
-	w.used[v] = true
-	e, _ := w.entry(v)
-	if e.Derived || w.record(e.Root, q) != nil {
-		w.fail(&shallowHistoryError{version: v})
-		return nil
+// frontierOf is q's frontier over heads (§2.2), and the boundaries its walk
+// reached that no write it found supersedes (§23.2 fact 1: a write that
+// descends from a boundary supersedes every write below it). Where a
+// descent the frontier or a supersession needs has no answer, the walk fails
+// with 409 shallow_history (§23.2), naming the smallest version an
+// unanswered line ended at (§23.3).
+func (w *pfWalk) frontierOf(q string, heads []hash.Hash) (F, open []hash.Hash) {
+	var all, bnds []hash.Hash
+	for _, h := range heads {
+		ws, bs := w.frontier(q, h)
+		all = append(all, ws...)
+		bnds = appendUnique(bnds, bs...)
 	}
-	if _, bound := w.raw(e.Root, q); bound {
-		return []hash.Hash{v}
+	F = w.maximal(all)
+	if w.err != nil {
+		return nil, nil
 	}
-	return nil
-}
-
-// boundaryCheck is atBoundary's condition, once the walk is done: every
-// version it read descends from each boundary it stood on. It names the
-// boundary a 409 reports, one some member of the cover does not descend
-// from first (the control of REV-SHALLOW-RELATION-3: a boundary only one
-// walk reaches).
-func (w *pfWalk) boundaryCheck(cover []hash.Hash) {
-	if w.err != nil || len(w.used) == 0 {
-		return
-	}
-	var bad []hash.Hash
-	for v := range w.used {
-		for u := range w.ents {
-			if u != v && !w.descends(u, v) {
-				bad = append(bad, v)
+	var ends []hash.Hash
+	for _, z := range bnds {
+		superseded := false
+		var zends []hash.Hash
+		for _, f := range F {
+			d := w.descent(f, z)
+			if d.ans == descYes {
+				superseded = true
 				break
 			}
+			zends = append(zends, d.ends...)
+		}
+		switch {
+		case superseded:
+		case len(zends) > 0:
+			ends = append(ends, zends...)
+		default:
+			open = append(open, z)
 		}
 	}
-	if len(bad) == 0 {
-		return
+	if len(ends) > 0 {
+		w.failShallow(ends)
+		return nil, nil
 	}
-	w.fail(&shallowHistoryError{version: w.preferBoundary(bad, cover)})
+	return F, open
 }
 
-// preferBoundary is the boundary a 409 names among several: one some head
-// does not descend from first (a boundary every head reaches hides neither
-// head, Am. 6 §16.2), then the smallest hash, so the name does not depend
-// on which walk met a boundary first.
-//
-// It asks on a walk of its own: this one may have failed, and a failed walk
-// answers every descent false. A descent the fresh walk cannot answer
-// counts as not under.
-func (w *pfWalk) preferBoundary(cands, heads []hash.Hash) hash.Hash {
-	under := func(v hash.Hash) bool {
-		for _, c := range heads {
-			fw := newPfWalk(w.cs, nil)
-			if c != v && (!fw.descends(c, v) || fw.err != nil) {
-				return false
-			}
-		}
-		return true
+// frontierFound is frontierOf where the caller needs the frontier itself: a
+// boundary no found write supersedes leaves it unknown (§23.2), and the walk
+// fails with 409 shallow_history naming the smallest.
+func (w *pfWalk) frontierFound(q string, heads []hash.Hash) []hash.Hash {
+	F, open := w.frontierOf(q, heads)
+	if len(open) > 0 {
+		w.failShallow(open)
+		return nil
 	}
-	isUnder := map[hash.Hash]bool{}
-	for _, v := range cands {
-		isUnder[v] = under(v)
-	}
-	sort.Slice(cands, func(i, j int) bool {
-		if ui, uj := isUnder[cands[i]], isUnder[cands[j]]; ui != uj {
-			return !ui
-		}
-		return hashLess(cands[i], cands[j])
-	})
-	return cands[0]
+	return F
 }
 
-// nameBoundary, where a sync merge failed at a boundary it stood on, names
-// the one preferBoundary picks among every boundary it stood on.
-func (w *pfWalk) nameBoundary(heads []hash.Hash) {
-	se, ok := w.err.(*shallowHistoryError)
-	if !ok || !w.used[se.version] {
-		return
-	}
-	var cands []hash.Hash
-	for v := range w.used {
-		cands = append(cands, v)
-	}
-	se.version = w.preferBoundary(cands, heads)
-}
-
-func (w *pfWalk) frontierOf(q string, heads []hash.Hash) []hash.Hash {
-	var all []hash.Hash
-	for _, h := range heads {
-		all = append(all, w.frontier(q, h)...)
-	}
-	return w.maximal(all)
-}
-
-// belowWrites is every write to q strictly under the write x.
-func (w *pfWalk) belowWrites(q string, x hash.Hash) map[hash.Hash]bool {
+// belowWrites is every write to q strictly under the write x, and every
+// boundary a line under x with no write between reached.
+func (w *pfWalk) belowWrites(q string, x hash.Hash) (map[hash.Hash]bool, map[hash.Hash]bool) {
 	k := pfKey{x, q}
 	if b, ok := w.below[k]; ok {
-		return b
+		return b, w.belb[k]
 	}
-	out := map[hash.Hash]bool{}
-	w.below[k] = out // a cycle cannot occur in a DAG; this only stops re-entry
-	if w.boundary(x) {
-		w.used[x] = true // nothing known below it (atBoundary)
-		return out
+	out, bout := map[hash.Hash]bool{}, map[hash.Hash]bool{}
+	w.below[k], w.belb[k] = out, bout // a cycle cannot occur in a DAG; this only stops re-entry
+	ds, bs := w.directWrites(q, x)
+	for _, z := range bs {
+		bout[z] = true
 	}
-	e, ok := w.entry(x)
-	if !ok {
-		return out
-	}
-	var direct []hash.Hash
-	for _, p := range e.Parents {
-		direct = append(direct, w.frontier(q, p)...)
-	}
-	for _, d := range w.maximal(direct) {
+	for _, d := range ds {
 		out[d] = true
-		for y := range w.belowWrites(q, d) {
+		ys, zs := w.belowWrites(q, d)
+		for y := range ys {
 			out[y] = true
 		}
+		for z := range zs {
+			bout[z] = true
+		}
 	}
-	return out
+	return out, bout
 }
 
-// directWrites is the writes to q immediately below the write x: the
-// maximal writes to q under x's parents.
-func (w *pfWalk) directWrites(q string, x hash.Hash) []hash.Hash {
-	if w.boundary(x) {
-		w.used[x] = true // nothing known below it (atBoundary)
-		return nil
-	}
+// directWrites is the writes to q immediately below the write x (softMaximal's
+// set: the maximal writes to q under x's parents), and the boundaries the
+// lines with no write between reached.
+func (w *pfWalk) directWrites(q string, x hash.Hash) ([]hash.Hash, []hash.Hash) {
 	e, ok := w.entry(x)
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	var direct []hash.Hash
+	var direct, bnds []hash.Hash
 	for _, p := range e.Parents {
-		direct = append(direct, w.frontier(q, p)...)
+		ws, bs := w.frontier(q, p)
+		direct = append(direct, ws...)
+		bnds = appendUnique(bnds, bs...)
 	}
-	return w.maximal(direct)
+	return w.softMaximal(direct), bnds
 }
 
 // perPathBase is §9.3's B: the writes to q every member of F descends from
@@ -886,9 +1000,17 @@ func (w *pfWalk) directWrites(q string, x hash.Hash) []hash.Hash {
 // paint down the writes to q from each member of F, highest generation
 // first, and stop below the first writes every member reaches, so the walk
 // ends at the base instead of the start of the path's history.
-func (w *pfWalk) perPathBase(q string, F []hash.Hash) []hash.Hash {
+//
+// At a boundary (§23.2): B is found where every boundary the walk reaches is
+// superseded by a write common to F. Otherwise, where every member of F
+// descends from one writing boundary that binds q and the walk down from F
+// finds no write and reaches no other boundary, at is that boundary and B
+// is it alone: a base of one member the caller keeps only where it leaves q
+// open, since a base of several leaves it open too (§5.2). Elsewhere the
+// walk fails with 409 shallow_history.
+func (w *pfWalk) perPathBase(q string, F []hash.Hash) (B []hash.Hash, at hash.Hash) {
 	if len(F) == 0 {
-		return nil
+		return nil, hash.Hash{}
 	}
 	if len(F) > 62 {
 		return w.perPathBaseSets(q, F)
@@ -911,8 +1033,17 @@ func (w *pfWalk) perPathBase(q string, F []hash.Hash) []hash.Hash {
 			queue[i] = x
 		}
 	}
+	reached := map[hash.Hash]bool{} // boundaries reached on a line no common write is above
+	perF := make([][]hash.Hash, len(F))
+	anyWrite := false
 	for i, f := range F {
-		for _, d := range w.directWrites(q, f) {
+		ds, bs := w.directWrites(q, f)
+		perF[i] = bs
+		for _, z := range bs {
+			reached[z] = true
+		}
+		for _, d := range ds {
+			anyWrite = true
 			push(d, uint64(1)<<uint(i))
 		}
 	}
@@ -936,24 +1067,45 @@ func (w *pfWalk) perPathBase(q string, F []hash.Hash) []hash.Hash {
 			f |= stale
 			flags[x] = f
 		}
-		for _, d := range w.directWrites(q, x) {
+		ds, bs := w.directWrites(q, x)
+		if f&stale == 0 {
+			for _, z := range bs {
+				reached[z] = true
+			}
+		}
+		for _, d := range ds {
 			push(d, f)
 		}
 	}
-	return w.maximal(found)
+	if w.err != nil {
+		return nil, hash.Hash{}
+	}
+	return w.baseAt(q, F, w.maximal(found), reached, perF, anyWrite)
 }
 
 // perPathBaseSets is perPathBase by whole sets, for a frontier too wide for
 // the paint's flags.
-func (w *pfWalk) perPathBaseSets(q string, F []hash.Hash) []hash.Hash {
-	common := map[hash.Hash]bool{}
-	for y := range w.belowWrites(q, F[0]) {
-		common[y] = true
-	}
-	for _, f := range F[1:] {
-		b := w.belowWrites(q, f)
+func (w *pfWalk) perPathBaseSets(q string, F []hash.Hash) ([]hash.Hash, hash.Hash) {
+	var common map[hash.Hash]bool
+	reached := map[hash.Hash]bool{}
+	perF := make([][]hash.Hash, len(F))
+	anyWrite := false
+	for i, f := range F {
+		ys, zs := w.belowWrites(q, f)
+		anyWrite = anyWrite || len(ys) > 0
+		for z := range zs {
+			reached[z] = true
+			perF[i] = appendUnique(perF[i], z)
+		}
+		if i == 0 {
+			common = map[hash.Hash]bool{}
+			for y := range ys {
+				common[y] = true
+			}
+			continue
+		}
 		for y := range common {
-			if !b[y] {
+			if !ys[y] {
 				delete(common, y)
 			}
 		}
@@ -962,7 +1114,53 @@ func (w *pfWalk) perPathBaseSets(q string, F []hash.Hash) []hash.Hash {
 	for y := range common {
 		set = append(set, y)
 	}
-	return w.maximal(set)
+	if w.err != nil {
+		return nil, hash.Hash{}
+	}
+	return w.baseAt(q, F, w.maximal(set), reached, perF, anyWrite)
+}
+
+// baseAt is perPathBase's answer once its walk is done: B where every
+// boundary reached is superseded by a member of B, the third case where
+// §23.2 allows it, and otherwise 409 naming the smallest boundary a case
+// failed on (§23.3). perF is each member of F's boundaries; anyWrite whether
+// the walk found any write below F.
+func (w *pfWalk) baseAt(q string, F, B []hash.Hash, reached map[hash.Hash]bool, perF [][]hash.Hash, anyWrite bool) ([]hash.Hash, hash.Hash) {
+	if w.err != nil {
+		return nil, hash.Hash{}
+	}
+	var bad, ends []hash.Hash
+	for z := range reached {
+		superseded := false
+		for _, b := range B {
+			d := w.descent(b, z)
+			if d.ans == descYes {
+				superseded = true
+				break
+			}
+			ends = append(ends, d.ends...)
+		}
+		if !superseded {
+			bad = append(bad, z)
+		}
+	}
+	if len(bad) == 0 {
+		return B, hash.Hash{}
+	}
+	if len(bad) == 1 && len(B) == 0 && !anyWrite && !mutShallowNoThird {
+		x := bad[0]
+		one := true
+		for _, bs := range perF {
+			one = one && len(bs) == 1 && bs[0] == x
+		}
+		if e, ok := w.entry(x); one && ok && !e.Derived {
+			if _, bound := w.raw(e.Root, q); bound {
+				return []hash.Hash{x}, x
+			}
+		}
+	}
+	w.failShallow(append(bad, ends...))
+	return nil, hash.Hash{}
 }
 
 // entAt is the entity the write v makes at q (zero: a delete). A writing
@@ -1043,15 +1241,18 @@ func (w *pfWalk) decide(q string, F []hash.Hash, rule *ruleRecord) pfState {
 	}
 	switch strategy {
 	case strategyThreeWay:
-		if plan, ok := w.fieldMergeN(q, F); ok && len(plan.conflicts) == 0 {
+		if plan, ok, at := w.fieldMergeN(q, F); ok && len(plan.conflicts) == 0 {
 			if h, ok := plan.author(w.cs, false); ok {
-				return pfState{bind: h}
+				return w.resolvedOver(at, pfState{bind: h})
 			}
+		}
+		if w.err != nil {
+			return pfState{}
 		}
 		return w.open(q, F, edits, kb, false)
 	case strategyKeepBoth:
 		st := w.open(q, F, edits, kb, true)
-		if plan, ok := w.fieldMergeN(q, F); ok {
+		if plan, ok, at := w.fieldMergeN(q, F); ok {
 			named := false
 			for key := range plan.conflicts {
 				if kb.fields == nil {
@@ -1065,9 +1266,12 @@ func (w *pfWalk) decide(q string, F []hash.Hash, rule *ruleRecord) pfState {
 			}
 			if !named {
 				if h, ok := w.authorFrom(plan, st.bind); ok {
-					return pfState{bind: h}
+					return w.resolvedOver(at, pfState{bind: h})
 				}
 			}
+		}
+		if w.err != nil {
+			return pfState{}
 		}
 		return st
 	default: // manual; lww, source-wins and target-wins have nothing to decide by here
@@ -1158,11 +1362,33 @@ func (w *pfWalk) open(q string, F, edits []hash.Hash, kb keepBothRule, keepBoth 
 // fieldMergeN is §9.3's N-way field merge: one base write, and it and every
 // write in F one type with map data. For each key, the distinct states among
 // F that differ from the base's: none, the base's; one, it; more, a conflict.
-func (w *pfWalk) fieldMergeN(q string, F []hash.Hash) (fieldPlan, bool) {
-	B := w.perPathBase(q, F)
+//
+// at is the boundary B stands at (§23.2's third case): a plan over it that
+// resolves q is no answer (resolvedOver).
+func (w *pfWalk) fieldMergeN(q string, F []hash.Hash) (plan fieldPlan, ok bool, at hash.Hash) {
+	B, at := w.perPathBase(q, F)
 	if len(B) != 1 {
-		return fieldPlan{}, false
+		return fieldPlan{}, false, at
 	}
+	plan, ok = w.fieldMergeOver(q, F, B[0])
+	return plan, ok, at
+}
+
+// resolvedOver is st, a state that resolves q, where its per-path base was
+// found; where the base was a boundary's binding (at), no answer: a base of
+// several members below the boundary might have left q open (§23.2, §5.2),
+// so the walk fails with 409 shallow_history naming it.
+func (w *pfWalk) resolvedOver(at hash.Hash, st pfState) pfState {
+	if at.IsZero() || mutShallowBoundaryBase {
+		return st
+	}
+	w.failShallow([]hash.Hash{at})
+	return pfState{}
+}
+
+// fieldMergeOver is fieldMergeN over the one base write b.
+func (w *pfWalk) fieldMergeOver(q string, F []hash.Hash, b hash.Hash) (fieldPlan, bool) {
+	B := []hash.Hash{b}
 	if w.entAt(B[0], q).IsZero() {
 		return fieldPlan{}, false
 	}
@@ -1279,7 +1505,6 @@ func (m pfMerge) said(open []string) []string {
 // syncMerge is §3 over heads: the cover, and the state at every path where
 // the heads differ or any head records a conflict.
 func (w *pfWalk) syncMerge(heads []hash.Hash) pfMerge {
-	defer w.nameBoundary(heads)
 	var under []hash.Hash
 	for _, h := range heads {
 		under = append(under, w.writingUnder(h)...)
@@ -1477,55 +1702,121 @@ func (w *pfWalk) syncMerge(heads []hash.Hash) pfMerge {
 		w.fail(err)
 		return pfMerge{}
 	}
-	if w.boundaryCheck(heads); w.err != nil {
-		return pfMerge{}
-	}
 	out.root = root
 	return out
 }
 
 // decideAt is the state at p over the cover (§2.2), where the deciding
-// members do not already agree (DRAFT 8 §15.1): a member's own frontier at p
-// is p's frontier under it alone, and the deciding members are those whose
-// own frontier is the cover's, or every member where none is. Where every
+// members do not already agree (DRAFT 8 §15.1): the deciding members are
+// those that hold every write in the frontier (a member's own frontier at p
+// is then the cover's), or every member where none does. Where every
 // deciding member binds one entity at p (the marker included) and none binds
 // a record at .conflicts/{p}, the state is that binding: a member only behind
 // at p shows nothing a person decided, and its older binding is no reason to
 // re-read the frontier under a later rule. Elsewhere the frontier is read.
 // mut_pfstalemember is DRAFT 7's §12.2 (every member must agree).
+//
+// Where the frontier walk reached a boundary no write it found supersedes,
+// §23.2's second case is the only answer: overBoundary.
 func (w *pfWalk) decideAt(p string, cover []hash.Hash, rule *ruleRecord) pfState {
-	F := w.frontierOf(p, cover)
+	F, open := w.frontierOf(p, cover)
+	if w.err != nil {
+		return pfState{}
+	}
+	if len(open) > 0 {
+		return w.overBoundary(p, cover, F, open)
+	}
 	if len(cover) < 2 || len(F) == 0 || isDisplayPath(p) || mutPfStaleMember || mutPfAgreedRead {
 		return w.decide(p, F, rule)
 	}
 	var deciding []hash.Hash
 	for _, m := range cover {
-		if slices.Equal(w.frontierOf(p, []hash.Hash{m}), F) {
+		if w.holdsAll(m, F) {
 			deciding = append(deciding, m)
 		}
-	}
-	if len(deciding) == 0 {
-		deciding = cover
-	}
-	var bind hash.Hash
-	for i, m := range deciding {
-		e, ok := w.entry(m)
-		if !ok {
-			return w.decide(p, F, rule)
-		}
-		h, found := w.raw(e.Root, p)
-		if !found || !w.at(e.Root, conflictsDir+p).IsZero() || (i > 0 && h != bind) {
-			return w.decide(p, F, rule)
-		}
-		bind = h
 	}
 	if w.err != nil {
 		return pfState{}
 	}
-	if types.IsDeletionMarker(bind) {
-		return pfState{del: true}
+	if len(deciding) == 0 {
+		deciding = cover
 	}
-	return pfState{bind: bind}
+	if st, ok := w.membersBinding(p, deciding); ok {
+		return st
+	}
+	if w.err != nil {
+		return pfState{}
+	}
+	return w.decide(p, F, rule)
+}
+
+// holdsAll reports whether m is or descends from every write in F; a
+// descent with no answer fails the walk (descends).
+func (w *pfWalk) holdsAll(m hash.Hash, F []hash.Hash) bool {
+	for _, f := range F {
+		if f != m && !w.descends(m, f) {
+			return false
+		}
+	}
+	return true
+}
+
+// membersBinding is the one binding every member of ms holds at p, the
+// marker a delete, where none binds a record at .conflicts/{p}; false
+// elsewhere.
+func (w *pfWalk) membersBinding(p string, ms []hash.Hash) (pfState, bool) {
+	var bind hash.Hash
+	for i, m := range ms {
+		e, ok := w.entry(m)
+		if !ok {
+			return pfState{}, false
+		}
+		h, found := w.raw(e.Root, p)
+		if !found || !w.at(e.Root, conflictsDir+p).IsZero() || (i > 0 && h != bind) {
+			return pfState{}, false
+		}
+		bind = h
+	}
+	if w.err != nil {
+		return pfState{}, false
+	}
+	if types.IsDeletionMarker(bind) {
+		return pfState{del: true}, true
+	}
+	return pfState{bind: bind}, true
+}
+
+// overBoundary is §23.2's second case: a boundary the frontier walk reached
+// is not superseded, and the state is found only where every member of the
+// cover descends from each such boundary and holds every write the walk
+// found: then it is the deciding members' binding, where every member binds
+// one entity at p and none binds a record. Otherwise there is no answer,
+// and the walk fails with 409 shallow_history naming the smallest boundary
+// the case stood on or an unanswered line ended at (§23.3).
+func (w *pfWalk) overBoundary(p string, cover, F, open []hash.Hash) pfState {
+	cands := append([]hash.Hash{}, open...)
+	ok := true
+	for _, m := range cover {
+		for _, v := range append(append([]hash.Hash{}, open...), F...) {
+			if v == m {
+				continue
+			}
+			d := w.descent(m, v)
+			if d.ans != descYes {
+				ok = false
+				cands = append(cands, d.ends...)
+			}
+		}
+	}
+	if ok {
+		if st, found := w.membersBinding(p, cover); found {
+			return st
+		}
+	}
+	if w.err == nil {
+		w.failShallow(cands)
+	}
+	return pfState{}
 }
 
 // derivedMismatch names a derived version that does not recompute (§9.2),
@@ -1533,6 +1824,23 @@ func (w *pfWalk) decideAt(p string, cover []hash.Hash, rule *ruleRecord) pfState
 type derivedMismatch struct {
 	version hash.Hash
 	path    string
+}
+
+// checkGoingIn is §3.7's check before going in to v: 409 derived_mismatch
+// where a computed part does not recompute, and a refusal where the check
+// could not finish (§4.4.8's check_computed: 409 derived_mismatch · 502
+// incomplete_walk). Only a shallow boundary leaves v unchecked and lets
+// going in proceed (§3.7, go's reading of G-16g-3, ruled): a walk that
+// failed for any other reason is never a pass.
+func (w *pfWalk) checkGoingIn(v hash.Hash, op string) *handler.Response {
+	if bad := w.checkHistory(v); bad != nil {
+		return derivedMismatchResponse(bad)
+	}
+	var shallow *shallowHistoryError
+	if w.err != nil && !mutPfFailedCheckPasses && !errors.As(w.err, &shallow) {
+		return walkFailure(op, w.err)
+	}
+	return nil
 }
 
 // checkHistory checks every derived version in v's history not yet checked
@@ -1890,14 +2198,29 @@ func SetSpikeTrace(f func(string)) { pfTrace = f }
 // (§9.3: EXTENSION-REVISION §5.1 steps 1 and 2 only; the default three-way is
 // no configuration).
 type pfOwnConfig struct {
-	// entry is the configured strategy at p for the first of typeNames, or
-	// per path; false where none is configured.
-	entry func(p string, typeNames []string) (strategy mergeStrategy, handlerPath string, ok bool)
+	// entries is the configured entries at p for typeNames, in §5.1's
+	// order (peerMergeEntries): tried until one decides.
+	entries func(p string, typeNames []string) []ownEntry
 	// deletion is the configured deletion_resolution at p; false: none.
 	deletion func(p string) (string, bool)
 	// resolve dispatches the handler at handlerPath (§10.2's request).
-	resolve func(p, handlerPath string, base, local, remote hash.Hash) (hash.Hash, bool)
+	resolve func(p, handlerPath string, base, local, remote hash.Hash) (hash.Hash, ownAnswer)
 }
+
+// ownAnswer is what one configured entry does at a path in a peer's own
+// resolution (§5.1's Which configuration).
+type ownAnswer int
+
+const (
+	// ownNext: the entry decides nothing, and the next is tried.
+	ownNext ownAnswer = iota
+	// ownDecides: the entry binds its result.
+	ownDecides
+	// ownEnds: a handler the peer does not serve, or whose answer it cannot
+	// use. It is not a handler that returns none: no later entry is tried
+	// and the path stays open (per-file Am. 14 §23.7).
+	ownEnds
+)
 
 // isResolution reports whether v's write to p resolved a conflict: v writes
 // p and its base state records one there. Read from the history, so it
@@ -1919,7 +2242,7 @@ func (w *pfWalk) isResolution(v hash.Hash, p string) bool {
 // (§11.3; rust R-18j-2).
 func (w *pfWalk) ownResolutions(d hash.Hash, open []string, own pfOwnConfig) (hash.Hash, bool) {
 	de, ok := w.entry(d)
-	if !ok || own.entry == nil {
+	if !ok || own.entries == nil {
 		return hash.Hash{}, false
 	}
 	rule := w.ruleIn(de.Root)
@@ -1927,59 +2250,40 @@ func (w *pfWalk) ownResolutions(d hash.Hash, open []string, own pfOwnConfig) (ha
 	var puts []tree.Binding
 	var unbind []string
 	for _, p := range open {
-		F := w.frontier(p, d)
+		F := w.frontierFound(p, []hash.Hash{d})
+		if w.err != nil {
+			return hash.Hash{}, false
+		}
 		if slices.ContainsFunc(F, func(v hash.Hash) bool { return w.isResolution(v, p) }) {
 			continue
 		}
 		ents, del := w.ownEntities(p, F)
-		st, hp, sok := own.entry(p, w.typesOf(ents))
-		if st == "" {
-			sok = false
+		entries := own.entries(p, w.typesOf(ents))
+		if mutOwnPathFirst && len(entries) > 1 && entries[len(entries)-1].path {
+			entries = append(entries[len(entries)-1:], entries[:len(entries)-1]...)
 		}
 		dr, dok := "", false
 		if del && own.deletion != nil && !mutOwnHandlerOnly {
 			dr, dok = own.deletion(p)
 		}
+		if mutOwnTypeStops && len(entries) > 1 {
+			entries = entries[:1]
+		}
+		if len(entries) == 0 && dok {
+			entries = []ownEntry{{}} // the deletion_resolution alone
+		}
 		var h hash.Hash
-		switch {
-		case sok && st == strategyHandler && !dok:
-			// §10.2: exactly two entities, both edits, at most one base.
-			if del || len(ents) != 2 || (mutOwnCountsWrites && len(F) != 2) || own.resolve == nil {
-				continue
+		a := ownNext
+		for _, oe := range entries {
+			if h, a = w.ownTry(p, F, ents, del, oe, dr, dok, rule, own); a != ownNext || w.err != nil {
+				break
 			}
-			B := w.perPathBase(p, F)
-			if len(B) > 1 {
-				continue
-			}
-			var b hash.Hash
-			if len(B) == 1 {
-				b = w.entAt(B[0], p)
-			}
-			var ok bool
-			if h, ok = own.resolve(p, hp, b, ents[0], ents[1]); !ok || h.IsZero() {
-				continue
-			}
-		case mutOwnHandlerOnly || (!sok && !dok):
+		}
+		if w.err != nil {
+			return hash.Hash{}, false
+		}
+		if a != ownDecides {
 			continue
-		default:
-			// §9.3: a built-in entry decides as the rule record would with
-			// it in; §11.5: a delete in F is the peer's own
-			// deletion_resolution's, never a handler's.
-			call := pfCall{deletion: dr}
-			if sok && st != strategyHandler {
-				call.strategy = string(st)
-			}
-			ps := w.decide(p, F, call.under(rule, p))
-			switch {
-			case ps.record != nil:
-				continue
-			case !ps.bind.IsZero():
-				h = ps.bind
-			case ps.del:
-				h = marker
-			default:
-				continue
-			}
 		}
 		puts = append(puts, tree.Binding{Path: p, Hash: h}, tree.Binding{Path: conflictsDir + p, Hash: marker})
 		if mutOwnCopiesMarked {
@@ -2035,6 +2339,66 @@ func (w *pfWalk) ownResolutions(d hash.Hash, open []string, own pfOwnConfig) (ha
 		return hash.Hash{}, false
 	}
 	return v, true
+}
+
+// ownTry is one configured entry's decision at p (§5.1, §9.3): the entity
+// or marker it binds and ownDecides; ownNext where it decides nothing, so
+// the next entry is tried; ownEnds where its handler is not served or its
+// answer cannot be used (§23.7), so none is.
+func (w *pfWalk) ownTry(p string, F, ents []hash.Hash, del bool, oe ownEntry, dr string, dok bool, rule *ruleRecord, own pfOwnConfig) (hash.Hash, ownAnswer) {
+	switch {
+	case oe.strategy == strategyHandler && !dok:
+		// §10.2: exactly two entities, both edits, at most one base. A
+		// handler handed nothing decides nothing.
+		if del || len(ents) != 2 || (mutOwnCountsWrites && len(F) != 2) {
+			return hash.Hash{}, ownNext
+		}
+		B, at := w.perPathBase(p, F)
+		if w.err != nil || len(B) > 1 {
+			return hash.Hash{}, ownNext
+		}
+		var b hash.Hash
+		if len(B) == 1 {
+			b = w.entAt(B[0], p)
+		}
+		// §23.7: a peer that dispatches no handler serves none.
+		h, a := hash.Hash{}, ownEnds
+		if own.resolve != nil {
+			h, a = own.resolve(p, oe.handlerPath, b, ents[0], ents[1])
+		}
+		if a == ownEnds && mutOwnUnservedNone {
+			a = ownNext
+		}
+		if a != ownDecides || h.IsZero() {
+			return hash.Hash{}, a
+		}
+		// §23.2: a handler's base at a boundary is a base of one member,
+		// and a resolution over it is no answer.
+		st := w.resolvedOver(at, pfState{bind: h})
+		if w.err != nil || st.bind.IsZero() {
+			return hash.Hash{}, ownNext
+		}
+		return st.bind, ownDecides
+	case mutOwnHandlerOnly || (oe.strategy == "" && !dok):
+		return hash.Hash{}, ownNext
+	}
+	// §9.3: a built-in entry decides as the rule record would with it in;
+	// §11.5: a delete in F is the peer's own deletion_resolution's, never a
+	// handler's.
+	call := pfCall{deletion: dr}
+	if oe.strategy != "" && oe.strategy != strategyHandler {
+		call.strategy = string(oe.strategy)
+	}
+	ps := w.decide(p, F, call.under(rule, p))
+	switch {
+	case w.err != nil || ps.record != nil:
+		return hash.Hash{}, ownNext
+	case !ps.bind.IsZero():
+		return ps.bind, ownDecides
+	case ps.del:
+		return types.CanonicalDeletionMarkerHash(), ownDecides
+	}
+	return hash.Hash{}, ownNext
 }
 
 // ownEntities is the distinct edits F's writes bind at p, in floor-format

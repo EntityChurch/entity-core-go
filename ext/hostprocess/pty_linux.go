@@ -17,8 +17,9 @@ const terminalSupported = true
 // startTerminal starts cmd attached to a new pseudo-terminal (§1: a terminal
 // is a mode of starting a process): its standard streams are the terminal's,
 // it leads its own session with the terminal as its controlling terminal, and
-// the terminal's output is one channel, drained as it fills (§5.2).
-func startTerminal(cmd *exec.Cmd, t Terminal, out func(string, []byte)) (*proc, error) {
+// the terminal's output is one channel, drained as it fills (§5.2), by a
+// reader that also applies each size (Am. 11 22.2).
+func startTerminal(cmd *exec.Cmd, t Terminal, s sink) (*proc, error) {
 	master, slave, err := openPTY()
 	if err != nil {
 		return nil, osRefusal{err}
@@ -38,14 +39,17 @@ func startTerminal(cmd *exec.Cmd, t Terminal, out func(string, []byte)) (*proc, 
 		return nil, osRefusal{err}
 	}
 	slave.Close()
-	p := &proc{cmd: cmd, tty: master, pipes: []io.Closer{master}, waitDone: make(chan struct{})}
-	p.drain(master, ChannelTerminal, out)
+	p := &proc{cmd: cmd, tty: master, term: newPTYState(master, t), pipes: []io.Closer{master}, waitDone: make(chan struct{})}
+	p.term.read(s.out, s.resized, &p.drained)
+	p.term.answer(s.answers, p.waitDone)
 	go p.wait()
 	return p, nil
 }
 
+// openPTY opens a pseudo-terminal. The controlling side is non-blocking, so
+// Go's poller holds it and a read can be woken by a deadline (term.go).
 func openPTY() (master, slave *os.File, err error) {
-	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, err
 	}

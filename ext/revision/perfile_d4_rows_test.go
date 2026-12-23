@@ -549,11 +549,12 @@ func TestPerFile_CachedWalkIsTheSameWalk(t *testing.T) {
 			}
 			for _, h := range heads {
 				for _, q := range paths {
-					F := cached.frontier(q, h)
+					F, _ := cached.frontier(q, h)
 					if len(F) < 2 {
 						continue
 					}
-					a, b := fresh.perPathBaseSets(q, F), cached.perPathBase(q, F)
+					a, _ := fresh.perPathBaseSets(q, F)
+					b, _ := cached.perPathBase(q, F)
 					if len(a) != len(b) {
 						t.Fatalf("%s seed %d: base of %q: sets %v, paint %v", strategy, seed, q, a, b)
 					}
@@ -617,15 +618,17 @@ func (r *pfRig) goInOwn(local, remote hash.Hash, own pfOwnConfig) hash.Hash {
 // the frontier goes to the peer's own deletion_resolution, never to its
 // handler. Mutation mut_ownhandleronly (go before rust -18-j).
 func TestPerFile_RevOwnBuiltinAndDeletion(t *testing.T) {
-	entry := func(s mergeStrategy) func(string, []string) (mergeStrategy, string, bool) {
-		return func(string, []string) (mergeStrategy, string, bool) { return s, "own", true }
+	entry := func(s mergeStrategy) func(string, []string) []ownEntry {
+		return func(string, []string) []ownEntry {
+			return []ownEntry{{strategyChoice: strategyChoice{strategy: s, handlerPath: "own"}, path: true}}
+		}
 	}
 	t.Run("three-way resolves what manual left open", func(t *testing.T) {
 		r := newPfRig(t)
 		base := r.commit(hash.Hash{}, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 0, "y": 0}), mergeRulePath: r.rule("manual", "")})
 		a := r.commit(base, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 1, "y": 0})})
 		b := r.commit(base, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 0, "y": 1})})
-		v := r.goInOwn(a, b, pfOwnConfig{entry: entry(strategyThreeWay)})
+		v := r.goInOwn(a, b, pfOwnConfig{entries: entry(strategyThreeWay)})
 		ve, _ := loadVersionFromStore(r.cs, v)
 		if ve.Derived || r.record(v, "p") != nil || r.at(v, "p") != r.ent(map[string]any{"x": 1, "y": 1}) {
 			t.Fatalf("a peer's own three-way did not resolve p by fields: derived %v, open %v", ve.Derived, r.record(v, "p") != nil)
@@ -636,7 +639,7 @@ func TestPerFile_RevOwnBuiltinAndDeletion(t *testing.T) {
 		base := r.commit(hash.Hash{}, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 0}), mergeRulePath: r.rule("manual", "")})
 		a := r.commit(base, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 1})})
 		b := r.commit(base, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 2})})
-		if v := r.goInOwn(a, b, pfOwnConfig{entry: entry(strategySourceWins)}); r.record(v, "p") == nil {
+		if v := r.goInOwn(a, b, pfOwnConfig{entries: entry(strategySourceWins)}); r.record(v, "p") == nil {
 			t.Fatal("a peer's own source-wins decided a going-in, which has no side (§10.2)")
 		}
 	})
@@ -647,11 +650,11 @@ func TestPerFile_RevOwnBuiltinAndDeletion(t *testing.T) {
 		b := r.commit(base, map[string]hash.Hash{"p": {}})
 		calls := 0
 		v := r.goInOwn(a, b, pfOwnConfig{
-			entry:    entry(strategyHandler),
+			entries:  entry(strategyHandler),
 			deletion: func(string) (string, bool) { return "deletion-wins", true },
-			resolve: func(string, string, hash.Hash, hash.Hash, hash.Hash) (hash.Hash, bool) {
+			resolve: func(string, string, hash.Hash, hash.Hash, hash.Hash) (hash.Hash, ownAnswer) {
 				calls++
-				return hash.Hash{}, false
+				return hash.Hash{}, ownNext
 			},
 		})
 		if calls != 0 {
@@ -666,8 +669,8 @@ func TestPerFile_RevOwnBuiltinAndDeletion(t *testing.T) {
 		base := r.commit(hash.Hash{}, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 0, "y": 0}), mergeRulePath: r.rule("manual", "")})
 		a := r.commit(base, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 1, "y": 0})})
 		b := r.commit(base, map[string]hash.Hash{"p": r.ent(map[string]any{"x": 0, "y": 1})})
-		none := func(string, []string) (mergeStrategy, string, bool) { return "", "", false }
-		if v := r.goInOwn(a, b, pfOwnConfig{entry: none}); r.record(v, "p") == nil {
+		none := func(string, []string) []ownEntry { return nil }
+		if v := r.goInOwn(a, b, pfOwnConfig{entries: none}); r.record(v, "p") == nil {
 			t.Fatal("with nothing configured the peer resolved p: the default three-way is no configuration (§9.3)")
 		}
 	})

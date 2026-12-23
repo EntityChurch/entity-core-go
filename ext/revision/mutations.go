@@ -155,7 +155,15 @@ var (
 	mutPfStaleMember  bool
 	mutPfMarkerOmit   bool
 	mutPfMarkerAbsent bool
-	mutPfAskedIgnored bool // §5: a per-call value read as no value (the spike before it)
+	// mut_pftrustcachedbase: baseRoot returns a cached base root its
+	// walk's store does not hold, so a version refused once fails its next
+	// check's walk instead of being refused again.
+	mutPfTrustCachedBase bool
+	// mut_pffailedcheckpasses: checkGoingIn reads a walk that failed for
+	// any reason but a shallow boundary as a pass (go until disk-sync found
+	// a refused version let in by the next pull).
+	mutPfFailedCheckPasses bool
+	mutPfAskedIgnored      bool // §5: a per-call value read as no value (the spike before it)
 
 	mutPfWordInherited      bool // DRAFT 9 §16.1: the answer counts a conflict every member already records
 	mutPfDryRun321          bool // §4.4.4: a dry run answers would_merge without the merge's own test, as 3.21's did
@@ -202,4 +210,27 @@ var (
 	// mutNothingInRecords: a merge with nothing coming in keeps the live
 	// tree's records in step anyway (against 4.1 §2.2, §4.4.4).
 	mutNothingInRecords bool
+	// Per-file Am. 14 (§23.2, §23.3; arch -20-a A-20a-1..3), each a reading
+	// some kernel built: mutShallowBoundaryBase keeps a field merge that
+	// resolves over a boundary's binding read as the base (go cfa1daf7);
+	// mutShallowParentNone reads a parent not held as no parent in the
+	// descent test; mutShallowNoThird refuses the third case outright;
+	// mutShallowMaximalSoft keeps both members where a descent between two
+	// has no answer; mutShallowLargest names the largest candidate boundary.
+	mutShallowBoundaryBase bool
+	mutShallowParentNone   bool
+	mutShallowNoThird      bool
+	mutShallowMaximalSoft  bool
+	mutShallowLargest      bool
+	// mutOwnPathFirst: a peer's own resolution reads the per-path entry
+	// before the per-type entries (against §5.1's Which configuration;
+	// REV-OWN-RESOLUTION-WHICH-CONFIG).
+	mutOwnPathFirst bool
+	// mutOwnTypeStops: the first configured entry ends the cascade whether
+	// or not it decides (go before Am. 14: §5.1's "until one decides").
+	mutOwnTypeStops bool
+	// mutOwnUnservedNone: a handler the peer does not serve is read as one
+	// that returns none, and the next entry is tried (go and rust before
+	// per-file Am. 14 §23.7; G-20c-1, declined).
+	mutOwnUnservedNone bool
 )

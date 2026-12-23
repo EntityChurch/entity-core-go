@@ -50,11 +50,11 @@ var parentReaders = map[string]string{
 	// The per-file walk: over writing versions by design (§2), every derived
 	// version replaced by its cover before any ancestry question.
 	"perfile.go pfWalk.baseRoot":     "a version's base state: its parents' (§2.1)",
-	"perfile.go pfWalk.belowWrites":  "writes under a write, per path (§9.3)",
 	"perfile.go pfWalk.checkHistory": "checks every derived version in a history, oldest first (§9.2, §13.1)",
 	"perfile.go pfWalk.checkOne":     "recomputes a derived version from its parents (§9.2)",
 	"perfile.go pfWalk.checkRecords": "a writing version's records against its base state (§12.3)",
-	"perfile.go pfWalk.descends":     "descent between writes (§3.2); the walk never asks it of a replaced derived version",
+	"perfile.go pfWalk.descent":      "descent between writes (§3.2, per-file Am. 14 §23.2's test); the walk never asks it of a replaced derived version",
+	"perfile.go pfWalk.heldPath":     "the descent test's stop: descent through held versions only (§23.2)",
 	"perfile.go pfWalk.directWrites": "the writes to a path directly under a write (§9.3)",
 	"perfile.go pfWalk.entAt":        "whether a write has a base state, to read what it holds at a path it omits (DRAFT 8 §15.3); places nothing",
 	"perfile.go pfWalk.frontier":     "a path's frontier (§2.2)",

@@ -133,7 +133,7 @@ func TestHFS18_TheTrashIsNotServed(t *testing.T) {
 	h.mu.Lock()
 	root := h.roots["rev"]
 	h.mu.Unlock()
-	if !root.excludedEntry(dir, TrashDirName) {
+	if !root.excludedEntry(dir, ReservedDirName) {
 		t.Error("the trash is listed and walked: it is the peer's own state")
 	}
 	if _, _, err := resolveFSPath(root, revTestPeerID, "host/filesystem/rev/"+TrashDirName+"/x"); err == nil {
@@ -204,5 +204,38 @@ func TestHFS19_ADeletionThisPeerCannotCompareKeepsTheFile(t *testing.T) {
 	}
 	if trashHolds(t, dir, "e.txt", "e") {
 		t.Error("HFS-19: a deletion this peer could not compare moved the file to the trash")
+	}
+}
+
+// A directory a reverse delete leaves empty, which the tree no longer holds,
+// is removed with the file; one the tree still holds a path under is kept.
+// Mutation: no pruneEmptyParents → the emptied arm red.
+func TestHFS18_ADirectoryLeftEmptyByARemoteDeletionGoesWithIt(t *testing.T) {
+	dir, cs, li, _, events := reverseRig(t)
+	put := func(rel, body string) store.TreeChangeEvent {
+		ev := stageFile(t, cs, li, "host/filesystem/rev/"+rel, []byte(body))
+		events <- ev
+		waitForDisk(t, filepath.Join(dir, filepath.FromSlash(rel)), body)
+		return ev
+	}
+	del := func(rel string, ev store.TreeChangeEvent) {
+		if _, _, err := li.Remove("host/filesystem/rev/" + rel); err != nil {
+			t.Fatal(err)
+		}
+		events <- deleteEvent("host/filesystem/rev/"+rel, ev.Hash)
+		if !waitGone(filepath.Join(dir, filepath.FromSlash(rel))) {
+			t.Fatalf("%s not trashed", rel)
+		}
+	}
+	only := put("gone/deep/a.txt", "a")
+	kept := put("kept/b.txt", "b")
+	_ = put("kept/c.txt", "c")
+	del("gone/deep/a.txt", only)
+	if !waitGone(filepath.Join(dir, "gone")) {
+		t.Error("the directories a remote deletion left empty stayed on the disk")
+	}
+	del("kept/b.txt", kept)
+	if _, err := os.Stat(filepath.Join(dir, "kept")); err != nil {
+		t.Error("a directory still holding a bound file was removed")
 	}
 }

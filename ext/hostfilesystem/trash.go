@@ -16,13 +16,24 @@ import (
 	"go.entitychurch.org/entity-core-go/ext/content"
 )
 
-// TrashDirName is the directory at the top of each root where a deletion that
-// arrives from elsewhere moves the file (HOST-FILESYSTEM Am. 7 18.3). It is
-// this peer's own state: no root serves it, no listing shows it, the watcher
-// never reports it, and the reverse write never writes into it. Inside the
-// root, so the move is a rename on the same file system, as Syncthing's
-// .stversions is.
-const TrashDirName = ".entity-trash"
+// ReservedDirName is the one directory a handler keeps a root's own state in,
+// directly under the root (HOST-FILESYSTEM Am. 13 A13-1). A path with a
+// segment of exactly this name, at any depth and whoever wrote it, is on
+// §8.4's list: no root serves it, no listing shows it, the watcher never
+// reports it, and the reverse write never writes into it. Every host refuses
+// the same name, so a directory one host served is safe for the next.
+const ReservedDirName = ".host-filesystem"
+
+// TrashDirName is the trash, under ReservedDirName at the root's top, where a
+// deletion that arrives from elsewhere moves the file (Am. 7 18.3, A13-1).
+// Inside the root, so the move is a rename on the same file system.
+var TrashDirName = filepath.Join(ReservedDirName, "trash")
+
+// legacyTrashDirName is where go kept the trash before A13-1. A root that
+// holds one has it moved into TrashDirName when it is mounted
+// (migrateLegacyTrash), and it stays refused at the root's top meanwhile, so
+// a move that fails never serves deleted files as live ones.
+const legacyTrashDirName = ".entity-trash"
 
 // DefaultTrashRetention is how long a trashed file is kept (18.3: bounded,
 // the owner's to configure; SetTrashRetention).
@@ -45,11 +56,59 @@ func (h *Handler) retention() time.Duration {
 	return h.trashRetention
 }
 
-// isTrash reports whether path, at or beneath root, is the root's trash or
-// inside it.
-func isTrash(root, path string) bool {
-	t := filepath.Join(root, TrashDirName)
-	return path == t || strings.HasPrefix(path, t+string(filepath.Separator))
+// isReserved reports whether path, at or beneath root, has a ReservedDirName
+// segment at any depth (A13-1), or is the legacy trash at the root's top.
+func isReserved(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == "." {
+		return false
+	}
+	segs := strings.Split(rel, string(filepath.Separator))
+	if segs[0] == legacyTrashDirName {
+		return true
+	}
+	for _, s := range segs {
+		if s == ReservedDirName {
+			return true
+		}
+	}
+	return false
+}
+
+// migrateLegacyTrash moves a root's pre-A13-1 trash into TrashDirName, so the
+// files it holds are kept, and a host that knows only the specified name
+// never binds them as live. Each entry is its own {unix ms}-{random}
+// directory, so entries already in the new trash never collide. A failure is
+// logged and leaves the legacy trash where it is, still refused.
+func (h *Handler) migrateLegacyTrash(fsRoot string) {
+	legacy := filepath.Join(fsRoot, legacyTrashDirName)
+	info, err := os.Lstat(legacy)
+	if err != nil || !info.IsDir() {
+		return
+	}
+	trash := filepath.Join(fsRoot, TrashDirName)
+	if err := os.MkdirAll(trash, 0o700); err != nil {
+		h.logf("host-filesystem: legacy trash %s kept: %v", legacy, err)
+		return
+	}
+	entries, err := os.ReadDir(legacy)
+	if err != nil {
+		h.logf("host-filesystem: legacy trash %s kept: %v", legacy, err)
+		return
+	}
+	for _, e := range entries {
+		dest := filepath.Join(trash, e.Name())
+		if _, err := os.Lstat(dest); err == nil {
+			h.logf("host-filesystem: legacy trash entry %s kept: %s exists", e.Name(), dest)
+			continue
+		}
+		if err := os.Rename(filepath.Join(legacy, e.Name()), dest); err != nil {
+			h.logf("host-filesystem: legacy trash entry %s kept: %v", e.Name(), err)
+		}
+	}
+	if err := os.Remove(legacy); err == nil {
+		h.logf("host-filesystem: moved the trash at %s to %s (A13-1)", legacy, trash)
+	}
 }
 
 // diskHoldsDeleted reports whether the disk at fsPath holds what the tree
@@ -100,7 +159,7 @@ func (h *Handler) diskHoldsDeleted(cs store.ContentStore, info os.FileInfo, fsPa
 }
 
 // moveToTrash moves fsPath, a file or link at rel beneath the root, into
-// the root's trash, never unlinking it: .entity-trash/{unix ms}-{random}/{rel}.
+// the root's trash, never unlinking it: .host-filesystem/trash/{unix ms}-{random}/{rel}.
 // Entries older than the retention are removed first.
 func (h *Handler) moveToTrash(root *RootMapping, rel, fsPath string) (string, error) {
 	trash := filepath.Join(root.FSRoot, TrashDirName)

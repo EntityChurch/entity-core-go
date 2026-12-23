@@ -535,16 +535,13 @@ func WithSessionHelloIncluded(fn func(proof entity.Entity) []entity.Entity) Opti
 // that consume the emit pathway (subscription, history, compute, etc.).
 //
 // **Contract**: the caller MUST drain `sink` (or close the peer to release
-// the fan-out goroutine). The fan-out sends are blocking — a full sink
-// applies backpressure to every writer that calls Set. This is intentional:
-// tree change events are correctness-critical (see V7 §2870 on post-commit
-// observability) and the previous drop-on-full behavior caused silent data
-// loss under bursty writes (see the workbench SQLite busy bulk-ingest
-// review and follow-up emit/fanOut drop analysis).
-//
-// Size the sink for expected burst depth — peer.TreeEvents() uses
-// `treeEventBuffer` (256 default) and is fine for most cases; extensions
-// that ingest from cold-start mounts (1000+ files) should size accordingly.
+// the fan-out goroutine). The fan-out send is NON-blocking, per sink
+// (fanOut): a sink whose buffer is full LOSES the event, counted in
+// FanOutStats and logged only under the debug log, and nothing replays it.
+// So size the sink for the largest burst its consumer must not miss: one
+// tree write is often two or more events (the path and its history head),
+// and a REVISION pull binds every file it brings in one burst. A consumer
+// that cannot tolerate a loss must also have a way to recover from one.
 func WithTreeEventSink(sink chan<- store.TreeChangeEvent) Option {
 	return func(c *config) {
 		c.treeEventSinks = append(c.treeEventSinks, sink)

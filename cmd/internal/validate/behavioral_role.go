@@ -82,6 +82,7 @@ func runBehavioralRole(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare(rowRoleObserve1, refRoleObserve1)
 	r.Declare(rowRoleObserve2, refRoleObserve2)
 	r.Declare(rowRoleTemplateDims, refRoleTemplateDims)
+	r.Declare(rowRoleDefineReadable1, refRoleDefineReadable1)
 
 	idHash := client.IdentityEntity().ContentHash
 	idHex := hex.EncodeToString(idHash.Bytes())
@@ -2082,6 +2083,7 @@ func runBehavioralRole(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Run(rowRoleObserve1, func() CheckOutcome { return probeRoleObserve1(ctx, client) })
 	r.Run(rowRoleObserve2, func() CheckOutcome { return probeRoleObserve2(ctx, client) })
 	r.Run(rowRoleTemplateDims, func() CheckOutcome { return probeRoleTemplateDims(ctx, client) })
+	r.Run(rowRoleDefineReadable1, func() CheckOutcome { return probeRoleDefineReadable1(ctx, client) })
 
 	return r.Results()
 }

@@ -1,6 +1,7 @@
 package hostprocess
 
 import (
+	"errors"
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -50,15 +51,15 @@ func (h *Handler) handleSpawn(req *handler.Request) *handler.Response {
 	if p.Retain != nil && p.Retain.MaxBytes > 0 && p.Retain.MaxBytes <= retain.MaxBytes && p.Retain.Overflow == "drop-oldest" {
 		retain = *p.Retain
 	}
-	r, resp := h.launch(rec, cut, &retain, nil, func(env []string, out func(string, []byte)) (*proc, error) {
+	r, resp := h.launch(rec, cut, &retain, nil, func(env []string, s sink) (*proc, error) {
 		cmd, err := command(rec.Program, rec.Args, rec.Cwd, env)
 		if err != nil {
 			return nil, err
 		}
 		if p.Terminal != nil {
-			return startTerminal(cmd, *p.Terminal, out)
+			return startTerminal(cmd, *p.Terminal, s)
 		}
-		return startPiped(cmd, out)
+		return startPiped(cmd, s.out)
 	}, p.Env)
 	if resp != nil {
 		return resp
@@ -185,8 +186,8 @@ func (h *Handler) handleInput(req *handler.Request) *handler.Response {
 func (r *running) apply(p InputParams) error {
 	if len(p.Bytes) > 0 {
 		var err error
-		if r.proc.tty != nil {
-			_, err = r.proc.tty.Write(p.Bytes)
+		if r.proc.term != nil {
+			err = r.proc.term.write(p.Bytes)
 		} else if r.proc.stdin != nil {
 			_, err = r.proc.stdin.Write(p.Bytes)
 		}
@@ -210,8 +211,11 @@ func inputAnswer(accepted bool, next uint64, state string) *handler.Response {
 	return &handler.Response{Status: 200, Result: ent}
 }
 
-// handleResize sets a terminal's size and answers the record as it stands
-// (Am. 4 15.7). An ended terminal has nothing to resize and answers its
+// handleResize sets a terminal's size and answers the record as spawn wrote
+// it (Am. 4 15.7; Am. 11 22.1: the record's terminal is the size it started
+// at). The size is applied by the terminal's reader and logged as a resize
+// item where it took effect (22.2); the size already in effect applies and
+// logs nothing. An ended terminal has nothing to resize and answers its
 // record; a process with no terminal is refused.
 func (h *Handler) handleResize(req *handler.Request) *handler.Response {
 	r, ended, resp := h.process(req)
@@ -231,8 +235,11 @@ func (h *Handler) handleResize(req *handler.Request) *handler.Response {
 	if rec.Terminal == nil {
 		return refusal(400, "invalid_params", "host/process: the process has no terminal")
 	}
-	if r != nil {
-		if err := setSize(r.proc.tty, p.Cols, p.Rows); err != nil {
+	if p.Cols == 0 || p.Rows == 0 || p.Cols > 65535 || p.Rows > 65535 {
+		return refusal(400, "invalid_params", "host/process: resize needs cols and rows in 1..65535")
+	}
+	if r != nil && r.proc.term != nil {
+		if err := r.proc.term.resize(p.Cols, p.Rows); err != nil && !errors.Is(err, errTerminalEnded) {
 			return refusal(403, "os_refused", "host/process: "+err.Error())
 		}
 	}

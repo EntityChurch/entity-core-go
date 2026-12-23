@@ -141,6 +141,31 @@ Development lands on `dev`; `master` carries the last release.
   the `log` an answer carries says so: a grant of `get` over `host/process/*`
   now lists processes without reading any terminal. The record's `id` stays
   the id the peer minted.
+- **A terminal's output log records each resize, and a terminal has a
+  screen.** `resize` puts an item `{channel: "resize", cols, rows}` in the
+  log where the size took effect: bytes read before it precede the item, and
+  bytes read after follow it. A resize to the size already in effect adds
+  nothing. A reader of a terminal's bytes must accept an item with no
+  `bytes` (`hostprocess.OutputItem.IsResize`). The record's `terminal`
+  stays the size the process started at. `resize` now refuses `cols` or
+  `rows` outside 1..65535 with `400 invalid_params`, as `spawn` already
+  did. The peer keeps an emulator for each terminal and answers the
+  program's questions to it itself, once: device attributes (`CSI c`,
+  `CSI > c`), the status report (`CSI 5 n`) and the cursor position report
+  (`CSI 6 n`, relative to the scroll region in origin mode). A client sends
+  no automatic reply. Before the log drops a page, and when it ends, the
+  peer binds `host/process-output/{prefix}{id}/screen` (type
+  `host/process/screen`, `hostprocess.Screen`). It is the state after a
+  named item of a named page, as VT bytes that rebuild it in a fresh
+  terminal: the cells and up to 1000 lines of scrollback, the alternate
+  screen and the normal one beneath it, the cursor with a pending wrap, the
+  saved cursor, the pen, the scroll region, the modes, mouse reporting,
+  bracketed paste, charsets, tab stops and the title, new-line mode among the
+  modes. The bytes are 7-bit
+  control functions from a small named set that terminals read alike, and
+  an erase is written as filling with the background colour alone. A client
+  attaching late writes the screen's bytes, then the log's items after its
+  position.
 - **A query names its scope.** `system/query/expression` gains `scope`:
   `"tree"` (absent) or `"content_store"` (any other value is
   `400 invalid_scope`). An entry carrying `allowances.scope: "content_store"`

@@ -11,6 +11,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
+	"go.entitychurch.org/entity-core-go/cmd/internal/tmuxread"
 	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
@@ -56,6 +57,10 @@ func runHostProcess(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare("proc_input_to_an_ended_process_answers_its_state", "the host/process draft, Am. 4 section 15.4: input to an ended process answers not accepted, with its state (PROC-20)")
 	r.Declare("proc_pause_is_not_offered", "the host/process draft, Am. 4 section 15.5: pause on spawn is refused 400 invalid_params (PROC-16; run takes no retain, section 5.1)")
 	r.Declare("proc_terminal_size_and_resize", "the host/process draft, section 5.1, Am. 4 section 15.7: a terminal has the size spawn named, resize changes it and answers the record")
+	r.Declare("proc_29_a_resize_is_an_item_in_the_log", "the host/process draft, Am. 11 sections 22.1, 22.2: a terminal spawned at 80x24 and resized to 100x30 has one resize item {100, 30} before the bytes the program writes at its new size; a second resize to 100x30 appends nothing; the record's terminal stays 80x24 (PROC-29)")
+	r.Declare("proc_30_the_bridge_answers_the_program_once", "the host/process draft, Am. 11 section 22.3: with nothing subscribed, a program that writes CSI 6 n reads one reply naming the cursor position, and no second (PROC-30)")
+	r.Declare("proc_31_the_screen_rebuilds_what_a_drop_removed", "the host/process draft, Am. 11 section 22.4, Am. 12 sections 23.1, 23.2, 23.4, Am. 13 section 24: once oldest is above 0 and at or below current a screen is bound at or above it, every screen read is in the set, and in a terminal other than the bridge's own the screen and the items after it show the cells, cursor and modes every byte does (PROC-31)")
+	r.Declare("proc_32_an_ended_terminal_shows_how_it_was_left", "the host/process draft, Am. 11 section 22.4, Am. 13 section 24: an ended terminal's screen names the log's last item, is in the set, and rebuilds how it was left (PROC-32)")
 	r.Declare("proc_2b_a_leaf_delegated_under_a_broad_parent_admits", "the host/process draft, Am. 5 sections 16.1, 16.7: a leaf its holder delegated itself, naming a process's path, admits input under a parent of every handler, resource and operation, of the namespace, or of the path (PROC-2b)")
 	r.Declare("proc_14_a_grant_covering_the_path_reaches_the_process", "the host/process draft, Am. 5 section 16.3, Am. 4 section 15.4: another caller's namespace grant admits input to a process it did not start; a grant naming another process's path is refused; each caller's seq is its own (PROC-14)")
 	r.Declare("proc_21_run_names_a_prefix", "the host/process draft, Am. 7 section 18.2: run with no resource, or with one not ending in /, is 400 invalid_request; run naming a prefix creates its record under it (PROC-21)")
@@ -221,6 +226,65 @@ func runHostProcess(ctx context.Context, client *PeerClient) []CheckResult {
 			}
 		}
 		return b.String(), nil
+	}
+
+	// heldLog reads the log's pages held now, oldest to current, and the
+	// screen beside it, without waiting for an end (Am. 11 22.4, 22.6).
+	heldLog := func(id string) (hostprocess.OutputHead, []hostprocess.OutputPage, error) {
+		var head hostprocess.OutputHead
+		ent, _, err := client.TreeGet(ctx, hostprocess.OutputPattern+"/"+id+"/output")
+		if err != nil {
+			return head, nil, err
+		}
+		if err := ecf.Decode(ent.Data, &head); err != nil {
+			return head, nil, err
+		}
+		var pages []hostprocess.OutputPage
+		for n := head.Oldest; n <= head.Current && head.Oldest <= head.Current; n++ {
+			ent, _, err := client.TreeGet(ctx, fmt.Sprintf("%s/%s/output/%d", hostprocess.OutputPattern, id, n))
+			if err != nil {
+				continue // dropped since the head was read
+			}
+			var page hostprocess.OutputPage
+			if err := ecf.Decode(ent.Data, &page); err != nil {
+				return head, nil, fmt.Errorf("page %d: %v", n, err)
+			}
+			pages = append(pages, page)
+		}
+		return head, pages, nil
+	}
+	screenOf := func(id string) (hostprocess.Screen, bool, error) {
+		ent, _, err := client.TreeGet(ctx, hostprocess.OutputPattern+"/"+id+"/screen")
+		if err != nil {
+			return hostprocess.Screen{}, false, nil
+		}
+		if ent.Type != hostprocess.TypeScreen {
+			return hostprocess.Screen{}, true, fmt.Errorf("the screen holds a %q, want %q", ent.Type, hostprocess.TypeScreen)
+		}
+		var sc hostprocess.Screen
+		return sc, true, ecf.Decode(ent.Data, &sc)
+	}
+	bytesOf := func(pages []hostprocess.OutputPage) string {
+		var b strings.Builder
+		for _, p := range pages {
+			for _, it := range p.Items {
+				b.Write(it.Bytes)
+			}
+		}
+		return b.String()
+	}
+	until := func(within time.Duration, ok func() bool) bool {
+		for deadline := time.Now().Add(within); ; time.Sleep(50 * time.Millisecond) {
+			if ok() {
+				return true
+			}
+			if time.Now().After(deadline) {
+				return false
+			}
+		}
+	}
+	terminal := func(cols, rows uint64) *hostprocess.Terminal {
+		return &hostprocess.Terminal{Cols: cols, Rows: rows, Term: "xterm-256color"}
 	}
 
 	// otherCaller drives Am. 5 16.1 and 16.3 and Am. 4 15.4 with a second
@@ -711,6 +775,261 @@ func runHostProcess(ctx context.Context, client *PeerClient) []CheckResult {
 			return FailCheck(fmt.Sprintf("record %+v, want exit 4", rec))
 		}
 		return PassCheck("the terminal had the size spawn named, resize changed it and answered the record, TERM was given, exit 4 recorded")
+	})
+
+	r.Run("proc_29_a_resize_is_an_item_in_the_log", func() CheckOutcome {
+		if out, ok := r.Require("proc_handler_present"); !ok {
+			return out
+		}
+		hangup := uint64(20_000)
+		res, a := spawn("p29", hostprocess.SpawnParams{Program: "/bin/sh", Args: []string{"-c", "read x; stty size; read y"}, Terminal: terminal(80, 24), IdleHangupMs: &hangup})
+		if a.status != 200 {
+			return FailCheck(fmt.Sprintf("spawn with a terminal answered %d %s %v", a.status, a.code, a.err))
+		}
+		id := res.Record.ID
+		path := ns + id
+		defer exec("signal", path, hostprocess.SignalParams{Signal: "kill"}, hostprocess.TypeSignal)
+		for i := 0; i < 2; i++ {
+			x := exec("resize", path, hostprocess.ResizeParams{Cols: 100, Rows: 30}, hostprocess.TypeResize)
+			if x.status != 200 {
+				return FailCheck(fmt.Sprintf("resize %d answered %d %s %v", i+1, x.status, x.code, x.err))
+			}
+			var rec hostprocess.Record
+			if _, err := decodeResultData(x.resp, &rec); err != nil || rec.Terminal == nil || rec.Terminal.Cols != 80 || rec.Terminal.Rows != 24 {
+				return FailCheck(fmt.Sprintf("resize %d answered the record's terminal as %+v (%v), want 80x24 as spawn wrote it (22.1)", i+1, rec.Terminal, err))
+			}
+		}
+		if x := exec("input", path, hostprocess.InputParams{Seq: 0, Bytes: []byte("go\n")}, hostprocess.TypeInput); x.status != 200 {
+			return FailCheck(fmt.Sprintf("input answered %d %s", x.status, x.code))
+		}
+		var pages []hostprocess.OutputPage
+		if !until(5*time.Second, func() bool {
+			_, pages, _ = heldLog(id)
+			return strings.Contains(bytesOf(pages), "30 100")
+		}) {
+			return FailCheck(fmt.Sprintf("the program never wrote its new size: log %q", bytesOf(pages)))
+		}
+		var resizes []hostprocess.OutputItem
+		sizeAt, resizeAt, n := -1, -1, 0
+		for _, p := range pages {
+			for _, it := range p.Items {
+				if it.IsResize() {
+					resizes = append(resizes, it)
+					resizeAt = n
+				} else if sizeAt < 0 && bytes.Contains(it.Bytes, []byte("30 100")) {
+					sizeAt = n
+				}
+				n++
+			}
+		}
+		if len(resizes) != 1 {
+			return FailCheck(fmt.Sprintf("the log holds %d resize items %+v, want one: a second resize to the size in effect appends nothing (22.2)", len(resizes), resizes))
+		}
+		if it := resizes[0]; it.Cols != 100 || it.Rows != 30 || len(it.Bytes) != 0 || it.Blob != nil {
+			return FailCheck(fmt.Sprintf("the resize item is %+v, want {resize, 100, 30} and no bytes", it))
+		}
+		if resizeAt > sizeAt {
+			return FailCheck(fmt.Sprintf("the resize item is item %d and the bytes written at the new size item %d: the item comes first (22.2)", resizeAt, sizeAt))
+		}
+		if rec, err := record(id); err != nil || rec.Terminal == nil || rec.Terminal.Cols != 80 || rec.Terminal.Rows != 24 {
+			return FailCheck(fmt.Sprintf("the record's terminal is %+v (%v), want 80x24 throughout (22.1)", rec.Terminal, err))
+		}
+		return PassCheck("one resize item {100, 30}, before the bytes at the new size; the second resize appended nothing; the record kept 80x24")
+	})
+
+	r.Run("proc_30_the_bridge_answers_the_program_once", func() CheckOutcome {
+		if out, ok := r.Require("proc_handler_present"); !ok {
+			return out
+		}
+		hangup := uint64(20_000)
+		res, a := spawn("p30", hostprocess.SpawnParams{Program: "/bin/sh", Args: []string{"-c",
+			`stty raw -echo; printf '\033[3;5H\033[6n'; head -c 6 | od -An -tx1; timeout 1 head -c 1 | od -An -tx1; printf 'END'`},
+			Terminal: terminal(80, 24), IdleHangupMs: &hangup})
+		if a.status != 200 {
+			return FailCheck(fmt.Sprintf("spawn with a terminal answered %d %s %v", a.status, a.code, a.err))
+		}
+		id := res.Record.ID
+		defer exec("signal", ns+id, hostprocess.SignalParams{Signal: "kill"}, hostprocess.TypeSignal)
+		var pages []hostprocess.OutputPage
+		if !until(6*time.Second, func() bool {
+			_, pages, _ = heldLog(id)
+			return strings.Contains(bytesOf(pages), "END")
+		}) {
+			return FailCheck(fmt.Sprintf("the program read no answer to CSI 6 n: log %q (22.3: the bridge answers, with nothing subscribed)", bytesOf(pages)))
+		}
+		out := bytesOf(pages)
+		const cpr = "1b 5b 33 3b 35 52"
+		if c := strings.Count(out, cpr); c != 1 {
+			return FailCheck(fmt.Sprintf("the program read %d reports %q, want one naming 3;5", c, out))
+		}
+		if tail := out[strings.Index(out, cpr)+len(cpr):]; strings.Contains(strings.TrimSuffix(strings.TrimSpace(tail), "END"), "1b") {
+			return FailCheck(fmt.Sprintf("a second answer arrived: %q", tail))
+		}
+		return PassCheck("one reply ESC [ 3 ; 5 R, and no second within a second")
+	})
+
+	r.Run("proc_31_the_screen_rebuilds_what_a_drop_removed", func() CheckOutcome {
+		if out, ok := r.Require("proc_handler_present"); !ok {
+			return out
+		}
+		tm, err := tmuxread.New("")
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		defer tm.Close()
+		var b strings.Builder
+		// An erase under a pen (23.2) on row 2, kept on the screen by a scroll
+		// region the lines scroll inside.
+		b.WriteString("\x1b]2;proc-31\x1b\\normal screen\r\n\x1b[?1049h\x1b[?2004h\x1b[1;44m top \x1b[0m\x1b[2;1H\x1b[4;41m\x1b[K\x1b[0m\x1b[5;20r\x1b[5;1H")
+		for i := 0; i < 600; i++ {
+			fmt.Fprintf(&b, "\x1b[3%dmline %03d\x1b[0m of the alternate screen\r\n", i%8, i)
+		}
+		b.WriteString("\x1b[5;10Hlast")
+		stream := b.String()
+		hangup := uint64(20_000)
+		res, a := spawn("p31", hostprocess.SpawnParams{Program: "/bin/sh", Args: []string{"-c", `stty raw -echo; printf '%s' "$1"; sleep 3`, "sh", stream},
+			Terminal: terminal(60, 20), Cut: &hostprocess.Cut{MaxBytes: 512, MaxMs: 20}, Retain: &hostprocess.Retain{MaxBytes: 2048, Overflow: "drop-oldest"}, IdleHangupMs: &hangup})
+		if a.status != 200 {
+			return FailCheck(fmt.Sprintf("spawn with a terminal answered %d %s %v", a.status, a.code, a.err))
+		}
+		id := res.Record.ID
+		defer exec("signal", ns+id, hostprocess.SignalParams{Signal: "kill"}, hostprocess.TypeSignal)
+		// A reader polling head, then screen, during the drops never finds
+		// the screen below the oldest it read (22.4 ①).
+		var head hostprocess.OutputHead
+		var pages []hostprocess.OutputPage
+		var below, outside string
+		if !until(8*time.Second, func() bool {
+			h, ps, err := heldLog(id)
+			if err != nil {
+				return false
+			}
+			// A drop is oldest above 0 over a held range (Am. 13 section 24): rule
+			// 10's empty head, current 0 and oldest 1, is no page and owes no screen.
+			if sc, ok, _ := screenOf(id); ok {
+				if h.Oldest > 0 && h.Oldest <= h.Current && sc.Page < h.Oldest && below == "" {
+					below = fmt.Sprintf("screen at page %d, oldest %d", sc.Page, h.Oldest)
+				}
+				if err := tmuxread.InSet(sc.Bytes); err != nil && outside == "" {
+					outside = fmt.Sprintf("a screen at (%d, %d): %v", sc.Page, sc.Item, err)
+				}
+			}
+			head, pages = h, ps
+			return strings.HasSuffix(bytesOf(ps), "last")
+		}) {
+			return FailCheck(fmt.Sprintf("the stream's last bytes never reached the log (head %+v)", head))
+		}
+		if below != "" {
+			return FailCheck("a reader of the head and then the screen found the screen below oldest: " + below)
+		}
+		if outside != "" {
+			return FailCheck("a screen's bytes leave the set (sections 23.1, 24): " + outside)
+		}
+		if !(head.Oldest > 0 && head.Oldest <= head.Current) {
+			return FailCheck(fmt.Sprintf("the log dropped no page (head %+v): the row writes past a retain of 2048", head))
+		}
+		sc, ok, err := screenOf(id)
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		if !ok {
+			return FailCheck(fmt.Sprintf("oldest is %d and no screen is bound (22.4 ①)", head.Oldest))
+		}
+		if sc.Page < head.Oldest {
+			return FailCheck(fmt.Sprintf("the screen stands at page %d, below oldest %d", sc.Page, head.Oldest))
+		}
+		if err := tmuxread.InSet(sc.Bytes); err != nil {
+			return FailCheck("the screen's bytes leave the set (sections 23.1, 24): " + err.Error())
+		}
+		if sc.Cols != 60 || sc.Rows != 20 {
+			return FailCheck(fmt.Sprintf("the screen is %dx%d, want 60x20", sc.Cols, sc.Rows))
+		}
+		var fromScreen []byte
+		fromScreen = append(fromScreen, sc.Bytes...)
+		for _, p := range pages {
+			for i, it := range p.Items {
+				if p.Page > sc.Page || (p.Page == sc.Page && uint64(i) > sc.Item) {
+					fromScreen = append(fromScreen, it.Bytes...)
+				}
+			}
+		}
+		probe := []byte("\x1b[?1049lX")
+		want, err := tm.Read(60, 20, []byte(stream), probe)
+		if err != nil {
+			return FailCheck("tmux, given every byte: " + err.Error())
+		}
+		got, err := tm.Read(60, 20, fromScreen, probe)
+		if err != nil {
+			return FailCheck("tmux, given the screen: " + err.Error())
+		}
+		if d := tmuxread.Diff(want, got); d != "" {
+			if len(sc.Omitted) > 0 {
+				return FailCheck(fmt.Sprintf("rebuilt in tmux the terminal differs (omitted %v; this row does not yet discount an omitted item): %s", sc.Omitted, d))
+			}
+			return FailCheck("rebuilt in tmux from the screen and the items after it, the terminal differs from one given every byte: " + d)
+		}
+		if !got.Paste {
+			return FailCheck("bracketed paste did not survive the drop")
+		}
+		return PassCheck(fmt.Sprintf("oldest %d, screen at (%d, %d), whole %v; rebuilt in tmux it shows what every byte does", head.Oldest, sc.Page, sc.Item, sc.Whole))
+	})
+
+	r.Run("proc_32_an_ended_terminal_shows_how_it_was_left", func() CheckOutcome {
+		if out, ok := r.Require("proc_handler_present"); !ok {
+			return out
+		}
+		tm, err := tmuxread.New("")
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		defer tm.Close()
+		// An erase under a pen (23.2), then a full row: the cursor is left
+		// waiting to wrap (23.1, 23.3), and the probe's character wraps.
+		stream := "hello \x1b[1;31mred\x1b[0m\r\n\x1b[4;41m\x1b[K\x1b[0m\r\n\x1b)0\x0elqk\x0f\r\n" + strings.Repeat("w", 40) + "\x1b[?25l"
+		// A peer may run nothing detached (section 7's bounds): the row names
+		// an idle hangup, as every terminal row here does.
+		hangup := uint64(20_000)
+		res, a := spawn("p32", hostprocess.SpawnParams{Program: "/bin/sh", Args: []string{"-c", `stty raw -echo; printf '%s' "$1"`, "sh", stream}, Terminal: terminal(40, 10), IdleHangupMs: &hangup})
+		if a.status != 200 {
+			return FailCheck(fmt.Sprintf("spawn with a terminal answered %d %s %v", a.status, a.code, a.err))
+		}
+		id := res.Record.ID
+		if _, err := output(id, 5*time.Second); err != nil {
+			return FailCheck(err.Error())
+		}
+		head, pages, err := heldLog(id)
+		if err != nil || len(pages) == 0 {
+			return FailCheck(fmt.Sprintf("the ended log reads %d pages (%v)", len(pages), err))
+		}
+		sc, ok, err := screenOf(id)
+		if err != nil {
+			return FailCheck(err.Error())
+		}
+		if !ok {
+			return FailCheck("an ended terminal has no screen (22.4 ②)")
+		}
+		last := pages[len(pages)-1]
+		if sc.Page != head.Current || sc.Item != uint64(len(last.Items)-1) {
+			return FailCheck(fmt.Sprintf("the ended screen stands at (%d, %d), want the log's last item (%d, %d)", sc.Page, sc.Item, head.Current, len(last.Items)-1))
+		}
+		if err := tmuxread.InSet(sc.Bytes); err != nil {
+			return FailCheck("the ended screen's bytes leave the set (sections 23.1, 24): " + err.Error())
+		}
+		want, err := tm.Read(40, 10, []byte(stream), []byte("q"))
+		if err != nil {
+			return FailCheck("tmux, given every byte: " + err.Error())
+		}
+		got, err := tm.Read(40, 10, sc.Bytes, []byte("q"))
+		if err != nil {
+			return FailCheck("tmux, given the screen: " + err.Error())
+		}
+		if d := tmuxread.Diff(want, got); d != "" {
+			return FailCheck("the ended screen rebuilds otherwise: " + d)
+		}
+		if !strings.Contains(got.State, "cursor=0") {
+			return FailCheck("rebuilt, the cursor is not left hidden: " + got.State)
+		}
+		return PassCheck(fmt.Sprintf("the ended screen names (%d, %d), the log's last item, and rebuilds in tmux as it was left, the cursor hidden", sc.Page, sc.Item))
 	})
 
 	r.Run("proc_2b_a_leaf_delegated_under_a_broad_parent_admits", func() CheckOutcome {

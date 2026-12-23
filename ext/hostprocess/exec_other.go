@@ -22,6 +22,7 @@ type proc struct {
 	cmd      *exec.Cmd
 	stdin    io.WriteCloser
 	tty      *os.File
+	term     *ptyState
 	mu       sync.Mutex
 	endedBy  string
 	waitDone chan struct{}

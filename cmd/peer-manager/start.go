@@ -203,7 +203,7 @@ func cmdStart(args []string) {
 	var filesExclude repeatedFlag
 	fs.Var(&filesExclude, "files-exclude", "go (EXTENSION-HOST-FILESYSTEM §8.4): keep a path or a name pattern out of every root. Repeatable; forwarded as -files-exclude")
 	filesExcludeOwnState := fs.Bool("files-exclude-own-state", true, "go (EXTENSION-HOST-FILESYSTEM §8.4): put the peer's own state on the exclusion list (the default); =false serves it through a root that contains it")
-	fs.Var(&hostFilesystemGrants, "host-filesystem-grant", "EXTENSION-HOST-FILESYSTEM: grant one peer every operation over named roots, as <IDENTITY|PEER_ID>=<ROOT>[,<ROOT>…]. IDENTITY is resolved as --host-process-grant resolves it; forwarded as the peer's -host-filesystem-grant. Go only today: rust and py have not built host/filesystem, so asking on either refuses to start. Repeatable.")
+	fs.Var(&hostFilesystemGrants, "host-filesystem-grant", "EXTENSION-HOST-FILESYSTEM: grant one peer every operation over named roots, as <IDENTITY|PEER_ID>=<ROOT>[,<ROOT>…]. IDENTITY is resolved as --host-process-grant resolves it; forwarded as the peer's -host-filesystem-grant. Go and rust (rust's --host-filesystem-grant, cmd/entity-peer/src/main.rs, read at rust f9001ebc 2026-12-20); py has no such flag, so asking on py refuses to start. Repeatable.")
 	fs.Var(&hostProcessGrants, "host-process-grant", "with --host-process: grant one peer host/process, as <IDENTITY|PEER_ID>=<PROGRAM>[,<PROGRAM>…][:terminal]. IDENTITY names a validator identity under ~/.entity/identities (as --admin-identity does) and is resolved to its peer id; the value is forwarded as the peer's -host-process-grant. Repeatable.")
 	acceptPlain := fs.Bool("accept-plain", false, "go, python and rust: the peer's listener also answers plain, the session with no confidentiality (channel DRAFT 3 §4.4; each seat's --accept-plain). ecs is served either way. Dial it with validate-peer -channel plain.")
 	validate := fs.Bool("validate", false, "GUIDE-CONFORMANCE §7a: enable system/validate/echo + system/validate/dispatch-outbound test handlers (unblocks concurrency.t1_2_concurrent_reentry). MUST NOT be on in production. Honored by all three: Go -validate, Rust `validate` (cmd/entity-peer/src/main.rs), Python --validate (entity-cli argparse; handlers in packages/entity-handlers/src/entity_handlers/conformance.py). This was the one 'honored by all three' claim in this file carrying NO pin at all — unfalsifiable rather than merely stale."+siblingSurfaceVerifiedAt())
@@ -371,8 +371,8 @@ func cmdStart(args []string) {
 		hostFilesystemGrants[i] = resolved
 	}
 	pollFlags.hostFilesystemGrants = hostFilesystemGrants
-	if len(hostFilesystemGrants) > 0 && *peerType != "go" {
-		fmt.Fprintf(os.Stderr, "Error: --host-filesystem-grant is served by go only today; a %s peer would start without host/filesystem\n", *peerType)
+	if len(hostFilesystemGrants) > 0 && *peerType != "go" && *peerType != "rust" {
+		fmt.Fprintf(os.Stderr, "Error: --host-filesystem-grant is served by go and rust; a %s peer has no such flag and would start without the grant\n", *peerType)
 		os.Exit(1)
 	}
 	if len(workloadGrants) > 0 && *workloadRunner == "" {
@@ -1128,6 +1128,10 @@ func rustStartArgs(name, addr string, debug bool, storage, history, files, httpA
 	}
 	for _, g := range poll.hostProcessGrants {
 		cmdArgs = append(cmdArgs, "--host-process-grant", g)
+	}
+	// EXTENSION-HOST-FILESYSTEM: rust's flag of the same name, PEER_ID=ROOTS.
+	for _, g := range poll.hostFilesystemGrants {
+		cmdArgs = append(cmdArgs, "--host-filesystem-grant", g)
 	}
 	// §2.3 keepalive overrides ([historical] Rust 99ff398 — same flag names as Go and
 	// Python in clap's double-dash dialect; omitted fields keep spec defaults).

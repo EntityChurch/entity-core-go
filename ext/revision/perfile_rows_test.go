@@ -471,9 +471,14 @@ func handlerOwn(res pfResolver) pfOwnConfig {
 		return pfOwnConfig{}
 	}
 	return pfOwnConfig{
-		entry: func(string, []string) (mergeStrategy, string, bool) { return strategyHandler, "own", true },
-		resolve: func(p, _ string, b, l, r hash.Hash) (hash.Hash, bool) {
-			return res(p, b, l, r)
+		entries: func(string, []string) []ownEntry {
+			return []ownEntry{{strategyChoice: strategyChoice{strategy: strategyHandler, handlerPath: "own"}, path: true}}
+		},
+		resolve: func(p, _ string, b, l, r hash.Hash) (hash.Hash, ownAnswer) {
+			if h, ok := res(p, b, l, r); ok {
+				return h, ownDecides
+			}
+			return hash.Hash{}, ownNext // a served handler that returns none
 		},
 	}
 }

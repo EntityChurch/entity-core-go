@@ -1,6 +1,8 @@
 package hostfilesystem
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
@@ -9,6 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fxamacker/cbor/v2"
+
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -224,9 +229,9 @@ func (h *Handler) recordPending(root *RootMapping, treePath string, ent hash.Has
 		}
 		set[key] = struct{}{}
 	}
-	if refusal != "" {
+	refused := refusal != ""
+	if refused {
 		h.pending.refusal[root.Name] = &refusalRecord{Path: treePath, Code: refusal, AtMs: time.Now().UnixMilli()}
-		changed = true
 	}
 	h.pending.mu.Unlock()
 
@@ -238,7 +243,10 @@ func (h *Handler) recordPending(root *RootMapping, treePath string, ent hash.Has
 		}
 	}
 	if changed {
-		h.savePending(root)
+		h.savePendingPath(root, treePath)
+	}
+	if refused {
+		h.saveRefusal(root)
 	}
 }
 
@@ -270,7 +278,7 @@ func (h *Handler) clearPending(root *RootMapping, treePath string) {
 	if !had {
 		return
 	}
-	h.savePending(root)
+	h.savePendingPath(root, treePath)
 	if wasFull {
 		h.pending.mu.Lock()
 		room := len(byPath)+h.otherRecordEntries(root) < recordBound
@@ -298,7 +306,7 @@ func (h *Handler) markConflict(root *RootMapping, treePath string) {
 	h.pending.mu.Unlock()
 	if first {
 		h.logf("host-filesystem: conflict at %s: the disk changed while a delivery was pending there; both kept, neither applied (§5.6)", treePath)
-		h.savePending(root)
+		h.savePendingPath(root, treePath)
 	}
 }
 
@@ -437,36 +445,105 @@ func (h *Handler) diskStore(rootName string) (store.ContentStore, store.Location
 	return h.reverseCS, h.reverseLI
 }
 
-// savePending writes root's pending writes and last refusal into its
-// disk-state record.
-func (h *Handler) savePending(root *RootMapping) {
+// pendingRecordPath is where one pending write of root is kept: its own
+// record, so recording or clearing one write is one small write, never a
+// rewrite of every other (disk-sync bulk: one record holding every entry,
+// rewritten at each change, put about 2N copies of up to N entries in the
+// store for a pull of N files: 10 MB for 300, history keeping each).
+func pendingRecordPath(root, treePath string) string {
+	sum := sha256.Sum256([]byte(treePath))
+	return watchPathPrefix + root + pendingLeaf + hex.EncodeToString(sum[:16])
+}
+
+const pendingLeaf = "/pending/"
+
+// savePendingPath writes treePath's pending write as it stands now, or
+// unbinds its record when there is none. The state is read under
+// diskStateMu, so a record and a clear of one path land in the order they
+// were made.
+func (h *Handler) savePendingPath(root *RootMapping, treePath string) {
 	cs, li := h.diskStore(root.Name)
 	if cs == nil || li == nil {
 		// Never silent: an unpersisted entry is lost at a restart.
 		h.logf("host-filesystem: root %q's pending writes are not persisted: it has no watcher and the reverse write has not started", root.Name)
 		return
 	}
+	h.diskStateMu.Lock()
+	defer h.diskStateMu.Unlock()
 	h.pending.mu.Lock()
-	recs := make([]pendingWrite, 0, len(h.pending.byRoot[root.Name]))
-	for _, st := range h.pending.byRoot[root.Name] {
-		recs = append(recs, st.rec)
+	var rec *pendingWrite
+	if st := h.pending.byRoot[root.Name][treePath]; st != nil {
+		r := st.rec
+		rec = &r
 	}
+	h.pending.mu.Unlock()
+	at := pendingRecordPath(root.Name, treePath)
+	if rec == nil {
+		if li.Has(at) {
+			if _, _, err := li.Remove(at); err != nil {
+				h.logf("host-filesystem: clear the pending write of %s: %v", treePath, err)
+			}
+		}
+		return
+	}
+	raw, err := ecf.Encode(rec)
+	if err == nil {
+		var ent entity.Entity
+		if ent, err = entity.NewEntity("primitive/any", cbor.RawMessage(raw)); err == nil {
+			if _, err = cs.Put(ent); err == nil {
+				err = li.Set(at, ent.ContentHash)
+			}
+		}
+	}
+	if err != nil {
+		h.logf("host-filesystem: write the pending write of %s: %v", treePath, err)
+	}
+}
+
+// saveRefusal writes root's last refusal (§5.6) into its disk-state record.
+func (h *Handler) saveRefusal(root *RootMapping) {
+	cs, li := h.diskStore(root.Name)
+	if cs == nil || li == nil {
+		h.logf("host-filesystem: root %q's last refusal is not persisted: it has no watcher and the reverse write has not started", root.Name)
+		return
+	}
+	h.pending.mu.Lock()
 	var refusal *refusalRecord
 	if r := h.pending.refusal[root.Name]; r != nil {
 		c := *r
 		refusal = &c
 	}
 	h.pending.mu.Unlock()
-	sort.Slice(recs, func(i, j int) bool { return recs[i].Path < recs[j].Path })
-
 	h.diskStateMu.Lock()
 	defer h.diskStateMu.Unlock()
 	d, _ := readDiskState(cs, li, root.Name)
-	d.Pending = recs
 	d.LastRefusal = refusal
 	if err := writeDiskState(cs, li, root.Name, d); err != nil {
 		h.logf("host-filesystem: write the disk-state record of %q: %v", root.Name, err)
 	}
+}
+
+// readPendingRecords is every pending write kept for root: one record per
+// path, and the entries a disk-state record written before per-path records
+// still carries (legacy, migrated by restorePending).
+func readPendingRecords(cs store.ContentStore, li store.LocationIndex, root string) (perPath []pendingWrite, legacy []pendingWrite) {
+	prefix := watchPathPrefix + root + pendingLeaf
+	for _, e := range li.List(prefix) {
+		if _, ok := relativeUnder(e.Path, prefix); !ok {
+			continue
+		}
+		ent, ok := cs.Get(e.Hash)
+		if !ok {
+			continue
+		}
+		var rec pendingWrite
+		if err := ecf.Decode(ent.Data, &rec); err != nil || rec.Path == "" {
+			continue
+		}
+		perPath = append(perPath, rec)
+	}
+	d, _ := readDiskState(cs, li, root)
+	return perPath, d.Pending
 }
 
 // restorePending loads root's pending writes from its disk-state record when
@@ -477,10 +554,11 @@ func (h *Handler) savePending(root *RootMapping) {
 func (h *Handler) restorePending(cs store.ContentStore, li store.LocationIndex, root *RootMapping) {
 	h.diskStateMu.Lock()
 	d, _ := readDiskState(cs, li, root.Name)
+	perPath, legacy := readPendingRecords(cs, li, root.Name)
 	h.diskStateMu.Unlock()
 
 	kept := 0
-	stale := false
+	var touched []string // records to rewrite or clear: stale, or migrated
 	h.pending.mu.Lock()
 	h.pending.init()
 	byPath := h.pending.byRoot[root.Name]
@@ -488,16 +566,23 @@ func (h *Handler) restorePending(cs store.ContentStore, li store.LocationIndex, 
 		byPath = map[string]*pendingState{}
 		h.pending.byRoot[root.Name] = byPath
 	}
-	for _, rec := range d.Pending {
+	for i, rec := range append(perPath, legacy...) {
+		isLegacy := i >= len(perPath)
 		if _, have := byPath[rec.Path]; have {
+			if isLegacy {
+				touched = append(touched, rec.Path)
+			}
 			continue
 		}
 		if cur, ok := li.Get(rec.Path); !ok || cur != rec.Entity {
-			stale = true
+			touched = append(touched, rec.Path)
 			continue
 		}
 		byPath[rec.Path] = &pendingState{rec: rec, waiting: map[hash.Hash]struct{}{}}
 		kept++
+		if isLegacy {
+			touched = append(touched, rec.Path)
+		}
 	}
 	if d.LastRefusal != nil && h.pending.refusal[root.Name] == nil {
 		r := *d.LastRefusal
@@ -507,8 +592,18 @@ func (h *Handler) restorePending(cs store.ContentStore, li store.LocationIndex, 
 	if kept > 0 {
 		h.logf("host-filesystem: root %q keeps %d pending write(s) from before this start; each lands when its path is written again (§5.3, §5.6)", root.Name, kept)
 	}
-	if stale {
-		h.savePending(root)
+	for _, p := range touched {
+		h.savePendingPath(root, p)
+	}
+	if len(legacy) > 0 {
+		h.diskStateMu.Lock()
+		if d, ok := readDiskState(cs, li, root.Name); ok {
+			d.Pending = nil
+			if err := writeDiskState(cs, li, root.Name, d); err != nil {
+				h.logf("host-filesystem: migrate the pending writes of %q: %v", root.Name, err)
+			}
+		}
+		h.diskStateMu.Unlock()
 	}
 }
 

@@ -84,8 +84,9 @@ func pathHistoryLines(w *pfWalk, order []hash.Hash, path string, short func(hash
 			line += fmt.Sprintf(" writes=%v", w.writes(v, path))
 		}
 		if len(e.Parents) > 1 {
-			F := w.frontierOf(path, e.Parents)
-			line += fmt.Sprintf(" F %s B %s", shorts(F), shorts(w.perPathBase(path, F)))
+			F, open := w.frontierOf(path, e.Parents)
+			B, at := w.perPathBase(path, F)
+			line += fmt.Sprintf(" F %s open %s B %s at %s", shorts(F), shorts(open), shorts(B), short(at))
 		}
 		if w.err != nil {
 			line += " WALK FAILED: " + w.err.Error()

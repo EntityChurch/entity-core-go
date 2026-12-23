@@ -84,24 +84,22 @@ var ErrMintCaveatDenied = fmt.Errorf("%w: a delegation caveat of the presented c
 // THE DEPTH ARITHMETIC LIVES HERE, and only here: the minted authority is
 // j + 1 hops below chain[j], so it carries min over j of
 // (max_delegation_depth_j − (j + 1)) — the draft's text (§5.7 mint_caveats;
-// §9 item 1, FM-09f-1 models it against D_j − j and D_j − (j + 2)). Every
-// term is >= 0 when it is reached: a link at which it would be negative has
-// denied (j >= D_j).
+// §9 item 1, modeled exact by formalization against D_j − j and
+// D_j − (j + 2)). It is computed only after every link has admitted the
+// child (-N Am. 4 13.2), so no term is negative: a link at which one would
+// be has denied (j >= D_j). A denying chain carries depth 0 (§10.4: one with
+// no hops left gives 0, and one that denies outright cannot yield more), so
+// a caller that does not refuse never mints a depth read off a chain that
+// denied.
 //
 // The caller decides the empty-grants exemption: a mint whose grants are
 // empty is never refused for a caveat (-N rule 4, N-e).
 func MintCaveats(chain []types.CapabilityTokenData, createdAt uint64) (MintCarry, error) {
 	var carry MintCarry
-	for j, link := range chain {
+	for _, link := range chain {
 		c := link.DelegationCaveats
 		if c == nil || c.Unread != "" {
 			continue // a value not understood denies below
-		}
-		if c.MaxDelegationDepth != nil && *c.MaxDelegationDepth >= uint64(j)+1 {
-			left := *c.MaxDelegationDepth - (uint64(j) + 1)
-			if carry.Depth == nil || left < *carry.Depth {
-				carry.Depth = &left
-			}
 		}
 		if c.MaxDelegationTTL != nil {
 			if t := *c.MaxDelegationTTL; carry.TTL == nil || t < *carry.TTL {
@@ -117,9 +115,22 @@ func MintCaveats(chain []types.CapabilityTokenData, createdAt uint64) (MintCarry
 	}
 	for j, link := range chain {
 		if err := checkDelegationCaveats(link, child, j, true); err != nil {
-			// The carry is returned with the refusal: a caller that does
-			// not refuse (the handshake, -N §4.4) still clamps by its ttl.
+			// The ttl is returned with the refusal, for a caller that does
+			// not refuse (the handshake, -N §4.4): it still clamps by it.
+			zero := uint64(0)
+			carry.Depth = &zero
 			return carry, fmt.Errorf("%w: link %d: %v", ErrMintCaveatDenied, j, err)
+		}
+	}
+	// Admitted: j + 1 <= max_delegation_depth_j wherever it is present.
+	for j, link := range chain {
+		c := link.DelegationCaveats
+		if c == nil || c.MaxDelegationDepth == nil {
+			continue
+		}
+		left := *c.MaxDelegationDepth - (uint64(j) + 1)
+		if carry.Depth == nil || left < *carry.Depth {
+			carry.Depth = &left
 		}
 	}
 	return carry, nil

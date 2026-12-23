@@ -63,6 +63,16 @@ func (h *Handler) handleDefine(ctx context.Context, req *handler.Request) (*hand
 			"grants is required (a role with no grants is meaningless)")
 	}
 
+	// ROLE Am. 3 §10.3: each proposed grant is judged readable (core §3.6,
+	// at mint) BEFORE RL2, so 403 scope_exceeds_authority is reserved for
+	// real excess. A role definition is where a mint's grants are written
+	// down; a peers template is unreadable (§10.2) and is refused here.
+	if !mutRoleRL2First {
+		if code, msg := capability.MintReadabilityRefusal(body.Grants); code != "" {
+			return handler.NewErrorResponse(400, code, msg+" ("+defInfo.RoleName+", EXTENSION-ROLE §9.6)")
+		}
+	}
+
 	// RL2 at definition-write time: caller's capability must cover the
 	// proposed grants. Templates aren't resolved at this point (the
 	// assignee is unknown until assign), so we check against the
@@ -104,6 +114,11 @@ func (h *Handler) handleDefine(ctx context.Context, req *handler.Request) (*hand
 		return handler.NewErrorResponse(403, "scope_exceeds_authority",
 			"caller capability does not cover proposed grants for "+
 				defInfo.RoleName+" (RL2 at definition-write time)")
+	}
+	if mutRoleRL2First {
+		if code, msg := capability.MintReadabilityRefusal(body.Grants); code != "" {
+			return handler.NewErrorResponse(400, code, msg)
+		}
 	}
 
 	def := types.RoleData{

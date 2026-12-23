@@ -499,6 +499,9 @@ func (h *Handler) addRootInMemory(name string, cfg RootConfigData) error {
 		return fmt.Errorf("resolve filesystem root: %w", err)
 	}
 	prefix := RootPrefix(name)
+	if !cfg.ReadOnly { // a read-only root is never written, so it keeps the legacy trash, refused
+		h.migrateLegacyTrash(absRoot)
+	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -519,4 +522,39 @@ func (h *Handler) addRootInMemory(name string, cfg RootConfigData) error {
 		PublishDescriptors: cfg.PublishDescriptors,
 	}
 	return nil
+}
+
+// RemoveRoot is the owner's removal of a root's configuration, the inverse
+// of AddRoot: the configuration at system/config/host/filesystem/root/{name}
+// is unbound and the root is unconfigured (unconfigure).
+func (h *Handler) RemoveRoot(name string, li store.LocationIndex) error {
+	if _, _, err := li.Remove(configPathPrefix + name); err != nil {
+		return fmt.Errorf("unbind root config %q: %w", name, err)
+	}
+	h.unconfigure(name)
+	return nil
+}
+
+// unconfigure is a root whose configuration was removed, by RemoveRoot or by
+// any write that unbinds it in the tree (reverseWriteLoop). The root is no
+// longer mapped, so every operation under it answers 404
+// root_mapping_not_found and nothing under it reaches the disk (§8.1), and
+// its watcher stops: events it observed while the root was configured go out
+// in its final flush, and nothing after.
+//
+// ⛔ Am. 12 A12-1: nothing under host/filesystem/{name}/ is unbound. An unbind
+// there is a deletion, carried to every replica sharing the prefix, and the
+// removal of a configuration says nothing about the files. The disk-state
+// record is kept (A12-2: the host's to keep or drop).
+func (h *Handler) unconfigure(name string) {
+	h.mu.Lock()
+	delete(h.roots, name)
+	w, ok := h.watchers[name]
+	if ok {
+		delete(h.watchers, name)
+	}
+	h.mu.Unlock()
+	if ok {
+		w.Stop() // waits for its final flush; never under h.mu
+	}
 }

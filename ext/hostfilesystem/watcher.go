@@ -439,6 +439,23 @@ func (w *watcher) rescan() {
 	w.reconcile(found)
 }
 
+// rescanLater runs a rescan on its own goroutine, counted so Stop waits for
+// it, unless the watcher is stopping.
+func (w *watcher) rescanLater() {
+	w.mu.Lock()
+	if w.stopped {
+		w.mu.Unlock()
+		return
+	}
+	w.running.Add(1)
+	w.mu.Unlock()
+	go func() {
+		defer w.running.Done()
+		w.logf("host-filesystem: a directory left %s with files bound beneath it: rescanning", w.root.FSRoot)
+		w.rescan()
+	}()
+}
+
 // rescanWalk is the rescan's walk: it queues what it finds, records each
 // tree path in found, and returns the walk's error (walkIncomplete when it
 // went on past something it could not read).
@@ -540,6 +557,18 @@ func (w *watcher) flush() {
 	w.logf("host-filesystem: flush %d pending events", len(pending))
 
 	b := w.binder()
+	// A directory that left the root in one move (a rename out, or a removal
+	// the OS reports once for the directory) names no file beneath it, and
+	// the files bound there are gone with no event of their own. A rescan
+	// finds them: its reconcile unbinds only what this peer saw on its disk
+	// (A11-1), holds a mass unbind for the owner (Am. 7 18.2) and checks the
+	// root's identity first (18.1), so nothing here unbinds by inference.
+	subtreeGone := false
+	defer func() {
+		if subtreeGone && w.owner != nil {
+			w.rescanLater()
+		}
+	}()
 	for relPath, evtType := range pending {
 		fsPath := filepath.Join(w.root.FSRoot, relPath)
 		// §8.5a: the name relPath is bound under, if any (names.go).
@@ -570,6 +599,9 @@ func (w *watcher) flush() {
 		if evtType == fsDeleted {
 			if err := b.remove(treePath); err != nil {
 				w.logf("host-filesystem: watcher unbind error for %s: %v", treePath, err)
+			}
+			if !subtreeGone && len(w.li.List(treePath+"/")) > 0 {
+				subtreeGone = true
 			}
 			w.forgetSeen(treePath)
 			// L7: drop cache entry; the path no longer maps to a blob.

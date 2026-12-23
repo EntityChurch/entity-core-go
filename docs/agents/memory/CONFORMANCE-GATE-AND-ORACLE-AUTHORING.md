@@ -1500,7 +1500,7 @@ write it names. `resolvedBy`: a recorded put or delete at the path whose writing
 never an auto-version of what a merge left, so a transcription that drops a write is still a K5.
 
 
-## A test that carries a row's name is that row only once the row's own mutation turns it red (2026-12-17 (d), candidate)
+## A test that carries a row's name is that row only once the row's own mutation turns it red (2026-12-17 (d); ratified 2026-12-20: second bite)
 
 **What happened.** FOLLOWING §28.4 named `REV-CHECKOUT-LEAVES-A-LIVE-WRITE` with the mutation *"the unconditional
 bind"*. go already had `TestRevCheckoutLeavesALiveWrite`, so the row looked covered. Built under `mut_checkoutbind` it
@@ -1511,7 +1511,29 @@ The name matched; the seam did not.
 **The rule:** before claiming an existing test is a named row, build the row's named mutation and run the test under
 it. Green means it is a different row, however it is named. Write the row's own test, and say in both docstrings
 which seam each one drives. Enforcement: `TestFollowingAm16_RevCheckoutLeavesALiveWrite` (red under
-`mut_checkoutbind`; the gap test is not). Candidate: one bite.
+`mut_checkoutbind`; the gap test is not).
+
+**The second bite (2026-12-20, PROCESS §23.4), in another shape: the same row on another surface.** §23.4 names
+`PROC-31`'s mutations: private sequences, an erase with the whole pen, a dropped pending wrap. Each was red in the
+emulator's own rows (`ext/hostprocess/internal/vt`), and those rows carry `PROC-31`'s id. **On the wire,
+`mut_wholepenerase` and `mut_droppendingwrap` were both green.** The wire fixture never erased under a pen, and a wire
+client cannot put the ① screen on a waiting cursor. Red in process said nothing about the wire row. **The rule, as
+ratified:** a row is the row its mutation reddens **on the surface the row runs on**. Build every named mutation, run
+the wire row under each, and draw the fixture so the state survives to the screen. `-31` keeps an erased row with a
+region that the lines scroll beneath. Where the wire cannot reach a mutation, a sibling row that can carries it, and
+both rows say so: `-32` carries the pending wrap. Enforcement: `scripts/host-process-mutations.sh`, a table of tag →
+the rows it reddens, exit 1 on any difference, run before sending any `host_process` score.
+
+## A reader compares what is seen, never its own capture text (2026-12-20, candidate)
+
+**What happened.** go's `PROC-31` rebuilt in tmux and compared `capture-pane -e` text. That text repeats how the bytes
+were written. A blank written as a space and a blank never written capture differently, and so do a colour reset and
+a colour left implied. Against go's own screen it agreed, by chance: go's emulator writes the way tmux captures.
+Against rust's screen it failed on every row, for cells that look identical. **The rule:** a rebuild row parses its
+reader's output into what is seen (`tmuxread.asSeenLines`: a glyph with its rendition; a blank by its background and
+what draws across it; trailing blanks that show nothing dropped), and is shown green against **another kernel's**
+writer before it is trusted. Green against your own writer proves only that the two share habits. Enforcement:
+`asSeenLines` in both `tmuxread` copies; the score at rust `7838e723`, 31/0/0 (`-20-e`). Candidate: one bite.
 
 ## A row about what a caller cannot do presents a capability holding only that row's entries (2026-12-18 (j), candidate)
 

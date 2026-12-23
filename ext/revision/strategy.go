@@ -56,6 +56,11 @@ type mergeStrategyResult struct {
 	resolved           bool
 	hash               hash.Hash
 	additionalBindings []additionalBinding
+	// none: a handler answered, well formed, that it resolves nothing. Only
+	// this hands a peer's own resolution on to the next entry; a handler
+	// the peer does not serve, or whose answer it cannot use, ends the
+	// cascade (per-file Am. 14 §23.7).
+	none bool
 }
 
 // findMergeStrategy determines the merge strategy for a given path.
@@ -110,13 +115,26 @@ func findMergeStrategy(hctx *handler.HandlerContext, prefix, relPath string, ove
 // config at relPath; false where neither is configured (the default
 // three-way is no configuration, per-file §9.3).
 func peerMergeConfig(hctx *handler.HandlerContext, relPath string, typeNames []string) (strategyChoice, bool) {
+	if es := peerMergeEntries(hctx, relPath, typeNames); len(es) > 0 {
+		return es[0].strategyChoice, true
+	}
+	return strategyChoice{}, false
+}
+
+// ownEntry is one entry of a peer's own configuration, and whether it is
+// the per-path one.
+type ownEntry struct {
+	strategyChoice
+	path bool
+}
+
+// peerMergeEntries is §5.1's Which configuration, in its order: the per-type
+// entry of each of typeNames (in content order) that has one, then the most
+// specific per-path entry at relPath. A peer's own resolution tries each
+// until one decides.
+func peerMergeEntries(hctx *handler.HandlerContext, relPath string, typeNames []string) []ownEntry {
+	var out []ownEntry
 	// Step 1 (§5.1): Per-type merge config, keyed by ENTITY TYPE.
-	//
-	// "Check local type first (existing entity), then remote type (incoming).
-	// When types differ, both configs get a chance — either side's handler may
-	// understand cross-type merge. When types are the same, only one lookup
-	// occurs." Ordering is normative: local wins a tie, so two peers merging
-	// the same pair reach the same config.
 	for _, typeName := range typeNames {
 		ent, ok := lookupEntity(hctx, mergeConfigTypeScope(typeName))
 		if !ok {
@@ -133,7 +151,7 @@ func peerMergeConfig(hctx *handler.HandlerContext, relPath string, typeNames []s
 		if ValidateMergeStrategy(cfg.Strategy, cfg.Handler) != nil {
 			continue
 		}
-		return strategyChoice{strategy: mergeStrategy(cfg.Strategy), handlerPath: cfg.Handler}, true
+		out = append(out, ownEntry{strategyChoice: strategyChoice{strategy: mergeStrategy(cfg.Strategy), handlerPath: cfg.Handler}})
 	}
 
 	// Step 2 (§5.1): Per-path merge config.
@@ -164,7 +182,10 @@ func peerMergeConfig(hctx *handler.HandlerContext, relPath string, typeNames []s
 			haveBest = true
 		}
 	}
-	return bestMatch, haveBest
+	if haveBest {
+		out = append(out, ownEntry{strategyChoice: bestMatch, path: true})
+	}
+	return out
 }
 
 // mergeConfigTypesToCheck returns the entity type names to consult for a
@@ -403,6 +424,10 @@ func applyMergeStrategy(ctx context.Context, hctx *handler.HandlerContext, cs st
 //     merged tree, which is the one outcome here that would corrupt state
 //     rather than merely record a conflict.
 //
+// Of the unresolved outcomes, only a well-formed answer of resolved: false
+// sets none (per-file Am. 14 §23.7): a handler not served, an error, or an
+// answer this peer cannot use is no decision of the handler's.
+//
 // A nil ctx/hctx (direct unit-test call sites for built-in strategies) yields a
 // conflict entity rather than a panic.
 func dispatchMergeHandler(ctx context.Context, hctx *handler.HandlerContext, handlerPath string, base, local, remote hash.Hash) mergeStrategyResult {
@@ -430,7 +455,13 @@ func dispatchMergeHandler(ctx context.Context, hctx *handler.HandlerContext, han
 	}
 
 	out, err := types.RevisionMergeResponseDataFromEntity(resp.Result)
-	if err != nil || !out.Resolved || out.Entity.IsZero() {
+	if err != nil {
+		return mergeStrategyResult{resolved: false}
+	}
+	if !out.Resolved {
+		return mergeStrategyResult{resolved: false, none: true}
+	}
+	if out.Entity.IsZero() {
 		return mergeStrategyResult{resolved: false}
 	}
 	// Disposition 3: a hash we cannot resolve must not reach the merged tree.

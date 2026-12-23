@@ -468,7 +468,7 @@ same binding is no arrival. The row binds the pointer in the later sync, and the
 lesson:** a ruling that keeps a statement *"until it verifies"* is only half built if nothing can make it verify —
 drive the *until*, not only the keep.
 
-## A read that failed is not an absence — and the error channel has to exist before a caller can use it (2026-11-20; second bite 2026-12-16) — RATIFIED
+## A read that failed is not an absence — and the error channel has to exist before a caller can use it (2026-11-20; second bite 2026-12-16; third 2026-12-20) — RATIFIED
 
 **Symptom:** a revocation, a sweep or an admission decision answers as though nothing were there, while the store
 actually failed the read. `SqliteLocationIndex.Get` and `SqliteContentStore.Get` folded every SQL error, and every
@@ -505,6 +505,20 @@ it is wrong under a hash, and a cache keeps it.**
 **Gate (this shape, this walk):** every content read in `ext/revision/perfile.go` goes through `pfWalk.get`, which
 fails the walk `incomplete_walk` on a miss: `TestPerFile_EveryWalkReadIsChecked` (source-reading, fails if it matches
 nothing) and `TestPerFile_AMissingReadFailsTheWalk`. The authority-deciding plain `Get`s elsewhere still have no gate.
+
+**Third bite, the caller's shape (2026-12-20, `cmd/disk-sync`, go against a rust peer on its default build):** the walk
+now failed correctly, and the caller read the failure as a pass. §3.7's going-in check returned `nil` from
+`checkHistory` with `w.err = incomplete_walk` set, and `merge` tested only the `nil`. So a version refused `409` was let
+in by the next pull of any head above it. Why the walk failed: `baseRoot`'s shared cache kept a root computed into the
+refused check's scratch store, whose nodes were discarded with it. **A failed check is not a pass, and a cache entry
+names a hash, never the bytes behind it.** Found by driving two real peers twice, then tracing the version: the first
+check said `409`, the second said nothing.
+
+**Gate:** `checkGoingIn` is the one reader. `409 derived_mismatch` on a mismatch, `walkFailure` on any error but a
+shallow boundary (G-16g-3, ruled). `baseRoot` recomputes a cached root its store does not hold.
+`TestPerFile_ARefusedVersionIsRefusedAgainAndAnIncompleteCheckRefuses` (red under `mut_pftrustcachedbase` and under
+`mut_pffailedcheckpasses`; both at once reproduce the field defect) and `TestPerFile_CheckHistoryIsCalledOnlyThroughCheckGoingIn`
+(source-reading, fails if it finds no definition).
 
 ## The wire surface is authored under the connection's active format, never the home — and only a mixed-format run can see it (2026-11-22)
 
@@ -711,22 +725,50 @@ up the finding: the site may be the smaller half.
   not held (counting it as no parent, so a merge over a shallow history can complete), the walk pruned on that cut
   generation. A descent *through* a version not held then answered "does not descend" with no error, where it had
   failed as shallow history before. Nothing downstream could tell a known "no" from an unknown one. Rule: a bound
-  computed across what is not held is never a pruning bound. A walk that must cross a boundary to answer fails there,
-  except where the answer is known without crossing: a target the walked version is an ancestor of can lie below it
-  only in a cycle. Gates: `TestPerFile_ADescentThroughAVersionNotHeldIsUnknown`, `TestPerFile_RevShallowRelation3`.
+  computed across what is not held is never a pruning bound. Since per-file Am. 14 (§23.2) the descent test has
+  three answers (`pfWalk.descent`): a line ending at a version whose parents are not all held ends with *no* only
+  where the target descends from that version through held versions, the walk goes on through the held parents, and
+  an unanswered test is never *no*. Gates: `TestPerFile_ADescentThroughAVersionNotHeldIsUnknown`
+  (`mut_shallowparentnone`), `TestPerFile_ADescentFoundPastAnUnansweredLineIsYes`.
+- *A boundary read as a write* (fourth shape, go `cfa1daf7`, ruled unsound by arch -20-a). To let a merge over a
+  shallow history complete, the per-path base took a boundary's binding as its write. Below a boundary the writes to
+  a path are one or several, and the walk cannot know which: a sync merge field-merging two writes leaves no record,
+  so the boundary binds the result and wrote nothing. A base of two leaves the path open, so the guess resolved what
+  a deep peer leaves open, and two peers minted two versions. Rule (§23.2): a walk never asks whether a boundary
+  writes a path. It answers in three cases only, and the third (a base at one writing boundary) is kept only where
+  it leaves the path open, as a base of several would. Gates: `TestPerFile_RevShallowBaseAtABoundary`
+  (`mut_shallowboundarybase`), wire `rev_shallow_base_at_a_boundary_is_no_answer`.
 - *A registration that drops its error.* `Handler.RegisterTypes` calls `ReflectType` and discards the error. A type
   whose shape cannot be reflected (a nested struct with no registered type) is simply not installed, and nothing
   says so. Only a wire row asking for the type saw it. Gate: `TestRegisterTypes_TheConflictRecordIsFourPointZeros`
   (`ext/revision`), the conflict record only. **Not swept:** every handler's `RegisterTypes` drops these errors the
   same way, and a check over all of them is owed.
 
-**Three bites in three shapes: this is a discipline, not a candidate.** An operation that cannot finish its question
+- *A handler not served read as one that returned none* (fifth shape, go `0deee97a` G-20c-1, declined by arch -20-d as
+  per-file §23.7). §5.1's own resolution tries entries "until one decides". go and rust both tried the next entry after
+  a handler the peer does not serve, and go's wire arm depended on that, because its validator serves no handler. A
+  peer without the handler knows nothing of what the handler would decide. Falling through writes a later entry's
+  resolution where a peer serving it writes the handler's, so two automatic writes reach the person as a conflict.
+  Rule: only a well-formed `resolved: false` hands the path on. Not served, an error, a refusal or an unusable answer
+  ends the cascade and writes nothing (go's G-20d-1 reading). Gates: `TestDispatchMergeHandler_OnlyAnAnsweredNoneHandsThePathOn`,
+  the unserved arms of `TestPerFile_RevOwnResolutionWhichConfig` (`mut_ownunservednone`), wire
+  `rev_pf_own_resolution_which_config`. **The lesson is in when it happened:** this entry was written the session
+  before, and go then stated a reading of the same shape in the same packet. It was framed as a test convenience
+  (*"the validator cannot host a handler"*). **When a row needs a reading to be drivable, test that reading against
+  this entry before stating it.**
+
+**Five bites in five shapes: this is a discipline, not a candidate.** An operation that cannot finish its question
 reports that distinctly. It never returns the answer that finishing would have given in the common case.
 
 
 ## A content-addressed result is computed from what names it, and nothing else (2026-12-16, the per-file spike)
 
 Three defects in one spike, each the same shape: the minted bytes depended on something the version does not name.
+
+A fourth, in a condition rather than in bytes (go `cfa1daf7`, 2026-12-19; arch -20-a): a boundary was stood on only
+where *every version the walk read* descended from it. What a walk reads is what a kernel happens to load (`w.ents`),
+so the answer depended on the walk's order and caching, never only on the history. A cross-peer answer is a function
+of the history: a condition that reads "what this walk touched" is the same defect as bytes that read the heads.
 
 - **The merge read the heads; the version names the cover.** go's first sync merge computed the state from the two
   heads it was asked to merge, and minted `{root, parents: cover}`. A checking peer recomputes from the parents, which
@@ -797,3 +839,23 @@ version's parents is listed with why it is right about set-nodes; a new one fail
 `silent` fails a run when any peer bound a lost-error marker (an error a dispatch had no caller to hand to); red under
 `mut_admitrecheck`. Its first version listed the absolute path and read nothing — the markers are peer-relative — so
 it reported clean while switched off: read both spellings, and prove the claim red before trusting its green.
+
+## A sync that passes one file at a time proves nothing about a burst (disk-sync bulk, 2026-12-20) — ANTI-PATTERN, first bite
+
+disk-sync's seven one-file legs passed 7/7. The same pull with 300 files at once (`BULK=1 ./scripts/test-disk-sync.sh`)
+found three silent defects, none visible one file at a time:
+
+- **A bounded, non-blocking fan-out loses events, and a consumer whose effect cannot be re-derived loses data with
+  them.** The reverse write's sink held 256; a pull binds a file in about two events; 137 of 300 files never reached
+  the disk, logged only under debug. A bigger buffer moves the cliff; it does not remove it. **The tell:** a channel
+  sized by a constant, a `select { case sink <- e: default: drop }`, and a consumer that cannot rebuild what it missed
+  (here: §16.1 admits bytes for the writer the *event* names). Fix both halves, or route the half you cannot fix.
+- **A persisted record rewritten whole at every change is O(N²) under a burst.** One disk-state record carried every
+  pending write; 300 files stored 10 MB, and history kept every copy. One record per item.
+- **An OS event for a directory names no file under it.** A directory renamed out of a watched root is one inotify
+  event; unbinding that one path left every file beneath it bound. Rust had the same defect.
+
+**The rule:** a sync, a watcher or a reverse write is not measured until it has carried hundreds of changes in one
+burst, a directory moved as a unit, and a tool that rewrites its own files (`git`). Gates:
+`TestPending_EachWriteIsItsOwnRecordAndTheCostIsLinear`, `dir_moved_out_test.go`,
+`TestHFS18_ADirectoryLeftEmptyByARemoteDeletionGoesWithIt`; the sink loss is routed (arch G-20j-1).

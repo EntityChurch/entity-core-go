@@ -37,8 +37,8 @@ func (h *Handler) pfGoIn(ctx context.Context, hctx *handler.HandlerContext, para
 	chk := newPfWalk(newScratchContent(hctx.Store), chkCache)
 	marks := &checkMarks{li: hctx.LocationIndex, ph: PrefixHash(params.Prefix), readOnly: dry}
 	chk.marks = marks
-	if bad := chk.checkHistory(remote); bad != nil {
-		return derivedMismatchResponse(bad)
+	if resp := chk.checkGoingIn(remote, "merge"); resp != nil {
+		return resp
 	}
 
 	var warnings []types.RevisionCascadeWarningData
@@ -135,17 +135,21 @@ func (h *Handler) pfGoIn(ctx context.Context, hctx *handler.HandlerContext, para
 	// merge left open is its own write, on top, in this same going-in.
 	if !asked && len(m.cover) > 1 && len(m.open) > 0 {
 		own := pfOwnConfig{
-			entry: func(p string, typeNames []string) (mergeStrategy, string, bool) {
-				c, ok := peerMergeConfig(hctx, p, typeNames)
-				return c.strategy, c.handlerPath, ok
+			entries: func(p string, typeNames []string) []ownEntry {
+				return peerMergeEntries(hctx, p, typeNames)
 			},
 			deletion: func(p string) (string, bool) {
 				d, ok := peerDeletionConfig(hctx, p)
 				return string(d), ok
 			},
-			resolve: func(_, handlerPath string, base, l, r hash.Hash) (hash.Hash, bool) {
-				res := dispatchMergeHandler(ctx, hctx, handlerPath, base, l, r)
-				return res.hash, res.resolved
+			resolve: func(_, handlerPath string, base, l, r hash.Hash) (hash.Hash, ownAnswer) {
+				switch res := dispatchMergeHandler(ctx, hctx, handlerPath, base, l, r); {
+				case res.resolved:
+					return res.hash, ownDecides
+				case res.none:
+					return hash.Hash{}, ownNext
+				}
+				return hash.Hash{}, ownEnds // §23.7: not served, or no answer it can use
 			},
 		}
 		if v, ok := w.ownResolutions(target, m.open, own); ok {

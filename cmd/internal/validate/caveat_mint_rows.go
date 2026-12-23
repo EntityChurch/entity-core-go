@@ -22,31 +22,34 @@ import (
 // configure and tree:get, and the entry is the ceiling of every ask. F
 // delegates the links beneath its root with its own key (the rows' chains are
 // F's, granter = grantee = F), so a refusal names a caveat and nothing else.
-// CAVEAT-MINT-3 and -5 are where an off-by-one in the depth arithmetic shows.
+// CAVEAT-MINT-3 and -5b are where an off-by-one in the depth arithmetic shows
+// (Am. 4 13.1: -5 expects 0, where a saturating D_j − (j + 2) also lands).
 // CAVEAT-MINT-7 and -8 are Amendment 1's (section 10.6): a denying chain yields
 // depth 0 at a handshake (section 10.4), and the ttl clamp binds what is held
 // (section 10.3).
 const (
 	caveatMintRef = "core PROPOSAL-POST-0.8.4-N DRAFT 1 N1 (ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request rule 4, §5.7 mint_caveats)"
 
-	rowCaveatMint1 = "caveat_mint_request_under_no_delegation_refused"
-	rowCaveatMint2 = "caveat_mint_configure_under_no_delegation_refused"
-	rowCaveatMint3 = "caveat_mint_request_carries_the_depth_that_remains"
-	rowCaveatMint4 = "caveat_mint_request_lifetime_within_the_ttl"
-	rowCaveatMint5 = "caveat_mint_request_depth_from_an_ancestor"
-	rowCaveatMint6 = "caveat_mint_handshake_under_a_configured_entry_carries_its_depth"
-	rowCaveatMint7 = "caveat_mint_handshake_under_a_denying_chain_carries_depth_zero"
-	rowCaveatMint8 = "caveat_mint_ttl_clamp_binds_what_is_held_never_the_entry"
+	rowCaveatMint1  = "caveat_mint_request_under_no_delegation_refused"
+	rowCaveatMint2  = "caveat_mint_configure_under_no_delegation_refused"
+	rowCaveatMint3  = "caveat_mint_request_carries_the_depth_that_remains"
+	rowCaveatMint4  = "caveat_mint_request_lifetime_within_the_ttl"
+	rowCaveatMint5  = "caveat_mint_request_depth_from_an_ancestor"
+	rowCaveatMint5b = "caveat_mint_request_depth_from_an_ancestor_above_the_floor"
+	rowCaveatMint6  = "caveat_mint_handshake_under_a_configured_entry_carries_its_depth"
+	rowCaveatMint7  = "caveat_mint_handshake_under_a_denying_chain_carries_depth_zero"
+	rowCaveatMint8  = "caveat_mint_ttl_clamp_binds_what_is_held_never_the_entry"
 
 	// Each declaration is one literal, so the conformance register reads it.
-	refCaveatMint1 = "core PROPOSAL-POST-0.8.4-N DRAFT 1, its row CAVEAT-MINT-1 (N1; ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request rule 4, §5.7 mint_caveats) — a request presenting a leaf delegated from the handshake root and carrying delegation_caveats {no_delegation: true} is 403 capability_denied and writes no issuance record, even though the leaf covers system/capability:request and the ask is within it: that antecedent is established by the control arm, the same leaf without delegation_caveats, which mints (200)"
-	refCaveatMint2 = "core PROPOSAL-POST-0.8.4-N DRAFT 1, its row CAVEAT-MINT-2 (N1; ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request rule 4, §5.7 mint_caveats) — configure for another peer X, presenting a leaf carrying {no_delegation: true} whose grants cover the entry, is 403 capability_denied and writes nothing at system/capability/policy/{X}, even though the leaf covers configure on that path: the control arm establishes it, the same leaf without delegation_caveats writes the entry (200). Not applicable where the deployment grants no policy covering configure"
-	refCaveatMint3 = "core PROPOSAL-POST-0.8.4-N DRAFT 1, its row CAVEAT-MINT-3 (N1; ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request rule 4, §5.7 mint_caveats) — a request under a leaf carrying {max_delegation_depth: 2} mints a token carrying max_delegation_depth 1: a child delegated from the token is admitted and a grandchild is 403 capability_denied; under {max_delegation_depth: 1} the token carries 0 and its first child is 403 capability_denied"
-	refCaveatMint4 = "core PROPOSAL-POST-0.8.4-N DRAFT 1, its row CAVEAT-MINT-4 (N1; ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request rule 4, §5.7 mint_caveats) — a request with ttl_ms 3600000 under a leaf carrying {max_delegation_ttl: 60000} and expiring a day out answers 200 (clamped, never refused), its token's expires_at exactly created_at + 60000 and carrying no max_delegation_ttl; control: the leaf without caveats gives exactly created_at + 3600000 and no delegation_caveats"
-	refCaveatMint5 = "core PROPOSAL-POST-0.8.4-N DRAFT 1, its row CAVEAT-MINT-5 (N1; ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request rule 4, §5.7 mint_caveats) — a three-link chain (the handshake root, a link carrying {max_delegation_depth: 2}, a caveat-free leaf beneath it): request mints a token carrying max_delegation_depth 0 (2 − 2); with that link at {max_delegation_depth: 1} the presented chain is admitted (a tree:get under it answers 200) and the mint is 403 capability_denied"
-	refCaveatMint6 = "core PROPOSAL-POST-0.8.4-N DRAFT 1, its row CAVEAT-MINT-6 (N1; ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request rule 4, §5.7 mint_caveats, §4.4) — configure for X under a leaf carrying {max_delegation_depth: 2} succeeds and X's next handshake token carries max_delegation_depth 1, the entry holding no member it did not hold before; control: under {no_delegation: true}, configure for X with grants: [] (the withdrawal form) answers 200 and is written. Not applicable where the deployment grants no policy covering configure"
-	refCaveatMint7 = "core PROPOSAL-POST-0.8.4-N Am. 1 section 10.6, its row CAVEAT-MINT-7 (section 10.4; ENTITY-CORE-PROTOCOL §4.4, §6.2 Mints at a caller's request rule 4) — configure for X with grants: [] under a leaf carrying {no_delegation: true} answers 200 (an empty mint passes nothing on), and X's next handshake token carries max_delegation_depth 0 and the floor's grants: a chain that denies outright is stricter than one with no hops left, so what it yields is no more delegable; the handshake is not a mint at a caller's request and does not refuse. Control: a handshake with no entry for the identity carries no delegation_caveats. Not applicable where the deployment grants no policy covering configure"
-	refCaveatMint8 = "core PROPOSAL-POST-0.8.4-N Am. 1 section 10.6, its row CAVEAT-MINT-8 (section 10.3; ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request rule 4, §4.4) — under a leaf carrying {max_delegation_ttl: 60000} and expiring a day out: ① register of a handler whose grant scope the leaf covers stores a grant whose expires_at is no later than its created_at + 60000; ② configure for X writes an entry whose expires_at is not clamped to 60000, and X's next handshake token expires no later than its own created_at + 60000. The clamp binds what is held — a token, a handler's grant — never a policy entry, which no one holds. Control: the leaf without caveats clamps neither. Not applicable where the deployment grants no policy covering configure and register"
+	refCaveatMint1  = "core PROPOSAL-POST-0.8.4-N DRAFT 1, its row CAVEAT-MINT-1 (N1; ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request rule 4, §5.7 mint_caveats) — a request presenting a leaf delegated from the handshake root and carrying delegation_caveats {no_delegation: true} is 403 capability_denied and writes no issuance record, even though the leaf covers system/capability:request and the ask is within it: that antecedent is established by the control arm, the same leaf without delegation_caveats, which mints (200)"
+	refCaveatMint2  = "core PROPOSAL-POST-0.8.4-N DRAFT 1, its row CAVEAT-MINT-2 (N1; ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request rule 4, §5.7 mint_caveats) — configure for another peer X, presenting a leaf carrying {no_delegation: true} whose grants cover the entry, is 403 capability_denied and writes nothing at system/capability/policy/{X}, even though the leaf covers configure on that path: the control arm establishes it, the same leaf without delegation_caveats writes the entry (200). Not applicable where the deployment grants no policy covering configure"
+	refCaveatMint3  = "core PROPOSAL-POST-0.8.4-N DRAFT 1, its row CAVEAT-MINT-3 (N1; ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request rule 4, §5.7 mint_caveats) — a request under a leaf carrying {max_delegation_depth: 2} mints a token carrying max_delegation_depth 1: a child delegated from the token is admitted and a grandchild is 403 capability_denied; under {max_delegation_depth: 1} the token carries 0 and its first child is 403 capability_denied"
+	refCaveatMint4  = "core PROPOSAL-POST-0.8.4-N DRAFT 1, its row CAVEAT-MINT-4 (N1; ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request rule 4, §5.7 mint_caveats) — a request with ttl_ms 3600000 under a leaf carrying {max_delegation_ttl: 60000} and expiring a day out answers 200 (clamped, never refused), its token's expires_at exactly created_at + 60000 and carrying no max_delegation_ttl; control: the leaf without caveats gives exactly created_at + 3600000 and no delegation_caveats"
+	refCaveatMint5  = "core PROPOSAL-POST-0.8.4-N DRAFT 1, its row CAVEAT-MINT-5 (N1; ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request rule 4, §5.7 mint_caveats) — a three-link chain (the handshake root, a link carrying {max_delegation_depth: 2}, a caveat-free leaf beneath it): request mints a token carrying max_delegation_depth 0 (2 − 2); with that link at {max_delegation_depth: 1} the presented chain is admitted (a tree:get under it answers 200) and the mint is 403 capability_denied"
+	refCaveatMint5b = "core PROPOSAL-POST-0.8.4-N Am. 4 13.1, its row CAVEAT-MINT-5b (N1; ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request rule 4, §5.7 mint_caveats) — as CAVEAT-MINT-5, the link two hops above the mint carrying {max_delegation_depth: 3}: request answers 200 and its token carries max_delegation_depth 1 (3 − 2), which D_j − j (2) and D_j − (j + 2) (0) both miss with no floor in the way; control as CAVEAT-MINT-5: that link at {max_delegation_depth: 1}, the chain admitted, the mint 403 capability_denied"
+	refCaveatMint6  = "core PROPOSAL-POST-0.8.4-N DRAFT 1, its row CAVEAT-MINT-6 (N1; ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request rule 4, §5.7 mint_caveats, §4.4) — configure for X under a leaf carrying {max_delegation_depth: 2} succeeds and X's next handshake token carries max_delegation_depth 1, the entry holding no member it did not hold before; control: under {no_delegation: true}, configure for X with grants: [] (the withdrawal form) answers 200 and is written. Not applicable where the deployment grants no policy covering configure"
+	refCaveatMint7  = "core PROPOSAL-POST-0.8.4-N Am. 1 section 10.6, its row CAVEAT-MINT-7 (section 10.4; ENTITY-CORE-PROTOCOL §4.4, §6.2 Mints at a caller's request rule 4) — configure for X with grants: [] under a leaf carrying {no_delegation: true} answers 200 (an empty mint passes nothing on), and X's next handshake token carries max_delegation_depth 0 and the floor's grants: a chain that denies outright is stricter than one with no hops left, so what it yields is no more delegable; the handshake is not a mint at a caller's request and does not refuse. Control: a handshake with no entry for the identity carries no delegation_caveats. Not applicable where the deployment grants no policy covering configure"
+	refCaveatMint8  = "core PROPOSAL-POST-0.8.4-N Am. 1 section 10.6, its row CAVEAT-MINT-8 (section 10.3; ENTITY-CORE-PROTOCOL §6.2 Mints at a caller's request rule 4, §4.4) — under a leaf carrying {max_delegation_ttl: 60000} and expiring a day out: ① register of a handler whose grant scope the leaf covers stores a grant whose expires_at is no later than its created_at + 60000; ② configure for X writes an entry whose expires_at is not clamped to 60000, and X's next handshake token expires no later than its own created_at + 60000. The clamp binds what is held — a token, a handler's grant — never a policy entry, which no one holds. Control: the leaf without caveats clamps neither. Not applicable where the deployment grants no policy covering configure and register"
 )
 
 func declareCaveatMintRows(r *CheckRunner) {
@@ -55,6 +58,7 @@ func declareCaveatMintRows(r *CheckRunner) {
 	r.Declare(rowCaveatMint3, refCaveatMint3)
 	r.Declare(rowCaveatMint4, refCaveatMint4)
 	r.Declare(rowCaveatMint5, refCaveatMint5)
+	r.Declare(rowCaveatMint5b, refCaveatMint5b)
 	r.Declare(rowCaveatMint6, refCaveatMint6)
 	r.Declare(rowCaveatMint7, refCaveatMint7)
 	r.Declare(rowCaveatMint8, refCaveatMint8)
@@ -70,6 +74,7 @@ func runCaveatMintRows(ctx context.Context, r *CheckRunner, admin *PeerClient) {
 	r.Run(rowCaveatMint3, func() CheckOutcome { return withCaveatRig(ctx, admin, probeCaveatMint3) })
 	r.Run(rowCaveatMint4, func() CheckOutcome { return withCaveatRig(ctx, admin, probeCaveatMint4) })
 	r.Run(rowCaveatMint5, func() CheckOutcome { return withCaveatRig(ctx, admin, probeCaveatMint5) })
+	r.Run(rowCaveatMint5b, func() CheckOutcome { return withCaveatRig(ctx, admin, probeCaveatMint5b) })
 	r.Run(rowCaveatMint6, func() CheckOutcome { return withCaveatRig(ctx, admin, probeCaveatMint6) })
 	r.Run(rowCaveatMint7, func() CheckOutcome { return withCaveatRig(ctx, admin, probeCaveatMint7) })
 	r.Run(rowCaveatMint8, func() CheckOutcome {
@@ -424,25 +429,35 @@ func probeCaveatMint4(rig *caveatRig) CheckOutcome {
 	return PassCheck("under max_delegation_ttl 60000: expires_at exactly created_at + 60000, no caveat carried; control: exactly created_at + 3600000")
 }
 
-func probeCaveatMint5(rig *caveatRig) CheckOutcome {
+func probeCaveatMint5(rig *caveatRig) CheckOutcome { return probeDepthFromAncestor(rig, 2) }
+
+// probeCaveatMint5b is -5 with the link at 3: the token carries 1, which
+// neither off-by-one gives and no unsigned floor reaches (Am. 4 13.1).
+func probeCaveatMint5b(rig *caveatRig) CheckOutcome { return probeDepthFromAncestor(rig, 3) }
+
+// probeDepthFromAncestor is CAVEAT-MINT-5 and -5b: a link carrying
+// {max_delegation_depth: d} one hop above a caveat-free leaf, so the mint
+// stands two hops below it and carries d − 2; the control puts the link at
+// 1, which admits the leaf and denies the mint.
+func probeDepthFromAncestor(rig *caveatRig, d uint64) CheckOutcome {
 	if skip := securityAdmitArmed(rig.f); skip != "" {
 		return SkipCheck(skip)
 	}
-	two, one := uint64(2), uint64(1)
-	ch, err := rig.chain(caveatLink(&types.DelegationCaveats{MaxDelegationDepth: &two}), caveatLink(nil))
+	one, want := uint64(1), d-2
+	ch, err := rig.chain(caveatLink(&types.DelegationCaveats{MaxDelegationDepth: &d}), caveatLink(nil))
 	if err != nil {
 		return FailCheck("mint the chain: " + err.Error())
 	}
 	st, code, tok, _, err := rig.request(ch, nil)
 	if err != nil || st != 200 {
-		return FailCheck(fmt.Sprintf("a request under a leaf one hop below a link carrying max_delegation_depth 2 answered %d/%q (%v), want 200", st, code, err))
+		return FailCheck(fmt.Sprintf("a request under a leaf one hop below a link carrying max_delegation_depth %d answered %d/%q (%v), want 200", d, st, code, err))
 	}
 	got, _, err := tokenDepth(tok)
 	if err != nil {
 		return FailCheck("decode the token: " + err.Error())
 	}
-	if got == nil || *got != 0 {
-		return FailCheck(fmt.Sprintf("the token carries %s, want max_delegation_depth 0 (from the link two hops away: 2 − 2; %s)", depthString(got), caveatMintRef))
+	if got == nil || *got != want {
+		return FailCheck(fmt.Sprintf("the token carries %s, want max_delegation_depth %d (from the link two hops away: %d − 2; %s)", depthString(got), want, d, caveatMintRef))
 	}
 	ch, err = rig.chain(caveatLink(&types.DelegationCaveats{MaxDelegationDepth: &one}), caveatLink(nil))
 	if err != nil {
@@ -458,7 +473,7 @@ func probeCaveatMint5(rig *caveatRig) CheckOutcome {
 	if st != 403 || code != "capability_denied" {
 		return FailCheck(fmt.Sprintf("a request under that admitted chain answered %d/%q, want 403/\"capability_denied\": the mint would stand two hops below the link (%s)", st, code, caveatMintRef))
 	}
-	return PassCheck("link depth 2 one hop above the leaf → token 0; link depth 1 → the chain admitted, the mint 403 capability_denied")
+	return PassCheck(fmt.Sprintf("link depth %d one hop above the leaf → token %d; link depth 1 → the chain admitted, the mint 403 capability_denied", d, want))
 }
 
 // entryMembers is what a policy-entry entity may carry (§3.6): the rule adds

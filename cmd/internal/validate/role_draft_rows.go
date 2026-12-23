@@ -22,15 +22,17 @@ import (
 // itself (ROLE §5.6 SI-19), which no external harness can be. It is driven
 // in-process (ext/role TestRoleDraftR2_*).
 const (
-	rowRoleObserve1     = "role_observe_1_a_definition_written_by_put_mints_nothing"
-	rowRoleObserve2     = "role_observe_2_an_assignment_written_by_put_mints_nothing"
-	rowRoleChainDeny1   = "role_chain_deny_1_re_derive_under_a_denying_chain_is_refused_whole"
-	rowRoleTemplateDims = "role_template_dimensions_context_and_peer_id_substitute_into_handlers_and_resources_only"
+	rowRoleObserve1        = "role_observe_1_a_definition_written_by_put_mints_nothing"
+	rowRoleObserve2        = "role_observe_2_an_assignment_written_by_put_mints_nothing"
+	rowRoleChainDeny1      = "role_chain_deny_1_re_derive_under_a_denying_chain_is_refused_whole"
+	rowRoleTemplateDims    = "role_template_dimensions_context_and_peer_id_substitute_into_handlers_and_resources_only"
+	rowRoleDefineReadable1 = "role_define_readable_1_an_unreadable_grant_is_400_before_rl2"
 
-	refRoleObserve1     = "EXTENSION-ROLE draft (mints only under a caller's capability) §1 R1 and its row ROLE-OBSERVE-1 — a role with one assignee B; a definition of it written by system/tree put, not by any ROLE operation, granting system/tree put on /* → nothing is minted for B: B's role-derived tokens are unchanged. Control: system/role:define of the same role by a caller whose capability covers it → 200, and B's token is re-issued. Not applicable at a peer that does not install EXTENSION-ROLE"
-	refRoleObserve2     = "EXTENSION-ROLE draft (mints only under a caller's capability) §1 R1, §4 and its row ROLE-OBSERVE-2 — an assignment of an existing role to C written by system/tree put, not by any ROLE operation → nothing is minted for C: no token under grants/role-derived/{ctx}/{C}/. Control: system/role:assign of the same role to another peer D → 200, and D holds a role-derived token. Not applicable at a peer that does not install EXTENSION-ROLE"
-	refRoleTemplateDims = "EXTENSION-ROLE 2.10 §5.2 (templates substitute into handlers and resources only, not peers, operations or constraints) and §4.6 (derivation deterministic across implementations); row ROLE-TEMPLATE-DIMENSIONS — a role whose one grant has resources [shared/{context}/*, by/{peer_id}/*], handlers [{context}/h], operations [op-{context}], assigned to P → the derived capability's resources and handlers are substituted, its operations exactly as written; a grant naming peers [a literal peer id] is admitted and carried as written; one naming peers [{peer_id}] is refused 403 scope_exceeds_authority at every definer (§9.6 RL2 over core §3.6 readability). Red when operations are substituted or the peers template is admitted. Not applicable at a peer that does not install EXTENSION-ROLE"
-	refRoleChainDeny1   = "EXTENSION-ROLE draft (mints only under a caller's capability) §3 R3 and its row ROLE-CHAIN-DENY-1 — system/role:re-derive of a role with two assignees, presenting a leaf that covers the role's grants and carries {max_delegation_depth: 0} → 403 capability_denied, neither assignee's token changes: a denial read from the caller's chain refuses the whole operation, never skip-and-continue. Control: the same re-derive presenting a leaf with no caveats → 200, re_derived_count 2. Not applicable at a peer that does not install EXTENSION-ROLE"
+	refRoleObserve1        = "EXTENSION-ROLE draft (mints only under a caller's capability) §1 R1 and its row ROLE-OBSERVE-1 — a role with one assignee B; a definition of it written by system/tree put, not by any ROLE operation, granting system/tree put on /* → nothing is minted for B: B's role-derived tokens are unchanged. Control: system/role:define of the same role by a caller whose capability covers it → 200, and B's token is re-issued. Not applicable at a peer that does not install EXTENSION-ROLE"
+	refRoleObserve2        = "EXTENSION-ROLE draft (mints only under a caller's capability) §1 R1, §4 and its row ROLE-OBSERVE-2 — an assignment of an existing role to C written by system/tree put, not by any ROLE operation → nothing is minted for C: no token under grants/role-derived/{ctx}/{C}/. Control: system/role:assign of the same role to another peer D → 200, and D holds a role-derived token. Not applicable at a peer that does not install EXTENSION-ROLE"
+	refRoleTemplateDims    = "EXTENSION-ROLE 2.10 §5.2 (templates substitute into handlers and resources only, not peers, operations or constraints) and §4.6 (derivation deterministic across implementations); row ROLE-TEMPLATE-DIMENSIONS — a role whose one grant has resources [shared/{context}/*, by/{peer_id}/*], handlers [{context}/h], operations [op-{context}], assigned to P → the derived capability's resources and handlers are substituted, its operations exactly as written; a grant naming peers [a literal peer id] is admitted and carried as written; one naming peers [{peer_id}] is refused 400 invalid_request at every definer, before RL2 (§9.6 as amended by PROPOSAL-ROLE-MINTS-ONLY-UNDER-A-CALLER-S-CAPABILITY-REFUSES-AT-ISSUE-WHAT-ITS-HOLDER-COULD-NOT-USE-AND-DECLARES-ITS-GRANT Am. 3 §10.2, §10.3: core §3.6 readability at mint). Red when operations are substituted or the peers template is admitted. Not applicable at a peer that does not install EXTENSION-ROLE"
+	refRoleDefineReadable1 = "EXTENSION-ROLE §9.6 as amended by PROPOSAL-ROLE-MINTS-ONLY-UNDER-A-CALLER-S-CAPABILITY-REFUSES-AT-ISSUE-WHAT-ITS-HOLDER-COULD-NOT-USE-AND-DECLARES-ITS-GRANT Am. 3 §10.3, its row ROLE-DEFINE-READABLE-1 (§10.4): system/role:define of a role with one assignee P, redefined with one grant whose peers is [{peer_id}] by a caller whose capability covers * → 400 invalid_request; the definition is unchanged and P's token link is unchanged. Control: the same redefinition with peers [a literal peer id] → 200, and P's re-derived token's grant carries peers [that id] as written. Red when RL2 runs first (403 scope_exceeds_authority). Not applicable at a peer that does not install EXTENSION-ROLE"
+	refRoleChainDeny1      = "EXTENSION-ROLE draft (mints only under a caller's capability) §3 R3 and its row ROLE-CHAIN-DENY-1 — system/role:re-derive of a role with two assignees, presenting a leaf that covers the role's grants and carries {max_delegation_depth: 0} → 403 capability_denied, neither assignee's token changes: a denial read from the caller's chain refuses the whole operation, never skip-and-continue. Control: the same re-derive presenting a leaf with no caveats → 200, re_derived_count 2. Not applicable at a peer that does not install EXTENSION-ROLE"
 )
 
 // roleDraftNonce is a fresh context segment, so a re-run never meets its own
@@ -377,9 +379,9 @@ func probeRoleTemplateDims(ctx context.Context, client *PeerClient) CheckOutcome
 	}
 
 	// Arm 3: peers [{peer_id}]. Copied as written (§5.2), "{peer_id}" is
-	// neither "*" nor a peer id, so the grant is unreadable (core §3.6) and
-	// §9.6's RL2 (core §5.6 grant_subset, which opens with grant_readable)
-	// refuses it at every definer, "*" included (arch -18-l A-18l-2).
+	// neither "*" nor a peer id, so the grant is unreadable (core §3.6), and
+	// define judges readability before RL2 (ROLE Am. 3 §10.3): 400
+	// invalid_request at every definer, "*" included (arch -20-c).
 	g = grant()
 	tmpl := types.CapabilityScope{Include: []string{"{peer_id}"}}
 	g.Peers = &tmpl
@@ -387,10 +389,88 @@ func probeRoleTemplateDims(ctx context.Context, client *PeerClient) CheckOutcome
 	if err != nil {
 		return FailCheck("define the peers-templated role: " + err.Error())
 	}
-	if st != 403 || code != "scope_exceeds_authority" {
-		return FailCheck(fmt.Sprintf("define of a role whose grant names peers [{peer_id}] answered %d %q, want 403 scope_exceeds_authority: the grant is unreadable (core §3.6), so RL2 covers it from no definer (EXTENSION-ROLE §9.6; %s)", st, code, refRoleTemplateDims))
+	if st != 400 || code != "invalid_request" {
+		return FailCheck(fmt.Sprintf("define of a role whose grant names peers [{peer_id}] answered %d %q, want 400 invalid_request: the grant is unreadable (core §3.6), judged before RL2 so 403 is kept for real excess (ROLE Am. 3 §10.3; %s)", st, code, refRoleTemplateDims))
 	}
-	return PassCheck("handlers and resources substituted, operations as written; a literal peer id in peers is admitted as written; peers [{peer_id}] is refused 403 scope_exceeds_authority")
+	return PassCheck("handlers and resources substituted, operations as written; a literal peer id in peers is admitted as written; peers [{peer_id}] is refused 400 invalid_request")
+}
+
+// probeRoleDefineReadable1 drives ROLE-DEFINE-READABLE-1 (ROLE Am. 3 §10.4):
+// define judges each proposed grant readable before RL2, and writes nothing
+// on a refusal. The caller is the harness, whose capability covers *, so a
+// 403 here says it lacks an authority it holds.
+func probeRoleDefineReadable1(ctx context.Context, client *PeerClient) CheckOutcome {
+	sdk := rolesdk.NewClient(client)
+	roleCtx, name := "validate/role-define-readable-1/"+roleDraftNonce(), "r"
+	p := client.IdentityEntity().ContentHash
+	st, _, err := sdk.Define(ctx, roleCtx, name, []types.GrantEntry{roleTreeGetGrant(client, roleCtx)}, nil)
+	if err != nil {
+		return FailCheck("define: " + err.Error())
+	}
+	if st == 404 {
+		return SkipCheck("not applicable: this peer serves no system/role (" + refRoleDefineReadable1 + ")")
+	}
+	if st != 200 {
+		return FailCheck(fmt.Sprintf("setup: define answered %d", st))
+	}
+	if st, _, err := sdk.Assign(ctx, roleCtx, p, name); err != nil || st != 200 {
+		return FailCheck(fmt.Sprintf("setup: assign P answered %d (%v)", st, err))
+	}
+	state := func() (def, link hash.Hash, err error) {
+		d, _, err := client.TreeGet(ctx, role.RoleDefinitionPath(roleCtx, name))
+		if err != nil {
+			return def, link, err
+		}
+		l, _, err := client.TreeGet(ctx, role.DerivedTokenLinkPath(roleCtx, p, name))
+		return d.ContentHash, l.ContentHash, err
+	}
+	def0, link0, err := state()
+	if err != nil {
+		return FailCheck("setup: read the definition and P's token link: " + err.Error())
+	}
+	withPeers := func(v string) types.GrantEntry {
+		g := roleTreeGetGrant(client, roleCtx)
+		g.Peers = &types.CapabilityScope{Include: []string{v}}
+		return g
+	}
+	st, code, err := roleDefineCode(ctx, client, roleCtx, name, withPeers("{peer_id}"))
+	if err != nil {
+		return FailCheck("define the peers-templated grant: " + err.Error())
+	}
+	if st != 400 || code != "invalid_request" {
+		return FailCheck(fmt.Sprintf("define of a grant whose peers is [{peer_id}], by a caller covering *, answered %d %q; want 400 invalid_request: the grant is unreadable (core §3.6), judged before RL2, so 403 scope_exceeds_authority is kept for real excess (%s)", st, code, refRoleDefineReadable1))
+	}
+	if def, link, err := state(); err != nil || def != def0 || link != link0 {
+		return FailCheck(fmt.Sprintf("after the refusal the definition is %s (was %s) and P's token link %s (was %s) (%v): a refused define writes nothing", def, def0, link, link0, err))
+	}
+
+	// Control: a literal peer id is readable, admitted, and carried.
+	lit := string(client.RemotePeerID())
+	st, code, err = roleDefineCode(ctx, client, roleCtx, name, withPeers(lit))
+	if err != nil || st != 200 {
+		return FailCheck(fmt.Sprintf("control: define with peers [the serving peer's id] answered %d %q (%v); want 200: a literal peer id is readable (§10.1), so the refusal above cannot be told from a refusal of every peers scope", st, code, err))
+	}
+	_, link1, err := state()
+	if err != nil || link1 == link0 {
+		return FailCheck(fmt.Sprintf("control: P's token link is %s after the redefinition (was %s, %v); want a re-derived token", link1, link0, err))
+	}
+	linkEnt, _, err := client.TreeGet(ctx, role.DerivedTokenLinkPath(roleCtx, p, name))
+	if err != nil {
+		return FailCheck("control: read P's token link: " + err.Error())
+	}
+	ld, err := types.RoleDerivedTokenLinkDataFromEntity(linkEnt)
+	if err != nil {
+		return FailCheck("control: decode P's token link: " + err.Error())
+	}
+	tokEnt, _, err := client.TreeGet(ctx, role.RoleDerivedTokenPath(roleCtx, p, ld.TokenHash))
+	if err != nil {
+		return FailCheck("control: read P's re-derived token: " + err.Error())
+	}
+	tok, err := types.CapabilityTokenDataFromEntity(tokEnt)
+	if err != nil || len(tok.Grants) != 1 || tok.Grants[0].Peers == nil || !slices.Equal(tok.Grants[0].Peers.Include, []string{lit}) {
+		return FailCheck(fmt.Sprintf("control: P's re-derived token carries grants %+v (%v); want one grant with peers [%s] as written", tok.Grants, err, lit))
+	}
+	return PassCheck("peers [{peer_id}] at a caller covering *: 400 invalid_request, nothing written; peers [a literal id]: 200, carried as written in P's re-derived token")
 }
 
 // roleDefineCode sends system/role:define for one grant and answers the

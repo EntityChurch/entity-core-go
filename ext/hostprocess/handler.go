@@ -324,12 +324,12 @@ func (h *Handler) handleRun(ctx context.Context, req *handler.Request) *handler.
 			inline = append(inline, OutputItem{Channel: channel, Bytes: append([]byte(nil), b...)})
 		}
 		collect.Unlock()
-	}, func(cmdEnv []string, out func(string, []byte)) (*proc, error) {
+	}, func(cmdEnv []string, s sink) (*proc, error) {
 		cmd, err := command(rec.Program, rec.Args, rec.Cwd, cmdEnv)
 		if err != nil {
 			return nil, err
 		}
-		return startPiped(cmd, out)
+		return startPiped(cmd, s.out)
 	}, p.Env)
 	if resp != nil {
 		return resp
@@ -367,8 +367,15 @@ func (h *Handler) runAnswer(rec Record, inline []OutputItem, whole bool) *handle
 // launch opens the record's output log, starts the program, and marks the
 // record running. A start the OS refuses ends the record and answers
 // os_refused (§4.2): the bridge's own error, never a capability denial.
-func (h *Handler) launch(rec Record, cut Cut, retain *Retain, tap func(string, []byte), start func(env []string, out func(string, []byte)) (*proc, error), env map[string]string) (*running, *handler.Response) {
+func (h *Handler) launch(rec Record, cut Cut, retain *Retain, tap func(string, []byte), start func(env []string, s sink) (*proc, error), env map[string]string) (*running, *handler.Response) {
 	lw := newLogWriter(outputPrefix(rec.key), cut, retain, h.bindEntity)
+	var answers chan []byte
+	if rec.Terminal != nil {
+		// A terminal has one screen, kept here, and the program's questions
+		// are answered from it, once (Am. 11 22.3, 22.4).
+		answers = make(chan []byte, 64)
+		lw.screen = newKeeper(screenPath(rec.key), *rec.Terminal, answers)
+	}
 	if err := lw.open(); err != nil {
 		return nil, refusal(500, "storage_error", "host/process: the output log could not be opened: "+err.Error())
 	}
@@ -383,7 +390,7 @@ func (h *Handler) launch(rec Record, cut Cut, retain *Retain, tap func(string, [
 		}
 		lw.write(channel, b)
 	}
-	pr, err := start(cmdEnv, out)
+	pr, err := start(cmdEnv, sink{out: out, resized: lw.resize, answers: answers})
 	if err != nil {
 		h.mu.Lock()
 		delete(h.live, rec.key)
@@ -522,6 +529,11 @@ const OutputPattern = "host/process-output"
 // outputPrefix is the output log of the record at host/process/{key}:
 // host/process-output/{key}/output.
 func outputPrefix(key string) string { return OutputPattern + "/" + key + "/output" }
+
+// screenPath is a terminal's screen, beside its log (Am. 11 22.4, 22.7):
+// host/process-output/{key}/screen, so a grant that reads the output reads
+// the screen, and no other grant does.
+func screenPath(key string) string { return OutputPattern + "/" + key + "/screen" }
 
 // logPath is the `log` an answer carries: the output log's path in absolute
 // form, /{this peer}/host/process-output/{prefix}{id}/output (Am. 8 19.1;

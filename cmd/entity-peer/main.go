@@ -71,6 +71,9 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
+// filesEventBuffer is the host-filesystem reverse write's tree-event sink.
+const filesEventBuffer = 16384
+
 func main() {
 	name := flag.String("name", "", "peer name from ~/.entity/peers/{name}/ (persistent identity + grants)")
 	addr := flag.String("addr", "", "TCP listen address (overrides config.toml)")
@@ -636,7 +639,14 @@ func main() {
 			peer.WithCloseFunc(func() { _ = hostProcH.Close() }),
 		)
 	}
-	filesEvents := make(chan store.TreeChangeEvent, 256)
+	// The reverse write's sink. The core fan-out drops an event for a sink
+	// whose buffer is full, and a dropped event here is a file the disk
+	// never gets: a lost event cannot be replayed, because the reverse write
+	// admits a file's bytes for the writer the event names (§16.1). A pull
+	// binds a file in about two events (the path and its history head), and
+	// disk-sync's bulk mode lost 137 of 300 at 256. 16384 (3 MiB) holds a
+	// pull of several thousand; past it the loss is still silent.
+	filesEvents := make(chan store.TreeChangeEvent, filesEventBuffer)
 	opts = append(opts,
 		peer.WithHandler(filesH.Manifest().Pattern, filesH),
 		peer.WithTreeEventSink(filesEvents),

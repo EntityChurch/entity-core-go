@@ -94,7 +94,7 @@ func (w *pfWalk) askedMerge(m pfMerge, local, remote hash.Hash, call pfCall) (ha
 	var puts []tree.Binding
 	var unbind, open []string
 	for _, p := range m.open {
-		F := w.frontierOf(p, m.cover)
+		F := w.frontierFound(p, m.cover)
 		var pick hash.Hash
 		switch mergeStrategy(call.strategy) {
 		case strategySourceWins:

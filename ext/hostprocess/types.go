@@ -37,6 +37,7 @@ const (
 	TypeSignal      = "host/process/signal"
 	TypeResult      = "host/process/result"
 	TypeInputResult = "host/process/input-result"
+	TypeScreen      = "host/process/screen"
 )
 
 // Process states (§5.1).
@@ -62,6 +63,9 @@ const (
 	ChannelStdout   = "stdout"
 	ChannelStderr   = "stderr"
 	ChannelTerminal = "terminal"
+	// ChannelResize is a terminal log's resize item (Am. 11 22.2): the size
+	// the bridge applied, ordered with the bytes it read.
+	ChannelResize = "resize"
 )
 
 // Terminal is a pseudo-terminal's size and type (§5.1).
@@ -106,12 +110,35 @@ func (r Record) Ended() bool {
 	return r.State == StateExited || r.State == StateSignalled || r.State == StateLost || r.EndedAt != nil
 }
 
-// OutputItem is one segment of output (§5.2): its bytes inline, or a blob by
-// hash beyond the page's inline bound.
+// OutputItem is one item of output (§5.2, Am. 11 22.2): a byte item, its
+// bytes inline or a blob by hash beyond the page's inline bound; or, in a
+// terminal's log, a resize item naming the size applied from there on. A
+// reader of bytes takes a resize item as one with none.
 type OutputItem struct {
 	Channel string     `cbor:"channel"`
 	Bytes   []byte     `cbor:"bytes,omitempty"`
 	Blob    *hash.Hash `cbor:"blob,omitempty"`
+	Cols    uint64     `cbor:"cols,omitempty"` // a resize item's
+	Rows    uint64     `cbor:"rows,omitempty"`
+}
+
+// IsResize reports a resize item (Am. 11 22.2).
+func (it OutputItem) IsResize() bool { return it.Channel == ChannelResize }
+
+// Screen is a terminal's screen at host/process-output/{prefix}{id}/screen
+// (Am. 11 22.4, Am. 12 23.1–23.3): the state after item `Item` of page
+// `Page`, as VT bytes from §23.1's set that rebuild it in a fresh terminal
+// of Cols × Rows. Rebound in place; an older screen is not kept.
+type Screen struct {
+	Page       uint64   `cbor:"page"`
+	Item       uint64   `cbor:"item"`
+	Cols       uint64   `cbor:"cols"`
+	Rows       uint64   `cbor:"rows"`
+	Bytes      []byte   `cbor:"bytes"`
+	Scrollback uint64   `cbor:"scrollback"`
+	Omitted    []string `cbor:"omitted,omitempty"` // go's emulator carries every item of 22.5 and 23.3: absent
+	Whole      bool     `cbor:"whole"`
+	WrittenAt  uint64   `cbor:"written_at"`
 }
 
 // Cut is when a page closes (append log §2).

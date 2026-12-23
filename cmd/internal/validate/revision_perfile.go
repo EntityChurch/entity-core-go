@@ -77,6 +77,7 @@ func runRevisionPerFile(ctx context.Context, client *PeerClient) []CheckResult {
 	declareRevisionPerFileD11(r)
 	declareRevisionPerFileD12(r)
 	declareRevisionPerFileRev40(r)
+	declareRevisionPerFileAm14(r)
 
 	r.Run("rev_pf_sync_order_free", func() CheckOutcome {
 		w := newPfWire(ctx, client, "pforder")
@@ -993,6 +994,7 @@ func runRevisionPerFile(ctx context.Context, client *PeerClient) []CheckResult {
 	runRevisionPerFileD11(ctx, client, r)
 	runRevisionPerFileD12(ctx, client, r)
 	runRevisionPerFileRev40(ctx, client, r)
+	r.Run(rowPfOwnWhichConfig, func() CheckOutcome { return revPfOwnWhichConfig(ctx, client) })
 
 	return r.Results()
 }

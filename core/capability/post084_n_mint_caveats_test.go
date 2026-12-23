@@ -17,9 +17,10 @@ func yes() *bool           { b := true; return &b }
 // mint_caveats' arithmetic as the draft states it: the minted authority is a
 // child of the leaf, so it is j + 1 hops below chain[j] and carries
 // min over j of (D_j − (j + 1)). Each case is the draft's own (§9 item 1's
-// worked example; §6 CAVEAT-MINT-3 and -5, where an off-by-one shows): under
+// worked example; §6 CAVEAT-MINT-3 and -5b, where an off-by-one shows): under
 // D_j − j every "carries" would be one more, and under D_j − (j + 2) one less
-// and the depth-1 leaf would deny.
+// and the depth-1 leaf would deny. A denial carries depth 0, never a depth
+// read off the chain that denied (Am. 4 13.2, §10.4).
 func TestPost084N_MintCaveatsDepthArithmetic(t *testing.T) {
 	cav := func(c *types.DelegationCaveats) types.CapabilityTokenData {
 		return types.CapabilityTokenData{DelegationCaveats: c}
@@ -37,15 +38,20 @@ func TestPost084N_MintCaveatsDepthArithmetic(t *testing.T) {
 		{"leaf depth 0 → denied", []types.CapabilityTokenData{cav(&types.DelegationCaveats{MaxDelegationDepth: u64(0)}), none}, true, nil},
 		{"CAVEAT-MINT-5: depth 2 one hop above the leaf → carries 0", []types.CapabilityTokenData{none, cav(&types.DelegationCaveats{MaxDelegationDepth: u64(2)}), none}, false, u64(0)},
 		{"CAVEAT-MINT-5 control: depth 1 one hop above the leaf → denied (§9 worked example, the grandchild's holder)", []types.CapabilityTokenData{none, cav(&types.DelegationCaveats{MaxDelegationDepth: u64(1)}), none}, true, nil},
+		{"CAVEAT-MINT-5b: depth 3 one hop above the leaf → carries 1 (Am. 4 13.1: neither off-by-one, no floor in the way)", []types.CapabilityTokenData{none, cav(&types.DelegationCaveats{MaxDelegationDepth: u64(3)}), none}, false, u64(1)},
 		{"the least over the chain", []types.CapabilityTokenData{cav(&types.DelegationCaveats{MaxDelegationDepth: u64(5)}), cav(&types.DelegationCaveats{MaxDelegationDepth: u64(3)}), none}, false, u64(1)},
 		{"CAVEAT-MINT-1: no_delegation on the leaf → denied", []types.CapabilityTokenData{cav(&types.DelegationCaveats{NoDelegation: yes()}), none}, true, nil},
 		{"a caveat not understood on the leaf → denied", []types.CapabilityTokenData{cav(&types.DelegationCaveats{Unread: "future_caveat"}), none}, true, nil},
+		{"no_delegation on the leaf under depth 5 → denied, and carries 0, never 4 (Am. 4 13.2)", []types.CapabilityTokenData{cav(&types.DelegationCaveats{NoDelegation: yes()}), cav(&types.DelegationCaveats{MaxDelegationDepth: u64(5)}), none}, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			carry, err := MintCaveats(tc.chain, 1_000_000)
 			if tc.deny {
 				if !IsMintCaveatDenied(err) || !errors.Is(err, ecerrors.ErrCapabilityDenied) {
 					t.Fatalf("got %v, want a rule-4 denial (403 capability_denied)", err)
+				}
+				if carry.Depth == nil || *carry.Depth != 0 {
+					t.Fatalf("a denial carries %v, want max_delegation_depth 0 for a caller that does not refuse (§10.4)", carry.Depth)
 				}
 				return
 			}
@@ -135,5 +141,26 @@ func TestPost084N_ChainOfFollowsMintedUnder(t *testing.T) {
 	delete(held, leaf.ContentHash)
 	if _, err := MintCaveatsFor(grant, resolve, 10); !IsMintCaveatDenied(err) {
 		t.Fatalf("an unresolvable minted_under chain: %v, want refused", err)
+	}
+}
+
+// TestPost084N_ADenialKeepsTheTTLAndCarriesDepthZero: a caller that does not
+// refuse (the handshake, -N §4.4; an empty mint, N-e) still clamps by the
+// chain's ttl, and the depth it carries is 0, not one computed before the
+// chain denied (Am. 4 13.2, §10.4).
+func TestPost084N_ADenialKeepsTheTTLAndCarriesDepthZero(t *testing.T) {
+	chain := []types.CapabilityTokenData{
+		{DelegationCaveats: &types.DelegationCaveats{NoDelegation: yes(), MaxDelegationTTL: u64(60_000)}},
+		{DelegationCaveats: &types.DelegationCaveats{MaxDelegationDepth: u64(4)}},
+	}
+	carry, err := MintCaveats(chain, 1_000)
+	if !IsMintCaveatDenied(err) {
+		t.Fatalf("got %v, want a denial", err)
+	}
+	if carry.TTL == nil || *carry.TTL != 60_000 {
+		t.Fatalf("ttl with the denial %v, want 60000", carry.TTL)
+	}
+	if c := carry.Caveats(); c == nil || c.MaxDelegationDepth == nil || *c.MaxDelegationDepth != 0 {
+		t.Fatalf("a denial carries %+v, want max_delegation_depth 0", c)
 	}
 }

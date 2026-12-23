@@ -482,3 +482,58 @@ func TestStarPatternConfigAppliesToNestedPath(t *testing.T) {
 		t.Fatalf("peer-wide `*` config did not reach a nested path: got %q, want source-wins", choice.strategy)
 	}
 }
+
+// Per-file Am. 14 §23.7: of a handler's unresolved outcomes, only its own
+// well-formed answer that it resolves nothing hands a peer's own resolution
+// on to the next entry. A handler not served, an error, a refusal, or an
+// answer this peer cannot use is no decision of the handler's, and ends the
+// cascade (G-20c-1, declined).
+func TestDispatchMergeHandler_OnlyAnAnsweredNoneHandsThePathOn(t *testing.T) {
+	answer := func(t *testing.T, typ string, data map[string]interface{}) func(*handler.HandlerContext) {
+		return func(hctx *handler.HandlerContext) {
+			hctx.Execute = func(context.Context, string, string, entity.Entity, ...handler.ExecuteOption) (*handler.Response, error) {
+				e, err := entity.NewEntity(typ, encodeForTest(t, data))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return &handler.Response{Status: 200, Result: e}, nil
+			}
+		}
+	}
+	notHeld := hash.Hash{Algorithm: 0x00, Digest: [64]byte{1}}
+	cases := []struct {
+		name  string
+		path  string
+		setup func(*handler.HandlerContext)
+		none  bool
+	}{
+		{"the handler answers it resolves nothing", "app/merge/text", answer(t, types.TypeRevisionMergeResponse, map[string]interface{}{"resolved": false}), true},
+		{"no handler at the path", "app/merge/text", func(h *handler.HandlerContext) {
+			h.Execute = func(context.Context, string, string, entity.Entity, ...handler.ExecuteOption) (*handler.Response, error) {
+				return nil, errors.New("no handler at that path")
+			}
+		}, false},
+		{"a refusal", "app/merge/text", func(h *handler.HandlerContext) {
+			h.Execute = func(context.Context, string, string, entity.Entity, ...handler.ExecuteOption) (*handler.Response, error) {
+				return &handler.Response{Status: 404}, nil
+			}
+		}, false},
+		{"no dispatcher", "app/merge/text", func(h *handler.HandlerContext) { h.Execute = nil }, false},
+		{"no handler path", "", func(*handler.HandlerContext) {}, false},
+		{"a response of the wrong type", "app/merge/text", answer(t, "app/some-other-result", map[string]interface{}{"resolved": false}), false},
+		{"resolved with no entity", "app/merge/text", answer(t, types.TypeRevisionMergeResponse, map[string]interface{}{"resolved": true}), false},
+		{"resolved to an entity not held", "app/merge/text", answer(t, types.TypeRevisionMergeResponse, map[string]interface{}{"resolved": true, "entity": notHeld}), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hctx := newTestContext()
+			local := putDoc(t, hctx, "app/doc", "L")
+			remote := putDoc(t, hctx, "app/doc", "R")
+			tc.setup(hctx)
+			res := dispatchMergeHandler(context.Background(), hctx, tc.path, hash.Hash{}, local, remote)
+			if res.resolved || res.none != tc.none {
+				t.Fatalf("resolved %v none %v; want resolved false none %v", res.resolved, res.none, tc.none)
+			}
+		})
+	}
+}

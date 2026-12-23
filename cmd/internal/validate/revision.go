@@ -102,6 +102,7 @@ func runRevision(ctx context.Context, client *PeerClient) []CheckResult {
 	r.Declare(rowRevShallowRelation1, revShallowRelation1Decl)
 	r.Declare(rowRevShallowRelation2, revShallowRelation2Decl)
 	r.Declare(rowRevShallowRelation3, revShallowRelation3Decl)
+	declareRevAm14Rows(r)
 	r.Declare(rowRevShallowDeepen2, revShallowDeepen2Decl)
 	r.Declare(rowRevPullDeepen404, revPullDeepen404Decl)
 	r.Declare(rowRevPullRefused, revPullRefusedDecl)

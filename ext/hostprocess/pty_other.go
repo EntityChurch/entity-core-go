@@ -12,7 +12,7 @@ import (
 // answers 501 unsupported_operation.
 const terminalSupported = false
 
-func startTerminal(cmd *exec.Cmd, t Terminal, out func(string, []byte)) (*proc, error) {
+func startTerminal(cmd *exec.Cmd, t Terminal, s sink) (*proc, error) {
 	return nil, errors.New("host/process: no terminal on this host")
 }
 

@@ -76,6 +76,15 @@ func (h *Handler) reverseWriteLoop(ctx context.Context, events <-chan store.Tree
 				continue
 			}
 
+			// A root's configuration unbound is the root unconfigured
+			// (Am. 12 A12-1): its projection stays bound.
+			if rest, ok := strings.CutPrefix(barePath, configPathPrefix); ok && !strings.Contains(rest, "/") {
+				if evt.ChangeType == store.ChangeDeleted && !li.Has(barePath) {
+					h.unconfigure(rest)
+				}
+				continue
+			}
+
 			// A write to a watcher's configuration may be the owner naming
 			// the current hold (Am. 8 19.1).
 			if rest, ok := strings.CutPrefix(barePath, watchPathPrefix); ok && !strings.Contains(rest, "/") {
@@ -446,6 +455,35 @@ func (h *Handler) reverseDelete(root *RootMapping, treePath string, cs store.Con
 		return
 	}
 	h.logf("host-filesystem: reverse delete: %s moved to %s", treePath, dest)
+	h.pruneEmptyParents(root, fsPath)
+}
+
+// pruneEmptyParents removes the directories a reverse delete left empty, up
+// to the root, while the tree binds nothing at or below each (found by
+// disk-sync bulk: a directory whose every file was deleted elsewhere stayed
+// on this disk, and the watcher bound it as an empty directory the sender's
+// tree never had, so the next commit here brought it back there). A removal
+// is an rmdir: it fails, and the walk stops, at a directory holding anything.
+func (h *Handler) pruneEmptyParents(root *RootMapping, fsPath string) {
+	h.mu.Lock()
+	li := h.reverseLI
+	h.mu.Unlock()
+	if li == nil {
+		return
+	}
+	for dir := filepath.Dir(fsPath); dir != root.FSRoot; dir = filepath.Dir(dir) {
+		rel, err := filepath.Rel(root.FSRoot, dir)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") || !dirIsEmpty(root, dir) {
+			return
+		}
+		treeDir := root.Prefix + filepath.ToSlash(rel)
+		if li.Has(treeDir) || len(li.List(treeDir+"/")) > 0 {
+			return // the tree still holds it: an empty directory, or a path below
+		}
+		if err := os.Remove(dir); err != nil {
+			return
+		}
+	}
 }
 
 // rebind queues rel, beneath root, for the root's watcher to bind again: a

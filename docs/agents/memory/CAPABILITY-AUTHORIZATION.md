@@ -850,3 +850,15 @@ narrow it, never choose it.
 that reads a grant term, state its default ask and whether it refuses or narrows, or the order of entries decides it
 again.** The fold waits on formalization's M1–M5 run (arch -14-h).
 
+
+## A value returned beside a refusal is used by the caller that does not refuse (core `-N` Am. 4 13.2, 2026-12-20) — ANTI-PATTERN, first bite
+
+`MintCaveats` worked out the depth before the denial loop and returned that partial carry *with* the refusal, so a
+caller that does not refuse (the handshake; role `assign`/`reassign` with empty derived grants, N-e) could still use
+it. Both handshake roads overwrote the depth with 0 (§10.4). Role did not, and minted a token carrying a depth read off
+a chain that had denied: `no_delegation` on the leaf under a depth-5 link gave 4. Nothing on the wire could see it,
+because an empty-grants token authorizes nothing. **The tell:** a function that returns `(value, err)` where the value
+is meaningful on error, plus more than one caller that tolerates the error. **The rule:** compute a value only on the
+path where it is valid, and make the refusal's value the conservative one *inside the function*, never at each caller.
+Gates: `TestPost084N_ADenialKeepsTheTTLAndCarriesDepthZero`, the denial arms of
+`TestPost084N_MintCaveatsDepthArithmetic` (`core/capability`).

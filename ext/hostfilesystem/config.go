@@ -39,6 +39,9 @@ func (h *Handler) AddRoot(name string, cfg RootConfigData, cs store.ContentStore
 		return fmt.Errorf("resolve filesystem root: %w", err)
 	}
 	prefix := RootPrefix(name)
+	if !cfg.ReadOnly { // a read-only root is never written, so it keeps the legacy trash, refused
+		h.migrateLegacyTrash(absRoot)
+	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()

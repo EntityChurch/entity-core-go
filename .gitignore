@@ -21,6 +21,7 @@
 /entity-peer
 /entity-shell
 /entity-sync
+/disk-sync
 /fetch-published-fixture
 /peer-manager
 /peerissued-fixtures

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -442,5 +443,71 @@ func TestPending_ThePeersOwnBindingComingBackIsNeverPending(t *testing.T) {
 	w.flush()
 	if cur, _ := hctx.LocationIndex.Get(path); cur == bound {
 		t.Error("a local edit after the peer's own binding was never bound")
+	}
+}
+
+// A pending write is its own record, so recording one is one small write
+// whatever else is pending (found by disk-sync bulk: one record carrying
+// every entry, rewritten at each change, put about 2N copies of up to N
+// entries in the store for a pull of N files). Mutation: every save rewrites
+// one record holding all entries → the largest record grows with N, red.
+func TestPending_EachWriteIsItsOwnRecordAndTheCostIsLinear(t *testing.T) {
+	largest := func(n int) (int, int) {
+		h, hctx, dir, _, root := pendingRig(t)
+		for i := 0; i < n; i++ {
+			deliverPending(t, h, hctx, root, dir, fmt.Sprintf("f%03d.txt", i))
+		}
+		perPath, legacy := readPendingRecords(hctx.Store, hctx.LocationIndex, "test")
+		if len(perPath) != n || len(legacy) != 0 {
+			t.Fatalf("%d pending writes kept as %d records and %d legacy entries, want %d and 0", n, len(perPath), len(legacy), n)
+		}
+		max := 0
+		for _, e := range hctx.LocationIndex.List(watchPathPrefix + "test") {
+			if ent, ok := hctx.Store.Get(e.Hash); ok && ent.Type == "primitive/any" && len(ent.Data) > max {
+				max = len(ent.Data)
+			}
+		}
+		return max, len(perPath)
+	}
+	small, _ := largest(5)
+	big, _ := largest(200)
+	if big > small+16 {
+		t.Fatalf("the largest record is %d bytes at 200 pending writes and %d at 5: a record grows with what else is pending", big, small)
+	}
+}
+
+// A disk-state record written before per-path records carries its pending
+// writes inline; a restart keeps them, each in its own record, and empties
+// the old list.
+func TestPending_ALegacyRecordIsMigratedAtRestart(t *testing.T) {
+	h, hctx, dir, _, root := pendingRig(t)
+	ent := deliverPending(t, h, hctx, root, dir, "a.txt")
+	path := RootPrefix("test") + "a.txt"
+	// Put it back the old way: inline in the disk-state record, no record of its own.
+	rec, _ := h.pendingFor("test", path)
+	if _, _, err := hctx.LocationIndex.Remove(pendingRecordPath("test", path)); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := readDiskState(hctx.Store, hctx.LocationIndex, "test")
+	d.Pending = []pendingWrite{rec}
+	if err := writeDiskState(hctx.Store, hctx.LocationIndex, "test", d); err != nil {
+		t.Fatal(err)
+	}
+
+	again := testHandler(nil)
+	if err := again.AddRoot("test", RootConfigData{FilesystemRoot: dir}, hctx.Store, hctx.LocationIndex); err != nil {
+		t.Fatal(err)
+	}
+	again.mu.Lock()
+	again.watchers["test"] = &watcher{root: again.roots["test"], cs: hctx.Store, li: hctx.LocationIndex}
+	r2 := again.roots["test"]
+	again.mu.Unlock()
+	again.restorePending(hctx.Store, hctx.LocationIndex, r2)
+	if got, ok := again.pendingFor("test", path); !ok || got.Entity != ent {
+		t.Fatal("a pending write kept in a legacy record was lost at the restart")
+	}
+	perPath, legacy := readPendingRecords(hctx.Store, hctx.LocationIndex, "test")
+	if len(perPath) != 1 || len(legacy) != 0 {
+		t.Fatalf("after the restart: %d records and %d legacy entries, want 1 and 0", len(perPath), len(legacy))
 	}
 }
