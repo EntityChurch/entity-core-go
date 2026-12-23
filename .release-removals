@@ -7,16 +7,16 @@
 #
 # A comment-only or blank file is NOT an allow-all; it declares nothing.
 #
-# Every entry below is a MOVE with a named commit behind it, not a capability that
-# went away. Where something moved, this file says where it moved to, so a reader of
-# the published tree can follow it.
+# Every entry below is a MOVE, not a capability that went away. Where something
+# moved, this file says where it moved to, so a reader of the published tree can
+# follow it.
 
 # ── The .diag/canonical codec became an importable package ────────────────────
-# `3cfec93` (2026-08-12) extracted these three files out of the `wire-conformance`
+# On 2026-08-12 these three files were extracted out of the `wire-conformance`
 # command into `cmd/internal/diagcodec/`. The reason was mechanical: wire-conformance
 # is `package main`, so nothing could import it, and the corpus build needed the same
-# encoder. The commit body records the move as *"same code, exported surface, tests
-# moved with it"* — and it is literally that: the three filenames are unchanged at
+# encoder. The move was the same code with an exported surface, its tests moved with
+# it: the three filenames are unchanged at
 # `cmd/internal/diagcodec/{canonical.go,canonical_test.go,diag.go}`, with the entry
 # points now exported as `EncodeCanonical`, `ParseDiag` and `StripDiagComments`.
 #
@@ -27,13 +27,12 @@ cmd/internal/wire-conformance/canonical_test.go
 cmd/internal/wire-conformance/diag.go
 
 # ── The v767-* corpus tools were de-versioned, not withdrawn ──────────────────
-# `f884538` (2026-08-22) followed the upstream de-versioning of the crypto-agility
-# test-vector corpus. Arch executed PROPOSAL-DEVERSION-TEST-VECTOR-CORPUS
-# (entity-core-protocol `b4ea610`): `specs/test-vectors/v767/` is gone and the vectors
-# lost their `-v1` suffix, because a corpus with no version stamp should not carry a
-# revision number in its path. Item C-3 of that commit renamed the three `v767-*`
-# command directories to `agility-*` so the last live `v767` path in this repo went
-# with it.
+# On 2026-08-22 this repo followed the upstream de-versioning of the crypto-agility
+# test-vector corpus in `entity-core-protocol`: `specs/test-vectors/v767/` is gone
+# and the vectors lost their `-v1` suffix, because a corpus with no version stamp
+# should not carry a revision number in its path. The same change renamed the three
+# `v767-*` command directories to `agility-*` so the last live `v767` path in this
+# repo went with it.
 #
 # Both tools ship in this release under their new names — `cmd/agility-corpus-verify/`
 # and `cmd/agility-phase2-pins/` — with the same behaviour. This is a rename that
@@ -46,10 +45,10 @@ cmd/v767-phase2-pins/main.go
 # the repo that hosts the interop oracle. They are also the easiest to justify, and
 # the reason is that they were never the canonical copy.
 #
-# `b595e6b` (2026-07-12) removed them as a stale vendored snapshot. They were a frozen
-# self-snapshot taken at the v0.8.0 release (SHA `9d96f007`) — hand-built, with no tool
+# On 2026-07-12 they were removed as a stale vendored snapshot. They were a frozen
+# self-snapshot taken at the v0.8.0 release — hand-built, with no tool
 # in any repo able to regenerate them — and by July they had drifted from the canonical
-# committed corpus (`41d68d2d`), which is the one `entity-core-keystone` matches. A
+# committed corpus, which is the one `entity-core-keystone` matches. A
 # vendored copy that cannot be rebuilt and no longer agrees with its source is not a
 # test vector; it is a second, quieter answer to the same question.
 #

@@ -1,6 +1,6 @@
 # entity-core-go — status
 
-_Updated: 2026-12-21 · release: **0.12.0** (`CHANGELOG.md`) · protocol implemented: `ENTITY-CORE-PROTOCOL` **0.8.4.20**_
+_Updated: 2026-12-23 · release: **0.12.0** (`CHANGELOG.md`) · protocol implemented: `ENTITY-CORE-PROTOCOL` **0.8.5**_
 
 **This file is the rolling status for this repo** — one file, re-measured rather
 than appended to. It replaces its previous text whole on each update.
@@ -27,23 +27,22 @@ conformance validator the three are measured with.
 
 ## Where it is
 
-**Protocol text implemented: `ENTITY-CORE-PROTOCOL` 0.8.4.20**
+**Protocol text implemented: `ENTITY-CORE-PROTOCOL` 0.8.5**
 (`specs/ENTITY-CORE-PROTOCOL.md` sha256
-`304338e21ae8ac10051eaf24795e2472bd8a990a153fff8063476438c4e582d0`). 0.8.4.20 is
-not yet a tagged protocol release; this line is restated when it is. 0.12.0
+`f911496a78353d2ee9efa97b37ddbf361c045704706eedafbdb6181a73cf0cfc`). 0.12.0
 changes several wire answers that 0.11.0 gives (the CHANGELOG's breaking section
 lists each), and `system/revision` in particular is not compatible with 0.11.0:
 its conflict record and its merge rule changed shape.
 
-**Conformance, measured 2026-12-21** with `./scripts/validate-complete.sh`,
+**Conformance, measured 2026-12-22** with `./scripts/validate-complete.sh`,
 every pass exit 0, each number anchored on that pass's `check_set_digest`:
 
 | Pass | P / W / F / S | check set |
 |---|---|---|
-| 1, every surface, over `ecs` | **2097 / 9 / 0 / 0** of 2106 | `sha256:d1a94496…` |
-| 1b, core profile | **953 / 9 / 0 / 0** of 962, plus 131 rows out of profile | `sha256:f66c8a58…` |
-| 6, every surface, over `plain` | **2091 / 9 / 0 / 0** of 2100 | `sha256:8cb389c9…` |
-| 8, every surface, over `tls13` | **2093 / 9 / 0 / 0** of 2102 | `sha256:4aaf481e…` |
+| 1, every surface, over `ecs` | **2098 / 9 / 0 / 0** of 2107 | `sha256:24aa1379…` |
+| 1b, core profile | **953 / 9 / 0 / 0** of 962, plus 131 rows out of profile | `sha256:e2a0c877…` |
+| 6, every surface, over `plain` | **2092 / 9 / 0 / 0** of 2101 | `sha256:b80313cf…` |
+| 8, every surface, over `tls13` | **2094 / 9 / 0 / 0** of 2103 | `sha256:bca09716…` |
 
 The gate's other passes are 0 F, 0 S. A skip counts as a failure. The validator
 defines its categories in one place; `go run ./cmd/validate-peer -list-categories`

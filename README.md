@@ -32,8 +32,7 @@ Conformance to the spec is the contract — not the version number, and not a
 green unit suite. Every published number here is pinned to the check set it was
 measured with, per ADR-0012.
 
-**Protocol text implemented: `ENTITY-CORE-PROTOCOL` 0.8.4.20** (`specs/ENTITY-CORE-PROTOCOL.md` sha256 `304338e21ae8ac10051eaf24795e2472bd8a990a153fff8063476438c4e582d0`).
-0.8.4.20 is not yet a tagged protocol release; this line is restated when it is.
+**Protocol text implemented: `ENTITY-CORE-PROTOCOL` 0.8.5** (`specs/ENTITY-CORE-PROTOCOL.md` sha256 `f911496a78353d2ee9efa97b37ddbf361c045704706eedafbdb6181a73cf0cfc`).
 
 **Declared bounds before a session is established** (§4.10, §4.2). The spec
 requires these bounds and leaves their values to the implementation:
@@ -47,16 +46,16 @@ requires these bounds and leaves their values to the implementation:
 | a refused `authenticate`'s session | ends within 12 s of accept: the refusal and the `CLOSE` are written within (f)'s 10 s, then the drain runs at most 2 s |
 | a dial, start to a verified `authenticate` response | 10 s |
 
-Measured 2026-12-21 against 0.8.4.20, `./scripts/validate-complete.sh`, every
+Measured 2026-12-22 against 0.8.5, `./scripts/validate-complete.sh`, every
 pass exit 0. Each number is anchored on that pass's `check_set_digest`, the digest
 over the exact assertions the pass ran, so it names the check set it is true of:
 
 | Pass | P / W / F / S | check set |
 |---|---|---|
-| 1, every surface, over `ecs` | **2097 / 9 / 0 / 0** of 2106 | `sha256:d1a94496…` |
-| 1b, core profile (V7 §9.0) | **953 / 9 / 0 / 0** of 962, plus 131 rows out of profile | `sha256:f66c8a58…` |
-| 6, every surface, over `plain` | **2091 / 9 / 0 / 0** of 2100 | `sha256:8cb389c9…` |
-| 8, every surface, over `tls13` | **2093 / 9 / 0 / 0** of 2102 | `sha256:4aaf481e…` |
+| 1, every surface, over `ecs` | **2098 / 9 / 0 / 0** of 2107 | `sha256:24aa1379…` |
+| 1b, core profile (V7 §9.0) | **953 / 9 / 0 / 0** of 962, plus 131 rows out of profile | `sha256:e2a0c877…` |
+| 6, every surface, over `plain` | **2092 / 9 / 0 / 0** of 2101 | `sha256:b80313cf…` |
+| 8, every surface, over `tls13` | **2094 / 9 / 0 / 0** of 2103 | `sha256:bca09716…` |
 
 The gate's other passes (the static registers, the posture-gated surfaces, the
 multi-peer suite) are 0 F, 0 S. The gate is also run under `HASH_TYPE=sha384`:
@@ -186,10 +185,19 @@ go.entitychurch.org/entity-core-go/ext
 go.entitychurch.org/entity-core-go/cmd
 ```
 
-Downstream consumers (e.g. `entity-workbench-go`) pin the versioned module —
-for example `require go.entitychurch.org/entity-core-go/core v0.12.0` — and
-resolve it through the vanity domain. Published manifests never carry a
-sibling-path `replace`.
+A consumer requires the versioned module, for example
+`require go.entitychurch.org/entity-core-go/core v0.12.0`.
+
+**The vanity domain does not serve these paths yet, so `go get` cannot resolve
+them.** Until it does, build against a clone of this repository beside your
+module, with a `replace` per module you use:
+
+```
+replace go.entitychurch.org/entity-core-go/core => ../entity-core-go/core
+replace go.entitychurch.org/entity-core-go/ext  => ../entity-core-go/ext
+```
+
+This is how `entity-workbench-go` builds against it.
 
 ---
 
