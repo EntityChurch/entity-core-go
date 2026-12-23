@@ -103,6 +103,11 @@ func CheckParentLink(parent hash.Hash, cs store.ContentStore, li store.LocationI
 	if !ok {
 		return &ErrParentLink{Err: fmt.Errorf("%w: parent does not resolve", ecerrors.ErrCapabilityRevoked), Parent: parent}
 	}
+	// Core -H H1 at stored authority (§6.5): the persisted chain is read as
+	// a chain, so every link of it is a system/capability/token.
+	if err := linkIsCapabilityToken(ent); err != nil {
+		return &ErrParentLink{Err: fmt.Errorf("%w: %v", ecerrors.ErrCapabilityRevoked, err), Parent: parent}
+	}
 	pd, err := types.CapabilityTokenDataFromEntity(ent)
 	if err != nil {
 		return &ErrParentLink{Err: fmt.Errorf("%w: parent does not decode (%v)", ecerrors.ErrCapabilityRevoked, err), Parent: parent}
@@ -123,6 +128,9 @@ func CheckParentLink(parent hash.Hash, cs store.ContentStore, li store.LocationI
 		return &ErrParentLink{Err: fmt.Errorf("%w: the persisted chain is not held (%v)", ecerrors.ErrCapabilityRevoked, err), Parent: parent}
 	}
 	for _, link := range chain[1:] {
+		if err := linkIsCapabilityToken(link); err != nil {
+			return &ErrParentLink{Err: fmt.Errorf("%w: %v", ecerrors.ErrCapabilityRevoked, err), Parent: parent}
+		}
 		ld, err := types.CapabilityTokenDataFromEntity(link)
 		if err != nil {
 			return &ErrParentLink{Err: fmt.Errorf("%w: link %s does not decode (%v)", ecerrors.ErrCapabilityRevoked, link.ContentHash, err), Parent: parent}
@@ -197,6 +205,29 @@ func DeadPolicyEntry(e types.CapabilityPolicyEntryData) types.CapabilityPolicyEn
 	e.Grants = []types.GrantEntry{}
 	e.ExpiresAt = nil
 	return e
+}
+
+// DecodePolicyEntry reads the entity bound at a policy path (core -F
+// Amendment 3 F12, §12.3). One whose type is not
+// system/capability/policy-entry, or whose data does not decode as a policy
+// entry — its minted_under included — is an error. Its reader takes such an
+// entry as dead (UnreadablePolicyEntry), never as absent: an entry is found by
+// its path, so one stored there matches, and read as absent a corrupted entry
+// that restricted an identity would fall back to `default`, which may grant
+// more (§5.1, §3.6). minted_under null decodes as absent (§1.3).
+func DecodePolicyEntry(ent entity.Entity) (types.CapabilityPolicyEntryData, error) {
+	if ent.Type != types.TypeCapPolicyEntry {
+		return types.CapabilityPolicyEntryData{}, fmt.Errorf("the entity at a policy path is a %s, not a %s", ent.Type, types.TypeCapPolicyEntry)
+	}
+	return types.CapabilityPolicyEntryDataFromEntity(ent)
+}
+
+// UnreadablePolicyEntry is what an entry the peer cannot read resolves to
+// (-F F12): it matches, so it suppresses `default`, and it grants nothing. It
+// carries no ttl_ms and no expires_at, since neither could be read; what the
+// floor alone grants under it is minted as under no entry.
+func UnreadablePolicyEntry() types.CapabilityPolicyEntryData {
+	return types.CapabilityPolicyEntryData{Grants: []types.GrantEntry{}}
 }
 
 // ClampToEntry lowers a mint's expires_at to the policy entry's (rev 14

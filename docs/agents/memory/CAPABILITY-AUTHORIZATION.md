@@ -528,3 +528,20 @@ test is now `TestF1_ConcurrentAuthenticatesRevokeNothingAndEveryTokenIsNamed`; t
 -07-b). The general rule above still stands for any *"recording X ends every earlier X"* rule.
 **Not yet earned twice at go**: the earlier lost update (`ext/publishedroot`, 2026-08-23) was goroutine reordering,
 not a record keyed per remote, so this stays a candidate.
+
+## A decoder that reads fields reads every type: the type is tested where the entity is read as one (core -H, -F F12, 2026-12-07) — CANDIDATE
+
+**What bit, twice in one pass, in two shapes.** `types.CapabilityTokenDataFromEntity` decodes the `data` of any entity,
+and `verifyChain` never read `type`: an open-typed entity carrying a token's fields, signed by a holder for another
+purpose, verified as that holder's delegation (keystone F336, core -H). The policy readers decoded whatever was bound
+at a policy path the same way, and a type they could not decode was read as *absent*, so the identity fell back to
+`default` (-F F12). Both are "a signature/entry means what its type says", read with the type skipped.
+
+**The rule (candidate):** where an entity is read *as* a kind (a chain link, a policy entry, a stored grant), test its
+type at that reader, and an entity that fails the test is refused or dead — never absent, never decoded anyway. The
+typed decoders in `core/types` do not test the type and are not the place a reader may rely on it.
+
+**Where:** `linkIsCapabilityToken` (`core/capability/delegation.go`), called by `verifyChain` and `CheckParentLink`;
+`capability.DecodePolicyEntry` for both policy readers. **Gates:** `TestPost084H1_*`, `TestPost084H3_*`,
+`TestHRowsPassAgainstThisTree`, `TestFAm3F12_*`. **Not swept:** other readers that decode a stored token without a
+type test (`ext/subscription`'s `storedCapabilityLive`, `capability.CheckCreatorAuthority`) — filed, not built.

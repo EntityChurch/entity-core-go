@@ -752,7 +752,12 @@ func (h *Handler) lookupPolicy(hctx *handler.HandlerContext, caller hash.Hash, c
 	}
 	// 2. Base58 form: pre-policy affordance for hash-form peers.
 	if len(callerPeerID) > 0 {
-		if entry, ok := readPolicyEntry(hctx, string(callerPeerID)); ok {
+		if entry, ok, readable := readPolicyEntryState(hctx, string(callerPeerID)); ok {
+			// An entry the peer cannot read is dead where it is: it is not
+			// rewritten into a readable one at the hex key (-F F12).
+			if !readable {
+				return entry, true, true
+			}
 			// v7.65 §3.6 rule 3 lazy-canon canonicalization event:
 			// the pattern was in pending state (Base58 form, no hex shadow);
 			// first contact has revealed the caller's identity. Rewrite the
@@ -847,27 +852,37 @@ func retainStoredChain(hctx *handler.HandlerContext, mintedUnder hash.Hash, effe
 }
 
 func readPolicyEntry(hctx *handler.HandlerContext, pattern string) (types.CapabilityPolicyEntryData, bool) {
+	entry, ok, _ := readPolicyEntryState(hctx, pattern)
+	return entry, ok
+}
+
+// readPolicyEntryState is readPolicyEntry, and whether the entry could be
+// read at all. An entry bound at the path that is not held, or that does not
+// decode as a policy entry, still matches and grants nothing (core -F
+// Amendment 3 F12): it is never read as absent, so it never falls back to
+// `default`. readable is false for it, and nothing rewrites it.
+func readPolicyEntryState(hctx *handler.HandlerContext, pattern string) (entry types.CapabilityPolicyEntryData, ok, readable bool) {
 	path := PolicyPathPrefix + "/" + pattern
 	h, ok := hctx.LocationIndex.Get(path)
 	if !ok {
-		return types.CapabilityPolicyEntryData{}, false
+		return types.CapabilityPolicyEntryData{}, false, false
 	}
 	ent, ok := hctx.Store.Get(h)
 	if !ok {
-		return types.CapabilityPolicyEntryData{}, false
+		return corecap.UnreadablePolicyEntry(), true, false
 	}
-	entry, err := types.CapabilityPolicyEntryDataFromEntity(ent)
+	entry, err := corecap.DecodePolicyEntry(ent)
 	if err != nil {
-		return types.CapabilityPolicyEntryData{}, false
+		return corecap.UnreadablePolicyEntry(), true, false
 	}
 	// An entry that is expired, or whose parent is expired or revoked, still
 	// matches and grants nothing, so it suppresses `default` (0.8.3.26 §6.2
 	// configure; F98). Liveness is read from durable state, never the
 	// request's view.
 	if !corecap.PolicyEntryLive(entry, store.DurableContent(hctx.Store), store.DurableIndex(hctx.LocationIndex)) {
-		return corecap.DeadPolicyEntry(entry), true
+		return corecap.DeadPolicyEntry(entry), true, true
 	}
-	return entry, true
+	return entry, true, true
 }
 
 // validatePeerPattern classifies a policy peer_pattern at `configure` in the one

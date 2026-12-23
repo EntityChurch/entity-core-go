@@ -110,7 +110,7 @@ func (r *pRig) revoked(tok entity.Entity) bool {
 // named is the set capability.IssuedRootsFor names for the remote.
 func (r *pRig) named() map[hash.Hash]bool {
 	r.t.Helper()
-	roots, err := capability.IssuedRootsFor(r.cs, r.li, mustIdentityHash(r.t, r.remoteKP), capability.FreshnessNow())
+	roots, err := capability.IssuedRootsFor(r.cs, r.li, mustIdentityHash(r.t, r.remoteKP))
 	if err != nil {
 		r.t.Fatal(err)
 	}

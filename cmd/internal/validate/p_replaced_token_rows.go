@@ -49,6 +49,7 @@ func runPReplacedTokenRows(ctx context.Context, client *PeerClient) []CheckResul
 	r := NewCheckRunner(catSecurity)
 	runFRows(ctx, r, client)
 	runGRows(ctx, r, client)
+	runHRows(ctx, r, client)
 	r.Declare(rowServingDialerGrant, "ENTITY-CORE-PROTOCOL §4, Both ends grant by one rule (0.8.3.26) — \"A serving peer that dials sends grant with at least its floor\": the target, whose policy entry for the harness identity grants tree and capability get, dials it; its authenticate carries a grant the target signed, granted to the harness identity, covering tree get. A dial with no grant FAILs, on whatever road the dial takes (arch A-25i-2)")
 	r.Run(rowServingDialerGrant, func() CheckOutcome { return probeServingDialerGrant(ctx, client) })
 	r.Declare(rowRootNoRecord, "ENTITY-CORE-PROTOCOL §5.5 root trust as amended by core -K (0.8.3.34; K2, K3) — a handshake token is a root its holder presents directly: live, unrevoked and in scope, it is admitted while its issuance record is held and is 403 capability_denied once the record is dropped. The root presented itself, not through a child's chain walk (arch A-25i-1). Control: the same token on the same path before the drop")

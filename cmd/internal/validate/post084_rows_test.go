@@ -134,6 +134,26 @@ func TestGRowsPassAgainstThisTree(t *testing.T) {
 	}
 }
 
+// TestHRowsPassAgainstThisTree drives core -H §6's wire rows, H-1 and H-2,
+// against this tree: verify_capability_chain reads every collected link's
+// type, so a presented entity or a parent link of another type is 403
+// capability_denied, and each row PASSes. Each row's control (every link a
+// system/capability/token, the same fields) must be served, so a row the
+// target refuses for any other reason fails here rather than passing.
+func TestHRowsPassAgainstThisTree(t *testing.T) {
+	_, client, ctx := post084Peer(t)
+	r := NewCheckRunner(catSecurity)
+	runHRows(ctx, r, client)
+	if n := len(r.Results()); n != 2 {
+		t.Fatalf("%d H rows ran, want 2", n)
+	}
+	for _, c := range r.Results() {
+		if c.Severity != Pass {
+			t.Errorf("%s: %s: %s", c.Name, c.Severity, c.Message)
+		}
+	}
+}
+
 // TestGRowsUnderCoreProfileSkipAsProfileKeyed: under --profile core G-2 and
 // G-3 (EXTENSION-TREE §9 operations) skip, and the gate's core pass accepts
 // a skip only when HasFailures reads it as profile-keyed. A skip it does not

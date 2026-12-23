@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/fxamacker/cbor/v2"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
@@ -145,19 +146,28 @@ func chainRoot(capEntity entity.Entity, rctx RevocationContext) (entity.Entity, 
 }
 
 // IssuedRootsFor is core -F F3 (§6.2 *Withdrawal reaches live connections*),
-// as Amendment 1 §10.2 widened it: every unexpired, unrevoked root whose
-// grantee is grantee and which this peer holds, through its issuance record or
-// as a link of a chain that a stored entry carrying minted_under persisted.
-// The tokens authenticate and renew delivered, at either end of a handshake,
-// and those request minted, are named alike. A mint revokes nothing (-F F1),
-// so an identity can hold several, and the session slot, which names the
-// latest handshake token only, is never the answer.
+// as Amendment 1 §10.2 widened it and Amendment 3 §12.1–§12.2 restated it:
+// every unrevoked root whose grantee is grantee and which this peer holds,
+// through its issuance record or as a link of a chain that a stored entry
+// carrying minted_under persisted. The tokens authenticate and renew
+// delivered, at either end of a handshake, and those request minted, are
+// named alike. A mint revokes nothing (-F F1), so an identity can hold
+// several, and the session slot, which names the latest handshake token
+// only, is never the answer.
+//
+// It reads no clock (-F F10). A root past its end is named too: expiry is a
+// reading at one moment against one clock, and a clock that steps back would
+// make a root the naming skipped valid again after a complete withdrawal.
+// Only a revocation marker, which no clock changes, takes a root out. A peer
+// that wants fewer markers drops an expired root's record (§5.1).
 //
 // The records alone are not the index. A record may be dropped at any time
 // (§5.1), and a stored entry carrying minted_under does not read its root's
 // record (§5.1, -F F6), so a handler or policy entry built under a token
 // outlives the token's record. Named through the records only, a complete
 // withdrawal would miss that root and leave what was built under it live.
+// Which entries those are is decided by the field, not by a list of homes
+// (-F F11): every binding of this peer's own tree is read.
 //
 // A complete withdrawal is the policy write, then a revoke of every root this
 // names. What was delegated from one, and what was minted under one, ends with
@@ -166,10 +176,11 @@ func chainRoot(capEntity entity.Entity, rctx RevocationContext) (entity.Entity, 
 // It fails closed on what it cannot judge. A listing that fails is an error
 // with nothing named. A record whose root is not stored, does not decode, or
 // whose marker read fails is counted and reported in the error, and so is a
-// stored entry that does not decode or whose chain does not resolve to a
-// root; the roots it could judge are still returned: a withdrawal that drops
-// the error would leave a token live without saying so.
-func IssuedRootsFor(cs store.ContentStore, li store.LocationIndex, grantee hash.Hash, now uint64) ([]hash.Hash, error) {
+// stored entry that is not held, whose minted_under does not decode, or whose
+// chain does not resolve to a root; the roots it could judge are still
+// returned: a withdrawal that drops the error would leave a token live
+// without saying so.
+func IssuedRootsFor(cs store.ContentStore, li store.LocationIndex, grantee hash.Hash) ([]hash.Hash, error) {
 	if cs == nil || li == nil {
 		return nil, fmt.Errorf("%w: issued roots: no store or tree to read the records from", ecerrors.ErrStorage)
 	}
@@ -206,7 +217,6 @@ func IssuedRootsFor(cs store.ContentStore, li store.LocationIndex, grantee hash.
 		candidates = append(candidates, root)
 	}
 
-	s := Skew()
 	var out []hash.Hash
 	for _, root := range candidates {
 		data, err := types.CapabilityTokenDataFromEntity(root)
@@ -215,9 +225,6 @@ func IssuedRootsFor(cs store.ContentStore, li store.LocationIndex, grantee hash.
 			continue
 		}
 		if data.Grantee != grantee {
-			continue
-		}
-		if CapabilityValidity(data, now, s) == PastEnd {
 			continue
 		}
 		revoked, err := Revocation(root, RevocationContext{ContentStore: cs, LocationIndex: li})
@@ -235,33 +242,24 @@ func IssuedRootsFor(cs store.ContentStore, li store.LocationIndex, grantee hash.
 	return out, nil
 }
 
-// The bindings at which a stored entry carrying minted_under is persisted:
-// register's handler grants, configure's policy entries (§6.2 *Mints at a
-// caller's request*, rule 3), and IDENTITY's peer_config (repair set §7.6
-// rule 1). Each persists the chain it rests on (§6.5 *a handler that stores
-// authority for later*), so the root is held whether or not its record is.
-const (
-	storedPolicyRoot     = "system/capability/policy"
-	storedPeerConfigPath = "system/identity/peer-config"
-)
-
 // storedAuthorityRoots returns the root of every chain a stored entry
 // carrying minted_under rests on, read from durable state, and a count of the
-// entries it could not judge: a bound entity that is not stored, an entry of
-// its type that does not decode, or a minted_under whose chain does not
-// resolve to a root. An entity of another type at those bindings carries no
-// minted_under and is not counted. A listing that fails is an error.
+// entries it could not judge: a bound entity that is not held, a minted_under
+// that does not decode as a hash, or one whose chain does not resolve to a
+// root.
+//
+// Every binding of this peer's own tree is read (-F F11): register's handler
+// grants, configure's policy entries, IDENTITY's peer_config, and whatever an
+// extension stores next. Each persists the chain it rests on (§6.5 *a handler
+// that stores authority for later*), so the root is held whether or not its
+// record is. Another peer's namespace is not read: what is stored there is
+// that peer's, not authority this peer stored. An entity whose data carries
+// no minted_under, or minted_under null (§1.3), is not counted. A listing that
+// fails is an error.
 func storedAuthorityRoots(cs store.ContentStore, li store.LocationIndex) ([]entity.Entity, int, error) {
-	var bound []store.LocationEntry
-	for _, prefix := range []string{CapabilityGrantsRoot + "/", storedPolicyRoot + "/"} {
-		entries, err := store.ListChecked(li, prefix)
-		if err != nil {
-			return nil, 0, storageErr("issued roots: list stored entries", err)
-		}
-		bound = append(bound, entries...)
-	}
-	if h, ok := li.Get(storedPeerConfigPath); ok {
-		bound = append(bound, store.LocationEntry{Path: storedPeerConfigPath, Hash: h})
+	bound, err := ownBindings(li)
+	if err != nil {
+		return nil, 0, storageErr("issued roots: list stored entries", err)
 	}
 	durable := store.DurableContent(cs)
 	unjudged := 0
@@ -295,36 +293,63 @@ func storedAuthorityRoots(cs store.ContentStore, li store.LocationIndex) ([]enti
 	return roots, unjudged, nil
 }
 
-// storedMintedUnder reads the minted_under of a stored entry. carries is
-// false for an entity of a type that has none, or one that sets none.
+// ownBindings lists every binding of this peer's own namespace. A namespaced
+// index is listed under its local namespace; an index that is not one holds
+// peer-relative paths only, and its bindings of no namespace are the peer's.
+func ownBindings(li store.LocationIndex) ([]store.LocationEntry, error) {
+	if n, ok := li.(interface{ LocalNS() string }); ok {
+		ns := n.LocalNS()
+		all, err := store.ListChecked(li, "/"+ns+"/")
+		if err != nil {
+			return nil, err
+		}
+		own := all[:0:0]
+		for _, e := range all {
+			if got, _ := store.SplitNamespace(e.Path); got == ns {
+				own = append(own, e)
+			}
+		}
+		return own, nil
+	}
+	all, err := store.ListChecked(li, "")
+	if err != nil {
+		return nil, err
+	}
+	own := all[:0:0]
+	for _, e := range all {
+		if !store.IsAbsolute(e.Path) {
+			own = append(own, e)
+		}
+	}
+	return own, nil
+}
+
+// storedMintedUnder reads the minted_under of a stored entry by the field,
+// whatever the entry's type (-F F11): the top-level minted_under member of its
+// data. carries is false for data that is not a map, a map with no such
+// member, or minted_under null (§1.3: null is absent). A member that is
+// present and does not decode as a hash is an error: the entry may rest on a
+// root, and that cannot be read.
 func storedMintedUnder(e entity.Entity) (link hash.Hash, carries bool, err error) {
-	var mu *hash.Hash
-	switch e.Type {
-	case types.TypeCapToken:
-		d, err := types.CapabilityTokenDataFromEntity(e)
-		if err != nil {
-			return hash.Hash{}, false, err
-		}
-		mu = d.MintedUnder
-	case types.TypeCapPolicyEntry:
-		d, err := types.CapabilityPolicyEntryDataFromEntity(e)
-		if err != nil {
-			return hash.Hash{}, false, err
-		}
-		mu = d.MintedUnder
-	case types.TypeIdentityPeerConfig:
-		var d types.IdentityPeerConfigData
-		if err := ecf.Decode(e.Data, &d); err != nil {
-			return hash.Hash{}, false, err
-		}
-		mu = d.MintedUnder
-	default:
+	if len(e.Data) == 0 || e.Data[0]>>5 != 5 { // CBOR major type 5: a map
 		return hash.Hash{}, false, nil
 	}
-	if mu == nil || mu.IsZero() {
+	var m map[any]cbor.RawMessage
+	if err := ecf.Decode(e.Data, &m); err != nil {
+		return hash.Hash{}, false, err
+	}
+	raw, ok := m["minted_under"]
+	if !ok || (len(raw) == 1 && raw[0] == 0xf6) {
 		return hash.Hash{}, false, nil
 	}
-	return *mu, true, nil
+	var h hash.Hash
+	if err := ecf.Decode(raw, &h); err != nil {
+		return hash.Hash{}, false, fmt.Errorf("minted_under does not decode as a hash: %w", err)
+	}
+	if h.IsZero() {
+		return hash.Hash{}, false, nil
+	}
+	return h, true, nil
 }
 
 // SweepIssuanceRecords drops every record whose root expired more than S ago

@@ -4,7 +4,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/fxamacker/cbor/v2"
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -13,9 +15,9 @@ import (
 )
 
 // TestIssuedRootsFor_NamesEveryLiveRootOfTheGrantee is core -F F3: every
-// recorded root whose grantee is the identity, unexpired and unrevoked, is
-// named — not one per identity — and nothing of another grantee's, nothing
-// revoked, nothing expired, nothing unrecorded.
+// recorded root whose grantee is the identity and which is unrevoked is
+// named, an expired one included (Amendment 3 F10) — not one per identity —
+// and nothing of another grantee's, nothing revoked, nothing unrecorded.
 func TestIssuedRootsFor_NamesEveryLiveRootOfTheGrantee(t *testing.T) {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
@@ -62,20 +64,19 @@ func TestIssuedRootsFor_NamesEveryLiveRootOfTheGrantee(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := IssuedRootsFor(cs, li, rid.ContentHash, now)
+	got, err := IssuedRootsFor(cs, li, rid.ContentHash)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[hash.Hash]bool{handshake.ContentHash: true, renewed.ContentHash: true, requested.ContentHash: true}
+	want := map[hash.Hash]bool{handshake.ContentHash: true, renewed.ContentHash: true, requested.ContentHash: true, expired.ContentHash: true}
 	if len(got) != len(want) {
-		t.Fatalf("named %d roots, want %d (the live recorded ones of the grantee)", len(got), len(want))
+		t.Fatalf("named %d roots, want %d (the unrevoked recorded ones of the grantee, the expired one included)", len(got), len(want))
 	}
 	for _, h := range got {
 		if !want[h] {
-			t.Errorf("named %s, which is revoked, expired, unrecorded or another grantee's", h)
+			t.Errorf("named %s, which is revoked, unrecorded or another grantee's", h)
 		}
 	}
-	_ = expired
 }
 
 // TestIssuedRootsFor_FailsClosedOnARecordItCannotJudge: a record whose root
@@ -90,13 +91,13 @@ func TestIssuedRootsFor_FailsClosedOnARecordItCannotJudge(t *testing.T) {
 	if err := li.Set(IssuancePathFor(missing), missing); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := IssuedRootsFor(cs, li, rid.ContentHash, FreshnessNow()); err == nil || !errors.Is(err, ecerrors.ErrStorage) {
+	if _, err := IssuedRootsFor(cs, li, rid.ContentHash); err == nil || !errors.Is(err, ecerrors.ErrStorage) {
 		t.Fatalf("a record whose root is not stored: err %v, want a storage error", err)
 	}
-	if _, err := IssuedRootsFor(nil, li, rid.ContentHash, FreshnessNow()); err == nil {
+	if _, err := IssuedRootsFor(nil, li, rid.ContentHash); err == nil {
 		t.Fatal("no store: want an error, never an empty answer")
 	}
-	if _, err := IssuedRootsFor(cs, li, hash.Hash{}, FreshnessNow()); err == nil {
+	if _, err := IssuedRootsFor(cs, li, hash.Hash{}); err == nil {
 		t.Fatal("no grantee: want an error, never an empty answer")
 	}
 }
@@ -158,9 +159,9 @@ func TestIssuedRootsFor_NamesTheRootsStoredAuthorityRestsOn(t *testing.T) {
 	put(child)
 	ch := child.ContentHash
 	entry, _ := types.CapabilityPolicyEntryData{PeerPattern: "q", Grants: grants, MintedUnder: &ch}.ToEntity()
-	bind(storedPolicyRoot+"/q", entry)
+	bind("system/capability/policy/q", entry)
 	pc, _ := types.IdentityPeerConfigData{ControllerGrants: grants, MintedUnder: &t3h}.ToEntity()
-	bind(storedPeerConfigPath, pc)
+	bind("system/identity/peer-config", pc)
 	// A grant the peer minted for itself carries no minted_under: not counted.
 	own, _ := types.CapabilityTokenData{Grants: grants, Granter: types.SingleSigGranter(gid.ContentHash), Grantee: gid.ContentHash, CreatedAt: now}.ToEntity()
 	bind(CapabilityGrantsRoot+"/system/tree", own)
@@ -168,7 +169,7 @@ func TestIssuedRootsFor_NamesTheRootsStoredAuthorityRestsOn(t *testing.T) {
 	for _, tok := range []entity.Entity{t1, t2, t3, t4} {
 		drop(tok)
 	}
-	got, err := IssuedRootsFor(cs, li, rid.ContentHash, now)
+	got, err := IssuedRootsFor(cs, li, rid.ContentHash)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +186,7 @@ func TestIssuedRootsFor_NamesTheRootsStoredAuthorityRestsOn(t *testing.T) {
 	// Revoked, it is no longer named.
 	marker, _ := types.CapabilityRevocationData{Token: t1h, Reason: "test", RevokedAt: now}.ToEntity()
 	bind(RevocationPathFor(t1h), marker)
-	got, err = IssuedRootsFor(cs, li, rid.ContentHash, now)
+	got, err = IssuedRootsFor(cs, li, rid.ContentHash)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,10 +208,145 @@ func TestIssuedRootsFor_FailsClosedOnAStoredEntryItCannotJudge(t *testing.T) {
 	if _, err := cs.Put(entry); err != nil {
 		t.Fatal(err)
 	}
-	if err := li.Set(storedPolicyRoot+"/q", entry.ContentHash); err != nil {
+	if err := li.Set("system/capability/policy/q", entry.ContentHash); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := IssuedRootsFor(cs, li, rid.ContentHash, FreshnessNow()); err == nil || !errors.Is(err, ecerrors.ErrStorage) {
+	if _, err := IssuedRootsFor(cs, li, rid.ContentHash); err == nil || !errors.Is(err, ecerrors.ErrStorage) {
 		t.Fatalf("a stored entry whose minted_under is not held: err %v, want a storage error", err)
+	}
+}
+
+// TestIssuedRootsFor_F11_NamesAnExpiredRoot is core -F Amendment 3 row F-11
+// (F10): R holds T1, the peer's clock is past T1's expires_at, and the naming
+// for R includes T1, because a clock that steps back would make it valid
+// again after a withdrawal that left it unrevoked. Control: once T1 is
+// revoked, the naming does not include it.
+func TestIssuedRootsFor_F11_NamesAnExpiredRoot(t *testing.T) {
+	cs := store.NewMemoryContentStore()
+	li := store.NewMemoryLocationIndex()
+	granter, _ := crypto.Generate()
+	gid, _ := granter.IdentityEntity()
+	r, _ := crypto.Generate()
+	rid, _ := r.IdentityEntity()
+	now := FreshnessNow()
+	expires := now - 10*Skew() - 1000
+	t1, err := types.CapabilityTokenData{
+		Grants:    []types.GrantEntry{{Handlers: types.CapabilityScope{Include: []string{"system/tree"}}, Resources: types.CapabilityScope{Include: []string{"/*/*"}}, Operations: types.CapabilityScope{Include: []string{"get"}}}},
+		Granter:   types.SingleSigGranter(gid.ContentHash),
+		Grantee:   rid.ContentHash,
+		CreatedAt: expires - 1000,
+		ExpiresAt: &expires,
+	}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordIssuance(cs, li.Set, t1); err != nil {
+		t.Fatal(err)
+	}
+	if CapabilityValidity(mustTokenData(t, t1), now, Skew()) != PastEnd {
+		t.Fatal("fixture: T1 is not past its end at the peer's clock")
+	}
+	got, err := IssuedRootsFor(cs, li, rid.ContentHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != t1.ContentHash {
+		t.Fatalf("the naming for R with T1 expired: %v, want [T1] (-F F10: the naming reads no clock)", got)
+	}
+
+	marker, _ := types.CapabilityRevocationData{Token: t1.ContentHash, Reason: "test", RevokedAt: now}.ToEntity()
+	_, _ = cs.Put(marker)
+	if err := li.Set(RevocationPathFor(t1.ContentHash), marker.ContentHash); err != nil {
+		t.Fatal(err)
+	}
+	got, err = IssuedRootsFor(cs, li, rid.ContentHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("control: after revoking T1 the naming is %v, want empty", got)
+	}
+}
+
+func mustTokenData(t *testing.T, e entity.Entity) types.CapabilityTokenData {
+	t.Helper()
+	d, err := types.CapabilityTokenDataFromEntity(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// TestIssuedRootsFor_F11_ReadsEveryStoredEntryCarryingMintedUnder is core -F
+// Amendment 3 F11: the naming reads every entry this peer stores that carries
+// minted_under, whichever operation or extension stored it — not a list of
+// homes. An entity of a type no core home names, bound at a path no core home
+// lists, minted under a root whose record is dropped, still names that root.
+// minted_under null is absent (§1.3), and a minted_under that does not decode
+// is not judged: it is reported, never skipped.
+func TestIssuedRootsFor_F11_ReadsEveryStoredEntryCarryingMintedUnder(t *testing.T) {
+	local, _ := crypto.Generate()
+	other, _ := crypto.Generate()
+	cs := store.NewMemoryContentStore()
+	li := store.NewNamespacedIndex(store.NewMemoryLocationIndex(), string(local.PeerID()))
+	gid, _ := local.IdentityEntity()
+	r, _ := crypto.Generate()
+	rid, _ := r.IdentityEntity()
+	now := FreshnessNow()
+	grants := []types.GrantEntry{{Handlers: types.CapabilityScope{Include: []string{"system/tree"}}, Resources: types.CapabilityScope{Include: []string{"/*/*"}}, Operations: types.CapabilityScope{Include: []string{"get"}}}}
+	root, err := types.CapabilityTokenData{Grants: grants, Granter: types.SingleSigGranter(gid.ContentHash), Grantee: rid.ContentHash, CreatedAt: now}.ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.Put(root); err != nil {
+		t.Fatal(err)
+	}
+	bindData := func(path, typ string, data map[string]any) {
+		t.Helper()
+		raw, err := ecf.Encode(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := entity.NewEntity(typ, cbor.RawMessage(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cs.Put(e); err != nil {
+			t.Fatal(err)
+		}
+		if err := li.Set(path, e.ContentHash); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// No record of root is held: only the fourth home names it.
+	bindData("app/ext-x/held-authority", "app/ext-x/authority", map[string]any{"minted_under": root.ContentHash, "note": "a fourth home"})
+	got, err := IssuedRootsFor(cs, li, rid.ContentHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != root.ContentHash {
+		t.Fatalf("an entry of another extension carrying minted_under: named %v, want [root] (-F F11)", got)
+	}
+
+	// minted_under null is absent: not counted, not an error.
+	bindData("app/ext-x/null", "app/ext-x/authority", map[string]any{"minted_under": nil})
+	if _, err := IssuedRootsFor(cs, li, rid.ContentHash); err != nil {
+		t.Fatalf("an entry with minted_under null: %v, want no error (§1.3: null is absent)", err)
+	}
+
+	// Another peer's namespace is not this peer's stored authority.
+	bindData("/"+string(other.PeerID())+"/app/synced", "app/ext-x/authority", map[string]any{"minted_under": "not a hash"})
+	if _, err := IssuedRootsFor(cs, li, rid.ContentHash); err != nil {
+		t.Fatalf("an entry in another peer's namespace: %v, want it unread", err)
+	}
+
+	// A minted_under that does not decode may rest on a root of R: reported.
+	bindData("app/ext-x/corrupt", "app/ext-x/authority", map[string]any{"minted_under": "not a hash"})
+	got, err = IssuedRootsFor(cs, li, rid.ContentHash)
+	if err == nil || !errors.Is(err, ecerrors.ErrStorage) {
+		t.Fatalf("an entry whose minted_under does not decode: err %v, want a storage error", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("an unjudged entry hid the judged root: named %v", got)
 	}
 }

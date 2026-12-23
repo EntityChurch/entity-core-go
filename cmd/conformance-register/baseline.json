@@ -3,6 +3,8 @@
   "findings": {
     "?.\u003ccomputed\u003e": "DYNAMIC",
     "?.authz_resource_not_covered_403_not_404": "DYNAMIC",
+    "?.chain_parent_link_of_another_type_403_capability_denied": "DYNAMIC",
+    "?.chain_presented_entity_of_another_type_403_capability_denied": "DYNAMIC",
     "?.core_register_body_binding": "PARTIAL",
     "?.core_register_capability_positive_control": "NON_NORMATIVE",
     "?.core_register_capability_refused": "NON_NORMATIVE",

@@ -91,14 +91,37 @@ Development lands on `dev`; `master` carries the last release.
 - **The validity order.** A capability whose `created_at` is later than now plus
   the skew is `capability_not_yet_valid` whatever its interval; it was
   `capability_expired` when its interval was also empty or expired.
+- **Every link of a capability chain must be a `system/capability/token`.** A
+  presented capability, or any parent link its chain reaches, whose entity type
+  is anything else is `403 capability_denied` at the chain step, before any
+  signature is read, whatever its fields say. It was honored when its fields
+  read as a token's and its signature verified, so a document or message a
+  holder signed for another purpose could be presented as a delegation from
+  them. The same holds for the chain a grant minted at a caller's request rests
+  on: a handler whose stored chain has such a link is refused `403
+  permission_denied` at dispatch.
+- **A policy entry that does not decode grants nothing and suppresses
+  `default`.** An entity bound at `system/capability/policy/{pattern}` that is
+  not a `system/capability/policy-entry`, does not decode as one (its
+  `minted_under` included), or is not held, still matches its pattern; it
+  grants nothing beyond the floor and carries no `ttl_ms`. It was read as
+  absent, so the identity fell back to `default`, which may grant more.
+  `minted_under: null` is absent, and such an entry is live.
 
 ### Added
 
 - **`capability.IssuedRootsFor` and `Peer.IssuedRootsFor`** name every
-  unexpired, unrevoked root a peer issued to an identity and holds the issuance
-  record of: handshake tokens from either end, renewals, and the roots
-  `system/capability:request` minted. A record whose root cannot be read is
-  reported as an error, never skipped.
+  unrevoked root a peer issued to an identity and holds, an expired one
+  included: through its issuance record, or as the root of the chain any entry
+  in the peer's own tree carrying `minted_under` rests on, whatever stored it.
+  They read no clock, so a root skipped as expired cannot come back after a
+  withdrawal on a clock that steps back. Handshake tokens from either end,
+  renewals, and the roots `system/capability:request` minted are named alike.
+  A record or stored entry that cannot be read is reported as an error, never
+  skipped.
+- **`capability.DecodePolicyEntry` and `capability.UnreadablePolicyEntry`**:
+  the one reading of an entity bound at a policy path, and what one that does
+  not decode resolves to.
 - **`protocol.CreateSessionRenew`** builds a `connect:renew` for an established
   session: no author, no capability, empty params, under the session's active
   format.

@@ -1778,13 +1778,16 @@ func readHandshakePolicyEntry(store store.ContentStore, index store.LocationInde
 	if !ok {
 		return types.CapabilityPolicyEntryData{}, false, false
 	}
+	// An entry bound here that is not held, or that does not decode as a
+	// policy entry, matches and grants nothing (core -F Amendment 3 F12): it
+	// suppresses `default`, never falls back to it.
 	ent, ok := store.Get(h)
 	if !ok {
-		return types.CapabilityPolicyEntryData{}, false, false
+		return capability.UnreadablePolicyEntry(), true, false
 	}
-	entry, err := types.CapabilityPolicyEntryDataFromEntity(ent)
+	entry, err := capability.DecodePolicyEntry(ent)
 	if err != nil {
-		return types.CapabilityPolicyEntryData{}, false, false
+		return capability.UnreadablePolicyEntry(), true, false
 	}
 	if !capability.PolicyEntryLive(entry, store, index) {
 		return capability.DeadPolicyEntry(entry), true, false

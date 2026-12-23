@@ -172,6 +172,20 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 		return fmt.Errorf("%w: %v", ecerrors.ErrCapabilityDenied, err)
 	}
 
+	// Core -H DRAFT 1 H1: every entity the chain collects is a
+	// system/capability/token, refused otherwise with M3's structural checks
+	// and before any signature (and so before the format test below, which
+	// follows M3's loop). §7.3 separates the statements one key signs by
+	// type, which is inside the hashed bytes; read without its type, any
+	// entity a granter signed for another purpose whose fields read as a
+	// token's would verify as a delegation. At every caller of this function:
+	// a request's chain, the presented-authority arm, stored authority.
+	for _, link := range chain {
+		if err := linkIsCapabilityToken(link); err != nil {
+			return err
+		}
+	}
+
 	// -41-C G11 (DRAFT 3): the minted_under test reads the collection, once,
 	// after it and before every other link test (core post-0.8.3.25 B C-10:
 	// a presented capability that carries minted_under is refused, every
@@ -330,6 +344,15 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 		if err := checkDelegationCaveats(parentData, capData, i, mode != chainBytes); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// linkIsCapabilityToken is core -H H1's test on one collected entity: its
+// type is system/capability/token, or it is no link (403 capability_denied).
+func linkIsCapabilityToken(link entity.Entity) error {
+	if link.Type != types.TypeCapToken {
+		return fmt.Errorf("%w: chain link %s is a %s, not a %s (-H H1: a signature means what its type says)", ecerrors.ErrCapabilityDenied, link.ContentHash, link.Type, types.TypeCapToken)
 	}
 	return nil
 }
