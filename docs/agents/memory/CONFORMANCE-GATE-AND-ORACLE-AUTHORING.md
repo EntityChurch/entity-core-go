@@ -35,6 +35,17 @@ active format. Both formats × three implementations is roughly an hour; it was 
 fold, as a one-off, not the standard. **Say in the packet which you ran**, so a targeted
 result is never read as a re-measured number.
 
+**Restated by the operator 2026-12-09, because it had drifted back to "both, every round":** SHA-256 at every
+oracle. **SHA-384 only when the diff touches a format-sensitive path** — `core/hash`, `core/ecf`, entity
+construction, format negotiation (§4.5a), blob/content production — **or adds a row that authors an entity**
+(the `NewEntity` producer trap, 2026-12-09: use `NewEntityFormat(AlgorithmSHA256, …)` for anything the floor
+pins), and once at a cut. **Go runs the SHA-384 pass for the cohort's rows; rust and py run SHA-256 only** unless
+their own diff is format-sensitive. Arch's "both formats" in a packet is a default, not a ruling: say which you ran.
+
+**The gate is ~5 minutes since `af047b3c`** (passes 6 and 8 run beside pass 1; `PARALLEL=0` is the old order).
+What is left is real waiting: `network` 61 s of pass 1's 132 s (reconnect and demotion timers), then `liveness`,
+`origination`, `local_files` ~10 s each.
+
 ## Scheduling races are invisible on a multi-core box — run the suite starved
 
 - **Removing a behaviour ripples to every consumer that relied on it, and a fixture is a consumer (2026-10-25, C DRAFT 2; no new discipline).** This is the producer-sweep rule above, run in reverse. Deleting auto-binding was unit-green, and every new row passed against a live peer. The first gate run then failed four `behavioral_v33` TV-A4 rows. Their fixture put each attestation with its signature carried, then verified it later with nothing carried, so it was asserting the removed behaviour as setup. **Enforcement:** when you delete a behaviour, `git grep` the validator for fixtures that depend on it, here *"carry it, read it back later"*. Then run the gate unpiped. A single-category run does not reach a fixture in another category.
@@ -1114,3 +1125,29 @@ suspect the sample before the peer. Fix: `publishersOwnHead` (`1c625908`); the h
 
 **Gate:** `TestPublishersOwnHeadIsOnlyThePublishersHeadPath` (the exclusion is exactly that path, in the publisher's
 own namespace). No row runs v9 against a trie whose stride lands on the head.
+
+## 2026-12-09 — a probe that authors as a second identity must not sign through `signEntity`
+
+`signEntity` records the signing key (`rememberAuthorKey`) in session mode, and `SendRawEnvelope` routes any EXECUTE
+whose author has a recorded key onto **that key's own session**, where the author IS the session's peer. RESP-IDENT-1
+(a response to another author carries the responder's `system/peer`) therefore measured the wrong rule and FAILed at a
+correct go peer: the request never crossed the harness's session. Traced, not theorized: the probe's `request_id` never
+reached the dispatcher's M2 branch. **Rule:** a row whose subject is "an author that is not the session's peer" signs the
+root directly (`types.SignatureData{…}.ToEntity()`), and says why in a comment. The mutation (M2's include removed →
+red) is what shows the row now measures M2.
+
+**Recurrence, known shape:** five new `Declare` strings cited *"Amendment N"* and one cited only a proposal; pass 0b
+went red at the gate. `go run ./cmd/conformance-register -check` would have said so in seconds, before the twenty-minute
+gate. Cite *"ENTITY-CORE-PROTOCOL §n as amended by core PROPOSAL-… DRAFT n …"*, and run `-check` after any `Declare` edit.
+
+**The gate refuses a tree it cannot read as git** (*"cannot tell whether the tree changed under the run"*): a `git archive`
+copy is refused, exit 2, by design. Freeze with `git worktree add --detach ~/.cache/scratch/gate-wt-<sha> <sha>`; the
+siblings resolve through the symlinks already in `~/.cache/scratch/`.
+
+- **A shape added to a row the gate does not run is a row nobody runs (2026-12-09, first bite).** `bfbe86a4` put
+  py's three wide-varint `peer_id` shapes into the nonce-handshake hello rows (`runConnectErrorChecks`). Those are
+  skipped under `SessionMode`, the default since the session became the default binding, so the gate never sent them,
+  and the commit message said the rows were added. Caught only by grepping the gate log for the row's name before
+  quoting it. **Before you say a row covers something, find its name in the gate log (`grep -c <row> gate.log`, not
+  zero), and when extending a row, check which binding's suite calls it.** The session's own are in
+  `session_layer.go`. Mutation-check the new arm against a peer built with the defect (here `maxVarintLen = 2`).

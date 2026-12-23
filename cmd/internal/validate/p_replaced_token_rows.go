@@ -55,6 +55,8 @@ func runPReplacedTokenRows(ctx context.Context, client *PeerClient) []CheckResul
 	r.Run(rowServingDialerGrant, func() CheckOutcome { return probeServingDialerGrant(ctx, client) })
 	r.Declare(rowRootNoRecord, "ENTITY-CORE-PROTOCOL §5.5 root trust as amended by core -K (0.8.3.34; K2, K3) — a handshake token is a root its holder presents directly: live, unrevoked and in scope, it is admitted while its issuance record is held and is 403 capability_denied once the record is dropped. The root presented itself, not through a child's chain walk (arch A-25i-1). Control: the same token on the same path before the drop")
 	r.Run(rowRootNoRecord, func() CheckOutcome { return probeRootPresentedAfterRecordDropped(ctx, client) })
+	r.Declare(rowAuthGrant1, authGrant1Ref)
+	r.Run(rowAuthGrant1, func() CheckOutcome { return probeAuthGrant1(ctx, client) })
 	return r.Results()
 }
 

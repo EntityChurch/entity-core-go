@@ -1098,6 +1098,8 @@ func runCapability(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		return PassCheck("all 6 field×shape arms (expires_at/not_before/created_at × bignum/negative): bignum → 400 non_canonical_ecf at the frame, negative → 403 capability_denied at ingest")
 	})
+	r.Declare(rowTimePass1, timePass1Ref)
+	r.Run(rowTimePass1, func() CheckOutcome { return probeTemporalPass1(client, uri) })
 
 	return r.Results()
 }

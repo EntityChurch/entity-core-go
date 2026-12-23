@@ -20,6 +20,11 @@ const catType = "type"
 // The category is structurally permissive: type analysis ops (compare,
 // compatible) are SHOULD per §12.2 — they yield WarnCheck on absence.
 // Validate is MUST and yields FailCheck.
+const (
+	rowViolationField = "validate_nested_failure_names_the_top_level_member"
+	violationFieldRef = "ENTITY-CORE-PROTOCOL §3.10, as core PROPOSAL-POST-0.8.4-M DRAFT 1 M3 and §6 row VIOLATION-FIELD-1 state it — validate of an entity whose top-level record member has a nested member of the wrong type → valid:false, a violation whose field is the top-level member's name. Control: the top-level member itself of the wrong type → the same field. Only valid and field are compared; which violations, their order and reason are not"
+)
+
 func runType(ctx context.Context, client *PeerClient) []CheckResult {
 	r := NewCheckRunner(catType)
 
@@ -39,6 +44,7 @@ func runType(ctx context.Context, client *PeerClient) []CheckResult {
 
 	r.Declare("validate_clean", "TYPE §2.3 — structural-sound entity passes")
 	r.Declare("validate_missing_required", "TYPE §2.3 — required field absent reports structural violation")
+	r.Declare(rowViolationField, violationFieldRef)
 	r.Declare("validate_constraint_fail", "TYPE §2.3 — value failing constraint reports kind=constraint")
 	r.Declare("validate_unknown_constraint", "TYPE §1.2 — unknown constraint MUST fail closed with kind=unknown_constraint")
 	r.Declare("validate_unknown_format", "TYPE §4.5 — unknown format MUST fail closed")
@@ -238,6 +244,49 @@ func runType(ctx context.Context, client *PeerClient) []CheckResult {
 		}
 		return PassCheck("clean entity validates as valid:true")
 	})
+
+	r.Run(rowViolationField, func() CheckOutcome {
+		if _, err := installType("validate/vf-inner", types.TypeDefinition{
+			Name:   "validate/vf-inner",
+			Fields: map[string]types.FieldSpec{"x": {TypeRef: "primitive/uint"}},
+		}); err != nil {
+			return SkipCheck("could not install test type: " + err.Error())
+		}
+		if _, err := installType("validate/vf-outer", types.TypeDefinition{
+			Name:   "validate/vf-outer",
+			Fields: map[string]types.FieldSpec{"rec": {TypeRef: "validate/vf-inner"}},
+		}); err != nil {
+			return SkipCheck("could not install test type: " + err.Error())
+		}
+		for _, arm := range []struct {
+			name string
+			rec  any
+		}{
+			{"control: the member itself not a record", "not-a-record"},
+			{"a member inside the record of the wrong type", map[string]any{"x": "not-a-uint"}},
+		} {
+			result, err := doValidate("validate/vf-outer", mustEntity("validate/vf-outer", map[string]any{"rec": arm.rec}))
+			if err != nil {
+				return FailCheck(arm.name + ": " + err.Error())
+			}
+			if result.Valid {
+				return FailCheck(fmt.Sprintf("%s: valid:true; want valid:false (%s)", arm.name, violationFieldRef))
+			}
+			named := false
+			for _, v := range result.Violations {
+				if v.Field == "rec" {
+					named = true
+				}
+			}
+			if !named {
+				return FailCheck(fmt.Sprintf("%s: no violation names field \"rec\" (got %+v); the top-level member's name, never a dotted path (%s)", arm.name, result.Violations, violationFieldRef))
+			}
+		}
+		return PassCheck("a nested failure and the member's own failure each → valid:false, field \"rec\"")
+	})
+
+	// -M Amendment 1 §9.7 VIOLATION-FIELD-2…4 (m_am1_violation_field_rows.go).
+	runViolationFieldAm1Rows(r, installType, doValidate)
 
 	r.Run("validate_missing_required", func() CheckOutcome {
 		_, err := installType("validate/req-name", types.TypeDefinition{

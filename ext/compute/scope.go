@@ -158,11 +158,30 @@ func buildScopeBinding(v interface{}, cs store.ContentStore) (types.ComputeScope
 // An inadmissible binding, and an unheld one, answer the same
 // *ComputeError "scope_unreachable" (N8), which the caller surfaces as a
 // compute/error VALUE at status 200 per F10, not a transport failure.
+//
+// In a frame without authority (COMPUTE 3.41 §4.8) a captured scope keeps N4
+// only if a frame without authority captured it: LoadClosureScope widens that
+// for a closure in the authorized set, whose bindings ride it.
 func LoadScope(envHash hash.Hash, ctx *EvalContext) (*Scope, error) {
+	return loadScope(envHash, ctx.createdByEvaluation(envHash), ctx)
+}
+
+// LoadClosureScope loads the environment of closureEnt for its body's frame.
+// §4.8: the bindings of a closure in the authorized set still resolve as N4
+// says when a frame without authority applies it; they ride the closure. Any
+// other closure's environment is admitted as LoadScope admits it.
+func LoadClosureScope(closureEnt entity.Entity, envHash hash.Hash, ctx *EvalContext) (*Scope, error) {
+	created := ctx.createdByEvaluation(envHash)
+	if !created && ctx.noAuthority && ctx.authorizedClosures[closureEnt.ContentHash] {
+		created = ctx.createdScopes[envHash] != 0
+	}
+	return loadScope(envHash, created, ctx)
+}
+
+func loadScope(envHash hash.Hash, created bool, ctx *EvalContext) (*Scope, error) {
 	if envHash.IsZero() {
 		return NewScope(), nil
 	}
-	created := ctx.createdScopes[envHash]
 	var (
 		ent entity.Entity
 		ok  bool

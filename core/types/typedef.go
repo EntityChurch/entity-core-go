@@ -12,9 +12,12 @@ const TypeType = "system/type"
 
 // TypeDefinition represents the data payload of a system/type entity.
 type TypeDefinition struct {
-	Name       string               `cbor:"name"`
-	Extends    string               `cbor:"extends,omitempty"`
-	Fields     map[string]FieldSpec `cbor:"fields,omitempty"`
+	Name    string `cbor:"name"`
+	Extends string `cbor:"extends,omitempty"`
+	// Fields is omitzero, not omitempty: a block that writes `fields: {}`
+	// publishes it, and one that writes none publishes none (CBOR §4.1 Rule
+	// 6; core -C Am. 5 row 57). A nil map is the absent member.
+	Fields     map[string]FieldSpec `cbor:"fields,omitzero"`
 	Layout     []string             `cbor:"layout,omitempty"`
 	TypeParams []string             `cbor:"type_params,omitempty"`
 	TypeArgs   map[string]string    `cbor:"type_args,omitempty"`

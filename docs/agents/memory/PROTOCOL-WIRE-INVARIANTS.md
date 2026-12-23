@@ -614,3 +614,17 @@ the binding's own reader (`recv.ReadMessage` over `c.rd` under tls13), opens eac
 list against the spec's. **Gate:** `TestDrainEndsAtTheInitiatorsClose` (ecs, tls13), which fails with the raw-byte drain.
 The wire side is P4-b's teeth (a drain that ends **early** resets the probe's writes), and P7-a for a `CLOSE` received
 before the `authenticate` (no byte, never a `CLOSE` back).
+
+## 2026-12-09 — decode only what the step reads, or a later-ordered refusal is preempted (candidate)
+
+**Bit three times in one round, at three sites:** the request's leaf was decoded whole to read its `grantee`
+(`verifyRequest`), each link was decoded whole to read its `parent` (`CollectAuthorityChain`), and each link again
+before pass 1 (`verifyChain`). A token whose `expires_at` was negative, or whose granter did not decode, then refused
+`403` at whichever site decoded it first, ahead of collection's `400` (an unrun `parent`) and pass 2's `400` (an
+unrun address elsewhere). §5.2's order is the order of the *tests*, and a decode that tests every member at once runs
+all of them at the earliest step. **Rule:** a step reads only the members it judges: an address as `hash.Address`, the
+rest left raw; a member that does not decode is carried (with a placeholder nothing reads) to the step that looks it
+up. **Gates:** `security.chain_format_pass_precedes_a_malformed_granter_400` (CHAIN-PASS-3) and
+`capability.chain_unrepresentable_time_is_pass_1_after_collection` (`-C` row 60), each red with any one of the three
+sites reverted (`TestChainPassRowsAgainstThisTree`). The sibling rule above it in AGENTS.md (*"a check gated on a
+successful decode refuses when the decode fails"*) is the other half: refuse, but at the right step.

@@ -3634,6 +3634,9 @@ func runCompute(ctx context.Context, client *PeerClient) []CheckResult {
 	// -41-B G7 (DRAFT 6), check_creator_authority: G7-c's compute arm.
 	runComputeG7cRow(ctx, client, r, tp)
 
+	// COMPUTE 3.41 §4.2: what a frame without authority resolves by hash.
+	computeCreatedByFrameRows(ctx, r, client, peerID, tp)
+
 	return r.Results()
 }
 

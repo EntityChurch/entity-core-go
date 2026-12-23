@@ -177,3 +177,59 @@ func TestRefusalNamesTheEnvelope(t *testing.T) {
 		t.Fatalf("answered %d with request_id %q, want 400 carrying f114-1", rd.Status, rd.RequestID)
 	}
 }
+
+// TestVerifyResponseForAudience drives core -M M2's acceptance rule at the
+// caller: a request whose audience is the session's peer verifies under the
+// session key; one whose audience is another peer verifies only under a
+// carried system/peer deriving to that audience. Mutations: fall back to the
+// session key for another audience → "the session peer answers for X"
+// passes; skip the derivation check → "a carried stranger" passes; stop at
+// the first carried candidate → "a decoy first" flakes.
+func TestVerifyResponseForAudience(t *testing.T) {
+	session, _ := crypto.Generate()
+	far, _ := crypto.Generate()
+	stranger, _ := crypto.Generate()
+	sid, _ := session.IdentityEntity()
+	fid, _ := far.IdentityEntity()
+	xid, _ := stranger.IdentityEntity()
+	sent := hash.Hash{Digest: [64]byte{7}}
+	sign := func(kp crypto.Keypair, id entity.Entity, carry ...entity.Entity) entity.Envelope {
+		t.Helper()
+		env, err := SignResponse(kp, id.ContentHash, responseFixture(t, 200), sent, hash.AlgorithmSHA256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range carry {
+			env.Include(e)
+		}
+		return env
+	}
+	sPID, fPID := session.PeerID(), string(far.PeerID())
+
+	if err := VerifyResponseForAudience(sign(session, sid), sid, sPID, string(sPID), sent); err != nil {
+		t.Fatalf("audience is the session's peer, signed by it: %v", err)
+	}
+	if err := VerifyResponseForAudience(sign(session, sid), sid, sPID, "", sent); err != nil {
+		t.Fatalf("no audience, signed by the session's peer: %v", err)
+	}
+	if err := VerifyResponseForAudience(sign(far, fid, fid), sid, sPID, fPID, sent); err != nil {
+		t.Fatalf("audience X, signed by X carrying X's system/peer: %v", err)
+	}
+	if err := VerifyResponseForAudience(sign(session, sid), sid, sPID, fPID, sent); !errors.Is(err, ErrResponseSignature) {
+		t.Fatalf("audience X, answered by the session's peer: got %v, want %v", err, ErrResponseSignature)
+	}
+	if err := VerifyResponseForAudience(sign(far, fid), sid, sPID, fPID, sent); !errors.Is(err, ErrResponseSignature) {
+		t.Fatalf("audience X, signed by X, X's system/peer not carried: got %v", err)
+	}
+	if err := VerifyResponseForAudience(sign(stranger, xid, xid), sid, sPID, fPID, sent); !errors.Is(err, ErrResponseSignature) {
+		t.Fatalf("audience X, a carried stranger signs: got %v", err)
+	}
+	// X's entity carried, but the signature is the session peer's.
+	if err := VerifyResponseForAudience(sign(session, sid, fid), sid, sPID, fPID, sent); !errors.Is(err, ErrResponseSignature) {
+		t.Fatalf("audience X carried, signed by the session's peer: got %v", err)
+	}
+	// A decoy carried beside X's: every candidate is tried.
+	if err := VerifyResponseForAudience(sign(far, fid, xid, fid), sid, sPID, fPID, sent); err != nil {
+		t.Fatalf("audience X with a decoy carried: %v", err)
+	}
+}

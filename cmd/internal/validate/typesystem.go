@@ -154,6 +154,7 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 				return PassCheck(fmt.Sprintf("fetched %s (decode checked separately)", path))
 			}
 			r.Store(prefix+"_remote_def", remoteDef)
+			r.Store(prefix+"_remote_hash", remoteEnt.ContentHash)
 			return PassCheck(fmt.Sprintf("fetched %s", path))
 		})
 
@@ -198,7 +199,12 @@ func runTypeSystem(ctx context.Context, client *PeerClient) []CheckResult {
 					if len(diffs) > 0 {
 						return FailCheck(fmt.Sprintf("§9.5 floor type, against %s: the published definition is not the block (%d difference(s)): %s", src, len(diffs), strings.Join(diffs, "; ")))
 					}
-					return PassCheck("§9.5 floor type: the published definition is the block, " + src + " (extends, field set, each field-spec's members, layout)")
+					if rh, ok := r.Load(prefix + "_remote_hash").(hash.Hash); ok {
+						if msg := floorBlockHashDiff(localDef.Name, rh); msg != "" {
+							return FailCheck("§9.5 floor type, against " + src + ": " + msg)
+						}
+					}
+					return PassCheck("§9.5 floor type: the published definition is the block, " + src + " (extends, field set, each field-spec's members, layout, and the content hash)")
 				}
 			}
 			// The reference is the spec's own block where the spec has one
@@ -665,6 +671,32 @@ func floorBlockDiff(name string, remote types.TypeDefinition) (diffs []string, s
 		}
 	}
 	return diffs, src, true
+}
+
+// floorBlockHashDiff compares a floor type's published content hash with the
+// block's own, rendered in the published hash's format (-C Am. 5 row 57: a
+// census compares hashes, not decoded shapes). A decoded comparison cannot
+// see a member written differently — `fields: {}` against none — or a member
+// TypeDefinition does not decode; the hash sees both. Empty when they agree
+// or the block does not render.
+func floorBlockHashDiff(name string, published hash.Hash) string {
+	ref, err := specReference()
+	block, _, ok := referenceBlock(ref, err, name)
+	if !ok {
+		return ""
+	}
+	raw, err := ecf.Encode(block)
+	if err != nil {
+		return ""
+	}
+	want, err := entity.NewEntityFormat(published.Algorithm, types.TypeType, raw)
+	if err != nil {
+		return ""
+	}
+	if want.ContentHash == published {
+		return ""
+	}
+	return fmt.Sprintf("the published definition decodes as the block but is not its bytes: the block hashes %s, the peer published %s. A member is written differently (`fields: {}` is the block's when it writes it, and no `fields` when it writes none) or the peer publishes a member this check does not decode", want.ContentHash, published)
 }
 
 // floorFieldDiff names every member of a field-spec where the published one

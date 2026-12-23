@@ -79,6 +79,13 @@ type Summary struct {
 	// .SelfCheck). Total minus this is the peer-attributable count — the
 	// number a reader comparing two implementations actually wants.
 	SelfChecks int `json:"self_checks"`
+
+	// NotApplicable counts rows CONFORMANCE-SUITE §5 rules not-applicable: a
+	// row driving a conditional handler's operation at a peer whose probe
+	// answered 404 handler_not_found. "Such a row is not a pass and is not
+	// counted in the figure", so it is in neither Total nor Skipped; it is
+	// counted here, and the row itself stays in Checks (keystone K-09a-3).
+	NotApplicable int `json:"not_applicable"`
 }
 
 // RuntimeBudgetMs is the soft ceiling on total per-check wall-clock for a
@@ -145,8 +152,12 @@ func NewReport(addr string) *Report {
 // Add appends a check result and updates the summary.
 func (r *Report) Add(c CheckResult) {
 	r.Checks = append(r.Checks, c)
-	r.Summary.Total++
 	r.Summary.ElapsedMs += c.ElapsedMs
+	if isConditionalHandlerSkip(c) {
+		r.Summary.NotApplicable++
+		return
+	}
+	r.Summary.Total++
 	if c.SelfCheck {
 		r.Summary.SelfChecks++
 	}
@@ -433,14 +444,20 @@ func (r *Report) WriteText(w io.Writer, failuresOnly bool) {
 	// elapsed. Skip is its own column (not lumped with Fail) so the reader
 	// can see exactly what didn't run; the run-result gate below treats
 	// Skip as Fail unless explicitly allowlisted via -allow-skip.
-	fmt.Fprintf(w, "%-20s %5s %5s %5s %5s %5s %10s\n", "Category", "Pass", "Warn", "Fail", "Skip", "Total", "Elapsed")
-	fmt.Fprintf(w, "%-20s %5s %5s %5s %5s %5s %10s\n", "--------", "----", "----", "----", "----", "-----", "-------")
+	// N/A is CONFORMANCE-SUITE §5's not-applicable: outside Total, as in the
+	// Summary line.
+	fmt.Fprintf(w, "%-20s %5s %5s %5s %5s %5s %5s %10s\n", "Category", "Pass", "Warn", "Fail", "Skip", "N/A", "Total", "Elapsed")
+	fmt.Fprintf(w, "%-20s %5s %5s %5s %5s %5s %5s %10s\n", "--------", "----", "----", "----", "----", "---", "-----", "-------")
 	for _, cat := range order {
 		checks := categories[cat]
-		var p, wa, f, sk int
+		var p, wa, f, sk, na int
 		var elapsedMs int64
 		for _, c := range checks {
 			elapsedMs += c.ElapsedMs
+			if isConditionalHandlerSkip(c) {
+				na++
+				continue
+			}
 			switch c.Severity {
 			case Pass:
 				p++
@@ -452,7 +469,7 @@ func (r *Report) WriteText(w io.Writer, failuresOnly bool) {
 				sk++
 			}
 		}
-		fmt.Fprintf(w, "%-20s %5d %5d %5d %5d %5d %10s\n", cat, p, wa, f, sk, len(checks),
+		fmt.Fprintf(w, "%-20s %5d %5d %5d %5d %5d %5d %10s\n", cat, p, wa, f, sk, na, len(checks)-na,
 			(time.Duration(elapsedMs) * time.Millisecond).Truncate(time.Millisecond))
 	}
 	fmt.Fprintln(w)
@@ -502,6 +519,9 @@ func (r *Report) WriteText(w io.Writer, failuresOnly bool) {
 			r.Summary.Total, r.Summary.Passed, r.Summary.Warned, r.Summary.Failed, r.Summary.Skipped,
 			(time.Duration(r.Summary.ElapsedMs) * time.Millisecond).Truncate(time.Millisecond))
 	}
+	if r.Summary.NotApplicable > 0 {
+		fmt.Fprintf(w, "         + %d not-applicable, outside the figure (CONFORMANCE-SUITE §5)\n", r.Summary.NotApplicable)
+	}
 	fmt.Fprintln(w, r.checkSetLine())
 
 	// Self-checks, said out loud. Without this line a reader comparing two
@@ -528,7 +548,7 @@ func (r *Report) WriteText(w io.Writer, failuresOnly bool) {
 		fmt.Fprintf(w, "         %d skip(s) are §3.3 total-handler declared SKIPs (0.8.2.8) — the peer registers a catch-all, so the 404 row is unconstructible and the peer is conformant; exempt from the FAIL gate\n", postureSkip)
 	}
 	if naSkip > 0 {
-		fmt.Fprintf(w, "         %d skip(s) are NOT-APPLICABLE (core -38-B Am. 1 B2) — system/signature:keep answered 404 handler_not_found, so the keep rows have no input; not a pass, exempt from the FAIL gate\n", naSkip)
+		fmt.Fprintf(w, "         %d row(s) NOT-APPLICABLE (CONFORMANCE-SUITE §5; core -38-B Am. 1 B2) — system/signature:keep answered 404 handler_not_found, so the keep rows have no input; not a pass and not in the figure (outside total and skipped; JSON not_applicable)\n", naSkip)
 	}
 	if allowedSkip > 0 {
 		fmt.Fprintf(w, "         %d skip(s) allowlisted via -allow-skip — exempt from the FAIL gate\n", allowedSkip)

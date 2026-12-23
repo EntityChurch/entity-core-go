@@ -47,43 +47,33 @@ func (h *Handler) handleValidate(ctx context.Context, req *handler.Request) (*ha
 
 	// Resolve the type definition. Strategy 1 (path-convention) per v1.1
 	// §1.5: lookup("system/type/" + name).
-	typeDef, resolved := resolveTypeDefinition(req.Context, typeName)
-	if !resolved {
-		// Resolution failure is itself a structural violation — the
-		// validator could not check anything about the entity.
-		result := types.ValidateResultData{
-			Valid: false,
-			Violations: []types.Violation{{
-				Field:  "type",
-				Kind:   types.ViolationKindStructural,
-				Reason: fmt.Sprintf("type %q not resolvable at system/type/%s", typeName, typeName),
-			}},
-		}
-		return handler.NewResponse(200, types.TypeValidateRes, result)
+	lookup := func(name string) (types.TypeDefinition, bool) {
+		return resolveTypeDefinition(req.Context, name)
 	}
-
-	// Decode the entity data into an ordered field map for structural and
-	// constraint checks. We use map[string]cbor.RawMessage so each field
-	// retains its byte representation for ECF byte-equality comparisons in
-	// constraint dispatch.
-	fields, err := decodeDataMap(subject.Data)
-	if err != nil {
-		result := types.ValidateResultData{
-			Valid: false,
-			Violations: []types.Violation{{
-				Field:  "data",
-				Kind:   types.ViolationKindStructural,
-				Reason: "entity data is not a CBOR map: " + err.Error(),
-			}},
-		}
-		return handler.NewResponse(200, types.TypeValidateRes, result)
-	}
+	typeDef, resolved := lookup(typeName)
 
 	var violations []types.Violation
 	var unevaluated []string
 
-	// Phase 1: structural validation.
-	violations = append(violations, structuralCheck(typeDef, fields)...)
+	// Phase 1: structural validation (core §3.10; -M Amendment 1 §9.5). A
+	// type that does not resolve, or data that is not what the type's slot
+	// holds, is a violation inside no member: field "" (§9.5 (e)).
+	violations = append(violations, structuralCheck(typeName, subject.Data, lookup)...)
+	if !resolved {
+		result := types.ValidateResultData{Valid: false, Violations: violations}
+		return handler.NewResponse(200, types.TypeValidateRes, result)
+	}
+
+	// Decode the entity data into an ordered field map for constraint
+	// checks. We use map[string]cbor.RawMessage so each field retains its
+	// byte representation for ECF byte-equality comparisons in constraint
+	// dispatch. Data that is not a map was judged above: a violation, or a
+	// type that extends a primitive, whose data is that primitive (§5.5.2).
+	fields, err := decodeDataMap(subject.Data)
+	if err != nil {
+		result := types.ValidateResultData{Valid: len(violations) == 0, Violations: violations}
+		return handler.NewResponse(200, types.TypeValidateRes, result)
+	}
 
 	// Per §2.3 implementations MAY short-circuit after structural failure
 	// (fail-fast) or proceed to constraints (comprehensive). We pick

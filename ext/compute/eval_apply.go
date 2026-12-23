@@ -236,7 +236,7 @@ func evalApplyClosure(d types.ComputeApplyData, scope *Scope, budget *Budget, ct
 	if closureData.Env != nil {
 		envHash = *closureData.Env
 	}
-	newScope, err := LoadScope(envHash, bodyCtx)
+	newScope, err := LoadClosureScope(closureEnt, envHash, bodyCtx)
 	if err != nil {
 		return nil, err
 	}

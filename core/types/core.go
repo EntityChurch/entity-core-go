@@ -432,11 +432,6 @@ func RegisterCoreTypes(r *TypeRegistry) {
 	r.ReflectType("system/capability/token", reflect.TypeOf(CapabilityTokenData{}))
 	r.ReflectType("system/capability/request", reflect.TypeOf(CapabilityRequestData{}))
 	r.ReflectType("system/handler", reflect.TypeOf(HandlerData{}))
-	// core -J (DRAFT 1) adds `expression` to §3.7's block; until it folds the
-	// published definition is the 0.8.4.12 block (§9.5: a core block
-	// determines its published entity). The stored member is MUST-ignore to a
-	// peer without -J.
-	r.RemoveField("system/handler", "expression")
 	r.ReflectType("system/handler/manifest", reflect.TypeOf(HandlerManifestData{}))
 	r.ReflectType("system/protocol/resource-target", reflect.TypeOf(ResourceTarget{}))
 	r.ReflectType("system/protocol/execute", reflect.TypeOf(ExecuteData{}))

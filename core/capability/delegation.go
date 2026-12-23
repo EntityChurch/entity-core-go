@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -185,16 +186,26 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 		}
 	}
 
+	// Every link decoded once. A single-sig granter that does not decode is
+	// carried, not refused: pass 2 tests the format of an address that
+	// decodes, and a malformed one is refused where pass 4 looks it up
+	// (core -K Am. 1 §9.2 CHAIN-PASS-3). Any other decode failure is 403 here.
+	links := make([]decodedLink, len(chain))
+	for i, link := range chain {
+		dl, err := decodeLink(link)
+		if err != nil {
+			return fmt.Errorf("%w: invalid capability data: %v", ecerrors.ErrCapabilityDenied, err)
+		}
+		links[i] = dl
+	}
+
 	// -41-C G11 (DRAFT 3): the minted_under test reads the collection, once,
 	// after it and before every other link test (core post-0.8.3.25 B C-10:
 	// a presented capability that carries minted_under is refused, every
 	// link). It ran inside the per-link loop, so a leaf's own structural
 	// defect answered first.
-	for _, link := range chain {
-		capData, err := types.CapabilityTokenDataFromEntity(link)
-		if err != nil {
-			return fmt.Errorf("%w: invalid capability data: %v", ecerrors.ErrCapabilityDenied, err)
-		}
+	for i, link := range chain {
+		capData := links[i].data
 		if capData.MintedUnder != nil {
 			return fmt.Errorf("%w: capability %s carries minted_under: a grant minted at a caller's request is never presented (B C-10)", ecerrors.ErrCapabilityDenied, link.ContentHash)
 		}
@@ -204,11 +215,8 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 	// for its format (core -K K2: the chain step runs §5.5's passes in order,
 	// so a chain with a structural fault and a format fault in two links is
 	// 403, never 400). The type test is H1's loop above.
-	for _, link := range chain {
-		capData, err := types.CapabilityTokenDataFromEntity(link)
-		if err != nil {
-			return fmt.Errorf("%w: invalid capability data: %v", ecerrors.ErrCapabilityDenied, err)
-		}
+	for i := range chain {
+		capData := links[i].data
 		// M3 structural validity, before any signature (PROPOSAL-MULTISIG-
 		// CORE-PRIMITIVE §3.3). Double-%w so callers can match either
 		// ErrCapabilityDenied or the structural class ValidateStructure
@@ -236,12 +244,9 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 	// too, threshold met or not (DRAFT 7, arch -30-n A-30i-2): M4's count
 	// stops at the threshold, so a test made where a signer is looked up
 	// would answer one root two ways by list order.
-	for _, link := range chain {
-		capData, err := types.CapabilityTokenDataFromEntity(link)
-		if err != nil {
-			return fmt.Errorf("%w: invalid capability data: %v", ecerrors.ErrCapabilityDenied, err)
-		}
-		if g, single := capData.Granter.SingleHash(); single && !g.IsZero() && !g.Runs() {
+	for i, link := range chain {
+		capData := links[i].data
+		if g, single := capData.Granter.SingleHash(); single && !links[i].granterMalformed && !g.IsZero() && !g.Runs() {
 			return fmt.Errorf("%w: capability %s granter is under format 0x%02x (-41-B G4)", ecerrors.ErrUnsupportedContentHashFormat, link.ContentHash, g.Algorithm)
 		}
 		if multi, ok := capData.Granter.Multi(); ok {
@@ -260,10 +265,10 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 	// before the per-link loop (core -K K2). It ran at the root's own step,
 	// after every other link's tests.
 	root := chain[len(chain)-1]
-	rootData, err := types.CapabilityTokenDataFromEntity(root)
-	if err != nil {
-		return fmt.Errorf("%w: invalid capability data: %v", ecerrors.ErrCapabilityDenied, err)
+	if links[len(chain)-1].granterMalformed {
+		return granterMalformedErr(root)
 	}
+	rootData := links[len(chain)-1].data
 	if err := verifyRootGranter(root, rootData, included, localPeerID); err != nil {
 		return err
 	}
@@ -271,10 +276,7 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 	// Per-level validation: signature, temporal, and (for non-root levels)
 	// grantee→granter linkage + attenuation + delegation caveats.
 	for i, current := range chain {
-		capData, err := types.CapabilityTokenDataFromEntity(current)
-		if err != nil {
-			return fmt.Errorf("%w: invalid capability data: %v", ecerrors.ErrCapabilityDenied, err)
-		}
+		capData := links[i].data
 
 		// Per-link temporal validity (F3 / V7 §5.5) — every link, not just
 		// the leaf. Skipped by VerifyChainStructure, whose caller applies it
@@ -285,7 +287,11 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 			}
 		}
 
-		// Site 1: per-link signature verification (V7 §5.5; M4).
+		// Site 1: per-link signature verification (V7 §5.5; M4). The
+		// granter is looked up here, so a malformed one is refused here.
+		if links[i].granterMalformed {
+			return granterMalformedErr(current)
+		}
 		if err := verifyLinkSignatures(current, capData, included); err != nil {
 			return err
 		}
@@ -317,10 +323,10 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 		// Non-root: verify linkage and attenuation against the parent.
 		// By M3, multi-sig caps cannot reach this branch — they're roots.
 		parentEntity := chain[i+1]
-		parentData, err := types.CapabilityTokenDataFromEntity(parentEntity)
-		if err != nil {
-			return fmt.Errorf("%w: invalid parent capability: %v", ecerrors.ErrCapabilityDenied, err)
+		if links[i+1].granterMalformed {
+			return granterMalformedErr(parentEntity)
 		}
+		parentData := links[i+1].data
 		// Site 2: chain linkage (V7 §5.5; M5 — code unchanged in form).
 		// Defensive: if M3 was bypassed somehow, single-sig extraction below
 		// fails closed.
@@ -350,6 +356,60 @@ func verifyChain(capEntity entity.Entity, included map[hash.Hash]entity.Entity, 
 		}
 	}
 	return nil
+}
+
+// decodedLink is one collected link as the chain step reads it.
+type decodedLink struct {
+	data types.CapabilityTokenData
+	// granterMalformed: the single-sig granter is a byte string that does
+	// not decode as a system/hash. data.Granter then holds a placeholder that
+	// nothing may read; every step that would look the granter up refuses
+	// first (granterMalformedErr).
+	granterMalformed bool
+}
+
+// decodeLink decodes a link's data. Only one fault is carried rather than
+// refused: a single-sig granter that does not decode (§5.2's
+// unsupported_format is false for it, so pass 2 does not refuse it; core -K
+// Am. 1 §9.2 CHAIN-PASS-3).
+func decodeLink(link entity.Entity) (decodedLink, error) {
+	d, err := types.CapabilityTokenDataFromEntity(link)
+	if err == nil {
+		return decodedLink{data: d}, nil
+	}
+	var m map[string]cbor.RawMessage
+	if ecf.Decode(link.Data, &m) != nil {
+		return decodedLink{}, err
+	}
+	var b []byte
+	if g, ok := m["granter"]; !ok || ecf.Decode(g, &b) != nil || len(b) == 0 {
+		return decodedLink{}, err
+	}
+	if _, herr := hash.FromBytes(b); herr == nil {
+		return decodedLink{}, err // the granter decodes: the fault is elsewhere
+	}
+	placeholder, perr := ecf.Encode(link.ContentHash)
+	if perr != nil {
+		return decodedLink{}, err
+	}
+	m["granter"] = placeholder
+	raw, eerr := ecf.Encode(m)
+	if eerr != nil {
+		return decodedLink{}, err
+	}
+	stand, nerr := entity.NewEntity(link.Type, cbor.RawMessage(raw))
+	if nerr != nil {
+		return decodedLink{}, err
+	}
+	d, derr := types.CapabilityTokenDataFromEntity(stand)
+	if derr != nil {
+		return decodedLink{}, err
+	}
+	return decodedLink{data: d, granterMalformed: true}, nil
+}
+
+func granterMalformedErr(link entity.Entity) error {
+	return fmt.Errorf("%w: capability %s granter does not decode as a system/hash (§5.2: refused where it is looked up)", ecerrors.ErrCapabilityDenied, link.ContentHash)
 }
 
 // DecodeCapability is "decodable as a capability" as core -H H2 reads it at

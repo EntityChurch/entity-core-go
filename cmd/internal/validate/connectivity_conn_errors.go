@@ -674,7 +674,13 @@ func probeHelloUndecodablePeerID(ctx context.Context, addr string) CheckResult {
 		{"truncated varint (81)", rawPeerID([]byte{0x81}, 0, 0), "invalid_request"},
 		{"empty digest (01 00)", rawPeerID([]byte{0x01, 0x00}, 0, 0), "invalid_request"},
 		{"key_type 0xFF (FF 01 01 ‖ 32 B)", rawPeerID([]byte{0xFF, 0x01, 0x01}, 32, 0x44), "unsupported_key_type"},
-	}, "a hello whose peer_id is absent, not Base58, a truncated varint or an empty digest → 400 invalid_request (§4.7 step 4); key_type 0xFF → 400 unsupported_key_type (§4.7 step 7)")
+		// A two-byte code whose second byte is above 0x01, and a minimal
+		// three-byte one: §7.3's varint is not a uint8. These run only on the
+		// nonce handshake; the session's own are
+		// session_authenticate_wide_key_type_peer_id_400_unsupported.
+		{"key_type 382 (FE 02 01 ‖ 32 B)", rawPeerID([]byte{0xFE, 0x02, 0x01}, 32, 0x44), "unsupported_key_type"},
+		{"key_type 16384, three-byte varint (80 80 01 01 ‖ 32 B)", rawPeerID([]byte{0x80, 0x80, 0x01, 0x01}, 32, 0x44), "unsupported_key_type"},
+	}, "a hello whose peer_id is absent, not Base58, a truncated varint or an empty digest → 400 invalid_request (§4.7 step 4); key_type 0xFF, 382 (FE 02) and 16384 (three bytes) → 400 unsupported_key_type (§4.7 step 7)")
 }
 
 // probeHelloNonMinimalVarintPeerID — PROPOSAL-POST-0.8.3.25 Y-2 / check-set
@@ -688,7 +694,10 @@ func probeHelloNonMinimalVarintPeerID(ctx context.Context, addr string) CheckRes
 		{"key_type 81 00", rawPeerID([]byte{0x81, 0x00, 0x00}, 32, 0x44), "invalid_request"},
 		{"hash_type 80 00", rawPeerID([]byte{0x01, 0x80, 0x00}, 32, 0x44), "invalid_request"},
 		{"ten-byte key_type varint", rawPeerID([]byte{0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00}, 32, 0x44), "invalid_request"},
-	}, "a hello whose peer_id carries a non-minimal or ten-byte varint → 400 invalid_request (§7.3 / Y-2, K-9)")
+		// The bound's other side: a minimal nine-byte varint decodes (§7.4
+		// checks no form), so its code is step 7's, not step 4's.
+		{"nine-byte minimal key_type varint", rawPeerID([]byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01, 0x01}, 32, 0x44), "unsupported_key_type"},
+	}, "a hello whose peer_id carries a non-minimal or ten-byte varint → 400 invalid_request (§7.3 / Y-2, K-9); a minimal nine-byte one decodes → 400 unsupported_key_type (§4.7 step 7)")
 }
 
 func probeHelloPeerIDShapes(ctx context.Context, addr, name string, shapes []helloPeerIDShape, passMsg string) CheckResult {

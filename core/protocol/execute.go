@@ -31,7 +31,11 @@ func (d *Dispatcher) DispatchEnvelope(ctx context.Context, env entity.Envelope, 
 		// an EXECUTE is still an entity, and dispatchEnvelope established
 		// every hash in its envelope before handleExecute ran, so the refusal
 		// names the envelope and the caller's wait ends on it.
-		resp, err = d.makeErrorResponse(undecoded.requestID, 400, "invalid_request",
+		code := "invalid_request"
+		if undecoded.code != "" {
+			code = undecoded.code
+		}
+		resp, err = d.makeErrorResponse(undecoded.requestID, 400, code,
 			"EXECUTE root does not decode: "+undecoded.cause.Error()+" (§4.11 pre-admission refusal; carried-request §3a)")
 		if err != nil {
 			return resp, err
@@ -49,7 +53,63 @@ func (d *Dispatcher) DispatchEnvelope(ctx context.Context, env entity.Envelope, 
 	// DRAFT 6: the name is the envelope's. Every caller of DispatchEnvelope
 	// decoded through wire.DecodeFrame (canonical), and dispatchEnvelope's
 	// ValidateAll bound every hash, so the envelope is established here.
-	return d.SignWireResponse(resp, RequestName(env), connState.ActiveHashFormat)
+	signed, err := d.SignWireResponse(resp, RequestName(env), connState.ActiveHashFormat)
+	if err != nil || !responderIdentityOwed(env, connState) {
+		return signed, err
+	}
+	// core -M M2: a response whose reader is not the session's peer — the
+	// request's author is another identity, or it is delivered elsewhere —
+	// carries the responder's system/peer, the key it verifies under.
+	if id, ok := d.localIdentityEntity(); ok {
+		signed.Include(id)
+	}
+	return signed, nil
+}
+
+// responderIdentityOwed is -M M2's condition: the request carries deliver_to,
+// or its author is not the session's peer (an author this peer cannot place
+// counts as not the session's peer: carrying the identity is never wrong).
+func responderIdentityOwed(env entity.Envelope, connState *ConnectionState) bool {
+	ed, err := types.ExecuteDataFromEntity(env.Root)
+	if err != nil {
+		return false
+	}
+	if ed.DeliverTo != nil {
+		return true
+	}
+	author, ok := env.FindIncluded(ed.Author)
+	if !ok {
+		return true
+	}
+	pd, err := types.PeerDataFromEntity(author)
+	if err != nil {
+		return true
+	}
+	kt, ok := pd.KeyTypeByte()
+	if !ok {
+		return true
+	}
+	pid, err := crypto.PeerIDFromPublicKey(pd.PublicKey, kt)
+	return err != nil || pid != connState.RemotePeerID
+}
+
+// localIdentityEntity is this peer's system/peer under the hash responses are
+// signed as (SignWireResponse's signer): the stored entity at
+// LocalIdentityHash, else the keypair's own when it hashes to that.
+func (d *Dispatcher) localIdentityEntity() (entity.Entity, bool) {
+	kpID, err := d.LocalKeypair.IdentityEntity()
+	if d.LocalIdentityHash.IsZero() {
+		return kpID, err == nil
+	}
+	if d.Store != nil {
+		if e, ok := d.Store.Get(d.LocalIdentityHash); ok && e.ContentHash == d.LocalIdentityHash {
+			return e, true
+		}
+	}
+	if err == nil && kpID.ContentHash == d.LocalIdentityHash {
+		return kpID, true
+	}
+	return entity.Entity{}, false
 }
 
 // SignWireResponse signs resp as this peer, naming request (zero: §4.11's
@@ -157,11 +217,19 @@ func (d *Dispatcher) handleExecute(ctx context.Context, env entity.Envelope, con
 		if rerr := requiredMembersPresent(env.Root.Data); rerr != nil {
 			return entity.Envelope{}, &undecodedRoot{requestID: execData.RequestID, cause: rerr}
 		}
-		if perr := paramsIsEntity(execData.Params); perr != nil {
+		perr := paramsIsEntity(execData.Params)
+		unrunParams := errors.Is(perr, errParamsUnrunFormat)
+		if perr != nil && !unrunParams {
 			return entity.Envelope{}, &undecodedRoot{requestID: execData.RequestID, cause: perr}
 		}
 		if merr := statedMinimums(execData); merr != nil {
 			return entity.Envelope{}, &undecodedRoot{requestID: execData.RequestID, cause: merr}
+		}
+		// core -L L1: a params whose content_hash is under a format this
+		// peer does not run is refused here, after every member's type is
+		// judged (malformed wins inside member types).
+		if unrunParams {
+			return entity.Envelope{}, &undecodedRoot{requestID: execData.RequestID, cause: perr, code: "unsupported_content_hash_format"}
 		}
 	}
 
@@ -1008,9 +1076,25 @@ func requiredMembersPresent(data cbor.RawMessage) error {
 	return nil
 }
 
+// errParamsUnrunFormat: params is an entity in shape, and its content_hash is
+// under a format this peer does not run (core -L L1).
+var errParamsUnrunFormat = errors.New("params content_hash is under a format this peer does not run (core -L L1, §1.2)")
+
 // paramsIsEntity is D-2's member-types test on params: it decodes as an
-// entity and that entity is self-consistent.
+// entity and that entity is self-consistent. A params whose content_hash is
+// under an unrun format, and is otherwise an entity in shape, is
+// errParamsUnrunFormat: its binding cannot be checked here.
 func paramsIsEntity(raw cbor.RawMessage) error {
+	var shape struct {
+		Type        string          `cbor:"type"`
+		Data        cbor.RawMessage `cbor:"data"`
+		ContentHash hash.Address    `cbor:"content_hash"`
+	}
+	if ecf.Decode(raw, &shape) == nil && shape.Type != "" && len(shape.Data) > 0 {
+		if h := hash.Hash(shape.ContentHash); !h.IsZero() && !h.Runs() {
+			return errParamsUnrunFormat
+		}
+	}
 	var e entity.Entity
 	if err := decodeRawEntity(raw, &e); err != nil {
 		return fmt.Errorf("params is not an entity: %w", err)

@@ -2,6 +2,7 @@ package validate
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +78,40 @@ func TestKeepRowsAtAPeerWithNoSignatureHandlerAreNotApplicable(t *testing.T) {
 	}
 	if report.HasFailures() {
 		t.Error("the gate counts a B2 not-applicable row against the peer")
+	}
+	// CONFORMANCE-SUITE §5: "not a pass and is not counted in the figure"
+	// (keystone K-09a-3): outside total and skipped, in a field of its own.
+	if n := len(report.Checks); report.Summary.NotApplicable != n || report.Summary.Total != 0 || report.Summary.Skipped != 0 {
+		t.Errorf("%d not-applicable rows: summary total=%d skipped=%d not_applicable=%d, want 0, 0, %d",
+			n, report.Summary.Total, report.Summary.Skipped, report.Summary.NotApplicable, n)
+	}
+}
+
+// TestNotApplicableRowsAreOutsideTheFigure is K-09a-3 without a peer, through
+// both summation paths (Add, and ExcludeCategories, which every gate pass
+// takes) and the JSON a third party reads.
+func TestNotApplicableRowsAreOutsideTheFigure(t *testing.T) {
+	report := NewReport("test")
+	report.Add(CheckResult{Category: catSecurity, Name: "ran", Severity: Pass})
+	report.Add(CheckResult{Category: catSecurity, Name: "na", Severity: Skip, Message: keepNotApplicableMarker + ": probe answered 404"})
+	report.Add(CheckResult{Category: "other", Name: "gone", Severity: Pass})
+	report.ExcludeCategories(map[string]bool{"other": true})
+	s := report.Summary
+	if s.Total != 1 || s.Passed != 1 || s.Skipped != 0 || s.NotApplicable != 1 {
+		t.Fatalf("summary %+v: want total 1, passed 1, skipped 0, not_applicable 1", s)
+	}
+	if len(report.Checks) != 2 {
+		t.Fatalf("%d rows listed, want 2: a not-applicable row is still reported, only not counted", len(report.Checks))
+	}
+	b, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"total":1,`) || !strings.Contains(string(b), `"skipped":0,`) || !strings.Contains(string(b), `"not_applicable":1`) {
+		t.Errorf("JSON summary does not carry the figure as §5 states it: %s", b)
+	}
+	if report.HasFailures() {
+		t.Error("a not-applicable row failed the run")
 	}
 }
 

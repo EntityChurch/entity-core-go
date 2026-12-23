@@ -39,7 +39,7 @@ func TestReactiveErrorCrossingIsCodeOnly(t *testing.T) {
 	grantHash := makeTestGrant(t, cs, li)
 
 	// The lookup target holds a compute/error VALUE carrying a loud message.
-	errPath := "/"+testPeer+"/app/err"
+	errPath := "/" + testPeer + "/app/err"
 	stored := mustE((&ComputeError{Code: "reactive_error", Message: "LOUD prose that must not reach the result hash"}).ToEntity())
 	storedHash, _ := cs.Put(stored)
 	li.Set(errPath, storedHash)

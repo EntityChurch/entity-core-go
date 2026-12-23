@@ -464,6 +464,7 @@ func runSessionLayer(ctx context.Context, client *PeerClient, newClient func() (
 	r.Declare("session_authenticate_absent_protocols_400", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-2 step 0: authenticate.protocols empty → 400 invalid_request")
 	r.Declare("session_authenticate_incompatible_protocol_400", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-2 step 0: no common protocol → 400 incompatible_protocol")
 	r.Declare("session_authenticate_undecodable_peer_id_400", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-2 / §4.7 step 4: an authenticate.peer_id that does not decode → 400 invalid_request")
+	r.Declare("session_authenticate_wide_key_type_peer_id_400_unsupported", "ENTITY-CORE-PROTOCOL §7.3, §7.4, §4.7 step 7 — an authenticate.peer_id whose key_type varint is FE 02 (382), a minimal three-byte code (16384) or a minimal nine-byte code decodes (§7.4 checks no form) → 400 unsupported_key_type; a ten-byte varint does not decode → 400 invalid_request (step 4)")
 	r.Declare("session_refused_authenticate_ends_session", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-2 (rev 4): a refused authenticate is answered, then the session closes; an EXECUTE pipelined behind it is never answered")
 	r.Declare("session_second_authenticate_409", "ENTITY-CORE-PROTOCOL §4.6/§4.7 — S-2: a second authenticate on an established session → 409 connection_already_established")
 	declareSessionCarried(r)
@@ -971,6 +972,35 @@ func runSessionLayer(ctx context.Context, client *PeerClient, newClient func() (
 		ad := baseAD(kp)
 		ad.PeerID = "0OIl-not-base58"
 		return sessionAuthEnvelope(sh.PeerID, ad, types.SessionRoleInitiator, ad.PeerID, Channel, b, kp)
+	})
+	// §7.3's varint is not a uint8: rust and py both read the peer_id through
+	// a second varint reader capped at two bytes and 0x01, and refused a code
+	// that decodes as invalid_request (py -09-b §2.1). The nonce-handshake
+	// rows that sent FF 01 do not run on a session.
+	r.Run("session_authenticate_wide_key_type_peer_id_400_unsupported", func() CheckOutcome {
+		shapes := []struct {
+			label  string
+			prefix []byte
+			code   string
+		}{
+			{"key_type 382 (FE 02)", []byte{0xFE, 0x02, 0x01}, "unsupported_key_type"},
+			{"key_type 16384, three bytes (80 80 01)", []byte{0x80, 0x80, 0x01, 0x01}, "unsupported_key_type"},
+			{"minimal nine-byte key_type", []byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01, 0x01}, "unsupported_key_type"},
+			{"ten-byte key_type varint", []byte{0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x01}, "invalid_request"},
+		}
+		for _, sh := range shapes {
+			pid := rawPeerID(sh.prefix, 32, 0x44)
+			out := refusalOutcome(400, sh.code, func(kp, _ crypto.Keypair, hello protocol.SessionHello, b []byte) (entity.Envelope, error) {
+				ad := baseAD(kp)
+				ad.PeerID = pid
+				return sessionAuthEnvelope(hello.PeerID, ad, types.SessionRoleInitiator, pid, Channel, b, kp)
+			})
+			if out.Severity() != Pass {
+				out.message = sh.label + ": " + out.message
+				return out
+			}
+		}
+		return PassCheck("FE 02, three-byte and nine-byte key_type codes → 400 unsupported_key_type; a ten-byte varint → 400 invalid_request")
 	})
 	r.Run("session_refused_authenticate_ends_session", func() CheckOutcome {
 		rs, err := dialRawSession(addr)

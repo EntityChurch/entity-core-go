@@ -259,7 +259,7 @@ func invokeClosure(closureEnt entity.Entity, args []interface{}, scope *Scope, b
 	if closureData.Env != nil {
 		envHash = *closureData.Env
 	}
-	newScope, err := LoadScope(envHash, bodyCtx)
+	newScope, err := LoadClosureScope(closureEnt, envHash, bodyCtx)
 	if err != nil {
 		return nil, err
 	}

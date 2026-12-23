@@ -66,7 +66,7 @@ type EvalContext struct {
 	// the peer computed from admitted values, so N4 holds for its bindings;
 	// any other scope was reached by a hash the request names, and its
 	// bindings are admitted one by one (LoadScope, A-67 DRAFT 3 §12.3).
-	createdScopes map[hash.Hash]bool
+	createdScopes map[hash.Hash]createdBy
 
 	// PeerOwnAct marks an evaluation that serves no principal and is the
 	// peer's own act (core -C Amendment 1; handler.HandlerContext.PeerOwnAct).
@@ -78,8 +78,9 @@ type EvalContext struct {
 	// created is every entity this evaluation wrote to its content store
 	// (materialize, CaptureScope, a system/hash apply argument): N4, an entity
 	// the peer computed from admitted values (A-67 Am. 3 §15.4). Recorded by
-	// the recordingStore beginEvaluation installs.
-	created map[hash.Hash]bool
+	// the recordingStore beginEvaluation installs, with the kind of frame
+	// that put it (COMPUTE 3.41 §4.2).
+	created map[hash.Hash]createdBy
 	// readable caches boundReadable's answer per hash for this evaluation.
 	readable map[hash.Hash]bool
 
@@ -112,10 +113,10 @@ func (ctx *EvalContext) withoutAuthority() *EvalContext {
 	// Share the evaluation's state: allocate before the copy, so a write
 	// through either context lands in the one map.
 	if ctx.created == nil {
-		ctx.created = make(map[hash.Hash]bool)
+		ctx.created = make(map[hash.Hash]createdBy)
 	}
 	if ctx.createdScopes == nil {
-		ctx.createdScopes = make(map[hash.Hash]bool)
+		ctx.createdScopes = make(map[hash.Hash]createdBy)
 	}
 	if ctx.authorizedClosures == nil {
 		ctx.authorizedClosures = make(map[hash.Hash]bool)
@@ -191,11 +192,40 @@ func (ctx *EvalContext) beginEvaluation() {
 	ctx.ContentStore = &recordingStore{ContentStore: ctx.ContentStore, ctx: ctx}
 }
 
+// createdBy records which kinds of frame put an entity this evaluation
+// created (COMPUTE 3.41 §4.2): created_by_evaluation holds in a frame without
+// authority only for what a frame without authority put.
+type createdBy uint8
+
+const (
+	createdWithAuthority createdBy = 1 << iota
+	createdWithoutAuthority
+)
+
+func (ctx *EvalContext) frameKind() createdBy {
+	if ctx.noAuthority {
+		return createdWithoutAuthority
+	}
+	return createdWithAuthority
+}
+
+// createdByEvaluation is §4.2's created_by_evaluation(h, ctx): any put by
+// this evaluation in a frame with authority, and only a put by a frame
+// without authority in one without. Never a dispatched handler's write: those
+// go to the handler's store, not through the recordingStore.
+func (ctx *EvalContext) createdByEvaluation(h hash.Hash) bool {
+	by := ctx.created[h] | ctx.createdScopes[h]
+	if ctx.noAuthority {
+		return by&createdWithoutAuthority != 0
+	}
+	return by != 0
+}
+
 func (ctx *EvalContext) recordCreated(h hash.Hash) {
 	if ctx.created == nil {
-		ctx.created = make(map[hash.Hash]bool)
+		ctx.created = make(map[hash.Hash]createdBy)
 	}
-	ctx.created[h] = true
+	ctx.created[h] |= ctx.frameKind()
 }
 
 // recordCreatedScope marks h as a scope this evaluation captured.
@@ -204,9 +234,9 @@ func (ctx *EvalContext) recordCreatedScope(h hash.Hash) {
 		return
 	}
 	if ctx.createdScopes == nil {
-		ctx.createdScopes = make(map[hash.Hash]bool)
+		ctx.createdScopes = make(map[hash.Hash]createdBy)
 	}
-	ctx.createdScopes[h] = true
+	ctx.createdScopes[h] |= ctx.frameKind()
 }
 
 // Evaluate evaluates a compute expression entity with scope, budget, and context.
@@ -566,10 +596,12 @@ func resolveEntity(h hash.Hash, ctx *EvalContext) (entity.Entity, bool) {
 // else is unresolved, which every caller answers exactly as not held.
 func validateComputeResolvable(ent entity.Entity, h hash.Hash, ctx *EvalContext, supplied bool) (entity.Entity, bool) {
 	// §4.8: a frame without authority reads no allowance and no sealed set,
-	// and Tier 1 admits only what this evaluation created — nothing by
-	// readability or supply.
+	// and Tier 1 admits only what a frame without authority in this
+	// evaluation put (3.41 §4.2) — nothing by readability or supply, and
+	// nothing a frame with authority produced: its hash is computable from a
+	// guess at its content.
 	if ctx.noAuthority {
-		if isComputeType(ent) && (ctx.created[h] || ctx.createdScopes[h]) {
+		if isComputeType(ent) && ctx.createdByEvaluation(h) {
 			return ent, true
 		}
 		return entity.Entity{}, false
@@ -585,7 +617,7 @@ func validateComputeResolvable(ent entity.Entity, h hash.Hash, ctx *EvalContext,
 		return entity.Entity{}, false
 	}
 	// Tier 1: membership in the expression the caller supplied.
-	if supplied || ctx.PeerOwnAct || ctx.created[h] || ctx.createdScopes[h] || ctx.boundReadable(h) {
+	if supplied || ctx.PeerOwnAct || ctx.createdByEvaluation(h) || ctx.boundReadable(h) {
 		return ent, true
 	}
 	return entity.Entity{}, false

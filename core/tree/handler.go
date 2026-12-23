@@ -627,8 +627,10 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 			return handler.NewErrorResponse(404, "not_found", "path not bound: "+path)
 		}
 		_ = removed
-		resultRaw, _ := ecf.Encode(map[string]interface{}{"removed": true})
-		resultEntity, _ := entity.NewEntity("system/tree/put-result", cbor.RawMessage(resultRaw))
+		resultEntity, err := putResult(hash.Hash{})
+		if err != nil {
+			return nil, err
+		}
 		if !cascadeResult.IsComplete() {
 			return cascadeToPartialResponse(cascadeResult, resultEntity)
 		}
@@ -648,14 +650,26 @@ func (h *Handler) handlePut(ctx context.Context, req *handler.Request) (*handler
 		return nil, ecerrors.Storage(fmt.Sprintf("tree put: bind %q", path), err)
 	}
 
-	resultRaw, _ := ecf.Encode(map[string]interface{}{
-		"content_hash": storedHash.Bytes(),
-	})
-	resultEntity, _ := entity.NewEntity("system/tree/put-result", cbor.RawMessage(resultRaw))
+	resultEntity, err := putResult(storedHash)
+	if err != nil {
+		return nil, err
+	}
 	if !cascadeResult.IsComplete() {
 		return cascadeToPartialResponse(cascadeResult, resultEntity)
 	}
 	return &handler.Response{Status: 200, Result: resultEntity}, nil
+}
+
+// putResult is put's result (core §6.3, -M M4): a system/hash entity whose
+// data is the hash now bound at the path — h, or ZERO_HASH (the zero Hash's
+// spelling) after a removal. A byte string, never a map carrying it: the
+// value a following conditional put names in expected_hash.
+func putResult(h hash.Hash) (entity.Entity, error) {
+	raw, err := ecf.Encode(h.Bytes())
+	if err != nil {
+		return entity.Entity{}, err
+	}
+	return entity.NewEntity("system/hash", cbor.RawMessage(raw))
 }
 
 // cascadeToPartialResponse builds a 207 Multi-Status response from a cascade

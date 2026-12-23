@@ -619,3 +619,18 @@ decodes tolerantly and records what it could not read (`Unread`), and the delega
 `MarshalCBOR` refuses a value with `Unread` set. Gates: `TestVerifyChain_CaveatBindsDelegationFromItsCarrier_K1`,
 `TestDelegationCaveats_UnreadNeverReEncodes`; row `restriction_caveat_carrier_admitted`.
 
+
+## An authority set keyed by content hash is granted to anything that reproduces the bytes (COMPUTE 3.41 §4.8 rule 3, 2026-12-09) — ANTI-PATTERN, first bite
+
+COMPUTE's authorized set holds closures by hash. A `compute/closure` bound in the tree with the caller's lambda's
+params and body, and a scope hash guessed from content as its `env` (CX-10's `H`), is byte-identical to the caller's
+own closure when the guess is right. It is then in the set, and the caller's `apply(lookup/tree(P))` runs it with
+authority: `7` on a right guess, `scope_unreachable` on a wrong one. That is a confirmation oracle. The rule's other
+clause ("a closure read from the tree runs with none") cannot hold, because by hash there is no "which one". **A
+hash taint does not fix it; it moves the oracle** (the caller's own closure then fails on a right guess). It was routed
+to arch as a design question (go `-09-f` §2), and the text's answer is pinned in
+`TestCX10_AsWritten_ATreeReadClosureThatReproducesAnAuthorizedOneRunsWithAuthority`.
+
+**The check before you key any grant, admission or "created by" set by content hash:** can a party without that
+authority compute the hash? If the content is guessable (low-entropy bindings, a known body), the set admits the
+guesser. Found by writing the right-guess and wrong-guess arms of one row and asserting they answer the same.

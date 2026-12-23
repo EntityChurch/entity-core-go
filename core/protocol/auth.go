@@ -183,13 +183,12 @@ func verifyRequest(env entity.Envelope, localPeerID crypto.PeerID, validity bool
 	if grantee != execData.Author {
 		return fmt.Errorf("%w: grantee %s != author %s", ecerrors.ErrCapabilityDenied, grantee, execData.Author)
 	}
-	capData, err := types.CapabilityTokenDataFromEntity(capEntity)
-	if err != nil {
-		return fmt.Errorf("%w: invalid capability: %v", ecerrors.ErrCapabilityDenied, err)
-	}
-	if granteeEnt, ok := env.FindIncluded(capData.Grantee); !ok || granteeEnt.Type != crypto.TypePeer {
+	// The grantee read from the leaf's bytes, not a decode of the whole
+	// token: a token whose other members do not decode is the chain step's
+	// to refuse, in its pass (core -C Am. 5 row 60, -K Am. 1 CHAIN-PASS-3).
+	if granteeEnt, ok := env.FindIncluded(grantee); !ok || granteeEnt.Type != crypto.TypePeer {
 		return fmt.Errorf("%w: leaf cap %s grantee %s does not resolve to a system/peer entity",
-			ecerrors.ErrUnresolvableGrantee, capEntity.ContentHash, capData.Grantee)
+			ecerrors.ErrUnresolvableGrantee, capEntity.ContentHash, grantee)
 	}
 
 	// 5. Verify capability chain.

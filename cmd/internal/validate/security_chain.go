@@ -247,6 +247,18 @@ func runSecurityChain(client *PeerClient) []CheckResult {
 	r.Run("chain_structural_pass_precedes_format_pass", func() CheckOutcome {
 		return probeChainStructuralPassFirst(client)
 	})
+	r.Declare(rowChainPass2, chainPass2Ref)
+	r.Run(rowChainPass2, func() CheckOutcome { return probeChainPass2(client) })
+	r.Declare(rowChainPass3, chainPass3Ref)
+	r.Run(rowChainPass3, func() CheckOutcome { return probeChainPass3(client) })
+	r.Declare(rowKeyTypeAuthor, keyTypeAuthorRef)
+	r.Run(rowKeyTypeAuthor, func() CheckOutcome { return probeKeyTypeAuthor(client) })
+	r.Declare(rowKeyTypeGranter, keyTypeGranterRef)
+	r.Run(rowKeyTypeGranter, func() CheckOutcome { return probeKeyTypeGranter(client) })
+	r.Declare(rowKeyTypeMulti, keyTypeMultiRef)
+	r.Run(rowKeyTypeMulti, func() CheckOutcome { return probeKeyTypeMulti(client) })
+	r.Declare(rowRespIdent, respIdentRef)
+	r.Run(rowRespIdent, func() CheckOutcome { return probeRespIdent(client) })
 	r.Run("presented_capability_minted_under_403", func() CheckOutcome {
 		if admitSkip != "" {
 			return SkipCheck(admitSkip)

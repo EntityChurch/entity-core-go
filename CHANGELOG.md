@@ -57,6 +57,46 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Changed in ways that can break an existing caller
 
+- **A response to a request whose author is not the session's peer, or that
+  carries `deliver_to`, carries this peer's `system/peer` in `included`**, so
+  its reader can verify the response without the session.
+- **`system/tree:put` answers the hash now bound at the path**, as a
+  `system/hash` entity: the written entity's content hash, or the zero hash
+  after a removal. It answered a `system/tree/put-result` map
+  (`{content_hash}`, or `{removed: true}`). The value is the one a following
+  conditional `put` names in `expected_hash`.
+- **`system/type:validate` checks a member whose declared type is a record
+  type against that type's fields**, and the elements of arrays and maps of
+  one. A nested member of the wrong type, a missing required member inside it,
+  or a value that is not a record where one is declared now answers
+  `valid: false`, reported under the top-level member's name. These answered
+  `valid: true`.
+- **A request whose `params` hash is under a format this peer does not run is
+  `400 unsupported_content_hash_format`** (was `400 invalid_request`), after
+  every other member's type is judged: a request with another malformed member
+  is still `400 invalid_request`.
+- **A capability token that does not fully decode is refused in the chain
+  step's passes, not before them.** Collecting a chain reads only each link's
+  `parent`, and the request's leaf is read only for its `grantee` before the
+  chain step. A link whose `expires_at`, `not_before` or `created_at` is not an
+  unsigned integer is refused in the structural pass, so a `parent` under a
+  format this peer does not run is now reported first: `400
+  unsupported_content_hash_format` (was `403 capability_denied`). A link whose
+  single-signature `granter` does not decode as a hash is refused where its
+  granter is looked up, so an address elsewhere in the chain under a format
+  this peer does not run is reported first: `400
+  unsupported_content_hash_format` (was `403 capability_denied`).
+- **Eight published type definitions change their content hash.**
+  `system/handler` now publishes `expression` (`system/hash`, optional), the
+  content hash `register` recorded. `system/deletion-marker` and
+  `system/continuation/abandon-request` publish `fields: {}`, as their
+  definitions write it, where the member was dropped. The attestation create
+  and supersede requests, IDENTITY's three create and supersede requests and
+  QUORUM's create request now describe the members their data carries; they
+  published no fields. In the Go API, `types.TypeDefinition.Fields` encodes an
+  empty map as `{}` and only a nil map as absent, and
+  `TypeRegistry.ReflectType` inlines an untagged embedded struct's members,
+  as the encoder does.
 - **A capability chain is tested in §5.5's passes, in order.** Every link's
   structural tests (its type, M3, a scope pattern that canonicalizes to
   `NEVER_MATCH`) run before any link's address format is tested. The root's
@@ -92,6 +132,12 @@ Development lands on `dev`; `master` carries the last release.
   evaluation built it from supplied code or reached it by hash. A literal read
   from the tree still yields its value. Recursion through a tree path stops
   working: apply a lambda to itself, or reference it by hash.
+- **Code without authority no longer resolves, by hash, what code with
+  authority produced in the same evaluation.** Such code resolves by hash only
+  what code without authority put into the content store. A scope captured
+  under the evaluation's authority answers `not_found` to it, even though
+  anyone who can guess its contents can compute its hash. A closure built under
+  authority and passed to it as a value keeps its own bindings.
 - **An installed compute subgraph runs the expression `install` audited.** A
   root path rebound to another expression is not run: the result path receives
   `compute/error{root_expression_changed}` and the subgraph freezes until it is
@@ -327,6 +373,34 @@ Development lands on `dev`; `master` carries the last release.
 
 ### Validator
 
+- New row `security.response_to_another_author_carries_the_responders_identity`.
+- New rows for `put`'s result and nested validation. `tree_operations`:
+  `put_answers_the_bound_hash_as_a_system_hash` and
+  `put_removal_answers_zero_hash`. `type`:
+  `validate_nested_failure_names_the_top_level_member`.
+- New rows for the unrun-format `params` hash and unverifiable key types.
+  `format_agility`:
+  `params_content_hash_unrun_format_400_unsupported_content_hash_format` and
+  `params_unrun_format_with_a_malformed_member_400_invalid_request`.
+  `security`: `keytype_author_unverifiable_400_unsupported_key_type`,
+  `keytype_granter_unverifiable_400_unsupported_key_type` and
+  `keytype_multi_granter_unverifiable_signer_not_counted`.
+- New rows. `security`: `chain_untrusted_root_precedes_an_absent_grantee_403`
+  (an untrusted root over a link whose grantee is absent is `403`, not `401`)
+  and `chain_format_pass_precedes_a_malformed_granter_400`. `capability`:
+  `chain_unrepresentable_time_is_pass_1_after_collection` and
+  `revoke_token_zero_hash_400_invalid_params`. `compute`:
+  `cx10_code_without_authority_does_not_resolve_a_scope_authority_captured` and
+  `cx12_capturing_a_closure_authorizes_nothing`. `continuations`:
+  `resume_dispatches_under_the_requests_bounds`; no row sent `bounds` to
+  `resume` before, so a peer that ignored it passed.
+- `type_system` compares a §9.5 floor type's published content hash with its
+  definition's, rendered in the peer's hash format, not only the decoded
+  shape. A definition published without `fields` where the definition writes
+  `fields: {}`, or with a member the check does not decode, decoded as the
+  definition and passed; it fails, naming both hashes. A peer that published
+  `fields: {}` correctly would have failed a hash comparison under the old
+  encoding, so the reference renders `{}` too.
 - `published_root.v9_prefix_key_form` no longer compares the hash of the
   publisher's own head path, `system/peer/published-root`. A published trie
   cannot bind the head that signs it, so that one binding always names an

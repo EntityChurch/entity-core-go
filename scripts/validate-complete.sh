@@ -33,6 +33,8 @@
 #
 # Env:
 #   KEEP=1     leave the peers running afterwards (default: stop them)
+#   PARALLEL=0 run passes 6 and 8 after pass 7, in sequence (default 1: they
+#              run beside pass 1, on POLL_PORT+3/+7 and PI_PORT+1/+2)
 #   EXTRA=...  extra flags appended to validate-peer
 #   HASH_TYPE=sha384
 #              run the whole thing on a SHA-384 home content_hash_format
@@ -209,7 +211,7 @@ cleanup() {
     if [ "${KEEP:-0}" != "1" ]; then
         go run ./cmd/peer-manager stop --suffix "-${STAMP}" >/dev/null 2>&1 || true
     fi
-    rm -rf "$FILES_DIR" "$PI_DIR"
+    rm -rf "$FILES_DIR" "$PI_DIR" "${PAR_DIR:-}"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -467,9 +469,9 @@ fi
 # from another session on PI_PORT then made peerissued-fixtures fail to bind and
 # the gate scored the six REG-PEERISSUED-* rows as FAILs (PASS 1 exit 1) instead
 # of aborting here with exit 2.
-FREE_PROBES=("${POLL_PORT}:target(pass1)" "$((POLL_PORT + 1)):NS_PORT(pass2)" "$((POLL_PORT + 2)):CS_PORT(pass5)" "$((POLL_PORT + 3)):SS_PORT(pass6)" "$((POLL_PORT + 4)):MP_A_HTTP(pass7)" "$((POLL_PORT + 5)):MP_B_HTTP(pass7)" "$((POLL_PORT + 6)):MP_C_HTTP(pass7)")
+FREE_PROBES=("${POLL_PORT}:target(pass1)" "$((POLL_PORT + 1)):NS_PORT(pass2)" "$((POLL_PORT + 2)):CS_PORT(pass5)" "$((POLL_PORT + 3)):SS_PORT(pass6)" "$((POLL_PORT + 4)):MP_A_HTTP(pass7)" "$((POLL_PORT + 5)):MP_B_HTTP(pass7)" "$((POLL_PORT + 6)):MP_C_HTTP(pass7)" "$((POLL_PORT + 7)):TL_PORT(pass8)")
 if [ "${#PI_ARGS_VALIDATE[@]}" -gt 0 ]; then
-    FREE_PROBES+=("${PI_PORT}:PI_PORT(peer-issued registry)")
+    FREE_PROBES+=("${PI_PORT}:PI_PORT(peer-issued registry)" "$((PI_PORT + 1)):PI_PORT+1(pass6 registry)" "$((PI_PORT + 2)):PI_PORT+2(pass8 registry)")
 fi
 for probe in "${FREE_PROBES[@]}"; do
     p="${probe%%:*}"; role="${probe##*:}"
@@ -575,6 +577,100 @@ PASS3_ONLY="registry_issuer,substitute"
 # with --relay-store-retention-ms. Excluding here keeps pass 1's zero-skip bar
 # honest — the surface is UNARMED on this target, not covered.
 PASS4_ONLY="relay_store_bounds"
+
+# PASS 6 and PASS 8 — every surface again, over a second and a third binding.
+#
+# The contract (channel DRAFT 3 §3) is validated only when the same layer A
+# and S checks pass over more than one binding (§5, §9): one binding cannot
+# show that nothing above it depends on its details. So pass 1 runs again,
+# every surface armed and nothing allowed to skip, over plain (§4.4: no
+# protection, layer A/S unchanged) as PASS 6 and over tls13 (§4.2: TLS 1.3,
+# X25519MLKEM768, the RFC 9266 exporter) as PASS 8. session_layer swaps
+# ecs's two binding-specific rows for each binding's own.
+#
+# Each runs for a target type that serves the binding (go and rust serve
+# tls13 by default and plain under --accept-plain; python serves plain). A type that
+# has not built it is NOT RUN, and says so.
+binding_pass() {
+    local label=$1 channel=$2 port=$3 pi_port=$4 stamp=$5
+    shift 5
+    local peer_flags=("$@")
+    # Its own peer-issued registry port and files root, so it can run beside
+    # pass 1 (PARALLEL): the validator LISTENS on -peer-issued-addr, and the
+    # local_files rows write and delete under the served root.
+    local pi_peer=() pi_val=() fdir="$FILES_DIR/$stamp"
+    if [ "${#PI_ARGS_VALIDATE[@]}" -gt 0 ]; then
+        pi_peer=(--peer-issued-registry "${PI_PID}@http://127.0.0.1:${pi_port}")
+        pi_val=(-peer-issued-bundle "$PI_DIR" -peer-issued-addr "127.0.0.1:${pi_port}")
+    fi
+    mkdir -p "$fdir/docs"
+    cp "$FILES_DIR/docs/fixture.txt" "$fdir/docs/"
+    if [ "${TARGET_CHANNEL:-ecs}" = "$channel" ]; then
+        echo
+        echo "==> $label — $channel NOT RUN separately: TARGET_CHANNEL=$channel already ran passes 1-5 over it"
+        return 99
+    fi
+    # Who serves which binding: go and rust both (rust 2026-10-19); python
+    # plain (py 2026-10-18, its tls13 is blocked on Python's ssl, SA-PY-97).
+    case "$TYPE:$channel" in
+        go:*|rust:*|python:plain) ;;
+        *)
+            echo
+            echo "==> $label — $channel NOT RUN for type=$TYPE (it has not built the $channel binding)"
+            return 99
+            ;;
+    esac
+    echo
+    echo "==> $label — every surface over $channel (channel DRAFT 3)"
+    local ref addr rc
+    ref=$(go run ./cmd/peer-manager start --name "${stamp}ref-${STAMP}" --type go --debug "${peer_flags[@]}" \
+        "${HASH_ARGS_PEER[@]}" \
+        | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
+    addr=$(go run ./cmd/peer-manager start --name "${stamp}-${STAMP}" --type "$TYPE" --debug "${peer_flags[@]}" \
+        --signaling-node --validate --publish-root \
+        --http-poll-addr "127.0.0.1:${port}" \
+        --serve-closure-root \
+        --files "docs:${fdir}/docs:local/files/docs/" \
+        --publish-descriptors \
+        "${pi_peer[@]}" \
+        "${HASH_ARGS_PEER[@]}" \
+            $(ws_peer_args "$port") \
+        --keepalive 2000,1000,2 \
+        | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
+    echo "    $addr (reference $ref)"
+    go run ./cmd/validate-peer -channel "$channel" \
+        "${REQ_CARRIED_VALIDATE[@]}" \
+        -addr "$addr" \
+        -reference-peer "$ref" \
+        -poll-url "http://127.0.0.1:${port}" \
+        "${pi_val[@]}" \
+        "${HASH_ARGS_VALIDATE[@]}" \
+        -keepalive-envelope-ms 6000 \
+        -exclude "$T4_UNSATISFIABLE,$PASS3_ONLY,$PASS4_ONLY" \
+        ${EXTRA:-}
+    rc=$?
+    if [ "${KEEP:-0}" != "1" ]; then
+        go run ./cmd/peer-manager stop "${stamp}-${STAMP}" >/dev/null 2>&1 || true
+        go run ./cmd/peer-manager stop "${stamp}ref-${STAMP}" >/dev/null 2>&1 || true
+    fi
+    return $rc
+}
+
+# PARALLEL (default 1): passes 6 and 8 start here, in the background, beside
+# pass 1, and their output is printed where they used to run. Each has its own
+# peers, http-poll port, peer-issued registry port and files root, so nothing
+# is shared but the box. Run in sequence they were 4.5 of the gate's 10
+# minutes (2m13s each at a1b25734). PARALLEL=0 runs them in sequence, as before.
+PAR_DIR="$(mktemp -d)"
+P6_PID=""; P8_PID=""
+if [ "${PARALLEL:-1}" = "1" ]; then
+    echo "==> PASS 6 and PASS 8 started beside pass 1 (PARALLEL=1); their output prints in place"
+    ( set +e; binding_pass "PASS 6/6" plain $((POLL_PORT + 3)) $((PI_PORT + 1)) vcss --accept-plain ) > "$PAR_DIR/pass6.log" 2>&1 &
+    P6_PID=$!
+    ( set +e; binding_pass "PASS 8/8" tls13 $((POLL_PORT + 7)) $((PI_PORT + 2)) vctl ) > "$PAR_DIR/pass8.log" 2>&1 &
+    P8_PID=$!
+    echo
+fi
 
 echo "==> PASS 1/2 — every surface, closure-of-signed-root scope"
 set +e
@@ -809,73 +905,6 @@ else
     echo "==> PASS 5/5 — serving_cap_scope SKIPPED for type=$TYPE (--serve-cap-scope is Go-only; rust/py inherit the category once they land the flag)"
 fi
 
-# PASS 6 and PASS 8 — every surface again, over a second and a third binding.
-#
-# The contract (channel DRAFT 3 §3) is validated only when the same layer A
-# and S checks pass over more than one binding (§5, §9): one binding cannot
-# show that nothing above it depends on its details. So pass 1 runs again,
-# every surface armed and nothing allowed to skip, over plain (§4.4: no
-# protection, layer A/S unchanged) as PASS 6 and over tls13 (§4.2: TLS 1.3,
-# X25519MLKEM768, the RFC 9266 exporter) as PASS 8. session_layer swaps
-# ecs's two binding-specific rows for each binding's own.
-#
-# Each runs for a target type that serves the binding (go and rust serve
-# tls13 by default and plain under --accept-plain; python serves plain). A type that
-# has not built it is NOT RUN, and says so.
-binding_pass() {
-    local label=$1 channel=$2 port=$3 stamp=$4
-    shift 4
-    local peer_flags=("$@")
-    if [ "${TARGET_CHANNEL:-ecs}" = "$channel" ]; then
-        echo
-        echo "==> $label — $channel NOT RUN separately: TARGET_CHANNEL=$channel already ran passes 1-5 over it"
-        return 99
-    fi
-    # Who serves which binding: go and rust both (rust 2026-10-19); python
-    # plain (py 2026-10-18, its tls13 is blocked on Python's ssl, SA-PY-97).
-    case "$TYPE:$channel" in
-        go:*|rust:*|python:plain) ;;
-        *)
-            echo
-            echo "==> $label — $channel NOT RUN for type=$TYPE (it has not built the $channel binding)"
-            return 99
-            ;;
-    esac
-    echo
-    echo "==> $label — every surface over $channel (channel DRAFT 3)"
-    local ref addr rc
-    ref=$(go run ./cmd/peer-manager start --name "${stamp}ref-${STAMP}" --type go --debug "${peer_flags[@]}" \
-        "${HASH_ARGS_PEER[@]}" \
-        | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
-    addr=$(go run ./cmd/peer-manager start --name "${stamp}-${STAMP}" --type "$TYPE" --debug "${peer_flags[@]}" \
-        --signaling-node --validate --publish-root \
-        --http-poll-addr "127.0.0.1:${port}" \
-        --serve-closure-root \
-        --files "docs:${FILES_DIR}/docs:local/files/docs/" \
-        --publish-descriptors \
-        "${PI_ARGS_PEER[@]}" \
-        "${HASH_ARGS_PEER[@]}" \
-            $(ws_peer_args "$port") \
-        --keepalive 2000,1000,2 \
-        | sed -n 's/.*addr=\([^ ]*\).*/\1/p')
-    echo "    $addr (reference $ref)"
-    go run ./cmd/validate-peer -channel "$channel" \
-        "${REQ_CARRIED_VALIDATE[@]}" \
-        -addr "$addr" \
-        -reference-peer "$ref" \
-        -poll-url "http://127.0.0.1:${port}" \
-        "${PI_ARGS_VALIDATE[@]}" \
-        "${HASH_ARGS_VALIDATE[@]}" \
-        -keepalive-envelope-ms 6000 \
-        -exclude "$T4_UNSATISFIABLE,$PASS3_ONLY,$PASS4_ONLY" \
-        ${EXTRA:-}
-    rc=$?
-    if [ "${KEEP:-0}" != "1" ]; then
-        go run ./cmd/peer-manager stop "${stamp}-${STAMP}" >/dev/null 2>&1 || true
-        go run ./cmd/peer-manager stop "${stamp}ref-${STAMP}" >/dev/null 2>&1 || true
-    fi
-    return $rc
-}
 
 # binding_pass is called in an || list so errexit is off for all of it. It
 # used to turn set -e back on inside and then return its pass's exit code, so
@@ -883,7 +912,12 @@ binding_pass() {
 # and this summary never printed (py over plain, 2026-10-18). Every go run
 # returned 0, so it had never fired.
 RC6=0
-binding_pass "PASS 6/6" plain $((POLL_PORT + 3)) vcss --accept-plain || RC6=$?
+if [ -n "$P6_PID" ]; then
+    wait "$P6_PID" || RC6=$?
+    cat "$PAR_DIR/pass6.log"
+else
+    binding_pass "PASS 6/6" plain $((POLL_PORT + 3)) $((PI_PORT + 1)) vcss --accept-plain || RC6=$?
+fi
 if [ "$RC6" -eq 99 ]; then RC6=0; SKIP6=1; fi
 
 # PASS 7 — the multi-peer suite: the target as peer A of a three-peer cohort.
@@ -1056,7 +1090,12 @@ fi
 outcome() { if [ "${1:-0}" = "1" ]; then echo "NOT RUN"; else echo "exit $2"; fi; }
 echo
 RC8=0
-binding_pass "PASS 8/8" tls13 $((POLL_PORT + 3)) vctl || RC8=$?  # pass 6 has stopped its peers
+if [ -n "$P8_PID" ]; then
+    wait "$P8_PID" || RC8=$?
+    cat "$PAR_DIR/pass8.log"
+else
+    binding_pass "PASS 8/8" tls13 $((POLL_PORT + 7)) $((PI_PORT + 2)) vctl || RC8=$?
+fi
 if [ "$RC8" -eq 99 ]; then RC8=0; SKIP8=1; fi
 
 # PASS 9 — active_format: a home that negotiated down (§4.5a items 1, 1b, 2;

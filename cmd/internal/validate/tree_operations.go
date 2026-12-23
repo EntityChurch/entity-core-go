@@ -1937,6 +1937,7 @@ func runTreeOperations(ctx context.Context, client *PeerClient) []CheckResult {
 	// Core -41-A Z-a to Z-d: the zero hash has one spelling and a present
 	// expected_hash is always a condition (tree_put_zero_hash.go). Draft rows.
 	results = append(results, runTreePutZeroHash(ctx, client)...)
+	results = append(results, runTreePutResult(ctx, client)...)
 	results = append(results, runTreeGetZ6(ctx, client)...)
 
 	// K-27a-2: P-6, non-canonical ECF at a write, PATH-TOTAL and

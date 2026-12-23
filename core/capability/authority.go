@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	ecerrors "go.entitychurch.org/entity-core-go/core/errors"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -108,9 +109,22 @@ func CollectAuthorityChain(capEntity entity.Entity, resolve EntityResolver) ([]e
 		}
 		chain = append(chain, current)
 
-		capData, err := types.CapabilityTokenDataFromEntity(current)
-		if err != nil {
+		// Collection reads only each link's parent (core -C Am. 5 row 60): a
+		// token whose other members do not decode — an unrepresentable time —
+		// is collected and refused in pass 1, so a fault collection finds
+		// above it (depth, an unrun parent) is decided first.
+		// parent is an address (§1.2): an unrun code decodes, as
+		// CapabilityTokenData reads it, and is refused by name below.
+		var link struct {
+			Parent *hash.Address `cbor:"parent,omitempty"`
+		}
+		if err := ecf.Decode(current.Data, &link); err != nil {
 			return nil, fmt.Errorf("invalid capability data at depth %d: %w", depth, err)
+		}
+		var capData struct{ Parent *hash.Hash }
+		if link.Parent != nil {
+			p := hash.Hash(*link.Parent)
+			capData.Parent = &p
 		}
 
 		if capData.Parent == nil {

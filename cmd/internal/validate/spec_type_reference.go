@@ -154,7 +154,9 @@ func flattenDef(def types.TypeDefinition, lookup func(string) (types.TypeDefinit
 		}
 		parent = p.Extends
 	}
-	if len(out.Fields) == 0 {
+	// A type that writes `fields: {}` keeps it; only one that writes none,
+	// and inherits none, has no fields (-C Am. 5 row 57).
+	if len(out.Fields) == 0 && def.Fields == nil {
 		out.Fields = nil
 	}
 	return out

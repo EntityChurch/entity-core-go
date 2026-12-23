@@ -83,6 +83,8 @@ func (r *stepRefusal) Error() string { return r.code + ": " + r.message }
 type undecodedRoot struct {
 	requestID string
 	cause     error
+	// code is the 400's code; empty is invalid_request.
+	code string
 }
 
 func (u *undecodedRoot) Error() string { return "decode execute: " + u.cause.Error() }

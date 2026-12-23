@@ -71,8 +71,37 @@ func (r *TypeRegistry) ReflectType(specName string, goType reflect.Type) (TypeDe
 	}
 
 	fields := make(map[string]FieldSpec)
+	if err := reflectFields(specName, st, known, fields); err != nil {
+		return TypeDefinition{}, err
+	}
+
+	def := TypeDefinition{
+		Name:   specName,
+		Fields: fields,
+	}
+	r.definitions[specName] = def
+	return def, nil
+}
+
+// reflectFields adds st's encoded members to fields. An untagged embedded
+// struct is inlined, as the CBOR encoder inlines it: skipping it published a
+// definition with no fields for data that carries all of the embedded
+// struct's (the attestation, identity and quorum create/supersede requests).
+// An outer member of the same name wins, as it does on the wire.
+func reflectFields(specName string, st reflect.Type, known map[reflect.Type]string, fields map[string]FieldSpec) error {
+	var embedded []reflect.Type
 	for i := 0; i < st.NumField(); i++ {
 		sf := st.Field(i)
+		if sf.Anonymous && sf.Tag.Get("cbor") == "" {
+			et := sf.Type
+			if et.Kind() == reflect.Ptr {
+				et = et.Elem()
+			}
+			if et.Kind() == reflect.Struct {
+				embedded = append(embedded, et)
+				continue
+			}
+		}
 		if !sf.IsExported() {
 			continue
 		}
@@ -90,18 +119,23 @@ func (r *TypeRegistry) ReflectType(specName string, goType reflect.Type) (TypeDe
 
 		fs, err := resolveFieldSpec(ft, optional, known)
 		if err != nil {
-			return TypeDefinition{}, fmt.Errorf("ReflectType %s, field %q (Go: %s): %w",
+			return fmt.Errorf("ReflectType %s, field %q (Go: %s): %w",
 				specName, cborName, sf.Name, err)
 		}
 		fields[cborName] = fs
 	}
-
-	def := TypeDefinition{
-		Name:   specName,
-		Fields: fields,
+	for _, et := range embedded {
+		inner := make(map[string]FieldSpec)
+		if err := reflectFields(specName, et, known, inner); err != nil {
+			return err
+		}
+		for k, v := range inner {
+			if _, outer := fields[k]; !outer {
+				fields[k] = v
+			}
+		}
 	}
-	r.definitions[specName] = def
-	return def, nil
+	return nil
 }
 
 // SetExtends sets the extends field on an already-registered type.

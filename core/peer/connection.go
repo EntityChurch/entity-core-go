@@ -507,12 +507,14 @@ type responseResult struct {
 	err error
 }
 
-// pendingCall is one request awaiting its response: where to deliver it, and
-// the name of the envelope sent (protocol.RequestName), which a signed
-// response must carry as request (carried-request DRAFT 6 §3a).
+// pendingCall is one request awaiting its response: where to deliver it, the
+// name of the envelope sent (protocol.RequestName), which a signed response
+// must carry as request (carried-request DRAFT 6 §3a), and the request's
+// audience, which picks the key it verifies under (core -M M2).
 type pendingCall struct {
-	ch      chan responseResult
-	request hash.Hash
+	ch       chan responseResult
+	request  hash.Hash
+	audience string
 }
 
 // registerPending records a request awaiting its response, keyed by its
@@ -525,7 +527,11 @@ func (c *Connection) registerPending(requestID string, env entity.Envelope) (cha
 		return nil, err
 	}
 	ch := make(chan responseResult, 1)
-	c.pending.Store(requestID, &pendingCall{ch: ch, request: protocol.RequestName(env)})
+	call := &pendingCall{ch: ch, request: protocol.RequestName(env)}
+	if ed, err := types.ExecuteDataFromEntity(env.Root); err == nil {
+		call.audience = ed.Audience
+	}
+	c.pending.Store(requestID, call)
 	return ch, nil
 }
 
@@ -548,7 +554,7 @@ func (c *Connection) deliverResponse(where string, env entity.Envelope) {
 	var result responseResult
 	if vErr := c.validateRecv("execute_response", env); vErr != nil {
 		result = responseResult{err: vErr}
-	} else if sErr := c.verifyResponse(env, call.request); sErr != nil {
+	} else if sErr := c.verifyResponse(env, call); sErr != nil {
 		if c.peer != nil {
 			c.peer.discardedResponses.Add(1)
 		}
@@ -583,13 +589,28 @@ func (c *Connection) discardResponseFrame(env entity.Envelope, err error, where 
 	return true
 }
 
-// verifyResponse is §3a's caller test against the peer this connection
-// authenticated.
-func (c *Connection) verifyResponse(env entity.Envelope, request hash.Hash) error {
+// verifyResponse is §3a's caller test: against the peer this connection
+// authenticated when the request's audience is that peer, else against a
+// carried system/peer that derives to the audience (core -M M2).
+func (c *Connection) verifyResponse(env entity.Envelope, call *pendingCall) error {
 	// An unknown identity verifies nothing: VerifyResponse then fails every
 	// response.
 	id, _ := c.remoteIdentity()
-	return protocol.VerifyResponse(env, id, request)
+	return protocol.VerifyResponseForAudience(env, id, c.remotePeerID(), call.audience, call.request)
+}
+
+// remotePeerID is the peer_id this connection authenticated.
+func (c *Connection) remotePeerID() crypto.PeerID {
+	if c.connState == nil {
+		return ""
+	}
+	if pid := c.connState.RemotePeerID; pid != "" {
+		return pid
+	}
+	if c.session != nil {
+		return c.session.RemotePeerID
+	}
+	return ""
 }
 
 // remoteIdentity is the system/peer entity of the peer this connection

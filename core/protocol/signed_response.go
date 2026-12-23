@@ -130,3 +130,46 @@ func responseSignatures(resp entity.Envelope) []types.SignatureData {
 	}
 	return out
 }
+
+// VerifyResponseForAudience is §3.3's acceptance rule as core -M M2 extends
+// it: a response to a request whose audience is the session's peer (or names
+// none) verifies under the session's key, as VerifyResponse; one whose
+// audience is another peer verifies only under a carried system/peer whose
+// derived peer_id (§7.4) is that audience. Every carried candidate is tried and
+// none is chosen by order; the session's key decides nothing for such a
+// request, so the session peer's own answer to it is discarded like any
+// response that does not verify. The reading is rust's and py's interim on
+// A-M2-1 (go -09-f), pending arch.
+func VerifyResponseForAudience(resp entity.Envelope, session entity.Entity, sessionPeer crypto.PeerID, audience string, request hash.Hash) error {
+	if audience == "" || crypto.PeerID(audience) == sessionPeer {
+		return VerifyResponse(resp, session, request)
+	}
+	tried := false
+	for _, e := range resp.Included {
+		if e.Type != types.TypePeer || !derivesTo(e, crypto.PeerID(audience)) {
+			continue
+		}
+		tried = true
+		if VerifyResponse(resp, e, request) == nil {
+			return nil
+		}
+	}
+	if !tried {
+		return fmt.Errorf("%w: the request's audience %s is not the session's peer and no carried system/peer derives to it (-M M2)", ErrResponseSignature, audience)
+	}
+	return ErrResponseSignature
+}
+
+// derivesTo reports whether the system/peer e derives to pid (§7.4).
+func derivesTo(e entity.Entity, pid crypto.PeerID) bool {
+	pd, err := types.PeerDataFromEntity(e)
+	if err != nil {
+		return false
+	}
+	kt, ok := pd.KeyTypeByte()
+	if !ok {
+		return false
+	}
+	got, err := crypto.PeerIDFromPublicKey(pd.PublicKey, kt)
+	return err == nil && got == pid
+}

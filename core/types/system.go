@@ -161,10 +161,8 @@ type HandlerData struct {
 	InternalScope  []GrantEntry `cbor:"internal_scope,omitempty"`
 	ExpressionPath string       `cbor:"expression_path,omitempty"`
 	// Expression is the content hash bound at ExpressionPath when register
-	// ran; dispatch runs only that expression (core PROPOSAL-POST-0.8.4-J
-	// DRAFT 1, J1). Absent when ExpressionPath is absent or was unbound.
-	// Stored here and read by dispatch; not yet in the published
-	// system/handler definition (RegisterCoreTypes removes it until -J folds).
+	// ran; dispatch runs only that expression (core §3.7, §6.1 step 2;
+	// folded at 0.8.4.13). Absent when ExpressionPath is absent or was unbound.
 	Expression *hash.Hash `cbor:"expression,omitempty"`
 	// ConstraintKeys are the grant `constraints` keys this handler enforces
 	// (core rev 4 S-13, §3.6). The dispatcher reads them from here — the stored

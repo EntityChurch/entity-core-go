@@ -57,16 +57,15 @@ func verifyNarrowing(hctx *handler.HandlerContext, child types.TypeDefinition) [
 		for _, pc := range parentSpec.Constraints {
 			cc, found := findConstraint(childSpec.Constraints, pc.Type)
 			if !found {
-				out = append(out, types.Violation{
-					Field:      fname,
+				out = append(out, inFields(fname, types.Violation{
 					Kind:       types.ViolationKindConstraint,
 					Constraint: pc.Type,
 					Reason:     "narrowing violation: child removed parent constraint",
-				})
+				}))
 				continue
 			}
 			if v := checkNarrower(fname, cc, pc); v != nil {
-				out = append(out, *v)
+				out = append(out, inFields(fname, *v))
 			}
 		}
 	}
@@ -74,6 +73,16 @@ func verifyNarrowing(hctx *handler.HandlerContext, child types.TypeDefinition) [
 	// Recurse up the chain — Liskov substitution is transitive.
 	out = append(out, verifyNarrowing(hctx, parent)...)
 	return out
+}
+
+// inFields files a narrowing violation on the definition's field fname under
+// the subject's top-level member `fields` (core §3.10 M3; -M Amendment 1 §9.5
+// (f)): the definition's own field name is a finer location, so it goes in
+// the reason, never in `field`.
+func inFields(fname string, v types.Violation) types.Violation {
+	v.Field = "fields"
+	v.Reason = fmt.Sprintf("fields.%s: %s", fname, v.Reason)
+	return v
 }
 
 // findConstraint returns the first constraint in cs whose Type matches t.
